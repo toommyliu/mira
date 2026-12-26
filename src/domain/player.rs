@@ -936,7 +936,7 @@ mod tests {
         Event, Events, Value, from_json,
         tests::{as3_fixture, fixture},
     };
-    use crate::domain::testing::{FakeLoader, debug_logs, readiness, text};
+    use crate::domain::testing::{FakeLoader, debug_logs, packet, readiness, text};
 
     fn player(hp: i32) -> (FakeLoader, Rc<RefCell<Vec<(f64, f64)>>>) {
         let walks = Rc::new(RefCell::new(Vec::new()));
@@ -1136,12 +1136,9 @@ mod tests {
             place.room = 5;
             place.cell = cell.into();
         }
-        events.publish(&Event::ExtensionResponse {
-            packet: format!(
-                r#"{{"type":"json","dataObj":{{"cmd":"moveToArea","areaName":"{map}-5"}}}}"#
-            )
-            .into(),
-        });
+        events.publish(&packet(
+            serde_json::json!({ "cmd": "moveToArea", "areaName": format!("{map}-5") }),
+        ));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1247,12 +1244,9 @@ mod tests {
             .await
             .unwrap();
             let map = place.borrow().map.clone();
-            events.publish(&Event::ExtensionResponse {
-                packet: format!(
-                    r#"{{"type":"json","dataObj":{{"cmd":"moveToArea","strMapName":"{map}"}}}}"#
-                )
-                .into(),
-            });
+            events.publish(&packet(
+                serde_json::json!({ "cmd": "moveToArea", "strMapName": map }),
+            ));
             std::future::pending().await
         };
         tokio::select! {
@@ -1380,12 +1374,10 @@ mod tests {
             let started = Instant::now();
             let (arrived, ()) = tokio::join!(go_to(&loader, &subscribe, "player2"), async {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                let other = serde_json::json!({ "type": "str", "dataObj": ["server", "-1", "You joined \"battleon-1\""] });
-                let refused = serde_json::json!({ "type": "str", "dataObj": [cmd, "-1", message] });
-                for packet in [other, refused] {
-                    events.publish(&Event::ExtensionResponse {
-                        packet: packet.to_string().into(),
-                    });
+                let other = serde_json::json!(["server", "-1", "You joined \"battleon-1\""]);
+                let refused = serde_json::json!([cmd, "-1", message]);
+                for body in [other, refused] {
+                    events.publish(&packet(body));
                 }
             });
             assert_eq!(arrived, Ok(answer));
@@ -1534,10 +1526,9 @@ mod tests {
         let subscribe = |wants| events.subscribe(wants);
         for target in ["yulgar", "battleon-5"] {
             let (loader, _) = traveller(in_map("battleon", "Enter"));
-            events.publish(&Event::ExtensionResponse {
-                packet: r#"{"type":"json","dataObj":{"cmd":"moveToArea","areaName":"battleon-1"}}"#
-                    .into(),
-            });
+            events.publish(&packet(
+                serde_json::json!({"cmd":"moveToArea","areaName":"battleon-1"}),
+            ));
             assert_eq!(
                 join(&loader, &subscribe, target, Public, None, None).await,
                 Ok(false),
@@ -2192,11 +2183,7 @@ mod tests {
             serde_json::json!({ "cmd": "cb", "p": { name: changes } }),
             serde_json::json!({ "cmd": "ct", "p": { name: changes } }),
         ]
-        .map(|data| Event::ExtensionResponse {
-            packet: serde_json::json!({ "type": "json", "dataObj": data })
-                .to_string()
-                .into(),
-        })
+        .map(packet)
     }
 
     #[tokio::test(start_paused = true)]

@@ -437,7 +437,7 @@ pub(crate) mod tests {
         bridge::{Events, Value},
         domain::{
             roster::{PlayerPresence, Roster, Seat},
-            testing::{FakeLoader, readiness, text, value},
+            testing::{FakeLoader, packet, readiness, text, value},
         },
     };
 
@@ -502,14 +502,8 @@ pub(crate) mod tests {
         pub(crate) logins: Rc<Logins>,
     }
 
-    fn packet(data: serde_json::Value) -> Event {
-        Event::ExtensionResponse {
-            packet: data.to_string().into(),
-        }
-    }
-
     fn moved_to(map: &str) -> Event {
-        packet(json!({ "type": "json", "dataObj": { "cmd": "moveToArea", "strMapName": map } }))
+        packet(json!({ "cmd": "moveToArea", "strMapName": map }))
     }
 
     fn update(username: &str, cell: &str, joined: bool) -> Event {
@@ -517,13 +511,11 @@ pub(crate) mod tests {
         if joined {
             changes["strUsername"] = json!(username);
         }
-        packet(
-            json!({ "type": "json", "dataObj": { "cmd": "uotls", "unm": username, "o": changes } }),
-        )
+        packet(json!({ "cmd": "uotls", "unm": username, "o": changes }))
     }
 
     fn warning(message: &str) -> Event {
-        packet(json!({ "type": "str", "dataObj": ["warning", "-1", message] }))
+        packet(json!(["warning", "-1", message]))
     }
 
     fn own_status(world: &World) -> PlayerPresence {
@@ -787,9 +779,7 @@ pub(crate) mod tests {
             };
             let event = match (from.room_of(&me), to.room_of(&me)) {
                 (true, true) => Some(update("Leader", to.cell, false)),
-                (true, false) => Some(packet(
-                    json!({ "type": "str", "dataObj": ["exitArea", "-1", "2", "Leader"] }),
-                )),
+                (true, false) => Some(packet(json!(["exitArea", "-1", "2", "Leader"]))),
                 (false, true) => Some(update("Leader", to.cell, true)),
                 (false, false) => None,
             };
@@ -965,8 +955,7 @@ pub(crate) mod tests {
         assert_eq!(scene.moves(), ["jump r2"]);
 
         let calls = scene.loader.total_calls();
-        scene.events.publish(&packet(json!({ "type": "json", "dataObj":
-                    { "cmd": "uotls", "unm": "Leader", "o": { "strFrame": "r2", "strPad": "Right" } } })));
+        scene.events.publish(&packet(json!({ "cmd": "uotls", "unm": "Leader", "o": { "strFrame": "r2", "strPad": "Right" } })));
         settle().await;
         assert_eq!(scene.moves(), Vec::<String>::new());
         assert_eq!(

@@ -448,16 +448,8 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness, value},
+        domain::testing::{FakeLoader, packet, readiness, value},
     };
-
-    fn packet(data: serde_json::Value) -> Event {
-        Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": data })
-                .to_string()
-                .into(),
-        }
-    }
 
     struct Game {
         loaded: Option<i32>,

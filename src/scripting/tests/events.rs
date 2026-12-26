@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    bridge::{Event, Events, packets::Sender},
-    domain::testing::FakeLoader,
+    bridge::{Events, packets::Sender},
+    domain::testing::{FakeLoader, packet},
     scripting::{
         self,
         feeds::{FeedId, Request as F},
@@ -350,11 +350,7 @@ export default function* () {
     let mut next = std::pin::pin!(scripting::feeds::serve(&feeds, request));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     let fight = |monsters| {
-        events.publish(&Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": { "cmd": "ct", "m": monsters } })
-                .to_string()
-                .into(),
-        });
+        events.publish(&packet(json!({ "cmd": "ct", "m": monsters })));
         tab.turn();
     };
     assert!(next.as_mut().poll(&mut cx).is_pending());

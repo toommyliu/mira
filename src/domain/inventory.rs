@@ -850,7 +850,7 @@ mod tests {
         bridge::Events,
         domain::{
             AFTER_COMBAT, State,
-            testing::{FakeLoader, readiness, value},
+            testing::{FakeLoader, packet, readiness, value},
         },
     };
 
@@ -902,15 +902,6 @@ mod tests {
             item(7539.0, "Potion", "Item"),
             &[("link", text("potion")), ("meta", text("214"))],
         )
-    }
-
-    fn packet(data: serde_json::Value) -> Event {
-        let format = if data.is_array() { "str" } else { "json" };
-        Event::ExtensionResponse {
-            packet: json!({ "type": format, "dataObj": data })
-                .to_string()
-                .into(),
-        }
     }
 
     struct Bag {

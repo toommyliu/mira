@@ -458,7 +458,7 @@ mod tests {
         bridge::Value,
         domain::{
             events::{LoaderIdentity, PlayerIdentity},
-            testing::FakeLoader,
+            testing::{FakeLoader, packet as server},
         },
     };
 
@@ -470,14 +470,6 @@ mod tests {
                 user_id: Some(1),
             },
         )
-    }
-
-    fn server(packet: serde_json::Value) -> Event {
-        Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": packet })
-                .to_string()
-                .into(),
-        }
     }
 
     fn warning(mon_map_id: i32, text: &str) -> serde_json::Value {
@@ -588,11 +580,7 @@ mod tests {
             }]
         );
         assert_eq!(
-            read(&Event::ExtensionResponse {
-                packet: json!({ "type": "str", "dataObj": ["respawnMon", "-1", "2"] })
-                    .to_string()
-                    .into()
-            }),
+            read(&server(json!(["respawnMon", "-1", "2"]))),
             [Signal::End {
                 mon_map_id: MonMapId(2)
             }]

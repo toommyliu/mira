@@ -113,8 +113,8 @@ mod tests {
     use crate::{
         bridge::{Events, Value as Flash},
         domain::{
-            roster::{PlayerPlace, PlayerPresence, Roster},
-            testing::{FakeLoader, readiness},
+            roster::Roster,
+            testing::{FakeLoader, readiness, status},
         },
     };
 
@@ -174,18 +174,7 @@ mod tests {
         let events = Rc::new(Events::default());
         let roster = Roster::default();
         let mut seat = roster.seat();
-        seat.publish(Some(PlayerPresence {
-            username: "Follower".into(),
-            place: Some(PlayerPlace {
-                server: "Twilly".into(),
-                map: "battleon".into(),
-                room: Some(1),
-                house: None,
-                cell: "Enter".into(),
-                pad: "Spawn".into(),
-            }),
-            script: None,
-        }));
+        seat.publish(Some(status("Follower", "Enter")));
         let viewer = seat.viewer();
         let logins = Rc::new(Logins::default());
         let following = Rc::new(Following::default());

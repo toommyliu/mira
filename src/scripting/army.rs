@@ -265,7 +265,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value as LoaderValue},
-        domain::testing::{FakeLoader, value},
+        domain::testing::{FakeLoader, packet as server, value},
     };
 
     fn logged_in(username: &'static str) -> FakeLoader {
@@ -475,14 +475,6 @@ mod tests {
         })
     }
 
-    fn server(packet: serde_json::Value) -> Event {
-        Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": packet })
-                .to_string()
-                .into(),
-        }
-    }
-
     fn taunt_the_boss(on: serde_json::Value, skips: bool) -> Request {
         let plan = json!([[{ "target": "Boss", "players": [1, 2], "on": on, "skips": skips }]]);
         Request::LoopTaunt {
@@ -644,11 +636,9 @@ mod tests {
         players[0].1.publish(&server(
             json!({ "cmd": "ct", "m": { "7": { "intState": 0 } } }),
         ));
-        players[0].1.publish(&Event::ExtensionResponse {
-            packet: json!({ "type": "str", "dataObj": ["respawnMon", "-1", "7"] })
-                .to_string()
-                .into(),
-        });
+        players[0]
+            .1
+            .publish(&server(json!(["respawnMon", "-1", "7"])));
         let (early, late) = tokio::join!(early, serve(1, taunt_the_boss(on, true)));
         early.unwrap();
         late.unwrap();

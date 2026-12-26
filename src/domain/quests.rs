@@ -484,7 +484,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::Events,
-        domain::testing::{FakeLoader, readiness},
+        domain::testing::{FakeLoader, packet, readiness},
     };
 
     fn object(fields: &[(&str, Value)]) -> Value {
@@ -506,14 +506,6 @@ mod tests {
             ("name", text("Quest")),
             ("status", text("available")),
         ])
-    }
-
-    fn packet(data: serde_json::Value) -> Event {
-        Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": data })
-                .to_string()
-                .into(),
-        }
     }
 
     const DONE_BEFORE: i32 = 7;

@@ -1045,7 +1045,7 @@ mod tests {
             counter_attack::Signal,
             profiles::Profile,
             rooms::Rooms,
-            testing::{FakeLoader, readiness, value},
+            testing::{FakeLoader, packet, readiness, value},
         },
     };
 
@@ -1122,36 +1122,22 @@ mod tests {
     }
 
     fn struck(id: f64, state: u8) -> Event {
-        Event::ExtensionResponse {
-            packet: format!(
-                r#"{{"type":"json","dataObj":{{"cmd":"ct","m":{{"{id}":{{"intState":{state}}}}}}}}}"#
-            ).into(),
-        }
-    }
-
-    fn json_packet(data: serde_json::Value) -> Event {
-        Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": data })
-                .to_string()
-                .into(),
-        }
+        packet(json!({ "cmd": "ct", "m": { id.to_string(): { "intState": state } } }))
     }
 
     fn tooth(cmd: &str, temp: bool) -> Event {
-        json_packet(json!({
+        packet(json!({
             "cmd": cmd,
             "items": { "7": { "ItemID": 7, "sName": "Frog Tooth", "iQty": 1, "bTemp": u8::from(temp) } },
         }))
     }
 
     fn another_tooth() -> Event {
-        json_packet(json!({ "cmd": "addItems", "items": { "7": { "iQty": 1 } } }))
+        packet(json!({ "cmd": "addItems", "items": { "7": { "iQty": 1 } } }))
     }
 
     fn respawned(id: u32) -> Event {
-        Event::ExtensionResponse {
-            packet: format!(r#"{{"type":"str","dataObj":["respawnMon","-1","{id}"]}}"#).into(),
-        }
+        packet(json!(["respawnMon", "-1", id.to_string()]))
     }
 
     fn fighting(fight: Fight) -> (FakeLoader, Rc<RefCell<Fight>>, Rc<Events>) {
@@ -1182,7 +1168,7 @@ mod tests {
                 "flash.isNull" => Value::Bool(false),
                 "player.goToPlayer" => {
                     (fight.map, fight.cells, fight.cell) = ("yulgar", &[], "Enter");
-                    publisher.publish(&json_packet(
+                    publisher.publish(&packet(
                         json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
                     ));
                     Value::Null
@@ -1199,7 +1185,7 @@ mod tests {
                 "player.joinMap" => {
                     assert_eq!(args[0], Value::String("yulgar".into()));
                     (fight.map, fight.cells, fight.cell) = ("yulgar", &[], "Enter");
-                    publisher.publish(&json_packet(
+                    publisher.publish(&packet(
                         json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
                     ));
                     Value::Null
@@ -1239,7 +1225,7 @@ mod tests {
                 "drops.accept" if fight.waiting && !fight.bag_full => {
                     fight.waiting = false;
                     fight.held += 1;
-                    publisher.publish(&json_packet(
+                    publisher.publish(&packet(
                         json!({ "cmd": "getDrop", "ItemID": 7, "bSuccess": 1 }),
                     ));
                     number(7.0)
@@ -1357,11 +1343,9 @@ mod tests {
                     }
                     fight.cast.push(skill.parse().unwrap());
                     if let (Some(items), "5") = (fight.taken_on_cast, skill.as_str()) {
-                        publisher.publish(&Event::ExtensionResponse {
-                            packet: format!(
-                                r#"{{"type":"json","dataObj":{{"cmd":"turnIn","sItems":"{items}"}}}}"#
-                            ).into(),
-                        });
+                        publisher.publish(&packet(
+                            json!({ "cmd": "turnIn", "sItems": items.to_string() }),
+                        ));
                     }
                     publisher.publish(&struck(1.0, 0));
                     let target = fight.target;
@@ -1560,7 +1544,7 @@ mod tests {
         let calls = loader.total_calls();
         events.publish(&respawned(2));
         events.publish(&struck(2.0, 1));
-        events.publish(&json_packet(
+        events.publish(&packet(
             serde_json::json!({"cmd":"cb","m":{"2":{"intState":1}}}),
         ));
         assert!(timeout(Duration::from_secs(10), &mut kill).await.is_err());
@@ -1568,16 +1552,14 @@ mod tests {
         assert!(fight.borrow().attacked.is_empty());
 
         fight.borrow_mut().monsters[0].hp = 1;
-        events.publish(&json_packet(
+        events.publish(&packet(
             serde_json::json!({"cmd":"cb","m":{"1":{"intState":1}}}),
         ));
         assert!(timeout(TICK, &mut kill).await.is_err());
         assert!(fight.borrow().attacked.is_empty());
 
         fight.borrow_mut().unloaded_clip = None;
-        events.publish(&Event::ExtensionResponse {
-            packet: r#"{"type":"str","dataObj":["mtls","-1","1","intState:1"]}"#.into(),
-        });
+        events.publish(&packet(json!(["mtls", "-1", "1", "intState:1"])));
         assert_eq!(timeout(TICK / 4, &mut kill).await.unwrap(), Ok(true));
         assert_eq!(fight.borrow().attacked, [1.0]);
     }
@@ -2146,7 +2128,7 @@ mod tests {
                         state.set(now);
                     }
                     if send {
-                        events.publish(&json_packet(serde_json::json!({
+                        events.publish(&packet(serde_json::json!({
                             "cmd": cmd, "p": { name: { "intState": now } }
                         })));
                     }
@@ -2174,7 +2156,7 @@ mod tests {
             let started = Instant::now();
             let (left, ()) = tokio::join!(exit(&loader, &subscribe), async {
                 let update = |state| {
-                    json_packet(serde_json::json!({
+                    packet(serde_json::json!({
                         "cmd": "ct", "p": { "Hero": { "intState": state } }
                     }))
                 };
@@ -2200,12 +2182,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn losing_all_hp_ends_a_combat_exit_without_a_state_change() {
         for death in [
-            json_packet(serde_json::json!({ "cmd": "ct", "p": { "Hero": { "intHP": 0 } } })),
-            json_packet(serde_json::json!({ "cmd": "cb", "p": { "Hero": { "intHP": 0 } } })),
-            json_packet(serde_json::json!({ "cmd": "uotls", "unm": "Hero", "o": { "intHP": 0 } })),
-            Event::ExtensionResponse {
-                packet: r#"{"type":"str","dataObj":["uotls","-1","Hero","intHP:0"]}"#.into(),
-            },
+            packet(serde_json::json!({ "cmd": "ct", "p": { "Hero": { "intHP": 0 } } })),
+            packet(serde_json::json!({ "cmd": "cb", "p": { "Hero": { "intHP": 0 } } })),
+            packet(serde_json::json!({ "cmd": "uotls", "unm": "Hero", "o": { "intHP": 0 } })),
+            packet(json!(["uotls", "-1", "Hero", "intHP:0"])),
         ] {
             let alive = Rc::new(Cell::new(true));
             let loader = leaving(&alive, &Rc::new(Cell::new(2.0)));
@@ -2602,7 +2582,7 @@ mod tests {
             assert!(timeout(Duration::from_secs(5), &mut fought).await.is_err());
 
             fight.borrow_mut().cell = "r2";
-            events.publish(&json_packet(
+            events.publish(&packet(
                 json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
             ));
             drop(moving);
@@ -3076,7 +3056,7 @@ mod tests {
         assert!(!fight.borrow().attacked.is_empty());
 
         fight.borrow_mut().ally = "Enter";
-        events.publish(&json_packet(json!({
+        events.publish(&packet(json!({
             "cmd": "uotls", "unm": "Ally", "o": { "strFrame": "Enter", "strPad": "Spawn" }
         })));
         let begun = loader.total_calls();

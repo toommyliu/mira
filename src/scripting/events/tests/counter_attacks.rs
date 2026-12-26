@@ -78,11 +78,7 @@ impl Fight {
     }
 
     fn publish(&self, data: Value) {
-        self.events.publish(&Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": data })
-                .to_string()
-                .into(),
-        });
+        self.events.publish(&packet(data));
     }
 
     fn warn(&self) {

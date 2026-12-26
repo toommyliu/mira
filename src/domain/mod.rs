@@ -254,7 +254,7 @@ mod tests {
 
     use super::*;
     use crate::bridge::{Events, Value};
-    use testing::FakeLoader;
+    use testing::{FakeLoader, packet};
 
     #[test]
     fn names_ignore_outer_whitespace_and_case_but_preserve_accents_and_spacing() {
@@ -278,14 +278,8 @@ mod tests {
         }
     }
 
-    fn server(packet: serde_json::Value) -> Event {
-        Event::ExtensionResponse {
-            packet: packet.to_string().into(),
-        }
-    }
-
     fn fight(players: serde_json::Value) -> Event {
-        server(json!({ "type": "json", "dataObj": { "cmd": "ct", "p": players } }))
+        packet(json!({ "cmd": "ct", "p": players }))
     }
 
     fn crowd(size: usize, you: &str, state: i32) -> Event {
@@ -346,8 +340,9 @@ mod tests {
         }
         assert_eq!(send(&crowd(1, "", 2)).await, 0);
         assert_eq!(
-            send(&server(json!({ "type": "json", "dataObj":
-                        { "cmd": "uotls", "unm": "", "o": { "intState": 2 } } })))
+            send(&packet(
+                json!({ "cmd": "uotls", "unm": "", "o": { "intState": 2 } })
+            ))
             .await,
             0
         );
@@ -362,13 +357,9 @@ mod tests {
         assert!(!settles_late(&cooldown).await, "others' fights don't count");
 
         let update = |state: i32| {
-            server(
-                json!({ "type": "json", "dataObj": { "cmd": "uotls", "unm": "hero", "o": { "intState": state } } }),
-            )
+            packet(json!({ "cmd": "uotls", "unm": "hero", "o": { "intState": state } }))
         };
-        let line = |changes: &str| {
-            server(json!({ "type": "str", "dataObj": ["uotls", "-1", "Hero", changes] }))
-        };
+        let line = |changes: &str| packet(json!(["uotls", "-1", "Hero", changes]));
         assert_eq!(send(&update(2)).await, 1);
         assert_eq!(send(&line("strFrame:r2,strPad:Left")).await, 0);
         assert_eq!(send(&line("intState:1")).await, 1);
