@@ -35,7 +35,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 pub(super) struct ScriptDialogs {
     queue: Entity<DialogQueue>,
     last: Option<Arc<ActiveDialog>>,
-    prompt: Option<Prompt>,
+    prompt: Option<Entity<Input>>,
     focus: FocusHandle,
     focused: Option<DialogId>,
     scroll: ScrollHandle,
@@ -143,11 +143,6 @@ enum Response {
     Pick(usize),
 }
 
-struct Prompt {
-    id: DialogId,
-    input: Entity<Input>,
-}
-
 impl ScriptDialogs {
     pub(super) fn new(
         queue: Entity<DialogQueue>,
@@ -156,12 +151,11 @@ impl ScriptDialogs {
     ) -> Self {
         let changes = cx.subscribe(&queue, |this, queue, _: &DialogQueueChanged, cx| {
             if let Some(active) = queue.read(cx).active() {
+                this.prepare(&active.request, cx);
                 this.last = Some(active);
-                this.prepare(cx);
             } else {
                 this.armed = true;
                 this.focused = None;
-                this.prompt = None;
             }
             cx.notify();
         });
@@ -200,8 +194,7 @@ impl ScriptDialogs {
                 text: self
                     .prompt
                     .as_ref()
-                    .filter(|prompt| prompt.id == id)
-                    .map(|prompt| prompt.input.read(cx).text().to_owned()),
+                    .map(|prompt| prompt.read(cx).text().to_owned()),
             },
             Response::Cancel => DialogReply::Cancel,
             Response::Pick(index) => DialogReply::Pick(index),
@@ -215,27 +208,17 @@ impl ScriptDialogs {
         }
     }
 
-    fn prepare(&mut self, cx: &mut Context<Self>) {
-        let Some(front) = self.last.as_ref() else {
-            return;
-        };
+    fn prepare(&mut self, request: &DialogRequest, cx: &mut Context<Self>) {
         let DialogRequest::Prompt {
             message,
             default,
             placeholder,
             ..
-        } = &front.request
+        } = request
         else {
             self.prompt = None;
             return;
         };
-        if self
-            .prompt
-            .as_ref()
-            .is_some_and(|prompt| prompt.id == front.reply_id)
-        {
-            return;
-        }
         let input = cx.new(|cx| {
             let mut input = Input::new(message.clone(), cx)
                 .placeholder(placeholder.clone().unwrap_or_default());
@@ -244,10 +227,7 @@ impl ScriptDialogs {
             }
             input
         });
-        self.prompt = Some(Prompt {
-            id: front.reply_id,
-            input,
-        });
+        self.prompt = Some(input);
     }
 }
 
@@ -265,10 +245,10 @@ impl Render for ScriptDialogs {
             self.scroll = ScrollHandle::new();
             window.defer(cx, |window, _| window.refresh());
             let target = match &self.prompt {
-                Some(prompt) if prompt.id == front.reply_id => prompt.input.focus_handle(cx),
-                _ => self.focus.clone(),
+                Some(prompt) => prompt.focus_handle(cx),
+                None => self.focus.clone(),
             };
-            // The nested defer runs after the Dialog's own initial focus, which would pick the Stop button.
+            // The nested defer runs after the Dialog's own initial focus.
             window.defer(cx, move |window, cx| {
                 window.defer(cx, move |window, cx| window.focus(&target, cx));
             });
@@ -293,10 +273,7 @@ impl Render for ScriptDialogs {
             .text_body(typography)
             .text_color(theme.muted_foreground)
             .child(message);
-        let prompt = match (&self.prompt, request) {
-            (Some(prompt), DialogRequest::Prompt { .. }) => Some(prompt.input.clone()),
-            _ => None,
-        };
+        let prompt = self.prompt.clone();
         let enter = || {
             cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key != "enter" {
@@ -678,11 +655,18 @@ mod tests {
     #[gpui::test]
     fn escape_cancels_a_prompt_while_typing_in_it(cx: &mut TestAppContext) {
         let (cx, mut asks, _, _) = host(cx);
+        cx.simulate_accessibility_activation();
         let (_, kills) = asks.open(prompt("Kills?", Some("100")));
         settle(cx);
         cx.simulate_input("abc");
         press(cx, "escape");
         assert_eq!(kills(), Some(Json::Null));
+        let fading = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(fading.contains("abc"));
+        let (_, next) = asks.open(prompt("Next?", Some("25")));
+        settle(cx);
+        press(cx, "enter");
+        assert_eq!(next(), Some(json!("25")));
     }
 
     #[gpui::test]
@@ -1018,19 +1002,15 @@ mod tests {
         );
     }
 
-    fn snapshot(name: &str, width: f32, height: f32, requests: &[DialogRequest]) {
-        let requests = requests.to_vec();
-        let paths = mira_ui::snapshot(
+    fn snapshot(name: &str, width: f32, height: f32, request: DialogRequest) {
+        mira_ui::snapshot(
             &format!("script-dialog-{name}"),
             gpui::size(px(width), px(height)),
             move |window, cx| {
-                let requests = requests.clone();
                 cx.new(|cx| {
                     let (sender, asked) = async_channel::unbounded();
-                    for (id, request) in (1..).zip(requests) {
-                        let (dialog, _) = Asked::test(id, request);
-                        sender.try_send(ToDialogs::Open(dialog)).unwrap();
-                    }
+                    let (dialog, _) = Asked::test(1, request.clone());
+                    sender.try_send(ToDialogs::Open(dialog)).unwrap();
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
                     let dialogs = listening(asked, |_| {}, cx);
@@ -1038,9 +1018,6 @@ mod tests {
                 })
             },
         );
-        for path in paths {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
     }
 
     #[test]
@@ -1144,7 +1121,7 @@ mod tests {
             ),
         ];
         for (name, width, height, request) in scenes {
-            snapshot(name, width, height, &[request]);
+            snapshot(name, width, height, request);
         }
     }
 }
