@@ -5,10 +5,10 @@ use serde_json::Value;
 
 use super::{
     calls::{CallId, CallResult, OperationError},
-    loop_taunt::{self, Answered, Taunting},
+    loop_taunt::{self, Answered, Taunting, refuse},
 };
 use crate::{
-    army::{Armies, ArmyError, ArmyInfo, Gear, Member, Offer},
+    army::{Armies, ArmyInfo, Gear, Member, Offer},
     bridge::{Event, Loader, Subscription},
     domain::{
         arguments::{Millis, Name},
@@ -127,10 +127,6 @@ impl Drop for Starting<'_> {
     }
 }
 
-fn refuse(message: &str) -> ArmyError {
-    ArmyError::from(message.to_owned())
-}
-
 pub(super) async fn serve(
     armies: &Armies,
     loader: &impl Loader,
@@ -247,8 +243,8 @@ async fn start(
         *slot = Slot::Starting;
     }
     let starting = Starting(membership);
-    let username =
-        auth::username(loader)?.ok_or_else(|| refuse("Log in before starting an army."))?;
+    let username = auth::connected_username(loader)?
+        .ok_or_else(|| refuse("Log in before starting an army."))?;
     let Some(member) = armies.start(name, run, &username, timeout).await? else {
         return Ok(None);
     };
@@ -269,13 +265,20 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value as LoaderValue},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, value},
     };
 
     fn logged_in(username: &'static str) -> FakeLoader {
+        login(username, true)
+    }
+
+    fn login(username: &'static str, connected: bool) -> FakeLoader {
         FakeLoader::new(move |callback, _| {
-            assert_eq!(callback, "flash.getGameObjectS");
-            Ok(LoaderValue::from(format!("\"{username}\"")))
+            Ok(match callback {
+                "flash.getGameObjectS" => LoaderValue::from(format!("\"{username}\"")),
+                "auth.isLoggedIn" => LoaderValue::Bool(connected),
+                _ => panic!("unexpected {callback}"),
+            })
         })
     }
 
@@ -315,6 +318,20 @@ mod tests {
             )
             .await,
             refused("Call Army.start before other army calls.")
+        );
+        let logged_out = login("player1", false);
+        assert_eq!(
+            serve(
+                &armies,
+                &logged_out,
+                |wants| events.subscribe(wants),
+                RunId(1),
+                &membership,
+                CallId(1),
+                start()
+            )
+            .await,
+            refused("Log in before starting an army.")
         );
         assert_eq!(
             serve(
@@ -441,7 +458,6 @@ mod tests {
     }
 
     fn facing_the_boss(username: &'static str) -> FakeLoader {
-        let row = |fields: serde_json::Value| crate::domain::testing::value(fields);
         FakeLoader::new(move |callback, _| {
             Ok(match callback {
                 "flash.getGameObjectS" => LoaderValue::from(format!("\"{username}\"")),
@@ -449,10 +465,10 @@ mod tests {
                 "player.getCell" => LoaderValue::String("r1".into()),
                 "player.isAlive" => LoaderValue::Bool(true),
                 "player.getUserId" => LoaderValue::Number(1.0),
-                "world.findMonster" => row(json!({
+                "world.findMonster" => value(json!({
                     "monMapId": 7, "name": "Boss", "cell": "r1", "hp": 100, "state": 1
                 })),
-                "combat.getConsumableSkillItem" => row(json!({ "itemId": 12917, "ready": true })),
+                "combat.getConsumableSkillItem" => value(json!({ "itemId": 12917, "ready": true })),
                 "combat.getSkillCooldownRemaining" => LoaderValue::Number(0.0),
                 _ => LoaderValue::Null,
             })
@@ -515,8 +531,9 @@ mod tests {
         };
         tokio::join!(join(0, true), join(1, false));
         let [(_, _, first), (_, _, second)] = &players;
-        assert_eq!(first.total_calls(), 2);
-        assert_eq!(second.total_calls(), 2);
+        let setup_calls = 3;
+        assert_eq!(first.total_calls(), setup_calls);
+        assert_eq!(second.total_calls(), setup_calls);
 
         let turn = |player, answered| serve(player, Request::TauntTurn { answered });
         let offer = turn(0, None).now_or_never().unwrap().unwrap();
@@ -527,8 +544,8 @@ mod tests {
         assert!(turn(1, None).now_or_never().is_none());
         assert_eq!(first.count("combat.castConsumableOnMonster"), 0);
         assert_eq!(second.count("combat.castConsumableOnMonster"), 1);
-        assert_eq!(first.total_calls(), 2 + 3);
-        assert_eq!(second.total_calls(), 2 + 3 + 3);
+        assert_eq!(first.total_calls(), setup_calls + 3);
+        assert_eq!(second.total_calls(), setup_calls + 3 + 3);
         let _ = std::fs::remove_dir_all(folder);
     }
 

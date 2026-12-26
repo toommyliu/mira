@@ -226,7 +226,7 @@ fn describe(query: &MonsterQuery) -> String {
     }
 }
 
-fn refuse(message: &str) -> ArmyError {
+pub(super) fn refuse(message: &str) -> ArmyError {
     ArmyError::from(message.to_owned())
 }
 

@@ -8,7 +8,7 @@ use super::{
     calls::{CallId, CallResult},
 };
 use crate::{
-    bridge::{self, Event, Loader, Subscription},
+    bridge::{Event, Loader, Subscription},
     domain::{
         arguments::Name,
         auth::{self, Logins},
@@ -65,10 +65,8 @@ pub(super) async fn serve(
             if leader.is_empty() {
                 return Err(OperationError::Refused("Player.follow needs a username."));
             }
-            let me = match auth::username(loader)? {
-                Some(me) if bridge::auth::is_logged_in(loader)? => me,
-                _ => return Err(OperationError::Refused("Log in before following a player.")),
-            };
+            let me = auth::connected_username(loader)?
+                .ok_or(OperationError::Refused("Log in before following a player."))?;
             if username.matches(&me) {
                 return Err(OperationError::Refused(
                     "Player.follow can't follow this tab's own character.",
