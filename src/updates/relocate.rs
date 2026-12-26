@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result};
 use gpui::AsyncApp;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::NSAlertStyle;
-use objc2_foundation::{NSFileManager, NSURL};
+use objc2_foundation::NSURL;
 use semver::Version;
 
 use super::{
@@ -204,11 +204,9 @@ fn untranslocated(app: &Path) -> Option<PathBuf> {
 }
 
 fn trash(app: &Path) {
-    if let Err(error) = NSFileManager::defaultManager()
-        .trashItemAtURL_resultingItemURL_error(&bundle::url(app), None)
-    {
+    if let Err(error) = crate::packages::move_to_trash(app) {
         tracing::info!(
-            error = %error.localizedDescription(),
+            %error,
             path = %app.display(),
             "left the old copy of Mira in place"
         );
@@ -251,25 +249,11 @@ mod tests {
     }
 
     fn bundled(root: &Path, marker: &str, id: &str, version: &str) -> PathBuf {
-        let app = root.join(bundle::APP);
-        let binary = app.join("Contents/MacOS/mira");
-        fs::create_dir_all(binary.parent().unwrap()).unwrap();
-        fs::write(&binary, marker).unwrap();
-        fs::write(
-            app.join("Contents/Info.plist"),
-            format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>{id}</string>
-<key>CFBundleShortVersionString</key><string>{version}</string>
-</dict></plist>"#
-            ),
-        )
-        .unwrap();
+        let app = bundle::tests::app(root, id, version, marker);
         bundle::run(
             Command::new("/usr/bin/xattr")
                 .args(["-w", "com.apple.quarantine", "0081;00000000;Safari;"])
-                .arg(&binary),
+                .arg(app.join("Contents/MacOS/mira")),
         )
         .unwrap();
         app
