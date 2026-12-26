@@ -110,6 +110,7 @@ impl Problem {
 enum Reading {
     Waiting { _task: Task<()> },
     Done(Option<Wardrobe>),
+    Failed,
 }
 
 pub(super) struct CoreBotsPage {
@@ -165,9 +166,7 @@ impl CoreBotsPage {
                             InputEvent::Submitted if valid => window.blur(cx),
                             InputEvent::Changed | InputEvent::Submitted => {}
                         }
-                        input.update(cx, |input, cx| {
-                            input.set_invalid(matches!(event, InputEvent::Submitted) && !valid, cx)
-                        });
+                        input.update(cx, |input, cx| input.set_invalid(!valid, cx));
                     },
                 ));
                 inputs.push((field, input));
@@ -207,7 +206,7 @@ impl CoreBotsPage {
     ) {
         if account != self.account {
             self.show(account, view, cx);
-        } else if matches!(self.wardrobe, Reading::Done(None)) && view.is_some() {
+        } else if matches!(self.wardrobe, Reading::Done(None) | Reading::Failed) && view.is_some() {
             self.read_wardrobe(view, cx);
         }
     }
@@ -248,10 +247,7 @@ impl CoreBotsPage {
         self.options = options;
         for (field, input) in &self.inputs {
             let text = self.options.get(field.key).unwrap_or_default().to_owned();
-            input.update(cx, |input, cx| {
-                input.set_text(text, cx);
-                input.set_invalid(false, cx);
-            });
+            input.update(cx, |input, cx| input.set_text(text, cx));
         }
         cx.notify();
     }
@@ -282,9 +278,16 @@ impl CoreBotsPage {
             .request(|reply| Command::Grabber(GrabJob::Items { reply }));
         self.wardrobe = Reading::Waiting {
             _task: cx.spawn(async move |this, cx| {
-                let items = answer.recv().await.ok().and_then(Result::ok).flatten();
+                let wardrobe = match answer.recv().await {
+                    Ok(Ok(items)) => Reading::Done(items.as_deref().map(Wardrobe::of)),
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "couldn't read the inventory for CoreBots");
+                        Reading::Failed
+                    }
+                    Err(_) => Reading::Failed,
+                };
                 let _ = this.update(cx, |this, cx| {
-                    this.wardrobe = Reading::Done(items.as_deref().map(Wardrobe::of));
+                    this.wardrobe = wardrobe;
                     cx.notify();
                 });
             }),
@@ -324,7 +327,7 @@ impl CoreBotsPage {
     fn wardrobe(&self) -> Option<&Wardrobe> {
         match &self.wardrobe {
             Reading::Done(wardrobe) => wardrobe.as_ref(),
-            Reading::Waiting { .. } => None,
+            Reading::Waiting { .. } | Reading::Failed => None,
         }
     }
 
@@ -381,16 +384,15 @@ impl CoreBotsPage {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> Select {
-        let saved = self.options.get(&key).map(|saved| saved.to_owned());
+        let saved = self.options.get(&key);
         let mut choices: Vec<SharedString> = vec![NONE.into()];
         choices.extend(owned.unwrap_or_default().iter().cloned());
-        if let Some(saved) = &saved
+        if let Some(saved) = saved
             && !choices.iter().skip(1).any(|choice| choice == saved)
         {
-            choices.push(saved.clone().into());
+            choices.push(saved.into());
         }
         let selected = saved
-            .as_deref()
             .and_then(|saved| choices.iter().skip(1).position(|choice| choice == saved))
             .map_or(0, |index| index + 1);
         let this = cx.weak_entity();
@@ -399,10 +401,9 @@ impl CoreBotsPage {
             .width(WIDE)
             .disabled(!enabled)
             .on_select(move |index, _, cx| {
-                let value = (index > 0).then(|| picked[index].to_string());
-                let key = key.clone();
+                let value = (index > 0).then(|| picked[index].as_ref());
                 let _ = this.update(cx, |this, cx| {
-                    this.edit(cx, |options| options.set(&key, value.as_deref()))
+                    this.edit(cx, |options| options.set(&key, value))
                 });
             })
     }
@@ -417,16 +418,16 @@ impl CoreBotsPage {
     fn role(&self, role: Role, cx: &mut Context<Self>) -> Group {
         let wardrobe = self.wardrobe();
         let class_key = role.class_key();
-        let class = self.options.get(&class_key).map(str::to_owned);
+        let class = self.options.get(&class_key);
         let mode_key = role.mode_key();
         let mut modes: Vec<SharedString> = self
-            .modes(class.as_deref())
+            .modes(class)
             .into_iter()
             .map(SharedString::from)
             .collect();
-        let mode = self.options.get(&mode_key).unwrap_or("Base").to_owned();
+        let mode = self.options.get(&mode_key).unwrap_or("Base");
         if !modes.iter().any(|known| *known == mode) {
-            modes.push(mode.clone().into());
+            modes.push(mode.into());
         }
         let picked_mode = modes.iter().position(|known| *known == mode);
         let this = cx.weak_entity();
@@ -439,15 +440,12 @@ impl CoreBotsPage {
         )
         .width(NARROW)
         .disabled(class.is_none())
-        .on_select({
-            let mode_key = mode_key.clone();
-            move |index, _, cx| {
-                let mode = mode_choices[index].to_string();
-                let key = mode_key.clone();
-                let _ = this.update(cx, |this, cx| {
-                    this.edit(cx, |options| options.set(&key, Some(&mode)))
-                });
-            }
+        .on_select(move |index, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.edit(cx, |options| {
+                    options.set(&mode_key, Some(&mode_choices[index]))
+                })
+            });
         });
         let class_select = self.choice(
             format!("{}-class", role.label()),
@@ -480,9 +478,8 @@ impl CoreBotsPage {
                 )
                 .hide_label()
                 .on_toggle(move |on, _, cx| {
-                    let key = gear_on_key.clone();
                     let _ = this.update(cx, |this, cx| {
-                        this.edit(cx, |options| options.set_switch(&key, on))
+                        this.edit(cx, |options| options.set_switch(&gear_on_key, on))
                     });
                 }),
             );
@@ -559,6 +556,7 @@ impl Render for CoreBotsPage {
         let inventory = match &self.wardrobe {
             Reading::Waiting { .. } => Some("Reading your inventory…"),
             Reading::Done(Some(_)) => None,
+            Reading::Failed => Some("Couldn't read your inventory. Reopen CoreBots to try again."),
             Reading::Done(None) => Some("Log in to pick classes and gear from your inventory."),
         };
         groups.push(
@@ -681,6 +679,25 @@ mod tests {
             input.read_with(&cx, |input, _| input.text().to_string()),
             "900"
         );
+    }
+
+    #[gpui::test]
+    fn overflowing_action_delay_is_invalid_before_submit(cx: &mut gpui::TestAppContext) {
+        let (file, page, mut cx) = page("core-bots-delay", cx);
+        fs::write(&file, "ActionDelayNr: 700\n").unwrap();
+        open(&page, &mut cx);
+        cx.simulate_accessibility_activation();
+        let invalid = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+                .contains("Invalid value")
+        };
+        type_delay(&page, "3000000000", &mut cx);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "ActionDelayNr: 700\n");
+        assert!(invalid(&mut cx));
+        type_delay(&page, "850", &mut cx);
+        assert!(!invalid(&mut cx));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "ActionDelayNr: 850\n");
     }
 
     #[gpui::test]
