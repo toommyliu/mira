@@ -195,6 +195,7 @@ fn loader_callbacks() {
         game.check_house_item_stacks();
         game.check_padded_names();
         game.check_available_monsters();
+        game.check_enhanced_items();
     });
     with_game(&root, |game, _| {
         game.check_sparse_monsters();
@@ -988,6 +989,27 @@ impl Callbacks<'_> {
             assert_eq!(held("gem", 4, false), false);
             assert_eq!(held("gem", 4, true), false);
         }
+    }
+
+    fn check_enhanced_items(&self) {
+        let gear = |id: i32, slot: &str, level: i32, proc_id: i32| json!({"ItemID":id, "sES":slot, "EnhID":1, "EnhLvl":level, "EnhPatternID":9, "ProcID":proc_id});
+        self.set(
+            "world.myAvatar.items",
+            json!([
+                gear(1, "Weapon", 80, 0),
+                gear(2, "Weapon", 100, 0),
+                gear(3, "he", 100, 0),
+                gear(4, "Weapon", 110, 2),
+            ]),
+        );
+        let best = |wanted: Json| self.call("inventory.bestEnhancedItem", json!([wanted]));
+        let lucky = json!({"patternId":9, "procId":0});
+        assert_eq!(best(json!({"Weapon":lucky, "he":lucky})), 2.0);
+        assert_eq!(best(json!({"he":lucky})), 3.0);
+        assert_eq!(best(json!({"Weapon":{"patternId":9,"procId":2}})), 4.0);
+        assert_eq!(best(json!({"he":{"patternId":25,"procId":0}})), 0.0);
+        self.set("world.myAvatar.items.1.EnhID", json!("1"));
+        assert_eq!(best(json!({"Weapon":lucky})), 1.0);
     }
 
     fn check_inventory(&self) {

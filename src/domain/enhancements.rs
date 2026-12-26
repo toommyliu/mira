@@ -21,14 +21,17 @@ pub(crate) enum Slot {
 }
 
 impl Slot {
+    pub(super) const EQUIPMENT: [(&'static str, Self); 4] = [
+        ("Weapon", Self::Weapon),
+        ("ar", Self::Class),
+        ("he", Self::Helm),
+        ("ba", Self::Cape),
+    ];
+
     pub(super) fn of(equipment_slot: &str) -> Option<Self> {
-        match equipment_slot {
-            "Weapon" => Some(Slot::Weapon),
-            "ar" => Some(Slot::Class),
-            "he" => Some(Slot::Helm),
-            "ba" => Some(Slot::Cape),
-            _ => None,
-        }
+        Self::EQUIPMENT
+            .into_iter()
+            .find_map(|(key, slot)| (key == equipment_slot).then_some(slot))
     }
 }
 
