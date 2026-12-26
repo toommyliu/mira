@@ -13,6 +13,7 @@ const contentTypes: Record<string, { type: string; compress: boolean }> = {
   ".css": { type: "text/css; charset=utf-8", compress: true },
   ".svg": { type: "image/svg+xml", compress: true },
   ".json": { type: "application/json", compress: true },
+  ".webmanifest": { type: "application/manifest+json", compress: true },
   ".woff2": { type: "font/woff2", compress: false },
   ".png": { type: "image/png", compress: false },
 };

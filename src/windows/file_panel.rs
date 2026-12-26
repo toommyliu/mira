@@ -114,7 +114,7 @@ fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
     unsafe { handle.ns_view.cast::<NSView>().as_ref() }.window()
 }
 
-// macOS 15 can append part of the extension again when saving, turning `a.json` into `a.json.j`.
+// Since macOS 15 the save panel can append part of the extension again, turning `a.json` into `a.json.j`.
 fn without_doubled_extension(mut path: PathBuf) -> PathBuf {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return path;

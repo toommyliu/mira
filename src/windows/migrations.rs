@@ -169,9 +169,9 @@ impl MigrationWindow {
                             cx.listener(|view, _, _, cx| view.choose(Choice::Continue, cx)),
                         ))
                         .child(
-                            Button::new("retry", "Retry")
+                            Button::new("retry", "Try again")
                                 .variant(Variant::Primary)
-                                .tooltip(crate::schedules::RECOVERY_WARNING)
+                                .when_some(crate::schedules::missed_runs(cx), Button::tooltip)
                                 .on_click(
                                     cx.listener(|view, _, _, cx| view.choose(Choice::Retry, cx)),
                                 ),
@@ -243,22 +243,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-
-    fn press(cx: &mut VisualTestContext, keys: &'static str) {
-        for key in keys.split(' ') {
-            cx.simulate_keystrokes(key);
-            cx.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
-            });
-            cx.run_until_parked();
-        }
-    }
-
-    fn screen(cx: &mut VisualTestContext) -> String {
-        cx.run_until_parked();
-        cx.update(|window, _| window.debug_a11y_tree_json())
-            .unwrap()
-    }
+    use crate::test_support::{press, screen};
 
     fn progress(completed: usize) -> State {
         State::Working {

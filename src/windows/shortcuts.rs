@@ -3,6 +3,7 @@ use mira_ui::{components::format_keystroke, keyboard};
 
 use super::{
     LoadScript, OpenCombatProfiles, OpenManager, OpenTool, ToggleGrid, ToggleSidebar, Tool,
+    client::ToggleTabMenu,
     game_bar::{
         GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
         ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
@@ -73,6 +74,7 @@ impl Shortcut {
             | Shortcut::Jump
             | Shortcut::Sidebar
             | Shortcut::GridView
+            | Shortcut::TabMenu
             | Shortcut::Redact => Category::Game,
             Shortcut::OptionsMenu
             | Shortcut::MinimalRendering
@@ -91,7 +93,7 @@ impl Shortcut {
         }
         match self {
             Shortcut::LoadScript => "Load script",
-            Shortcut::StartStopScript => "Start/stop script",
+            Shortcut::StartStopScript => "Run or stop script",
             Shortcut::AutoAttack => "Auto attack",
             Shortcut::Bank => "Bank",
             Shortcut::Jump => "Jump",
@@ -100,6 +102,7 @@ impl Shortcut {
             Shortcut::InterfaceOnlyRendering => "Interface-only rendering",
             Shortcut::Sidebar => "Sidebar",
             Shortcut::GridView => "Grid view",
+            Shortcut::TabMenu => "Tab menu",
             Shortcut::Redact => "Redact",
             Shortcut::Manager => "Manager",
             Shortcut::CombatProfiles => "Combat profiles",
@@ -125,6 +128,7 @@ impl Shortcut {
             Shortcut::InterfaceOnlyRendering => Box::new(ToggleInterfaceRendering),
             Shortcut::Sidebar => Box::new(ToggleSidebar),
             Shortcut::GridView => Box::new(ToggleGrid),
+            Shortcut::TabMenu => Box::new(ToggleTabMenu),
             Shortcut::Redact => Box::new(ToggleRedact),
             Shortcut::Manager => Box::new(OpenManager),
             Shortcut::CombatProfiles => Box::new(OpenCombatProfiles),
@@ -212,11 +216,8 @@ mod tests {
 
     #[gpui::test]
     fn saved_shortcuts_replace_the_defaults_they_override(cx: &mut gpui::TestAppContext) {
-        let path = std::env::temp_dir().join(format!(
-            "mira-shortcuts-{}-{:?}.json",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
         std::fs::write(
             &path,
             r#"{"appearance":"light","shortcuts":{"follower":"cmd-shift-f","packets":"cmd-shift-k","bank":null,"jump":"cmd-c","interfaceOnlyRendering":"cmd-i"}}"#,
@@ -266,6 +267,5 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["appearance"], "light");
         assert!(saved["shortcuts"].get("follower").is_none());
-        std::fs::remove_file(path).unwrap();
     }
 }

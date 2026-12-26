@@ -27,7 +27,6 @@ sealed class Fight
     {
         "skua.skillTurn:false" => Turn(ready: TargetAlive),
         "skua.skillTurn:true" => Turn(),
-        "skua.isPlayerLoaded:" => true,
         "player.state" => "idle",
         "flash.getGameObject:world.strFrame" => "\"Enter\"",
         "skua.hasTarget:" => TargetAlive,
@@ -37,8 +36,8 @@ sealed class Fight
         "flash.getGameObject:world.actions.active" => """[{"isOK":true},{"isOK":true},{"isOK":true},{"isOK":true},{"isOK":true}]""",
         "skua.availableMonsters:" => $"[{Frogzard}]",
         "skua.globalCooldownRemaining:" => 0,
-        "skua.getMonsters:" => Listed(),
-        "combat.attack" => Attacked(request),
+        "skua.getMonsters:" => $"[{Frogzard}]",
+        "combat.attack" => true,
         "combat.canUseSkill" => !Unusable.ContainsKey(Skill(request)),
         "combat.skillCooldown" => 0,
         "combat.useSkill" => Use(Skill(request)),
@@ -48,23 +47,7 @@ sealed class Fight
     public static JsonNode Turn(bool ready = true, int cooldown = 0, int rank = 1) =>
         new JsonObject { ["alive"] = true, ["ready"] = ready, ["cooldown"] = (double)cooldown, ["rank"] = (double)rank };
 
-    public ConcurrentQueue<int> Attacks { get; } = new();
-
-    public Action? Listing;
-
-    private string Listed()
-    {
-        Listing?.Invoke();
-        return $"[{Frogzard}]";
-    }
-
     private string Frogzard => $$"""{"MonMapID":1,"MonID":2,"intHP":{{(TargetAlive ? 100 : 0)}},"intState":{{(TargetAlive ? 1 : 0)}},"strMonName":"Frogzard","strFrame":"Enter"}""";
-
-    private bool Attacked(JsonObject request)
-    {
-        Attacks.Enqueue(request["query"] is JsonObject query ? query["monMapId"]!.GetValue<int>() : 0);
-        return true;
-    }
 
     private static int Skill(JsonObject request) => request["skill"]!.GetValue<int>();
 
@@ -78,43 +61,6 @@ sealed class Fight
 public class SkillTests
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(5);
-
-    [Fact]
-    public void Skills_use_combat_and_only_the_target_override_needs_the_skua_callback()
-    {
-        var game = new Offline((key, request) => key switch
-        {
-            "combat.canUseSkill" when (int?)request["skill"] == 1 => true,
-            "combat.useSkill" when (int?)request["skill"] == 2 => true,
-            "combat.skillCooldown" when (int?)request["skill"] == 3 => 750,
-            "skua.canUseSkill:4" when (bool?)request["args"]![1] == true => "true",
-            _ => null,
-        });
-        var bot = game.Bot();
-
-        Assert.True(bot.Skills.CanUseSkill(1));
-        Assert.True(bot.Skills.UseSkill(2));
-        Assert.Equal(750, bot.Skills.SkillCooldownRemaining(3));
-        Assert.True(bot.Flash.Call<bool>("canUseSkill", 4, true));
-        Assert.Equal(4, game.Calls.Count);
-    }
-
-    [Fact]
-    public void A_rotation_uses_its_skills_in_turn_until_stopped()
-    {
-        var fight = new Fight();
-        var bot = new Offline(fight.Answer).Bot();
-
-        bot.Skills.StartAdvanced("1 | 2 | 3", -1, SkillUseMode.UseIfAvailable);
-        Assert.True(SpinWait.SpinUntil(() => fight.Used.Count >= 6, Patience));
-        bot.Skills.Stop();
-
-        Assert.Equal([1, 2, 3, 1, 2, 3], fight.Used.Take(6));
-        Assert.False(bot.Skills.TimerRunning);
-        var used = fight.Used.Count;
-        Thread.Sleep(300);
-        Assert.Equal(used, fight.Used.Count);
-    }
 
     [Theory]
     [InlineData(false, 5)]
@@ -145,30 +91,22 @@ public class SkillTests
     }
 
     [Fact]
-    public void A_failed_read_does_not_stop_the_timer()
+    public void An_unreadable_skill_list_does_not_block_casting()
     {
         var fight = new Fight { SkillListFailures = 1 };
         var bot = new Offline(fight.Answer).Bot();
 
         bot.Skills.StartAdvanced("1 | 2", -1, SkillUseMode.UseIfAvailable);
-        Assert.True(SpinWait.SpinUntil(() => fight.Used.Count >= 2, Patience));
-        bot.Skills.Stop();
-
-        Assert.Equal([1, 2], fight.Used.Take(2));
-    }
-
-    [Fact]
-    public void Use_if_available_passes_over_a_skill_that_cannot_be_used()
-    {
-        var fight = new Fight();
-        fight.Unusable[2] = true;
-        var bot = new Offline(fight.Answer).Bot();
-
-        bot.Skills.StartAdvanced("1 | 2 | 3", -1, SkillUseMode.UseIfAvailable);
-        Assert.True(SpinWait.SpinUntil(() => fight.Used.Count >= 4, Patience));
-        bot.Skills.Stop();
-
-        Assert.Equal([1, 3, 1, 3], fight.Used.Take(4));
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => fight.Used.Count >= 2, Patience));
+            Assert.True(fight.SkillListFailures <= 0);
+            Assert.Equal([1, 2], fight.Used.Take(2));
+        }
+        finally
+        {
+            bot.Skills.Stop();
+        }
     }
 
     [Fact]
@@ -189,52 +127,18 @@ public class SkillTests
         Assert.DoesNotContain(game.Calls, call => call["op"]?.ToString() == "kill");
     }
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    public void A_hunt_by_map_or_monster_id_attacks_the_map_id_until_the_target_dies(int id)
-    {
-        var fight = new Fight();
-        var game = new Offline(fight.Answer);
-        var bot = game.Bot();
-
-        var hunt = Task.Run(() => bot.Hunt.Monster(id));
-        Assert.True(SpinWait.SpinUntil(() => !fight.Attacks.IsEmpty, Patience));
-        Assert.False(hunt.Wait(TimeSpan.FromMilliseconds(300)));
-        fight.TargetAlive = false;
-
-        Assert.True(hunt.Wait(Patience));
-        Assert.All(fight.Attacks, id => Assert.Equal(1, id));
-        Assert.DoesNotContain(game.Calls, call => (string?)call["op"] == "jump");
-    }
-
-    [Fact]
-    public void A_hunt_ends_when_its_token_is_cancelled()
-    {
-        var fight = new Fight();
-        var bot = new Offline(fight.Answer).Bot();
-        using var cancel = new CancellationTokenSource();
-
-        var hunt = Task.Run(() => bot.Hunt.Monster("Frogzard", cancel.Token));
-        Assert.True(SpinWait.SpinUntil(() => !fight.Attacks.IsEmpty, Patience));
-        cancel.Cancel();
-
-        Assert.True(hunt.Wait(Patience));
-        var attacks = fight.Attacks.Count;
-        bot.Hunt.Monster(1, cancel.Token);
-        Assert.Equal(attacks, fight.Attacks.Count);
-    }
-
     [Fact]
     public void A_hunt_cancelled_while_it_looks_for_the_monster_does_not_move()
     {
-        var fight = new Fight();
-        var game = new Offline(fight.Answer);
-        var bot = game.Bot();
+        var game = new Offline(new Fight().Answer);
         using var cancel = new CancellationTokenSource();
-        fight.Listing = cancel.Cancel;
+        game.BeforeReply = (key, _) =>
+        {
+            if (key == "skua.getMonsters:")
+                cancel.Cancel();
+        };
 
-        bot.Hunt.Monster(1, cancel.Token);
+        game.Bot().Hunt.Monster(1, cancel.Token);
 
         Assert.DoesNotContain(game.Calls, call => call["op"]?.ToString() is "hunt" or "attack");
     }

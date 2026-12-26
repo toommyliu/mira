@@ -120,7 +120,8 @@ document.addEventListener(
     if (trigger === null) return;
     const box = trigger.getBoundingClientRect();
     menu.style.top = `${box.bottom + MENU_OFFSET}px`;
-    menu.style.right = `${document.documentElement.clientWidth - box.right}px`;
+    if (trigger.closest(".bar-start")) menu.style.left = `${box.left}px`;
+    else menu.style.right = `${document.documentElement.clientWidth - box.right}px`;
   },
   true,
 );

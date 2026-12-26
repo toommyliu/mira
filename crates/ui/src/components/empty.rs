@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -52,13 +52,7 @@ impl RenderOnce for Empty {
                     .id("empty-title")
                     .role(gpui::Role::Status)
                     .aria_label(self.title.clone())
-                    .map(|title| {
-                        if self.compact {
-                            title.text_body(typography).font_weight(FontWeight::MEDIUM)
-                        } else {
-                            title.text_title(typography)
-                        }
-                    })
+                    .text_title(typography)
                     .text_color(theme.foreground)
                     .child(self.title),
             )
@@ -66,8 +60,7 @@ impl RenderOnce for Empty {
                 div()
                     .max_w(px(320.0))
                     .text_center()
-                    .text_size(typography.body)
-                    .line_height(typography.body_line)
+                    .text_body(typography)
                     .text_color(theme.muted_foreground)
                     .child(self.body),
             )

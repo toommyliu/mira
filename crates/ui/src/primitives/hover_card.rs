@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
+    AnyElement, App, Div, ElementId, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledText, TextRun, Window, canvas, div,
+    StatefulInteractiveElement as _, Styled as _, StyledText, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -15,7 +15,7 @@ use super::{
     button::{Size, Variant},
     icon, tooltip,
 };
-use crate::Tone;
+use crate::{StyledExt as _, Tone, text_width};
 
 enum Value {
     Text(SharedString, Tone),
@@ -183,43 +183,33 @@ pub(super) fn popup(card: Card, theme: &crate::Theme, window: &Window) -> gpui::
         .rows
         .iter()
         .map(|(label, _)| {
-            let run = TextRun {
-                len: label.len(),
-                font: gpui::font(theme.font_family.clone()),
-                color: Hsla::default(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            window
-                .text_system()
-                .shape_line(label.clone(), typography.secondary, &[run], None)
-                .width
+            text_width(
+                label,
+                typography.secondary,
+                FontWeight::NORMAL,
+                window,
+                theme,
+            )
         })
         .fold(LABEL_MIN, Pixels::max)
         .min((super::popover::POPOVER_WIDTH - inset * 2.0) / 2.0)
         .ceil();
     let width = if card.fit {
-        let line = |text: &SharedString, size: Pixels, weight: FontWeight| {
-            let run = TextRun {
-                len: text.len(),
-                font: gpui::Font {
-                    weight,
-                    ..gpui::font(theme.font_family.clone())
-                },
-                color: Hsla::default(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            window
-                .text_system()
-                .shape_line(text.clone(), size, &[run], None)
-                .width
-        };
-        let title = line(&card.title, typography.body, FontWeight::MEDIUM);
+        let title = text_width(
+            &card.title,
+            typography.body,
+            FontWeight::MEDIUM,
+            window,
+            theme,
+        );
         let body = card.body.as_ref().map_or(Pixels::ZERO, |body| {
-            line(body, typography.secondary, FontWeight::NORMAL)
+            text_width(
+                body,
+                typography.secondary,
+                FontWeight::NORMAL,
+                window,
+                theme,
+            )
         });
         (title.max(body) + inset * 2.0)
             .ceil()
@@ -242,9 +232,7 @@ pub(super) fn popup(card: Card, theme: &crate::Theme, window: &Window) -> gpui::
             div()
                 .mb(layout.space(0.5))
                 .line_clamp(2)
-                .text_size(typography.body)
-                .line_height(typography.body_line)
-                .font_weight(FontWeight::MEDIUM)
+                .text_title(typography)
                 .text_color(theme.foreground)
                 .child(card.title),
         )
@@ -264,8 +252,7 @@ pub(super) fn popup(card: Card, theme: &crate::Theme, window: &Window) -> gpui::
             div()
                 .flex()
                 .gap(layout.space(3.0))
-                .text_size(typography.secondary)
-                .line_height(typography.secondary_line)
+                .text_caption(typography)
                 .child(
                     div()
                         .flex_none()
@@ -302,8 +289,7 @@ pub(super) fn popup(card: Card, theme: &crate::Theme, window: &Window) -> gpui::
                                 })
                                 .overflow_y_scroll()
                                 .track_scroll(&scroll)
-                                .text_size(typography.secondary)
-                                .line_height(typography.secondary_line)
+                                .text_caption(typography)
                                 .text_color(theme.muted_foreground)
                                 .children(
                                     card.body

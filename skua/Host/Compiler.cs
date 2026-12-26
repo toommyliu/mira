@@ -10,15 +10,17 @@ using Mira.Skua.Protocol;
 
 namespace Mira.Skua;
 
-sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<string, string>? snapshot = null, Action<CSharpCompilation>? inspect = null)
+sealed partial class Compiler(
+    string scripts, string cache, IReadOnlyDictionary<string, string>? snapshot = null, Action<CSharpCompilation>? inspect = null,
+    string[]? packages = null)
 {
     private readonly JsonObject? outputs = snapshot is null ? new() : null;
-    private readonly Files files = new(scripts, snapshot);
+    private readonly Files files = new(scripts, snapshot, packages);
     private readonly Lazy<List<MetadataReference>> references = new(References);
     private Lazy<(Built Build, HashSet<string> Paths)>? snapshotCore;
 
-    private const string Version = "mira-skua-compile-7";
     private const string Include = "//cs_include ";
+    private const string ScriptsFolder = "Scripts/";
     private const string Pruned = ".pruned-";
     private const string Staging = ".tmp-";
     private static readonly TimeSpan Unused = TimeSpan.FromDays(7);
@@ -39,12 +41,12 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
 
     private static readonly CSharpParseOptions Parsing = new(LanguageVersion.Latest);
 
-    public static int Run(string scripts, string cache, string entry, TextWriter? output = null)
+    public static int Run(string scripts, string cache, string entry, TextWriter? output = null, string[]? packages = null)
     {
         JsonObject printed;
         try
         {
-            printed = new JsonObject { ["ok"] = Compile(scripts, cache, entry.Replace('\\', '/')) };
+            printed = new JsonObject { ["ok"] = Compile(scripts, cache, entry.Replace('\\', '/'), packages) };
         }
         catch (Failure failure)
         {
@@ -54,9 +56,9 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
         return 0;
     }
 
-    internal static JsonObject Compile(string scripts, string cache, string entry)
+    internal static JsonObject Compile(string scripts, string cache, string entry, string[]? packages = null)
     {
-        var compiler = new Compiler(scripts, cache);
+        var compiler = new Compiler(scripts, cache, packages: packages);
         var (built, core, _) = compiler.CompileOnly(entry);
         Prune(cache);
         return new JsonObject
@@ -270,7 +272,7 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
                 var digest = SHA256.HashData(bytes);
                 var checksum = Checksum(digest);
                 if (File.ReadAllText(described + ".sha256") == checksum
-                    && JsonNode.Parse(bytes) is JsonObject cached && cached["unread"] is null)
+                    && JsonNode.Parse(bytes) is JsonObject cached)
                 {
                     Record(digest, checksum);
                     return cached;
@@ -302,17 +304,14 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             context.Unload();
         }
         var result = JsonNode.Parse(options)!;
-        if (result["unread"] is null)
-        {
-            var staging = described + ".tmp-" + Guid.NewGuid().ToString("N");
-            File.WriteAllBytes(staging, options);
-            File.Move(staging, described, overwrite: true);
-            var digest = SHA256.HashData(options);
-            var checksum = Checksum(digest);
-            File.WriteAllText(staging, checksum);
-            File.Move(staging, described + ".sha256", overwrite: true);
-            Record(digest, checksum);
-        }
+        var staging = described + ".tmp-" + Guid.NewGuid().ToString("N");
+        File.WriteAllBytes(staging, options);
+        File.Move(staging, described, overwrite: true);
+        var optionsDigest = SHA256.HashData(options);
+        var optionsChecksum = Checksum(optionsDigest);
+        File.WriteAllText(staging, optionsChecksum);
+        File.Move(staging, described + ".sha256", overwrite: true);
+        Record(optionsDigest, optionsChecksum);
         return result;
     }
 
@@ -335,7 +334,6 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string text) => hash.AppendData(Encoding.UTF8.GetBytes(text + "\0"));
-        Add(Version);
         Add(typeof(Compiler).Module.ModuleVersionId.ToString());
         Add(typeof(CSharpCompilation).Module.ModuleVersionId.ToString());
         Add(Environment.GetEnvironmentVariable("MIRA_SKUA_COMPILER_ID") ?? string.Empty);
@@ -363,30 +361,15 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
 
     private sealed record Source(string Path, string Text, string? Target = null);
 
-    private sealed class Files
+    private sealed class Tree(string root)
     {
-        private readonly string root;
-        private readonly IReadOnlyDictionary<string, string>? snapshot;
         private readonly Dictionary<string, string> paths = new(StringComparer.OrdinalIgnoreCase);
-
         private readonly HashSet<string> indexed = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, Source> read = new();
-        public JsonObject Sources { get; } = new();
-        public JsonObject SourceHashes { get; } = new();
 
-        public Files(string root, IReadOnlyDictionary<string, string>? snapshot)
-        {
-            this.root = root;
-            this.snapshot = snapshot;
-            if (snapshot is not null)
-                foreach (var path in snapshot.Keys)
-                    paths.TryAdd(path, path);
-        }
+        public string Root => root;
 
-        private string? Resolve(string relative)
+        public string? Resolve(string relative)
         {
-            if (snapshot is not null)
-                return paths.GetValueOrDefault(relative);
             var directory = string.Empty;
             foreach (var part in relative.Split('/'))
             {
@@ -406,13 +389,50 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             return directory.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
                 && File.Exists(Path.Combine(root, directory)) ? directory : null;
         }
+    }
+
+    private sealed class Files
+    {
+        private readonly string root;
+        private readonly Tree scripts;
+        private readonly Dictionary<string, Tree> packages;
+        private readonly IReadOnlyDictionary<string, string>? snapshot;
+        private readonly Dictionary<string, string> captured = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Source> read = new();
+        public JsonObject Sources { get; } = new();
+        public JsonObject SourceHashes { get; } = new();
+
+        public Files(string root, IReadOnlyDictionary<string, string>? snapshot, string[]? packages)
+        {
+            this.root = root;
+            this.snapshot = snapshot;
+            scripts = new(root);
+            this.packages = (packages ?? []).ToDictionary(
+                name => name, name => new Tree(Path.Combine(Path.GetDirectoryName(root)!, name)), StringComparer.OrdinalIgnoreCase);
+            if (snapshot is not null)
+                foreach (var path in snapshot.Keys)
+                    captured.TryAdd(path, path);
+        }
+
+        private string? Resolve(string relative) =>
+            snapshot is null ? scripts.Resolve(relative) : captured.GetValueOrDefault(relative);
+
+        private string? Packaged(string relative)
+        {
+            if (relative.Split('/', 2) is not [var name, var path] || !packages.TryGetValue(name, out var package))
+                return null;
+            if (package.Resolve(path) is { } found)
+                return Path.Combine(package.Root, found);
+            Sources[Path.Combine(package.Root, path)] = null;
+            return null;
+        }
 
         public Source? Find(string relative)
         {
             var normalized = relative.Trim().Replace('\\', '/');
-            if (normalized.StartsWith("Scripts/", StringComparison.OrdinalIgnoreCase))
-                normalized = normalized["Scripts/".Length..];
-            if (!Path.IsPathRooted(normalized) && Resolve(normalized) is { } actual)
+            if (normalized.StartsWith(ScriptsFolder, StringComparison.OrdinalIgnoreCase))
+                normalized = normalized[ScriptsFolder.Length..];
+            if (!Path.IsPathRooted(normalized) && (Packaged(normalized) ?? Resolve(normalized)) is { } actual)
                 return Read(actual);
             var outside = relative.Trim();
             if (!Path.IsPathRooted(outside))

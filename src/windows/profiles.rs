@@ -1,13 +1,10 @@
-use std::{
-    rc::Rc,
-    sync::{Arc, LazyLock},
-};
+use std::{rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels,
-    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window, actions, div, prelude::FluentBuilder as _, px, size,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window, actions, div, prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
@@ -22,7 +19,7 @@ use mira_ui::{
 };
 
 use super::{
-    client::{CloseSession, bar_separator, bar_title, drag_area, window_bar},
+    client::CloseSession,
     form,
     profile_form::{Form, FormStep, FormTrigger, Item, Rule, Subject},
     single_window::{self, Spec},
@@ -70,7 +67,6 @@ const MILLIS: Numeric = Numeric {
     max: 600_000,
     step: 100,
 };
-static GENERIC_FORM: LazyLock<Form> = LazyLock::new(|| Form::of(&Profile::generic()));
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -260,12 +256,6 @@ enum Text {
     Name(usize),
 }
 
-impl Text {
-    fn millis(self) -> bool {
-        matches!(self, Text::Pause)
-    }
-}
-
 struct Texts {
     inputs: Vec<(Text, Entity<Input>)>,
     _subscriptions: Vec<Subscription>,
@@ -292,6 +282,11 @@ enum Leave {
     Close,
 }
 
+enum Confirmation {
+    Delete,
+    Save(Leave),
+}
+
 struct Editor {
     focus: FocusHandle,
     library: Arc<ProfileLibrary>,
@@ -302,11 +297,7 @@ struct Editor {
     inspector_scroll: ScrollHandle,
     texts: Option<Texts>,
     problem: Option<String>,
-    deleting: bool,
-    delete_title: SharedString,
-    leaving: Option<Leave>,
-    save_title: SharedString,
-    save_description: SharedString,
+    confirmation: Option<Confirmation>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -343,11 +334,7 @@ impl Editor {
             inspector_scroll: ScrollHandle::new(),
             texts: None,
             problem: None,
-            deleting: false,
-            delete_title: SharedString::default(),
-            leaving: None,
-            save_title: SharedString::default(),
-            save_description: SharedString::default(),
+            confirmation: None,
             _subscriptions: subscriptions,
         }
     }
@@ -361,7 +348,7 @@ impl Editor {
     }
 
     fn form(&self) -> &Form {
-        self.draft().map_or(&GENERIC_FORM, |draft| &draft.form)
+        &self.draft().expect("a profile is shown").form
     }
 
     fn form_mut(&mut self) -> Option<&mut Form> {
@@ -370,10 +357,6 @@ impl Editor {
 
     fn changed_draft(&self) -> Option<&Draft> {
         self.draft().filter(|draft| draft.changed(&self.library))
-    }
-
-    fn confirming(&self) -> bool {
-        self.deleting || self.leaving.is_some()
     }
 
     fn show(&mut self, draft: Option<Draft>, window: &mut Window, cx: &mut Context<Self>) {
@@ -399,30 +382,20 @@ impl Editor {
     }
 
     fn ask_delete(&mut self, cx: &mut Context<Self>) {
-        let Some(name) = self.draft().and_then(Draft::saved) else {
-            return;
-        };
-        self.delete_title = format!("Delete \u{201c}{name}\u{201d}?").into();
-        self.deleting = true;
-        cx.notify();
+        if self.draft().and_then(Draft::saved).is_some() {
+            self.confirmation = Some(Confirmation::Delete);
+            cx.notify();
+        }
     }
 
     fn may_leave(&mut self, leave: Leave, cx: &mut Context<Self>) -> Option<Leave> {
-        if self.confirming() {
+        if self.confirmation.is_some() {
             return None;
         }
-        let Some(draft) = self.changed_draft() else {
+        if self.changed_draft().is_none() {
             return Some(leave);
-        };
-        let undo = if draft.saved().is_some() {
-            "Revert"
-        } else {
-            "Discard"
-        };
-        self.save_title = format!("Save changes to \u{201c}{}\u{201d}?", draft.label()).into();
-        self.save_description =
-            format!("To leave without saving, cancel and choose {undo}.").into();
-        self.leaving = Some(leave);
+        }
+        self.confirmation = Some(Confirmation::Save(leave));
         cx.notify();
         None
     }
@@ -444,14 +417,60 @@ impl Editor {
         }
     }
 
-    fn leave_after_saving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(leave) = self.leaving.take() else {
-            return;
-        };
-        match self.save_draft(cx) {
-            Ok(()) => self.go(leave, window, cx),
-            Err(blocked) => self.show_blocked(blocked, window, cx),
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.confirmation.take() {
+            Some(Confirmation::Delete) => self.delete(window, cx),
+            Some(Confirmation::Save(leave)) => match self.save_draft(cx) {
+                Ok(()) => self.go(leave, window, cx),
+                Err(blocked) => self.show_blocked(blocked, window, cx),
+            },
+            None => {}
         }
+    }
+
+    fn confirmation(&self, cx: &mut Context<Self>) -> Dialog {
+        let id = "profile-confirmation";
+        let (Some(confirmation), Some(draft)) = (&self.confirmation, self.draft()) else {
+            return Dialog::new(id, false, "");
+        };
+        let this = cx.weak_entity();
+        let cancel = move |_: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                this.confirmation = None;
+                cx.notify();
+            });
+        };
+        let keep = cancel.clone();
+        let accept = cx.listener(|this, _, window, cx| this.confirm(window, cx));
+        let dialog = match confirmation {
+            Confirmation::Delete => {
+                let name = draft.saved().unwrap_or_default();
+                Dialog::new(id, true, format!("Delete “{name}”?"))
+                    .description("Tabs whose auto attack uses it switch to Generic. Scripts that name it will stop with an error.")
+                    .action(Button::new("keep-profile", "Keep").on_click(move |_, w, cx| keep(w, cx)))
+                    .action(Button::new("confirm-delete", "Delete").variant(Variant::Danger).on_click(accept))
+            }
+            Confirmation::Save(_) => {
+                let undo = if draft.saved().is_some() {
+                    "Revert"
+                } else {
+                    "Discard"
+                };
+                Dialog::new(id, true, format!("Save changes to “{}”?", draft.label()))
+                    .description(format!(
+                        "To leave without saving, cancel and choose {undo}."
+                    ))
+                    .action(
+                        Button::new("keep-editing", "Cancel").on_click(move |_, w, cx| keep(w, cx)),
+                    )
+                    .default_action(
+                        Button::new("save-and-leave", "Save")
+                            .variant(Variant::Primary)
+                            .on_click(accept),
+                    )
+            }
+        };
+        dialog.alert().on_close(cancel)
     }
 
     fn select_item(&mut self, item: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
@@ -536,7 +555,7 @@ impl Editor {
             .map(|(field, label, text)| {
                 let input = cx.new(|cx| {
                     let mut input = Input::new(label, cx);
-                    if field.millis() {
+                    if field == Text::Pause {
                         input = input.numeric(MILLIS);
                     }
                     if let Text::Name(_) | Text::Value(_) = field {
@@ -822,7 +841,6 @@ impl Editor {
     }
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.deleting = false;
         let Some(saved) = self.draft().and_then(Draft::saved).map(str::to_owned) else {
             return;
         };
@@ -862,7 +880,7 @@ impl Editor {
     }
 
     fn save_draft(&mut self, cx: &mut Context<Self>) -> Result<(), Blocked> {
-        let Some(draft) = &self.draft else {
+        let Some(draft) = &mut self.draft else {
             return Ok(());
         };
         let name =
@@ -874,10 +892,8 @@ impl Editor {
         combat_profiles::save(draft.saved(), name.clone(), profile, cx)
             .map_err(|error| Blocked::Write(format!("Couldn't save the profile: {error}")))?;
         self.library = combat_profiles::library(cx);
-        if let Some(draft) = &mut self.draft {
-            draft.origin = Origin::Saved(name.clone());
-            draft.name.clone_from(&name);
-        }
+        draft.origin = Origin::Saved(name.clone());
+        draft.name.clone_from(&name);
         if self.name.read(cx).text() != name {
             self.name.update(cx, |input, cx| input.set_text(name, cx));
         }
@@ -1159,15 +1175,11 @@ impl Editor {
                     .min_w_0()
                     .justify_end()
                     .children(status.map(|(text, color)| {
-                        div()
-                            .id("profile-status")
-                            .role(Role::Status)
-                            .aria_label(text.clone())
+                        super::inputs_form::status_text("profile-status", text)
                             .min_w_0()
                             .truncate()
                             .text_body(typography)
                             .text_color(color)
-                            .child(text)
                     })),
             )
             .children(revert)
@@ -1224,7 +1236,7 @@ impl Editor {
                 .h(layout.control)
                 .justify_between()
                 .gap(layout.space(2.0))
-                .child(heading(item_title(item)))
+                .child(form::row_label(item_title(item), true))
                 .child(
                     h_flex()
                         .gap(layout.space(0.5))
@@ -1264,9 +1276,7 @@ impl Editor {
                     "Casts once, as soon as the skill is ready. Gives up if that takes more than 3 seconds.",
                 )),
             Item::Step(lane, index) => {
-                let Some(step) = self.form().lane(lane).get(index) else {
-                    return pane;
-                };
+                let step = &self.form().lane(lane)[index];
                 let mut pane = pane.child(form::row(layout, "Skill", true, skills));
                 if lane == Lane::Rotation {
                     let chosen = match step.on_cooldown {
@@ -1321,7 +1331,7 @@ impl Editor {
                     layout,
                     "Pause after",
                     true,
-                    millis_input(theme, texts, Text::Pause),
+                    millis_input(theme, texts),
                 ))
                 .child(
                     v_flex()
@@ -1331,7 +1341,7 @@ impl Editor {
                                 .flex_none()
                                 .h(layout.control)
                                 .justify_between()
-                                .child(heading("Conditions".into()))
+                                .child(form::row_label("Conditions", true))
                                 .child(
                                     DropdownMenu::new("add-rule")
                                         .align(Align::End)
@@ -1416,14 +1426,6 @@ fn item_title(item: Item) -> SharedString {
     .into()
 }
 
-fn heading(text: SharedString) -> Div {
-    div()
-        .min_w_0()
-        .truncate()
-        .font_weight(FontWeight::MEDIUM)
-        .child(text)
-}
-
 fn row_note(theme: &Theme, text: impl Into<SharedString>) -> Div {
     let layout = theme.layout;
     form::note(text, true, theme)
@@ -1431,10 +1433,10 @@ fn row_note(theme: &Theme, text: impl Into<SharedString>) -> Div {
         .mt(layout.space(-1.5))
 }
 
-fn millis_input(theme: &Theme, texts: &Texts, text: Text) -> impl IntoElement + use<> {
+fn millis_input(theme: &Theme, texts: &Texts) -> impl IntoElement + use<> {
     h_flex()
         .gap(theme.space(1.5))
-        .child(div().w(MILLIS_WIDTH).children(texts.get(text)))
+        .child(div().w(MILLIS_WIDTH).children(texts.get(Text::Pause)))
         .child(div().text_color(theme.muted_foreground).child("ms"))
 }
 
@@ -1634,12 +1636,7 @@ impl Render for Editor {
         };
         let profiles = self.profile_menu(&theme, cx);
         let footer = self.footer(&theme, cx);
-        let bar = window_bar(window, cx)
-            .child(bar_title("Combat profiles", cx))
-            .when_some(profiles, |bar, profiles| {
-                bar.child(bar_separator(cx)).child(profiles)
-            })
-            .child(drag_area().flex_1());
+        let bar = super::shown_tab::title_bar("Combat profiles", profiles, window, cx);
         div()
             .flex()
             .flex_col()
@@ -1649,7 +1646,7 @@ impl Render for Editor {
             .id("combat-profiles")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SaveProfile, window, cx| {
-                if !this.confirming() {
+                if this.confirmation.is_none() {
                     this.save(window, cx);
                 }
             }))
@@ -1665,60 +1662,7 @@ impl Render for Editor {
             .children(super::settings::save_warning(cx))
             .child(body)
             .children(footer)
-            .child(
-                Dialog::new("delete-profile", self.deleting, self.delete_title.clone())
-                .alert()
-                .description(
-                    "Tabs whose auto attack uses it switch to Generic. Scripts that name it will stop with an error.",
-                )
-                .action(Button::new("keep-profile", "Keep").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.deleting = false;
-                        cx.notify();
-                    },
-                )))
-                .action(
-                    Button::new("confirm-delete", "Delete")
-                        .variant(Variant::Danger)
-                        .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
-                )
-                .on_close({
-                    let this = cx.weak_entity();
-                    move |_, cx| {
-                        let _ = this.update(cx, |this, cx| {
-                            this.deleting = false;
-                            cx.notify();
-                        });
-                    }
-                }),
-            )
-            .child(
-                Dialog::new("unsaved-profile", self.leaving.is_some(), self.save_title.clone())
-                .alert()
-                .description(self.save_description.clone())
-                .action(Button::new("keep-editing", "Cancel").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.leaving = None;
-                        cx.notify();
-                    },
-                )))
-                .default_action(
-                    Button::new("save-and-leave", "Save")
-                        .variant(Variant::Primary)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.leave_after_saving(window, cx)),
-                        ),
-                )
-                .on_close({
-                    let this = cx.weak_entity();
-                    move |_, cx| {
-                        let _ = this.update(cx, |this, cx| {
-                            this.leaving = None;
-                            cx.notify();
-                        });
-                    }
-                }),
-            )
+            .child(self.confirmation(cx))
     }
 }
 
@@ -1727,6 +1671,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_support::press;
 
     fn library_file(name: &str) -> std::path::PathBuf {
         let mut library = ProfileLibrary::default();
@@ -1766,17 +1711,6 @@ mod tests {
         path
     }
 
-    struct Host(Entity<Editor>);
-
-    impl Render for Host {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .font_family(cx.theme().font_family.clone())
-                .child(self.0.clone())
-        }
-    }
-
     fn snapshot(
         name: &str,
         prepare: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
@@ -1797,7 +1731,7 @@ mod tests {
             editor.update(cx, |editor, cx| prepare(editor, window, cx));
             let root = editor.read(cx).focus.clone();
             window.focus(&root, cx);
-            cx.new(|_| Host(editor))
+            editor
         }) {
             assert!(written.exists(), "{} was not written", written.display());
         }
@@ -1869,35 +1803,22 @@ mod tests {
     ) -> (Entity<Editor>, &'a mut gpui::VisualTestContext) {
         let path = library_file(name);
         let characters = path.with_extension("characters");
+        let settings = path.with_extension("settings");
         cx.update(|cx| {
             mira_ui::init(cx);
             bind_keys(cx);
             combat_profiles::init(path, cx);
             crate::accounts::account_settings::init(characters, cx);
-        });
-        let (editor, cx) = cx.add_window_view(|window, cx| {
-            window.activate_window();
-            let editor = Editor::new(window, cx);
-            window.focus(&editor.focus, cx);
-            editor
+            crate::settings::init(settings, cx);
+            open(None, cx);
         });
         cx.run_until_parked();
+        let window = cx
+            .read(single_window::shown::<Editor>)
+            .expect("combat profiles window open");
+        let editor = window.root(cx).unwrap();
+        let cx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
         (editor, cx)
-    }
-
-    fn press(cx: &mut gpui::VisualTestContext, keys: &'static str) {
-        for key in keys.split(' ') {
-            cx.simulate_keystrokes(key);
-            cx.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
-            });
-            cx.run_until_parked();
-        }
-    }
-
-    fn type_text(cx: &mut gpui::VisualTestContext, text: &str) {
-        cx.simulate_input(text);
-        cx.run_until_parked();
     }
 
     fn click(cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>) {
@@ -1939,7 +1860,7 @@ mod tests {
         assert_eq!(shown(&editor, cx).as_deref(), Some("Ultra speaker"));
         press(cx, "down n enter");
         assert_eq!(shown(&editor, cx).as_deref(), Some(NEW_NAME));
-        type_text(cx, "Boss rush");
+        cx.simulate_input("Boss rush");
         assert_eq!(shown(&editor, cx).as_deref(), Some("Boss rush"));
     }
 
@@ -1956,7 +1877,7 @@ mod tests {
         let actions = cx.debug_bounds("profile-actions").expect("the footer");
         click(cx, actions.origin + gpui::point(px(20.0), px(10.0)));
         assert_eq!(shown(&editor, cx).as_deref(), Some("Farming copy"));
-        type_text(cx, "Grinding");
+        cx.simulate_input("Grinding");
         press(cx, "enter cmd-s");
         assert_eq!(
             saved(cx),
@@ -1983,12 +1904,17 @@ mod tests {
         show(&editor, "Farming", cx);
         add_step(cx);
         let asking = |cx: &mut gpui::VisualTestContext| {
-            editor.read_with(cx, |editor, _| editor.leaving.is_some())
+            editor.read_with(cx, |editor, _| {
+                matches!(editor.confirmation, Some(Confirmation::Save(_)))
+            })
         };
+        cx.update(|window, cx| editor.update(cx, |editor, cx| editor.edit_name(window, cx)));
+        let name = editor.read_with(cx, |editor, cx| editor.name.focus_handle(cx));
         show(&editor, "Ultra speaker", cx);
         assert!(asking(cx));
         press(cx, "escape");
         assert!(!asking(cx));
+        assert!(cx.update(|window, _| name.is_focused(window)));
         show(&editor, "Ultra speaker", cx);
         press(cx, "shift-tab enter");
         assert!(!asking(cx));
@@ -1999,12 +1925,13 @@ mod tests {
         assert!(asking(cx));
         assert!(!editor.update(cx, |editor, cx| editor.may_close(cx)));
         assert_eq!(steps("Farming", cx), 3);
+        let saving = dialog(cx);
+        assert!(saving.contains("Save changes to “Farming”?"));
+        assert!(saving.contains("cancel and choose Revert"));
         press(cx, "enter");
         assert_eq!(shown(&editor, cx).as_deref(), Some("Ultra speaker"));
         assert_eq!(steps("Farming", cx), 4);
-        let fading = dialog(cx);
-        assert!(fading.contains("Save changes to “Farming”?"));
-        assert!(fading.contains("cancel and choose Revert"));
+        assert!(!dialog(cx).contains("Save changes to"));
 
         press(cx, "cmd-n");
         show(&editor, "Farming", cx);
@@ -2017,9 +1944,10 @@ mod tests {
         assert_eq!(shown(&editor, cx).as_deref(), Some("Farming"));
         assert!(!editor.update(cx, |editor, cx| editor.may_close(cx)));
         assert!(!asking(cx));
+        assert!(dialog(cx).contains("Delete “Farming”?"));
         press(cx, "tab enter");
         assert_eq!(shown(&editor, cx).as_deref(), Some("Ultra speaker"));
-        assert!(dialog(cx).contains("Delete “Farming”?"));
+        assert!(!dialog(cx).contains("Delete “"));
     }
 
     #[gpui::test]
@@ -2044,11 +1972,11 @@ mod tests {
         let (editor, cx) = open_editor("new", cx);
         cx.update(|window, cx| editor.update(cx, |editor, cx| editor.new_profile(window, cx)));
         cx.run_until_parked();
-        type_text(cx, "Boss rush");
+        cx.simulate_input("Boss rush");
         assert_eq!(shown(&editor, cx).as_deref(), Some("Boss rush"));
         press(cx, "cmd-s cmd-n");
         assert_eq!(shown(&editor, cx).as_deref(), Some(NEW_NAME));
-        type_text(cx, "Void solo");
+        cx.simulate_input("Void solo");
         press(cx, "cmd-s");
         assert_eq!(
             saved(cx),
@@ -2077,7 +2005,7 @@ mod tests {
         });
         press(cx, "cmd-s");
         assert_eq!(saved(cx), ["Daily boss", "Farming", "Ultra speaker"]);
-        type_text(cx, "Grinding");
+        cx.simulate_input("Grinding");
         press(cx, "cmd-s");
         assert_eq!(saved(cx), ["Daily boss", "Grinding", "Ultra speaker"]);
     }

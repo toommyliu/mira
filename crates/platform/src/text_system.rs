@@ -67,7 +67,6 @@ unsafe extern "C" {
     fn CTFontManagerCreateFontDescriptorsFromData(data: CFDataRef) -> CFArrayRef;
 }
 
-#[cfg(target_os = "macos")]
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {
     static NSFontWeightMedium: CGFloat;
@@ -206,7 +205,6 @@ impl PlatformTextSystem for AppleTextSystem {
                 lock.font_ids_by_font_key[&font_key].as_ref()
             };
 
-            #[cfg(target_os = "macos")]
             let system_medium = font.weight == FontWeight::MEDIUM
                 && matches!(font.family.as_ref(), ".SystemUIFont" | ".AppleSystemUIFont");
             let candidate_properties = candidates
@@ -214,7 +212,6 @@ impl PlatformTextSystem for AppleTextSystem {
                 .map(|font_id| {
                     let face = &lock.fonts[font_id.0];
                     let properties = face.properties();
-                    #[cfg(target_os = "macos")]
                     if system_medium {
                         use core_text::font_descriptor::TraitAccessors;
                         // AppKit's Medium trait is 0.23 on current macOS. font-kit assigns

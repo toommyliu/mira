@@ -24,7 +24,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
-    use crate::packages::archive::tests::scratch;
+    use crate::test_support::scratch;
 
     #[test]
     fn a_saved_token_comes_back_from_a_file_only_the_owner_can_read() {

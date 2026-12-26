@@ -71,7 +71,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness, value},
+        domain::testing::{FakeLoader, packet, readiness, value},
     };
 
     #[derive(Default)]
@@ -334,9 +334,9 @@ mod tests {
     }
 
     fn warning() -> Event {
-        Event::ExtensionResponse {
-            packet: r#"{"type":"json","dataObj":{"cmd":"ct","anims":[{"msg":"The boss prepares a slam!","cInf":"m:7","tInf":"p:1"}]}}"#.into(),
-        }
+        packet(json!({ "cmd": "ct", "anims": [
+            { "msg": "The boss prepares a slam!", "cInf": "m:7", "tInf": "p:1" }
+        ] }))
     }
 
     fn boss_fight() -> Fight {

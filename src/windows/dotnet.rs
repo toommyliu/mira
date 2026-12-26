@@ -20,7 +20,7 @@ use super::{launch_notice::LaunchNotice, notices::Notices};
 use crate::packages::dotnet::{self, RuntimeState};
 
 const CHECK_DELAY: Duration = Duration::from_millis(150);
-const FAILED: &str = "Couldn’t set up .NET for C# scripts";
+const FAILED: &str = "Couldn't set up .NET for C# scripts";
 
 struct DotnetSetupGlobal(Entity<Setup>);
 
@@ -158,7 +158,7 @@ impl Setup {
                         .body(reason.clone())
                         .tone(Tone::Danger)
                         .on_dismiss(move |_, _| dismissed.set(true))
-                        .action("Retry", move |_, cx| setup.update(cx, Setup::retry)),
+                        .action("Try again", move |_, cx| setup.update(cx, Setup::retry)),
                 )
             }
         }
@@ -175,9 +175,9 @@ impl Render for Setup {
                 Alert::new("runtime-failed", Tone::Danger, FAILED)
                     .body(reason.clone())
                     .action(
-                        Button::new("retry-dotnet", "Retry")
+                        Button::new("retry-dotnet", "Try again")
                             .size(Size::Small)
-                            .tooltip("Retry .NET setup without running a script")
+                            .tooltip("Set up .NET again without running a script")
                             .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                     ),
             ),
@@ -329,7 +329,10 @@ mod tests {
     use gpui::{TestAppContext, VisualContext as _, VisualTestContext};
 
     use super::*;
-    use crate::tabs::queue::QueuedJobId;
+    use crate::{
+        tabs::queue::QueuedJobId,
+        test_support::{press, screen},
+    };
 
     struct Host(Option<Notice>);
 
@@ -346,12 +349,6 @@ mod tests {
                 .size_full()
                 .children(self.0.as_ref().and_then(|notice| notice.layer(window, cx)))
         }
-    }
-
-    fn screen(cx: &mut VisualTestContext) -> String {
-        cx.run_until_parked();
-        cx.update(|window, _| window.debug_a11y_tree_json())
-            .unwrap()
     }
 
     fn host(cx: &mut TestAppContext) -> VisualTestContext {
@@ -474,38 +471,33 @@ mod tests {
         assert!(visible.contains("Verifying .NET"));
         assert!(!visible.contains("Downloading"));
         progress.send_replace(RuntimeState::Failed("Offline".into()));
-        assert!(screen(first).contains("Retry"));
+        assert!(screen(first).contains("Try again"));
         let mut first = gpui::VisualTestContext::from_window(first.window_handle(), first);
         let (_, second) = cx.add_window_view(Host::open);
         second.simulate_accessibility_activation();
-        assert!(screen(second).contains("Retry"));
-        assert!(!screen(&mut first).contains("Retry"));
+        assert!(screen(second).contains("Try again"));
+        assert!(!screen(&mut first).contains("Try again"));
 
         second.simulate_keystrokes("f6 escape");
         first.update(|window, _| window.activate_window());
-        assert!(!screen(&mut first).contains("Retry"));
+        assert!(!screen(&mut first).contains("Try again"));
         second.update(|window, _| window.activate_window());
-        assert!(!screen(second).contains("Retry"));
+        assert!(!screen(second).contains("Try again"));
         progress.send_replace(RuntimeState::Checking);
         progress.send_replace(RuntimeState::Failed("Offline".into()));
-        assert!(screen(second).contains("Retry"));
+        assert!(screen(second).contains("Try again"));
 
-        for key in ["f6", "tab", "enter"] {
-            second.simulate_keystrokes(key);
-            second.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
-            });
-        }
+        press(second, "f6 tab enter");
         assert!(screen(second).contains("Checking .NET"));
         progress.send_replace(RuntimeState::Checking);
         progress.send_replace(RuntimeState::Failed("Offline".into()));
         let busy = screen(second);
         assert!(busy.contains("Checking .NET"), "{busy}");
-        assert!(!busy.contains("Retry"));
+        assert!(!busy.contains("Try again"));
         second.executor().advance_clock(Duration::from_secs(1));
         let failed = screen(second);
         assert!(failed.contains("Offline"));
-        assert!(failed.contains("Retry"));
+        assert!(failed.contains("Try again"));
         progress.send_replace(RuntimeState::Ready);
         assert!(!screen(second).contains(".NET"));
     }
