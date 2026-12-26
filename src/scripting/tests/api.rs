@@ -857,7 +857,7 @@ export default function* () {
         ("data/farm/broken.json", "{"),
         ("data/farm/old.json", r#"{"count":2}"#),
     ]);
-    let data = folder.0.join("data");
+    let data = folder.0.path().join("data");
     let root = data.clone();
     let finished = start(
         &folder,

@@ -45,13 +45,11 @@ fn compiled() -> Compiled {
     }
 }
 
-struct Home(PathBuf);
+struct Home(tempfile::TempDir);
 
 impl Home {
     fn new() -> Self {
-        let path = env::temp_dir().join(format!("mira-skua-files-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(tempfile::tempdir().unwrap())
     }
 
     fn in_use(&self) -> bool {
@@ -66,15 +64,9 @@ impl Home {
                 Err(error) => panic!("{error}"),
             }
         };
-        let home = in_use(&self.0);
-        assert_eq!(in_use(&self.0.join("packages/mixed")), home);
+        let home = in_use(self.0.path());
+        assert_eq!(in_use(&self.0.path().join("packages/mixed")), home);
         home
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -107,14 +99,14 @@ fn harness(worker: Arc<Worker>, grace: Duration) -> Harness {
         commands: inbox.clone(),
     };
     let home = Home::new();
-    let packages = home.0.join("packages");
+    let packages = home.0.path().join("packages");
     let entry = packages.join("mixed/test.cs");
     fs::create_dir_all(entry.parent().unwrap()).unwrap();
     fs::write(&entry, "").unwrap();
     Harness {
         session: Session {
             files: Some(Arc::new(
-                SkuaScripts::acquire(&home.0, &packages, &entry).unwrap(),
+                SkuaScripts::acquire(home.0.path(), &packages, &entry).unwrap(),
             )),
             worker,
             channels,
@@ -1431,7 +1423,7 @@ fn external_runs_hold_shared_scripts_during_compile_and_worker_startup() {
     let Some(root) = env::var_os(CHILD).map(PathBuf::from) else {
         let root = Home::new();
         fake_runner(
-            &root.0.join("Resources"),
+            &root.0.path().join("Resources"),
             r#"#!/bin/sh
 MIRA_TEST_PHASE="$1" "$MIRA_TEST_BIN" --exact "$MIRA_TEST_CASE" >/dev/null || exit 1
 [ "$1" = compile ] && [ "$3" = "$MIRA_SKUA_DIR/Scripts" ] || exit 1
@@ -1443,7 +1435,7 @@ echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}
         let name = test.name().unwrap();
         let status = Process::new(&binary)
             .args(["--exact", name])
-            .env(CHILD, &root.0)
+            .env(CHILD, root.0.path())
             .env("MIRA_TEST_BIN", &binary)
             .env("MIRA_TEST_CASE", name)
             .status()
@@ -1514,7 +1506,7 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
     const CHILD: &str = "MIRA_TEST_BUNDLED";
     let Some(root) = env::var_os(CHILD).map(PathBuf::from) else {
         let root = Home::new();
-        let trap = root.0.join("dotnet");
+        let trap = root.0.path().join("dotnet");
         fs::write(
             &trap,
             "#!/bin/sh\n: > \"$MIRA_TEST_BUNDLED/probed\"\nexit 1\n",
@@ -1523,13 +1515,13 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
         fs::set_permissions(&trap, fs::Permissions::from_mode(0o755)).unwrap();
         let status = Process::new(env::current_exe().unwrap())
             .args(["--exact", thread::current().name().unwrap()])
-            .env(CHILD, &root.0)
-            .env("PATH", &root.0)
+            .env(CHILD, root.0.path())
+            .env("PATH", root.0.path())
             .env("SHELL", trap)
             .status()
             .unwrap();
         assert!(status.success());
-        assert!(!root.0.join("probed").exists());
+        assert!(!root.0.path().join("probed").exists());
         return;
     };
 
