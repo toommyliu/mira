@@ -186,6 +186,7 @@ impl Manager {
             Rows {
                 lit: listing.at(menu.lit(&listing)),
                 current: listing.at(form.script_in(menu.slot)),
+                ring: false,
                 checks: true,
                 owners: vec![picker.search.focus_handle(cx)],
                 manager: cx.weak_entity(),

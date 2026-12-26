@@ -278,6 +278,7 @@ pub(super) struct Rows {
     pub(super) listing: Rc<Listing>,
     pub(super) lit: Option<usize>,
     pub(super) current: Option<usize>,
+    pub(super) ring: bool,
     pub(super) checks: bool,
     pub(super) owners: Vec<FocusHandle>,
     pub(super) manager: WeakEntity<Manager>,
@@ -331,6 +332,14 @@ impl Rows {
                     let hover = theme.ghost_hover();
                     option.hover(move |option| option.bg(hover))
                 }
+            })
+            .when(lit && self.ring, |option| {
+                option.child(
+                    theme
+                        .focus_ring(theme.radius.small)
+                        .inset_0()
+                        .rounded(theme.radius.small),
+                )
             })
             .when_some(self.on_point.filter(|_| !lit), |option, point| {
                 let point = answer(point);
@@ -464,6 +473,7 @@ impl Manager {
                 listing,
                 lit: chosen,
                 current: chosen,
+                ring,
                 checks: false,
                 owners: vec![picker.search.focus_handle(cx), picker.focus.clone()],
                 manager: cx.weak_entity(),
@@ -503,8 +513,8 @@ impl Manager {
                             .child(scripts),
                     )
                     .child(list_fade(theme.popover, picker.scrolled()))
-                    .when(ring, |list| {
-                        list.child(theme.ring_around(theme.ring, theme.radius.small, px(0.0)))
+                    .when(ring && chosen.is_none(), |list| {
+                        list.child(theme.focus_ring(theme.radius.small).inset(theme.space(0.5)))
                     })
                     .child(picker.scrollbar()),
             )
