@@ -183,6 +183,7 @@ fn running_out_of_memory_ends_the_run() {
                 }
             }
         }"#,
+        r#"export default function* () { new TextEncoder().encode("水".repeat(5 << 20)); }"#,
         r#"export default function* () { "a".repeat(2_000_000).replace(/(a)+/g, ""); }"#,
     ] {
         let folder = Folder::new(&[("main.js", script)]);
