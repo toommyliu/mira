@@ -125,6 +125,22 @@ public class EventsTests
     }
 
     [Fact]
+    public void Only_the_players_own_death_releases_a_script_pause_without_a_skill_timer()
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?> { ["flash.getGameObjectS:loginInfo.strUsername"] = "\"Hero\"" });
+        var bot = game.Bot();
+        bot.Combat.StopAttacking = true;
+
+        bot.EventSource.Extension(JObject.Parse("""{"params":{"type":"json","dataObj":{"cmd":"ct","p":{"hero":{"intHP":5}}}}}"""));
+        Assert.Empty(game.Calls);
+        bot.EventSource.Extension(JObject.Parse("""{"params":{"type":"json","dataObj":{"cmd":"ct","p":{"other":{"intHP":0}}}}}"""));
+        Assert.True(bot.Combat.StopAttacking);
+        bot.EventSource.Extension(JObject.Parse("""{"params":{"type":"json","dataObj":{"cmd":"ct","p":{"other":{"intHP":0},"hero":{"intHP":0}}}}}"""));
+        Assert.False(bot.Combat.StopAttacking);
+        Assert.Equal(2, game.Calls.Count);
+    }
+
+    [Fact]
     public void Player_death_matches_the_packet_key_in_any_culture()
     {
         var previous = CultureInfo.CurrentCulture;

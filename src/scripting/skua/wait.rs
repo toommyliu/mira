@@ -234,7 +234,7 @@ impl NameOrId {
             .unwrap_or_default()
             .into_iter()
             .filter(|item| match self {
-                Self::Name(name) => item.name.trim() == name,
+                Self::Name(name) => name.trim() == name && domain::same_name(&item.name, name),
                 Self::Id(id) => item.id == *id,
             })
     }
@@ -541,7 +541,7 @@ mod tests {
                 r#"{"QuestID":"12"}"#,
             ),
             (
-                json!({"kind":"itemEquip","query":"Hat"}),
+                json!({"kind":"itemEquip","query":"hAt"}),
                 json!({"cmd":"equipItem"}),
                 "skua.findItemsByName",
                 r#"[{"sName":"Hat","bEquip":0}]"#,
@@ -660,11 +660,11 @@ mod tests {
             (json!({"kind":"itemEquip","query":"Hat"}), false),
             (json!({"kind":"itemEquip","query":5}), false),
             (
-                json!({"kind":"transfer","query":"hat","house":false,"present":true}),
+                json!({"kind":"transfer","query":" Hat ","house":false,"present":true}),
                 false,
             ),
             (
-                json!({"kind":"transfer","query":"Hat","house":false,"present":true}),
+                json!({"kind":"transfer","query":"hat","house":false,"present":true}),
                 true,
             ),
             (

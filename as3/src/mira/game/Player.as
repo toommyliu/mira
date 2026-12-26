@@ -251,22 +251,23 @@ package mira.game {
       return game.world.myAvatar.objData.strGender.toUpperCase();
     }
 
-    internal static function addIdentity(row:Object):void {
+    [BridgeExport]
+    public static function getData():Object {
       var me:Object = Main.Game.world.myAvatar;
-      var data:Object = me ? me.objData : null;
-      if (data && "strUsername" in data) {
-        row.strUsername = data.strUsername;
-        row.guildName = data.guild && "Name" in data.guild ? data.guild.Name : null;
-        row.intLevel = data.intLevel;
-        row.strClassName = data.strClassName;
+      if (!me || !me.objData) {
+        return null;
       }
+
+      var identity:Object = {};
+      addIdentity(identity, me.objData);
+      return identity;
     }
 
-    [BridgeExport]
-    public static function getIdentity():Object {
-      var row:Object = {};
-      addIdentity(row);
-      return row;
+    internal static function addIdentity(row:Object, data:Object):void {
+      row.strUsername = data.strUsername;
+      row.guild = data.guild ? {Name: data.guild.Name} : null;
+      row.intLevel = data.intLevel;
+      row.strClassName = data.strClassName;
     }
 
     [BridgeExport]

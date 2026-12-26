@@ -62,12 +62,23 @@ public sealed class Combat(Game game, Paths paths, Func<IScriptMonster> monsters
     public bool Attack(Monster monster) => Attack(monster.MapID, MonsterIdKind.Spawn);
 
     private bool Attack(int id, MonsterIdKind kind) =>
-        game.Counters.Pause is null && Select(monsters().CurrentAvailableMonsters, id, kind) is { } target && Attack(MonsterQuery.MonMapId(target.MapID), game.Calls);
+        CanAttack(game.Calls) && Select(monsters().CurrentAvailableMonsters, id, kind) is { } target
+            && Attack(MonsterQuery.MonMapId(target.MapID), game.Calls);
 
     public bool Attack(string name) => Attack(MonsterQuery.Name(name), game.Calls);
 
     internal bool Attack(MonsterQuery query, CancellationToken token) =>
-        game.Counters.Pause is null && game.Send(Request.CombatAttack(query), token)?.GetValue<bool>() == true;
+        CanAttack(token) && game.Send(Request.CombatAttack(query), token)?.GetValue<bool>() == true;
+
+    private bool CanAttack(CancellationToken token)
+    {
+        if (game.Counters.Pause is not null)
+            return false;
+        if (attackPause is null)
+            return true;
+        CancelTarget(token);
+        return false;
+    }
 
     public bool AttackPlayer(string name) => game.Send<bool>(Request.CallbackAttackPlayer(name));
 

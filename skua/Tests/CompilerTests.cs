@@ -244,6 +244,20 @@ public class CompilerTests : IDisposable
     }
 
     [Fact]
+    public void Scripts_is_a_real_folder_in_an_entry_path_and_a_prefix_in_an_include()
+    {
+        Directory.CreateDirectory(Path.Combine(home.Scripts, "Scripts"));
+        home.Write("Gold.cs", "public class Other { public void ScriptMain(IScriptInterface bot) {} }");
+        home.Write("Helper.cs", "public class Helper {}");
+        home.Write("Scripts/Gold.cs", """
+            //cs_include Scripts/Helper.cs
+            public class Gold : Helper { public void ScriptMain(IScriptInterface bot) {} }
+            """);
+
+        Assert.Equal("Gold", home.Compile("Scripts/Gold.cs")["class"]!.ToString());
+    }
+
+    [Fact]
     public void Discovery_tracks_the_core_files_it_read_and_the_ones_it_could_not_find()
     {
         var helpers = home.Root.CreateSubdirectory("Helpers");
