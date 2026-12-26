@@ -139,6 +139,23 @@ package {
       }
     }
 
+    public function stockShop():void {
+      var blade:Object = {
+        ItemID: 30, ShopItemID: 31, sName: "Blade", sType: "Sword", iLvl: 50,
+        iCost: 100, bCoins: 0, iQSindex: -1
+      };
+      var me:Object = world.myAvatar;
+      me.objData = {intLevel: 20, intGold: 5000, iBagSlots: 20};
+      me.isItemInInventory = me.isItemInBank = function(id:int):Boolean { return false; };
+      world.shopinfo = {ShopID: 5, sField: "", items: [blade]};
+      world.curRoom = 1;
+      world.coolDown = function(action:String):Boolean { return true; };
+      world.maximumShopBuys = function(item:Object):int { return 1; };
+      sfc.sendXtMessage = record("xt");
+    }
+
+    public function isHouseItem(item:Object):Boolean { return item.sType == "House"; }
+
     public function showDialog(shown:Boolean):void {
       if (shown) addChild(mcConnDetail);
       else removeChild(mcConnDetail);

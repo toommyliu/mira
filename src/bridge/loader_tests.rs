@@ -196,6 +196,9 @@ fn loader_callbacks() {
         game.check_padded_names();
     });
     with_game(&root, |game, _| {
+        game.check_shop_levels();
+    });
+    with_game(&root, |game, _| {
         game.check_sparse_monsters();
         game.check_skua_reads();
         game.check_sparse_drops();
@@ -421,6 +424,22 @@ impl Callbacks<'_> {
                 ["packet", "xml", r#"<msg t="xt"/>"#]
             ])
         );
+    }
+
+    fn check_shop_levels(&self) {
+        self.call("flash.callGameFunction0", json!(["stockShop"]));
+        let blade = json!([{"itemId": 30}]);
+        assert_eq!(self.call("shops.canBuyItem", blade.clone()), true);
+        assert_eq!(self.call("shops.buy", blade.clone()), true);
+        assert_eq!(
+            self.history(),
+            json!([["xt", "zm", "buyItem", [30, 5, 31], "str", 1]])
+        );
+
+        self.set("world.shopinfo.items.0.sType", json!("Enhancement"));
+        assert_eq!(self.call("shops.canEnhance", blade.clone()), false);
+        self.set("world.myAvatar.objData.intLevel", json!(50));
+        assert_eq!(self.call("shops.canEnhance", blade), true);
     }
 
     fn check_player(&self) {

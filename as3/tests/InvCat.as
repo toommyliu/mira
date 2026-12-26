@@ -2,6 +2,7 @@ package {
   public class InvCat {
     public static const MISC_SLOTS:int = 7;
     public static function isHouse(item:Object):Boolean { return item.sType == "House"; }
+    public static function isToken(item:Object):Boolean { return item.TokID > 0 && item.TokQty > 0; }
     public static function poolOf(item:Object):String { return item.sType == "Item" ? "misc" : "bag"; }
     public static function countBag(items:Array):int { return 2; }
     public static function countMisc(items:Array):int { return 3; }
