@@ -1502,7 +1502,9 @@ fn line(entry: &Entry, theme: &Theme) -> ListItem {
                     .w(META)
                     .text_right()
                     .truncate()
-                    .when(entry.here, |meta| meta.text_color(theme.foreground))
+                    .when(entry.drops_from.is_some(), |meta| {
+                        meta.text_color(theme.foreground)
+                    })
                     .child(entry.meta.clone()),
             )
             .child(div().w(ID).text_right().child(entry.id.clone())),
@@ -1554,7 +1556,7 @@ fn record_menu(
 }
 
 fn amount(theme: &Theme, line: &GrabLine) -> (String, Hsla) {
-    let held = line.held.total();
+    let held = line.held.total;
     if line.needed {
         let color = if held >= line.quantity {
             theme.foreground
@@ -1583,7 +1585,7 @@ fn detail(line: &GrabLine) -> Option<String> {
         if let Some(chance) = line.chance {
             parts.push(percent(chance));
         }
-        let held = line.held.total();
+        let held = line.held.total;
         if held > 0 {
             parts.push(format!("{} owned", grouped(held)));
         }
@@ -1863,7 +1865,6 @@ mod tests {
                 facts: Vec::new(),
                 groups: Vec::new(),
                 acts: Vec::new(),
-                here: false,
                 drops_from: None,
                 json: "{}".into(),
             }],
@@ -2110,7 +2111,6 @@ mod tests {
                 })
                 .into(),
             ],
-            here: false,
             drops_from: None,
             json: "{}".into(),
         };
@@ -2239,7 +2239,6 @@ mod tests {
     fn frogzard() -> Entry {
         Entry {
             meta: "Enter".into(),
-            here: true,
             drops_from: Some(crate::domain::world::MonMapId(3)),
             facts: vec![
                 ("MonMapID", "3".into()),
@@ -2336,8 +2335,7 @@ mod tests {
                         GrabLine {
                             needed: true,
                             held: crate::domain::grabber::Holding {
-                                inventory: 3,
-                                temp: 0,
+                                total: 7,
                                 bank: 4,
                                 ..Default::default()
                             },
@@ -2346,9 +2344,7 @@ mod tests {
                         GrabLine {
                             needed: true,
                             held: crate::domain::grabber::Holding {
-                                inventory: 0,
-                                temp: 5,
-                                bank: 0,
+                                total: 5,
                                 ..Default::default()
                             },
                             ..line(2, "Slime Sample", 5)

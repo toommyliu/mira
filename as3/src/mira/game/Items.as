@@ -23,6 +23,40 @@ package mira.game {
       };
     }
 
+    private static function collect(items:Array, wanted:Object, bank:Boolean, rows:Array):void {
+      for each (var item:Object in items) {
+        if (item && wanted[item.ItemID]) {
+          rows.push({
+            itemId: item.ItemID,
+            quantity: ItemLookup.quantity(item),
+            bank: bank,
+            rank: item.sType == "Class" ? Main.Game.getRankFromPoints(int(item.iQty)) : null
+          });
+        }
+      }
+    }
+
+    [BridgeExport]
+    public static function holdings(ids:Array):Array {
+      var rows:Array = [];
+      var avatar:Object = Player.avatar();
+      if (!avatar) {
+        return rows;
+      }
+
+      var wanted:Object = {};
+      for each (var id:int in ids) {
+        wanted[id] = true;
+      }
+      collect(avatar.items, wanted, false, rows);
+      collect(avatar.tempitems, wanted, false, rows);
+      collect(avatar.houseitems, wanted, false, rows);
+      if (Bank.isLoaded()) {
+        collect(Main.Game.world.bankinfo.BankArray, wanted, true, rows);
+      }
+      return rows;
+    }
+
     [BridgeExport]
     public static function held(selector:Object):Object {
       if (!Player.hasAvatar()) {
