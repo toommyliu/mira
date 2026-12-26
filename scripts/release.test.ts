@@ -446,6 +446,114 @@ esac
   );
 });
 
+test("a stable release reuses its squash after a failed build and rejects a different tree", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "mira-squash-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const env = { HOME: repo, PATH: `${repo}:/usr/bin:/bin`, GIT_ALLOW_PROTOCOL: "file" };
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
+  const command = (name: string, body: string) =>
+    writeFileSync(join(repo, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
+  mkdirSync(join(repo, "scripts"));
+  copyFileSync(new URL("release.ts", import.meta.url), join(repo, "scripts/release.ts"));
+  mkdirSync(join(repo, "packages/docs/src/content/docs"), { recursive: true });
+  writeFileSync(join(repo, "packages/docs/src/content/docs/changelog.md"), "## 0.1.2\n");
+  writeFileSync(join(repo, "Cargo.toml"), manifest);
+  writeFileSync(join(repo, "Cargo.lock"), "");
+  writeFileSync(join(repo, "CHANGELOG.md"), "");
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "CI");
+  git("config", "user.email", "ci@example.org");
+  git("remote", "add", "origin", ".");
+  git("add", ".");
+  git("commit", "-qm", "feat: add updates");
+  const tip = git("rev-parse", "HEAD");
+
+  mkdirSync(join(repo, "skua"));
+  writeFileSync(join(repo, "skua/runtime.json"), JSON.stringify({ version: "10.0.16" }));
+  writeFileSync(join(repo, "notes"), "### New\n- Updates are available.\n");
+  // Keep the formatted changelog identical if a retry crosses midnight UTC.
+  command("pnpm", 'echo "## 0.1.3" > "$3"');
+  command("cargo", "exit 0");
+  command("scripts/package-app", 'git log -1 --format="build %H" >> actions; exit 1');
+  command(
+    "git",
+    `
+    if [ "$*" = "remote -v" ]; then echo 'origin https://github.com/toommyliu/mira.git'
+    else exec /usr/bin/git "$@"; fi
+  `,
+  );
+  command(
+    "gh",
+    `
+    for field do
+      case "$field" in
+        base=*) base=\${field#base=} ;;
+        head=*) head=\${field#head=} ;;
+        sha=*) sha=\${field#sha=} ;;
+        commit_title=*) title=\${field#commit_title=} ;;
+      esac
+    done
+    case "$*" in
+      "api repos/toommyliu/mira --jq .default_branch") echo main ;;
+      "api repos/toommyliu/mira/releases/latest "*) exit 0 ;;
+      "release view "*) echo 'release not found' >&2; exit 1 ;;
+      "api repos/toommyliu/mira/pulls?base="*) if [ -f pull ]; then cat pull; else echo '[]'; fi ;;
+      "api -X POST repos/toommyliu/mira/pulls "*)
+        echo create >> actions
+        test "$(git rev-parse "refs/heads/$base")" = "$TIP"
+        test "$(git rev-parse "refs/heads/$head")" = "$(git rev-parse HEAD)"
+        echo "$base" > base
+        echo 42 ;;
+      "api -X PUT repos/toommyliu/mira/pulls/42/merge "*"merge_method=squash "*)
+        echo squash >> actions
+        test "$sha" = "$(git rev-parse HEAD)"
+        tree=$(git rev-parse "$sha^{tree}")
+        if [ "$WRONG_TREE" = true ]; then tree=$(git rev-parse main^{tree}); fi
+        merged=$(git commit-tree "$tree" -p "$TIP" -m "$title")
+        git update-ref "refs/heads/$(cat base)" "$merged" "$TIP"
+        printf '[{"number":42,"head":"%s","sha":"%s"}]' "$sha" "$merged" > pull
+        echo "$merged" ;;
+      "api -X POST graphql "*) echo "verify $sha" >> actions; echo true ;;
+      *) exit 1 ;;
+    esac
+  `,
+  );
+
+  const actions = join(repo, "actions");
+  function release(tree: "proposed" | "wrong" = "proposed") {
+    writeFileSync(actions, "");
+    git("checkout", "-q", "--detach", "main");
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/release.ts", "ci", "0.1.3", "--notes", "notes"],
+      {
+        cwd: repo,
+        encoding: "utf8",
+        env: { ...env, GITHUB_ACTIONS: "true", TIP: tip, WRONG_TREE: String(tree === "wrong") },
+      },
+    );
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(
+      git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"),
+      `${tip} refs/heads/main`,
+    );
+    return result.stderr;
+  }
+
+  release();
+  const sha = git("rev-parse", "HEAD");
+  assert.equal(git("show", "-s", "--format=%P %s", sha), `${tip} chore: release 0.1.3 (#42)`);
+  assert.equal(readFileSync(actions, "utf8"), `create\nsquash\nverify ${sha}\nbuild ${sha}\n`);
+
+  release();
+  assert.equal(readFileSync(actions, "utf8"), `verify ${sha}\nbuild ${sha}\n`);
+
+  rmSync(join(repo, "pull"));
+  assert.match(release("wrong"), /Unexpected squash commit/);
+  assert.equal(readFileSync(actions, "utf8"), "create\nsquash\n");
+});
+
 test("stable and nightly releases ship the pinned runtime, matching runners and verified deltas", (t) => {
   const repo = mkdtempSync(join(tmpdir(), "mira-assets-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
