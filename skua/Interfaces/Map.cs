@@ -30,8 +30,8 @@ public interface IScriptMap
     List<PlayerInfo>? CellPlayers { get; }
     PlayerInfo? GetPlayer(string username);
 
-    bool PlayerExists(string name) => PlayerNames is not null &&
-        PlayerNames.Contains(player => string.Equals(player, name, StringComparison.OrdinalIgnoreCase));
+    bool PlayerExists(string name) =>
+        PlayerNames?.Contains(player => string.Equals(player, name, StringComparison.OrdinalIgnoreCase)) == true;
 
     bool TryGetPlayer(string username, out PlayerInfo? player)
     {

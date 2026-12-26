@@ -17,17 +17,8 @@ public interface IScriptDrop : INotifyPropertyChanged
     void PickupAll(bool skipWait = false);
     void PickupACItems() => Pickup(CurrentDropInfos.Where(item => item.Coins).Select(item => item.Name).ToArray());
 
-    void PickupFast(params int[] ids)
-    {
-        foreach (var id in ids)
-            Pickup(id);
-    }
-
-    void PickupFast(params string[] names)
-    {
-        foreach (var name in names)
-            Pickup(name);
-    }
+    void PickupFast(params int[] ids) => Pickup(ids);
+    void PickupFast(params string[] names) => Pickup(names);
 
     void RejectAll(bool skipWait = false);
     void RejectExcept(params int[] ids);

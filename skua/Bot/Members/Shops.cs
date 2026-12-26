@@ -73,17 +73,11 @@ public sealed class Shops : IScriptShop
     public void BuyItem(int id, int shopItemId = -1, int quantity = -1) =>
         Buy(shopItemId == -1 ? ShopItemQuery.Item(ItemQuery.ItemId(id)) : ShopItemQuery.ShopItemId(shopItemId), quantity);
 
-    public void EnsureLoadAndBuyItem(int shopId, string itemName, int quantity = -1)
-    {
-        Load(shopId);
-        BuyItem(itemName, quantity);
-    }
+    public void EnsureLoadAndBuyItem(int shopId, string itemName, int quantity = -1) =>
+        ((IScriptShop)this).LoadAndBuyItem(shopId, itemName, quantity);
 
-    public void EnsureLoadAndBuyItem(int shopId, int itemId, int shopItemId = -1, int quantity = -1)
-    {
-        Load(shopId);
-        BuyItem(itemId, shopItemId, quantity);
-    }
+    public void EnsureLoadAndBuyItem(int shopId, int itemId, int shopItemId = -1, int quantity = -1) =>
+        ((IScriptShop)this).LoadAndBuyItem(shopId, itemId, shopItemId, quantity);
 
     public void SellItem(string name, int quantity = -1)
     {

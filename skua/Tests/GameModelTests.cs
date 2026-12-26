@@ -13,6 +13,15 @@ namespace Mira.Skua.Tests;
 public class GameModelTests
 {
     [Fact]
+    public void Player_exists_checks_one_snapshot_of_the_room()
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?> { ["flash.getGameObject:world.areaUsers"] = """["Hero"]""" });
+
+        Assert.True(game.Bot().Map.PlayerExists("hero"));
+        Assert.Single(game.Calls);
+    }
+
+    [Fact]
     public void An_aura_uses_milliseconds_for_its_start_and_seconds_for_its_duration()
     {
         var aura = JsonConvert.DeserializeObject<Aura>("""
