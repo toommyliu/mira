@@ -49,7 +49,6 @@ public sealed class Runner : IRunner
             game.Send(Request.SkuaEvents(1), game.Stopping);
             drops.Remember();
             quests.Remember();
-            boosts.Remember();
             events = Start(() => Listen(bot, game));
             var (type, main) = Load(start);
             var script = Activator.CreateInstance(type)!;
@@ -124,20 +123,9 @@ public sealed class Runner : IRunner
         }
     }
 
-    private static Thread Start(Action body)
+    private static Thread Start(ThreadStart body)
     {
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                body();
-            }
-            catch (Exception error)
-            {
-                Faults.Report(error);
-            }
-        })
-        { IsBackground = true };
+        var thread = new Thread(Faults.Guard(body)) { IsBackground = true };
         thread.Start();
         return thread;
     }
