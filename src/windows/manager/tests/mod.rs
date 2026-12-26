@@ -84,7 +84,17 @@ fn supply(presences: HashMap<AccountId, Presence>, cx: &mut gpui::App) {
 fn block_dotnet(dir: &std::path::Path) -> (PathBuf, PathBuf) {
     let resources = dir.join("Resources");
     crate::scripting::fake_skua_runner(&resources, "#!/bin/sh\nexit 150\n");
-    crate::scripting::init_skua_in(&resources, dir);
+    crate::scripting::init_skua_runner(
+        crate::packages::dotnet::init(
+            &resources,
+            dir.join("private"),
+            Default::default(),
+            Default::default(),
+        ),
+        dir.to_owned(),
+        dir.join("packages"),
+        dir.join("cache"),
+    );
     let runtime = dir.join("private");
     let saved = dir.join("saved-runtime");
     std::fs::rename(&runtime, &saved).unwrap();

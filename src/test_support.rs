@@ -1,7 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use crate::domain::world::Location;
-
 pub(crate) fn scratch(name: &str) -> PathBuf {
     tempfile::Builder::new()
         .prefix(&format!("mira-{name}-"))
@@ -10,22 +8,8 @@ pub(crate) fn scratch(name: &str) -> PathBuf {
         .keep()
 }
 
-pub(crate) fn write(path: &Path, contents: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, contents).unwrap();
-}
-
-pub(crate) fn names(folder: &Path) -> Vec<String> {
-    let mut names: Vec<_> = std::fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
-}
-
-pub(crate) fn located(map: &str) -> Location {
-    Location {
+pub(crate) fn located(map: &str) -> crate::domain::world::Location {
+    crate::domain::world::Location {
         map: map.into(),
         room: None,
         house: None,
@@ -51,4 +35,18 @@ pub(crate) fn in_own_process() -> bool {
         .unwrap();
     assert!(status.success());
     false
+}
+
+pub(crate) fn write(path: &Path, contents: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, contents).unwrap();
+}
+
+pub(crate) fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }
