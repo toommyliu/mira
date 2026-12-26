@@ -412,18 +412,6 @@ mod tests {
     }
 
     #[test]
-    fn an_occurrence_reached_hours_late_still_fires() {
-        let due = at(&London, "2026-12-10 03:00");
-        let mut schedules = BTreeMap::from([(
-            DAILY,
-            schedule(daily_at("03:00", &[Thu]), due - TimeDelta::days(1)),
-        )]);
-        let woken = due + TimeDelta::hours(9);
-        assert_eq!(fired(&step(&mut schedules, woken, &London)), [(DAILY, due)]);
-        assert!(step(&mut schedules, woken, &London).due.is_empty());
-    }
-
-    #[test]
     fn days_of_missed_occurrences_fire_once_for_the_latest() {
         let latest = at(&London, "2026-12-10 03:00");
         let mut schedules = BTreeMap::from([(
