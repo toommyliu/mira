@@ -91,6 +91,12 @@ impl Shortcut {
         }
     }
 
+    pub(crate) fn conflict(self, keys: &str, overrides: &Overrides) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|&other| other != self && other.keys(overrides) == Some(keys))
+    }
+
     pub(crate) fn is_default(self, overrides: &Overrides) -> bool {
         !overrides.contains_key(&self)
     }
@@ -112,10 +118,7 @@ pub(crate) fn assign(
         if reserved(keys) {
             return Err(Taken::Reserved);
         }
-        if let Some(other) = Shortcut::ALL
-            .into_iter()
-            .find(|&other| other != shortcut && other.keys(overrides) == Some(keys))
-        {
+        if let Some(other) = shortcut.conflict(keys, overrides) {
             return Err(Taken::Shortcut(other));
         }
     }
