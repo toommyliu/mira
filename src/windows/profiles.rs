@@ -393,8 +393,7 @@ impl Editor {
             .draft()
             .and_then(Draft::saved)
             .is_some_and(|saved| same_name(saved, name));
-        if !shown && !self.confirming() && self.library.names().any(|saved| same_name(saved, name))
-        {
+        if !shown && self.library.names().any(|saved| same_name(saved, name)) {
             self.leave(Leave::To(name.to_owned()), window, cx);
         }
     }
@@ -1655,9 +1654,7 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|this, _: &NewProfile, window, cx| {
-                if !this.confirming() {
-                    this.new_profile(window, cx);
-                }
+                this.new_profile(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
                 this.leave(Leave::Close, window, cx);
@@ -2006,6 +2003,7 @@ mod tests {
         show(&editor, "Farming", cx);
         assert_eq!(shown(&editor, cx).as_deref(), Some("Farming"));
 
+        add_step(cx);
         editor.update(cx, |editor, cx| editor.ask_delete(cx));
         cx.run_until_parked();
         press(cx, "cmd-n");
