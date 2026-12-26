@@ -469,10 +469,17 @@ mod tests {
             monster: { type: "string", label: "Monster", required: true },
         };"#;
         let (cx, host, _) = host(cx, &folder, source, Purpose::Start);
-        for (field, value) in ["battleon", "Enter", "Spawn", "Frogzard"]
-            .into_iter()
-            .enumerate()
-        {
+        cx.simulate_input("battleon");
+        press(cx, "enter");
+        assert!(focused(&text(&host, 1, cx), cx));
+        for field in [3, 2, 1] {
+            host.update(cx, |host, cx| {
+                host.dialog.update(cx, |dialog, cx| dialog.step(-1, cx))
+            });
+            cx.run_until_parked();
+            assert!(focused(&text(&host, field, cx), cx));
+        }
+        for (field, value) in [(1, "Enter"), (2, "Spawn"), (3, "Frogzard")] {
             assert!(
                 focused(&text(&host, field, cx), cx),
                 "expected field {field}"
