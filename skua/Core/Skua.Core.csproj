@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Nullable>annotations</Nullable>
-    <NoWarn>$(NoWarn);CS0108;CS0618;CS1998;CS4014</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Mira.Skua.Bot" />

@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Nullable>annotations</Nullable>
-    <NoWarn>$(NoWarn);CS0108;SYSLIB0014</NoWarn>
     <WeaverConfiguration>
       <Weavers>
         <Caseless />
