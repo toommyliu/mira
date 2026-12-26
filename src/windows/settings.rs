@@ -422,7 +422,8 @@ fn open(cx: &mut App) {
             root: |settings: &SettingsWindow| &settings.focus,
         },
         |_, _, _| {},
-        |_, cx| {
+        |window, cx| {
+            settings::follow_system(window);
             cx.new(|cx| {
                 let settings = SettingsWindow::new(cx);
                 settings.load_fonts(cx);

@@ -91,6 +91,29 @@ fn snapshot_settings_save_failure() {
 }
 
 #[gpui::test]
+fn settings_picks_up_a_system_appearance_change_while_no_windows_were_open(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = crate::test_support::scratch("settings-system");
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        settings::init(dir.join("settings.json"), cx);
+        packages::init(
+            dir.join("packages"),
+            dir.join("skua"),
+            dir.join("token"),
+            crate::script_inputs::PACKAGE_HOOKS,
+            cx,
+        );
+        cx.set_global(Theme::dark());
+        open(cx);
+    });
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| cx.theme().dark_mode));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn settings_reflects_confirmation_changes_from_other_windows(cx: &mut gpui::TestAppContext) {
     let dir = crate::test_support::scratch("settings-confirmation-notifications");
     cx.update(|cx| {
