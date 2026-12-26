@@ -976,17 +976,7 @@ fi
 JSON
 "#,
         );
-        super::super::init(
-            crate::packages::dotnet::init(
-                &resources,
-                root.join("private"),
-                Default::default(),
-                Default::default(),
-            ),
-            root.clone(),
-            root.join("packages"),
-            root.join("cache"),
-        );
+        super::super::tests::init_in(&root, root.clone());
         let scripts = root.join("Scripts");
         fs::create_dir_all(scripts.join("Sub")).unwrap();
         let entry = scripts.join("Probe.cs");
