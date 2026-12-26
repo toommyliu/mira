@@ -293,10 +293,11 @@ mod tests {
         let tab = Automation::default();
         let run = RunId(1);
         let temporary = serde_json::from_value(json!({
-            "op": "update", "temporary": true, "hidePlayers": true, "walkSpeed": 12
+            "op": "update", "temporary": true, "hidePlayers": true, "walkSpeed": 12, "antiCounter": false
         }))
         .unwrap();
         let reply = serve_settings(&tab, run, temporary).unwrap();
+        assert_eq!(reply["antiCounter"], false);
         assert_eq!(reply["hidePlayers"], true);
         assert_eq!(reply["walkSpeed"], 12);
         let update = serde_json::from_value(json!({ "op": "update", "walkSpeed": 20 })).unwrap();
@@ -306,6 +307,7 @@ mod tests {
 
         tab.end_run(run);
         let reply = serve_settings(&tab, run, SettingsRequest::Get).unwrap();
+        assert_eq!(reply["antiCounter"], true);
         assert_eq!(reply["hidePlayers"], false);
         assert_eq!(reply["walkSpeed"], 20);
     }
