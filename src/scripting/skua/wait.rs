@@ -454,12 +454,11 @@ impl Condition {
                 };
                 bridge::skua::drop_ready(loader, query, *present)
             }
-            _ if !playing(loader) => Ok(true),
             Self::FullyRested => {
-                if bridge::player::get_hp(loader)? < bridge::player::get_max_hp(loader)? {
-                    return Ok(false);
+                if let Value::Bool(ready) = bridge::skua::rest_ready(loader)? {
+                    return Ok(ready);
                 }
-                // Skua reads current MP from objData. Player.isFullyRested uses dataLeaf instead.
+                // Keep the wire decoder's rules for noncanonical mana values.
                 let mana: i32 = read::<serde_json::Value>(bridge::flash::get_game_object(
                     loader,
                     "world.myAvatar.objData.intMP",
@@ -468,6 +467,7 @@ impl Condition {
                 .unwrap_or_default();
                 Ok(mana >= bridge::player::get_max_mp(loader)?)
             }
+            _ if !playing(loader) => Ok(true),
             Self::PlayerPosition { x, y, .. } => {
                 let point = bridge::player::get_position(loader)?;
                 let coordinate = |index: usize| match &point {
@@ -776,20 +776,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn resting_waits_for_obj_data_mana_after_health_recovers() {
-        let mut health = [9., 10., 10.].into_iter();
-        let mut mana = ["4", r#""5""#].into_iter();
+    async fn resting_rechecks_health_and_mana_once_per_update() {
+        let mut states = [Value::Bool(false), Value::Bool(false), Value::Null].into_iter();
         let loader = FakeLoader::new(move |name, args| {
             Ok(match name {
-                "player.getAvatarState" => Value::Number(1.0),
-                "player.getHp" => Value::Number(health.next().unwrap()),
-                "player.getMaxHp" => Value::Number(10.0),
+                "skua.restReady" => states.next().unwrap(),
                 "flash.getGameObject" => {
                     assert_eq!(
                         args,
                         &[Value::String("world.myAvatar.objData.intMP".into())]
                     );
-                    Value::String(mana.next().unwrap().into())
+                    Value::String(r#"" 5 ""#.into())
                 }
                 "player.getMaxMp" => Value::Number(5.0),
                 other => panic!("{other}"),
@@ -805,13 +802,13 @@ mod tests {
         pin!(wait);
         let short = Duration::from_millis(10);
         assert!(timeout(short, &mut wait).await.is_err());
-        assert_eq!(loader.total_calls(), 3);
+        assert_eq!(loader.total_calls(), 1);
         events.publish(&packet(json!(["uotls", "-1", "Hero", "intHP:10"])));
         assert!(timeout(short, &mut wait).await.is_err());
-        assert_eq!(loader.total_calls(), 8);
+        assert_eq!(loader.total_calls(), 2);
         events.publish(&packet(json!({"cmd":"ct","p":{"Hero":{"intMP":5}}})));
         assert_eq!(timeout(short, wait).await.unwrap(), Ok(true));
-        assert_eq!(loader.total_calls(), 13);
+        assert_eq!(loader.total_calls(), 5);
     }
 
     #[test]
