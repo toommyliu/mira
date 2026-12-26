@@ -2112,12 +2112,8 @@ const drink = (pot: string): Effect.Effect<boolean> =>
     if (["elixir", "tonic"].includes(item.link.trim().toLowerCase())) {
       return yield* Inventory.use(pot);
     }
-    if (!(yield* Inventory.equip(pot))) return false;
-    if (!(yield* Combat.useSkill(5, { force: true, waitUntilReady: true }))) return false;
-    return yield* Wait.until(
-      () => Effect.map(Inventory.getQuantity(pot), (left) => left < item.quantity),
-      { timeout: "5 seconds" },
-    );
+    if (item.category !== "Item" || !(yield* Inventory.equip(pot))) return false;
+    return yield* Combat.useSkill(5, { force: true, waitUntilReady: true });
   });
 
 const equipSet = (name: string, { timeout }: ArmyStepOptions = {}): Effect.Effect<boolean> =>
