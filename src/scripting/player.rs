@@ -238,7 +238,7 @@ mod tests {
     use crate::bridge::{Events, Value};
     use crate::domain::{
         roster::{PlayerPlace, PlayerPresence, Roster},
-        testing::{FakeLoader, readiness, value},
+        testing::{FakeLoader, packet, readiness, value},
     };
 
     async fn ask(loader: &FakeLoader, request: Request) -> CallResult {
@@ -262,10 +262,7 @@ mod tests {
     }
 
     fn update(name: &str, state: i32) -> Event {
-        Event::ExtensionResponse {
-            packet: json!({"type": "json", "dataObj": {"cmd": "uotls", "unm": name, "o": {"intState": state}}})
-                .to_string().into(),
-        }
+        packet(json!({"cmd": "uotls", "unm": name, "o": {"intState": state}}))
     }
 
     fn fighter(state: &Rc<Cell<i32>>) -> FakeLoader {
@@ -363,9 +360,7 @@ mod tests {
         let mut wait = std::pin::pin!(wait_for_exit(&loader, &events));
         assert!(futures::poll!(&mut wait).is_pending());
         for _ in 0..=bridge::MAILBOX_CAPACITY {
-            events.publish(&Event::ExtensionResponse {
-                packet: r#"{"type":"json","dataObj":{"cmd":"loadBank"}}"#.into(),
-            });
+            events.publish(&packet(json!({"cmd":"loadBank"})));
         }
         assert!(futures::poll!(&mut wait).is_pending());
         assert_eq!(loader.total_calls(), 1);
@@ -381,9 +376,7 @@ mod tests {
         assert!(futures::poll!(&mut wait).is_pending());
         assert_eq!(loader.count("player.getAvatarState"), 2);
         state.set(0);
-        events.publish(&Event::ExtensionResponse {
-            packet: r#"{"type":"json","dataObj":{"cmd":"cb","p":{"hero":{"intState":0}}}}"#.into(),
-        });
+        events.publish(&packet(json!({"cmd":"cb","p":{"hero":{"intState":0}}})));
         assert_eq!(
             futures::poll!(wait),
             std::task::Poll::Ready(Ok(json!(true)))
@@ -962,13 +955,9 @@ mod tests {
                 }
                 "outfits.wear" => {
                     wardrobe.sent.push(("wear", args.to_vec()));
-                    publisher.publish(&Event::ExtensionResponse {
-                        packet: json!({ "type": "json", "dataObj": {
-                            "cmd": "wearLoadout", "uid": 1, "success": true, "msg": ""
-                        }})
-                        .to_string()
-                        .into(),
-                    });
+                    publisher.publish(&packet(json!({
+                        "cmd": "wearLoadout", "uid": 1, "success": true, "msg": ""
+                    })));
                     Value::Bool(true)
                 }
                 "player.getUserId" => Value::Number(1.0),
@@ -985,11 +974,7 @@ mod tests {
                     wardrobe.bank.retain(|banked| *banked != id);
                     wardrobe.away.retain(|away| *away != id);
                     wardrobe.withdrawn.push(id);
-                    publisher.publish(&Event::ExtensionResponse {
-                        packet: json!({ "type": "json", "dataObj": { "cmd": "bankToInv", "ItemID": id } })
-                            .to_string()
-                            .into(),
-                    });
+                    publisher.publish(&packet(json!({ "cmd": "bankToInv", "ItemID": id })));
                     Value::Bool(true)
                 }
                 "inventory.hasItem" => Value::Bool(!wardrobe.away.contains(&id(args))),
@@ -1030,11 +1015,7 @@ mod tests {
         assert_eq!(loader.count("outfits.isEquipped"), 1);
         let equip = |id: i32| {
             wardrobe.borrow_mut().equipped.push(f64::from(id));
-            events.publish(&Event::ExtensionResponse {
-                packet: json!({"type":"json","dataObj":{"cmd":"equipItem","uid":1,"ItemID":id}})
-                    .to_string()
-                    .into(),
-            });
+            events.publish(&packet(json!({"cmd":"equipItem","uid":1,"ItemID":id})));
         };
         equip(7);
         equip(12);
@@ -1101,13 +1082,9 @@ mod tests {
                     tokio::task::spawn_local(async move {
                         for (uid, success) in replies {
                             tokio::time::sleep(Duration::from_millis(300)).await;
-                            events.publish(&Event::ExtensionResponse {
-                                packet: json!({ "type": "json", "dataObj": {
-                                    "cmd": "wearLoadout", "uid": uid, "success": success, "msg": ""
-                                }})
-                                .to_string()
-                                .into(),
-                            });
+                            events.publish(&packet(json!({
+                                "cmd": "wearLoadout", "uid": uid, "success": success, "msg": ""
+                            })));
                         }
                     });
                     Value::Number(1.0)
@@ -1134,13 +1111,9 @@ mod tests {
             let subscribe = |wants| {
                 let replies = events.subscribe(wants);
                 if stale {
-                    events.publish(&Event::ExtensionResponse {
-                        packet: json!({ "type": "json", "dataObj": {
-                            "cmd": "wearLoadout", "uid": 1, "success": true
-                        }})
-                        .to_string()
-                        .into(),
-                    });
+                    events.publish(&packet(json!({
+                        "cmd": "wearLoadout", "uid": 1, "success": true
+                    })));
                 }
                 replies
             };

@@ -4,8 +4,11 @@ use crate::{
         config::{BoostPatch, DropPatch, QuestPatch, SettingsPatch},
         watchdog::WatchdogAction,
     },
-    bridge::{Event, Events, Value},
-    domain::{rooms::Rooms, testing::FakeLoader},
+    bridge::{Events, Value},
+    domain::{
+        rooms::Rooms,
+        testing::{FakeLoader, packet},
+    },
     ids::RunId,
     scripting::{
         self, OperationError,
@@ -474,11 +477,7 @@ export default function* () {
     let automation = Automation::default();
     let events = Events::default();
     let publish = |data: serde_json::Value| {
-        events.publish(&Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": data })
-                .to_string()
-                .into(),
-        });
+        events.publish(&packet(data));
     };
     while let ToPlayer::Call(call) = messages.recv_timeout(Duration::from_secs(5)).unwrap() {
         let subscribe = |wants| events.subscribe(wants);

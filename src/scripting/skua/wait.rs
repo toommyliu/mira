@@ -513,14 +513,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::{bridge::Events, domain::testing::FakeLoader};
-
-    fn packet(body: serde_json::Value) -> Event {
-        let format = if body.is_array() { "str" } else { "json" };
-        Event::ExtensionResponse {
-            packet: json!({"type":format,"dataObj":body}).to_string().into(),
-        }
-    }
+    use crate::{
+        bridge::Events,
+        domain::testing::{FakeLoader, packet},
+    };
 
     #[tokio::test(start_paused = true)]
     async fn built_in_waits_ignore_unrelated_traffic_and_check_once_per_batch() {

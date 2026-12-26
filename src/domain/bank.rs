@@ -185,19 +185,11 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness, selects, value},
+        domain::testing::{FakeLoader, packet, readiness, selects, value},
     };
 
     fn row(id: f64, name: &str) -> Value {
         value(json!({ "itemId": id, "name": name, "quantity": 1 }))
-    }
-
-    fn packet(data: serde_json::Value) -> Event {
-        Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": data })
-                .to_string()
-                .into(),
-        }
     }
 
     fn account(

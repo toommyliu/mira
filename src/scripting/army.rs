@@ -265,7 +265,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value as LoaderValue},
-        domain::testing::{FakeLoader, value},
+        domain::testing::{FakeLoader, packet, value},
     };
 
     fn logged_in(username: &'static str) -> FakeLoader {
@@ -475,14 +475,6 @@ mod tests {
         })
     }
 
-    fn server(packet: serde_json::Value) -> Event {
-        Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": packet })
-                .to_string()
-                .into(),
-        }
-    }
-
     fn taunt_the_boss(on: serde_json::Value, skips: bool) -> Request {
         let plan = json!([[{ "target": "Boss", "players": [1, 2], "on": on, "skips": skips }]]);
         Request::LoopTaunt {
@@ -580,7 +572,7 @@ mod tests {
         .await
         .unwrap();
         let offer = serve(Request::TauntTurn { answered: None }).await.unwrap();
-        events.publish(&server(
+        events.publish(&packet(
             json!({ "cmd": "moveToArea", "strMapName": "battleon" }),
         ));
         let answered = json!({ "lease": offer["lease"], "cast": true });
@@ -641,14 +633,12 @@ mod tests {
                 .await
                 .is_err()
         );
-        players[0].1.publish(&server(
+        players[0].1.publish(&packet(
             json!({ "cmd": "ct", "m": { "7": { "intState": 0 } } }),
         ));
-        players[0].1.publish(&Event::ExtensionResponse {
-            packet: json!({ "type": "str", "dataObj": ["respawnMon", "-1", "7"] })
-                .to_string()
-                .into(),
-        });
+        players[0]
+            .1
+            .publish(&packet(json!(["respawnMon", "-1", "7"])));
         let (early, late) = tokio::join!(early, serve(1, taunt_the_boss(on, true)));
         early.unwrap();
         late.unwrap();
@@ -661,7 +651,7 @@ mod tests {
         );
         serve(0, Request::TauntLeave).await.unwrap();
         let message = json!({ "cmd": "umsg", "s": "The boss prepares a heavy attack!" });
-        players[1].1.publish(&server(message));
+        players[1].1.publish(&packet(message));
         let offer = tokio::time::timeout(waiting, serve(1, turn())).await;
         assert!(
             matches!(offer, Ok(Ok(Value::Object(_)))),
