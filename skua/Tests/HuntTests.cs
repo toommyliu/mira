@@ -107,6 +107,27 @@ public class HuntTests
         """;
 
     [Fact]
+    public void A_script_pause_cancels_the_target_instead_of_attacking_by_name_id_or_monster()
+    {
+        var room = new Room();
+        var combat = room.Bot.Combat;
+        var bat = new Monster { ID = 7, MapID = 12 };
+
+        combat.StopAttacking = true;
+        Assert.False(combat.Attack("*"));
+        Assert.False(combat.Attack(7));
+        Assert.False(combat.Attack(bat));
+        Assert.Equal(["cancelTarget", "cancelTarget", "cancelTarget"],
+            room.Game.Calls.Select(call => (string?)call["op"]));
+
+        combat.StopAttacking = false;
+        Assert.True(combat.Attack("*"));
+        Assert.True(combat.Attack(7));
+        Assert.True(combat.Attack(bat));
+        Assert.Equal(3, room.Attacks.Count());
+    }
+
+    [Fact]
     public void A_spawn_takes_precedence_over_a_weaker_species_with_the_same_number()
     {
         var room = new Room { Map = Overlap(), Available = Overlap() };

@@ -11,6 +11,18 @@ namespace Mira.Skua.Tests;
 public class RequestTests
 {
     [Fact]
+    public void Ultra_boss_counter_changes_last_only_for_the_run()
+    {
+        var game = new Offline();
+        var helper = game.Bot().UltraBossHelper;
+        helper.DisableCounterAttack();
+        helper.EnableCounterAttack();
+
+        Assert.Equal([false, true], game.Calls.Select(call => (bool)call["antiCounter"]!));
+        Assert.All(game.Calls, call => Assert.True((bool?)call["temporary"]));
+    }
+
+    [Fact]
     public void Clearing_and_restoring_an_empty_setting_keeps_explicit_nulls()
     {
         var game = new Offline(new Dictionary<string, JsonNode?>
