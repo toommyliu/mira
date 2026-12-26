@@ -21,32 +21,18 @@ enum Room {
 }
 
 impl Room {
-    const ALL: [Room; 7] = [
-        Room::Ledgermayne,
-        Room::Moreskulls,
-        Room::Ultradage,
-        Room::Darkcarnax,
-        Room::Astralshrine,
-        Room::Queeniona,
-        Room::Magnumopus,
-    ];
-
-    fn of(map: &str) -> Option<Room> {
-        Room::ALL
-            .into_iter()
-            .find(|room| map.eq_ignore_ascii_case(room.map()))
-    }
-
-    fn map(self) -> &'static str {
-        match self {
-            Room::Ledgermayne => "ledgermayne",
-            Room::Moreskulls => "moreskulls",
-            Room::Ultradage => "ultradage",
-            Room::Darkcarnax => "darkcarnax",
-            Room::Astralshrine => "astralshrine",
-            Room::Queeniona => "queeniona",
-            Room::Magnumopus => "magnumopus",
-        }
+    fn of(mut map: String) -> Option<Room> {
+        map.make_ascii_lowercase();
+        Some(match map.as_str() {
+            "ledgermayne" => Room::Ledgermayne,
+            "moreskulls" => Room::Moreskulls,
+            "ultradage" => Room::Ultradage,
+            "darkcarnax" => Room::Darkcarnax,
+            "astralshrine" => Room::Astralshrine,
+            "queeniona" => Room::Queeniona,
+            "magnumopus" => Room::Magnumopus,
+            _ => return None,
+        })
     }
 
     fn settle(self) -> Duration {
@@ -168,9 +154,7 @@ async fn follow_zones(
 }
 
 fn current_room(loader: &impl Loader) -> Result<Option<Room>, BridgeError> {
-    Ok(bridge::player::get_map(loader)?
-        .as_deref()
-        .and_then(Room::of))
+    Ok(bridge::player::get_map(loader)?.and_then(Room::of))
 }
 
 fn move_to_zone(

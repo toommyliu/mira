@@ -9,6 +9,7 @@ use super::{Active, subscribe_while};
 use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{
+        auth::jitter_up_to,
         events::{GameEvent, GameEventKind, LoaderIdentity},
         packets,
     },
@@ -16,7 +17,7 @@ use crate::{
 
 const BACK: &str = "%xt%zm%afk%1%false%";
 const DELAY: Duration = Duration::from_millis(1000);
-const JITTER_MS: u64 = 500;
+const JITTER: Duration = Duration::from_millis(500);
 
 pub(crate) fn wants(event: &Event) -> bool {
     GameEventKind::Afk.wants(event)
@@ -52,12 +53,7 @@ async fn clear_afk(loader: &impl Loader, events: Active<Subscription>) -> Infall
 }
 
 fn later() -> Instant {
-    let mut bytes = [0; 8];
-    let jitter = match getrandom::getrandom(&mut bytes) {
-        Ok(()) => u64::from_ne_bytes(bytes) % (JITTER_MS + 1),
-        Err(_) => 0,
-    };
-    Instant::now() + DELAY + Duration::from_millis(jitter)
+    Instant::now() + DELAY + jitter_up_to(JITTER)
 }
 
 fn my_afk(loader: &impl Loader, event: &Event) -> Option<bool> {

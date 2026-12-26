@@ -233,13 +233,7 @@ impl Automation {
         run: Option<RunId>,
         change: impl FnOnce(&mut QuestRegistryState) + Clone,
     ) -> QuestConfig {
-        self.edit_registry(
-            run,
-            &self.quests,
-            |s| &mut s.quests,
-            change,
-            |state| state.config,
-        )
+        self.edit_registry(run, &self.quests, |s| &mut s.quests, change, |s| s.config)
     }
 
     watch_setting!(drops: DropRegistryState => watch_drops, drops);
@@ -256,13 +250,7 @@ impl Automation {
         run: Option<RunId>,
         change: impl FnOnce(&mut DropRegistryState) + Clone,
     ) -> DropConfig {
-        self.edit_registry(
-            run,
-            &self.drops,
-            |s| &mut s.drops,
-            change,
-            |state| state.config,
-        )
+        self.edit_registry(run, &self.drops, |s| &mut s.drops, change, |s| s.config)
     }
 
     watch_setting!(quest_items: Vec<String> => watch_quest_items, quest_items);
@@ -285,13 +273,7 @@ impl Automation {
         run: Option<RunId>,
         change: impl FnOnce(&mut BoostRegistryState) + Clone,
     ) -> BoostConfig {
-        self.edit_registry(
-            run,
-            &self.boosts,
-            |s| &mut s.boosts,
-            change,
-            |state| state.config,
-        )
+        self.edit_registry(run, &self.boosts, |s| &mut s.boosts, change, |s| s.config)
     }
 
     watch_setting!(scripts: scripts::Settings => watch_scripts, scripts);

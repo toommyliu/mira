@@ -168,7 +168,7 @@ pub(crate) fn fight_any(
     Ok(())
 }
 
-pub(super) fn targeting(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
+pub(crate) fn targeting(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
     Ok(matches!(target(loader)?, Some(CombatTarget::Monster(monster)) if monster.mon_map_id == id))
 }
 
