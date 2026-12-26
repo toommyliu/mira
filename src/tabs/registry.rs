@@ -385,28 +385,28 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
     }
 
     fn rename_setup(id: SetupId, name: &str, cx: &mut App) {
-        if !cx.has_global::<TabRegistry>() {
-            return;
-        }
-        let game = cx.global_mut::<TabRegistry>();
         let home = Home::Setup {
             id,
-            name: SharedString::from(name.to_owned()),
+            name: name.into(),
         };
+        let active = Self::home_window(&home, cx);
+        let game = cx.global_mut::<TabRegistry>();
         for (pending, _) in &mut game.opening {
             if pending.setup() == Some(id) {
                 *pending = home.clone();
             }
         }
+        let Some(handle) = active else {
+            return;
+        };
         let Some(window) = game
             .windows
             .iter_mut()
-            .find(|game| game.home.setup() == Some(id))
+            .find(|game| game.handle == handle.into())
         else {
             return;
         };
-        window.home = home;
-        let (handle, home) = (window.handle, window.home.clone());
+        window.home = home.clone();
         if let Some(client) = window
             .client
             .upgrade()
@@ -414,9 +414,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         {
             client.update(cx, |_, cx| cx.emit(TabsChanged));
         }
-        if let Some(handle) = handle.downcast() {
-            Self::apply(handle, WindowEffect::Title(home), cx);
-        }
+        Self::apply(handle, WindowEffect::Title(home), cx);
     }
 
     fn live(cx: &App) -> impl Iterator<Item = LiveWindow<'_, Self>> {

@@ -154,9 +154,8 @@ async fn cmd_shift_t_skips_an_account_launching_in_another_window(cx: &mut gpui:
 }
 
 #[gpui::test]
-async fn a_setup_renamed_while_its_window_opens_names_that_window(cx: &mut gpui::TestAppContext) {
-    let folder = std::env::temp_dir().join(format!("mira-rename-open-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+async fn a_setup_rename_follows_the_opening_or_replacement_window(cx: &mut gpui::TestAppContext) {
+    let folder = crate::test_support::scratch("rename-open");
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(folder.join("settings.json"), cx);
@@ -179,6 +178,21 @@ async fn a_setup_renamed_while_its_window_opens_names_that_window(cx: &mut gpui:
             .collect()
     });
     assert_eq!(named, [(window, "Bosses".into())]);
+
+    window
+        .update(cx, |client, _, _| client.group.close())
+        .unwrap();
+    let replacement = cx
+        .update(|cx| Client::open(daily(), false, Attention::Background, cx))
+        .await
+        .unwrap();
+    cx.update(|cx| {
+        Client::rename_setup(SetupId::numbered(1), "Raids", cx);
+        let active = Client::live(cx)
+            .find(|game| game.handle == replacement)
+            .unwrap();
+        assert_eq!(active.home.title(), "Raids");
+    });
     std::fs::remove_dir_all(folder).unwrap();
 }
 
