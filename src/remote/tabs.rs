@@ -457,6 +457,8 @@ struct Row<'a> {
     presence: PresenceName,
     status: Standing,
     status_label: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<SharedString>,
     login: LoginState,
     percent: Option<u8>,
     attempt: Option<[u32; 2]>,
@@ -718,28 +720,20 @@ impl Projection<'_> {
     fn row<'a>(&'a self, presence: &Presence, tab: Option<&'a TabSummary>) -> Row<'a> {
         let standing = presence.standing();
         let live = presence.live();
-        let (presence_name, last) = match presence {
-            Presence::Open(_) => (PresenceName::Open, None),
-            Presence::Waiting(Waits::ToLogIn(_)) => (PresenceName::WaitingToLogIn, None),
-            Presence::Waiting(Waits::ToOpen(last)) => (
-                PresenceName::WaitingToOpen,
-                last.as_ref().map(|launch| &launch.script),
-            ),
-            Presence::Unopened(_) => (PresenceName::Unopened, None),
-            Presence::Closed(last) => (PresenceName::Closed, last.as_ref()),
+        let presence_name = match presence {
+            Presence::Open(_) => PresenceName::Open,
+            Presence::Waiting(Waits::ToLogIn(_)) => PresenceName::WaitingToLogIn,
+            Presence::Waiting(Waits::ToOpen(_)) => PresenceName::WaitingToOpen,
+            Presence::Unopened(_) => PresenceName::Unopened,
+            Presence::Closed(_) => PresenceName::Closed,
         };
-        let shown = live
-            .and_then(|s| s.script.shown.as_ref())
-            .or_else(|| last.map(|s| &s.shown));
-        let script = shown.map(|shown| TabScript {
-            id: self.id(&shown.entry),
-            name: live
-                .and_then(|s| s.name.clone())
-                .or_else(|| last.map(|s| s.name.clone())),
-            path: short_path(&shown.entry),
-            phase: phase(&shown.phase),
-            activity: live.and_then(|s| s.activity.clone()),
-            time: shown.time().map(|time| match time {
+        let script = presence.script_fact().map(|fact| TabScript {
+            id: self.id(&fact.shown.entry),
+            name: Some(fact.name.clone()),
+            path: short_path(&fact.shown.entry),
+            phase: phase(&fact.shown.phase),
+            activity: fact.activity.cloned(),
+            time: fact.time.map(|time| match time {
                 ScriptTime::Running(at) => Time::Running {
                     at: self.clock.unix_ms(at),
                 },
@@ -781,6 +775,7 @@ impl Projection<'_> {
             presence: presence_name,
             status: standing,
             status_label: standing.label(),
+            step: presence.step(),
             login,
             percent,
             attempt,
@@ -1488,6 +1483,47 @@ mod tests {
             serde_json::from_str(include_str!("../../packages/web/test/fixtures/row.json"))
                 .unwrap();
         assert_eq!(json!(projection.row(&presence, None)), row);
+    }
+
+    #[test]
+    fn a_row_keeps_a_closed_run_but_drops_it_while_waiting_for_a_new_login() {
+        let clock = Clock::now();
+        let projection = Projection {
+            clock: &clock,
+            library: None,
+        };
+        let row = |presence| json!(projection.row(&presence, None));
+        let last = ScriptState::test("/s/hunt.ts", ScriptPhase::Finished, Some(clock.instant));
+        let closed = row(Presence::Closed(Some(last.clone())));
+        assert_eq!(closed["status"], "offline");
+        assert_eq!(closed["script"]["phase"], "finished");
+        assert_eq!(closed["script"]["time"]["at"], clock.unix_ms);
+
+        let waiting = row(Presence::Waiting(Waits::ToLogIn(Summary::test(
+            Login::LoggedOut,
+            Some(last),
+        ))));
+        assert_eq!(waiting["script"], Value::Null);
+        assert_eq!(waiting["step"], "Queued");
+    }
+
+    #[test]
+    fn a_row_shows_login_progress_in_place_of_an_interrupted_scripts_clock() {
+        let clock = Clock::now();
+        let projection = Projection {
+            clock: &clock,
+            library: None,
+        };
+        let run = ScriptState::test("/s/hunt.ts", ScriptPhase::Running, Some(clock.instant));
+        let presence = Presence::Open(Summary {
+            activity: Some("Hunting".into()),
+            ..Summary::test(Login::LoggingIn { attempt: 2, of: 3 }, Some(run))
+        });
+        let row = json!(projection.row(&presence, None));
+        assert_eq!(row["script"]["name"], "hunt.ts");
+        assert_eq!(row["script"]["time"], Value::Null);
+        assert_eq!(row["script"]["activity"], Value::Null);
+        assert_eq!(row["step"], "Logging in, attempt 2 of 3");
     }
 
     #[test]

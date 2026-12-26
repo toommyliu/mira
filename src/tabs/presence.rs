@@ -3,7 +3,7 @@ use std::time::Instant;
 use std::{path::Path, sync::Arc};
 
 use super::{
-    jobs::{Queue, ScriptPhase, ScriptStatus, ScriptSummary},
+    jobs::{Queue, ScriptPhase, ScriptStatus, ScriptSummary, ScriptTime},
     queue::QueuedJobId,
     script_catalog,
 };
@@ -146,6 +146,14 @@ pub(crate) enum Presence {
     Closed(Option<ScriptState>),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ScriptFact<'a> {
+    pub(crate) name: &'a SharedString,
+    pub(crate) shown: &'a ScriptSummary,
+    pub(crate) time: Option<ScriptTime>,
+    pub(crate) activity: Option<&'a SharedString>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Waits {
     ToOpen(Option<QueuedLaunch>),
@@ -197,6 +205,43 @@ impl Waits {
 }
 
 impl Presence {
+    pub(crate) fn script_fact(&self) -> Option<ScriptFact<'_>> {
+        let (name, shown, time) = match self {
+            Self::Open(summary) => return summary.script_fact(),
+            Self::Waiting(Waits::ToLogIn(summary)) => {
+                let shown = summary
+                    .script
+                    .shown
+                    .as_ref()
+                    .filter(|s| s.phase.unfinished())?;
+                (summary.name.as_ref()?, shown, None)
+            }
+            Self::Waiting(Waits::ToOpen(launch)) => {
+                let script = &launch.as_ref()?.script;
+                (&script.name, &script.shown, None)
+            }
+            Self::Closed(last) => {
+                let last = last.as_ref()?;
+                (&last.name, &last.shown, last.shown.time())
+            }
+            Self::Unopened(_) => return None,
+        };
+        Some(ScriptFact {
+            name,
+            shown,
+            time,
+            activity: None,
+        })
+    }
+
+    pub(crate) fn step(&self) -> Option<SharedString> {
+        match self {
+            Self::Open(summary) => summary.step(),
+            Self::Waiting(_) => Some(QUEUED.into()),
+            Self::Unopened(_) | Self::Closed(_) => None,
+        }
+    }
+
     pub(crate) fn live(&self) -> Option<&Summary> {
         match self {
             Presence::Open(summary) | Presence::Waiting(Waits::ToLogIn(summary)) => Some(summary),
@@ -304,7 +349,55 @@ impl Presence {
     }
 }
 
+pub(crate) const QUEUED: &str = "Queued";
+pub(crate) const NOT_LOGGED_IN: &str = "Not logged in";
+
 impl Summary {
+    pub(crate) fn into_presence(self, queued_for_login: bool) -> Presence {
+        if queued_for_login && !self.asking() {
+            Presence::Waiting(Waits::ToLogIn(self))
+        } else {
+            Presence::Open(self)
+        }
+    }
+
+    pub(crate) fn script_fact(&self) -> Option<ScriptFact<'_>> {
+        let leading = self.leading_script();
+        Some(ScriptFact {
+            name: self.name.as_ref()?,
+            shown: self.script.shown.as_ref()?,
+            time: leading.and_then(ScriptSummary::time),
+            activity: self
+                .activity
+                .as_ref()
+                .filter(|_| leading.is_some_and(|script| script.phase == ScriptPhase::Running)),
+        })
+    }
+
+    pub(crate) fn step(&self) -> Option<SharedString> {
+        if let Some(script) = self.leading_script() {
+            return match script.phase {
+                ScriptPhase::Queued => Some(QUEUED.into()),
+                ScriptPhase::Held => Some("Waiting to restart".into()),
+                ScriptPhase::Stopping => Some("Stopping".into()),
+                ScriptPhase::Finished if self.login == Login::LoggedOut => {
+                    Some(NOT_LOGGED_IN.into())
+                }
+                _ => None,
+            };
+        }
+        match self.login {
+            Login::Loading(_) => Some("Loading".into()),
+            Login::LoggingIn { attempt, of } if attempt > 1 => {
+                Some(format!("Logging in, attempt {attempt} of {of}").into())
+            }
+            Login::LoggingIn { .. } | Login::Joining => Some("Logging in".into()),
+            Login::Reconnecting => Some("Lost connection, logging back in".into()),
+            Login::LoggedOut => Some(NOT_LOGGED_IN.into()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn asking(&self) -> bool {
         self.script
             .shown

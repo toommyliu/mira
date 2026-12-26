@@ -29,42 +29,50 @@ export const exactClock = (at: number) =>
     fractionalSecondDigits: 3,
   });
 
-export function scriptTime(row: Row, now: number): string | null {
-  const script = row.script;
-  if (script === null || script.time === null) return null;
-  if (row.login !== "online" && row.login !== "loggedOut") return null;
-  const elapsed = now - script.time.at;
-  switch (script.time.kind) {
-    case "running":
-      return span(elapsed);
-    case "ended":
-      return script.phase === "stopped" ? `stopped ${ago(elapsed)}` : ago(elapsed);
-  }
+function scriptTime({ script }: Row, now: number): string | null {
+  const time = script?.time;
+  if (!time) return null;
+  const elapsed = now - time.at;
+  return time.kind === "running" ? span(elapsed) : ago(elapsed);
+}
+
+const stopped = (row: Row) => row.status === "idle" && row.script?.phase === "stopped";
+const withTime = (label: string, time: string | null) =>
+  time === null ? label : `${label} ${time}`;
+
+export function scriptNote(row: Row, now: number): string | null {
+  const { script } = row;
+  if (script === null) return null;
+  const time = scriptTime(row, now);
+  if (row.presence === "closed" || stopped(row)) return withTime(script.phase, time);
+  return [time, script.activity].filter(Boolean).join(" · ") || null;
 }
 
 export function sidebarLabel(row: Row, now: number): string {
   const timed = row.status === "running" || row.status === "done";
-  const time = timed ? scriptTime(row, now) : null;
-  return time === null ? row.statusLabel : `${row.statusLabel} ${time}`;
+  return timed ? withTime(row.statusLabel, scriptTime(row, now)) : row.statusLabel;
 }
 
 export const blockerText = ({ blocker }: Row) =>
   blocker?.kind === "dialog" ? blocker.request.message : (blocker?.label ?? null);
-
-function ended(script: NonNullable<Row["script"]>, now: number): string {
-  const text = `${script.name} ${script.phase}`;
-  return script.time === null ? text : `${text} ${ago(now - script.time.at)}`;
-}
 
 export function sidebarLine(
   row: Row,
   now: number,
 ): { script: string | null; detail: string | null } {
   if (row.presence === "closed") {
-    return { script: null, detail: row.script === null ? null : ended(row.script, now) };
+    const detail = [row.script?.name, scriptNote(row, now)].filter(Boolean).join(" ");
+    return { script: null, detail: detail || null };
   }
-  const detail = row.status === "needsYou" ? blockerText(row) : (row.script?.activity ?? null);
-  return { script: row.script?.name ?? (detail === null ? "No script" : null), detail };
+  const name = row.script?.name ?? null;
+  if (row.status === "needsYou") return { script: name, detail: blockerText(row) };
+  if (stopped(row)) return { script: name, detail: withTime("Stopped", scriptTime(row, now)) };
+  const queued = row.queue.waiting.length;
+  if (name === null && queued > 0) {
+    return { script: `${queued} queued${row.queue.paused ? " · paused" : ""}`, detail: null };
+  }
+  const detail = row.step ?? row.script?.activity ?? null;
+  return { script: name ?? (detail === null ? "No script" : null), detail };
 }
 
 export function place(row: Row): string | null {

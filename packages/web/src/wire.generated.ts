@@ -128,6 +128,7 @@ export type Row = {
   readonly presence: PresenceName;
   readonly status: Standing;
   readonly statusLabel: string;
+  readonly step?: string;
   readonly login: LoginState;
   readonly percent: number | null;
   readonly attempt: readonly [number, number] | null;

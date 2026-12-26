@@ -75,6 +75,19 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
     });
     assert_eq!((row, tally), (in_a_launch.0.0, in_a_launch.0.0));
 
+    let finished = ScriptStatus::showing(&hunt, ScriptPhase::Finished, Some(Instant::now()));
+    tab.update(cx, |tab, _| tab.script.jobs.publish_as(finished));
+    let manager = read(&alt, cx).0;
+    assert_eq!(manager.0, Standing::Starting);
+    assert_eq!(manager.2, None);
+    client.read_with(cx, |client, cx| {
+        let row = &client.rows(cx)[0].glance;
+        assert_eq!(
+            (row.standing, &row.says, &row.script),
+            (manager.0, &manager.1, &manager.2)
+        );
+    });
+
     let asking = ScriptStatus::showing(&hunt, ScriptPhase::NeedsInput, None);
     tab.update(cx, |tab, _| tab.script.jobs.publish_as(asking));
     let manager = read(&alt, cx).0.0;

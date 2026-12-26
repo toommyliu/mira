@@ -519,11 +519,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             if let Some(summary) = read(session, account.filter(|_| target.is_some()))
                 && let Some(presence) = target
             {
-                *presence = if queued && !summary.asking() {
-                    Presence::Waiting(Waits::ToLogIn(summary))
-                } else {
-                    Presence::Open(summary)
-                };
+                *presence = summary.into_presence(queued);
             }
         }
         for (id, queue) in waiting {

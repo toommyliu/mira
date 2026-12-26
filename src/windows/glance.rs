@@ -11,7 +11,7 @@ use crate::{
     automation::auto_relogin::Relogin,
     tabs::{
         jobs::{ScriptPhase, ScriptSummary, ScriptTime},
-        presence::{Login, Presence, Standing, Summary, Waits},
+        presence::{Login, NOT_LOGGED_IN, Presence, QUEUED, Standing, Summary, Waits},
     },
 };
 
@@ -33,63 +33,51 @@ pub(super) struct Glance {
 
 impl Glance {
     pub(super) fn of(presence: &Presence, question: Option<&str>, now: Instant) -> Self {
-        Self::seen(presence, question, now).with_step()
-    }
-
-    fn seen(presence: &Presence, question: Option<&str>, now: Instant) -> Self {
-        let standing = presence.standing();
-        let blank = Self {
-            standing,
-            time: None,
-            says: standing.label().into(),
-            script: None,
-            path: None,
-            detail: None,
-            step: None,
-            problem: None,
-            open: true,
-            queued: 0,
-            playing: true,
-            server: None,
+        let blank = || {
+            let standing = presence.standing();
+            Self {
+                standing,
+                time: None,
+                says: standing.label().into(),
+                script: None,
+                path: None,
+                detail: None,
+                step: None,
+                problem: None,
+                open: true,
+                queued: 0,
+                playing: true,
+                server: None,
+            }
         };
         match presence {
             Presence::Open(summary) => Self::open(summary, question, now),
-            Presence::Waiting(Waits::ToLogIn(summary)) => {
-                let glance = Self::open(summary, question, now).waiting_to_log_in();
-                match summary.script.shown.as_ref().map(|script| &script.phase) {
-                    Some(
-                        ScriptPhase::Loaded
-                        | ScriptPhase::Finished
-                        | ScriptPhase::Stopped
-                        | ScriptPhase::Failed(_),
-                    ) => Self {
-                        script: None,
-                        path: None,
-                        ..glance
-                    },
-                    _ => glance,
+            Presence::Waiting(wait) => {
+                let fact = presence.script_fact();
+                let (queued, playing) = match wait {
+                    Waits::ToOpen(launch) => {
+                        (launch.as_ref().map_or(0, |launch| launch.waiting), true)
+                    }
+                    Waits::ToLogIn(summary) => (summary.script.waiting, summary.script.playing),
+                };
+                Self {
+                    script: fact.map(|script| script.name.clone()),
+                    path: fact.map(|script| home_relative(&script.shown.entry)),
+                    queued,
+                    playing,
+                    server: presence
+                        .live()
+                        .and_then(|s| s.place.as_ref()?.server.clone()),
+                    says: QUEUED.into(),
+                    step: presence.step(),
+                    ..blank()
                 }
             }
-            Presence::Waiting(Waits::ToOpen(launch)) => match launch {
-                Some(launch) => Self {
-                    says: QUEUED.into(),
-                    step: Some(QUEUED.into()),
-                    script: Some(launch.script.name.clone()),
-                    path: Some(home_relative(&launch.script.shown.entry)),
-                    queued: launch.waiting,
-                    ..blank
-                },
-                None => Self {
-                    says: QUEUED.into(),
-                    step: Some(QUEUED.into()),
-                    ..blank
-                },
-            },
             Presence::Unopened(error) => Self {
                 says: OPEN_FAILED.into(),
                 detail: Some(capitalized(error).into()),
                 problem: Some(OPEN_FAILED),
-                ..blank
+                ..blank()
             },
             Presence::Closed(last) => Self {
                 path: last.as_ref().map(|last| home_relative(&last.shown.entry)),
@@ -97,13 +85,16 @@ impl Glance {
                     .as_ref()
                     .map(|last| format!("{} {}", last.name, ended(&last.shown, now)).into()),
                 open: false,
-                ..blank
+                ..blank()
             },
         }
     }
 
     pub(super) fn open(summary: &Summary, question: Option<&str>, now: Instant) -> Self {
-        let time = time(summary, now);
+        let script = summary.script_fact();
+        let time = script
+            .and_then(|s| s.time)
+            .map(|time| script_time(time, now));
         let question = question.filter(|_| summary.asking());
         let leading = summary.leading_script().map(|script| &script.phase);
         let detail = match (question, leading) {
@@ -113,8 +104,7 @@ impl Glance {
                 Login::LoggedOut => NOT_LOGGED_IN.into(),
                 _ => "Missing input".into(),
             }),
-            (None, Some(ScriptPhase::Running)) => summary.activity.clone(),
-            (None, Some(_)) => None,
+            (None, Some(_)) => script.and_then(|s| s.activity.cloned()),
             (None, None) => match &summary.login {
                 Login::ChooseServer => Some("Choose server".into()),
                 Login::Disconnected(_) => Some("Disconnected".into()),
@@ -129,13 +119,32 @@ impl Glance {
             (None, Login::Broken(_)) => Some(GAME_FAILED),
             _ => None,
         };
-        let says: SharedString = says(summary, question.is_some(), time.as_deref()).into();
         let standing = summary.standing();
-        let step = match standing {
-            Standing::NeedsYou => None,
-            Standing::Done => (summary.login == Login::LoggedOut).then(|| NOT_LOGGED_IN.into()),
-            Standing::Running if leading == Some(&ScriptPhase::Running) => None,
-            _ => (says != ONLINE).then(|| says.clone()),
+        let step = summary.step();
+        let with_time = |text: &'static str| -> SharedString {
+            match &time {
+                Some(time) => format!("{text} {time}").into(),
+                None => text.into(),
+            }
+        };
+        let says = match (leading, &summary.login) {
+            _ if question.is_some() => "Waiting for you".into(),
+            (Some(ScriptPhase::Finished), Login::LoggedOut) => {
+                format!("{}, not logged in", with_time("Done")).into()
+            }
+            (Some(ScriptPhase::Stopped), _) => with_time("Stopped"),
+            (Some(ScriptPhase::Failed(_)), _) => with_time(SCRIPT_FAILED),
+            (None, Login::Disconnected(Relogin::GaveUp(_))) => "Auto relogin gave up".into(),
+            (None, Login::Disconnected(Relogin::Off)) => "Auto relogin is off".into(),
+            (None, Login::Failed(_)) => LOGIN_FAILED.into(),
+            (None, Login::Broken(_)) => GAME_FAILED.into(),
+            _ if standing == Standing::Idle => "Online".into(),
+            _ => step.clone().unwrap_or_else(|| with_time(standing.label())),
+        };
+        let step = if leading == Some(&ScriptPhase::Stopped) {
+            Some(says.clone())
+        } else {
+            step
         };
         Self {
             standing,
@@ -144,12 +153,8 @@ impl Glance {
             says,
             step,
             time: time.map(Into::into),
-            script: summary.name.clone(),
-            path: summary
-                .script
-                .shown
-                .as_ref()
-                .map(|script| home_relative(&script.entry)),
+            script: script.map(|s| s.name.clone()),
+            path: script.map(|s| home_relative(&s.shown.entry)),
             detail,
             queued: summary.script.waiting,
             playing: summary.script.playing,
@@ -157,27 +162,6 @@ impl Glance {
                 .place
                 .as_ref()
                 .and_then(|place| place.server.clone()),
-        }
-    }
-
-    pub(super) fn waiting_to_log_in(self) -> Self {
-        Self {
-            standing: Standing::Starting,
-            time: None,
-            says: QUEUED.into(),
-            detail: None,
-            step: Some(QUEUED.into()),
-            problem: None,
-            ..self
-        }
-    }
-
-    fn with_step(self) -> Self {
-        let counts_its_queue = self.script.is_none() && self.queued > 0;
-        let step = self.step.clone().filter(|_| !counts_its_queue);
-        Self {
-            detail: self.detail.clone().or(step),
-            ..self
         }
     }
 
@@ -200,9 +184,15 @@ impl Glance {
         })
     }
 
+    pub(super) fn line_detail(&self) -> Option<SharedString> {
+        self.first_detail_line().or_else(|| {
+            let counts_its_queue = self.script.is_none() && self.queued > 0;
+            self.step.clone().filter(|_| !counts_its_queue)
+        })
+    }
+
     pub(super) fn sentence(&self) -> SharedString {
-        let detail = self.detail.as_ref().filter(|_| self.detail != self.step);
-        [Some(&self.says), self.script.as_ref(), detail]
+        [Some(&self.says), self.script.as_ref(), self.detail.as_ref()]
             .into_iter()
             .flatten()
             .map(SharedString::as_ref)
@@ -226,49 +216,10 @@ pub(super) fn ended(last: &ScriptSummary, now: Instant) -> String {
     }
 }
 
-fn time(summary: &Summary, now: Instant) -> Option<String> {
-    Some(match summary.leading_script()?.time()? {
+pub(super) fn script_time(time: ScriptTime, now: Instant) -> String {
+    match time {
         ScriptTime::Running(since) => span(now.saturating_duration_since(since)),
         ScriptTime::Ended(at) => ago(now.saturating_duration_since(at)),
-    })
-}
-
-fn says(summary: &Summary, asked: bool, time: Option<&str>) -> String {
-    let with_time = |text: &str| match time {
-        Some(time) => format!("{text} {time}"),
-        None => text.to_owned(),
-    };
-    if asked {
-        return "Waiting for you".to_owned();
-    }
-    if let Some(script) = summary.leading_script() {
-        return match script.phase {
-            ScriptPhase::Loaded => ONLINE.to_owned(),
-            ScriptPhase::Queued => QUEUED.to_owned(),
-            ScriptPhase::Held => "Waiting to restart".to_owned(),
-            ScriptPhase::Running => with_time("Running"),
-            ScriptPhase::NeedsInput => "Needs you".to_owned(),
-            ScriptPhase::Stopping => "Stopping".to_owned(),
-            ScriptPhase::Finished if summary.login == Login::LoggedOut => {
-                format!("{}, not logged in", with_time("Done"))
-            }
-            ScriptPhase::Finished => with_time("Done"),
-            ScriptPhase::Stopped => with_time("Stopped"),
-            ScriptPhase::Failed(_) => with_time(SCRIPT_FAILED),
-        };
-    }
-    match summary.login {
-        Login::Loading(_) => "Loading".to_owned(),
-        Login::LoggingIn { attempt, of } => logging_in(attempt, of),
-        Login::Joining => LOGGING_IN.to_owned(),
-        Login::ChooseServer | Login::Disconnected(Relogin::On) => "Needs you".to_owned(),
-        Login::Online => ONLINE.to_owned(),
-        Login::Reconnecting => RECONNECTING.to_owned(),
-        Login::Disconnected(Relogin::GaveUp(_)) => "Auto relogin gave up".to_owned(),
-        Login::Disconnected(Relogin::Off) => "Auto relogin is off".to_owned(),
-        Login::LoggedOut => NOT_LOGGED_IN.to_owned(),
-        Login::Failed(_) => LOGIN_FAILED.to_owned(),
-        Login::Broken(_) => GAME_FAILED.to_owned(),
     }
 }
 
@@ -276,18 +227,6 @@ pub(super) const SCRIPT_FAILED: &str = "Script error";
 pub(super) const LOGIN_FAILED: &str = "Login failed";
 pub(super) const GAME_FAILED: &str = "Couldn't start";
 pub(super) const OPEN_FAILED: &str = "Couldn't open";
-const ONLINE: &str = "Online";
-const QUEUED: &str = "Queued";
-const NOT_LOGGED_IN: &str = "Not logged in";
-const LOGGING_IN: &str = "Logging in";
-const RECONNECTING: &str = "Lost connection, logging back in";
-
-fn logging_in(attempt: u32, of: u32) -> String {
-    match attempt {
-        ..=1 => LOGGING_IN.to_owned(),
-        _ => format!("Logging in, attempt {attempt} of {of}"),
-    }
-}
 
 pub(super) const DOT: Pixels = px(6.0);
 const SCRIPT_FLOOR: Pixels = px(36.0);
@@ -429,7 +368,7 @@ impl Glance {
                 .text_color(ink)
                 .child(text)
         };
-        let detail = self.first_detail_line();
+        let detail = self.line_detail();
         let script = match (&self.script, &detail) {
             (Some(script), _) => Some(script.clone()),
             (None, None) if self.open => Some(self.unnamed()),
@@ -904,7 +843,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_managed_account_adds_what_its_status_leaves_out() {
+    fn a_row_adds_what_its_status_leaves_out() {
         let now = Instant::now();
         let ago = now - Duration::from_secs(2 * 3600);
         let ran = |phase| {
@@ -957,7 +896,7 @@ pub(super) mod tests {
         for (presence, label, detail) in cases {
             let glance = Glance::of(&presence, None, now);
             assert_eq!(glance.label(), label, "{presence:?}");
-            assert_eq!(glance.detail.as_deref(), detail, "{presence:?}");
+            assert_eq!(glance.line_detail().as_deref(), detail, "{presence:?}");
         }
         let done = Presence::Open(logged_out(ScriptPhase::Finished));
         let done = Glance::of(&done, None, now);
@@ -978,7 +917,7 @@ pub(super) mod tests {
             let waiting = Waits::ToLogIn(Summary::test(DISCONNECTED, Some(ended)));
             let glance = Glance::of(&Presence::Waiting(waiting), None, now);
             assert_eq!(glance.script.as_deref(), script, "{phase:?}");
-            assert_eq!(glance.detail.as_deref(), Some("Queued"), "{phase:?}");
+            assert_eq!(glance.line_detail().as_deref(), Some("Queued"), "{phase:?}");
         }
     }
 
@@ -986,9 +925,9 @@ pub(super) mod tests {
     fn a_paused_queue_takes_the_place_of_the_login_step_on_the_card() {
         let presence = with_queue(signing_in(Login::Reconnecting), 2, false);
         let glance = Glance::of(&presence, None, Instant::now());
-        assert_eq!(glance.detail, None);
+        assert_eq!(glance.line_detail(), None);
         assert_eq!(glance.unnamed(), "2 queued · paused");
-        assert_eq!(glance.sentence(), RECONNECTING);
+        assert_eq!(glance.sentence(), "Lost connection, logging back in");
     }
 
     #[test]

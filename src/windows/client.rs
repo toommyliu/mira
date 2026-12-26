@@ -30,6 +30,7 @@ use self::{
 use super::{
     PlayerView, TabRequest, Tool, ToolTarget, clock,
     file_panel::{self, Pick},
+    glance::Glance,
     script::DialogArea,
     shortcuts::keys_for,
 };
@@ -54,7 +55,7 @@ use crate::{
         access::PendingRuns,
         jobs::Queue,
         launches::{self, Attention},
-        presence::{Home, PlayerIdentified, Standing, TabSummaryChanged},
+        presence::{Home, PlayerIdentified, Presence, Standing, TabSummaryChanged},
         registry::{
             GameTab, TabPlayer, TabRegistry, TabResources, TabWindow, TabsChanged, WindowEffect,
             WindowTabs,
@@ -1388,21 +1389,17 @@ impl Client {
         }
     }
 
-    fn waits_to_log_in(&self, session: &GameTab<PlayerView>, cx: &App) -> bool {
+    fn tab_presence(&self, session: &GameTab<PlayerView>, cx: &App) -> Presence {
         let queue = &self.group.launches.queue;
-        !queue.is_empty()
+        let queued = !queue.is_empty()
             && session
                 .account(cx)
-                .is_some_and(|account| queue.position(&account).is_some())
-            && !session.view.read(cx).summary(cx).asking()
+                .is_some_and(|account| queue.position(&account).is_some());
+        session.view.read(cx).summary(cx).into_presence(queued)
     }
 
     fn standing(&self, session: &GameTab<PlayerView>, cx: &App) -> Standing {
-        if self.waits_to_log_in(session, cx) {
-            Standing::Starting
-        } else {
-            session.view.read(cx).summary(cx).standing()
-        }
+        self.tab_presence(session, cx).standing()
     }
 
     fn rows(&self, cx: &App) -> Rc<[TabRow]> {
@@ -1414,16 +1411,15 @@ impl Client {
 
     fn row(&self, index: usize, now: Instant, cx: &App) -> TabRow {
         let session = &self.sessions[index];
-        let glance = session.view.read(cx).glance(now, cx);
+        let view = session.view.read(cx);
+        let dialog = view.dialog_queue().read(cx).active();
+        let question = dialog.as_ref().map(|dialog| dialog.request.message());
+        let presence = super::redacted::presence(self.tab_presence(session, cx), cx);
         TabRow {
             number: session.number,
             view: session.view.entity_id(),
-            title: super::redacted::tab(session.view.read(cx), cx),
-            glance: if self.waits_to_log_in(session, cx) {
-                glance.waiting_to_log_in()
-            } else {
-                glance
-            },
+            title: super::redacted::tab(view, cx),
+            glance: Glance::of(&presence, question, now),
             unseen: session.unseen,
             hint: self
                 .shortcut_hints

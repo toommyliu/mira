@@ -39,7 +39,7 @@ use crate::{
         access::TabSummary,
         dialogs::DialogReply,
         jobs::ScriptPhase,
-        presence::{Login, Presence, Standing, Waits},
+        presence::{Login, Presence, Standing},
         queue::QueuedJobId,
         registry::TabRegistry,
         script::QueuedJobSummary,
@@ -47,7 +47,7 @@ use crate::{
     },
     windows::{
         capitalized,
-        glance::{Glance, ended, state},
+        glance::{ended, script_time, state},
         log_page::{ExportFailed, LogPage, panel_head},
         redacted,
         scripts::home_relative,
@@ -232,7 +232,7 @@ enum Opens {
     Servers,
 }
 
-fn facts(presence: &Presence, glance: &Glance, switches: bool, now: Instant) -> Vec<Fact> {
+fn facts(presence: &Presence, switches: bool, now: Instant) -> Vec<Fact> {
     let plain = |label, value: &Option<SharedString>, note: Option<SharedString>| {
         Some(Fact {
             label,
@@ -241,29 +241,41 @@ fn facts(presence: &Presence, glance: &Glance, switches: bool, now: Instant) -> 
             opens: None,
         })
     };
-    let script = |name: &SharedString, path: &std::path::Path, note| Fact {
-        label: "Script",
-        value: name.clone(),
-        note,
-        opens: Some(Opens::Path(path.to_owned())),
-    };
+    let script = presence.script_fact().map(|fact| {
+        let closed = matches!(presence, Presence::Closed(_));
+        let stopped =
+            fact.shown.phase == ScriptPhase::Stopped && presence.standing() == Standing::Idle;
+        let time = if closed || stopped {
+            Some(ended(fact.shown, now).into())
+        } else {
+            fact.time.map(|time| script_time(time, now).into())
+        };
+        let detail = if closed {
+            fact.shown
+                .phase
+                .failure()
+                .and_then(|error| error.lines().next())
+                .map(|line| capitalized(line).into())
+        } else {
+            fact.activity.cloned()
+        };
+        let note = match (time, detail) {
+            (Some(time), Some(detail)) => Some(format!("{time} · {detail}").into()),
+            (time, detail) => time.or(detail),
+        };
+        Fact {
+            label: "Script",
+            value: fact.name.clone(),
+            note,
+            opens: Some(Opens::Path(fact.shown.entry.clone())),
+        }
+    });
     if let Some(summary) = presence.live() {
         let place = summary.place.as_ref();
         let character = summary.character.as_ref();
         let level = character
             .and_then(|character| character.level)
             .map(|level| format!("level {level}").into());
-        let time = match summary.leading_script() {
-            Some(script) if script.phase == ScriptPhase::Stopped => Some(ended(script, now).into()),
-            _ => glance.time.clone(),
-        };
-        let progress = [time.as_ref(), summary.activity.as_ref()]
-            .into_iter()
-            .flatten()
-            .map(SharedString::as_ref)
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let note = (!progress.is_empty()).then(|| progress.into());
         let server = place.and_then(|place| place.server.clone());
         let server = if switches {
             Some(Fact {
@@ -279,32 +291,13 @@ fn facts(presence: &Presence, glance: &Glance, switches: bool, now: Instant) -> 
             server,
             place.and_then(|place| plain("Map", &place.area, place.cell.clone())),
             character.and_then(|character| plain("Class", &character.class, level)),
-            summary
-                .name
-                .as_ref()
-                .zip(summary.script.shown.as_ref())
-                .map(|(name, shown)| script(name, &shown.entry, note)),
+            script,
         ]
         .into_iter()
         .flatten()
         .collect();
     }
-    let last = match presence {
-        Presence::Closed(last) => last.as_ref(),
-        Presence::Waiting(Waits::ToOpen(launch)) => launch.as_ref().map(|launch| &launch.script),
-        _ => None,
-    };
-    let last = last.map(|last| {
-        let failure = match &last.shown.phase {
-            ScriptPhase::Failed(error) => error.lines().next().map(capitalized),
-            _ => None,
-        };
-        let ended = matches!(presence, Presence::Closed(_)).then(|| ended(&last.shown, now));
-        let note: Vec<_> = ended.into_iter().chain(failure).collect();
-        let note = (!note.is_empty()).then(|| note.join(" · ").into());
-        script(&last.name, &last.shown.entry, note)
-    });
-    last.into_iter().collect()
+    script.into_iter().collect()
 }
 
 fn script_name(theme: &Theme, name: SharedString, path: &std::path::Path) -> Popover {
@@ -1026,11 +1019,10 @@ impl Manager {
         let tab = tab_of(fleet, id);
         let blocker = Blocker::of(presence, tab);
         let now = Instant::now();
-        let glance = Glance::of(presence, None, now);
         let choosing = matches!(blocker, Some(Blocker::ChooseServer { .. }));
         let switch = tab.filter(|tab| can_switch(tab) && !choosing);
-        let facts = facts(presence, &glance, switch.is_some(), now);
-        let head = self.account_head(theme, &account, glance.standing, facts, switch, cx);
+        let facts = facts(presence, switch.is_some(), now);
+        let head = self.account_head(theme, &account, presence.standing(), facts, switch, cx);
         let actions = self.account_actions(theme, &account, presence, tab, blocker.as_ref(), cx);
         let divided = || div().flex_none().border_t_1().border_color(theme.border);
         let blocked = blocker.map(|blocker| {
@@ -1088,8 +1080,7 @@ mod tests {
 
     fn listed(presence: &Presence) -> Vec<(&'static str, String, Option<String>)> {
         let now = Instant::now();
-        let glance = Glance::of(presence, None, now);
-        facts(presence, &glance, false, now)
+        facts(presence, false, now)
             .into_iter()
             .map(|fact| {
                 let note = fact.note.map(|note| note.to_string());
