@@ -451,6 +451,7 @@ impl Callbacks<'_> {
         self.set("world.myAvatar.dataLeaf.intState", json!(0));
         assert_eq!(self.call("player.getAvatarState", json!([])), 0.0);
         assert_eq!(self.call("player.isAlive", json!([])), false);
+        assert_eq!(self.call("skua.restReady", json!([])), true);
         self.set("world.myAvatar.dataLeaf.intState", json!(2));
         assert_eq!(self.call("player.isAlive", json!([])), true);
         self.set("world.myAvatar.dataLeaf.intHP", json!(0));
@@ -460,10 +461,17 @@ impl Callbacks<'_> {
         self.set("world.myAvatar.dataLeaf.intHPMax", json!(50));
         self.set("world.myAvatar.dataLeaf.intMPMax", json!(25));
         assert_eq!(self.call("player.isFullyRested", json!([])), false);
+        self.set("world.myAvatar.objData.intMP", json!("25"));
+        assert_eq!(self.call("skua.restReady", json!([])), false);
         self.set("world.myAvatar.dataLeaf.intHP", json!(50));
         assert_eq!(self.call("player.isFullyRested", json!([])), false);
+        assert_eq!(self.call("skua.restReady", json!([])), true);
         self.set("world.myAvatar.dataLeaf.intMP", json!(25));
         assert_eq!(self.call("player.isFullyRested", json!([])), true);
+        self.set("world.myAvatar.objData.intMP", json!(24));
+        assert_eq!(self.call("skua.restReady", json!([])), false);
+        self.set("world.myAvatar.objData.intMP", json!(" 25 "));
+        assert_eq!(self.call("skua.restReady", json!([])), Json::Null);
         self.set("world.curRoom", json!(42));
         self.set("world.strAreaName", json!("town-15"));
         assert_eq!(self.call("world.getAreaId", json!([])), 42.0);
