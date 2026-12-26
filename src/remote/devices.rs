@@ -45,9 +45,15 @@ pub(crate) struct Device {
     digest: String,
     pub(crate) created: u64,
     pub(crate) last_used: u64,
+    #[serde(skip)]
+    written: u64,
 }
 
 impl Device {
+    fn needs_save(&self) -> bool {
+        self.last_used.saturating_sub(self.written) >= DAY
+    }
+
     fn expired(&self, now: u64) -> bool {
         now.saturating_sub(self.last_used) > LIFETIME
     }
@@ -64,10 +70,8 @@ struct Grant {
     expires: u64,
 }
 
-#[derive(Default)]
 struct State {
     devices: Vec<Device>,
-    written: Vec<(DeviceId, u64)>,
     grant: Option<Grant>,
 }
 
@@ -95,20 +99,15 @@ pub(crate) struct Devices {
 impl Devices {
     pub(crate) fn load(path: PathBuf, lock: File, now: u64) -> io::Result<Self> {
         let file: Saved = data_file::read_json(&path)?.unwrap_or_default();
-        let devices: Vec<_> = file
-            .devices
-            .into_iter()
-            .filter(|device| !device.expired(now))
-            .collect();
-        let written = devices
-            .iter()
-            .map(|device| (device.id.clone(), device.last_used))
-            .collect();
+        let mut devices = file.devices;
+        devices.retain(|device| !device.expired(now));
+        for device in &mut devices {
+            device.written = device.last_used;
+        }
         Ok(Self {
             path,
             state: Mutex::new(State {
                 devices,
-                written,
                 grant: None,
             }),
             write: Mutex::new(()),
@@ -189,33 +188,27 @@ impl Devices {
             digest,
             created: now,
             last_used: now,
+            written: now,
         };
         state.devices.push(device.clone());
-        state.written.push((device.id.clone(), now));
         Ok((device, token))
     }
 
     pub(crate) fn sign_in(&self, token: &str, origin: &str, now: u64) -> Option<(Signed, bool)> {
         let wanted = digest(token);
         let mut state = self.state.lock().unwrap();
-        let State {
-            devices, written, ..
-        } = &mut *state;
-        let device = devices
+        let device = state
+            .devices
             .iter_mut()
             .find(|device| device.digest == wanted && device.origin == origin)
             .filter(|device| !device.expired(now))?;
         device.last_used = now;
-        let stale = written
-            .iter()
-            .find(|(id, _)| *id == device.id)
-            .is_none_or(|(_, at)| now.saturating_sub(*at) >= DAY);
         Some((
             Signed {
                 device: device.id.clone(),
                 expires: now + LIFETIME,
             },
-            stale,
+            device.needs_save(),
         ))
     }
 
@@ -241,13 +234,9 @@ impl Devices {
 
     fn forget(&self, revoked: impl Fn(&Device) -> bool) -> bool {
         let mut state = self.state.lock().unwrap();
-        let State {
-            devices, written, ..
-        } = &mut *state;
-        let before = devices.len();
-        devices.retain(|kept| !revoked(kept));
-        written.retain(|(id, _)| devices.iter().any(|kept| kept.id == *id));
-        let removed = devices.len() != before;
+        let before = state.devices.len();
+        state.devices.retain(|kept| !revoked(kept));
+        let removed = state.devices.len() != before;
         drop(state);
         if removed {
             self.revoked.send_modify(|count| *count += 1);
@@ -260,39 +249,56 @@ impl Devices {
     }
 
     pub(crate) fn persist(&self) -> io::Result<()> {
+        let _writing = self.write.lock().unwrap();
+        self.persist_without(|_| false)
+    }
+
+    pub(crate) fn persist_last_use(&self) -> io::Result<()> {
+        let _writing = self.write.lock().unwrap();
+        // Another sign-in may have saved this visit while the writer was busy.
+        let due = self
+            .state
+            .lock()
+            .unwrap()
+            .devices
+            .iter()
+            .any(Device::needs_save);
+        if !due {
+            return Ok(());
+        }
         self.persist_without(|_| false)
     }
 
     pub(crate) fn persist_replacing(&self, token: &str, origin: &str) -> io::Result<()> {
         let wanted = digest(token);
+        let _writing = self.write.lock().unwrap();
         self.persist_without(|device| device.digest == wanted && device.origin == origin)
     }
 
     fn persist_without(&self, replaced: impl Fn(&Device) -> bool) -> io::Result<()> {
-        let _writing = self.write.lock().unwrap();
-        let bytes = {
-            let mut state = self.state.lock().unwrap();
-            let State {
-                devices, written, ..
-            } = &mut *state;
-            for device in devices.iter() {
-                match written.iter_mut().find(|(id, _)| *id == device.id) {
-                    Some((_, at)) => *at = device.last_used,
-                    None => written.push((device.id.clone(), device.last_used)),
-                }
-            }
-            let mut bytes = serde_json::to_vec_pretty(&Saved {
-                devices: devices
+        let saved = {
+            let state = self.state.lock().unwrap();
+            Saved {
+                devices: state
+                    .devices
                     .iter()
                     .filter(|device| !replaced(device))
                     .cloned()
                     .collect(),
-            })
-            .map_err(io::Error::other)?;
-            bytes.push(b'\n');
-            bytes
+            }
         };
+        let mut bytes = serde_json::to_vec_pretty(&saved).map_err(io::Error::other)?;
+        bytes.push(b'\n');
         data_file::write_secret(&self.path, &bytes)?;
+        {
+            // Record the snapshot time even if a newer sign-in arrived during the write.
+            let mut state = self.state.lock().unwrap();
+            for row in saved.devices {
+                if let Some(device) = state.devices.iter_mut().find(|device| device.id == row.id) {
+                    device.written = row.last_used;
+                }
+            }
+        }
         self.forget(&replaced);
         if let Some(folder) = self.path.parent()
             && let Err(error) = File::open(folder).and_then(|folder| folder.sync_all())
@@ -438,8 +444,34 @@ mod tests {
 
         assert!(!devices.sign_in(&token, ORIGIN, NOW + DAY - 1).unwrap().1);
         assert!(devices.sign_in(&token, ORIGIN, NOW + DAY).unwrap().1);
-        devices.persist().unwrap();
+        devices.persist_last_use().unwrap();
+        let _blocked = data_file::block_replacement(&devices.path);
+        devices.persist_last_use().unwrap();
         assert!(!devices.sign_in(&token, ORIGIN, NOW + DAY + 1).unwrap().1);
+    }
+
+    #[test]
+    fn a_failed_save_retries_on_the_next_sign_in_before_the_device_expires() {
+        let folder = tempfile::tempdir().unwrap();
+        let paired = devices(folder.path());
+        let grant = paired.grant(ORIGIN, NOW);
+        let (_, token) = paired.redeem(&grant, ORIGIN, "Safari".into(), NOW).unwrap();
+        paired.persist().unwrap();
+
+        let used = NOW + LIFETIME - DAY;
+        let blocked = data_file::block_replacement(&paired.path);
+        assert!(paired.sign_in(&token, ORIGIN, used).unwrap().1);
+        assert!(paired.persist_last_use().is_err());
+        drop(blocked);
+        assert!(paired.sign_in(&token, ORIGIN, used + 1).unwrap().1);
+        paired.persist_last_use().unwrap();
+        drop(paired);
+
+        let later = NOW + LIFETIME + DAY;
+        let lock = File::create(folder.path().join("remote.lock")).unwrap();
+        let reopened =
+            Devices::load(folder.path().join("remote-devices.json"), lock, later).unwrap();
+        assert!(reopened.sign_in(&token, ORIGIN, later).is_some());
     }
 
     #[test]
