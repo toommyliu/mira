@@ -2334,8 +2334,14 @@ pub(crate) mod world {
     pub(crate) fn get_monsters(
         loader: &impl Loader,
         cell: Option<&str>,
+        query: Option<Value>,
+        first_here: Option<&str>,
     ) -> Result<Value, BridgeError> {
-        let call_args = vec![cell.map_or(Value::Null, |value| Value::String(value.to_owned()))];
+        let call_args = vec![
+            cell.map_or(Value::Null, |value| Value::String(value.to_owned())),
+            query.unwrap_or(Value::Null),
+            first_here.map_or(Value::Null, |value| Value::String(value.to_owned())),
+        ];
         let reply = loader.call("world.getMonsters", call_args)?;
         Ok(decode("world.getMonsters", reply)?)
     }

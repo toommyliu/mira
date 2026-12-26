@@ -298,11 +298,13 @@ public class World
     }
 
     [BridgeExport]
-    public static function getMonsters(cell:String = null):Array
+    public static function getMonsters(cell:String = null, query:Object = null, firstHere:String = null):Array
     {
       var game:Object = Main.Game;
       var monsters:Array = [];
       var wanted:String = cell == null ? null : cell.toLowerCase();
+      var byId:Boolean = query is Number;
+      var name:String = query === "*" ? null : query as String;
       if (!Player.hasAvatar() || !game.world.monsters)
       {
         return monsters;
@@ -311,12 +313,32 @@ public class World
       for each (var mon:Object in game.world.monsters)
       {
         if (!mon || !mon.objData || !mon.dataLeaf
+            || (byId && Number(mon.dataLeaf.MonMapID) !== query)
             || (wanted != null && !Names.matches(mon.dataLeaf.strFrame, wanted)))
         {
           continue;
         }
 
-        monsters.push(monsterRow(mon));
+        if (name != null)
+        {
+          var stored:* = mon.objData.strMonName;
+          if (Names.NON_ASCII.test(stored))
+          {
+            // Rust decides whether this name matches, so keep scanning.
+            firstHere = null;
+          }
+          else if (!Names.matches(stored, name))
+          {
+            continue;
+          }
+        }
+        var row:Object = monsterRow(mon);
+        monsters.push(row);
+        if (firstHere && row.cell === firstHere && row.available
+            && row.monMapId > 0 && row.monMapId == int(row.monMapId))
+        {
+          break;
+        }
       }
 
       return monsters;

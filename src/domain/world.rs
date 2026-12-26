@@ -67,6 +67,14 @@ pub(crate) enum MonsterQuery {
 }
 
 impl MonsterQuery {
+    fn lookup_key(&self) -> Option<Value> {
+        match self {
+            Self::Name(name) => Some(Value::String(name.key())),
+            Self::MonMapId { mon_map_id } => Some(Value::Number(f64::from(mon_map_id.0))),
+            Self::InvalidMonMapId { .. } => None,
+        }
+    }
+
     pub(super) fn matches(&self, monster: &Monster) -> bool {
         self.picks(monster.mon_map_id, &monster.name)
     }
@@ -481,6 +489,19 @@ pub(crate) fn monsters(
     loader: &impl Loader,
     cell: Option<&str>,
 ) -> Result<Vec<Monster>, BridgeError> {
+    monster_candidates(loader, cell, None, None)
+}
+
+pub(super) fn monster_candidates(
+    loader: &impl Loader,
+    cell: Option<&str>,
+    query: Option<&MonsterQuery>,
+    first_here: Option<&str>,
+) -> Result<Vec<Monster>, BridgeError> {
+    let key = query.and_then(MonsterQuery::lookup_key);
+    if query.is_some() && key.is_none() {
+        return Ok(Vec::new());
+    }
     // Ruffle replaces unpaired UTF-16 surrogates when a cell name reaches Rust.
     let scope = cell
         .map(str::trim)
@@ -489,7 +510,10 @@ pub(crate) fn monsters(
         clippy::disallowed_methods,
         reason = "lists every monster in the requested scope"
     )]
-    let mut monsters = rows(bridge::world::get_monsters(loader, scope)?, monster_from);
+    let mut monsters = rows(
+        bridge::world::get_monsters(loader, scope, key, first_here)?,
+        monster_from,
+    );
     monsters.retain(|monster| cell.is_none_or(|cell| same_name(&monster.cell, cell)));
     Ok(monsters)
 }
@@ -534,10 +558,8 @@ pub(crate) fn available_mon_map_id(
     loader: &impl Loader,
     query: &MonsterQuery,
 ) -> Result<Option<MonMapId>, BridgeError> {
-    let first = match query {
-        MonsterQuery::Name(name) => Value::String(name.key()),
-        MonsterQuery::MonMapId { mon_map_id } => Value::Number(f64::from(mon_map_id.0)),
-        MonsterQuery::InvalidMonMapId { .. } => return Ok(None),
+    let Some(first) = query.lookup_key() else {
+        return Ok(None);
     };
     select_available(loader, Some(first), std::slice::from_ref(query), |_| true)
 }
@@ -987,8 +1009,8 @@ mod tests {
                 "world.getMonsters" => Value::List(
                     LAIR.into_iter()
                         .filter(|(_, _, cell, ..)| match args {
-                            [Value::Null] => true,
-                            [Value::String(wanted)] => cell.eq_ignore_ascii_case(wanted),
+                            [Value::Null, ..] => true,
+                            [Value::String(wanted), ..] => cell.eq_ignore_ascii_case(wanted),
                             _ => panic!("unexpected monster scope {args:?}"),
                         })
                         .map(|(id, name, cell, state, available)| {
@@ -1075,7 +1097,7 @@ mod tests {
         let (game, _) = scene(quiet("r2"), Rc::default(), Vec::new());
         let mut scopes = [Value::Null, Value::String("R2".into())].into_iter();
         let loader = FakeLoader::new(move |callback, args| {
-            assert_eq!(args, [scopes.next().unwrap()]);
+            assert_eq!(args, [scopes.next().unwrap(), Value::Null, Value::Null]);
             game.call(callback, args.to_vec())
         });
         let all = monsters(&loader, None).unwrap();
@@ -1645,7 +1667,7 @@ mod tests {
                 clippy::disallowed_methods,
                 reason = "verifies which rows cross the bridge"
             )]
-            let rows = to_json(bridge::world::get_monsters(&bridge, cell).unwrap());
+            let rows = to_json(bridge::world::get_monsters(&bridge, cell, None, None).unwrap());
             rows.as_array()
                 .unwrap()
                 .iter()
