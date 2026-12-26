@@ -517,6 +517,34 @@ fn prompt() -> DialogRequest {
 }
 
 #[gpui::test]
+fn the_script_name_lights_when_the_pointer_enters_by_its_edge(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-script-hover", cx);
+    manager.update(cx, |manager, cx| show_running(manager, false, cx));
+    cx.run_until_parked();
+    let underline = |cx: &mut VisualTestContext| {
+        let (scale, quads) = cx.update(|window, _| (window.scale_factor(), window.painted_quads()));
+        let name = quads
+            .into_iter()
+            .find(|quad| quad.border_style == gpui::BorderStyle::Dashed)
+            .expect("the script name is underlined");
+        let left = px(name.bounds.origin.x.as_f32() / scale);
+        let top = px(name.bounds.origin.y.as_f32() / scale);
+        (gpui::point(left, top), name.border_color.a)
+    };
+    let (name, resting) = underline(cx);
+    let mut ink_at = |y: f32| {
+        let at = name + gpui::point(px(10.0), px(y));
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        underline(cx).1
+    };
+    assert_eq!(ink_at(-0.5), resting);
+    assert_eq!(ink_at(8.0), 1.0);
+    assert_eq!(ink_at(-0.5), resting);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn each_answer_reaches_the_script_once(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_page("account-answers", cx);
     let alert = || DialogRequest::Alert {

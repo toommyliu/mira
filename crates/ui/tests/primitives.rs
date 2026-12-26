@@ -2669,6 +2669,42 @@ fn status_label_wraps_inside_a_narrow_container(cx: &mut TestAppContext) {
     assert!(bounds.size.height > mira_ui::theme::LINE_BODY);
 }
 
+struct WideStatus;
+
+impl Render for WideStatus {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use mira_ui::{
+            components::StatusLabel,
+            primitives::{Activity, HoverCard},
+        };
+        div().w(gpui::px(600.0)).flex().flex_col().child(
+            StatusLabel::new("status", Activity::Failed, "Stopped")
+                .single_line()
+                .details(HoverCard::new("card", "Stopped").body("The server closed")),
+        )
+    }
+}
+
+#[gpui::test]
+fn status_label_underline_is_strong_only_under_the_pointer(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|_, _| WideStatus);
+    let mut strong_at = |x: f32| {
+        let at = gpui::point(gpui::px(x), gpui::px(8.0));
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let quads = cx.update(|window, _| window.painted_quads());
+        let underline = quads
+            .iter()
+            .find(|quad| quad.border_style == gpui::BorderStyle::Dashed)
+            .expect("the label is underlined");
+        underline.border_color.a == 1.0
+    };
+    assert!(!strong_at(590.0));
+    assert!(strong_at(30.0));
+    assert!(!strong_at(590.0));
+}
+
 struct NarrowAlert(&'static str);
 
 impl Render for NarrowAlert {

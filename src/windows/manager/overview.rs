@@ -622,6 +622,7 @@ impl Manager {
                 })
             });
         let line = div()
+            .id("row")
             .debug_selector(move || format!("account-{selector}"))
             .when(picking, |line| line.group(PICK))
             .relative()

@@ -305,6 +305,34 @@ fn dragging_a_box_selects_the_accounts_it_touches(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+fn only_the_row_under_the_pointer_is_lit(cx: &mut gpui::TestAppContext) {
+    let (_manager, cx, dir) = open_list("row-hover", cx);
+    let rows = rows_down_the_page(cx);
+    let lit = |cx: &mut gpui::VisualTestContext| -> Vec<usize> {
+        let (scale, quads) = cx.update(|window, _| (window.scale_factor(), window.painted_quads()));
+        (0..rows.len())
+            .filter(|row| {
+                let bounds = rows[*row].1.scale(scale);
+                quads.iter().any(|quad| quad.bounds == bounds)
+            })
+            .collect()
+    };
+    let mut point_at = |at: gpui::Point<gpui::Pixels>| {
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        lit(cx)
+    };
+
+    for row in [1, 2, 5] {
+        assert_eq!(point_at(rows[row].1.center()), [row]);
+    }
+    let last = rows[9].1;
+    let blank = gpui::point(last.center().x, last.bottom() + px(12.0));
+    assert!(point_at(blank).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn a_row_opens_its_account_until_one_is_ticked(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_list("ticking", cx);
     let rows = rows_down_the_page(cx);
