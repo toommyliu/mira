@@ -73,17 +73,22 @@ async fn visit_house(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     username: &str,
 ) -> Result<bool, BridgeError> {
+    let _moving = loader.moves().begin();
     if !player::ready_to_transfer(loader, subscribe).await? {
         return Ok(false);
     }
+    let before = loader.moves().departed();
     if !packets::send_to_server(loader, &format!("%xt%zm%house%1%{username}%"))? {
         return Ok(false);
     }
-    Ok(
-        poll(POLL, ARRIVAL_TIMEOUT, || Ok(home(loader)?.then_some(())))
-            .await?
-            .is_some(),
-    )
+    let sent = loader.moves().departed_since(before);
+    let arrived = poll(POLL, ARRIVAL_TIMEOUT, || Ok(home(loader)?.then_some(())))
+        .await?
+        .is_some();
+    if arrived {
+        loader.moves().land_sent(sent);
+    }
+    Ok(arrived)
 }
 
 fn home(loader: &impl Loader) -> Result<bool, BridgeError> {
@@ -130,7 +135,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        bridge::{Events, Value},
+        bridge::{Events, Value, to_json},
         domain::testing::{FakeLoader, readiness, value},
     };
 
@@ -138,6 +143,8 @@ mod tests {
         logged_in: bool,
         house: bool,
         in_house: bool,
+        can_travel: bool,
+        events: Events,
         return_info: Option<serde_json::Value>,
         return_info_while_moving: Vec<Option<serde_json::Value>>,
         sent: Vec<String>,
@@ -149,6 +156,8 @@ mod tests {
             logged_in: true,
             house,
             in_house,
+            can_travel: true,
+            events: Events::default(),
             return_info: Some(json!({ "strMap": "battleon", "strCell": "Enter" })),
             return_info_while_moving: Vec::new(),
             sent: Vec::new(),
@@ -179,14 +188,7 @@ mod tests {
                     Value::String(client.return_info.as_ref().unwrap().to_string())
                 }
                 "flash.setGameObject" => {
-                    client.return_info = match &args[1] {
-                        Value::Null => None,
-                        Value::Object(fields) => Some(json!({
-                            "strMap": text(&fields["strMap"]),
-                            "strCell": text(&fields["strCell"]),
-                        })),
-                        other => panic!("unexpected return info {other:?}"),
-                    };
+                    client.return_info = (args[1] != Value::Null).then(|| to_json(args[1].clone()));
                     Value::Undefined
                 }
                 "world.getAreaName" => Value::String("battleon-1".into()),
@@ -194,13 +196,16 @@ mod tests {
                 "player.getMap" => Value::String("battleon".into()),
                 "player.isAlive" => Value::Bool(true),
                 "player.getAvatarState" => Value::Number(1.0),
-                "world.isActionAvailable" => Value::Bool(true),
+                "world.isActionAvailable" => Value::Bool(client.can_travel),
                 "flash.callGameFunction" => {
                     let snapshot = client.return_info.clone();
                     client.return_info_while_moving.push(snapshot);
                     let Some(Value::String(packet)) = args.get(1) else {
                         panic!("unexpected packet {args:?}");
                     };
+                    client.events.publish(&Event::SmartFoxDebug {
+                        line: format!("[Sending - STR]: {packet}\n"),
+                    });
                     client.sent.push(packet.clone());
                     client.in_house = true;
                     Value::Undefined
@@ -219,13 +224,6 @@ mod tests {
         })
     }
 
-    fn text(value: &Value) -> String {
-        match value {
-            Value::String(text) => text.clone(),
-            other => panic!("expected text, got {other:?}"),
-        }
-    }
-
     async fn retreat_with(client: &Rc<RefCell<Client>>, rooms: Rooms) -> Result<bool, BridgeError> {
         let events = Events::default();
         retreat(&loader(client), &|wants| events.subscribe(wants), rooms).await
@@ -241,6 +239,28 @@ mod tests {
         assert!(client.joins.is_empty());
         assert_eq!(client.return_info_while_moving, [None]);
         assert_eq!(client.return_info, before);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn going_home_keeps_auto_attack_paused_during_the_travel_cooldown() {
+        let client = client(true, false);
+        client.borrow_mut().can_travel = false;
+        let loader = Rc::new(loader(&client));
+        let subscribe = |wants| client.borrow().events.subscribe(wants);
+        let watch = player::land_moves(loader.clone(), |wants| {
+            client.borrow().events.subscribe(wants)
+        });
+        tokio::pin!(watch);
+        assert!(futures::poll!(&mut watch).is_pending());
+        let (home, ()) = tokio::join!(visit_house(&loader, &subscribe, "Alice"), async {
+            sleep(POLL).await;
+            assert!(client.borrow().sent.is_empty());
+            assert!(loader.moves().guarded());
+            client.borrow_mut().can_travel = true;
+        });
+        assert_eq!(home, Ok(true));
+        assert_eq!(loader.moves().departed(), 1);
+        assert!(!loader.moves().moving());
     }
 
     #[tokio::test(start_paused = true)]
