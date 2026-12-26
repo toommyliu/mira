@@ -277,7 +277,7 @@ impl PackageDialogs {
                 let mut toast = install_toast(result);
                 if let Some(error) = error {
                     let this = cx.weak_entity();
-                    toast = toast.action("Retry", move |window, cx| {
+                    toast = toast.action("Try again", move |window, cx| {
                         let _ = this.update(cx, |this, cx| match &typed {
                             Some(link) => {
                                 let draft = Draft {
@@ -600,6 +600,7 @@ impl Render for PackageDialogs {
                     .when_some(install, |dialog, body| dialog.body(body))
                     .action(
                         Button::new("cancel-install", "Cancel")
+                            .variant(Variant::Ghost)
                             .on_click(cx.listener(|this, _, _, cx| this.close_install(cx))),
                     )
                     .action(
@@ -626,6 +627,7 @@ impl Render for PackageDialogs {
                     .when_some(confirm, |dialog, body| dialog.body(body))
                     .action(
                         Button::new("keep-edits", "Cancel")
+                            .variant(Variant::Ghost)
                             .on_click(cx.listener(|this, _, _, cx| this.skip_edited(cx))),
                     )
                     .action(
@@ -654,6 +656,7 @@ impl Render for PackageDialogs {
                     .when_some(uninstall_error, |dialog, error| dialog.body(error))
                     .action(
                         Button::new("cancel-uninstall", "Cancel")
+                            .variant(Variant::Ghost)
                             .on_click(cx.listener(|this, _, _, cx| this.close_uninstall(cx))),
                     )
                     .action(
@@ -677,7 +680,7 @@ impl Render for PackageDialogs {
                     .alert()
                     .description("Each package is replaced with its newest version from GitHub.")
                     .when_some(review, |dialog, body| dialog.body(body))
-                    .action(Button::new("cancel-updates", "Cancel").on_click(cx.listener(
+                    .action(Button::new("cancel-updates", "Cancel").variant(Variant::Ghost).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.review = None;
                             cx.notify();

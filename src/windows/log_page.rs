@@ -1,24 +1,48 @@
-use std::{ops::Range, rc::Rc};
+use std::{ops::Range, rc::Rc, time::Duration};
 
 use chrono::{DateTime, Local};
 use gpui::{
-    AppContext as _, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
-    ActiveTheme as _,
+    ActiveTheme as _, StyledExt as _, Theme,
     components::{Empty, LogBody, LogLevel, LogRow, LogState, LogView},
-    primitives::{Button, Input, InputEvent, button::Variant},
+    h_flex,
+    primitives::{
+        Button, Icon, Input, InputEvent,
+        button::{Size, Variant},
+    },
     v_flex,
 };
 
-use super::clock;
+use super::{clock, file_panel};
 use crate::{
     scripting::Level,
     tabs::script_log::{Body, LogEntry, LogEntryId, ScriptLog},
 };
 
+const PANEL_SEARCH: Pixels = px(220.0);
+const COPIED_FOR: Duration = Duration::from_millis(1500);
+const CLOSED: &str = "This tab closed.";
+
+enum Frame {
+    Page,
+    Panel {
+        name: SharedString,
+        copied: Option<Task<()>>,
+        closed: bool,
+    },
+}
+
+pub(super) struct ExportFailed;
+
+impl EventEmitter<ExportFailed> for LogPage {}
+
 pub(super) struct LogPage {
+    frame: Frame,
     search: Entity<Input>,
     log: Option<Entity<ScriptLog>>,
     state: LogState,
@@ -115,10 +139,25 @@ impl Shown {
 
 impl LogPage {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
+        Self::framed(Frame::Page, cx)
+    }
+
+    pub(super) fn panel(cx: &mut Context<Self>) -> Self {
+        let frame = Frame::Panel {
+            name: SharedString::default(),
+            copied: None,
+            closed: false,
+        };
+        Self::framed(frame, cx)
+    }
+
+    fn framed(frame: Frame, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
-            Input::new("Search output", cx)
-                .placeholder("Search output")
-                .search()
+            let search = Input::new("Search output", cx).search();
+            match frame {
+                Frame::Page => search.placeholder("Search output"),
+                Frame::Panel { .. } => search.shortcut("/"),
+            }
         });
         let changes = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Changed) {
@@ -126,6 +165,7 @@ impl LogPage {
             }
         });
         Self {
+            frame,
             search,
             log: None,
             state: LogState::default(),
@@ -139,6 +179,22 @@ impl LogPage {
     }
 
     pub(super) fn show(&mut self, log: Option<Entity<ScriptLog>>, cx: &mut Context<Self>) {
+        let gone = log.is_none() && self.log.is_some();
+        if let Frame::Panel { closed, .. } = &mut self.frame {
+            let closes = gone && !*closed;
+            if *closed != gone {
+                *closed = gone;
+                cx.notify();
+            }
+            if closes && let Some(log) = &self.log {
+                let kept = log.read(cx).kept();
+                self.log = Some(cx.new(|_| kept));
+                self._log_changes = None;
+            }
+            if gone {
+                return;
+            }
+        }
         if self.log == log {
             return;
         }
@@ -153,11 +209,24 @@ impl LogPage {
         &self.search
     }
 
+    pub(super) fn export_as(&mut self, account: SharedString) {
+        if let Frame::Panel { name, .. } = &mut self.frame {
+            *name = account;
+        }
+    }
+
+    fn set_copied(&mut self, resets: Option<Task<()>>) {
+        if let Frame::Panel { copied, .. } = &mut self.frame {
+            *copied = resets;
+        }
+    }
+
     fn query(&self, cx: &Context<Self>) -> String {
         self.search.read(cx).text().trim().to_lowercase()
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.set_copied(None);
         let query = self.query(cx);
         let mut shown = Shown::default();
         if let Some(log) = &self.log {
@@ -191,6 +260,7 @@ impl LogPage {
         let Some(log) = self.log.clone() else {
             return;
         };
+        self.set_copied(None);
         let query = self.query(cx);
         let log = log.read(cx);
         let shown = Rc::make_mut(&mut self.shown);
@@ -228,16 +298,49 @@ impl LogPage {
         cx.notify();
     }
 
+    fn text(&self, range: Range<usize>) -> Option<String> {
+        let rows = self.shown.rows.get(range)?;
+        Some(rows.iter().map(copied).collect::<Vec<_>>().join("\n"))
+    }
+
     fn copied(&self, range: Range<usize>) -> Option<ClipboardItem> {
-        let text = self
-            .shown
-            .rows
-            .get(range)?
-            .iter()
-            .map(copied)
-            .collect::<Vec<_>>()
-            .join("\n");
-        Some(ClipboardItem::new_string(text))
+        self.text(range).map(ClipboardItem::new_string)
+    }
+
+    fn copy_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(item) = self.copied(0..self.shown.rows.len()) {
+            cx.write_to_clipboard(item);
+            let resets = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(COPIED_FOR).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.set_copied(None);
+                    cx.notify();
+                });
+            });
+            self.set_copied(Some(resets));
+            cx.notify();
+        }
+    }
+
+    fn export(&mut self, name: &str, window: &Window, cx: &mut Context<Self>) {
+        let Some(text) = self.text(0..self.shown.rows.len()) else {
+            return;
+        };
+        let directory = dirs::document_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_default();
+        let chosen = file_panel::save(&directory, &export_name(name), window, cx);
+        cx.spawn(async move |this, cx| {
+            let Some(path) = chosen.await else {
+                return;
+            };
+            let written = cx.background_spawn(async move { std::fs::write(path, text) });
+            if let Err(error) = written.await {
+                tracing::warn!(%error, "couldn't export a script log");
+                let _ = this.update(cx, |_, cx| cx.emit(ExportFailed));
+            }
+        })
+        .detach();
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
@@ -245,6 +348,31 @@ impl LogPage {
             log.update(cx, |log, cx| log.clear(cx));
         }
     }
+}
+
+fn export_name(account: &str) -> String {
+    let account = account.replace(['/', ':'], "-");
+    format!("{account} log {}.txt", Local::now().date_naive())
+}
+
+pub(super) fn panel_head(theme: &Theme, title: &'static str) -> Div {
+    h_flex()
+        .flex_none()
+        .min_h(px(36.0))
+        .py(theme.space(1.0))
+        .pl(theme.space(4.0))
+        .pr(theme.space(2.5))
+        .gap(theme.space(2.0))
+        .child(
+            div()
+                .id(title)
+                .role(Role::Heading)
+                .aria_level(2)
+                .aria_label(title)
+                .text_size(theme.typography.body - px(0.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
 }
 
 fn level(level: Level) -> LogLevel {
@@ -256,7 +384,7 @@ fn level(level: Level) -> LogLevel {
     }
 }
 
-fn row(row: &Row) -> LogRow {
+fn row(row: &Row, time: fn(DateTime<Local>) -> String) -> LogRow {
     let entry = match row {
         Row::Entry(entry) => entry,
         Row::Day { at, .. } => {
@@ -269,7 +397,7 @@ fn row(row: &Row) -> LogRow {
             };
         }
     };
-    let time = clock::aligned_time(entry.at).into();
+    let time = time(entry.at).into();
     let level = level(entry.level);
     match &entry.body {
         Body::Output { text, repeats } => LogRow {
@@ -327,6 +455,162 @@ fn copied(row: &Row) -> String {
     }
 }
 
+impl LogPage {
+    fn toolbar(&self, theme: &Theme, empty_log: bool, cx: &mut Context<Self>) -> Div {
+        theme
+            .toolbar()
+            .child(div().w(px(240.0)).child(self.search.clone()))
+            .child(div().flex_1())
+            .child(
+                Button::new("log-copy", "Copy")
+                    .variant(Variant::Ghost)
+                    .disabled(self.shown.rows.is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_all(cx))),
+            )
+            .child(
+                Button::new("log-clear", "Clear")
+                    .variant(Variant::Ghost)
+                    .disabled(empty_log)
+                    .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+            )
+    }
+
+    fn panel_bar(
+        &self,
+        theme: &Theme,
+        name: SharedString,
+        copied: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let empty = self.shown.rows.is_empty();
+        let (glyph, label) = if copied {
+            (Icon::Check, "Copied")
+        } else {
+            (Icon::Copy, "Copy")
+        };
+        let copy = Button::icon("log-copy", glyph, label)
+            .size(Size::Small)
+            .disabled(empty)
+            .on_click(cx.listener(|this, _, _, cx| this.copy_all(cx)));
+        let export = Button::icon("log-export", Icon::Download, "Export")
+            .size(Size::Small)
+            .disabled(empty)
+            .on_click(cx.listener(move |this, _, window, cx| this.export(&name, window, cx)));
+        panel_head(theme, "Log")
+            .child(div().flex_1())
+            .child(div().w(PANEL_SEARCH).min_w_0().child(self.search.clone()))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(theme.space(1.0))
+                    .child(div().debug_selector(|| "log-copy".into()).child(copy))
+                    .child(export),
+            )
+    }
+
+    fn empty(&self, theme: &Theme, empty_log: bool) -> Option<AnyElement> {
+        if let Frame::Panel { closed, .. } = self.frame {
+            let says = match &self.log {
+                None => "Open the game to see its log.",
+                Some(_) if empty_log && closed => "Open the game to see its log.",
+                Some(_) if empty_log => "No output yet.",
+                Some(_) if self.shown.rows.is_empty() => "No matching output.",
+                Some(_) => return None,
+            };
+            return Some(
+                div()
+                    .flex_1()
+                    .p(theme.space(4.0))
+                    .font_family(theme.mono_family.clone())
+                    .text_size(theme.typography.mono)
+                    .text_color(theme.muted_foreground)
+                    .child(says)
+                    .into_any_element(),
+            );
+        }
+        let empty = match &self.log {
+            None => Empty::new("No tabs open", "Open a tab to see what its scripts print."),
+            Some(_) if empty_log => Empty::new(
+                "No output yet",
+                "What a script prints on this tab shows here.",
+            ),
+            Some(_) if self.shown.rows.is_empty() => Empty::new(
+                "No matching output",
+                "Nothing in the log matches the search.",
+            ),
+            Some(_) => return None,
+        };
+        Some(
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(empty)
+                .into_any_element(),
+        )
+    }
+
+    fn view(&self, cx: &mut Context<Self>) -> LogView {
+        let (rows, sections) = (self.shown.clone(), self.shown.clone());
+        let this = cx.weak_entity();
+        let time: fn(DateTime<Local>) -> String = match self.frame {
+            Frame::Page => clock::aligned_time,
+            Frame::Panel { .. } => clock::aligned_seconds,
+        };
+        LogView::new("script-log", "Script output", self.state.clone(), {
+            move |ix, _| match rows.rows.get(ix) {
+                Some(shown) => row(shown, time),
+                None => LogRow {
+                    time: SharedString::default(),
+                    level: LogLevel::Info,
+                    body: LogBody::Text(SharedString::default()),
+                    repeats: 1,
+                    opens_section: false,
+                },
+            }
+        })
+        .section_of(move |ix| sections.section_of(ix))
+        .on_copy(move |range, cx| {
+            let copied = this.upgrade().and_then(|this| this.read(cx).copied(range));
+            if let Some(item) = copied {
+                cx.write_to_clipboard(item);
+            }
+        })
+    }
+
+    fn view_in_panel(&self, theme: &Theme, closed: bool, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.state.clone();
+        v_flex()
+            .id("log-in-panel")
+            .flex_1()
+            .min_w_0()
+            .px(theme.space(1.0))
+            .on_scroll(move |event, window, cx| {
+                let by = event.delta.pixel_delta(window.line_height()).y;
+                if state.can_scroll(by) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(div().flex().flex_1().min_h_0().child(self.view(cx)))
+            .when(closed, |panel| {
+                panel.child(
+                    div()
+                        .id("log-closed")
+                        .role(Role::Status)
+                        .aria_label(CLOSED)
+                        .flex_none()
+                        .py(theme.space(2.0))
+                        .text_center()
+                        .text_caption(theme.typography)
+                        .text_color(theme.muted_foreground)
+                        .child(CLOSED),
+                )
+            })
+            .into_any_element()
+    }
+}
+
 impl Render for LogPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.behind && self.state.following() {
@@ -337,88 +621,28 @@ impl Render for LogPage {
             .log
             .as_ref()
             .is_none_or(|log| log.read(cx).entries().is_empty());
-        let toolbar = theme
-            .toolbar()
-            .child(div().w(px(240.0)).child(self.search.clone()))
-            .child(div().flex_1())
-            .child(
-                Button::new("log-copy", "Copy")
-                    .variant(Variant::Ghost)
-                    .disabled(self.shown.rows.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(item) = this.copied(0..this.shown.rows.len()) {
-                            cx.write_to_clipboard(item);
-                        }
-                    })),
-            )
-            .child(
-                Button::new("log-clear", "Clear")
-                    .variant(Variant::Ghost)
-                    .disabled(empty_log)
-                    .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
-            );
-        let empty = match &self.log {
-            None => Some(Empty::new(
-                "No tabs open",
-                "Open a tab to see what its scripts print.",
-            )),
-            Some(_) if empty_log => Some(Empty::new(
-                "No script output yet",
-                "What a script prints on this tab shows here.",
-            )),
-            Some(_) if self.shown.rows.is_empty() => Some(Empty::new(
-                "No matching output",
-                "Nothing in the log matches the search.",
-            )),
-            Some(_) => None,
-        };
-        let body = match (&self.log, empty) {
-            (_, Some(empty)) => div()
-                .flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .child(empty)
-                .into_any_element(),
-            (None, None) => div().into_any_element(),
-            (Some(_), None) => {
-                let (rows, sections) = (self.shown.clone(), self.shown.clone());
-                let this = cx.weak_entity();
-                LogView::new("script-log", "Script output", self.state.clone(), {
-                    move |ix, _| match rows.rows.get(ix) {
-                        Some(shown) => row(shown),
-                        None => LogRow {
-                            time: SharedString::default(),
-                            level: LogLevel::Info,
-                            body: LogBody::Text(SharedString::default()),
-                            repeats: 1,
-                            opens_section: false,
-                        },
-                    }
-                })
-                .section_of(move |ix| sections.section_of(ix))
-                .on_copy(move |range, cx| {
-                    let copied = this.upgrade().and_then(|this| this.read(cx).copied(range));
-                    if let Some(item) = copied {
-                        cx.write_to_clipboard(item);
-                    }
-                })
-                .into_any_element()
+        let bar = match &self.frame {
+            Frame::Page => self.toolbar(&theme, empty_log, cx),
+            Frame::Panel { name, copied, .. } => {
+                self.panel_bar(&theme, name.clone(), copied.is_some(), cx)
             }
+        };
+        let body = match (self.empty(&theme, empty_log), &self.frame) {
+            (Some(empty), _) => empty,
+            (None, Frame::Page) => self.view(cx).into_any_element(),
+            (None, Frame::Panel { closed, .. }) => self.view_in_panel(&theme, *closed, cx),
         };
         v_flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(toolbar)
+            .child(bar)
             .child(div().flex_1().min_h_0().flex().child(body))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use gpui::TestAppContext;
 
     use super::*;
@@ -567,6 +791,31 @@ mod tests {
 
         log.update(cx, |log, cx| log.clear(cx));
         assert_eq!(copied_all(&page, cx), "");
+    }
+
+    #[gpui::test]
+    fn copied_shows_for_a_moment(cx: &mut TestAppContext) {
+        cx.update(mira_ui::init);
+        let log = cx.new(ScriptLog::new);
+        log.read_with(cx, |log, _| log.sink())
+            .push(Level::Info, "killed 41/50");
+        cx.run_until_parked();
+        let page = cx.new(|cx| {
+            let mut page = LogPage::panel(cx);
+            page.show(Some(log), cx);
+            page.copy_all(cx);
+            page
+        });
+        let says_copied = |cx: &TestAppContext| {
+            page.read_with(
+                cx,
+                |page, _| matches!(&page.frame, Frame::Panel { copied, .. } if copied.is_some()),
+            )
+        };
+        assert!(says_copied(cx));
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(!says_copied(cx));
     }
 
     #[gpui::test]

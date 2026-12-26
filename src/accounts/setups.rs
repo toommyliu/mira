@@ -126,21 +126,19 @@ impl Setup {
     }
 }
 
-const NEW: &str = "New setup";
-
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Invalid {
     #[error("Enter a name.")]
     NoName,
-    #[error("Another setup is already called {0}.")]
-    Taken(String),
+    #[error("Another setup has this name. Choose a different name.")]
+    Taken,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SetupError {
     #[error(transparent)]
     Invalid(#[from] Invalid),
-    #[error("couldn't save the setups: {0}")]
+    #[error(transparent)]
     Io(#[from] io::Error),
 }
 
@@ -178,12 +176,8 @@ impl Setups {
         self.0.iter().find(|setup| setup.id == id)
     }
 
-    fn names(&self) -> impl Iterator<Item = &str> + Clone {
-        self.0.iter().map(|setup| setup.name.as_str())
-    }
-
-    fn create(&mut self, members: Vec<AccountId>, queue: Vec<Step>) -> SetupId {
-        let setup = Setup::new(unused_name(NEW, self.names()), members, queue);
+    fn add_blank(&mut self) -> SetupId {
+        let setup = Setup::new(String::new(), Vec::new(), Vec::new());
         let id = setup.id;
         self.0.push(setup);
         id
@@ -192,9 +186,10 @@ impl Setups {
     fn duplicate(&mut self, id: SetupId) -> Option<SetupId> {
         let original = self.get(id)?.clone();
         let copy = SetupId::new();
+        let names = self.0.iter().map(|setup| setup.name.as_str());
         self.0.push(Setup {
             id: copy,
-            name: unused_name(&format!("{} copy", original.name), self.names()),
+            name: unused_name(&format!("{} copy", original.name), names),
             ..original
         });
         Some(copy)
@@ -210,7 +205,7 @@ impl Setups {
             .iter()
             .any(|other| other.id != id && other.name.eq_ignore_ascii_case(name));
         if taken {
-            return Err(Invalid::Taken(name.to_owned()));
+            return Err(Invalid::Taken);
         }
         self.edit(id, |setup| name.clone_into(&mut setup.name));
         Ok(())
@@ -257,14 +252,6 @@ impl AccountsStore {
         self.loaded()?.setups.get(id)
     }
 
-    pub(crate) fn create_setup(
-        members: Vec<AccountId>,
-        queue: Vec<Step>,
-        cx: &mut App,
-    ) -> io::Result<SetupId> {
-        Self::edit(cx, |accounts| Ok(accounts.setups.create(members, queue)))
-    }
-
     pub(crate) fn save_setup(
         id: Option<SetupId>,
         name: &str,
@@ -273,16 +260,12 @@ impl AccountsStore {
     ) -> Result<(SetupId, Write), SetupError> {
         let id = Self::edit(cx, |accounts| -> Result<_, SetupError> {
             let setups = &mut accounts.setups;
-            let id = id.unwrap_or_else(|| setups.create(Vec::new(), Vec::new()));
+            let id = id.unwrap_or_else(|| setups.add_blank());
             setups.rename(id, name)?;
             setups.edit(id, edit);
             Ok(id)
         })?;
         Ok((id, Self::latest_write(cx)))
-    }
-
-    pub(crate) fn rename_setup(id: SetupId, name: &str, cx: &mut App) -> Result<(), SetupError> {
-        Self::edit(cx, |accounts| Ok(accounts.setups.rename(id, name)?))
     }
 
     pub(crate) fn edit_setup(

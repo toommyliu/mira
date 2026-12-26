@@ -84,13 +84,11 @@ pub(super) fn list(reply: oneshot::Sender<Bytes>, cx: &mut App) {
 fn recent_ids(snapshot: &LibrarySnapshot, cx: &mut App) -> Vec<String> {
     let fleet = FleetView::lease(cx);
     let fleet = fleet.read(cx).snapshot();
-    let hidden = crate::settings::hidden_recent_scripts(cx);
     let setup_steps = fleet.setups.iter().flat_map(|view| &view.setup.queue);
     let setup_scripts = setup_steps.map(|step| &step.script);
     let mut ids = vec![];
     for path in fleet.loaded.iter().chain(setup_scripts) {
-        if !hidden.contains(path)
-            && let Some(id) = snapshot.id_for(path)
+        if let Some(id) = snapshot.id_for(path)
             && !ids.iter().any(|seen| seen == id)
         {
             ids.push(id.to_owned());
@@ -266,7 +264,7 @@ async fn inspect(id: &str, cx: &mut gpui::AsyncApp) -> Result<Value, Refusal> {
             tracing::warn!(%detail,"couldn't inspect the script");
             Err(Refusal::Broken)
         }
-        ScriptInputsSnapshot::DotnetUnavailable => Err(Refusal::DotnetUnavailable),
+        ScriptInputsSnapshot::DotnetUnavailable(_) => Err(Refusal::DotnetUnavailable),
         ScriptInputsSnapshot::Unreadable => Err(Refusal::InputsUnreadable),
     }
 }

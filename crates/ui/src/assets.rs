@@ -22,11 +22,8 @@ impl AssetSource for Assets {
             "icons/spinner-track.svg" => include_str!("../assets/icons/spinner-track.svg"),
             "icons/spinner-arc.svg" => include_str!("../assets/icons/spinner-arc.svg"),
             "icons/grip-vertical.svg" => include_str!("../assets/icons/lucide/grip-vertical.svg"),
-            "icons/file-code.svg" => include_str!("../assets/icons/lucide/file-code.svg"),
             "icons/log-in.svg" => include_str!("../assets/icons/lucide/log-in.svg"),
-            "icons/map-pin.svg" => include_str!("../assets/icons/lucide/map-pin.svg"),
             "icons/server.svg" => include_str!("../assets/icons/lucide/server.svg"),
-            "icons/user.svg" => include_str!("../assets/icons/lucide/user.svg"),
             "icons/chevron-down.svg" => include_str!("../assets/icons/lucide/chevron-down.svg"),
             "icons/chevron-right.svg" => include_str!("../assets/icons/lucide/chevron-right.svg"),
             "icons/chevron-up.svg" => include_str!("../assets/icons/lucide/chevron-up.svg"),
@@ -44,10 +41,21 @@ impl AssetSource for Assets {
             "icons/rotate-cw.svg" => include_str!("../assets/icons/lucide/rotate-cw.svg"),
             "icons/rotate-ccw.svg" => include_str!("../assets/icons/lucide/rotate-ccw.svg"),
             "icons/search.svg" => include_str!("../assets/icons/lucide/search.svg"),
+            "icons/square-pen.svg" => {
+                include_str!("../assets/icons/lucide/square-pen.svg")
+            }
             "icons/square.svg" => include_str!("../assets/icons/lucide/square.svg"),
             "icons/triangle-alert.svg" => {
                 include_str!("../assets/icons/lucide/triangle-alert.svg")
             }
+            "icons/app-window.svg" => include_str!("../assets/icons/lucide/app-window.svg"),
+            "icons/chevron-left.svg" => include_str!("../assets/icons/lucide/chevron-left.svg"),
+            "icons/house.svg" => include_str!("../assets/icons/lucide/house.svg"),
+            "icons/list-x.svg" => include_str!("../assets/icons/lucide/list-x.svg"),
+            "icons/pause.svg" => include_str!("../assets/icons/lucide/pause.svg"),
+            "icons/play.svg" => include_str!("../assets/icons/lucide/play.svg"),
+            "icons/skip-forward.svg" => include_str!("../assets/icons/lucide/skip-forward.svg"),
+            "icons/trash.svg" => include_str!("../assets/icons/lucide/trash.svg"),
             "icons/x.svg" => include_str!("../assets/icons/lucide/x.svg"),
             "icons/circle-dot.svg" => include_str!("../assets/icons/lucide/circle-dot.svg"),
             "icons/clock.svg" => include_str!("../assets/icons/lucide/clock.svg"),

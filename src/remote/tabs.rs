@@ -1023,7 +1023,7 @@ mod tests {
         assert_eq!(first[0]["id"], "00000000-0000-4000-8000-000000000001");
         assert_eq!(first[0]["members"], json!(["main"]));
 
-        cx.update(|cx| AccountsStore::rename_setup(id, "Farm", cx))
+        cx.update(|cx| AccountsStore::save_setup(Some(id), "Farm", |_| {}, cx))
             .unwrap();
         cx.run_until_parked();
         cx.executor().advance_clock(FLUSH);
@@ -1201,7 +1201,7 @@ mod tests {
             cx.executor().advance_clock(Duration::from_secs(2));
             cx.update(|cx| drop(ScriptCatalog::ensure_fresh(cx)));
             cx.run_until_parked();
-            cx.update(|cx| AccountsStore::rename_setup(DAILY, name, cx))
+            cx.update(|cx| AccountsStore::save_setup(Some(DAILY), name, |_| {}, cx))
                 .unwrap();
             publish(cx);
             let (renamed, unchanged) = revisions(cx);
@@ -1227,7 +1227,7 @@ mod tests {
         publish(cx);
         let (_, preset) = revisions(cx);
         assert!(preset > scripts);
-        cx.update(|cx| AccountsStore::rename_setup(DAILY, "Farm", cx))
+        cx.update(|cx| AccountsStore::save_setup(Some(DAILY), "Farm", |_| {}, cx))
             .unwrap();
         publish(cx);
         assert_eq!(revisions(cx).1, preset);

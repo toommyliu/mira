@@ -213,6 +213,10 @@ impl PendingRuns {
     pub(crate) fn append_accepted(&mut self, account: &AccountId, by: Accepted) -> PendingRun {
         let marks = self.watermarks.entry(account.clone()).or_default();
         marks.latest_script = marks.latest_script.max(by);
+        self.track_script(account)
+    }
+
+    pub(crate) fn track_script(&mut self, account: &AccountId) -> PendingRun {
         let latest = self.accept();
         let pending = self.accounts.entry(account.clone()).or_default();
         pending.latest = latest;
@@ -448,7 +452,43 @@ impl TabRegistry {
         });
         access.collect = |_, state, cx| {
             (Self::access(cx).unwrap().presences)(&mut state.presences, cx);
+            if let Some(tabs) = cx.try_global::<SuppliedTabs>() {
+                state.tabs = tabs.0.clone();
+            }
         };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn supply_tabs(tabs: Vec<TabSummary>, cx: &mut App) {
+        cx.set_global(SuppliedTabs(tabs));
+        cx.global_mut::<Self>();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn supply_handles(
+        account_tab: fn(&AccountId, &App) -> Option<u64>,
+        find: fn(u64, &App) -> Option<TabHandle>,
+        cx: &mut App,
+    ) {
+        let access = cx.global_mut::<Self>().access.as_mut().unwrap();
+        access.account_tab = account_tab;
+        access.find = find;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn supply_account_commands(
+        stop_accounts: fn(&[AccountId], &mut App),
+        account_command: fn(
+            Vec<Target>,
+            AccountCommand,
+            Attention,
+            &mut App,
+        ) -> Task<DispatchOutcome>,
+        cx: &mut App,
+    ) {
+        let access = cx.global_mut::<Self>().access.as_mut().unwrap();
+        access.stop_accounts = stop_accounts;
+        access.account_command = account_command;
     }
 
     pub(crate) fn presences(
@@ -470,6 +510,12 @@ impl TabRegistry {
         Some((Self::access(cx)?.observe)(mark, activity, cx))
     }
 }
+
+#[cfg(test)]
+struct SuppliedTabs(Vec<TabSummary>);
+
+#[cfg(test)]
+impl gpui::Global for SuppliedTabs {}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct TabControls {
@@ -503,6 +549,7 @@ pub(crate) struct TabState {
 pub(crate) struct TabSummary {
     pub(crate) account: Option<AccountId>,
     pub(crate) active_dialog: Option<Arc<ActiveDialog>>,
+    pub(crate) input_job: Option<QueuedJobId>,
     pub(crate) queue: Arc<[QueuedJobSummary]>,
     pub(crate) queue_paused: bool,
     pub(crate) id: TabId,
@@ -518,6 +565,7 @@ impl TabSummary {
         Self {
             account: None,
             active_dialog: tab.dialog_queue().read(cx).active(),
+            input_job: tab.script().jobs.input_job(),
             queue: tab.script().queue_summary(cx),
             queue_paused: !status.playing && (status.waiting > 0 || status.can_stop_queue),
             id: tab.tab_id(),
@@ -533,6 +581,10 @@ pub(crate) enum TabCommand {
     ReplyDialog {
         reply_id: DialogId,
         reply: DialogReply,
+    },
+    AnswerInputs {
+        job: QueuedJobId,
+        launch: Launch,
     },
     Enqueue(PathBuf, Values),
     PauseQueue,
@@ -631,6 +683,18 @@ impl TabHandle {
                     TabCommand::ReplyDialog { reply_id, reply } => {
                         let queue = view.read(cx).dialog_queue().clone();
                         return queue.update(cx, |queue, cx| queue.reply(reply_id, reply, cx));
+                    }
+                    TabCommand::AnswerInputs { job, launch } => {
+                        let player = view.read(cx);
+                        if player.script().jobs.input_job() != Some(job)
+                            || player.script().entry() != Some(&launch.entry)
+                        {
+                            return false;
+                        }
+                        view.update(cx, |view, cx| {
+                            view.start_script(launch, cx);
+                            view.close_inputs(cx);
+                        });
                     }
                     TabCommand::Enqueue(entry, values) => {
                         view.update(cx, |view, cx| {

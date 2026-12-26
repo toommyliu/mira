@@ -15,7 +15,7 @@ use super::{
     Align, Kbd, Placement, Side, hover_card::Card, placement::COLLISION_MARGIN,
     safe_triangle::SafeTriangle,
 };
-use crate::{ActiveTheme as _, Theme, motion, motion::From, nav};
+use crate::{ActiveTheme as _, Theme, h_flex, motion, motion::From, nav};
 
 #[derive(IntoElement)]
 pub struct Tooltip {
@@ -81,7 +81,10 @@ impl RenderOnce for Tooltip {
         hover(
             trigger,
             (self.id, "tooltip").into(),
-            Help::Label(self.label, None),
+            Help::Label {
+                text: Some(self.label),
+                keys: None,
+            },
             focused,
             self.placement,
             window,
@@ -91,21 +94,24 @@ impl RenderOnce for Tooltip {
 }
 
 pub(crate) enum Help {
-    Label(SharedString, Option<SharedString>),
+    Label {
+        text: Option<SharedString>,
+        keys: Option<SharedString>,
+    },
     Card(Card),
 }
 
 impl Help {
     fn kind(&self) -> Kind {
         match self {
-            Help::Label(..) => Kind::Tooltip,
+            Help::Label { .. } => Kind::Tooltip,
             Help::Card(_) => Kind::Card,
         }
     }
 
     fn panel(self, theme: &Theme, window: &Window) -> Div {
         match self {
-            Help::Label(label, keys) => panel(label, keys, theme),
+            Help::Label { text, keys } => panel(text, keys, theme),
             Help::Card(card) => super::hover_card::popup(card, theme, window),
         }
     }
@@ -338,10 +344,10 @@ fn after(
     })
 }
 
-pub fn attach(
+pub(crate) fn attach(
     trigger: Stateful<Div>,
     id: impl Into<ElementId>,
-    label: SharedString,
+    text: Option<SharedString>,
     keys: Option<SharedString>,
     focused: bool,
     window: &mut Window,
@@ -350,7 +356,7 @@ pub fn attach(
     hover(
         trigger,
         id.into(),
-        Help::Label(label, keys),
+        Help::Label { text, keys },
         focused,
         Placement::new(Side::Top, Align::Center),
         window,
@@ -511,8 +517,9 @@ pub(crate) fn hover(
         })
 }
 
-fn panel(label: SharedString, keys: Option<SharedString>, theme: &Theme) -> Div {
-    let panel = div()
+fn panel(text: Option<SharedString>, keys: Option<SharedString>, theme: &Theme) -> Div {
+    h_flex()
+        .gap(theme.space(2.0))
         .max_w(px(320.0))
         .py(theme.space(1.0))
         .px(theme.space(2.0))
@@ -520,13 +527,7 @@ fn panel(label: SharedString, keys: Option<SharedString>, theme: &Theme) -> Div 
         .bg(theme.foreground)
         .text_color(theme.background)
         .text_size(theme.typography.secondary)
-        .line_height(theme.typography.secondary_line);
-    match keys {
-        Some(keys) => panel
-            .flex()
-            .gap(theme.space(2.0))
-            .child(div().min_w_0().child(label))
-            .child(Kbd::hint(keys)),
-        None => panel.child(label),
-    }
+        .line_height(theme.typography.secondary_line)
+        .children(text.map(|text| div().min_w_0().child(text)))
+        .children(keys.map(Kbd::hint))
 }

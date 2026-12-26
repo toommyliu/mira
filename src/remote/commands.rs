@@ -377,7 +377,7 @@ impl From<SetupUpdateError> for Refusal {
             SetupUpdateError::Script => Self::Script,
             SetupUpdateError::Member => Self::Member,
             SetupUpdateError::Save(SetupError::Invalid(Invalid::NoName)) => Self::Name,
-            SetupUpdateError::Save(SetupError::Invalid(Invalid::Taken(_))) => Self::Taken,
+            SetupUpdateError::Save(SetupError::Invalid(Invalid::Taken)) => Self::Taken,
             SetupUpdateError::Save(SetupError::Io(_)) => Self::Save,
         }
     }
@@ -816,7 +816,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        accounts::setups::Step,
+        accounts::setups::{Setup, Step},
         schedules::{self, ScheduleDriver},
     };
 
@@ -1112,7 +1112,10 @@ export default function* () {}"#;
         };
         let mut app = cx.to_async();
         let daily = cx.update(|cx| {
-            AccountsStore::create_setup(vec![AccountId::of("main")], vec![], cx).unwrap()
+            let main = [AccountId::of("main")];
+            AccountsStore::save_setup(None, "Daily", |setup| setup.add(main), cx)
+                .unwrap()
+                .0
         });
         let queue = |steps: Vec<Step>| {
             cx.update(|cx| {
@@ -1173,8 +1176,11 @@ export default function* () {}"#;
         let [daily, other] = cx.update(|cx| {
             install_library(dir.path(), cx);
             ["main", "alt"].map(|member| {
-                AccountsStore::create_setup(vec![AccountId::of(member)], vec![Step::of(&hunt)], cx)
-                    .unwrap()
+                let fill = |setup: &mut Setup| {
+                    setup.add([AccountId::of(member)]);
+                    setup.queue = vec![Step::of(&hunt)];
+                };
+                AccountsStore::save_setup(None, member, fill, cx).unwrap().0
             })
         });
         for edited in [daily, other] {

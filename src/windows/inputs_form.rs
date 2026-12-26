@@ -1,21 +1,23 @@
 pub(super) mod presets;
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseUpEvent,
+    ParentElement as _, Pixels, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     StyledExt as _, Theme, Tone,
-    components::{Chips, Empty},
+    components::Chips,
     h_flex,
     primitives::{
-        Alert, Button, Checkbox, CheckedState, Icon, Input, InputEvent, Select, Switch,
+        Alert, Button, Checkbox, CheckedState, Icon, Input, InputEvent, Select,
         button::{Size, Variant},
     },
     v_flex,
@@ -23,10 +25,10 @@ use mira_ui::{
 
 use super::{
     form::{muted, note},
-    script_form::{Draft, FieldDraft, drafts, error, starting, values, with_entries},
+    script_form::{Draft, FieldDraft, drafts, error, starting, usable, values, with_entries},
 };
 use crate::{
-    script_inputs::{self, Declared, Definition, InputKind, Meta, Values},
+    script_inputs::{self, Declared, Definition, InputField, InputKind, Meta, Values},
     tabs::inspector::{InputError, InputRead},
 };
 
@@ -90,12 +92,36 @@ impl Source {
     }
 }
 
+#[derive(Default)]
+enum Visits {
+    #[default]
+    Ignored,
+    Counted(HashSet<usize>),
+}
+
+impl Visits {
+    fn add(&mut self, index: usize) -> bool {
+        match self {
+            Self::Ignored => false,
+            Self::Counted(visited) => visited.insert(index),
+        }
+    }
+
+    fn shows_error(&self, index: usize) -> bool {
+        match self {
+            Self::Ignored => true,
+            Self::Counted(visited) => visited.contains(&index),
+        }
+    }
+}
+
 pub(super) struct InputsForm {
     source: Source,
     pub(super) meta: Meta,
     pub(super) state: FormState,
     saved: Option<Values>,
-    touched: bool,
+    touched: HashSet<usize>,
+    visits: Visits,
     reload_requested: bool,
     presets: presets::State,
     _store: Option<Subscription>,
@@ -188,11 +214,9 @@ impl InputsForm {
                     .collect();
                 let mut changes = Vec::new();
                 for (index, (field, draft)) in definition.fields().iter().zip(&drafts).enumerate() {
-                    let (text, placeholder) = match &draft.draft {
-                        Draft::Text(text) => (text.clone(), None),
-                        Draft::Entries { typing, .. } => {
-                            (typing.clone(), Some("Separate entries with commas"))
-                        }
+                    let text = match &draft.draft {
+                        Draft::Text(text) => text.clone(),
+                        Draft::Entries { typing, .. } => typing.clone(),
                         Draft::Toggle(_) | Draft::Choice(_) | Draft::Choices(_) => {
                             texts.push(None);
                             continue;
@@ -202,9 +226,6 @@ impl InputsForm {
                     let label = field.label.clone();
                     let input = cx.new(|cx| {
                         let mut input = Input::new(label, cx);
-                        if let Some(placeholder) = placeholder {
-                            input = input.placeholder(placeholder);
-                        }
                         input.set_text(text, cx);
                         input.set_invalid(invalid, cx);
                         input
@@ -217,6 +238,7 @@ impl InputsForm {
                                 this.typed(index, text, cx);
                             }
                             InputEvent::Submitted => {
+                                this.visited(index, cx);
                                 if !this.add_typed(index, cx) {
                                     cx.emit(Submitted);
                                 }
@@ -239,10 +261,43 @@ impl InputsForm {
             meta,
             state,
             saved: None,
-            touched: false,
+            touched: HashSet::new(),
+            visits: Visits::default(),
             reload_requested: false,
             presets: presets::State::default(),
             _store: None,
+        }
+    }
+
+    pub(super) fn errors_after_a_visit(mut self, cx: &mut Context<Self>) -> Self {
+        if let FormState::Fields { texts, .. } = &self.state {
+            self.visits = Visits::Counted(HashSet::new());
+            for input in texts.iter().flatten() {
+                input.update(cx, |input, cx| input.set_invalid(false, cx));
+            }
+        }
+        self
+    }
+
+    fn visited(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.visits.add(index) {
+            return;
+        }
+        let invalid = self.shown_error(index).is_some();
+        if let Some(input) = self.text(index) {
+            input.update(cx, |input, cx| input.set_invalid(invalid, cx));
+        }
+        cx.notify();
+    }
+
+    fn shown_error(&self, index: usize) -> Option<SharedString> {
+        match &self.state {
+            FormState::Fields {
+                definition, drafts, ..
+            } if self.visits.shows_error(index) => {
+                error(definition.fields().get(index)?, drafts.get(index)?)
+            }
+            _ => None,
         }
     }
 
@@ -253,6 +308,13 @@ impl InputsForm {
         }
     }
 
+    pub(super) fn drafts(&self) -> &[FieldDraft] {
+        match &self.state {
+            FormState::Fields { drafts, .. } => drafts,
+            FormState::Broken { .. } | FormState::Plain { .. } => &[],
+        }
+    }
+
     pub(super) fn edited(&self) -> Option<Values> {
         match &self.state {
             FormState::Fields {
@@ -260,6 +322,25 @@ impl InputsForm {
             } => values(definition, drafts),
             FormState::Broken { .. } | FormState::Plain { .. } => None,
         }
+    }
+
+    pub(super) fn usable_values(&self) -> Values {
+        self.usable(|_| true)
+    }
+
+    pub(super) fn touched_values(&self) -> Values {
+        self.usable(|index| self.touched.contains(&index))
+    }
+
+    fn usable(&self, wanted: impl Fn(usize) -> bool) -> Values {
+        let fields = self.definition().map_or(&[][..], Definition::fields);
+        fields
+            .iter()
+            .zip(self.drafts())
+            .enumerate()
+            .filter(|(index, _)| wanted(*index))
+            .filter_map(|(_, (field, draft))| Some((field.key.clone(), usable(field, draft)?)))
+            .collect()
     }
 
     pub(super) fn current_values(&self, cx: &App) -> Option<Values> {
@@ -412,9 +493,9 @@ impl InputsForm {
             return;
         }
         *slot = FieldDraft { draft, stale: None };
-        self.touched = true;
+        self.touched.insert(index);
         if let Some(Some(input)) = texts.get(index) {
-            let invalid = error(field, slot).is_some();
+            let invalid = self.visits.shows_error(index) && error(field, slot).is_some();
             input.update(cx, |input, cx| input.set_invalid(invalid, cx));
         }
         self.store(cx);
@@ -436,13 +517,51 @@ impl InputsForm {
                 stale: None,
             };
         }
-        show_drafts(definition, drafts, texts, cx);
-        self.touched = true;
+        show_drafts(definition, drafts, texts, &self.visits, cx);
+        self.touch(|_| true);
         self.store(cx);
     }
 
+    pub(super) fn touched(&self) -> bool {
+        !self.touched.is_empty()
+    }
+
+    pub(super) fn touch(&mut self, wanted: impl Fn(&InputField) -> bool) {
+        let fields = self.definition().map_or(&[][..], Definition::fields);
+        let touched: Vec<usize> = fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| wanted(field))
+            .map(|(index, _)| index)
+            .collect();
+        self.touched.extend(touched);
+    }
+
+    pub(super) fn refill(&mut self, fresh: &[FieldDraft], cx: &mut Context<Self>) {
+        let FormState::Fields {
+            definition,
+            drafts,
+            texts,
+            ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let mut changed = false;
+        for (index, (draft, fresh)) in drafts.iter_mut().zip(fresh).enumerate() {
+            if !self.touched.contains(&index) && draft != fresh {
+                draft.clone_from(fresh);
+                changed = true;
+            }
+        }
+        if changed {
+            show_drafts(definition, drafts, texts, &self.visits, cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn holds_edits(&self) -> bool {
-        self.touched && self.edited() != self.saved
+        self.touched() && self.edited() != self.saved
     }
 
     pub(super) fn detach(&mut self) -> Option<Unfinished> {
@@ -454,7 +573,7 @@ impl InputsForm {
         else {
             return None;
         };
-        if !self.touched
+        if !self.touched()
             || (self.source.script().is_none() || self.saved.is_some())
                 && values(&definition, &drafts).is_some()
         {
@@ -486,8 +605,8 @@ impl InputsForm {
             && (self.saved == unfinished.saved || recovered)
         {
             *drafts = unfinished.drafts;
-            self.touched = true;
-            show_drafts(definition, drafts, texts, cx);
+            show_drafts(definition, drafts, texts, &self.visits, cx);
+            self.touch(|_| true);
             if recovered {
                 self.store(cx);
             }
@@ -522,7 +641,7 @@ impl InputsForm {
         }
         if reloaded {
             self.reload_requested = false;
-            self.touched = false;
+            self.touched.clear();
         }
         self.presets.undo = None;
         let unfinished = self.holds_edits() && self.edited().is_none();
@@ -554,7 +673,7 @@ impl InputsForm {
             return;
         }
         *shown = fresh;
-        show_drafts(definition, shown, texts, cx);
+        show_drafts(definition, shown, texts, &self.visits, cx);
     }
 
     fn unreadable(&self, cx: &App) -> bool {
@@ -585,13 +704,15 @@ fn show_drafts(
     definition: &Definition,
     drafts: &[FieldDraft],
     texts: &[Option<Entity<Input>>],
+    visits: &Visits,
     cx: &mut App,
 ) {
-    for ((field, draft), input) in definition.fields().iter().zip(drafts).zip(texts) {
+    let fields = definition.fields().iter().zip(drafts).zip(texts);
+    for (index, ((field, draft), input)) in fields.enumerate() {
         if let (Some(input), Draft::Text(text) | Draft::Entries { typing: text, .. }) =
             (input, &draft.draft)
         {
-            let invalid = error(field, draft).is_some();
+            let invalid = visits.shows_error(index) && error(field, draft).is_some();
             let text = text.clone();
             input.update(cx, |input, cx| {
                 if input.text() != text.as_ref() {
@@ -602,6 +723,9 @@ fn show_drafts(
         }
     }
 }
+
+const UNREADABLE: &str = "Mira can't open your saved script inputs";
+const COMMAS: &str = "Separate entries with commas";
 
 pub(super) fn needs_script_recovery(script: &Path, cx: &App) -> bool {
     cx.global::<script_inputs::ScriptInputStore>()
@@ -621,45 +745,36 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
     let recovery = script_inputs::Recovery::shown(shown, cx);
     use script_inputs::RecoveryProblem;
     use std::io::ErrorKind;
-    let (title, mut message, button) = match recovery.problem() {
+    let (mut message, button) = match recovery.problem() {
         RecoveryProblem::Unsupported => {
-            return Alert::new("inputs-unreadable", Tone::Warning, "Newer input format")
+            return Alert::new("inputs-unreadable", Tone::Warning, UNREADABLE)
                 .body("Update Mira to read these inputs.");
         }
         RecoveryProblem::Io(error) | RecoveryProblem::Adoption(_, error) => (
-            "Inputs unavailable",
             match error.kind() {
                 ErrorKind::PermissionDenied => "Allow access to your Mira folder.".into(),
                 ErrorKind::StorageFull => "Free up disk space and try again.".into(),
-                ErrorKind::IsADirectory | ErrorKind::NotADirectory => {
-                    "Check the files in your Mira folder.".into()
-                }
-                _ => error.to_string(),
+                _ => "Check the files in your Mira folder.".into(),
             },
-            Button::new("inputs-retry", "Retry"),
+            Button::new("inputs-retry", "Try again"),
         ),
         RecoveryProblem::Record(path) => (
-            "Damaged migration record",
             format!(
-                "Restore {} from backup.",
+                "Restore {} from a backup.",
                 path.file_name().unwrap().display()
             ),
-            Button::new("inputs-retry", "Retry"),
+            Button::new("inputs-retry", "Try again"),
         ),
         RecoveryProblem::Corrupt(_) => (
-            "Damaged inputs",
-            "Back up and reset.".into(),
+            "Start fresh keeps a backup of the damaged file.".into(),
             Button::new("inputs-start-fresh", "Start fresh"),
         ),
     };
-    if crate::schedules::paused_by(cx).is_some() {
-        if !message.ends_with(['.', '!', '?']) {
-            message.push('.');
-        }
+    if let Some(missed) = crate::schedules::missed_runs(cx) {
         message.push(' ');
-        message.push_str(crate::schedules::RECOVERY_WARNING);
+        message.push_str(missed);
     }
-    Alert::new("inputs-unreadable", Tone::Warning, title)
+    Alert::new("inputs-unreadable", Tone::Warning, UNREADABLE)
         .body(message)
         .action(
             button
@@ -667,6 +782,84 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
                 .busy(cx.global::<script_inputs::ScriptInputStore>().recovering())
                 .on_click(move |_, _, cx| recovery.run(&entry, cx)),
         )
+}
+
+struct Visit {
+    form: WeakEntity<InputsForm>,
+    index: usize,
+    focus: FocusHandle,
+    pressed_elsewhere: bool,
+    _leaves: Subscription,
+}
+
+impl Visit {
+    fn new(
+        form: WeakEntity<InputsForm>,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        let leaves = cx.on_focus_out(&focus, window, |this, _, window, cx| {
+            if !this.pressed_elsewhere {
+                this.end(window, cx);
+            }
+        });
+        Self {
+            form,
+            index,
+            focus,
+            pressed_elsewhere: false,
+            _leaves: leaves,
+        }
+    }
+
+    fn released(&mut self, window: &mut Window, cx: &mut App) {
+        let pressed = std::mem::take(&mut self.pressed_elsewhere);
+        if pressed && !self.focus.contains_focused(window, cx) {
+            self.end(window, cx);
+        }
+    }
+
+    fn end(&self, window: &mut Window, cx: &mut App) {
+        let (form, index) = (self.form.clone(), self.index);
+        window.defer(cx, move |_, cx| {
+            let _ = form.update(cx, |form, cx| form.visited(index, cx));
+        });
+    }
+}
+
+#[derive(IntoElement)]
+struct Visited {
+    form: WeakEntity<InputsForm>,
+    index: usize,
+    field: Div,
+}
+
+impl RenderOnce for Visited {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { form, index, field } = self;
+        let key = SharedString::from(format!("visit-{}-{index}", form.entity_id()));
+        let visit =
+            window.use_keyed_state(key, cx, |window, cx| Visit::new(form, index, window, cx));
+        let released = |visit: &Entity<Visit>| {
+            let visit = visit.clone();
+            move |_: &MouseUpEvent, window: &mut Window, cx: &mut App| {
+                visit.update(cx, |visit, cx| visit.released(window, cx));
+            }
+        };
+        field
+            .track_focus(&visit.read(cx).focus)
+            .capture_any_mouse_up(released(&visit))
+            .on_mouse_up_out(MouseButton::Left, released(&visit))
+            .on_mouse_down_out(move |event, window, cx| {
+                visit.update(cx, |visit, cx| {
+                    if visit.focus.contains_focused(window, cx) {
+                        visit.pressed_elsewhere = event.button == MouseButton::Left;
+                    }
+                });
+            })
+    }
 }
 
 pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Vec<AnyElement> {
@@ -680,7 +873,7 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                     .into_any_element(),
             ];
         }
-        FormState::Plain { unread } => return vec![no_inputs(unread.as_ref())],
+        FormState::Plain { unread } => return vec![no_inputs(theme, unread.as_ref())],
         FormState::Fields {
             definition,
             drafts,
@@ -720,7 +913,7 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                 ),
                 DiskChange::Unavailable => (
                     "Unsaved changes",
-                    "Couldn’t reload inputs. Check access to your Mira folder.",
+                    "Couldn't reload inputs. Check access to your Mira folder.",
                 ),
             };
             let this = this.clone();
@@ -819,9 +1012,13 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                 };
                 let control = match (&field.kind, &draft.draft, &texts[index]) {
                     (InputKind::Boolean { .. }, Draft::Toggle(on), _) => {
-                        Switch::new(("input", index), label.clone(), *on)
-                            .trailing()
-                            .when_some(picks[index].clone(), Switch::focus)
+                        let state = if *on {
+                            CheckedState::Checked
+                        } else {
+                            CheckedState::Unchecked
+                        };
+                        Checkbox::new(("input", index), label.clone(), state)
+                            .when_some(picks[index].clone(), Checkbox::focus)
                             .on_toggle(move |on, _, cx| set(Draft::Toggle(on), cx))
                             .into_any_element()
                     }
@@ -834,7 +1031,7 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                     .placeholder("Choose…")
                     .full_width()
                     .when_some(picks[index].clone(), Select::focus)
-                    .invalid(error(field, draft).is_some())
+                    .invalid(inputs.shown_error(index).is_some())
                     .on_select(move |chosen, _, cx| set(Draft::Choice(Some(chosen)), cx))
                     .into_any_element(),
                     (InputKind::MultiSelect { options, .. }, Draft::Choices(chosen), _) => {
@@ -866,21 +1063,17 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                             }))
                             .into_any_element()
                     }
-                    (kind, _, Some(input)) => div()
-                        .when(matches!(kind, InputKind::Number { .. }), |slot| {
-                            slot.flex_none().w(px(80.0))
-                        })
-                        .child(input.clone())
-                        .into_any_element(),
+                    (_, _, Some(input)) => input.clone().into_any_element(),
                     _ => div().into_any_element(),
                 };
                 let control = match field.kind {
                     InputKind::Boolean { .. } => control,
-                    InputKind::Number { .. } => h_flex()
-                        .justify_between()
-                        .gap(layout.space(2.0))
-                        .child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(label))
-                        .child(control)
+                    InputKind::Text {
+                        required: false, ..
+                    }
+                    | InputKind::MultiText {
+                        required: false, ..
+                    } => mira_ui::primitives::Field::new(format!("{label} · optional"), control)
                         .into_any_element(),
                     _ => mira_ui::primitives::Field::new(label, control).into_any_element(),
                 };
@@ -891,6 +1084,7 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                         .map(|previous| &previous.group)
                         != Some(&field.group);
                 v_flex()
+                    .debug_selector(move || format!("input-{index}"))
                     .gap(layout.space(1.0))
                     .when_some(
                         field.group.clone().filter(|_| starts_group),
@@ -898,25 +1092,37 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                             column.child(
                                 div()
                                     .pt(layout.space(2.0))
-                                    .text_caption(theme.typography)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.muted_foreground)
+                                    .text_body(theme.typography)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .child(group),
                             )
                         },
                     )
                     .child(control)
-                    .map(|column| match (error(field, draft), &field.description) {
-                        (Some(problem), _) => {
-                            column.child(note(problem, true, theme).text_color(theme.destructive))
-                        }
-                        (None, Some(description)) => {
-                            column.child(note(description.clone(), true, theme))
-                        }
-                        (None, None) => column,
-                    })
+                    .map(
+                        |column| match (inputs.shown_error(index), &field.description) {
+                            (Some(problem), _) => column
+                                .child(note(problem, true, theme).text_color(theme.destructive)),
+                            (None, Some(description)) => {
+                                column.child(note(description.clone(), true, theme))
+                            }
+                            (None, None) => column,
+                        },
+                    )
+                    .when(
+                        matches!(field.kind, InputKind::MultiText { .. }),
+                        |column| column.child(note(COMMAS, true, theme)),
+                    )
                     .when_some(chips, |column, chips| {
                         column.child(div().mt(layout.space(1.0)).child(chips))
+                    })
+                    .map(|field| {
+                        if matches!(inputs.visits, Visits::Counted(_)) {
+                            let form = this.clone();
+                            Visited { form, index, field }.into_any_element()
+                        } else {
+                            field.into_any_element()
+                        }
                     })
             });
     store
@@ -927,22 +1133,22 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
         .collect()
 }
 
-pub(super) fn no_inputs(unread: Option<&SharedString>) -> AnyElement {
+pub(super) fn no_inputs(theme: &Theme, unread: Option<&SharedString>) -> AnyElement {
     match unread {
         None => div()
             .id("no-inputs")
             .role(gpui::Role::Status)
-            .aria_label("No inputs")
+            .aria_label("This script has no inputs.")
             .flex()
             .flex_1()
             .items_center()
             .justify_center()
-            .child(Empty::new("No inputs", "Nothing to set before it runs.").compact())
+            .child(muted(theme, "This script has no inputs."))
             .into_any_element(),
         Some(reason) => Alert::new(
             "options-unread",
             Tone::Warning,
-            "Couldn't read this script's options",
+            "Couldn't read this script's inputs",
         )
         .body(format!("It runs with saved values and defaults. {reason}"))
         .into_any_element(),

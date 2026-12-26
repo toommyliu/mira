@@ -1,22 +1,29 @@
+mod account_page;
 mod accounts;
 mod conflicts;
 mod launch;
+mod overview;
+mod redact;
+mod run_dialog;
 mod schedules;
-mod setup_editor;
+mod search;
+mod setup_form;
+mod setup_menu;
 mod snapshots;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use gpui::{AppContext as _, Context, Focusable as _, Task, Window, px, size};
+use gpui::{AppContext as _, Context, Task, Window, px, size};
 use reqwest::header::HeaderValue;
 
 use super::{
-    Ask, INPUTS_UNREADABLE, Manager, QUEUE_CHANGED, ScheduleForm, StepRef, Topic, UNAVAILABLE,
-    View, games, schedule,
+    Ask, INPUTS_UNREADABLE, Manager, Page, Says, ScheduleForm, Scope, Topic, UNAVAILABLE, games,
+    schedule,
 };
 use crate::{
     accounts::{
@@ -25,16 +32,23 @@ use crate::{
     },
     automation::auto_relogin::Relogin,
     data_file::block_replacement,
+    ids::TabId,
+    scripting::{DialogId, DialogRequest},
     tabs::{
-        access::PendingRuns,
+        access::{PendingRuns, TabCommand, TabControls, TabHandle, TabSummary},
+        dialogs::ActiveDialog,
         jobs::{ResolvedStep, ScriptPhase},
         launches::Attention,
-        presence::{Character, Home, Login, Place, Presence, ScriptState, Summary, Waits},
+        presence::{
+            Character, Home, Login, Place, Presence, ScriptState, Standing, Summary, Waits,
+        },
+        queue::QueuedJobId,
         registry::{TabRegistry, TabWindow},
-        script::ScriptHost,
+        script::{QueuedJobSummary, ScriptHost},
+        script_log::ScriptLog,
         setup::{BusyMembers, Conflicts, DispatchOutcome, dispatch, stoppable},
     },
-    windows::{Client, client},
+    windows::{Client, client, single_window::keep_focus},
 };
 
 const ROSTER: [(&str, &str, u32, &str); 10] = [
@@ -245,19 +259,22 @@ fn setup_named(name: &str, cx: &gpui::App) -> Setup {
         .clone()
 }
 
-impl Manager {
-    fn rename(&mut self, id: SetupId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_setup(id, window, cx);
-        let input = self.editing.as_ref().unwrap().name.clone();
-        set_text(&input, name, cx);
-        self.finish_edit(window, cx);
-    }
+fn change_setup(id: SetupId, cx: &mut gpui::App, change: impl FnOnce(&mut Setup)) {
+    AccountsStore::edit_setup(id, change, cx).unwrap();
+}
 
-    fn set_script(&mut self, id: SetupId, script: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.change_setup(id, cx, |setup| {
-            setup.queue = script.into_iter().map(Step::of).collect();
-        });
-    }
+fn rename(id: SetupId, name: &str, cx: &mut gpui::App) {
+    change_setup(id, cx, |setup| setup.name = name.into());
+}
+
+fn set_script(id: SetupId, script: Option<PathBuf>, cx: &mut gpui::App) {
+    change_setup(id, cx, |setup| {
+        setup.queue = script.into_iter().map(Step::of).collect();
+    });
+}
+
+fn page_of(setup: Option<&str>, cx: &gpui::App) -> Page {
+    Page::Overview(setup.map_or(Scope::All, |name| Scope::Setup(id_of(name, cx))))
 }
 
 fn write_scripts(dir: &std::path::Path) {
@@ -322,7 +339,7 @@ fn accounts(cx: &gpui::App, usernames: &[&str]) -> Vec<Account> {
 
 fn open_manager<'a>(
     name: &str,
-    view: Option<&str>,
+    setup: Option<&str>,
     cx: &'a mut gpui::TestAppContext,
 ) -> (
     gpui::Entity<Manager>,
@@ -345,23 +362,76 @@ fn open_manager<'a>(
         supply(scene_presences(Scene::MidRun, Instant::now(), &dir), cx);
     });
     cx.run_until_parked();
-    let (manager, cx) = cx.add_window_view(|_, cx| {
+    let (manager, cx) = cx.add_window_view(|window, cx| {
         let mut manager = Manager::new(cx);
-        manager.view = view.map_or(View::All, |name| View::Setup(id_of(name, cx)));
+        manager.page = page_of(setup, cx);
+        keep_focus(manager.focus.clone(), window, cx);
         manager
+    });
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&manager.read(cx).focus.clone(), cx);
     });
     (manager, cx, dir)
 }
 
-fn step_at(setup: SetupId, index: usize, cx: &gpui::App) -> StepRef {
-    let store = AccountsStore::read(cx);
-    let queue = &store.setup(setup).unwrap().queue;
-    StepRef {
-        setup,
-        revision: store.queue_revision(setup),
-        row: None,
-        queue: queue.as_slice().into(),
-        index,
+const SKUA_COMPILER: &str = r#"#!/bin/sh
+[ -e "$MIRA_SKUA_DIR/no-dotnet" ] && exit 150
+script="${7##*/}"
+echo "$script" >> "$MIRA_SKUA_DIR/compiled"
+case "$script" in
+    Legion.cs) options='"fields":[
+        {"key":"kills","label":"Kills","kind":"integer","default":1},
+        {"key":"Boost","label":"Use boosts","kind":"boolean","default":true},
+        {"key":"Mode","label":"Mode","kind":"select","default":"Solo","options":["Solo","Army"]}
+    ]' ;;
+    Nulgath.cs) options='"fields":[],"unread":"Inventory unavailable"' ;;
+    *) options='"fields":[]' ;;
+esac
+[ -e "$MIRA_SKUA_DIR/unread" ] && options='"fields":[],"unread":"Inventory unavailable"'
+echo "{\"ok\":{\"assembly\":\"Script.dll\",\"class\":\"Script\",\"options\":{$options}}}" | /usr/bin/tr -d '\n'
+"#;
+
+// Skua's runtime and home are process-wide.
+fn skua_home() -> Option<PathBuf> {
+    use std::{env, process::Command, thread};
+
+    const HOME: &str = "MIRA_TEST_MANAGER_SKUA";
+    let Some(home) = env::var_os(HOME).map(PathBuf::from) else {
+        let home = crate::test_support::scratch("manager-skua");
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["--exact", thread::current().name().unwrap()])
+            .env(HOME, &home)
+            .status()
+            .unwrap();
+        std::fs::remove_dir_all(home).unwrap();
+        assert!(status.success());
+        return None;
+    };
+    let resources = home.join("Resources");
+    crate::scripting::fake_skua_runner(&resources, SKUA_COMPILER);
+    crate::scripting::init_skua_runner(
+        crate::packages::dotnet::init(
+            &resources,
+            home.join("private"),
+            Default::default(),
+            Default::default(),
+        ),
+        home.clone(),
+        home.join("packages"),
+        home.join("cache"),
+    );
+    Some(home)
+}
+
+fn until(mut done: impl FnMut() -> bool) {
+    let asked = Instant::now();
+    while !done() {
+        assert!(
+            asked.elapsed() < Duration::from_secs(10),
+            "it never happened"
+        );
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -469,12 +539,201 @@ fn accessibility_tree(cx: &mut gpui::VisualTestContext) -> serde_json::Value {
     .unwrap()
 }
 
+fn click(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+    let at = cx.debug_bounds(selector).unwrap().center();
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn focused(cx: &mut gpui::VisualTestContext) -> String {
+    let tree = accessibility_tree(cx);
+    let node = tree["gpui_focus"].as_str().unwrap_or_default();
+    let label = &tree["nodes"][node]["aria"]["label"];
+    label.as_str().unwrap_or_default().to_owned()
+}
+
+fn tab_to(label: &str, cx: &mut gpui::VisualTestContext) {
+    for _ in 0..80 {
+        if focused(cx) == label {
+            return;
+        }
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+    }
+    panic!("tab never reaches {label}");
+}
+
+fn press(label: &str, cx: &mut gpui::VisualTestContext) {
+    tab_to(label, cx);
+    keystroke("enter", cx);
+}
+
+fn keystroke(key: &'static str, cx: &mut gpui::VisualTestContext) {
+    cx.simulate_keystrokes(key);
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse(key).unwrap(),
+    });
+    cx.run_until_parked();
+}
+
+fn supply_catalog(cx: &mut gpui::App) {
+    use crate::{
+        scripting::catalog::{CatalogEntry, ScriptSource, SourceKind},
+        tabs::script_catalog::ScriptCatalog,
+    };
+    cx.set_global(ScriptCatalog::default());
+    let source = |name: &str| ScriptSource {
+        root: shown_scripts(),
+        name: name.into(),
+        kind: SourceKind::Folder,
+        problem: None,
+    };
+    let entry =
+        |file: &str, name: &str, folder: Option<&str>, about: &str, tags: &[&str]| CatalogEntry {
+            path: script(file),
+            name: name.into(),
+            description: (!about.is_empty()).then(|| about.into()),
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            folder: folder.map(str::to_owned),
+            source: Some(usize::from(file.ends_with(".cs"))),
+        };
+    ScriptCatalog::supply(
+        vec![source("My scripts"), source("Skua")],
+        vec![
+            entry(
+                "daily.ts",
+                "Daily quests",
+                Some("dailies"),
+                "Turns in every daily quest the account has unlocked.",
+                &["daily", "quests"],
+            ),
+            entry(
+                "warlord.ts",
+                "Warlord farm",
+                Some("farming"),
+                "Farms Warlord medals until the bank holds the target.",
+                &["farm"],
+            ),
+            entry(
+                "hunt.ts",
+                "Hunt",
+                Some("farming"),
+                "Hunts one monster for a drop.",
+                &[],
+            ),
+            entry(
+                "Legion.cs",
+                "Legion Revenant",
+                None,
+                "Runs the full Legion Revenant questline.",
+                &["skua", "class"],
+            ),
+        ],
+        cx,
+    );
+}
+
+fn tab_for(username: &str, presence: &Presence) -> TabSummary {
+    let Presence::Open(status) = presence else {
+        panic!("{username} has no tab");
+    };
+    TabSummary {
+        account: Some(id(username)),
+        active_dialog: None,
+        input_job: status.asking().then(QueuedJobId::next),
+        queue: Arc::from([]),
+        queue_paused: false,
+        id: TabId::next(),
+        setup: None,
+        title: username.to_owned().into(),
+        status: status.clone(),
+        controls: TabControls {
+            revision: 0,
+            run: true,
+            replace: true,
+            stop: true,
+            login: false,
+        },
+    }
+}
+
+fn asking(username: &str, request: DialogRequest) -> (Presence, TabSummary) {
+    let waiting = ended(
+        "daily.ts",
+        ScriptPhase::NeedsInput,
+        Instant::now() - Duration::from_secs(8 * 60),
+    );
+    let presence = online(username, "battleon", "Enter", Some(waiting));
+    let mut tab = tab_for(username, &presence);
+    tab.active_dialog = Some(Arc::new(ActiveDialog {
+        reply_id: DialogId(1),
+        script: script("daily.ts"),
+        request,
+    }));
+    (presence, tab)
+}
+
+fn waiting_job(name: &str) -> QueuedJobSummary {
+    QueuedJobSummary {
+        id: QueuedJobId::next(),
+        script: script(name),
+        script_name: name.to_owned().into(),
+        phase: ScriptPhase::Queued,
+        took: None,
+    }
+}
+
+struct FakeTab {
+    account: AccountId,
+    number: u64,
+    revision: u64,
+    log: gpui::Entity<ScriptLog>,
+    commands: Vec<TabCommand>,
+}
+
+impl gpui::Global for FakeTab {}
+
+fn fake_tab(username: &str, number: u64, cx: &mut gpui::App) {
+    let log = cx.new(ScriptLog::new);
+    cx.set_global(FakeTab {
+        account: id(username),
+        number,
+        revision: 0,
+        log,
+        commands: Vec::new(),
+    });
+    TabRegistry::supply_handles(
+        |account, cx| {
+            let tab = cx.try_global::<FakeTab>()?;
+            (tab.account == *account).then_some(tab.number)
+        },
+        |number, cx| {
+            let tab = cx
+                .try_global::<FakeTab>()
+                .filter(|tab| tab.number == number)?;
+            let controls = TabControls {
+                revision: tab.revision,
+                run: true,
+                replace: true,
+                stop: true,
+                login: true,
+            };
+            let mut handle = TabHandle::test(controls, tab.log.clone(), |command, cx| {
+                cx.global_mut::<FakeTab>().commands.push(command);
+                true
+            });
+            handle.account = Some(tab.account.clone());
+            Some(handle)
+        },
+        cx,
+    );
+}
+
 fn notice(manager: &gpui::Entity<Manager>, cx: &mut gpui::VisualTestContext) -> Option<String> {
-    manager.read_with(cx, |manager, _| {
-        manager
-            .notice
-            .as_ref()
-            .map(|notice| notice.text.to_string())
+    manager.read_with(cx, |manager, cx| {
+        let notice = manager.notice.as_ref()?;
+        Some(notice.says(cx).to_string())
     })
 }
 

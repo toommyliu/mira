@@ -1727,11 +1727,15 @@ impl<R> Jobs<R> {
         }
     }
 
-    pub(crate) fn asking(&self, id: QueuedJobId) -> bool {
-        matches!(
-            &self.current,
-            Some(JobState::Starting { job, step: StartStep::Asking { .. }, .. }) if job.id == id
-        )
+    pub(crate) fn input_job(&self) -> Option<QueuedJobId> {
+        match &self.current {
+            Some(JobState::Starting {
+                job,
+                step: StartStep::Asking { .. },
+                ..
+            }) => Some(job.id),
+            _ => None,
+        }
     }
 
     pub(crate) fn entries(&self) -> Vec<QueuedJob> {

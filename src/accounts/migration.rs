@@ -13,12 +13,15 @@ use uuid::Uuid;
 use super::{
     Account, AccountId, Accounts, Format,
     setups::{Launch, Setup, SetupId, Setups, Step, unused_name},
-    store::{WriteError, write},
+    store::{WriteError, damaged, unread, write},
 };
 use crate::data_file::{self, FileRevision};
 
 const LAST_ID: u64 = (1 << 53) - 1;
 const NO_SCRIPT: &str = "No script";
+const UNMOVED: &str =
+    "Mira couldn't update accounts.json. Check disk space and permissions, then try again.";
+const CHANGED: &str = "accounts.json changed while Mira was updating it. Try again.";
 const ID_NAMESPACE: &[u8] = b"mira split setup";
 
 #[derive(Deserialize)]
@@ -86,14 +89,6 @@ fn is_old(accounts: &Path) -> Result<bool, String> {
     Ok(format.is_some_and(|format| format.is_old()))
 }
 
-fn unread(path: &Path, error: &io::Error) -> String {
-    if data_file::is_damaged(error) {
-        format!("{} isn't valid: {error}", path.display())
-    } else {
-        format!("couldn't read {}: {error}", path.display())
-    }
-}
-
 fn migrate(accounts: &Path, schedules: &Path) -> Result<bool, String> {
     let before = FileRevision::of(accounts).map_err(|e| unread(accounts, &e))?;
     if before.is_none() || !is_old(accounts)? {
@@ -106,10 +101,8 @@ fn migrate(accounts: &Path, schedules: &Path) -> Result<bool, String> {
     };
     let (setups, ids) = converted(old.setups, old.next_setup_id);
     let unmoved = |error: io::Error| {
-        format!(
-            "couldn't update the setups in {}: {error}",
-            accounts.display()
-        )
+        tracing::error!(%error, path = %accounts.display(), "couldn't update the saved setups");
+        UNMOVED.to_owned()
     };
     // The old keys stay until accounts.json is saved, so an interrupted migration can start over.
     let copied = match rekey(schedules, &ids, Keep::OldKeys) {
@@ -120,12 +113,12 @@ fn migrate(accounts: &Path, schedules: &Path) -> Result<bool, String> {
         }
         Err(error) => return Err(unmoved(error)),
     };
-    let migrated = Accounts::new(old.accounts, Setups::parse(setups)?);
+    let migrated = Accounts::new(
+        old.accounts,
+        Setups::parse(setups).map_err(|error| damaged(accounts, &error))?,
+    );
     write(accounts, before, &migrated).map_err(|error| match error {
-        WriteError::ChangedOutside => format!(
-            "couldn't update the setups in {}: {error}",
-            accounts.display()
-        ),
+        WriteError::ChangedOutside => CHANGED.to_owned(),
         WriteError::Io(error) => unmoved(error),
     })?;
     if let Some(expected) = copied

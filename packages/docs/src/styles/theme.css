@@ -55,10 +55,9 @@
   --layout-sidebar: 208px;
   --layout-inspector: 340px;
   --layout-compact-overlay: 640px;
-  --layout-overlay-max-width: 384px;
+  --layout-overlay-max-width: 380px;
   --layout-split-forms: 560px;
   --layout-split-packets: 760px;
-  --layout-card-min: 240px;
   --text-body: 13px;
   --text-secondary: 11px;
   --text-heading: 16px;

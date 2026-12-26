@@ -13,16 +13,17 @@ use crate::{
         Account, AccountId, AccountsStore,
         setups::{self, Setup, SetupError, SetupId, Step},
     },
+    packages::is_skua_script,
     schedules::{self, RunResult, ScheduleError},
     script_inputs::{self, Definition, Preset, Supplied, Values},
-    scripting::{DialogId, Launch},
+    scripting::{DialogId, Launch, RuntimeFailure},
     tabs::{
         access::{
             Accepted, AccountCommand, PendingRun, PendingRuns, Rejected, TabCommand, TabControls,
             TabHandle, Target, Validated, Validation,
         },
         dialogs::DialogReply,
-        inspector::{self, StartBlocker, ready_to_run},
+        inspector::{self, InputRead, StartBlocker, ready_to_run},
         jobs::{BatchMode, JobRequest, ResolvedStep},
         presence::Presence,
         queue::QueuedJobId,
@@ -39,15 +40,9 @@ pub(crate) use crate::tabs::{
     setup::{Conflicts, Unstarted},
 };
 
+#[derive(Clone, PartialEq)]
 pub(crate) enum ScriptRef {
     CatalogId(String),
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "desktop file pickers can run scripts outside the library"
-        )
-    )]
     Path(PathBuf),
 }
 
@@ -90,6 +85,7 @@ impl CatalogChecks {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub(crate) struct SetupDraft {
     pub(crate) name: String,
     pub(crate) members: Vec<AccountId>,
@@ -99,13 +95,13 @@ pub(crate) struct SetupDraft {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SetupUpdateError {
-    #[error("The saved setups changed. Reload the setup before saving.")]
+    #[error("Accounts or setups changed. Close this and open it again.")]
     Stale,
-    #[error("The setup no longer exists.")]
+    #[error("This setup was deleted.")]
     Gone,
-    #[error("The script is no longer in the catalog.")]
+    #[error("The script changed or moved. Choose it again from the library.")]
     Script,
-    #[error("Each member must be a distinct saved account.")]
+    #[error("Choose each saved account only once.")]
     Member,
     #[error(transparent)]
     Save(#[from] SetupError),
@@ -214,6 +210,7 @@ async fn save_setup(
     Ok(id)
 }
 
+#[derive(Clone, PartialEq)]
 pub(crate) enum RunInputs {
     Current,
     Preset(Uuid),
@@ -230,28 +227,35 @@ impl RunInputs {
         let inputs = match self {
             Self::Current => ready_to_run(read, &script_inputs::saved(&entry, cx))?,
             Self::Preset(id) => {
-                let definition = inspector::input_definition(read)?.ok_or(TabRefusal::Inputs)?;
+                let definition = inspector::input_definition(read)?;
+                if definition.is_none() && !is_skua_script(&entry) {
+                    return Err(TabRefusal::Inputs);
+                }
                 let preset = script_inputs::for_launch(&entry, cx)
                     .and_then(|inputs| inputs.preset(id))
                     .ok_or(TabRefusal::Inputs)?;
-                Supplied::Values(
-                    definition
-                        .resolve(&preset.values)
-                        .map_err(|_| TabRefusal::Inputs)?,
-                )
+                ready_to_run(read, &Supplied::Values(preset.values.clone()))?
             }
-            Self::Overrides(values) => {
-                let fields = inspector::input_definition(read)?.map_or(&[][..], Definition::fields);
-                if values
-                    .keys()
-                    .any(|key| !fields.iter().any(|field| field.key == *key))
-                {
-                    return Err(TabRefusal::Inputs);
-                }
-                ready_to_run(read, &Supplied::Values(values))?
-            }
+            Self::Overrides(values) => Supplied::Values(launch_values(read, values, true)?),
         };
         Ok(Launch { entry, inputs })
+    }
+}
+
+pub(crate) fn launch_values(
+    read: &InputRead,
+    values: Values,
+    typed: bool,
+) -> Result<Values, TabRefusal> {
+    let definition = inspector::input_definition(read)?;
+    let fields = definition.map_or(&[][..], Definition::fields);
+    let declared = |key: &String| fields.iter().any(|field| field.key == *key);
+    if typed && !values.keys().all(declared) {
+        return Err(TabRefusal::Inputs);
+    }
+    match definition {
+        Some(definition) => definition.resolve(&values).map_err(|_| TabRefusal::Inputs),
+        None => Ok(values),
     }
 }
 
@@ -270,7 +274,7 @@ pub(crate) enum ScriptInputsSnapshot {
         defaults: Values,
     },
     Broken(String),
-    DotnetUnavailable,
+    DotnetUnavailable(RuntimeFailure),
     Unreadable,
 }
 
@@ -292,8 +296,8 @@ pub(crate) async fn inspect_script_inputs(
         Err(inspector::InputError::Script(_, message)) => {
             return ScriptInputsSnapshot::Broken(message);
         }
-        Err(inspector::InputError::DotnetUnavailable(_)) => {
-            return ScriptInputsSnapshot::DotnetUnavailable;
+        Err(inspector::InputError::DotnetUnavailable(failure)) => {
+            return ScriptInputsSnapshot::DotnetUnavailable(failure);
         }
     };
     cx.update(|cx| {
@@ -327,6 +331,7 @@ pub(crate) enum ScriptTarget {
 pub(crate) enum RunMode {
     Run,
     Replace,
+    AnswerInputs(QueuedJobId),
     Enqueue,
 }
 
@@ -346,6 +351,9 @@ impl ScriptTarget {
 
 impl RunMode {
     fn check_closed(self, id: &AccountId, cx: &App) -> Result<(), TabRefusal> {
+        if matches!(self, Self::AnswerInputs(_)) {
+            return Err(TabRefusal::NotNow);
+        }
         if self == Self::Run
             && TabRegistry::presences([id.clone()], cx)[id]
                 .queued()
@@ -360,7 +368,9 @@ impl RunMode {
         let tab = TabRegistry::find(number, cx).ok_or(TabRefusal::Gone)?;
         match self {
             Self::Run if !tab.controls.run => Err(TabRefusal::NotNow),
-            Self::Replace if !tab.controls.replace => Err(TabRefusal::NotNow),
+            Self::Replace | Self::AnswerInputs(_) if !tab.controls.replace => {
+                Err(TabRefusal::NotNow)
+            }
             _ => Ok(tab),
         }
     }
@@ -432,6 +442,9 @@ async fn check_and_run(
         };
         let wanted = account.map(|id| {
             let pending = PendingRuns::edit(cx);
+            if matches!(mode, RunMode::AnswerInputs(_)) {
+                return pending.track_script(id);
+            }
             let accepted = pending.accept();
             match mode {
                 RunMode::Enqueue => pending.append_accepted(id, accepted),
@@ -471,6 +484,7 @@ async fn check_and_run(
             let command = match mode {
                 RunMode::Run => TabCommand::Run(launch),
                 RunMode::Replace => TabCommand::ReplaceWith(launch),
+                RunMode::AnswerInputs(job) => TabCommand::AnswerInputs { job, launch },
                 RunMode::Enqueue => {
                     let Supplied::Values(values) = launch.inputs else {
                         return Err(TabRefusal::Inputs);
@@ -1418,7 +1432,7 @@ mod tests {
         assert!(saving.as_mut().now_or_never().is_none());
         cx.run_until_parked();
         let _blocked = block_replacement(dir.path().join("accounts.json"));
-        cx.update(|cx| AccountsStore::rename_setup(id, "Later", cx).unwrap());
+        cx.update(|cx| AccountsStore::save_setup(Some(id), "Later", |_| {}, cx).unwrap());
         saving.await.unwrap();
         assert!(AccountsStore::flush(&mut cx.to_async()).await.is_err());
         cx.read(|cx| assert_eq!(setup(id, cx).name, "Saved"));
@@ -1433,7 +1447,7 @@ mod tests {
         assert!(copying.as_mut().now_or_never().is_none());
         cx.run_until_parked();
         let _blocked = block_replacement(dir.path().join("accounts.json"));
-        cx.update(|cx| AccountsStore::rename_setup(id, "Later", cx).unwrap());
+        cx.update(|cx| AccountsStore::save_setup(Some(id), "Later", |_| {}, cx).unwrap());
         let copy = copying.await.unwrap();
         assert!(AccountsStore::flush(&mut cx.to_async()).await.is_err());
         cx.read(|cx| assert!(AccountsStore::read(cx).setup(copy).is_some()));
@@ -1554,7 +1568,7 @@ mod tests {
             ));
             assert!(saving.as_mut().now_or_never().is_none());
             cx.update(|cx| {
-                AccountsStore::rename_setup(id, "Another edit", cx).unwrap();
+                AccountsStore::save_setup(Some(id), "Another edit", |_| {}, cx).unwrap();
             });
             assert!(matches!(saving.await, Err(SetupUpdateError::Stale)));
             assert_eq!(cx.read(|cx| setup(id, cx).name.clone()), "Another edit");
@@ -2126,7 +2140,7 @@ export default function* () {}"#,
         });
         assert!(matches!(
             start_setup(start(), |_| true, &mut app).await,
-            Err(Unstarted::NeedsInputs(message)) if message.starts_with("Step 2 · hunt.ts — ")
+            Err(Unstarted::NeedsInputs(message)) if message.starts_with("Step 2 · hunt.ts needs inputs: ")
         ));
         cx.update(|cx| AccountsStore::edit_setup(id, |setup| setup.queue.clear(), cx).unwrap());
         assert!(matches!(

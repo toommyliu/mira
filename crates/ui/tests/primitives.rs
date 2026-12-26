@@ -1882,6 +1882,58 @@ fn tab_cycles_inside_an_open_popover_and_escape_still_closes_it(cx: &mut TestApp
     assert!(!pressed.get());
 }
 
+struct RetryInPopover {
+    retried: Rc<Cell<bool>>,
+}
+
+impl Render for RetryInPopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = cx.focus_handle();
+        cx.on_focus_lost(window, move |_, window, cx| {
+            let survivor = window.focus_lost_restore_target(cx);
+            window.focus(survivor.as_ref().unwrap_or(&root), cx);
+        })
+        .detach();
+        let retried = self.retried.clone();
+        div().size_full().child(
+            mira_ui::primitives::Popover::new("servers")
+                .default_open(true)
+                .trigger(Button::new("servers", "Servers"))
+                .content(move |_, _, _| {
+                    let press = retried.clone();
+                    div()
+                        .children((!retried.get()).then(|| {
+                            Button::new("retry", "Check again").on_click(move |_, window, _| {
+                                press.set(true);
+                                window.refresh();
+                            })
+                        }))
+                        .into_any_element()
+                }),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_popover_stays_open_when_its_focused_control_goes_away(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let retried = Rc::new(Cell::new(false));
+    let (_, cx) = cx.add_window_view(|window, _| {
+        window.activate_window();
+        RetryInPopover {
+            retried: retried.clone(),
+        }
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    cx.run_until_parked();
+    assert!(retried.get());
+    assert!(cx.debug_bounds("popover-panel").is_some());
+}
+
 struct ServerInPopover {
     picked: Rc<Cell<Option<usize>>>,
 }
@@ -2953,6 +3005,45 @@ fn a_tooltip_fades_as_soon_as_the_pointer_leaves_its_trigger(cx: &mut TestAppCon
     assert!(gone_after_fade(cx), "leaving onto the tooltip itself");
 }
 
+struct ShortcutButtons;
+
+impl Render for ShortcutButtons {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let button = |id: &'static str, disabled: bool| {
+            div()
+                .debug_selector(move || id.into())
+                .size(gpui::px(100.0))
+                .child(Button::new(id, "Run").shortcut("⌘⏎").disabled(disabled))
+        };
+        div()
+            .size_full()
+            .child(button("ready", false))
+            .child(button("blocked", true))
+    }
+}
+
+#[gpui::test]
+fn a_button_offers_its_shortcut_only_while_it_works(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|window, _| {
+        window.activate_window();
+        ShortcutButtons
+    });
+    cx.run_until_parked();
+    for (button, tip, offered) in [
+        ("ready", "ready-tooltip", true),
+        ("blocked", "blocked-tooltip", false),
+    ] {
+        let at =
+            cx.debug_bounds(button).unwrap().origin + gpui::point(gpui::px(8.0), gpui::px(8.0));
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(tip).is_some(), offered, "{button}");
+    }
+}
+
 struct HelpfulMenu {
     toggle: bool,
 }
@@ -3398,7 +3489,7 @@ struct Rows {
 
 impl Render for Rows {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        use mira_ui::primitives::{Flow, Sortable};
+        use mira_ui::primitives::{Flow, Pose, Sortable};
         div().flex().children((0..self.lists).map(|list| {
             let moves = self.moves.clone();
             let rows = Sortable::new(
@@ -3410,7 +3501,16 @@ impl Render for Rows {
                     .when(self.scroll.is_some(), |rows| rows.h(gpui::px(60.0))),
                 Flow::Column,
                 0..self.count,
-                |_, _, _| div().h(gpui::px(20.0)).into_any_element(),
+                |(index, pose), _, _| {
+                    let row = div().h(gpui::px(20.0));
+                    match pose {
+                        Pose::Sorting { place } => {
+                            row.debug_selector(move || format!("row-{index}-at-{place}"))
+                        }
+                        Pose::Rest | Pose::Lifted => row,
+                    }
+                    .into_any_element()
+                },
                 move |rows, to, _, _| moves.borrow_mut().push((list, rows[0], to)),
             )
             .pin_first(self.pinned);
@@ -3482,6 +3582,16 @@ fn a_dragged_row_lands_on_the_row_nearest_its_center(cx: &mut TestAppContext) {
     lift(cx, 10.0, 10.0, 60.0);
     release(cx, 10.0, 60.0);
     assert_eq!(*moves.borrow(), [(0, 0, 2)]);
+}
+
+#[gpui::test]
+fn rows_know_where_they_would_land_while_another_is_dragged(cx: &mut TestAppContext) {
+    let (_, cx) = rows(1, 0, cx);
+    lift(cx, 10.0, 10.0, 60.0);
+    cx.run_until_parked();
+    for row in ["row-1-at-0", "row-2-at-1", "row-3-at-3"] {
+        assert!(cx.debug_bounds(row).is_some(), "{row}");
+    }
 }
 
 #[gpui::test]
@@ -4438,6 +4548,109 @@ fn escape_closes_a_popover_back_onto_its_trigger(cx: &mut TestAppContext) {
         press(cx, key);
     }
     assert_eq!(toggled.get(), 1);
+}
+
+struct OwnedPopover {
+    focus: FocusHandle,
+    shown: bool,
+    open: bool,
+    reports: Vec<bool>,
+}
+
+impl Render for OwnedPopover {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let changed = cx.listener(|this, open: &bool, _, cx| {
+            this.open = *open;
+            this.reports.push(*open);
+            cx.notify();
+        });
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .when(self.shown, |root| {
+                root.child(
+                    mira_ui::primitives::Popover::new("schedule")
+                        .trigger(Button::new("schedule", "Schedule"))
+                        .content(|_, _, _| Button::new("save", "Save").into_any_element())
+                        .open(self.open)
+                        .on_open_change(move |open, window, cx| changed(&open, window, cx)),
+                )
+            })
+    }
+}
+
+fn owned_popover(cx: &mut TestAppContext) -> (Entity<OwnedPopover>, &mut VisualTestContext) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        OwnedPopover {
+            focus,
+            shown: true,
+            open: false,
+            reports: Vec::new(),
+        }
+    });
+    cx.run_until_parked();
+    press(cx, "tab");
+    (view, cx)
+}
+
+#[gpui::test]
+fn a_popover_tells_its_owner_about_every_way_it_opens_and_closes(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let (view, cx) = owned_popover(cx);
+    fn click(cx: &mut VisualTestContext, at: f32) {
+        cx.simulate_click(point(px(at), px(at)), Modifiers::none());
+        cx.run_until_parked();
+    }
+    type Close = fn(&mut VisualTestContext);
+    let ways: [(&str, Close); 4] = [
+        ("escape", |cx| press(cx, "escape")),
+        ("trigger", |cx| click(cx, 10.0)),
+        ("outside", |cx| click(cx, 700.0)),
+        ("another window", |cx| cx.deactivate_window()),
+    ];
+    for (way, close) in ways {
+        click(cx, 10.0);
+        assert!(cx.debug_bounds("popover-panel").is_some(), "{way}");
+        close(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("popover-panel").is_none(), "{way}");
+        let reports = view.update(cx, |view, _| std::mem::take(&mut view.reports));
+        assert_eq!(reports, [true, false], "{way}");
+    }
+}
+
+#[gpui::test]
+fn a_popover_opens_and_closes_when_its_owner_says_so(cx: &mut TestAppContext) {
+    let (view, cx) = owned_popover(cx);
+    let set = |cx: &mut VisualTestContext, shown, open| {
+        view.update(cx, |view, cx| {
+            (view.shown, view.open) = (shown, open);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    set(cx, true, true);
+    assert!(cx.debug_bounds("popover-panel").is_some());
+    set(cx, true, false);
+    assert!(cx.debug_bounds("popover-panel").is_none());
+
+    press(cx, "enter");
+    assert!(
+        cx.debug_bounds("popover-panel").is_some(),
+        "the keyboard goes back to the trigger when the owner closes the popover"
+    );
+    set(cx, false, true);
+    // Test windows draw at the end of an update, so what a frame drops is released in the next one.
+    cx.update(|_, _| {});
+    assert!(
+        !view.read_with(cx, |view, _| view.open),
+        "a popover removed while open tells its owner it closed"
+    );
 }
 
 #[gpui::test]

@@ -226,6 +226,10 @@ impl Presence {
         Some(&shown.entry)
     }
 
+    pub(crate) fn running_or_queued(&self) -> Option<&Path> {
+        self.running().or_else(|| self.queued())
+    }
+
     pub(crate) fn has_work(&self) -> bool {
         self.busy_with().is_some()
             || self.queued().is_some()
@@ -311,6 +315,9 @@ impl Summary {
     pub(crate) fn leading_script(&self) -> Option<&ScriptSummary> {
         let script = self.script.shown.as_ref()?;
         let leads = match self.login {
+            Login::ChooseServer | Login::Disconnected(_) | Login::Failed(_) | Login::Broken(_) => {
+                false
+            }
             _ if self.asking() => true,
             Login::Online => true,
             Login::LoggedOut => matches!(

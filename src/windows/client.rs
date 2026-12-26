@@ -21,7 +21,6 @@ mod edge_pills;
 mod sidebar;
 mod tab_row;
 
-pub(super) use self::tab_row::state as tab_state;
 use self::{
     carry::{Carrying, Peek, Visit, held_tabs},
     edge_pills::EdgePills,
@@ -164,26 +163,30 @@ enum CloseTarget {
     },
 }
 
+pub(super) fn games_close(tabs: usize, running: usize) -> SharedString {
+    match (tabs, running) {
+        (1, _) => "The game closes and its script stops.".into(),
+        (_, 1) => "The games close and 1 running script stops.".into(),
+        _ => format!("The games close and {running} running scripts stop.").into(),
+    }
+}
+
 impl Closing {
     fn tab(view: EntityId) -> Self {
         Self {
             open: true,
             target: CloseTarget::Tabs {
                 views: vec![view],
-                description: "A script is still running. Closing this tab will stop it and log out of the game.".into(),
+                description: games_close(1, 1),
             },
         }
     }
 
     fn tabs(views: Vec<EntityId>, running: usize) -> Self {
-        let scripts = if running == 1 { "script" } else { "scripts" };
         Self {
             open: true,
             target: CloseTarget::Tabs {
-                description: format!(
-                    "This stops {running} running {scripts} and logs out all accounts in these tabs."
-                )
-                .into(),
+                description: games_close(views.len(), running),
                 views,
             },
         }
@@ -1040,6 +1043,7 @@ impl Client {
                 .description(description)
                 .action(
                     Button::new("close-session-cancel", "Cancel")
+                        .variant(Variant::Ghost)
                         .on_click(cx.listener(|this, _, _, cx| this.dismiss_close(cx))),
                 )
                 .action(
@@ -1819,13 +1823,15 @@ pub(super) fn reveal_tab(scroll: &ScrollHandle, index: usize, count: usize) {
     }
 }
 
-fn bar_icon_button(id: &'static str, glyph: Icon, label: impl Into<SharedString>) -> Button {
-    Button::icon(id, glyph, label)
-        .size(Size::Small)
-        .icon_size(px(14.0))
+pub(super) fn bar_icon_button(
+    id: &'static str,
+    glyph: Icon,
+    label: impl Into<SharedString>,
+) -> Button {
+    Button::icon(id, glyph, label).size(Size::Small)
 }
 
-fn traffic_lights_inset(window: &Window) -> Pixels {
+pub(super) fn traffic_lights_inset(window: &Window) -> Pixels {
     if window.is_fullscreen() {
         BAR_PADDING
     } else {

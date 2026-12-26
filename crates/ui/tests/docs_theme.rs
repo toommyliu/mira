@@ -125,7 +125,6 @@ fn theme_css() -> String {
         ("layout-overlay-max-width", layout.overlay_max_width),
         ("layout-split-forms", layout.split_forms),
         ("layout-split-packets", layout.split_packets),
-        ("layout-card-min", layout.card_min),
         ("text-body", typography.body),
         ("text-secondary", typography.secondary),
         ("text-heading", typography.heading),

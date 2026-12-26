@@ -928,7 +928,7 @@ pub(super) enum ScriptControl {
 impl ScriptControl {
     fn verb(&self) -> &'static str {
         match self {
-            ScriptControl::Start(_) => "Start",
+            ScriptControl::Start(_) => "Run",
             ScriptControl::Stop(_) => "Stop",
             ScriptControl::Stopping(_) => "Stopping",
         }

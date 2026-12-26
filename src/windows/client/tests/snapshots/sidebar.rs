@@ -46,7 +46,7 @@ impl Look {
     }
 
     fn row(&self, number: usize, view: EntityId) -> TabRow {
-        let glance = account_card::glance(&self.summary, self.question, Instant::now());
+        let glance = Glance::open(&self.summary, self.question, Instant::now());
         TabRow {
             number,
             view,
@@ -102,6 +102,14 @@ fn needs_you() -> Vec<Look> {
         Look {
             question: None,
             ..Look::new("missing-input", "Vordred", in_game(NeedsInput, RAN))
+        },
+        Look {
+            question: None,
+            ..Look::new(
+                "missing-input-logged-out",
+                "Vordred",
+                at_login(Login::LoggedOut, Some(NeedsInput)),
+            )
         },
         Look::new("script-failed", "Nulgath", in_game(bank_is_full(), RAN)),
         Look::new(

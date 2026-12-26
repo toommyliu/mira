@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     tabs::presence::{Login, Place, ScriptState, Summary},
     windows::{
-        account_card,
+        glance::Glance,
         shown_tab::{tab_menu, title_bar},
     },
 };
@@ -196,7 +196,7 @@ fn tab_rows(
             number: index + 1,
             view,
             title: title.into(),
-            glance: account_card::glance(&summary, Some("Which quest first?"), Instant::now()),
+            glance: Glance::open(&summary, Some("Which quest first?"), Instant::now()),
             unseen: false,
             hint: None,
         })

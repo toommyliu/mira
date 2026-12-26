@@ -402,14 +402,14 @@ async fn dotnet_retry_stays_in_the_client_after_scripts_reads_it(cx: &mut gpui::
         cx.update(|window, _| window.debug_a11y_tree_json())
             .unwrap()
     };
-    assert!(screen(&mut owner).contains("Retry"));
+    assert!(screen(&mut owner).contains("Try again"));
     owner.simulate_keystrokes("f6 escape");
     cx.run_until_parked();
-    assert!(!screen(&mut owner).contains("Retry"));
+    assert!(!screen(&mut owner).contains("Try again"));
     let mut scripts = gpui::VisualTestContext::from_window(scripts.into(), cx);
     scripts.update(|window, _| window.activate_window());
     scripts.simulate_accessibility_activation();
-    assert!(screen(&mut scripts).contains("Retry"));
+    assert!(screen(&mut scripts).contains("Try again"));
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -539,7 +539,7 @@ fn the_hidden_sidebar_counts_what_needs_you_then_what_finished() {
     assert_eq!(says(&[]), None);
     assert_eq!(says(&[(&running, true), (&finished, false)]), None);
     for (tabs, expected) in [
-        ([(&running, false), (&finished, true)], "1 finished"),
+        ([(&running, false), (&finished, true)], "1 done"),
         ([(&finished, true), (&failed, false)], "1 needs you"),
         ([(&choosing, false), (&failed, false)], "2 need you"),
     ] {

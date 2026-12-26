@@ -592,10 +592,7 @@ fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppCo
                 panic!("closing several tabs didn't ask");
             };
             assert_eq!(client.close_title(views, cx), "Close 3 tabs?");
-            assert_eq!(
-                description,
-                "This stops 2 running scripts and logs out all accounts in these tabs."
-            );
+            assert_eq!(description, "The games close and 2 running scripts stop.");
             client.confirm_close(window, cx);
         })
     });

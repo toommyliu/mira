@@ -27,6 +27,8 @@ pub struct Checkbox {
     description: Option<SharedString>,
     show_label: bool,
     disabled: bool,
+    muted: bool,
+    small: bool,
     focus: Option<FocusHandle>,
     on_toggle: Option<ToggleHandler>,
 }
@@ -44,6 +46,8 @@ impl Checkbox {
             description: None,
             show_label: true,
             disabled: false,
+            muted: false,
+            small: false,
             focus: None,
             on_toggle: None,
         }
@@ -102,6 +106,16 @@ impl Checkbox {
         self
     }
 
+    pub fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
+        self
+    }
+
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
     pub fn focus(mut self, focus: FocusHandle) -> Self {
         self.focus = Some(focus);
         self
@@ -130,6 +144,8 @@ impl RenderOnce for Checkbox {
         );
         row.role(Role::CheckBox)
             .group("checkbox")
+            .when(self.muted, |row| row.text_color(theme.muted_foreground))
+            .when(self.small, |row| row.text_size(theme.typography.secondary))
             .aria_toggled(match self.state {
                 CheckedState::Unchecked => Toggled::False,
                 CheckedState::Checked => Toggled::True,

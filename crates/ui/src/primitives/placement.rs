@@ -52,6 +52,16 @@ impl Placement {
         }
     }
 
+    pub(super) fn room(self, target: Bounds<Pixels>, viewport: Size<Pixels>) -> Pixels {
+        let room = match self.side {
+            Side::Top | Side::Bottom => {
+                target.top().max(viewport.height - target.bottom()) - self.side_offset
+            }
+            Side::Left | Side::Right => viewport.height - COLLISION_MARGIN,
+        };
+        (room - COLLISION_MARGIN).max(Pixels::ZERO)
+    }
+
     pub(super) fn resolve(
         self,
         target: Bounds<Pixels>,

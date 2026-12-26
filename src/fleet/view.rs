@@ -18,7 +18,7 @@ use crate::{
     },
 };
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct SetupView {
     pub(crate) setup: Setup,
     pub(crate) summary: Option<SharedString>,

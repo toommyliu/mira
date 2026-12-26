@@ -694,7 +694,7 @@ impl World {
             .then(|| Supplied::Values(self.values()));
         self.offered = inputs.clone();
         self.send(JobEvent::Checked { id, inputs });
-        if self.jobs.asking(id) {
+        if self.jobs.input_job() == Some(id) {
             self.asked = self.jobs.script().cloned();
         }
     }

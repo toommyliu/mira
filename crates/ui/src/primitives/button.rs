@@ -37,6 +37,7 @@ pub enum Variant {
     Outline,
     Ghost,
     Inset,
+    Bare,
     Danger,
 }
 
@@ -141,7 +142,6 @@ pub struct Button {
     role: Role,
     value: Option<SharedString>,
     joined: Option<Joined>,
-    swatch: bool,
     shows_value: bool,
     reveal: Option<SharedString>,
     style: StyleRefinement,
@@ -177,7 +177,6 @@ impl Button {
             role: Role::Button,
             value: None,
             joined: None,
-            swatch: false,
             shows_value: false,
             reveal: None,
             style: StyleRefinement::default(),
@@ -295,7 +294,7 @@ impl Button {
         self
     }
 
-    pub(crate) fn combobox(mut self, value: Option<SharedString>) -> Self {
+    pub fn combobox(mut self, value: Option<SharedString>) -> Self {
         self.role = Role::ComboBox;
         self.value = value;
         self
@@ -306,19 +305,18 @@ impl Button {
         self
     }
 
-    pub(crate) fn swatch(mut self) -> Self {
-        self.swatch = true;
-        self
-    }
-
     pub fn focus(mut self, focus: gpui::FocusHandle) -> Self {
         self.focus = Some(focus);
         self
     }
 
-    pub(crate) fn unfocusable(mut self) -> Self {
+    pub fn unfocusable(mut self) -> Self {
         self.focusable = false;
         self
+    }
+
+    pub(crate) fn own_focus(&self) -> Option<gpui::FocusHandle> {
+        self.focus.clone()
     }
 
     pub(crate) fn id(&self) -> &ElementId {
@@ -409,6 +407,7 @@ impl RenderOnce for Button {
                     theme.muted_foreground,
                     clear,
                 ),
+                (Variant::Bare, _) => (clear, clear, theme.foreground, clear),
                 (Variant::Danger, _) => (
                     theme.destructive_fill(),
                     theme.destructive_fill_hover(),
@@ -416,11 +415,6 @@ impl RenderOnce for Button {
                     clear,
                 ),
             }
-        };
-        let (bg, hover) = if self.swatch {
-            (clear, clear)
-        } else {
-            (bg, hover)
         };
         let radius = match self.style.corner_radii.top_left {
             Some(radius) => radius.to_pixels(window.rem_size()),
@@ -443,7 +437,10 @@ impl RenderOnce for Button {
         let has_end = self.end.is_some() || self.shows_value;
         let height = self.size.height(theme.layout);
         let icon_only = self.icon.is_some() && self.children.is_empty();
-        let icon_size = self.icon_size.unwrap_or(self.size.icon_size());
+        let icon_size = self.icon_size.unwrap_or_else(|| match self.size {
+            Size::Small if icon_only => Size::Medium.icon_size(),
+            size => size.icon_size(),
+        });
         let tip = self.tooltip.clone();
         let describe = self
             .description
@@ -665,17 +662,11 @@ impl RenderOnce for Button {
                 .group_hover(group, |button| button.opacity(1.0)),
             None => button,
         };
-        match tip.filter(|_| self.expanded != Some(true)) {
-            Some(tip) => tooltip::attach(
-                button,
-                (self.id, "tooltip"),
-                tip,
-                self.shortcut,
-                ring,
-                window,
-                cx,
-            ),
-            None => button,
+        let help = tip.is_some() || (self.shortcut.is_some() && !self.disabled);
+        if !help || self.expanded == Some(true) {
+            return button;
         }
+        let id = (self.id, "tooltip");
+        tooltip::attach(button, id, tip, self.shortcut, ring, window, cx)
     }
 }

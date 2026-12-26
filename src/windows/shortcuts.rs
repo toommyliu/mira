@@ -93,7 +93,7 @@ impl Shortcut {
         }
         match self {
             Shortcut::LoadScript => "Load script",
-            Shortcut::StartStopScript => "Start/stop script",
+            Shortcut::StartStopScript => "Run or stop script",
             Shortcut::AutoAttack => "Auto attack",
             Shortcut::Bank => "Bank",
             Shortcut::Jump => "Jump",

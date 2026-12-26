@@ -262,7 +262,7 @@ impl RenderOnce for RadioGroup {
                             tooltip::attach(
                                 radio,
                                 (id.clone(), SharedString::from(format!("tip-{index}"))),
-                                tip,
+                                Some(tip),
                                 None,
                                 checked && ring,
                                 window,
