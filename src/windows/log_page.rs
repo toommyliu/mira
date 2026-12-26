@@ -758,31 +758,19 @@ mod tests {
 
         let copied = copied_all(&page, cx);
         let times: Vec<String> = page.read_with(cx, |page, _| {
-            page.shown
-                .rows
-                .iter()
-                .map(|row| format!("{} ", clock::time(row.at())))
-                .collect()
+            let rows = page.shown.rows.iter();
+            rows.map(|row| clock::time(row.at())).collect()
         });
-        let untimed: Vec<&str> = copied
-            .lines()
-            .map(|line| {
-                times
-                    .iter()
-                    .find_map(|time| line.strip_prefix(time.as_str()))
-                    .unwrap_or(line)
-            })
-            .collect();
         assert_eq!(
-            untimed,
+            copied.lines().collect::<Vec<_>>(),
             [
-                "Hunt started · 1 of 2 in the queue",
-                "waiting for a respawn (×2)",
-                "DEBUG target 2",
-                "WARN fell behind",
-                "ERROR Hunt failed",
-                "boom",
-                "    at default (main.ts:3:9)",
+                format!("{} Hunt started · 1 of 2 in the queue", times[0]),
+                format!("{} waiting for a respawn (×2)", times[1]),
+                format!("{} DEBUG target 2", times[2]),
+                format!("{} WARN fell behind", times[3]),
+                format!("{} ERROR Hunt failed", times[4]),
+                "boom".to_owned(),
+                "    at default (main.ts:3:9)".to_owned(),
             ]
         );
 
