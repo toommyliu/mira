@@ -2,7 +2,7 @@ import { Inventory, Player, TempInventory } from "mira";
 
 const HELM = "unidentified 9";
 const CONSUMABLE = "potent soul potion";
-const TONIC = "potent soul potion";
+const TONIC = "basic might tonic";
 
 export default function* () {
   if (!(yield* Player.isReady())) {
