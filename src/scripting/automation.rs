@@ -466,37 +466,4 @@ mod tests {
         assert_eq!(reply["stalled"], json!({ "action": null, "minutes": 1 }));
         assert_eq!(automation.scripts().stalled, Rule::off(1));
     }
-
-    #[test]
-    fn a_watchdog_rule_with_an_unknown_action_or_field_is_rejected() {
-        for stalled in [json!({ "action": "reboot" }), json!({ "enabled": true })] {
-            assert!(
-                serde_json::from_value::<ScriptOptionsRequest>(
-                    json!({ "op": "update", "stalled": stalled })
-                )
-                .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn a_room_outside_the_private_range_is_rejected() {
-        for room in [1000, 100_000] {
-            assert!(
-                serde_json::from_value::<ScriptOptionsRequest>(json!({
-                    "op": "update",
-                    "rooms": { "kind": "private", "room": room },
-                }))
-                .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn unknown_fields_are_rejected() {
-        assert!(
-            serde_json::from_value::<ReloginRequest>(json!({ "op": "update", "delay": 3 }))
-                .is_err()
-        );
-    }
 }

@@ -183,10 +183,7 @@ pub(super) async fn serve(
                 .await?
             }
         }),
-        Request::Exit => reply!(
-            bool,
-            domain::has_avatar(loader)? && combat::exit(loader, &subscribe).await?
-        ),
+        Request::Exit => reply!(bool, combat::exit(loader, &subscribe).await?),
         Request::Attack { query } => reply!(
             bool,
             domain::has_avatar(loader)? && combat::attack(loader, guard, &query).await?
@@ -247,7 +244,7 @@ mod tests {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
             "player.getReadiness" => Ok(readiness(false, false, false)),
-            "combat.getTarget" => Ok(Value::Null),
+            "combat.getTarget" | "player.getAvatarState" => Ok(Value::Null),
             "combat.hasTarget" | "combat.canUseSkill" => Ok(Value::Bool(false)),
             "combat.getSkillCooldownRemaining" => Ok(Value::Number(0.0)),
             other => panic!("{other} was called while out of game"),

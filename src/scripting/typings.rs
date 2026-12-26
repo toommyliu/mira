@@ -110,9 +110,7 @@ fn map_packages(
         .and_then(Value::as_object_mut)
         .expect("the script types' tsconfig.json maps paths");
     for (name, main) in importable {
-        paths
-            .entry(name.clone())
-            .or_insert_with(|| serde_json::json!([main]));
+        paths.insert(name.clone(), serde_json::json!([main]));
     }
     let text = format!("{}\n", serde_json::to_string_pretty(&config)?);
     let target = types.join(CONFIG);
@@ -229,6 +227,24 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    fn add_package(packages: &Path, dir: &str, name: &str) -> PathBuf {
+        let package = packages.join(dir);
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("package.json"),
+            format!(r#"{{"name":"{name}","main":"index.ts","mira":{{}}}}"#),
+        )
+        .unwrap();
+        fs::write(package.join("index.ts"), "").unwrap();
+        fs::canonicalize(package.join("index.ts")).unwrap()
+    }
+
+    fn mapped_paths(types: &Path) -> Value {
+        let config: Value =
+            serde_json::from_str(&fs::read_to_string(types.join(CONFIG)).unwrap()).unwrap();
+        config["compilerOptions"]["paths"].clone()
+    }
+
     #[test]
     fn installed_packages_map_to_their_main_for_editors() {
         let root = scratch();
@@ -239,37 +255,22 @@ mod tests {
         install_types(&types).unwrap();
         let neighbor = types.join("tsconfig.json.partial");
         fs::write(&neighbor, "in progress").unwrap();
-        let add = |dir: &str, name: &str| {
-            let package = packages.join(dir);
-            fs::create_dir_all(&package).unwrap();
-            fs::write(
-                package.join("package.json"),
-                format!(r#"{{"name":"{name}","main":"index.ts","mira":{{}}}}"#),
-            )
-            .unwrap();
-            fs::write(package.join("index.ts"), "").unwrap();
-            fs::canonicalize(package.join("index.ts")).unwrap()
-        };
-        let paths = || {
-            let config: serde_json::Value =
-                serde_json::from_str(&fs::read_to_string(types.join(CONFIG)).unwrap()).unwrap();
-            config["compilerOptions"]["paths"].clone()
-        };
 
-        let dailies = add("o-dailies", "@mira/dailies");
-        add("o-mira", "mira");
-        add("o-twin", "twin");
-        add("p-twin", "twin");
+        let dailies = add_package(&packages, "o-dailies", "@mira/dailies");
+        add_package(&packages, "o-mira", "mira");
+        add_package(&packages, "o-twin", "twin");
+        add_package(&packages, "p-twin", "twin");
         link_packages(&types, &packages);
-        let mapped = paths();
+        let mapped = mapped_paths(&types);
         assert_eq!(mapped["@mira/dailies"], serde_json::json!([dailies]));
         assert_eq!(mapped["mira"], serde_json::json!(["./mira.d.ts"]));
         assert!(mapped.get("twin").is_none());
 
         fs::remove_dir_all(packages.join("o-dailies")).unwrap();
         link_packages(&types, &packages);
-        assert!(paths().get("@mira/dailies").is_none());
-        assert!(paths().get("effect").is_some());
+        let mapped = mapped_paths(&types);
+        assert!(mapped.get("@mira/dailies").is_none());
+        assert!(mapped.get("effect").is_some());
         assert_eq!(fs::read_to_string(neighbor).unwrap(), "in progress");
 
         fs::remove_dir_all(root).unwrap();
@@ -313,32 +314,18 @@ mod tests {
         let types = root.join("types");
         let packages = root.join("packages");
         install_types(&types).unwrap();
-        fs::create_dir_all(packages.join("old")).unwrap();
-        fs::write(
-            packages.join("old/package.json"),
-            r#"{"name":"@mira/old","main":"index.ts","mira":{}}"#,
-        )
-        .unwrap();
-        fs::write(packages.join("old/index.ts"), "export const v = 1;").unwrap();
+        add_package(&packages, "old", "@mira/old");
 
         let stale_rev = begin_package_link();
         let stale = importable(&packages);
 
         fs::remove_dir_all(packages.join("old")).unwrap();
-        fs::create_dir_all(packages.join("fresh")).unwrap();
-        fs::write(
-            packages.join("fresh/package.json"),
-            r#"{"name":"@mira/fresh","main":"index.ts","mira":{}}"#,
-        )
-        .unwrap();
-        fs::write(packages.join("fresh/index.ts"), "export const v = 2;").unwrap();
+        add_package(&packages, "fresh", "@mira/fresh");
         link_packages(&types, &packages);
 
         link_importable(&types, &stale, stale_rev);
 
-        let config: Value =
-            serde_json::from_str(&fs::read_to_string(types.join(CONFIG)).unwrap()).unwrap();
-        let paths = config["compilerOptions"]["paths"].as_object().unwrap();
+        let paths = mapped_paths(&types);
         assert!(paths.get("@mira/fresh").is_some());
         assert!(paths.get("@mira/old").is_none());
 

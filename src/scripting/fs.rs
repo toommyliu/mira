@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{
     runtime::{Builder, Handle, Runtime},
-    sync::Semaphore,
+    sync::Mutex,
 };
 
 use super::reply::Answer;
@@ -62,13 +62,8 @@ pub(crate) enum Request {
     Remove { path: String },
 }
 
-pub(crate) struct Queue(Arc<Semaphore>);
-
-impl Default for Queue {
-    fn default() -> Self {
-        Self(Arc::new(Semaphore::new(1)))
-    }
-}
+#[derive(Default)]
+pub(crate) struct Queue(Arc<Mutex<()>>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,7 +163,7 @@ pub(super) async fn serve(queue: &Queue, request: Request) -> Value {
 }
 
 async fn serve_in(workers: &Handle, root: PathBuf, queue: &Queue, request: Request) -> Value {
-    let turn = queue.0.clone().acquire_owned().await;
+    let turn = queue.0.clone().lock_owned().await;
     workers
         .spawn_blocking(move || {
             let _turn = turn;

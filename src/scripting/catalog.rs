@@ -243,26 +243,13 @@ fn package(
         }
         Err(error) => return Some((source, Err(error), None)),
     };
-    let (manifest, entry) = match file.parsed {
-        Ok(manifest) => {
-            let entry = Installed {
-                dir: file_name(&source.root),
-                root: source.root.clone(),
-                name: manifest.name.clone(),
-                manifest: Ok(manifest.clone()),
-            };
-            (manifest, Some(entry))
-        }
+    let parsed = file.parsed.clone();
+    let entry = installed_from_file(source.root.clone(), file);
+    let manifest = match parsed {
+        Ok(manifest) => manifest,
         Err(ManifestError::NotAPackage) if !installed => return None,
         Err(error) => {
             source.problem = Some(error.to_string().into());
-            let entry = installed_from_file(
-                source.root.clone(),
-                ManifestFile {
-                    bytes: file.bytes,
-                    parsed: Err(error),
-                },
-            );
             return Some((source, Ok(Vec::new()), entry));
         }
     };
