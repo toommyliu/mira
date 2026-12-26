@@ -15,6 +15,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventSubtype, NSEventType,
 };
+use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
 use objc2_foundation::ns_string;
 
 use crate::settings::{self, QuitShortcut};
@@ -126,7 +127,7 @@ impl RenderOnce for Overlay {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Press {
     mode: QuitShortcut,
     at: Duration,
@@ -134,9 +135,9 @@ struct Press {
     held: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Confirmation {
-    first: Cell<Option<Press>>,
+    first: Rc<Cell<Option<Press>>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -147,16 +148,46 @@ enum QuitResponse {
 }
 
 impl Confirmation {
-    fn respond(&self, mode: QuitShortcut, event: Option<&NSEvent>, cx: &mut App) {
+    fn respond(
+        &self,
+        mode: QuitShortcut,
+        event: Option<&NSEvent>,
+        held: fn(u16, &App) -> bool,
+        cx: &mut App,
+    ) {
         match self.response(mode, event) {
             QuitResponse::Quit => cx.quit(),
             QuitResponse::Hint { hold } => {
-                if let (Some(window), Some(press)) = (cx.active_window(), self.first.get()) {
+                let Some(press) = self.first.get() else {
+                    return;
+                };
+                if let Some(window) = cx.active_window() {
                     cx.set_global(QuitController::Pressed {
                         window: window.window_id(),
                         hold,
                         at: press.at,
                     });
+                } else if cx.windows().is_empty() {
+                    self.first.set(None);
+                    return cx.quit();
+                }
+                if hold {
+                    let confirmation = self.clone();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(HOLD).await;
+                        cx.update(|cx| {
+                            if confirmation.first.get() != Some(press) {
+                                return;
+                            }
+                            if held(press.key_code, cx) {
+                                confirmation.first.set(None);
+                                cx.quit();
+                            } else {
+                                cx.set_global(confirmation.release(press));
+                            }
+                        });
+                    })
+                    .detach();
                 }
             }
             QuitResponse::Wait => {}
@@ -206,7 +237,7 @@ impl Confirmation {
         let press = self.first.get()?;
         match event.r#type() {
             NSEventType::KeyUp if event.keyCode() == press.key_code => {}
-            NSEventType::FlagsChanged if !command_only(event) => {}
+            NSEventType::FlagsChanged if !command_only(event.modifierFlags()) => {}
             NSEventType::AppKitDefined
                 if event.subtype() == NSEventSubtype::ApplicationDeactivated =>
             {
@@ -218,37 +249,55 @@ impl Confirmation {
         if !press.held {
             return None;
         }
+        Some(self.release(press))
+    }
+
+    fn release(&self, press: Press) -> QuitController {
         self.first.set(Some(Press {
             held: false,
             ..press
         }));
-        Some(QuitController::Released { at: press.at })
+        QuitController::Released { at: press.at }
     }
 }
 
-fn command_only(event: &NSEvent) -> bool {
+fn command_only(flags: NSEventModifierFlags) -> bool {
     use NSEventModifierFlags as Flags;
     let modifiers =
         Flags::Command | Flags::Shift | Flags::Control | Flags::Option | Flags::Function;
-    event.modifierFlags() & modifiers == Flags::Command
+    flags & modifiers == Flags::Command
+}
+
+fn still_held(key_code: u16, cx: &App) -> bool {
+    // Command shortcuts can consume the key-up event. Check the actual keys once at the deadline.
+    settings::quit_shortcut(cx) == QuitShortcut::Hold
+        && MainThreadMarker::new()
+            .is_some_and(|main| NSApplication::sharedApplication(main).isActive())
+        && command_only(NSEvent::modifierFlags_class())
+        && CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, key_code)
 }
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-    let confirmation = Rc::new(Confirmation::default());
+    let confirmation = Confirmation::default();
     watch_releases(confirmation.clone(), cx);
     cx.on_action(move |_: &Quit, cx| {
         // AppKit routes both the menu's key equivalent and an explicit selection to Quit.
         let event = MainThreadMarker::new()
             .and_then(|main| NSApplication::sharedApplication(main).currentEvent());
-        confirmation.respond(settings::quit_shortcut(cx), event.as_deref(), cx);
+        confirmation.respond(
+            settings::quit_shortcut(cx),
+            event.as_deref(),
+            still_held,
+            cx,
+        );
     });
 }
 
 fn shortcut_event(event: Option<&NSEvent>) -> Option<&NSEvent> {
     event.filter(|event| {
         event.r#type() == NSEventType::KeyDown
-            && command_only(event)
+            && command_only(event.modifierFlags())
             && (event
                 .characters()
                 .is_some_and(|key| key.isEqualToString(ns_string!("q")))
@@ -258,7 +307,7 @@ fn shortcut_event(event: Option<&NSEvent>) -> Option<&NSEvent> {
     })
 }
 
-fn watch_releases(confirmation: Rc<Confirmation>, cx: &App) {
+fn watch_releases(confirmation: Confirmation, cx: &App) {
     let events = NSEventMask::KeyUp | NSEventMask::FlagsChanged | NSEventMask::AppKitDefined;
     let app = cx.to_async();
     let observe = RcBlock::new(move |event: NonNull<NSEvent>| {
@@ -309,7 +358,12 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn press_quit_shortcut(cx: &mut App) {
-        Confirmation::default().respond(settings::quit_shortcut(cx), Some(&cmd_q(0, false)), cx);
+        Confirmation::default().respond(
+            settings::quit_shortcut(cx),
+            Some(&cmd_q(0, false)),
+            |_, _| true,
+            cx,
+        );
     }
 
     #[gpui::test]
@@ -353,7 +407,7 @@ pub(crate) mod tests {
 
         let confirmation = Confirmation::default();
         let press = |mode, ms, cx: &mut VisualTestContext| {
-            cx.update(|_, cx| confirmation.respond(mode, Some(&cmd_q(ms, false)), cx));
+            cx.update(|_, cx| confirmation.respond(mode, Some(&cmd_q(ms, false)), |_, _| true, cx));
             cx.run_until_parked();
         };
         let release = |ms, cx: &mut VisualTestContext| {
@@ -395,10 +449,58 @@ pub(crate) mod tests {
         assert!(active.debug_bounds("shortcut-hint").is_none());
 
         press(QuitShortcut::Hold, 5000, active);
+        wait(700, active);
+        release(5700, active);
+        press(QuitShortcut::Hold, 6000, active);
+        wait(1199, active);
+        assert!(
+            confirmation.first.get().is_some(),
+            "the first hold was cancelled"
+        );
+        wait(1, active);
+        assert!(
+            confirmation.first.get().is_none(),
+            "holding for 1200 ms should quit without repeating Q"
+        );
+
+        active.update(|_, cx| {
+            confirmation.respond(
+                QuitShortcut::Hold,
+                Some(&cmd_q(8000, false)),
+                |_, _| false,
+                cx,
+            )
+        });
+        active.run_until_parked();
+        wait(1200, active);
+        assert!(
+            !confirmation.first.get().unwrap().held,
+            "a lost key-up must not quit"
+        );
+
+        press(QuitShortcut::Hold, 10000, active);
         active.deactivate_window();
+        assert!(active.update(|_, cx| cx.active_window().is_none()));
+        press(QuitShortcut::DoublePress, 11000, active);
+        assert!(
+            confirmation.first.get().is_some(),
+            "inactive windows still need confirmation"
+        );
         active.update(|window, _| window.activate_window());
         active.run_until_parked();
         assert!(active.debug_bounds("shortcut-hint").is_none());
+    }
+
+    #[gpui::test]
+    fn quitting_without_windows_needs_no_confirmation(cx: &mut gpui::TestAppContext) {
+        let confirmation = Confirmation::default();
+        for mode in [QuitShortcut::Hold, QuitShortcut::DoublePress] {
+            cx.update(|cx| confirmation.respond(mode, Some(&cmd_q(0, false)), |_, _| true, cx));
+            assert!(
+                confirmation.first.get().is_none(),
+                "no window can show a hint"
+            );
+        }
     }
 
     #[test]
@@ -428,7 +530,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_repeat_can_complete_a_hold() {
+    fn only_a_repeat_during_the_same_hold_can_complete_it() {
         let confirmation = Confirmation::default();
         let press =
             |ms, repeat| confirmation.response(QuitShortcut::Hold, Some(&cmd_q(ms, repeat)));
