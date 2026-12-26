@@ -11,7 +11,10 @@ mod upstream;
 // from the same checkout Cargo resolved for GPUI, without editing Cargo's cache.
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let gpui = upstream::package_dir("gpui");
+    let gpui = upstream::package_dir("gpui_util")
+        .parent()
+        .unwrap()
+        .join("gpui");
     let apple = gpui.parent().unwrap().join("gpui_platform_apple/src");
     patch_renderer(&apple, &out);
     compile_shaders(&gpui, &out);

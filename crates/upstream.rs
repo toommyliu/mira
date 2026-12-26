@@ -11,6 +11,7 @@ pub fn package_dir(name: &str) -> PathBuf {
         .args([
             "metadata",
             "--format-version=1",
+            "--manifest-path=../../Cargo.toml",
             "--locked",
             "--filter-platform",
             &target,

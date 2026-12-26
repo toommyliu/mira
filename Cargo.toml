@@ -7,6 +7,7 @@ license = "MIT"
 repository = "https://github.com/toommyliu/mira"
 
 [workspace]
+exclude = ["crates/gpui"]
 members = ["crates/platform", "crates/ui", "crates/gpui-apple", "crates/quickjs"]
 
 [workspace.lints.clippy]
@@ -93,6 +94,7 @@ swf = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f946
 tokio = { version = "1", features = ["test-util"] }
 
 [patch."https://github.com/zed-industries/gpui"]
+gpui = { path = "crates/gpui" }
 gpui_platform_apple = { path = "crates/gpui-apple" }
 
 [patch."https://github.com/DelSkayn/rquickjs"]

@@ -25,6 +25,7 @@ type Checkout = { readonly gpui: string; readonly apple: string; readonly repo: 
 const gpuiUrl = "https://github.com/zed-industries/gpui";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifestPath = join(root, "Cargo.toml");
+const manifests = [manifestPath, join(root, "crates", "gpui", "Cargo.toml")];
 const platformDir = join(root, "crates", "platform");
 const forwardingPath = join(platformDir, "src", "platform.rs");
 const copiedSources = ["text_system.rs", "open_type.rs"];
@@ -166,7 +167,7 @@ function isRev(text: string): text is Rev {
 const short = (rev: Rev) => rev.slice(0, 8);
 
 async function pinnedRev(): Promise<Rev> {
-  const manifest = await readFile(manifestPath, "utf8");
+  const manifest = (await Promise.all(manifests.map((path) => readFile(path, "utf8")))).join("\n");
   const pins = /git = "https:\/\/github\.com\/zed-industries\/gpui", rev = "(\w+)"/g;
   const revs = new Set([...manifest.matchAll(pins)].flatMap((match) => match[1] ?? []));
   const [rev, ...others] = revs;
@@ -230,7 +231,7 @@ function gpuiCheckout(rev: Rev, cargoFlags: readonly string[]): Checkout {
     if (found === undefined) throw new Error(`cargo metadata has no ${name} at ${short(rev)}`);
     return dirname(found.manifestPath);
   };
-  const gpui = crateDir("gpui");
+  const gpui = join(crateDir("gpui_util"), "..", "gpui");
   return { gpui, apple: join(gpui, "..", "gpui_platform_apple"), repo: join(gpui, "..", "..") };
 }
 
@@ -329,7 +330,7 @@ async function update(target: Rev): Promise<void> {
     return;
   }
   const touched = [
-    manifestPath,
+    ...manifests,
     join(root, "Cargo.lock"),
     join(platformDir, "Cargo.toml"),
     forwardingPath,
@@ -365,8 +366,10 @@ type Leftovers = {
 
 async function bump(pinned: Rev, target: Rev): Promise<Leftovers> {
   const before = gpuiCheckout(pinned, ["--locked"]);
-  const manifest = await readFile(manifestPath, "utf8");
-  await writeFile(manifestPath, manifest.replaceAll(pinned, target));
+  for (const path of manifests) {
+    const manifest = await readFile(path, "utf8");
+    await writeFile(path, manifest.replaceAll(pinned, target));
+  }
   const after = gpuiCheckout(target, []);
   const conflicts: string[] = [];
   for (const file of copiedSources) {
