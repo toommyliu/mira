@@ -190,6 +190,9 @@ pub(crate) fn fleet(fleet: &Arc<FleetSnapshot>, cx: &App) -> Arc<FleetSnapshot> 
             })
             .collect(),
         accounts_revision: fleet.accounts_revision,
+        loaded: fleet.loaded.clone(),
         timed: fleet.timed,
+        zone: fleet.zone,
+        refresh: fleet.refresh,
     })
 }

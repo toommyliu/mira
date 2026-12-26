@@ -800,7 +800,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
         let published = app.update(|cx| crate::remote::published(cx));
         let setups = &published["setups"];
         assert_eq!(setups[0]["name"], "Daily");
-        assert!(setups[0].get("waiting").is_none());
+        assert_eq!(setups[0]["waiting"], 0);
         assert_eq!(setups[1]["name"], "Warlord farm");
         setups[1].clone()
     };
@@ -808,7 +808,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     app.update(|cx| start_one(&farm, cx));
     assert_eq!(waiting(app)["waiting"], 2);
     app.update(|cx| crate::fleet::commands::stop_setup(&farm, cx));
-    assert!(waiting(app).get("waiting").is_none());
+    assert_eq!(waiting(app)["waiting"], 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

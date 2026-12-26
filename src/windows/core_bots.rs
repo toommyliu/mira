@@ -331,6 +331,7 @@ impl CoreBotsPage {
     fn field(&self, field: &'static CoreBotField, cx: &mut Context<Self>) -> AnyElement {
         let enabled = match field.key {
             core_bots::ROOM => self.options.switch(core_bots::PRIVATE_ROOMS, true),
+            core_bots::MINIMAL_RENDERING => self.options.switch(core_bots::ANTI_LAG, true),
             _ => true,
         };
         match field.kind {
@@ -342,6 +343,7 @@ impl CoreBotsPage {
                     self.options.switch(field.key, default),
                 )
                 .hide_label()
+                .disabled(!enabled)
                 .on_toggle(move |on, _, cx| {
                     let _ = this.update(cx, |this, cx| {
                         this.edit(cx, |options| options.set_switch(field.key, on))

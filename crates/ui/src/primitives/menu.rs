@@ -12,13 +12,13 @@ use gpui::{
     HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString,
     Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Toggled, Window,
-    canvas, deferred, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _,
-    px,
+    canvas, deferred, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
 
 use super::{
     Button, Icon, Scrollbar,
     button::{KeyHandler, PressHandler},
+    safe_triangle::SafeTriangle,
     small_icon,
 };
 use crate::{
@@ -308,7 +308,7 @@ pub(crate) struct MenuState {
     pub(crate) position: Option<Point<Pixels>>,
     return_focus: Option<FocusHandle>,
     focus: FocusHandle,
-    submenu_bounds: Rc<Cell<Bounds<Pixels>>>,
+    aim: Rc<SafeTriangle>,
     submenu_rows: RefCell<HashMap<usize, Bounds<Pixels>>>,
     rest_scroll: ScrollHandle,
     submenu_scroll: ScrollHandle,
@@ -318,7 +318,6 @@ pub(crate) struct MenuState {
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
     reveal: Cell<bool>,
     reveal_submenu: Cell<bool>,
-    pointer: Option<Point<Pixels>>,
     started: bool,
     pub(crate) opened_from_keyboard: bool,
     pub(super) stays_open_in_background: bool,
@@ -349,7 +348,7 @@ impl MenuState {
             position: None,
             return_focus: None,
             focus: cx.focus_handle(),
-            submenu_bounds: Rc::default(),
+            aim: Rc::default(),
             submenu_rows: RefCell::default(),
             rest_scroll: ScrollHandle::new(),
             submenu_scroll: ScrollHandle::new(),
@@ -359,7 +358,6 @@ impl MenuState {
             trigger_bounds: Rc::default(),
             reveal: Cell::new(false),
             reveal_submenu: Cell::new(false),
-            pointer: None,
             started: false,
             opened_from_keyboard: false,
             stays_open_in_background: false,
@@ -368,16 +366,6 @@ impl MenuState {
             _release: release,
             focus_out: None,
         }
-    }
-
-    fn aiming_at_submenu(&self, from: Point<Pixels>, at: Point<Pixels>) -> bool {
-        let panel = self.submenu_bounds.get();
-        let edge = if panel.left() >= from.x {
-            (panel.origin, panel.bottom_left())
-        } else {
-            (panel.top_right(), panel.bottom_right())
-        };
-        self.submenu.is_some() && panel.size.height > Pixels::ZERO && heading_toward(from, at, edge)
     }
 
     pub fn is_open(&self) -> bool {
@@ -391,24 +379,6 @@ impl MenuState {
     pub(super) fn trigger_bounds(&self) -> Bounds<Pixels> {
         self.trigger_bounds.get()
     }
-}
-
-fn heading_toward(
-    from: Point<Pixels>,
-    at: Point<Pixels>,
-    (top, bottom): (Point<Pixels>, Point<Pixels>),
-) -> bool {
-    let side = |a: Point<Pixels>, b: Point<Pixels>, p: Point<Pixels>| {
-        f32::from(b.x - a.x) * f32::from(p.y - a.y) - f32::from(b.y - a.y) * f32::from(p.x - a.x)
-    };
-    let (d1, d2, d3) = (
-        side(from, top, at),
-        side(top, bottom, at),
-        side(bottom, from, at),
-    );
-    let negative = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
-    let positive = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-    !(negative && positive)
 }
 
 pub(crate) fn trigger_probe(state: &Entity<MenuState>) -> impl IntoElement {
@@ -503,7 +473,7 @@ pub(crate) fn open(
     let focus = state.update(cx, |menu, cx| {
         menu.open = true;
         menu.started = true;
-        menu.pointer = None;
+        menu.aim.reset();
         menu.highlighted = highlighted;
         menu.reveal.set(true);
         menu.submenu = None;
@@ -525,6 +495,7 @@ pub(crate) fn hand_off(
 ) {
     let return_focus = from.update(cx, |menu, cx| {
         menu.open = false;
+        menu.aim.reset();
         menu.submenu = None;
         cx.notify();
         menu.return_focus.take()
@@ -536,6 +507,7 @@ pub(crate) fn hand_off(
 pub(crate) fn close(state: &Entity<MenuState>, restore: bool, window: &mut Window, cx: &mut App) {
     let (return_focus, on_close) = state.update(cx, |menu, cx| {
         let was_open = std::mem::take(&mut menu.open);
+        menu.aim.reset();
         menu.submenu = None;
         menu.typeahead = Typeahead::default();
         cx.notify();
@@ -594,6 +566,7 @@ fn activate(
     window: &mut Window,
     cx: &mut App,
 ) {
+    state.read(cx).aim.reset();
     let meta = &metas[index];
     if let Some(sub) = &meta.submenu {
         let first = keyboard
@@ -659,6 +632,7 @@ fn key_down(
     let key = event.keystroke.key.as_str();
     let shift = event.keystroke.modifiers.shift;
     state.update(cx, |menu, _| {
+        menu.aim.reset();
         menu.typeahead.end_unless_typed(&event.keystroke)
     });
     let (highlighted, submenu) = current(metas, state.read(cx));
@@ -1230,12 +1204,7 @@ impl RenderOnce for OpenSubmenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let menu = self.state.read(cx);
-        let measured = menu.submenu_bounds.clone();
-        let placement = Placement {
-            side_offset: theme.space(1.0),
-            align_offset: px(-3.0),
-            ..Placement::new(super::Side::Right, Align::Start)
-        };
+        let placement = Placement::submenu();
         let index = self.index;
         let max_height = MENU_MAX_HEIGHT.min(window.viewport_size().height - WINDOW_MARGIN * 2.0);
         let scroll = menu.submenu_scroll.clone();
@@ -1268,11 +1237,7 @@ impl RenderOnce for OpenSubmenu {
             .max_h(max_height)
             .role(Role::Menu)
             .aria_label(self.label)
-            .child(
-                canvas(move |area, _, _| measured.set(area), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            )
+            .child(menu.aim.watch(gpui::Axis::Horizontal))
             .children(before)
             .child(scrolling(
                 ElementId::from(("submenu-rest", index)),
@@ -1328,26 +1293,25 @@ fn row(
             let open_state = state.clone();
             let opens = metas[index].submenu.is_some();
             let navigable = metas[index].navigable;
-            row.on_mouse_move(move |event, _, cx| {
-                open_state.update(cx, |menu, cx| {
-                    let at = event.position;
-                    let from = menu.pointer.replace(at);
-                    let current = menu.submenu.map(|(parent, _)| parent);
-                    if current == Some(index) {
-                        return;
-                    }
-                    if current.is_some()
-                        && from.is_some_and(|from| menu.aiming_at_submenu(from, at))
-                    {
-                        return;
-                    }
-                    let highlight = navigable.then_some(index);
-                    if menu.highlighted == highlight && current.is_none() && !opens {
-                        return;
-                    }
-                    menu.highlighted = highlight;
-                    menu.submenu = (opens && navigable).then_some((index, None));
-                    cx.notify();
+            row.on_mouse_move(move |event, window, cx| {
+                let at = event.position;
+                let menu = open_state.read(cx);
+                let highlight = navigable.then_some(index);
+                let parent = (opens && navigable).then_some(index);
+                if menu.highlighted == highlight && menu.submenu.map(|(parent, _)| parent) == parent
+                {
+                    menu.aim.start(at);
+                    return;
+                }
+                let state = open_state.downgrade();
+                let aim = menu.aim.clone();
+                aim.select(window, cx, move |_, cx| {
+                    let _ = state.update(cx, |menu, cx| {
+                        menu.aim.start(at);
+                        menu.highlighted = highlight;
+                        menu.submenu = parent.map(|index| (index, None));
+                        cx.notify();
+                    });
                 });
             })
         })
@@ -1797,11 +1761,7 @@ impl DropdownMenu {
         let mut menu = Self::new(id)
             .trigger(trigger)
             .max_height(SELECT_MAX_HEIGHT)
-            .placement(Placement {
-                side_offset: PANEL_INSET,
-                align_offset: -PANEL_INSET,
-                ..Placement::new(Side::Right, Align::Start)
-            });
+            .placement(Placement::submenu());
         menu.beside = true;
         menu
     }
@@ -1860,6 +1820,11 @@ impl DropdownMenu {
         self.default_open = open;
         self
     }
+}
+
+fn open_on_hover(state: &Entity<MenuState>, window: &mut Window, cx: &mut App) {
+    open(state, None, None, window, cx);
+    state.update(cx, |menu, _| menu.hovered = true);
 }
 
 impl RenderOnce for DropdownMenu {
@@ -1956,7 +1921,13 @@ impl RenderOnce for DropdownMenu {
                             } else {
                                 (room.height - max_height - WINDOW_MARGIN * 3.0).max(px(72.0))
                             };
+                            let axis = if side {
+                                gpui::Axis::Horizontal
+                            } else {
+                                gpui::Axis::Vertical
+                            };
                             let details = panel_shell((id.clone(), "preview"), theme)
+                                .child(state.read(cx).aim.watch(axis))
                                 .w(width)
                                 .max_h(height)
                                 .child(theme.surface_ring(theme.radius.panel))
@@ -1985,44 +1956,17 @@ impl RenderOnce for DropdownMenu {
                                 .relative()
                                 .min_w(px(128.0))
                                 .child(panel)
-                                .child(
-                                    canvas(
-                                        |bounds, _, _| bounds,
-                                        move |_, bounds, window, _| {
-                                            let leave = leave.clone();
-                                            window.on_mouse_event(
-                                                    move |event: &gpui::MouseMoveEvent,
-                                                          phase,
-                                                          window,
-                                                          cx| {
-                                                        let menu = leave.read(cx);
-                                                        let at = event.position;
-                                                        let row = menu.trigger_bounds.get();
-                                                        let bridge = Bounds::from_corners(
-                                                            point(
-                                                                row.left().min(bounds.left()),
-                                                                row.top(),
-                                                            ),
-                                                            point(
-                                                                row.right().max(bounds.right()),
-                                                                row.bottom(),
-                                                            ),
-                                                        );
-                                                        if phase == DispatchPhase::Bubble
-                                                            && menu.open
-                                                            && menu.hovered
-                                                            && !bounds.contains(&at)
-                                                            && !bridge.contains(&at)
-                                                        {
-                                                            close(&leave, true, window, cx);
-                                                        }
-                                                    },
-                                                );
+                                .when(state.read(cx).hovered, |panel| {
+                                    panel.child(SafeTriangle::for_panel(&id, window, cx).hover(
+                                        anchor,
+                                        gpui::Axis::Horizontal,
+                                        move |window, cx| {
+                                            if leave.read(cx).open {
+                                                close(&leave, true, window, cx);
+                                            }
                                         },
-                                    )
-                                    .absolute()
-                                    .inset_0(),
-                                )
+                                    ))
+                                })
                                 .into_any_element()
                         }
                         None => div()
@@ -2042,9 +1986,22 @@ impl RenderOnce for DropdownMenu {
             .id((self.id, "row"))
             .when(!disabled, |row| {
                 row.on_hover(move |hovered, window, cx| {
-                    if *hovered && !reveal.read(cx).open {
-                        open(&reveal, None, None, window, cx);
-                        reveal.update(cx, |menu, _| menu.hovered = true);
+                    if !*hovered || reveal.read(cx).open {
+                        return;
+                    }
+                    if let Some(aim) = SafeTriangle::active(window, cx) {
+                        let next = reveal.downgrade();
+                        aim.on_enter(move |window, cx| {
+                            let at = window.mouse_position();
+                            if let Some(next) = next.upgrade()
+                                && !next.read(cx).open
+                                && next.read(cx).trigger_bounds().contains(&at)
+                            {
+                                open_on_hover(&next, window, cx);
+                            }
+                        });
+                    } else {
+                        open_on_hover(&reveal, window, cx);
                     }
                 })
             })

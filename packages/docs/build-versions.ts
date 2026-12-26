@@ -103,23 +103,29 @@ async function releases(): Promise<Release[]> {
   return found;
 }
 
-export function nightlyBuilds(log: string): NightlyBuild[] {
-  const builds: { version: string; subjects: string[] }[] = [];
-  for (const line of log.split("\n")) {
-    const [subject = "", refs = ""] = line.split("\x1f");
-    const tag = refs
-      .split(", ")
-      .map((ref) => ref.replace(/^tag: /, ""))
-      .find((ref) => nightlyTag.test(ref));
-    if (tag !== undefined) builds.push({ version: tag.slice(1), subjects: [] });
-    builds.at(-1)?.subjects.push(subject);
+export async function unreleased(latest: ReleaseTarget, cwd = root): Promise<Unreleased> {
+  const tags = await git(
+    "-C",
+    cwd,
+    "tag",
+    "--list",
+    "v*-nightly.*",
+    "--merged",
+    "HEAD",
+    "--no-merged",
+    latest.ref,
+    "--sort=version:refname",
+  );
+  const shipped = [latest.ref];
+  const builds: NightlyBuild[] = [];
+  for (const tag of tags.split("\n")) {
+    if (!nightlyTag.test(tag)) continue;
+    const ref = `refs/tags/${tag}`;
+    const log = await git("-C", cwd, "log", "--no-merges", "--format=%s", ref, "--not", ...shipped);
+    builds.push({ version: tag.slice(1), subjects: log ? log.split("\n") : [] });
+    shipped.push(ref);
   }
-  return builds;
-}
-
-async function unreleased(latest: ReleaseTarget): Promise<Unreleased> {
-  const log = await git("log", "--no-merges", "--format=%s%x1f%D", `${latest.ref}..HEAD`);
-  return { since: latest.label.slice(1), builds: nightlyBuilds(log) };
+  return { since: latest.label.slice(1), builds: builds.reverse() };
 }
 
 const astro = join(docs, "node_modules", ".bin", "astro");

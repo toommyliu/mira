@@ -106,26 +106,35 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
     {
       !bare && (
         <header class="bar">
-          <button class="icon-button menu-button" type="button" aria-label="Open navigation" data-open-nav>
-            <Fragment set:html={Menu} />
-          </button>
-          <a class="brand" href={url("/")}>
-            <span class="logo" aria-hidden="true" set:html={logo} />
-            <span>Mira</span>
-          </a>
-          <nav class="site" aria-label="Site">
-            {
-              siteLinks.map((link) => (
-                <a href={link.href} aria-current={link.current ? "true" : undefined}>{link.label}</a>
-              ))
-            }
-          </nav>
+          <div class="bar-start">
+            <button class="icon-button menu-button" type="button" aria-label="Open navigation" data-open-nav>
+              <Fragment set:html={Menu} />
+            </button>
+            <a class="brand" href={url("/")}>
+              <span class="logo" aria-hidden="true" set:html={logo} />
+              <span>Mira</span>
+            </a>
+            <nav class="site" aria-label="Site">
+              <button class="menu-trigger" type="button" popovertarget="site-menu" aria-haspopup="menu">
+                <span>{siteLinks.find((link) => link.current)?.label ?? "Navigate"}</span>
+                <Fragment set:html={ChevronDown} />
+              </button>
+              <div id="site-menu" class="menu" popover role="menu" aria-label="Site">
+                {siteLinks.map((link) => (
+                  <a role="menuitemradio" aria-checked={String(link.current)} href={link.href}>
+                    <span>{link.label}</span>
+                    <span class="menu-check"><Fragment set:html={Check} /></span>
+                  </a>
+                ))}
+              </div>
+            </nav>
+          </div>
           <div class="bar-end">
             {
               version !== undefined && (
                 <>
                   <button
-                    class="version-button"
+                    class="menu-trigger"
                     type="button"
                     popovertarget="version-menu"
                     aria-haspopup="menu"
@@ -170,14 +179,14 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
         </header>
       )
     }
-    <div class={currentArea === null ? "frame bare" : "frame"} tabindex="-1">
-      {
-        currentArea !== null && (
-          <aside class="sidebar" transition:persist={`sidebar-${currentArea}`}>
-            <Nav sections={sections} current={current} />
-          </aside>
-        )
-      }
+    {
+      currentArea !== null && (
+        <aside class="sidebar" transition:persist={`sidebar-${currentArea}`}>
+          <Nav sections={sections} current={current} />
+        </aside>
+      )
+    }
+    <div class="frame" tabindex="-1">
       <main id="content" tabindex="-1">
         {
           contents.length > 0 && (

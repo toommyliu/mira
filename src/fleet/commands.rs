@@ -1,5 +1,5 @@
 use gpui::{App, AppContext as _, AsyncApp, SharedString, Task};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -15,7 +15,7 @@ use crate::{
     },
     packages::is_skua_script,
     schedules::{self, RunResult, ScheduleError},
-    script_inputs::{self, Definition, Supplied, Values},
+    script_inputs::{self, Definition, Preset, Supplied, Values},
     scripting::{DialogId, Launch, RuntimeFailure},
     tabs::{
         access::{
@@ -259,6 +259,7 @@ pub(crate) fn launch_values(
     }
 }
 
+#[derive(Serialize)]
 pub(crate) struct PresetSummary {
     pub(crate) id: Uuid,
     pub(crate) name: String,
@@ -268,7 +269,7 @@ pub(crate) enum ScriptInputsSnapshot {
     Read {
         definition: Option<Definition>,
         unread: Option<SharedString>,
-        presets: Vec<PresetSummary>,
+        presets: Vec<Preset>,
         current: Values,
         defaults: Values,
     },
@@ -303,14 +304,6 @@ pub(crate) async fn inspect_script_inputs(
         let Some(inputs) = script_inputs::for_launch(&path, cx) else {
             return ScriptInputsSnapshot::Unreadable;
         };
-        let presets = inputs
-            .presets
-            .iter()
-            .map(|preset| PresetSummary {
-                id: preset.id,
-                name: preset.name.clone(),
-            })
-            .collect();
         let defaults = definition
             .iter()
             .flat_map(Definition::fields)
@@ -322,7 +315,7 @@ pub(crate) async fn inspect_script_inputs(
         ScriptInputsSnapshot::Read {
             definition,
             unread,
-            presets,
+            presets: inputs.presets.clone(),
             current: inputs.current.clone(),
             defaults,
         }
@@ -661,14 +654,6 @@ fn dispatch(tab: u64, command: TabCommand, cx: &mut App) -> Result<(), TabRefusa
         .dispatch(command, cx)?)
 }
 
-pub(crate) fn check_tab(tab: u64, revision: u64, cx: &App) -> Result<TabControls, TabRefusal> {
-    let controls = TabRegistry::find(tab, cx).ok_or(TabRefusal::Gone)?.controls;
-    if controls.revision != revision {
-        return Err(TabRefusal::Stale);
-    }
-    Ok(controls)
-}
-
 pub(crate) fn close_tab(tab: u64, cx: &mut App) -> Result<(), TabRefusal> {
     dispatch(tab, TabCommand::Close, cx)
 }
@@ -712,6 +697,13 @@ pub(crate) fn clear_queue(tab: u64, cx: &mut App) -> Result<(), TabRefusal> {
 }
 
 pub(crate) enum ServerSelection {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only desktop account editors can change the preferred server"
+        )
+    )]
     Preference {
         account: AccountId,
         server: Option<String>,
@@ -825,6 +817,14 @@ pub(crate) fn schedule_overlap(
         })
 }
 
+pub(crate) async fn check_schedule(setup: &Setup, cx: &AsyncApp) -> Result<(), Unstarted> {
+    let mut definitions = Definitions::default();
+    let scripts = definitions.unread(setup);
+    definitions.read(scripts, inspector::read_static, cx).await;
+    cx.update(|cx| definitions.resolve(setup, Check::Schedule, cx))?;
+    Ok(())
+}
+
 pub(crate) async fn set_schedule(
     checked: &Setup,
     trigger: schedules::ScheduleTrigger,
@@ -848,6 +848,26 @@ pub(crate) async fn set_schedule(
             return Ok(());
         }
     }
+}
+
+pub(crate) async fn duplicate_setup(
+    id: SetupId,
+    expected_revision: Option<u64>,
+    cx: &mut AsyncApp,
+) -> Result<SetupId, SetupUpdateError> {
+    let (copy, saved) = cx.update(|cx| {
+        check_revision(expected_revision, cx)?
+            .setup(id)
+            .ok_or(SetupUpdateError::Gone)?;
+        let copy = AccountsStore::duplicate_setup(id, cx)
+            .map_err(SetupError::from)?
+            .ok_or(SetupUpdateError::Gone)?;
+        Ok::<_, SetupUpdateError>((copy, AccountsStore::latest_write(cx)))
+    })?;
+    AccountsStore::wait(saved, cx)
+        .await
+        .map_err(SetupError::from)?;
+    Ok(copy)
 }
 
 pub(crate) fn delete_setup(
@@ -1026,47 +1046,8 @@ pub(crate) async fn start_scheduled(due: &schedules::Due, cx: &mut AsyncApp) -> 
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum TabAction {
-    Run,
-    Replace,
-    Stop,
-    Login,
-}
-
-impl TabAction {
-    pub(crate) fn allowed(self, controls: &TabControls) -> bool {
-        match self {
-            TabAction::Run => controls.run,
-            TabAction::Replace => controls.replace,
-            TabAction::Stop => controls.stop,
-            TabAction::Login => controls.login,
-        }
-    }
-}
-
-pub(crate) enum TabOrder {
-    Run(String),
-    Replace(String),
-    Stop,
-    Login,
-}
-
-impl TabOrder {
-    fn action(&self) -> TabAction {
-        match self {
-            TabOrder::Run(_) => TabAction::Run,
-            TabOrder::Replace(_) => TabAction::Replace,
-            TabOrder::Stop => TabAction::Stop,
-            TabOrder::Login => TabAction::Login,
-        }
-    }
-}
-
 #[derive(Debug, PartialEq)]
 pub(crate) enum TabRefusal {
-    Revoked,
     Gone,
     NotNow,
     Stale,
@@ -1095,83 +1076,20 @@ impl From<Rejected> for TabRefusal {
     }
 }
 
-pub(crate) fn tab_command<Authorize, Find>(
-    tab: u64,
-    revision: u64,
-    order: TabOrder,
-    authorized: Authorize,
-    find: Find,
-    cx: &mut App,
-) -> Result<Option<impl Future<Output = Result<(), TabRefusal>> + use<Authorize, Find>>, TabRefusal>
-where
-    Authorize: Fn(&App) -> bool,
-    Find: Fn(&str, &App) -> Option<(PathBuf, ScriptIdentity)>,
-{
-    let action = order.action();
-    let check = move |cx: &App| -> Result<TabHandle, TabRefusal> {
-        if !authorized(cx) {
-            return Err(TabRefusal::Revoked);
-        }
-        let view = TabRegistry::find(tab, cx).ok_or(TabRefusal::Gone)?;
-        if revision != view.controls.revision {
-            return Err(TabRefusal::Stale);
-        }
-        if !action.allowed(&view.controls) {
-            return Err(TabRefusal::NotNow);
-        }
-        Ok(view)
-    };
-    let view = check(cx)?;
-    let script = match order {
-        TabOrder::Stop => {
-            view.dispatch(TabCommand::Stop, cx)?;
-            return Ok(None);
-        }
-        TabOrder::Login => {
-            view.dispatch(TabCommand::Login, cx)?;
-            return Ok(None);
-        }
-        TabOrder::Run(script) | TabOrder::Replace(script) => script,
-    };
-    let (entry, identity) = find(&script, cx).ok_or(TabRefusal::Script)?;
-    let cx = cx.to_async();
-    Ok(Some(async move {
-        let unchanged = |cx: &AsyncApp| {
-            let entry = entry.clone();
-            cx.background_spawn(async move { script_identity(&entry) == Some(identity) })
-        };
-        let current = |cx: &mut App| {
-            let view = check(cx)?;
-            let (path, file) = find(&script, cx).ok_or(TabRefusal::Script)?;
-            if path != entry || file != identity {
-                return Err(TabRefusal::Script);
-            }
-            Ok((view, path))
-        };
+pub(crate) fn check_tab(tab: u64, revision: u64, cx: &App) -> Result<TabControls, TabRefusal> {
+    let controls = TabRegistry::find(tab, cx).ok_or(TabRefusal::Gone)?.controls;
+    if controls.revision != revision {
+        return Err(TabRefusal::Stale);
+    }
+    Ok(controls)
+}
 
-        // Reading Skua options can run the script's constructor.
-        if is_skua_script(&entry) && !unchanged(&cx).await {
-            return Err(TabRefusal::Script);
-        }
-        let read = cx.update(|cx| -> Result<_, TabRefusal> {
-            let (view, entry) = current(cx)?;
-            Ok(view.check_inputs(entry, cx))
-        })?;
-        let read = read.await.ok_or(TabRefusal::NotNow)?;
-        if !unchanged(&cx).await {
-            return Err(TabRefusal::Script);
-        }
-        cx.update(|cx| {
-            let (view, entry) = current(cx)?;
-            let launch = RunInputs::Current.resolve(entry, &read, cx)?;
-            let command = if action == TabAction::Replace {
-                TabCommand::Replace(launch.entry)
-            } else {
-                TabCommand::Run(launch)
-            };
-            Ok(view.dispatch(command, cx)?)
-        })
-    }))
+pub(crate) fn stop_script(tab: u64, cx: &mut App) -> Result<(), TabRefusal> {
+    dispatch(tab, TabCommand::Stop, cx)
+}
+
+pub(crate) fn login(tab: u64, cx: &mut App) -> Result<(), TabRefusal> {
+    dispatch(tab, TabCommand::Login, cx)
 }
 
 #[cfg(test)]
@@ -1518,6 +1436,21 @@ mod tests {
         saving.await.unwrap();
         assert!(AccountsStore::flush(&mut cx.to_async()).await.is_err());
         cx.read(|cx| assert_eq!(setup(id, cx).name, "Saved"));
+    }
+
+    #[gpui::test]
+    async fn setup_copy_does_not_wait_for_a_later_edit_that_fails(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = library(dir.path(), cx);
+        let mut app = cx.to_async();
+        let mut copying = std::pin::pin!(duplicate_setup(id, None, &mut app));
+        assert!(copying.as_mut().now_or_never().is_none());
+        cx.run_until_parked();
+        let _blocked = block_replacement(dir.path().join("accounts.json"));
+        cx.update(|cx| AccountsStore::save_setup(Some(id), "Later", |_| {}, cx).unwrap());
+        let copy = copying.await.unwrap();
+        assert!(AccountsStore::flush(&mut cx.to_async()).await.is_err());
+        cx.read(|cx| assert!(AccountsStore::read(cx).setup(copy).is_some()));
     }
 
     #[gpui::test]
@@ -2224,37 +2157,38 @@ export default function* () {}"#,
         let dir = tempfile::tempdir().unwrap();
         library(dir.path(), cx);
         let path = dir.path().join("daily.ts");
-        let identity = script_identity(&path).unwrap();
-        let send = |revision, order| {
-            let path = path.clone();
-            cx.update(|cx| {
-                tab_command(
-                    1,
-                    revision,
-                    order,
-                    |_| true,
-                    move |_, _| Some((path.clone(), identity)),
-                    cx,
-                )
-            })
-        };
-        assert!(matches!(send(6, TabOrder::Stop), Err(TabRefusal::Stale)));
-        let mut pending = std::pin::pin!(send(7, TabOrder::Run("daily".into())).unwrap().unwrap());
+        assert!(matches!(
+            cx.read(|cx| check_tab(1, 6, cx)),
+            Err(TabRefusal::Stale)
+        ));
+        let mut app = cx.to_async();
+        let mut pending = std::pin::pin!(run_script(
+            ScriptTarget::Tab(1),
+            RunMode::Run,
+            ScriptRef::Path(path.clone()),
+            RunInputs::Current,
+            &mut app
+        ));
         assert!(pending.as_mut().now_or_never().is_none());
         cx.update(|cx| cx.global_mut::<Client>().revision += 1);
         assert_eq!(pending.await, Err(TabRefusal::Stale));
-        for order in [
-            TabOrder::Run("daily".into()),
-            TabOrder::Replace("daily".into()),
-        ] {
-            send(8, order).unwrap().unwrap().await.unwrap();
+        for mode in [RunMode::Run, RunMode::Replace] {
+            run_script(
+                ScriptTarget::Tab(1),
+                mode,
+                ScriptRef::Path(path.clone()),
+                RunInputs::Current,
+                &mut cx.to_async(),
+            )
+            .await
+            .unwrap();
         }
-        assert!(send(8, TabOrder::Stop).unwrap().is_none());
-        assert!(send(8, TabOrder::Login).unwrap().is_none());
         cx.update(|cx| {
+            stop_script(1,cx).unwrap();
+            login(1,cx).unwrap();
             let client = cx.global::<Client>();
             assert!(matches!(client.commands.as_slice(),
-                [TabCommand::Run(launch), TabCommand::Replace(entry), TabCommand::Stop, TabCommand::Login] if launch.entry == path && entry == &path
+                [TabCommand::Run(launch), TabCommand::ReplaceWith(replacement), TabCommand::Stop, TabCommand::Login] if launch.entry == path && replacement.entry == path
             ));
         });
     }

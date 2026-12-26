@@ -197,6 +197,7 @@ impl AccountsStore {
         };
         let mut accounts = Accounts::clone(&before);
         let result = change(&mut accounts)?;
+        accounts.sort_members();
         let accounts = Arc::new(accounts);
         let next = accounts.clone();
         let (path, revision) = (store.path.clone(), store.loaded.revision);
@@ -236,7 +237,7 @@ impl AccountsStore {
             .expect("save just queued")
     }
 
-    pub(super) fn latest_write(cx: &mut App) -> Write {
+    pub(crate) fn latest_write(cx: &mut App) -> Write {
         Self::latest(cx).write.clone()
     }
 

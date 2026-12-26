@@ -1415,8 +1415,8 @@ async fn saving_refuses_a_start_shared_with_a_schedule_that_could_not_be_read_at
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
     cx.update(|cx| {
         crate::accounts::install_from(dir.path(), cx);
-        let before_the_reset = || "2026-12-09T12:00:00Z".parse().unwrap();
-        init_schedules(dir.path(), before_the_reset, cx);
+        let before_the_run = || "2026-12-09T12:00:00Z".parse().unwrap();
+        init_schedules(dir.path(), before_the_run, cx);
     });
     cx.run_until_parked();
     assert_eq!(cx.read(|cx| crate::schedules::planned(daily, cx)), None);

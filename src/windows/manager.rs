@@ -258,9 +258,7 @@ fn server_note(status: ServerCheckStatus) -> SharedString {
 fn refusal(refused: &TabRefusal) -> &'static str {
     match refused {
         TabRefusal::Gone => "This tab closed. Open the account again.",
-        TabRefusal::NotNow | TabRefusal::Revoked => {
-            "The tab can't do that now. Check the current script and queue."
-        }
+        TabRefusal::NotNow => "The tab can't do that now. Check the current script and queue.",
         TabRefusal::Stale => "The run changed. Check the latest status and try again.",
         TabRefusal::Script => "The script changed or moved. Choose it again from the library.",
         TabRefusal::Broken => "Mira couldn't read the script. Check it in Scripts.",

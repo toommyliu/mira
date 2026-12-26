@@ -18,13 +18,11 @@ public sealed class Options(Game game, Paths paths, IFlashUtil flash, Func<Drops
         [nameof(AggroMonsters)] = value => ("provokeCell", value),
         [nameof(SkipCutscenes)] = value => ("skipCutscenes", value),
         [nameof(HidePlayers)] = value => ("hidePlayers", value),
-        [nameof(LagKiller)] = value => ("rendering", value is true ? "interface-only" : "full"),
         [nameof(DisableFX)] = value => ("animations", value is not true),
         [nameof(DisableCollisions)] = value => ("collisions", value is not true),
         [nameof(CustomName)] = value => ("customName", value is string { Length: > 0 } name ? name : null),
         [nameof(CustomGuild)] = value => ("customGuild", value is string { Length: > 0 } guild ? guild : null),
         [nameof(WalkSpeed)] = value => ("walkSpeed", value),
-        [nameof(SetFPS)] = value => ("frameRate", value),
     };
 
     private static readonly Dictionary<string, string> GamePaths = new()
@@ -44,6 +42,8 @@ public sealed class Options(Game game, Paths paths, IFlashUtil flash, Func<Drops
 
     private readonly Dictionary<string, object?> values = [];
     private readonly ConcurrentDictionary<(string Domain, string Field), JsonNode?> before = new();
+    private readonly Lock renderingChange = new();
+    private string? scriptRendering;
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
 
@@ -110,7 +110,24 @@ public sealed class Options(Game game, Paths paths, IFlashUtil flash, Func<Drops
     public int HuntBuffer { get => Get<int>(); set => Set(value); }
     public int HuntDelay { get => Get<int>(); set => Set(value); }
     public bool InfiniteRange { get => Get<bool>(); set => Set(value); }
-    public bool LagKiller { get => Get<bool>(); set => Set(value); }
+    public bool LagKiller
+    {
+        get => Get<bool>();
+        set
+        {
+            lock (renderingChange)
+            {
+                Set(value);
+                var current = Json.Text(game.Request("settings", "get")?["rendering"]);
+                if (current == "minimal" && scriptRendering != "minimal")
+                    return;
+                scriptRendering = !value ? "full"
+                    : CoreBotOptions.AntiLagRendersMinimal(paths.Static<string>("loginInfo.strUsername")) ? "minimal"
+                    : "interface-only";
+                game.Request("settings", "update", new { rendering = scriptRendering, temporary = true });
+            }
+        }
+    }
     public int LoadTimeout { get => Get<int>(); set => Set(value); }
     public string? ReloginServer { get => Get<string>(); set => Set(value); }
     public bool Magnetise { get => Get<bool>(); set => Set(value); }
@@ -160,10 +177,7 @@ public sealed class Options(Game game, Paths paths, IFlashUtil flash, Func<Drops
             var (domain, field) = key.Split(':') is [var named, var inner] ? (named, inner) : ("settings", key);
             if (!before.ContainsKey((domain, field)))
             {
-                var original = game.Request(domain, "get")?[field]?.DeepClone();
-                if (field == "rendering" && Json.Text(original) == "minimal")
-                    return;
-                before.TryAdd((domain, field), original);
+                before.TryAdd((domain, field), game.Request(domain, "get")?[field]?.DeepClone());
             }
             game.Request(domain, "update", new Dictionary<string, object?> { [field] = mapped });
         }

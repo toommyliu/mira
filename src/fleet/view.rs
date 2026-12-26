@@ -1,5 +1,6 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+use chrono::NaiveTime;
 use gpui::{App, AppContext as _, Entity, Global, SharedString, Subscription, WeakEntity};
 
 use crate::{
@@ -10,7 +11,7 @@ use crate::{
     schedules::{self, Planned, ScheduleDriver},
     tabs::{
         access::{PendingRuns, TabObserver, TabState, TabSummary},
-        presence::{Presence, Standing},
+        presence::Presence,
         registry::TabRegistry,
         script_catalog::{self, ScriptCatalog},
         setup,
@@ -24,7 +25,6 @@ pub(crate) struct SetupView {
     pub(crate) members: Vec<AccountId>,
     pub(crate) running: usize,
     pub(crate) waiting: usize,
-    pub(crate) done: usize,
     pub(crate) needs_you: usize,
     pub(crate) planned: Option<Planned>,
 }
@@ -37,7 +37,6 @@ impl SetupView {
             members: Vec::with_capacity(setup.members.len()),
             running: 0,
             waiting: 0,
-            done: 0,
             needs_you: 0,
             planned: cx
                 .try_global::<ScheduleDriver>()
@@ -53,9 +52,7 @@ impl SetupView {
             } else if setup::waits(id, presence, cx) {
                 view.waiting += 1;
             }
-            let standing = presence.standing();
-            view.done += usize::from(standing == Standing::Done);
-            view.needs_you += usize::from(standing.needs_you());
+            view.needs_you += usize::from(presence.standing().needs_you());
         }
         view
     }
@@ -76,8 +73,11 @@ pub(crate) struct FleetSnapshot {
     pub(crate) accounts_revision: u64,
     pub(crate) accounts: HashMap<AccountId, Presence>,
     pub(crate) tabs: Vec<TabSummary>,
+    pub(crate) loaded: Vec<PathBuf>,
     pub(crate) timed: bool,
     pub(crate) setups: Arc<[SetupView]>,
+    pub(crate) zone: Option<&'static str>,
+    pub(crate) refresh: NaiveTime,
 }
 
 impl FleetSnapshot {
@@ -102,8 +102,15 @@ impl FleetSnapshot {
             accounts_revision: store.generation(),
             accounts,
             tabs: state.tabs,
+            loaded: state.loaded,
             timed,
             setups,
+            zone: schedules::zone(),
+            refresh: if cx.has_global::<ScheduleDriver>() {
+                schedules::refresh_time(cx)
+            } else {
+                NaiveTime::default()
+            },
         }
     }
 
@@ -126,6 +133,7 @@ impl Global for Fleet {}
 pub(crate) struct FleetView {
     snapshot: Arc<FleetSnapshot>,
     pending: bool,
+    activity_only: bool,
     scan: Box<dyn FnMut(&mut App) -> TabState>,
     _subscriptions: [Subscription; 5],
 }
@@ -135,7 +143,7 @@ pub(crate) type FleetViewLease = Entity<FleetView>;
 impl FleetView {
     pub(crate) fn lease(cx: &mut App) -> FleetViewLease {
         Self::acquire(cx, |cx| {
-            let mut tabs = TabRegistry::observe(Self::mark, cx);
+            let mut tabs = TabRegistry::observe(Self::mark, |cx| Self::changed(true, cx), cx);
             move |cx: &mut App| TabObserver::scan(tabs.as_mut(), cx)
         })
     }
@@ -164,6 +172,7 @@ impl FleetView {
         let view = cx.new(|_| Self {
             snapshot,
             pending: false,
+            activity_only: false,
             scan: Box::new(scan),
             _subscriptions: subscriptions,
         });
@@ -172,14 +181,29 @@ impl FleetView {
     }
 
     fn mark(cx: &mut App) {
+        Self::changed(false, cx);
+    }
+
+    pub(crate) fn activity_only(&self) -> bool {
+        self.activity_only
+    }
+
+    fn changed(activity: bool, cx: &mut App) {
         let Some(weak) = cx.global::<Fleet>().active.clone() else {
             return;
         };
         let Some(view) = weak.upgrade() else { return };
-        if view.read(cx).pending {
+        if view.update(cx, |view, _| {
+            if view.pending {
+                view.activity_only &= activity;
+                return true;
+            }
+            view.activity_only = activity;
+            view.pending = true;
+            false
+        }) {
             return;
         }
-        view.update(cx, |view, _| view.pending = true);
         cx.defer(move |cx| {
             let _ = weak.update(cx, |view, cx| {
                 view.pending = false;
@@ -189,6 +213,50 @@ impl FleetView {
                     cx.notify();
                 }
             });
+        });
+    }
+
+    pub(crate) fn refresh_clock(cx: &mut App) {
+        let Some(view) = cx
+            .try_global::<Fleet>()
+            .and_then(|fleet| fleet.active.as_ref())
+            .and_then(WeakEntity::upgrade)
+        else {
+            return;
+        };
+        let zone = schedules::zone();
+        let refresh = if cx.has_global::<ScheduleDriver>() {
+            schedules::refresh_time(cx)
+        } else {
+            NaiveTime::default()
+        };
+        view.update(cx, |view, cx| {
+            if view.snapshot.zone == zone && view.snapshot.refresh == refresh {
+                return;
+            }
+            view.pending = false;
+            view.activity_only = false;
+            let snapshot = FleetSnapshot::build((view.scan)(cx), cx);
+            if *view.snapshot != snapshot {
+                view.snapshot = Arc::new(snapshot);
+                cx.notify();
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn skew_refresh_for_test(offset: chrono::TimeDelta, cx: &mut App) {
+        let Some(view) = cx
+            .try_global::<Fleet>()
+            .and_then(|fleet| fleet.active.as_ref())
+            .and_then(WeakEntity::upgrade)
+        else {
+            return;
+        };
+        view.update(cx, |view, cx| {
+            let mut stale = FleetSnapshot::build((view.scan)(cx), cx);
+            stale.refresh += offset;
+            view.snapshot = Arc::new(stale);
         });
     }
 
@@ -413,5 +481,49 @@ mod tests {
                 assert_eq!(summary(&setup, cx).as_deref(), expected);
             });
         }
+    }
+
+    #[gpui::test]
+    fn refresh_clock_rebuilds_only_when_the_clock_fact_changes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let scans = Rc::new(std::cell::Cell::new(0usize));
+        let notified = Rc::new(std::cell::Cell::new(0usize));
+        cx.update(|cx| {
+            accounts::install_from(dir.path(), cx);
+            settings::init(dir.path().join("settings.json"), cx);
+            cx.set_global(ScheduleDriver::open(
+                dir.path().join("schedules.json"),
+                || "2026-11-01T04:00:00Z".parse().unwrap(),
+            ));
+        });
+        let lease = cx.update(|cx| {
+            let scans = scans.clone();
+            let lease = FleetView::acquire(cx, |_| {
+                move |cx: &mut App| {
+                    scans.set(scans.get() + 1);
+                    TabObserver::scan(None, cx)
+                }
+            });
+            let notified = notified.clone();
+            cx.observe(&lease, move |_, _| notified.set(notified.get() + 1))
+                .detach();
+            lease
+        });
+        assert_eq!(scans.get(), 1);
+
+        cx.update(FleetView::refresh_clock);
+        assert_eq!(scans.get(), 1);
+        assert_eq!(notified.get(), 0);
+
+        let expected = cx.read(schedules::refresh_time);
+        lease.update(cx, |view, cx| {
+            let mut stale = FleetSnapshot::build(TabObserver::scan(None, cx), cx);
+            stale.refresh = expected + chrono::TimeDelta::hours(1);
+            view.snapshot = Arc::new(stale);
+        });
+        cx.update(FleetView::refresh_clock);
+        assert_eq!(scans.get(), 2);
+        assert_eq!(notified.get(), 1);
+        assert_eq!(lease.read_with(cx, |v, _| v.snapshot().refresh), expected);
     }
 }

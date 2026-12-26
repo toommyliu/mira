@@ -57,7 +57,6 @@ impl AssetSource for Assets {
             "icons/skip-forward.svg" => include_str!("../assets/icons/lucide/skip-forward.svg"),
             "icons/trash.svg" => include_str!("../assets/icons/lucide/trash.svg"),
             "icons/x.svg" => include_str!("../assets/icons/lucide/x.svg"),
-            "icons/circle-dashed.svg" => include_str!("../assets/icons/lucide/circle-dashed.svg"),
             "icons/circle-dot.svg" => include_str!("../assets/icons/lucide/circle-dot.svg"),
             "icons/clock.svg" => include_str!("../assets/icons/lucide/clock.svg"),
             "icons/copy.svg" => include_str!("../assets/icons/lucide/copy.svg"),
