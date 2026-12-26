@@ -1551,7 +1551,8 @@ impl Client {
                         bar_icon_button("new-session", Icon::Plus, "New tab")
                             .when_some(keys_for(&NewSession, cx), Button::shortcut)
                             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
-                    ),
+                    )
+                    .when(self.sidebar.open, |row| row.child(self.grid_toggle(cx))),
             )
             .child(list)
             .child(drag_area().flex_1())
@@ -1621,13 +1622,26 @@ impl Client {
             })
     }
 
-    fn toggle_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = match self.layout {
+    fn toggled_layout(&self) -> Layout {
+        match self.layout {
             Layout::Single => Layout::Grid,
             Layout::Grid if self.expanding.is_some() => Layout::Grid,
             Layout::Grid => Layout::Single,
+        }
+    }
+
+    fn toggle_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_layout(self.toggled_layout(), window, cx);
+    }
+
+    fn grid_toggle(&self, cx: &mut Context<Self>) -> Button {
+        let (label, glyph) = match self.toggled_layout() {
+            Layout::Grid => ("Grid view", Icon::LayoutGrid),
+            Layout::Single => ("Single view", Icon::Square),
         };
-        self.set_layout(next, window, cx);
+        bar_icon_button("grid", glyph, label)
+            .when_some(keys_for(&ToggleGrid, cx), Button::shortcut)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_grid(window, cx)))
     }
 
     fn grid(

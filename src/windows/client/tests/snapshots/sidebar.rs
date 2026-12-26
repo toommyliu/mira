@@ -632,10 +632,11 @@ fn snapshot_sidebar_interactions() {
     shoot("sidebar-hover-current", Box::new(hover(60.0, FIRST_ROW)));
     shoot("sidebar-hover-other", Box::new(hover(60.0, second)));
     shoot("sidebar-hover-close", Box::new(hover(188.0, second - 8.0)));
-    shoot("sidebar-hover-new-tab", Box::new(hover(188.0, 19.0)));
+    shoot("sidebar-hover-new-tab", Box::new(hover(162.0, 19.0)));
+    shoot("sidebar-hover-grid", Box::new(hover(188.0, 19.0)));
     shoot("sidebar-hover-toggle", Box::new(hover(90.0, 19.0)));
     shoot("sidebar-focus-button", Box::new(focus(1)));
-    shoot("sidebar-focus-tabs", Box::new(focus(2)));
+    shoot("sidebar-focus-tabs", Box::new(focus(3)));
     shoot(
         "sidebar-tab-menu",
         Box::new(move |cx, owner| {
@@ -783,6 +784,12 @@ fn snapshot_sidebar_in_a_window() {
     };
     let still = || -> Box<Act> { Box::new(|_, _| {}) };
     shoot("sidebar-window", true, false, still());
+    shoot(
+        "sidebar-window-grid",
+        true,
+        false,
+        Box::new(click(188.0, 19.0)),
+    );
     shoot("sidebar-window-full-screen", true, true, still());
     shoot("sidebar-window-hidden", false, false, still());
     shoot("sidebar-window-hidden-full-screen", false, true, still());
