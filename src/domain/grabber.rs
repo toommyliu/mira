@@ -762,6 +762,10 @@ fn holdings(loader: &impl Loader, ids: impl Iterator<Item = i32>) -> Result<Hold
     if ids.is_empty() {
         return Ok(held);
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "read all displayed counts and ranks in one call"
+    )]
     if let Value::List(rows) = bridge::items::holdings(loader, Value::List(ids))? {
         for row in rows.into_iter().filter_map(inventory::row) {
             let Some(id) = row.positive("itemId") else {

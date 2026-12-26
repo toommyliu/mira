@@ -32,6 +32,7 @@ disallowed-methods = [
   { path = "mira::bridge::generated::house::get_items", reason = "reads every house item, use domain::house::item or domain::house::quantity" },
   { path = "mira::bridge::generated::inventory::get_boost_candidates", reason = "reads every carried boost, use domain::inventory::item for one item" },
   { path = "mira::bridge::generated::inventory::get_items", reason = "reads the whole inventory, use domain::inventory::item, quantity or is_equipped" },
+  { path = "mira::bridge::generated::items::holdings", reason = "reads matching stacks across inventories, use bridge::items::locate for one item" },
   { path = "mira::bridge::generated::outfits::get_all", reason = "reads every outfit, use bridge::outfits::get for one name" },
   { path = "mira::bridge::generated::player::get_auras", reason = "reads every player aura, use domain::auras::named or domain::auras::has" },
   { path = "mira::bridge::generated::player::get_factions", reason = "reads every faction, use domain::player::faction for one faction" },
