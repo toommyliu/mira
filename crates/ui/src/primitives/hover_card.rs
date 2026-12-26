@@ -12,7 +12,7 @@ const NOTES_MAX_HEIGHT: Pixels = px(240.0);
 
 use super::{
     Button, Icon, Scrollbar,
-    button::{Size, Variant},
+    button::{FACE_GROUP, Size, Variant},
     icon, tooltip,
 };
 use crate::Tone;
@@ -360,18 +360,27 @@ pub(super) fn popup(card: Card, theme: &crate::Theme, window: &Window) -> gpui::
             },
         )
         .when_some(card.link, |popup, (label, link)| {
-            let button = Button::new("hover-card-link", label)
-                .variant(Variant::Ghost)
+            let button = Button::new("hover-card-link", label.clone())
                 .size(Size::XSmall)
                 .unfocusable();
             let button = match link {
                 Link::Url(url) => button
+                    .variant(Variant::Bare)
+                    .child(
+                        div()
+                            .id("label")
+                            .truncate()
+                            .group_hover(FACE_GROUP, |text| text.underline())
+                            .child(label),
+                    )
                     .end_slot(
                         icon(Icon::ArrowUpRight, theme.muted_foreground)
                             .size(Size::XSmall.icon_size()),
                     )
                     .on_click(move |_, _, cx| cx.open_url(&url)),
-                Link::Action(action) => button.on_click(move |_, window, cx| action(window, cx)),
+                Link::Action(action) => button
+                    .variant(Variant::Ghost)
+                    .on_click(move |_, window, cx| action(window, cx)),
             };
             popup.child(
                 div()
