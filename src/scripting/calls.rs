@@ -310,6 +310,7 @@ async fn serve(
                 bridge,
                 bridge.loaded(),
                 |wants| bridge.subscribe_unbounded(wants),
+                counter_attacks,
                 feeds,
                 request,
             )

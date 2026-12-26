@@ -316,3 +316,74 @@ async fn a_counter_survives_the_gap_between_start_and_stop_waits() {
         json!({ "lagged": false, "items": [stop()] })
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn skua_observes_the_first_counter_and_the_last_fade_on_its_packet_feed() {
+    use crate::scripting::skua;
+
+    let fight = Fight::new();
+    let id = FeedId(1);
+    let loader = FakeLoader::new(|callback, _| {
+        Ok(match callback {
+            "player.hasAvatar" => Flash::Bool(true),
+            "combat.cancelTarget" => Flash::Null,
+            other => panic!("unexpected call {other}"),
+        })
+    });
+    let request = async |request| {
+        skua::serve(
+            &loader,
+            false,
+            |wants| fight.events.subscribe_unbounded(wants),
+            &fight.attacks,
+            &fight.feeds,
+            request,
+        )
+        .await
+        .unwrap();
+    };
+    let watch = |version| skua::Request::Counters { id, version };
+    let counters = async || {
+        fight.tab.turn();
+        let batch = next(&fight.feeds, 1).await;
+        batch["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["event"] == "counterAttack")
+            .map(|row| {
+                (
+                    row["version"].as_i64().unwrap(),
+                    row["faded"].as_bool().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    request(skua::Request::Events { id }).await;
+    assert_eq!(fight.events.subscribers(), 1);
+    request(watch(Some(1))).await;
+    assert_eq!(fight.events.subscribers(), 2);
+    fight.warn();
+    fight.counter_aura();
+    fight.publish(json!({ "cmd": "ct", "m": { "2": { "intState": 0 } } }));
+    assert_eq!(counters().await, [(1, true), (1, false)]);
+    assert_eq!(loader.total_calls(), 0);
+    request(skua::Request::StopForCounter).await;
+    assert_eq!(loader.count("combat.cancelTarget"), 1);
+    request(watch(Some(2))).await;
+    assert_eq!(counters().await, [(2, false)]);
+    advance(Duration::from_secs(13)).await;
+    assert_eq!(counters().await, [(2, true)]);
+    request(skua::Request::StopForCounter).await;
+    assert_eq!(loader.total_calls(), 2);
+    fight.warn();
+    fight.disconnect();
+    assert_eq!(counters().await, [(2, false), (2, true)]);
+    request(watch(None)).await;
+    assert_eq!(fight.events.subscribers(), 1);
+    fight.warn();
+    assert!(counters().await.is_empty());
+    fight.close(1).await;
+    fight.tab.turn();
+    assert_eq!(fight.events.subscribers(), 0);
+}

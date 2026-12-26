@@ -5,16 +5,20 @@ namespace Mira.Skua.Bot.Members;
 
 internal enum MonsterIdKind { Spawn, Species, SpawnOrSpecies }
 
-public sealed class Combat(Game game, Paths paths, Func<IScriptMonster> monsters) : IScriptCombat
+public sealed class Combat(Game game, Paths paths, Func<IScriptMonster> monsters, Events events) : IScriptCombat
 {
     private readonly object attackGate = new();
     private volatile TaskCompletionSource? attackPause;
 
-    public bool EnableCounterHandler { get; set; }
+    public bool EnableCounterHandler
+    {
+        get => events.Counters.Enabled;
+        set => events.Counters.Enabled = value;
+    }
 
     public bool StopAttacking
     {
-        get => attackPause is not null;
+        get => attackPause is not null || events.Counters.Pause is not null;
         set
         {
             if (!value)
@@ -58,12 +62,12 @@ public sealed class Combat(Game game, Paths paths, Func<IScriptMonster> monsters
     public bool Attack(Monster monster) => Attack(monster.MapID, MonsterIdKind.Spawn);
 
     private bool Attack(int id, MonsterIdKind kind) =>
-        Select(monsters().CurrentAvailableMonsters, id, kind) is { } target && Attack(MonsterQuery.MonMapId(target.MapID), game.Calls);
+        events.Counters.Pause is null && Select(monsters().CurrentAvailableMonsters, id, kind) is { } target && Attack(MonsterQuery.MonMapId(target.MapID), game.Calls);
 
     public bool Attack(string name) => Attack(MonsterQuery.Name(name), game.Calls);
 
     internal bool Attack(MonsterQuery query, CancellationToken token) =>
-        game.Send(Request.CombatAttack(query), token)?.GetValue<bool>() == true;
+        events.Counters.Pause is null && game.Send(Request.CombatAttack(query), token)?.GetValue<bool>() == true;
 
     public bool AttackPlayer(string name) => game.Send<bool>(Request.CallbackAttackPlayer(name));
 

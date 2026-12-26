@@ -588,6 +588,7 @@ async fn only_supported_callbacks_reach_the_loader_and_events_stream_raw() {
             &loader,
             true,
             subscribe,
+            &CounterAttacks::default(),
             &feeds,
             Request::Call {
                 function: "skua.findAddedItem".into(),
@@ -602,6 +603,7 @@ async fn only_supported_callbacks_reach_the_loader_and_events_stream_raw() {
             &loader,
             true,
             |wants| events.subscribe_unbounded(wants),
+            &CounterAttacks::default(),
             &feeds,
             Request::Call {
                 function: "flash.getGameObject".into(),
@@ -625,6 +627,7 @@ async fn only_supported_callbacks_reach_the_loader_and_events_stream_raw() {
                 &loader,
                 true,
                 |wants| events.subscribe_unbounded(wants),
+                &CounterAttacks::default(),
                 &feeds,
                 Request::Call {
                     function: refused.into(),
@@ -656,6 +659,7 @@ async fn only_supported_callbacks_reach_the_loader_and_events_stream_raw() {
             &loader,
             true,
             |wants| events.subscribe_unbounded(wants),
+            &CounterAttacks::default(),
             &feeds,
             subscribe
         )
@@ -720,6 +724,7 @@ async fn client_only_jumps_guard_the_landing_even_without_a_move_packet() {
         })
     });
     let feeds = Tab::default().feeds();
+    let attacks = CounterAttacks::default();
     let jump = |correct: bool| {
         let calls::ScriptRequest::Skua(request) = asked(json!({
             "domain": "skua", "op": "jump", "cell": "den", "pad": "Left",
@@ -728,7 +733,7 @@ async fn client_only_jumps_guard_the_landing_even_without_a_move_packet() {
         .unwrap() else {
             panic!("expected Skua jump");
         };
-        serve(&loader, true, |_| unreachable!(), &feeds, request)
+        serve(&loader, true, |_| unreachable!(), &attacks, &feeds, request)
     };
     assert_eq!(jump(false).await, Ok(json!(false)));
     assert_eq!(loader.total_calls(), 2);
@@ -914,6 +919,7 @@ impl Fighting {
             &self.loader,
             true,
             |wants| self.events.subscribe_unbounded(wants),
+            &CounterAttacks::default(),
             &self.tab.feeds(),
             request,
         )

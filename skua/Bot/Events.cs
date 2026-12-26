@@ -26,7 +26,7 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
     public event ExtensionPacketEventHandler? ExtensionPacketReceived { add => Add(nameof(ExtensionPacketReceived), value); remove => Remove(nameof(ExtensionPacketReceived), value); }
     public event AFKEventHandler? PlayerAFK { add => Add(nameof(PlayerAFK), value); remove => Remove(nameof(PlayerAFK), value); }
     public event TryBuyItemHandler? TryBuyItem { add => Add(nameof(TryBuyItem), value); remove => Remove(nameof(TryBuyItem), value); }
-    public event CounterAttackHandler? CounterAttack { add => Add(nameof(CounterAttack), value); remove => Remove(nameof(CounterAttack), value); }
+    public event CounterAttackHandler? CounterAttack { add => Counters.Changed += value; remove => Counters.Changed -= value; }
     public event ItemDroppedHandler? ItemDropped { add => Add(nameof(ItemDropped), value); remove => Remove(nameof(ItemDropped), value); }
     public event ItemSoldHandler? ItemSold { add => Add(nameof(ItemSold), value); remove => Remove(nameof(ItemSold), value); }
     public event ItemBoughtHandler? ItemBought { add => Add(nameof(ItemBought), value); remove => Remove(nameof(ItemBought), value); }
@@ -34,10 +34,13 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
     public event ScriptStoppingHandler? ScriptStopping { add => Add(nameof(ScriptStopping), value); remove => Remove(nameof(ScriptStopping), value); }
     public event RunToAreaHandler? RunToArea { add => Add(nameof(RunToArea), value); remove => Remove(nameof(RunToArea), value); }
 
+    internal CounterAttacks Counters { get; } = new(game);
+
     private static IMessenger Messenger => StrongReferenceMessenger.Default;
 
     public void ClearHandlers()
     {
+        Counters.ClearHandlers();
         lock (gate)
         {
             var stopping = handlers.GetValueOrDefault(nameof(ScriptStopping));

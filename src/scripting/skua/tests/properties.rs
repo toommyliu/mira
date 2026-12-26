@@ -49,6 +49,7 @@ async fn property_replies_match_the_skua_v1_requests() {
             &loader,
             false,
             |wants| events.subscribe_unbounded(wants),
+            &CounterAttacks::default(),
             &feeds,
             request,
         )
@@ -70,6 +71,7 @@ async fn position_defaults_each_coordinate_independently() {
             &loader,
             false,
             |_| unreachable!(),
+            &CounterAttacks::default(),
             &feeds,
             Request::Position
         )

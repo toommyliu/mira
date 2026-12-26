@@ -30,6 +30,7 @@ use super::{
     runtime::{Command, Launch, Level, Log, Outcome, RunChannels, finalize},
 };
 use crate::bridge::{self, Event as LoaderEvent, Loader, UnboundedSubscription};
+use crate::domain::counter_attack::CounterAttacks;
 use crate::packages::{
     SkuaScripts,
     dotnet::{self, DotnetError, DotnetProgress, HOST, REPAIR},
@@ -242,6 +243,11 @@ pub(crate) enum Request {
     Events {
         id: FeedId,
     },
+    Counters {
+        id: FeedId,
+        version: Option<i32>,
+    },
+    StopForCounter,
     Wait {
         condition: wait::Condition,
         timeout_ms: Option<u64>,
@@ -274,6 +280,7 @@ pub(super) async fn serve(
     loader: &impl Loader,
     loaded: bool,
     subscribe: impl FnOnce(Box<dyn Fn(&LoaderEvent) -> bool>) -> UnboundedSubscription,
+    attacks: &CounterAttacks,
     feeds: &Feeds,
     request: Request,
 ) -> CallResult {
@@ -319,6 +326,24 @@ pub(super) async fn serve(
                 id,
                 Feed::new(events, |event, items| items.extend(item(event))).primed(primed),
             );
+            Ok(Json::Null)
+        }
+        Request::Counters { id, version } => {
+            feeds.watch_counters(id, |queue| {
+                let version = version?;
+                Some(attacks.observe_active(move |active| {
+                    queue.push(
+                        json!({ "event": "counterAttack", "version": version, "faded": !active }),
+                    );
+                }))
+            })?;
+            Ok(Json::Null)
+        }
+        Request::StopForCounter => {
+            // A slow packet handler may have held up the start until after the fade.
+            if attacks.active() && crate::domain::has_avatar(loader)? {
+                bridge::combat::cancel_target(loader)?;
+            }
             Ok(Json::Null)
         }
         Request::Wait {

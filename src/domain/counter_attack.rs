@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     future::poll_fn,
     pin::pin,
     rc::{Rc, Weak},
@@ -313,6 +313,31 @@ impl CounterAttacks {
         observer
     }
 
+    /// Skua pauses on the first counter and resumes when the last one ends.
+    pub(crate) fn observe_active(&self, changed: impl Fn(bool) + 'static) -> Rc<Observer> {
+        let count = {
+            let mut state = self.state.borrow_mut();
+            let packet = state.processed;
+            let now = Instant::now();
+            state.end_where(packet, |hold| hold.until <= now);
+            Cell::new(state.countering.len())
+        };
+        changed(count.get() != 0);
+        self.observe(move |_, change| {
+            let before = count.get();
+            let after = match change {
+                CounterAttackChange::Start(_) => before + 1,
+                CounterAttackChange::Stop(_) => before - 1,
+                // The reset that follows closes each outstanding counter.
+                CounterAttackChange::Disconnected => return,
+            };
+            count.set(after);
+            if before == 0 || after == 0 {
+                changed(after != 0);
+            }
+        })
+    }
+
     pub(crate) fn set_enabled(&self, enabled: bool) {
         let mut state = self.state.borrow_mut();
         if enabled && state.enabled.is_none() {
@@ -394,21 +419,24 @@ impl CounterAttacks {
     }
 
     pub(crate) fn countering(&self, mon_map_id: MonMapId) -> bool {
-        self.live(|hold| hold.mon_map_id == mon_map_id)
+        self.enabled() && self.live(|hold| hold.mon_map_id == mon_map_id)
     }
 
     pub(crate) fn any(&self) -> bool {
+        self.enabled() && self.active()
+    }
+
+    pub(crate) fn active(&self) -> bool {
         self.live(|_| true)
     }
 
     fn live(&self, matches: impl Fn(&Hold) -> bool) -> bool {
-        let state = self.state.borrow();
         let now = Instant::now();
-        state.enabled.is_some()
-            && state
-                .countering
-                .iter()
-                .any(|hold| hold.until > now && matches(hold))
+        self.state
+            .borrow()
+            .countering
+            .iter()
+            .any(|hold| hold.until > now && matches(hold))
     }
 
     pub(super) fn enabled(&self) -> bool {

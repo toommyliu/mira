@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     bridge::{Event, MAILBOX_CAPACITY, UnboundedSubscription},
-    domain::events::GameEventKind,
+    domain::{counter_attack::Observer, events::GameEventKind},
     worker::LocalTasks,
 };
 
@@ -131,7 +131,7 @@ async fn drain(events: UnboundedSubscription, read: Read, matches: Rc<FeedQueue>
 
 struct Open {
     matches: Rc<FeedQueue>,
-    _source: Source,
+    source: Source,
 }
 
 impl Drop for Open {
@@ -142,8 +142,13 @@ impl Drop for Open {
 }
 
 enum Source {
-    Single { _task: async_task::Task<()> },
-    Events { _group: Rc<Group> },
+    Single {
+        _task: async_task::Task<()>,
+        counters: Option<Rc<Observer>>,
+    },
+    Events {
+        _group: Rc<Group>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -186,9 +191,26 @@ impl Feeds {
             id,
             Open {
                 matches,
-                _source: Source::Events { _group: group },
+                source: Source::Events { _group: group },
             },
         );
+    }
+
+    pub(super) fn watch_counters(
+        &self,
+        id: FeedId,
+        watch: impl FnOnce(Rc<FeedQueue>) -> Option<Rc<Observer>>,
+    ) -> Result<(), OperationError> {
+        let mut open = self.open.borrow_mut();
+        let Some(Open {
+            matches,
+            source: Source::Single { counters, .. },
+        }) = open.get_mut(&id)
+        else {
+            return Err(OperationError::Closed);
+        };
+        *counters = watch(matches.clone());
+        Ok(())
     }
 
     pub(super) fn open(&self, id: FeedId, feed: Feed) {
@@ -206,7 +228,10 @@ impl Feeds {
             id,
             Open {
                 matches,
-                _source: Source::Single { _task: task },
+                source: Source::Single {
+                    _task: task,
+                    counters: None,
+                },
             },
         );
     }

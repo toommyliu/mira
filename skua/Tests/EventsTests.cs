@@ -22,6 +22,84 @@ public class EventsTests
         Assert.True(bot.Wait.ForItemBuy(1));
     }
 
+    private static void Counter(MiraBot bot, int version, bool faded) =>
+        Runner.Deliver(bot, (Flash)bot.Flash, new JsonObject {
+            ["event"] = "counterAttack", ["version"] = version, ["faded"] = faded
+        });
+
+    [Fact]
+    public void Watching_counters_does_not_change_combat_or_release_a_manual_pause()
+    {
+        var game = new Offline();
+        var bot = game.Bot();
+        var fades = new List<bool>();
+        bot.Events.CounterAttack += fades.Add;
+        var subscription = Assert.Single(game.Calls);
+        Assert.Equal("counters", (string?)subscription["op"]);
+        var version = (int)subscription["version"]!;
+
+        Counter(bot, version, true);
+        Counter(bot, version, false);
+        Assert.False(bot.Combat.StopAttacking);
+        Assert.Single(game.Calls);
+        bot.Combat.EnableCounterHandler = true;
+        Assert.True(bot.Combat.StopAttacking);
+        Assert.False(bot.Combat.Attack("*"));
+        Assert.False(bot.Skills.UseSkill(2));
+        Assert.Equal(["counters", "stopForCounter"], game.Calls.Select(call => (string?)call["op"]));
+
+        bot.Combat.StopAttacking = true;
+        Counter(bot, version, true);
+        Assert.True(bot.Combat.StopAttacking);
+        Assert.Equal([false, true], fades);
+        bot.Events.CounterAttack -= fades.Add;
+        bot.Combat.StopAttacking = false;
+        Counter(bot, version, false);
+        Assert.True(bot.Combat.StopAttacking);
+        bot.Combat.EnableCounterHandler = false;
+        Assert.False(bot.Combat.StopAttacking);
+        Assert.Null(game.Calls.Last()["version"]);
+        Assert.Equal([false, true], fades);
+    }
+
+    [Fact]
+    public void Cleared_counter_events_cannot_reach_a_later_subscription()
+    {
+        var game = new Offline();
+        var bot = game.Bot();
+        var fades = new List<bool>();
+        bot.Events.CounterAttack += fades.Add;
+        var previous = (int)Assert.Single(game.Calls)["version"]!;
+        bot.Events.ClearHandlers();
+        Assert.Null(game.Calls.Last()["version"]);
+        bot.Events.CounterAttack += fades.Add;
+        var current = (int)game.Calls.Last()["version"]!;
+
+        Counter(bot, previous, false);
+        Assert.Empty(fades);
+        Counter(bot, current, false);
+        Counter(bot, current, true);
+        Assert.Equal([false, true], fades);
+    }
+
+    [Fact]
+    public void A_lost_fade_can_be_recovered_from_the_next_counter_snapshot()
+    {
+        var game = new Offline();
+        var bot = game.Bot();
+        bot.Combat.EnableCounterHandler = true;
+        var previous = (int)Assert.Single(game.Calls)["version"]!;
+        Counter(bot, previous, false);
+        Assert.True(bot.Combat.StopAttacking);
+
+        bot.EventSource.Counters.Resync();
+        var current = (int)game.Calls.Last()["version"]!;
+        Counter(bot, previous, true);
+        Assert.True(bot.Combat.StopAttacking);
+        Counter(bot, current, true);
+        Assert.False(bot.Combat.StopAttacking);
+    }
+
     [Fact]
     public void Game_packets_raise_the_events_scripts_subscribe_to()
     {

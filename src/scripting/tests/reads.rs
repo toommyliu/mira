@@ -236,7 +236,7 @@ async fn direct_reads_with_loaded_data_only_make_their_budgeted_game_calls() {
             GetStatic { path: "world.name".into() } => {"flash.getGameObjectS": "1"},
             IsNull { path: "world.name".into() } => {"flash.isNull": false},
         }
-        Skua(skua::Request) skip [Call, Jump, Wait, Events] {
+        Skua(skua::Request) skip [Call, Jump, Wait, Events, Counters, StopForCounter] {
             BagFreeSlots => {"skua.freeSlots": 20},
             MiscFreeSlots => {"skua.freeSlots": 20},
             BankFreeSlots => {"skua.freeSlots": 20},
