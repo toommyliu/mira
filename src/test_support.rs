@@ -47,6 +47,26 @@ pub(crate) fn write(path: &Path, contents: &str) {
     std::fs::write(path, contents).unwrap();
 }
 
+pub(crate) fn press(cx: &mut VisualTestContext, keys: &'static str) {
+    for key in keys.split(' ') {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        });
+    }
+}
+
+pub(crate) fn accessibility_tree(cx: &mut VisualTestContext) -> serde_json::Value {
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json());
+    serde_json::from_str(&tree.unwrap()).unwrap()
+}
+
+pub(crate) fn screen(cx: &mut VisualTestContext) -> String {
+    cx.run_until_parked();
+    cx.update(|window, _| window.debug_a11y_tree_json())
+        .unwrap()
+}
+
 pub(crate) fn names(folder: &Path) -> Vec<String> {
     let mut names: Vec<_> = std::fs::read_dir(folder)
         .unwrap()

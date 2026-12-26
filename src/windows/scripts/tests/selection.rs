@@ -129,7 +129,7 @@ fn unreadable_skua_options_keep_keyboard_focus_for_an_explicit_retry(
             .count()
     };
     assert_eq!(calls(), 1);
-    press_enter(cx);
+    press(cx, "enter");
     assert_eq!(calls(), 2);
     assert_eq!(focused_label(cx).as_deref(), Some("Count"));
 }
@@ -313,7 +313,7 @@ fn only_selected_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) 
     tab_to(&scripts, "Count", cx);
     assert!(enabled("Start queue", cx));
     tab_to(&scripts, "Start queue", cx);
-    press_enter(cx);
+    press(cx, "enter");
     assert!(tree(cx).to_string().contains("Stop queue"));
 }
 

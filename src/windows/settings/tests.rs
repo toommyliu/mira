@@ -11,6 +11,7 @@ use crate::settings::{
 use mira_ui::theme::parse_hex;
 
 use super::*;
+use crate::test_support::{accessibility_tree, press, screen};
 
 #[gpui::test]
 fn try_again_keeps_the_warning_until_both_settings_files_are_saved(cx: &mut gpui::TestAppContext) {
@@ -232,9 +233,7 @@ fn a_shortcut_reset_explains_who_uses_the_default_until_it_is_free(cx: &mut gpui
     view.update(cx, |settings, cx| settings.show(Pane::Shortcuts, cx));
     let reset = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
-        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
-        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-        tree["nodes"]
+        accessibility_tree(cx)["nodes"]
             .as_object()
             .unwrap()
             .values()
@@ -424,17 +423,11 @@ fn computer_use_cancel_appearance_reset(cx: &mut gpui::TestAppContext) {
     let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     view.update(cx, |view, cx| view.show(Pane::Appearance, cx));
     cx.simulate_accessibility_activation();
-    let tree = |cx: &mut gpui::VisualTestContext| {
-        let dump = cx
-            .update(|window, _| window.debug_a11y_tree_json())
-            .unwrap();
-        serde_json::from_str::<serde_json::Value>(&dump).unwrap()
-    };
     let opener = (0..32)
         .find_map(|_| {
             cx.simulate_keystrokes("tab");
             cx.run_until_parked();
-            let dump = tree(cx);
+            let dump = accessibility_tree(cx);
             let node = &dump["nodes"][dump["gpui_focus"].as_str()?]["aria"];
             if node["label"] == "Reset to defaults…" {
                 cx.update(|window, cx| window.focused(cx))
@@ -443,16 +436,12 @@ fn computer_use_cancel_appearance_reset(cx: &mut gpui::TestAppContext) {
             }
         })
         .expect("Reset to defaults must be reachable by keyboard");
-    cx.simulate_keystrokes("enter");
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
-    });
-    cx.run_until_parked();
+    press(cx, "enter");
     assert_eq!(
         view.read_with(cx, |v, _| v.resetting),
         Some(Pane::Appearance)
     );
-    let tree = tree(cx);
+    let tree = accessibility_tree(cx);
     assert!(tree["nodes"].as_object().unwrap().values().any(|n| {
         let aria = &n["aria"];
         aria["role"] == "AlertDialog"
@@ -1261,11 +1250,7 @@ fn computer_use_redact_hides_the_pairing_link(cx: &mut gpui::TestAppContext) {
     });
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
-    let dump = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|window, _| window.debug_a11y_tree_json())
-            .unwrap()
-    };
-    let tree: serde_json::Value = serde_json::from_str(&dump(cx)).unwrap();
+    let tree = accessibility_tree(cx);
     let redact = tree["nodes"]
         .as_object()
         .unwrap()
@@ -1292,8 +1277,7 @@ fn computer_use_redact_hides_the_pairing_link(cx: &mut gpui::TestAppContext) {
         this.pair(cx);
         this.pairing.as_ref().unwrap().invite.link.to_string()
     });
-    cx.run_until_parked();
-    let output = dump(cx);
+    let output = screen(cx);
     assert!(output.contains("Pair a device"));
     assert!(!output.contains(&link));
     assert!(!output.contains("fixture.example.ts.net"));

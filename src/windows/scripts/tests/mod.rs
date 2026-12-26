@@ -8,6 +8,7 @@ mod snapshots;
 use super::*;
 use crate::{
     script_inputs::{self, Definition, InputKind},
+    test_support::{accessibility_tree as tree, press},
     windows::script_form::Draft,
 };
 
@@ -310,13 +311,6 @@ fn skua_fixture<'a>(
     (temp, script, scripts, cx)
 }
 
-fn tree(cx: &mut gpui::VisualTestContext) -> serde_json::Value {
-    let tree = cx
-        .update(|window, _| window.debug_a11y_tree_json())
-        .unwrap();
-    serde_json::from_str(&tree).unwrap()
-}
-
 fn enabled(label: &str, cx: &mut gpui::VisualTestContext) -> bool {
     tree(cx)["nodes"]
         .as_object()
@@ -346,14 +340,6 @@ fn tab_to(scripts: &Entity<ScriptsWindow>, label: &str, cx: &mut gpui::VisualTes
         }
     }
     panic!("{label} was unreachable by keyboard");
-}
-
-fn press_enter(cx: &mut gpui::VisualTestContext) {
-    cx.simulate_keystrokes("enter");
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
-    });
-    cx.run_until_parked();
 }
 
 fn settle_options(cx: &mut gpui::VisualTestContext) {

@@ -1899,11 +1899,7 @@ mod tests {
         });
         cx.run_until_parked();
         let selected = |focus: &str, cx: &mut gpui::VisualTestContext| {
-            let tree: serde_json::Value = serde_json::from_str(
-                &cx.update(|window, _| window.debug_a11y_tree_json())
-                    .unwrap(),
-            )
-            .unwrap();
+            let tree = crate::test_support::accessibility_tree(cx);
             tree[focus]
                 .as_str()
                 .and_then(|node| tree["nodes"][node]["aria"]["label"].as_str())

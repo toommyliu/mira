@@ -673,9 +673,7 @@ mod tests {
         open(&page, &mut cx);
         cx.simulate_accessibility_activation();
         let invalid = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, _| window.debug_a11y_tree_json())
-                .unwrap()
-                .contains("Invalid value")
+            crate::test_support::screen(cx).contains("Invalid value")
         };
         type_delay(&page, "3000000000", &mut cx);
         assert_eq!(fs::read_to_string(&file).unwrap(), "ActionDelayNr: 700\n");

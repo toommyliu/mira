@@ -4,10 +4,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::{
-    AnyWindowHandle, App, Entity, KeyUpEvent, Keystroke, TestAppContext, TestDispatcher,
-    VisualTestContext,
-};
+use gpui::{AnyWindowHandle, App, Entity, TestAppContext, TestDispatcher, VisualTestContext};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -348,13 +345,7 @@ impl Mira {
     fn stop_from_the_notice(&self) {
         assert!(self.text().contains("Stop"));
         let mut cx = VisualTestContext::from_window(self.front(), &self.cx);
-        for key in ["f6", "tab", "enter"] {
-            cx.simulate_keystrokes(key);
-            cx.simulate_event(KeyUpEvent {
-                keystroke: Keystroke::parse(key).unwrap(),
-            });
-        }
-        cx.run_until_parked();
+        crate::test_support::press(&mut cx, "f6 tab enter");
         assert!(!self.text().contains("Restarting scripts"));
     }
 }

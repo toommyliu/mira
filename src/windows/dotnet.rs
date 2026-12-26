@@ -329,7 +329,10 @@ mod tests {
     use gpui::{TestAppContext, VisualContext as _, VisualTestContext};
 
     use super::*;
-    use crate::tabs::queue::QueuedJobId;
+    use crate::{
+        tabs::queue::QueuedJobId,
+        test_support::{press, screen},
+    };
 
     struct Host(Option<Notice>);
 
@@ -346,12 +349,6 @@ mod tests {
                 .size_full()
                 .children(self.0.as_ref().and_then(|notice| notice.layer(window, cx)))
         }
-    }
-
-    fn screen(cx: &mut VisualTestContext) -> String {
-        cx.run_until_parked();
-        cx.update(|window, _| window.debug_a11y_tree_json())
-            .unwrap()
     }
 
     fn host(cx: &mut TestAppContext) -> VisualTestContext {
@@ -490,12 +487,7 @@ mod tests {
         progress.send_replace(RuntimeState::Failed("Offline".into()));
         assert!(screen(second).contains("Try again"));
 
-        for key in ["f6", "tab", "enter"] {
-            second.simulate_keystrokes(key);
-            second.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
-            });
-        }
+        press(second, "f6 tab enter");
         assert!(screen(second).contains("Checking .NET"));
         progress.send_replace(RuntimeState::Checking);
         progress.send_replace(RuntimeState::Failed("Offline".into()));

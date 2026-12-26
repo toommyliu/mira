@@ -1752,6 +1752,7 @@ mod tests {
     use gpui::{Focusable as _, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::test_support::press;
     use crate::{
         automation::settings::Automation,
         ruffle::{Msg, Runtime},
@@ -1827,14 +1828,6 @@ mod tests {
         );
     }
 
-    fn press(cx: &mut VisualTestContext, keys: &'static str) {
-        cx.simulate_keystrokes(keys);
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse(keys).unwrap(),
-        });
-        cx.run_until_parked();
-    }
-
     fn pick_from_menu(cx: &mut VisualTestContext, at: gpui::Point<Pixels>, item: usize) {
         use gpui::{Modifiers, MouseButton};
         cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
@@ -1844,11 +1837,6 @@ mod tests {
             press(cx, "down");
         }
         press(cx, "enter");
-    }
-
-    fn typed(cx: &mut VisualTestContext, text: &str) {
-        cx.simulate_input(text);
-        cx.run_until_parked();
     }
 
     fn focus_shop_field(grabber: &Entity<LoaderGrabber>, cx: &mut VisualTestContext) {
@@ -1885,14 +1873,14 @@ mod tests {
         press(cx, "enter");
         assert_eq!(shop_field(&grabber, cx), (String::new(), None));
 
-        typed(cx, "12a");
+        cx.simulate_input("12a");
         press(cx, "enter");
         assert_eq!(
             shop_field(&grabber, cx),
             ("12a".into(), Some("IDs are whole numbers above 0".into()))
         );
 
-        typed(cx, "4");
+        cx.simulate_input("4");
         assert_eq!(shop_field(&grabber, cx), ("12a4".into(), None));
     }
 
@@ -2051,14 +2039,14 @@ mod tests {
         let (grabber, cx) = open(cx);
         focus_shop_field(&grabber, cx);
         press(cx, "cmd-f");
-        typed(cx, "chest");
+        cx.simulate_input("chest");
         assert_eq!(
             grabber.read_with(cx, |grabber, cx| grabber.search.read(cx).text().to_owned()),
             "chest"
         );
 
         focus_shop_field(&grabber, cx);
-        typed(cx, "1234");
+        cx.simulate_input("1234");
         grabber.update(cx, |grabber, cx| {
             grabber.load(GrabSource::Shop, LoadKind::HairShop, cx)
         });

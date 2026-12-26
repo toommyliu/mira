@@ -1,5 +1,8 @@
 use super::*;
-use crate::tabs::presence::{Presence, ScriptState, Waits};
+use crate::{
+    tabs::presence::{Presence, ScriptState, Waits},
+    test_support::{accessibility_tree, screen},
+};
 
 #[gpui::test]
 fn manager_presences_use_the_first_window_holding_each_account(cx: &mut gpui::TestAppContext) {
@@ -280,12 +283,7 @@ fn holding_command_shows_tab_numbers_while_the_tab_menu_is_open(cx: &mut gpui::T
     cx.simulate_click(trigger, Modifiers::none());
     assert!(cx.debug_bounds("menu-panel").is_some());
     cx.simulate_keystrokes("down");
-    let closable = |cx: &mut gpui::VisualTestContext| {
-        cx.run_until_parked();
-        cx.update(|window, _| window.debug_a11y_tree_json())
-            .unwrap()
-            .contains("Close tab")
-    };
+    let closable = |cx: &mut gpui::VisualTestContext| screen(cx).contains("Close tab");
     assert!(closable(cx));
     cx.simulate_modifiers_change(Modifiers::command());
     assert!(closable(cx), "a quick shortcut shows no numbers");
@@ -381,11 +379,7 @@ async fn computer_use_open_scripts_and_filter_duplicates(cx: &mut gpui::TestAppC
     let search = |cx: &mut gpui::VisualTestContext, query: &str| {
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input(query);
-        cx.run_until_parked();
-        let dump = cx
-            .update(|window, _| window.debug_a11y_tree_json())
-            .unwrap();
-        let tree: serde_json::Value = serde_json::from_str(&dump).unwrap();
+        let tree = accessibility_tree(cx);
         let nodes = &tree["nodes"];
         let focus = &nodes[tree["gpui_focus"].as_str().unwrap()]["aria"];
         assert_eq!(focus["label"], "Search scripts");
@@ -427,11 +421,7 @@ async fn computer_use_open_scripts_and_filter_duplicates(cx: &mut gpui::TestAppC
     assert!(qualified);
     assert_ne!(farming, testing);
     cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    let dump = cx
-        .update(|window, _| window.debug_a11y_tree_json())
-        .unwrap();
-    let tree: serde_json::Value = serde_json::from_str(&dump).unwrap();
+    let tree = accessibility_tree(cx);
     assert_eq!(
         tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"]["role"],
         "ListBox"
@@ -464,14 +454,8 @@ async fn dotnet_retry_stays_in_the_client_after_scripts_reads_it(cx: &mut gpui::
     cx.run_until_parked();
 
     progress.send_replace(RuntimeState::Failed("Offline".into()));
-    cx.run_until_parked();
-    let screen = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|window, _| window.debug_a11y_tree_json())
-            .unwrap()
-    };
     assert!(screen(&mut owner).contains("Try again"));
     owner.simulate_keystrokes("f6 escape");
-    cx.run_until_parked();
     assert!(!screen(&mut owner).contains("Try again"));
     let mut scripts = gpui::VisualTestContext::from_window(scripts.into(), cx);
     scripts.update(|window, _| window.activate_window());

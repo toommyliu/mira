@@ -1829,11 +1829,6 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn typed(cx: &mut VisualTestContext, text: &str) {
-        cx.simulate_input(text);
-        cx.run_until_parked();
-    }
-
     fn text(input: &Entity<Input>, cx: &mut VisualTestContext) -> String {
         input.read_with(cx, |input, _| input.text().to_owned())
     }
@@ -1994,18 +1989,18 @@ mod tests {
         });
         cx.update(|window, cx| window.focus(&delay.focus_handle(cx), cx));
         press(cx, "cmd-a");
-        typed(cx, "250");
+        cx.simulate_input("250");
         assert_eq!(automation.spammer().delay, Duration::from_secs(1));
         press(cx, "enter");
         assert_eq!(automation.spammer().delay, Duration::from_millis(250));
 
         press(cx, "cmd-a");
-        typed(cx, "5");
+        cx.simulate_input("5");
         press(cx, "escape");
         assert_eq!(text(&delay, cx), "250");
 
         press(cx, "cmd-a");
-        typed(cx, "5");
+        cx.simulate_input("5");
         cx.update(|window, cx| window.focus(&focus, cx));
         cx.run_until_parked();
         assert_eq!(automation.spammer().delay, Duration::from_millis(10));
@@ -2020,7 +2015,7 @@ mod tests {
             packets.update(cx, |packets, cx| packets.edit_queued(1, window, cx))
         });
         press(cx, "cmd-a");
-        typed(cx, "%xt%zm%c%{room}%");
+        cx.simulate_input("%xt%zm%c%{room}%");
         press(cx, "enter");
         assert_eq!(
             automation.spammer().packets,
@@ -2030,7 +2025,7 @@ mod tests {
         cx.update(|window, cx| {
             packets.update(cx, |packets, cx| packets.edit_queued(0, window, cx))
         });
-        typed(cx, "x");
+        cx.simulate_input("x");
         press(cx, "escape");
         assert_eq!(text(&adding, cx), "");
         press(cx, "enter");
@@ -2055,13 +2050,13 @@ mod tests {
         assert!(automation.spammer().packets.is_empty());
         assert_eq!(text(&adding, cx), "");
 
-        typed(cx, "%xt%zm%c%{room}%");
+        cx.simulate_input("%xt%zm%c%{room}%");
         press(cx, "enter");
         let queue = automation.spammer();
         assert_eq!(queue.packets, ["%xt%zm%c%{room}%"]);
         assert!(!queue.enabled);
 
-        typed(cx, "%xt%zm%d%");
+        cx.simulate_input("%xt%zm%d%");
         packets.update(cx, |packets, cx| packets.clear_queue(cx));
         cx.run_until_parked();
         assert!(automation.spammer().packets.is_empty());
@@ -2077,7 +2072,7 @@ mod tests {
         });
         cx.update(|window, cx| window.focus(&focus, cx));
         press(cx, "cmd-f");
-        typed(cx, "join");
+        cx.simulate_input("join");
         assert!(packets.read_with(cx, |packets, _| packets.page == Page::Log));
         assert_eq!(text(&search, cx), "join");
 

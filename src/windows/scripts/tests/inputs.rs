@@ -104,7 +104,7 @@ fn skua_start_fresh_rechecks_the_alias_before_moving_inputs(cx: &mut gpui::TestA
     let (scripts, cx) = open_skua(&temp, &alias, cx);
     tab_to(&scripts, "Start fresh", cx);
     retarget(&alias, &b);
-    press_enter(cx);
+    press(cx, "enter");
     assert_eq!(fs::read_to_string(file).unwrap(), "{");
     assert!(!tree(cx).to_string().contains("Start fresh"));
     fs::remove_dir_all(temp).unwrap();
@@ -151,18 +151,18 @@ fn preset_names_stop_at_32_characters(cx: &mut gpui::TestAppContext) {
     let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
     insert_options(&scripts, &path, count_options(&path), cx);
     tab_to(&scripts, "Save as preset", cx);
-    press_enter(cx);
+    press(cx, "enter");
     cx.simulate_input(&"雪".repeat(40));
     cx.simulate_keystrokes("backspace");
     cx.simulate_input("!");
-    press_enter(cx);
+    press(cx, "enter");
     let name = format!("{}!", "雪".repeat(31));
     tab_to(&scripts, &name, cx);
-    press_enter(cx);
+    press(cx, "enter");
     cx.simulate_keystrokes("r");
-    press_enter(cx);
+    press(cx, "enter");
     cx.simulate_input(&"é".repeat(40));
-    press_enter(cx);
+    press(cx, "enter");
     cx.update(|_, cx| {
         let inputs = script_inputs::inputs(&path, cx).unwrap();
         assert_eq!(inputs.presets.len(), 1);
@@ -177,12 +177,12 @@ fn skua_retargeting_while_naming_a_preset_does_not_save_it(cx: &mut gpui::TestAp
     let (scripts, cx) = open_skua(&temp, &alias, cx);
     insert_options(&scripts, &alias, count_options(&alias), cx);
     tab_to(&scripts, "Save as preset", cx);
-    press_enter(cx);
+    press(cx, "enter");
     cx.simulate_input("Daily");
     cx.run_until_parked();
     assert!(enabled("Save", cx));
     retarget(&alias, &b);
-    press_enter(cx);
+    press(cx, "enter");
     cx.update(|_, cx| {
         for path in [&a, &b] {
             assert!(script_inputs::inputs(path, cx).unwrap().presets.is_empty());
@@ -201,7 +201,7 @@ fn unreadable_skua_inputs_can_be_recovered_before_loading_options(cx: &mut gpui:
     );
     scripts.read_with(cx, |scripts, cx| assert!(scripts.launch(cx).is_none()));
     tab_to(&scripts, "Start fresh", cx);
-    press_enter(cx);
+    press(cx, "enter");
     assert!(!tree(cx).to_string().contains("Start fresh"));
     scripts.read_with(cx, |scripts, cx| {
         assert_eq!(scripts.launch(cx), Some((path, Values::new())));
@@ -241,7 +241,7 @@ fn skua_drafts_survive_store_recovery_unless_newer_values_are_saved(cx: &mut gpu
             fs::write(dir.join("inputs.json"), "{}").unwrap();
         }
         tab_to(&scripts, "Start fresh", cx);
-        press_enter(cx);
+        press(cx, "enter");
         if let Some(value) = newer {
             cx.update(|_, cx| {
                 script_inputs::save(
@@ -358,7 +358,7 @@ fn unreadable_skua_options_run_with_saved_values_until_a_retry_restores_the_draf
     settle_options(cx);
     tab_to(&scripts, "Try again", cx);
     for _ in 0..2 {
-        press_enter(cx);
+        press(cx, "enter");
         assert!(tree(cx).to_string().contains("Inventory unavailable"));
         assert!(enabled("Run", cx));
         scripts.read_with(cx, |scripts, cx| {
@@ -366,7 +366,7 @@ fn unreadable_skua_options_run_with_saved_values_until_a_retry_restores_the_draf
         });
     }
     fs::write(recovered, "").unwrap();
-    press_enter(cx);
+    press(cx, "enter");
     assert_eq!(focused_label(cx).as_deref(), Some("Count"));
     assert!(!enabled("Run", cx));
     form_of(&scripts, &script, cx).read_with(cx, |form, cx| {
@@ -406,7 +406,7 @@ fn skua_rejects_an_entry_or_helper_retargeted_during_discovery(cx: &mut gpui::Te
             assert!(scripts.launch(cx).is_none());
             assert!(script_inputs::values(&new, cx).unwrap().is_empty());
         });
-        press_enter(cx);
+        press(cx, "enter");
         assert_eq!(focused_label(cx).as_deref(), Some("Count"));
         if script == &local {
             scripts.read_with(cx, |scripts, cx| {
@@ -615,7 +615,7 @@ fn saved_inputs_can_be_recovered_without_a_working_input_form() {
         let (scripts, cx) = open_damaged_library(temp.path(), &mut app);
         assert!(cx.read(|cx| script_inputs::unreadable(&path, cx)));
         tab_to(&scripts, "Start fresh", cx);
-        press_enter(cx);
+        press(cx, "enter");
         assert!(!tree(cx).to_string().contains("Start fresh"));
         assert!(cx.read(|cx| script_inputs::values(&path, cx).unwrap().is_empty()));
     }
@@ -657,7 +657,7 @@ fn starting_fresh_saves_inputs_edited_while_they_were_unreadable(cx: &mut gpui::
         1
     );
     tab_to(&scripts, "Start fresh", cx);
-    press_enter(cx);
+    press(cx, "enter");
     let saved = |script: &Path, cx: &mut gpui::VisualTestContext| {
         cx.update(|_, cx| script_inputs::values(script, cx).unwrap())
     };
