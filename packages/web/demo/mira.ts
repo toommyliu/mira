@@ -112,6 +112,13 @@ const LOGIN_STATUS: Record<Exclude<typeof Login.Type, "online">, Status> = {
   broken: "needsYou",
 };
 
+const LOGIN_STEP: Partial<Record<typeof Login.Type, string>> = {
+  loading: "Loading",
+  loggingIn: "Logging in, attempt 2 of 5",
+  reconnecting: "Lost connection, logging back in",
+  loggedOut: "Not logged in",
+};
+
 const ACTIVITY = ["Joining battleon", "Killing a Staff of Inversion", "Waiting for the party"];
 
 const scriptName = (id: string) => library.entries.find((each) => each.id === id)?.name ?? id;
@@ -189,11 +196,13 @@ function rowOf(account: Account, owned: boolean): Row {
   const online = tab?.login === "online";
   const before = tab?.run ? 1 : 0;
   const status = statusOf(tab);
-  const time = run === null ? undefined : PHASE_TIME[run.phase];
+  const time = run && (tab === null || online) ? PHASE_TIME[run.phase] : undefined;
+  const step = tab && LOGIN_STEP[tab.login];
   return {
     presence: tab === null ? "closed" : "open",
     status,
     statusLabel: LABEL[status],
+    ...(step && { step }),
     login: tab?.login ?? "offline",
     percent: tab?.login === "loading" ? 60 : null,
     attempt: tab?.login === "loggingIn" ? [2, 5] : null,
@@ -210,9 +219,7 @@ function rowOf(account: Account, owned: boolean): Row {
           path: scriptPath(run.script),
           phase: run.phase,
           activity:
-            tab !== null && run.phase === "running"
-              ? (ACTIVITY[tab.id % ACTIVITY.length] ?? null)
-              : null,
+            online && run.phase === "running" ? (ACTIVITY[tab.id % ACTIVITY.length] ?? null) : null,
           time: time === undefined ? null : { kind: time, at: run.since },
         }
       : null,

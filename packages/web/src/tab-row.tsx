@@ -1,4 +1,4 @@
-import { Show } from "solid-js";
+import { Show, createMemo } from "solid-js";
 
 import { sidebarLabel, sidebarLine } from "./facts.ts";
 import type { Member } from "./fleet.ts";
@@ -8,7 +8,7 @@ import { StatusDot, useRemote } from "./ui.tsx";
 export function TabRowLink(props: { member: Member }) {
   const remote = useRemote();
   const row = () => props.member.row;
-  const line = () => sidebarLine(row(), remote.now());
+  const line = createMemo(() => sidebarLine(row(), remote.now()));
   return (
     <a
       class="nav tab-row"

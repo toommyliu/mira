@@ -11,7 +11,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 
 import type { LogLine, QueuedJob } from "./api.ts";
 import { BlockerCard, REPAIR_LABEL, ServerPicker } from "./blocker.tsx";
-import { clock, count, scriptTime } from "./facts.ts";
+import { clock, count, scriptNote } from "./facts.ts";
 import {
   type Member,
   type MemberKey,
@@ -95,8 +95,6 @@ function Header(props: { member: Member }) {
     const known = row().character?.level;
     return known ? `level ${known}` : null;
   };
-  const progress = () =>
-    [scriptTime(row(), remote.now()), row().script?.activity].filter(Boolean).join(" · ");
   return (
     <header class="account-head">
       <div class="account-title">
@@ -104,6 +102,7 @@ function Header(props: { member: Member }) {
           {props.member.name}
         </h1>
         <StatusWord row={row()} />
+        <Show when={row().step}>{(step) => <span class="note">{step()}</span>}</Show>
       </div>
       <dl class="facts">
         <Show
@@ -120,7 +119,7 @@ function Header(props: { member: Member }) {
         <Fact
           label="Script"
           value={row().script?.name}
-          note={progress()}
+          note={scriptNote(row(), remote.now())}
           path={row().script?.path}
         />
       </dl>

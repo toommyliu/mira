@@ -891,6 +891,48 @@ test("an account's facts are labeled, and unknown ones are left out", async () =
   expect(facts()).toEqual([]);
 });
 
+test("closing an account keeps the last script's outcome beside its name", async () => {
+  const { update } = show(fleet({ accounts: [account("ruby")] }), page);
+  await settle();
+  const closed = {
+    presence: "closed",
+    status: "offline",
+    statusLabel: "Offline",
+    login: "offline",
+    tabId: null,
+    revision: null,
+    place: null,
+    character: null,
+    actions: ["launch", "run", "enqueue"],
+  };
+  for (const phase of ["finished", "stopped", "failed"]) {
+    const script = {
+      ...row().script,
+      phase,
+      activity: null,
+      time: { kind: "ended", at: -6 * 60_000 },
+    };
+    update(fleet({ accounts: [account("ruby", { ...closed, script })] }));
+    await settle();
+    expect(find(".account-title .status").textContent).toBe("Offline");
+    expect(find(".fact-value").textContent).toBe("Hunt");
+    expect(find(".fact-note").textContent).toBe(`${phase} 6m ago`);
+  }
+  const queued = {
+    ...closed,
+    presence: "waitingToOpen",
+    status: "starting",
+    statusLabel: "Starting",
+    step: "Queued",
+    script: { ...row().script, phase: "queued", activity: null, time: null },
+  };
+  update(fleet({ accounts: [account("ruby", queued)] }));
+  await settle();
+  expect(find(".account-title .note").textContent).toBe("Queued");
+  expect(find(".fact-value").textContent).toBe("Hunt");
+  expect(document.querySelector(".fact-note")).toBeNull();
+});
+
 test("a script's name opens its full name and path", async () => {
   show(fleet({ accounts: [account("ruby")] }), page);
   await settle();

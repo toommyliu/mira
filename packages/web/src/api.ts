@@ -152,6 +152,7 @@ const rowFields = {
   presence: Presence,
   status: Status,
   statusLabel: Schema.String,
+  step: Schema.optionalKey(Schema.String),
   login: Login,
   percent: Schema.NullOr(Schema.Finite),
   attempt: Schema.NullOr(Schema.Tuple([Schema.Int, Schema.Int])),
