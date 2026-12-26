@@ -1517,6 +1517,7 @@ impl Render for OptionsThenGo {
                     }),
             )
             .child(Button::new("go", "Go").on_click(move |_, _, _| pressed.set(true)))
+            .children((0usize..80).map(|i| Button::new(("background", i), "Other")))
     }
 }
 
