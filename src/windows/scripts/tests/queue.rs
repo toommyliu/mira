@@ -5,7 +5,7 @@ fn queue_selection_follows_the_entry_and_moves_to_its_neighbor_on_removal() {
     let waiting = |script: &str| QueuedJob {
         id: QueuedJobId::next(),
         script: script.into(),
-        values: Some(Values::new()),
+        values: Some(Values::new().into()),
         state: QueueState::Waiting,
     };
     let mut queue = ["first.ts", "picked.ts", "last.ts"].map(waiting).to_vec();
@@ -110,7 +110,7 @@ fn skua_unread_queue_options_keep_the_draft_until_defaults_are_accepted(
             press_enter(cx);
             assert!(enabled("Start queue", cx));
             scripts.read_with(cx, |scripts, cx| {
-                assert_eq!(scripts.queue(cx)[0].values, Some(Values::new()))
+                assert_eq!(scripts.queue(cx)[0].values, Some(Values::new().into()))
             });
         }
         load(false, cx);
@@ -174,7 +174,7 @@ fn reopening_the_queue_requires_accepting_defaults_for_an_incomplete_entry(
     scripts.read_with(cx, |scripts, cx| {
         let queue = scripts.queue(cx);
         assert_eq!(queue[0].values.as_ref().unwrap()["Count"], 1);
-        assert_eq!(queue[1].values, Some(saved));
+        assert_eq!(queue[1].values, Some(saved.into()));
     });
     fs::remove_dir_all(temp).unwrap();
 }
@@ -231,7 +231,11 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
         entries: vec![QueuedJob {
             id: QueuedJobId::next(),
             script: path.clone(),
-            values: Some(serde_json::from_value(serde_json::json!({"Count":7})).unwrap()),
+            values: Some(
+                serde_json::from_value::<Values>(serde_json::json!({"Count":7}))
+                    .unwrap()
+                    .into(),
+            ),
             state: QueueState::Waiting,
         }],
         navigation: QueueNavigation::default(),
@@ -272,7 +276,7 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
         shows_count(cx);
     }
     page.update(cx, |page, cx| {
-        page.entries[0].values = Some(Values::new());
+        page.entries[0].values = Some(Values::new().into());
         cx.notify();
     });
     cx.run_until_parked();

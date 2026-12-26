@@ -1,6 +1,9 @@
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -21,7 +24,7 @@ impl QueuedJobId {
 pub(crate) struct QueuedJob {
     pub(crate) id: QueuedJobId,
     pub(crate) script: PathBuf,
-    pub(crate) values: Option<Values>,
+    pub(crate) values: Option<Arc<Values>>,
     pub(crate) state: QueueState,
 }
 

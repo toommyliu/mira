@@ -111,9 +111,9 @@ impl Job {
         })
     }
 
-    fn row(&self, state: QueueState, include_values: bool) -> QueuedJob {
+    fn row(&self, state: QueueState) -> QueuedJob {
         let values = match &self.inputs {
-            JobInputs::Listed(values) if include_values => values.as_deref().cloned(),
+            JobInputs::Listed(values) => values.clone(),
             _ => None,
         };
         QueuedJob {
@@ -313,13 +313,10 @@ impl Queue {
 
     fn finish(&mut self, job: &Job, outcome: &Outcome, took: Duration) {
         if job.listed() {
-            self.ended.push(job.row(
-                QueueState::Ended {
-                    outcome: outcome.clone(),
-                    took,
-                },
-                true,
-            ));
+            self.ended.push(job.row(QueueState::Ended {
+                outcome: outcome.clone(),
+                took,
+            }));
         }
     }
 
@@ -1838,12 +1835,14 @@ impl<R> Jobs<R> {
     }
 
     pub(crate) fn entries(&self) -> Vec<QueuedJob> {
-        self.queue
-            .ended
-            .iter()
-            .cloned()
-            .chain(self.live_rows(true))
-            .collect()
+        let live = self.live_jobs().map(|(job, phase)| {
+            job.row(
+                phase
+                    .cloned()
+                    .map_or(QueueState::Waiting, QueueState::Underway),
+            )
+        });
+        self.queue.ended.iter().cloned().chain(live).collect()
     }
 
     pub(super) fn summaries(
@@ -1860,27 +1859,22 @@ impl<R> Jobs<R> {
                 Some(*took),
             )
         });
-        ended.chain(self.live_rows(false).map(|job| {
-            let phase = match job.state {
-                QueueState::Waiting => ScriptPhase::Queued,
-                QueueState::Underway(phase) => phase,
-                QueueState::Ended { .. } => unreachable!(),
-            };
-            (job.id, job.script, phase, None)
+        ended.chain(self.live_jobs().map(|(job, phase)| {
+            (
+                job.id,
+                job.script.clone(),
+                phase.cloned().unwrap_or(ScriptPhase::Queued),
+                None,
+            )
         }))
     }
 
-    fn live_rows(&self, include_values: bool) -> impl Iterator<Item = QueuedJob> {
-        let shown = self.status.shown.as_ref();
+    fn live_jobs(&self) -> impl Iterator<Item = (&Job, Option<&ScriptPhase>)> {
         let underway = self
             .listed()
-            .zip(shown)
-            .map(|(job, shown)| job.row(QueueState::Underway(shown.phase.clone()), include_values));
-        let waiting = self
-            .queue
-            .waiting
-            .iter()
-            .map(move |job| job.row(QueueState::Waiting, include_values));
+            .zip(self.status.shown.as_ref())
+            .map(|(job, shown)| (job, Some(&shown.phase)));
+        let waiting = self.queue.waiting.iter().map(|job| (job, None));
         underway.into_iter().chain(waiting)
     }
 

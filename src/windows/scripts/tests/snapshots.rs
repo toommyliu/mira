@@ -1182,7 +1182,7 @@ fn snapshot_queue() {
         entries.push(QueuedJob {
             id: QueuedJobId::next(),
             script: path,
-            values: Some(Values::new()),
+            values: Some(Values::new().into()),
             state,
         });
     }
@@ -1209,17 +1209,18 @@ fn snapshot_queue() {
         if skua {
             entries[selected].script = temp.join("skua/Scripts/Dailies/FreeDailyBoost.cs");
             entries[selected].values = Some(
-                serde_json::from_value(serde_json::json!({
+                serde_json::from_value::<Values>(serde_json::json!({
                     "Count": 7, "BoostReward": "Gold", "Collect": true
                 }))
-                .unwrap(),
+                .unwrap()
+                .into(),
             );
         }
         if held {
             entries[1].state = QueueState::Underway(ScriptPhase::Held);
         }
         if name.ends_with("-defaults") {
-            entries[selected].values = Some(Values::new());
+            entries[selected].values = Some(Values::new().into());
         }
         let size = gpui::size(px(width), px(height));
         for written in mira_ui::snapshot(name, size, |window, cx| {

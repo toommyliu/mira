@@ -311,7 +311,7 @@ impl Mira {
             .into_iter()
             .map(|row| {
                 let name = row.script.file_name().unwrap().to_string_lossy();
-                (name.into_owned(), row.values, row.state)
+                (name.into_owned(), row.values.as_deref().cloned(), row.state)
             })
             .collect()
     }

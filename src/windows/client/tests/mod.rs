@@ -107,7 +107,7 @@ fn listed(
         let entries = client.sessions[tab].view.read(cx).script.entries();
         entries
             .into_iter()
-            .map(|entry| (entry.script, entry.values))
+            .map(|entry| (entry.script, entry.values.as_deref().cloned()))
             .collect()
     })
 }
