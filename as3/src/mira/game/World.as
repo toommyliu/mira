@@ -316,7 +316,7 @@ public class World
     }
 
     [BridgeExport]
-    public static function getAvailableMonstersHere():Array
+    public static function getAvailableMonstersHere(first:Object = null):*
     {
       var game:Object = Main.Game;
       var monsters:Array = [];
@@ -334,10 +334,33 @@ public class World
           continue;
         }
 
-        monsters.push({
-          monMapId: Number(mon.dataLeaf.MonMapID),
-          name: String(mon.objData.strMonName || "")
-        });
+        var id:Number = Number(mon.dataLeaf.MonMapID);
+        if (first != null)
+        {
+          if (!(id > 0) || id != int(id))
+          {
+            continue;
+          }
+          if (id === first || first === "*")
+          {
+            return id;
+          }
+          if (first is Number)
+          {
+            continue;
+          }
+          if (!Names.NON_ASCII.test(mon.objData.strMonName))
+          {
+            if (Names.matches(mon.objData.strMonName, String(first)))
+            {
+              return id;
+            }
+            continue;
+          }
+          // Rust compares Unicode names. Keep this row and all later candidates in order.
+          first = null;
+        }
+        monsters.push({monMapId: id, name: String(mon.objData.strMonName || "")});
       }
 
       return monsters;

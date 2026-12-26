@@ -553,11 +553,25 @@ pub(crate) fn available_mon_map_id(
     loader: &impl Loader,
     query: &MonsterQuery,
 ) -> Result<Option<MonMapId>, BridgeError> {
-    first_available_mon_map_id(loader, std::slice::from_ref(query), |_| true)
+    let first = match query {
+        MonsterQuery::Name(name) => Value::String(name.key()),
+        MonsterQuery::MonMapId { mon_map_id } => Value::Number(f64::from(mon_map_id.0)),
+        MonsterQuery::InvalidMonMapId { .. } => return Ok(None),
+    };
+    select_available(loader, Some(first), std::slice::from_ref(query), |_| true)
 }
 
 pub(crate) fn first_available_mon_map_id(
     loader: &impl Loader,
+    queries: &[MonsterQuery],
+    keep: impl Fn(MonMapId) -> bool,
+) -> Result<Option<MonMapId>, BridgeError> {
+    select_available(loader, None, queries, keep)
+}
+
+fn select_available(
+    loader: &impl Loader,
+    first: Option<Value>,
     queries: &[MonsterQuery],
     keep: impl Fn(MonMapId) -> bool,
 ) -> Result<Option<MonMapId>, BridgeError> {
@@ -566,12 +580,14 @@ pub(crate) fn first_available_mon_map_id(
     }
     #[expect(
         clippy::disallowed_methods,
-        reason = "priority and counter filters need all available IDs and names in one call"
+        reason = "priority, counter filters and Unicode names need all candidates in one call"
     )]
-    let Value::List(rows) = bridge::world::get_available_monsters_here(loader)? else {
-        return Ok(None);
+    let rows = match bridge::world::get_available_monsters_here(loader, first)? {
+        Value::Number(id) => return Ok(MonMapId::from_number(id).filter(|id| id.0 > 0)),
+        Value::List(rows) => rows,
+        _ => return Ok(None),
     };
-    let here: Vec<(MonMapId, String)> = rows
+    let here: Vec<_> = rows
         .into_iter()
         .filter_map(|row| {
             let Value::Object(mut fields) = row else {
@@ -1149,6 +1165,28 @@ mod tests {
         assert!(query.picks(id, " Zhenzhu Shé\t"));
         assert!(!query.picks(id, "Zhenzhu She"));
         assert!(MonsterQuery::Name(" * ".into()).picks(id, "Mula Sem Cabeça"));
+    }
+
+    #[test]
+    fn single_targets_request_only_the_first_available_map_id() {
+        for (query, expected) in [
+            (MonsterQuery::Name("  RAT ".into()), json!("rat")),
+            (MonsterQuery::Name(" * ".into()), json!("*")),
+            (
+                MonsterQuery::MonMapId {
+                    mon_map_id: MonMapId(3),
+                },
+                json!(3.0),
+            ),
+        ] {
+            let loader = FakeLoader::new(move |callback, args| {
+                assert_eq!(callback, "world.getAvailableMonstersHere");
+                assert_eq!(args, &[value(expected.clone())]);
+                Ok(Value::Number(3.0))
+            });
+            assert_eq!(available_mon_map_id(&loader, &query), Ok(Some(MonMapId(3))));
+            assert_eq!(loader.total_calls(), 1);
+        }
     }
 
     #[test]
