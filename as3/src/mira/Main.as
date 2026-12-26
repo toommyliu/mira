@@ -13,7 +13,6 @@ package mira {
 	import flash.utils.getQualifiedClassName;
 
 	import mira.ui.ChatRecall;
-	import mira.ui.CopyMenu;
 	import mira.ui.QuestTrackerWheel;
 
 	[BridgeNamespace("flash")]
@@ -87,7 +86,6 @@ package mira {
 			connection.debug = true;
 
 			external.init();
-			CopyMenu.init(gameDomain);
 			QuestTrackerWheel.init(stg);
 			emitLoaded();
 		}

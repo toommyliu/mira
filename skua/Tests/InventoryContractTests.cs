@@ -34,7 +34,7 @@ public class InventoryContractTests
     }
 
     [Fact]
-    public void Group_checks_stop_when_the_answer_is_known_and_keep_the_bag_case_sensitive()
+    public void Group_checks_ignore_case_and_stop_when_the_answer_is_known()
     {
         var game = new Offline(answers: new()
         {
@@ -46,9 +46,9 @@ public class InventoryContractTests
         Assert.False(bag.Contains(false, 1, Array.Empty<int>()));
         Assert.True(bag.Contains(true, 1, Array.Empty<string>()));
         Assert.Empty(game.Calls);
-        Assert.False(bag.Contains(true, 2, "gem", "Gem"));
-        Assert.True(bag.Contains(false, 2, "Gem", "missing"));
-        Assert.Equal(["gem", "Gem"], game.Calls.Select(call => call["args"]?[1]?.ToString()));
+        Assert.False(bag.Contains(true, 2, "missing", "Gem"));
+        Assert.True(bag.Contains(false, 2, "gem", "missing"));
+        Assert.Equal(["missing", "gem"], game.Calls.Select(call => call["args"]?[1]?.ToString()));
     }
 
     [Fact]
