@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lru::LruCache;
@@ -95,15 +95,13 @@ impl Memory {
 
 impl Cache {
     pub fn shared() -> Option<Arc<Self>> {
-        static CACHE: OnceLock<Option<Arc<Cache>>> = OnceLock::new();
-        CACHE
-            .get_or_init(|| {
-                Some(Self::new(
-                    dirs::cache_dir()?.join("Mira/gamefiles"),
-                    CAPACITY,
-                ))
-            })
-            .clone()
+        static CACHE: LazyLock<Option<Arc<Cache>>> = LazyLock::new(|| {
+            Some(Cache::new(
+                dirs::cache_dir()?.join("Mira/gamefiles"),
+                CAPACITY,
+            ))
+        });
+        CACHE.clone()
     }
 
     fn new(dir: PathBuf, capacity: u64) -> Arc<Self> {
@@ -122,7 +120,7 @@ impl Cache {
 
     pub async fn lookup(self: Arc<Self>, request: &HttpRequest) -> Option<(Slot, Option<Entry>)> {
         let url = &request.url;
-        if request.method != Method::Get
+        if request.method != Method::GET
             || request.body.is_some()
             || !request.headers.is_empty()
             || url.host_str() != Some("game.aq.com")
