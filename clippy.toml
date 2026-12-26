@@ -26,7 +26,7 @@ disallowed-methods = [
   { path = "mira::bridge::generated::auth::get_servers", reason = "reads every server, use domain::auth::current_server for the connected one" },
   { path = "mira::bridge::generated::bank::get_boost_candidates", reason = "reads every banked boost, use domain::bank::item for one item" },
   { path = "mira::bridge::generated::bank::get_items", reason = "reads the whole bank, use domain::bank::item for one stack" },
-  { path = "mira::bridge::generated::combat::get_snapshot", reason = "reads all skill states and may include auras and allies, use bridge::combat::can_use_skill for one skill" },
+  { path = "mira::bridge::generated::combat::get_snapshot", reason = "reads the rotation's skills and conditions, use bridge::combat::can_use_skill for one skill" },
   { path = "mira::bridge::generated::drops::get_items", reason = "reads every pending drop, use domain::drops::item or domain::drops::contains" },
   { path = "mira::bridge::generated::flash::select_array_objects", reason = "serializes a field from every row, use bridge::flash::get_array_object for one index" },
   { path = "mira::bridge::generated::house::get_items", reason = "reads every house item, use domain::house::item or domain::house::quantity" },

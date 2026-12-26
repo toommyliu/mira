@@ -1,5 +1,9 @@
 mod decode;
 mod game_action;
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bindings add a loader to the exported game function's arguments"
+)]
 mod generated;
 #[cfg(test)]
 mod loader_tests;

@@ -1424,11 +1424,13 @@ impl Callbacks<'_> {
 
     fn check_hasted_skill(&self) {
         self.call("flash.callGameFunction", json!(["startCooldown", 20_000]));
-        let snapshot = || self.call("combat.getSnapshot", json!([false, false, false]));
+        let snapshot = || self.call("combat.getSnapshot", json!([false, false, false, 1 << 1]));
         let cast = || self.call("combat.useSkill", json!(["1"]));
 
         self.set("world.myAvatar.dataLeaf.sta.$tha", json!(0.2));
-        assert!(snapshot()["skills"][1]["cooldown"].as_f64().unwrap() > 0.0);
+        let skills = &snapshot()["skills"];
+        assert_eq!(skills[0], Json::Null);
+        assert!(skills[1]["cooldown"].as_f64().unwrap() > 0.0);
         assert_eq!(cast(), false);
 
         self.set("world.myAvatar.dataLeaf.sta.$tha", json!(0.4));

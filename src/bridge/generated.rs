@@ -481,6 +481,7 @@ pub(crate) mod combat {
         player_auras: bool,
         target_auras: bool,
         allies: bool,
+        skill_mask: i32,
     ) -> Result<Value, BridgeError> {
         let call_args = vec![
             Value::String(cell.to_owned()),
@@ -489,6 +490,7 @@ pub(crate) mod combat {
             Value::Bool(player_auras),
             Value::Bool(target_auras),
             Value::Bool(allies),
+            Value::Number(f64::from(skill_mask)),
         ];
         let reply = loader.call("combat.engageMonster", call_args)?;
         Ok(decode("combat.engageMonster", reply)?)
@@ -511,14 +513,16 @@ pub(crate) mod combat {
 
     pub(crate) fn get_snapshot(
         loader: &impl Loader,
-        player_auras: Option<bool>,
-        target_auras: Option<bool>,
-        include_allies: Option<bool>,
+        player_auras: bool,
+        target_auras: bool,
+        include_allies: bool,
+        skill_mask: i32,
     ) -> Result<Value, BridgeError> {
         let call_args = vec![
-            Value::Bool(player_auras.unwrap_or(true)),
-            Value::Bool(target_auras.unwrap_or(true)),
-            Value::Bool(include_allies.unwrap_or(true)),
+            Value::Bool(player_auras),
+            Value::Bool(target_auras),
+            Value::Bool(include_allies),
+            Value::Number(f64::from(skill_mask)),
         ];
         let reply = loader.call("combat.getSnapshot", call_args)?;
         Ok(decode("combat.getSnapshot", reply)?)
