@@ -14,6 +14,7 @@ use crate::settings::{self, Shortcut};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Category {
+    View,
     Scripts,
     Game,
     Options,
@@ -21,7 +22,8 @@ pub(crate) enum Category {
 }
 
 impl Category {
-    pub(crate) const ALL: [Category; 4] = [
+    pub(crate) const ALL: [Category; 5] = [
+        Category::View,
         Category::Scripts,
         Category::Game,
         Category::Options,
@@ -30,6 +32,7 @@ impl Category {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Category::View => "View",
             Category::Scripts => "Scripts",
             Category::Game => "Client",
             Category::Options => "Client options",
@@ -68,14 +71,11 @@ impl Shortcut {
 
     pub(crate) fn category(self) -> Category {
         match self {
+            Shortcut::Sidebar | Shortcut::GridView | Shortcut::TabMenu | Shortcut::Redact => {
+                Category::View
+            }
             Shortcut::LoadScript | Shortcut::StartStopScript => Category::Scripts,
-            Shortcut::AutoAttack
-            | Shortcut::Bank
-            | Shortcut::Jump
-            | Shortcut::Sidebar
-            | Shortcut::GridView
-            | Shortcut::TabMenu
-            | Shortcut::Redact => Category::Game,
+            Shortcut::AutoAttack | Shortcut::Bank | Shortcut::Jump => Category::Game,
             Shortcut::OptionsMenu
             | Shortcut::MinimalRendering
             | Shortcut::InterfaceOnlyRendering => Category::Options,
