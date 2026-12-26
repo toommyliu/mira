@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use chrono::{DateTime, Local, NaiveDate};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyBinding, Keystroke, Menu, MenuItem,
@@ -9,7 +10,7 @@ use gpui::{
 };
 use mira_ui::{
     ActiveTheme as _, ColorToken, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
-    components::{Disclosure, Empty, Group, ShortcutField, ShortcutRefusal},
+    components::{Disclosure, Empty, Group, ShortcutField, ShortcutRefusal, format_keystroke},
     h_flex,
     primitives::{
         Alert, Button, ColorPicker, Dialog, Icon, Input, InputEvent, Numeric, QrCode, Radio,
@@ -568,7 +569,7 @@ fn paired_devices_section(cx: &App) -> Option<Section> {
     if devices.is_empty() && unsaved.is_none() {
         return None;
     }
-    let now = remote::now();
+    let today = Local::now().date_naive();
     let mut section = Section::titled("Paired devices");
     if !devices.is_empty() {
         section.header_end = Some(
@@ -603,7 +604,7 @@ fn paired_devices_section(cx: &App) -> Option<Section> {
                     } else {
                         "Tailscale"
                     },
-                    used(now, device.last_used)
+                    used(today, device.last_used)
                 )
                 .into(),
             ),
@@ -616,9 +617,15 @@ fn paired_devices_section(cx: &App) -> Option<Section> {
     Some(section)
 }
 
-fn used(now: u64, at: u64) -> String {
-    match now.saturating_sub(at) / (24 * 60 * 60) {
-        0 => "Used today".to_owned(),
+fn used(today: NaiveDate, at: u64) -> String {
+    let Some(last) = i64::try_from(at)
+        .ok()
+        .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+    else {
+        return "Last use unknown".to_owned();
+    };
+    match (today - last.with_timezone(&Local).date_naive()).num_days() {
+        ..=0 => "Used today".to_owned(),
         1 => "Used yesterday".to_owned(),
         days => format!("Used {days} days ago"),
     }
@@ -1159,11 +1166,25 @@ impl SettingsWindow {
                         }
                     })
                 };
-                let changed = !shortcut.is_default(overrides);
-                let reset = changed.then(|| {
-                    reset_button(shortcut, shortcut.label(), move |window, cx| {
+                let mut description = None;
+                let reset = (!shortcut.is_default(overrides)).then(|| {
+                    let button = reset_button(shortcut, shortcut.label(), move |window, cx| {
                         record(shortcut.default_keystroke(), window, cx).ok();
-                    })
+                    });
+                    if let Some(keys) = shortcut.default_keys()
+                        && let Some(other) = shortcut.conflict(keys, overrides)
+                        && let Some(default) = shortcut.default_keystroke()
+                    {
+                        let message = SharedString::from(format!(
+                            "{} uses {}.",
+                            other.label(),
+                            format_keystroke(&default)
+                        ));
+                        description = Some(message.clone());
+                        button.disabled(true).tooltip(message)
+                    } else {
+                        button
+                    }
                 });
                 let field = ShortcutField::new(
                     SharedString::from(format!("{shortcut:?}")),
@@ -1171,11 +1192,15 @@ impl SettingsWindow {
                     keys,
                 )
                 .on_change(record);
-                section.row(Row::new(
-                    shortcut.label(),
-                    None,
-                    h_flex().gap(layout.space(1.0)).children(reset).child(field),
-                ))
+                section.row(Row {
+                    label: shortcut.label().into(),
+                    description,
+                    control: h_flex()
+                        .gap(layout.space(1.0))
+                        .children(reset)
+                        .child(field)
+                        .into_any_element(),
+                })
             })
     }
 

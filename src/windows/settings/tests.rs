@@ -201,6 +201,66 @@ fn typing_a_size_applies_it_and_resetting_restores_the_default(cx: &mut gpui::Te
     fs::remove_file(path).ok();
 }
 
+#[test]
+fn device_usage_counts_local_dates_across_midnight() {
+    use chrono::{Local, TimeZone as _};
+
+    let at = |day, hour| Local.with_ymd_and_hms(2026, 1, day, hour, 0, 0).unwrap();
+    let today = at(7, 9).date_naive();
+    assert_eq!(used(today, at(7, 8).timestamp() as u64), "Used today");
+    assert_eq!(used(today, at(6, 22).timestamp() as u64), "Used yesterday");
+    assert_eq!(used(today, at(5, 20).timestamp() as u64), "Used 2 days ago");
+}
+
+#[gpui::test]
+fn a_shortcut_reset_explains_who_uses_the_default_until_it_is_free(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        init(dir.path().join("settings.json"), cx);
+        packages::init(
+            dir.path().join("packages"),
+            dir.path().join("skua"),
+            dir.path().join("token"),
+            crate::script_inputs::PACKAGE_HOOKS,
+            cx,
+        );
+        set_shortcut(Shortcut::Bank, Keystroke::parse("cmd-j").ok(), cx).unwrap();
+        set_shortcut(
+            Shortcut::StartStopScript,
+            Keystroke::parse("cmd-b").ok(),
+            cx,
+        )
+        .unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| SettingsWindow::new(cx));
+    cx.simulate_accessibility_activation();
+    view.update(cx, |settings, cx| settings.show(Pane::Shortcuts, cx));
+    let reset = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|node| &node["aria"])
+            .find(|node| node["label"] == "Reset bank")
+            .unwrap()
+            .clone()
+    };
+    let blocked = reset(cx);
+    assert_eq!(blocked["description"], "Start/stop script uses ⌘B.");
+    assert_eq!(blocked["disabled"], true);
+    view.update(cx, |_, cx| {
+        set_shortcut(Shortcut::StartStopScript, None, cx).unwrap();
+        cx.notify();
+    });
+    let available = reset(cx);
+    assert_ne!(available["disabled"], true);
+    assert_ne!(available["description"], blocked["description"]);
+}
+
 #[gpui::test]
 fn returning_to_a_settings_page_restores_its_scroll_position(cx: &mut gpui::TestAppContext) {
     let dir = crate::test_support::scratch("settings-page-scroll");
