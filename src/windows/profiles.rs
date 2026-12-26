@@ -1,13 +1,10 @@
-use std::{
-    rc::Rc,
-    sync::{Arc, LazyLock},
-};
+use std::{rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels,
-    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window, actions, div, prelude::FluentBuilder as _, px, size,
+    InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels, Render, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window, actions, div, prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
@@ -22,7 +19,7 @@ use mira_ui::{
 };
 
 use super::{
-    client::{CloseSession, bar_separator, bar_title, drag_area, window_bar},
+    client::CloseSession,
     form,
     profile_form::{Form, FormStep, FormTrigger, Item, Rule, Subject},
     single_window::{self, Spec},
@@ -70,7 +67,6 @@ const MILLIS: Numeric = Numeric {
     max: 600_000,
     step: 100,
 };
-static GENERIC_FORM: LazyLock<Form> = LazyLock::new(|| Form::of(&Profile::generic()));
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -260,12 +256,6 @@ enum Text {
     Name(usize),
 }
 
-impl Text {
-    fn millis(self) -> bool {
-        matches!(self, Text::Pause)
-    }
-}
-
 struct Texts {
     inputs: Vec<(Text, Entity<Input>)>,
     _subscriptions: Vec<Subscription>,
@@ -358,7 +348,7 @@ impl Editor {
     }
 
     fn form(&self) -> &Form {
-        self.draft().map_or(&GENERIC_FORM, |draft| &draft.form)
+        &self.draft().expect("a profile is shown").form
     }
 
     fn form_mut(&mut self) -> Option<&mut Form> {
@@ -565,7 +555,7 @@ impl Editor {
             .map(|(field, label, text)| {
                 let input = cx.new(|cx| {
                     let mut input = Input::new(label, cx);
-                    if field.millis() {
+                    if field == Text::Pause {
                         input = input.numeric(MILLIS);
                     }
                     if let Text::Name(_) | Text::Value(_) = field {
@@ -890,7 +880,7 @@ impl Editor {
     }
 
     fn save_draft(&mut self, cx: &mut Context<Self>) -> Result<(), Blocked> {
-        let Some(draft) = &self.draft else {
+        let Some(draft) = &mut self.draft else {
             return Ok(());
         };
         let name =
@@ -902,10 +892,8 @@ impl Editor {
         combat_profiles::save(draft.saved(), name.clone(), profile, cx)
             .map_err(|error| Blocked::Write(format!("Couldn't save the profile: {error}")))?;
         self.library = combat_profiles::library(cx);
-        if let Some(draft) = &mut self.draft {
-            draft.origin = Origin::Saved(name.clone());
-            draft.name.clone_from(&name);
-        }
+        draft.origin = Origin::Saved(name.clone());
+        draft.name.clone_from(&name);
         if self.name.read(cx).text() != name {
             self.name.update(cx, |input, cx| input.set_text(name, cx));
         }
@@ -1248,7 +1236,7 @@ impl Editor {
                 .h(layout.control)
                 .justify_between()
                 .gap(layout.space(2.0))
-                .child(heading(item_title(item)))
+                .child(form::row_label(item_title(item), true))
                 .child(
                     h_flex()
                         .gap(layout.space(0.5))
@@ -1288,9 +1276,7 @@ impl Editor {
                     "Casts once, as soon as the skill is ready. Gives up if that takes more than 3 seconds.",
                 )),
             Item::Step(lane, index) => {
-                let Some(step) = self.form().lane(lane).get(index) else {
-                    return pane;
-                };
+                let step = &self.form().lane(lane)[index];
                 let mut pane = pane.child(form::row(layout, "Skill", true, skills));
                 if lane == Lane::Rotation {
                     let chosen = match step.on_cooldown {
@@ -1345,7 +1331,7 @@ impl Editor {
                     layout,
                     "Pause after",
                     true,
-                    millis_input(theme, texts, Text::Pause),
+                    millis_input(theme, texts),
                 ))
                 .child(
                     v_flex()
@@ -1355,7 +1341,7 @@ impl Editor {
                                 .flex_none()
                                 .h(layout.control)
                                 .justify_between()
-                                .child(heading("Conditions".into()))
+                                .child(form::row_label("Conditions", true))
                                 .child(
                                     DropdownMenu::new("add-rule")
                                         .align(Align::End)
@@ -1440,14 +1426,6 @@ fn item_title(item: Item) -> SharedString {
     .into()
 }
 
-fn heading(text: SharedString) -> Div {
-    div()
-        .min_w_0()
-        .truncate()
-        .font_weight(FontWeight::MEDIUM)
-        .child(text)
-}
-
 fn row_note(theme: &Theme, text: impl Into<SharedString>) -> Div {
     let layout = theme.layout;
     form::note(text, true, theme)
@@ -1455,10 +1433,10 @@ fn row_note(theme: &Theme, text: impl Into<SharedString>) -> Div {
         .mt(layout.space(-1.5))
 }
 
-fn millis_input(theme: &Theme, texts: &Texts, text: Text) -> impl IntoElement + use<> {
+fn millis_input(theme: &Theme, texts: &Texts) -> impl IntoElement + use<> {
     h_flex()
         .gap(theme.space(1.5))
-        .child(div().w(MILLIS_WIDTH).children(texts.get(text)))
+        .child(div().w(MILLIS_WIDTH).children(texts.get(Text::Pause)))
         .child(div().text_color(theme.muted_foreground).child("ms"))
 }
 
@@ -1658,12 +1636,7 @@ impl Render for Editor {
         };
         let profiles = self.profile_menu(&theme, cx);
         let footer = self.footer(&theme, cx);
-        let bar = window_bar(window, cx)
-            .child(bar_title("Combat profiles", cx))
-            .when_some(profiles, |bar, profiles| {
-                bar.child(bar_separator(cx)).child(profiles)
-            })
-            .child(drag_area().flex_1());
+        let bar = super::shown_tab::title_bar("Combat profiles", profiles, window, cx);
         div()
             .flex()
             .flex_col()
@@ -1737,17 +1710,6 @@ mod tests {
         path
     }
 
-    struct Host(Entity<Editor>);
-
-    impl Render for Host {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .font_family(cx.theme().font_family.clone())
-                .child(self.0.clone())
-        }
-    }
-
     fn snapshot(
         name: &str,
         prepare: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
@@ -1768,7 +1730,7 @@ mod tests {
             editor.update(cx, |editor, cx| prepare(editor, window, cx));
             let root = editor.read(cx).focus.clone();
             window.focus(&root, cx);
-            cx.new(|_| Host(editor))
+            editor
         }) {
             assert!(written.exists(), "{} was not written", written.display());
         }
