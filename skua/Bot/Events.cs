@@ -113,7 +113,7 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
                 Raise(nameof(MapChanged), map);
                 break;
             case "ct" when Subscribed(nameof(PlayerDeath)) && data["p"] is JObject players
-                && players.SelectToken($"['{bot().Player.Username.ToLower()}'].intHP")?.Value<int>() == 0:
+                && players[bot().Player.Username.ToLowerInvariant()] is JObject player && player.Value<int?>("intHP") == 0:
                 Raise(nameof(PlayerDeath));
                 break;
             case "sellItem":
@@ -168,13 +168,9 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
 
     private void Text(JArray data)
     {
-        switch (data[0].ToString())
-        {
-            case "uotls" when data.Count > 3 && data[3].ToString() == "afk:true" && Subscribed(nameof(PlayerAFK))
-                && string.Equals(data[2].ToString(), bot().Player.Username, StringComparison.OrdinalIgnoreCase):
-                Raise(nameof(PlayerAFK));
-                break;
-        }
+        if (data[0].ToString() == "uotls" && data.Count > 3 && data[3].ToString() == "afk:true" && Subscribed(nameof(PlayerAFK))
+            && string.Equals(data[2].ToString(), bot().Player.Username, StringComparison.OrdinalIgnoreCase))
+            Raise(nameof(PlayerAFK));
     }
 
     private static InventoryItem? ReadDrop(JToken row)
@@ -210,7 +206,6 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
             // A malformed stack can hide a match in a later container.
         }
 
-        // Inventory was tried first. Continue in the original order.
         if (script.TempInv.GetItem(id) is { } item)
             return (item, null);
         try
