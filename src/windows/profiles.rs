@@ -95,6 +95,7 @@ pub(crate) fn open(selected: Option<String>, cx: &mut App) {
             }
         },
         move |window, cx| {
+            crate::settings::follow_system(window);
             let editor = cx.new(|cx| Editor::new(window, cx));
             editor.update(cx, |editor, cx| {
                 if let Some(name) = &selected {
