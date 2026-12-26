@@ -155,17 +155,7 @@ async fn cmd_shift_t_skips_an_account_launching_in_another_window(cx: &mut gpui:
 
 #[gpui::test]
 async fn a_setup_rename_follows_the_opening_or_replacement_window(cx: &mut gpui::TestAppContext) {
-    let folder = crate::test_support::scratch("rename-open");
-    cx.update(|cx| {
-        mira_ui::init(cx);
-        crate::settings::init(folder.join("settings.json"), cx);
-        init(
-            folder.clone(),
-            reqwest::header::HeaderValue::from_static("test"),
-            Armies::new(folder.join("armies")),
-            cx,
-        );
-    });
+    let folder = app_folder("rename-open", cx);
     let opening = cx.update(|cx| {
         let opening = Client::open(daily(), false, Attention::Front, cx);
         Client::rename_setup(SetupId::numbered(1), "Bosses", cx);
@@ -200,20 +190,11 @@ async fn a_setup_rename_follows_the_opening_or_replacement_window(cx: &mut gpui:
 async fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(
     cx: &mut gpui::TestAppContext,
 ) {
-    let folder = std::env::temp_dir().join(format!("mira-tab-menu-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = app_folder("tab-menu", cx);
     cx.update(|cx| {
-        mira_ui::init(cx);
         bind_keys(cx);
-        crate::settings::init(folder.join("settings.json"), cx);
         crate::windows::shortcuts::apply(cx);
         crate::settings::set_sidebar(false, cx);
-        init(
-            folder.clone(),
-            reqwest::header::HeaderValue::from_static("test"),
-            Armies::new(folder.join("armies")),
-            cx,
-        );
     });
     let window = cx
         .update(|cx| Client::open(daily(), false, Attention::Front, cx))
@@ -275,19 +256,8 @@ fn holding_command_shows_tab_numbers_while_the_tab_menu_is_open(cx: &mut gpui::T
 #[gpui::test]
 async fn tools_open_for_an_open_client_and_never_open_one(cx: &mut gpui::TestAppContext) {
     use crate::windows::{LoadScript, OpenTool, Tool, init_tools};
-    let folder = std::env::temp_dir().join(format!("mira-tools-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    cx.update(|cx| {
-        mira_ui::init(cx);
-        crate::settings::init(folder.join("settings.json"), cx);
-        init(
-            folder.clone(),
-            reqwest::header::HeaderValue::from_static("test"),
-            Armies::new(folder.join("armies")),
-            cx,
-        );
-        init_tools(folder.join("scripts"), folder.join("types"), cx);
-    });
+    let folder = app_folder("tools", cx);
+    cx.update(|cx| init_tools(folder.join("scripts"), folder.join("types"), cx));
     for tool in Tool::ALL {
         cx.update(|cx| cx.dispatch_action(&OpenTool(tool)));
         cx.run_until_parked();

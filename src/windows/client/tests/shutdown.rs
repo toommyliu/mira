@@ -432,36 +432,18 @@ fn player_failure_distinguishes_panics_from_shutdown(cx: &mut gpui::TestAppConte
 fn closing_a_tab_before_its_start_began_leaves_what_the_manager_showed(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::{domain::player::Identity, scripting};
+    use crate::scripting;
 
-    let (client, cx) = client_window(cx);
-    let folder = std::env::temp_dir().join(format!("mira-unbegun-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let (client, cx, folder) = launching("unbegun", cx);
     let hunt = folder.join("hunt.ts");
     let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
     std::fs::write(&hunt, kills).unwrap();
-    cx.update(|_, cx| {
-        account_settings::init(folder.join("characters"), cx);
-        script_inputs::init(folder.join("inputs.json"), cx);
-    });
-    let main = Account {
-        name: "main".into(),
-        username: "main".into(),
-        password: "hunter2".into(),
-        server: None,
-    };
+    let main = account("main");
     let open = |cx: &mut gpui::VisualTestContext| {
         let tab = cx.update(|window, cx| cx.new(|cx| PlayerView::detached(window, cx)));
-        let player = Identity {
-            name: "main".into(),
-            guild: None,
-            level: Some(100),
-            class: None,
-        };
         tab.update(cx, |tab, cx| {
             tab.adopt(&main, Queue::default(), cx);
-            let server = None;
-            tab.signed_in(ConnectionStatus::Online { server, player }, cx);
+            tab.signed_in(online_as("main"), cx);
         });
         tab
     };
@@ -512,40 +494,23 @@ fn closing_a_tab_before_its_start_began_leaves_what_the_manager_showed(
 
 #[gpui::test]
 fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppContext) {
-    use crate::{domain::player::Identity, scripting};
+    use crate::scripting;
 
     cx.executor().allow_parking();
-    let (client, cx) = client_window(cx);
-    let folder = std::env::temp_dir().join(format!("mira-close-asks-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let (client, cx, folder) = launching("close-asks", cx);
     let (kills, forever) = (folder.join("kills.ts"), folder.join("forever.ts"));
     let inputs = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
     std::fs::write(&kills, inputs).unwrap();
     let never = "import { Effect } from \"effect\";\nexport default function* () {\n  yield* Effect.never;\n}\n";
     std::fs::write(&forever, never).unwrap();
     cx.update(|_, cx| {
-        account_settings::init(folder.join("characters"), cx);
-        script_inputs::init(folder.join("inputs.json"), cx);
-        crate::packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
+        crate::packages::init_against(String::new(), folder.clone(), folder.clone(), cx)
     });
     let open = |name: &str, cx: &mut gpui::VisualTestContext| {
         let tab = cx.update(|window, cx| cx.new(|cx| PlayerView::detached(window, cx)));
-        let account = Account {
-            name: name.into(),
-            username: name.into(),
-            password: "hunter2".into(),
-            server: None,
-        };
-        let player = Identity {
-            name: name.into(),
-            guild: None,
-            level: Some(100),
-            class: None,
-        };
         tab.update(cx, |tab, cx| {
-            tab.adopt(&account, Queue::default(), cx);
-            let server = None;
-            tab.signed_in(ConnectionStatus::Online { server, player }, cx);
+            tab.adopt(&account(name), Queue::default(), cx);
+            tab.signed_in(online_as(name), cx);
             tab.automation.update_scripts(|scripts| {
                 scripts.safe_start_stop = false;
                 scripts.restart_after_reconnect = true;
@@ -650,19 +615,8 @@ fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppCo
 
 #[gpui::test]
 async fn cmd_w_closes_an_empty_client(cx: &mut gpui::TestAppContext) {
-    let folder = std::env::temp_dir().join(format!("mira-finished-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    cx.update(|cx| {
-        mira_ui::init(cx);
-        bind_keys(cx);
-        crate::settings::init(folder.join("settings.json"), cx);
-        init(
-            folder.clone(),
-            reqwest::header::HeaderValue::from_static("test"),
-            Armies::new(folder.join("armies")),
-            cx,
-        );
-    });
+    let folder = app_folder("finished", cx);
+    cx.update(bind_keys);
     let window = cx
         .update(|cx| Client::open(daily(), false, Attention::Front, cx))
         .await
