@@ -82,6 +82,9 @@ fn sources_fixture() -> PathBuf {
     let skua_receipt = format!(
         r#"{{"repository":2,"owner":"auqw","repo":"Scripts","path":"","branch":"Skua","commit":"{commit}","tree":"{commit}","files":{{}}}}"#
     );
+    let ultras_receipt = format!(
+        r#"{{"repository":3,"owner":"l0newolf12","repo":"UltrasLW","path":"","branch":"main","commit":"{commit}","tree":"{commit}","files":{{}}}}"#
+    );
     for (file, contents) in [
         ("scripts/hunt.ts", ""),
         ("scripts/bosses/dage.ts", ""),
@@ -113,6 +116,11 @@ fn sources_fixture() -> PathBuf {
             r#"[{"name":"Free Daily Boost","description":"Claims the daily boost reward you pick.","tags":["daily","boost","free"],"path":"Dailies/FreeDailyBoost.cs"}]"#,
         ),
         ("skua/Scripts/Dailies/FreeDailyBoost.cs", ""),
+        ("skua/UltrasLW/.mira-install.json", ultras_receipt.as_str()),
+        (
+            "skua/UltrasLW/UltraDage_LW.cs",
+            "/*\nname: Ultra Dage LW\ndescription: Four-player army script for Ultra Dage.\ntags: ultra, dage, army\n*/\nclass Dage { void ScriptMain(IScriptInterface bot) {} }",
+        ),
     ] {
         crate::test_support::write(&temp.join(file), contents);
     }
@@ -243,7 +251,7 @@ fn snapshot_script_sources() {
             pick(cx, window);
         })
     };
-    let shots: [(&str, Interaction); 11] = [
+    let shots: [(&str, Interaction); 12] = [
         (
             "scripts-sources-collapsed",
             Box::new(|cx, window| {
@@ -270,6 +278,7 @@ fn snapshot_script_sources() {
         ("scripts-source-folder", select(temp.join("community"))),
         ("scripts-source-default", select(temp.join("scripts"))),
         ("scripts-source-skua", select(temp.join("skua/Scripts"))),
+        ("scripts-source-ultras", select(temp.join("skua/UltrasLW"))),
         (
             "scripts-source-default-actions",
             open_actions(temp.join("scripts")),

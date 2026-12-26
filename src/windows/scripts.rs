@@ -45,7 +45,6 @@ use super::{
     inputs_form::{self, Edited, FormState, InputsForm, reveal_item},
     log_page::LogPage,
     package_dialogs::{PackageDialogs, PackageEvent, Pending},
-    redacted,
     script::failure,
     script_form::{ROOM_NOTE, room_text, rows},
     shortcuts,
@@ -809,10 +808,10 @@ impl ScriptsWindow {
         let shown = view.script.status().shown.as_ref()?;
         // The queue may advance to a different job with the same name or path.
         let queued = next.filter(|_| shown.phase == ScriptPhase::Queued);
-        let id = self
-            .picks
-            .hasher()
-            .hash_one((tab.entity_id(), &shown.entry, shown.since, queued));
+        let id =
+            self.picks
+                .hasher()
+                .hash_one((tab.entity_id(), &shown.entry, shown.time(), queued));
         Some((id, status))
     }
 
@@ -1347,7 +1346,7 @@ impl ScriptsWindow {
     }
 
     fn open_file(&self, theme: &Theme, cx: &mut Context<Self>) -> Button {
-        let label = "Open file…";
+        let label = "Choose a file…";
         Button::new("open-file", label)
             .variant(Variant::Ghost)
             .w_full()
@@ -1687,11 +1686,12 @@ impl ScriptsWindow {
             Some(SourceState::UpdateFailed(message)) => Some(message.clone()),
             _ => None,
         };
-        let skua = self.library.as_ref().is_some_and(|library| {
-            library.sources.iter().any(|source| {
-                source.root == row.root && matches!(source.kind, SourceKind::Skua { .. })
-            })
-        });
+        let skua = row.root == self.skua
+            && self.library.as_ref().is_some_and(|library| {
+                library.sources.iter().any(|source| {
+                    source.root == row.root && matches!(source.kind, SourceKind::Skua { .. })
+                })
+            });
         let pages = skua.then(|| {
             let this = cx.weak_entity();
             let root = row.root.clone();
@@ -2392,7 +2392,7 @@ impl ScriptsWindow {
                 return body;
             }
         } else if !skua {
-            return vec![muted(theme, "Reading inputs…").into_any_element()];
+            return vec![muted(theme, "Loading inputs…").into_any_element()];
         }
         if form.is_none() && (button.is_none() || self.inspecting.is_none()) {
             if self
@@ -2406,7 +2406,7 @@ impl ScriptsWindow {
                 self.load_options(key.clone(), script.to_owned(), cx);
             }
             body.push(
-                inputs_form::status_text("loading-options", "Loading options…").into_any_element(),
+                inputs_form::status_text("loading-options", "Loading inputs…").into_any_element(),
             );
             return body;
         }
@@ -2558,7 +2558,7 @@ impl ScriptsWindow {
             let definition = form.and_then(InputsForm::definition);
             if values.is_empty() {
                 if !skua && definition.is_none() {
-                    return vec![inputs_form::no_inputs(None)];
+                    return vec![inputs_form::no_inputs(theme, None)];
                 }
                 return vec![
                     inputs_form::status_text("queue-defaults", "Defaults").into_any_element(),
@@ -2661,7 +2661,7 @@ impl ScriptsWindow {
                             if matches!(form.state, FormState::Broken { .. })
                                 && packages::is_skua_script(&queued.script) =>
                         {
-                            Some("Options unavailable".into())
+                            Some("Couldn't read inputs".into())
                         }
                         Some(form) if matches!(form.state, FormState::Broken { .. }) => {
                             Some("Can't start".into())
@@ -3353,6 +3353,7 @@ impl Render for ScriptsWindow {
             .id("scripts")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &CloseSession, window, _| window.remove_window()))
+            .on_action(cx.listener(Self::toggle_tab_menu))
             .on_action(cx.listener(|this, _: &AddToQueue, _, cx| {
                 if matches!(this.shown_page(cx), Page::Library(_)) {
                     this.add_to_queue(cx);
@@ -3445,7 +3446,7 @@ pub(super) fn progress(state: &QueueState) -> Option<SharedString> {
         QueueState::Waiting => None,
         QueueState::Underway(phase) => match phase {
             ScriptPhase::Running => Some("Running".into()),
-            ScriptPhase::NeedsInput => Some("Needs input".into()),
+            ScriptPhase::NeedsInput => Some("Waiting for you".into()),
             ScriptPhase::Stopping => Some("Stopping".into()),
             ScriptPhase::Held => Some("Waiting to restart".into()),
             ScriptPhase::Loaded
@@ -3794,13 +3795,7 @@ fn options_panel(
                         .gap(layout.space(3.0))
                         .min_h(layout.control)
                         .child(row_label("Room", rooms_editable && private))
-                        .child(div().flex_none().w(px(96.0)).map(|slot| {
-                            if redacted::on(cx) {
-                                slot.child(redacted::hidden_value(cx))
-                            } else {
-                                slot.child(room_input)
-                            }
-                        })),
+                        .child(div().flex_none().w(px(96.0)).child(room_input)),
                 )
                 .child(note(ROOM_NOTE, rooms_editable && private, &theme)),
         )

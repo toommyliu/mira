@@ -1,21 +1,22 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 use gpui::{App, Div, Global, ParentElement as _, SharedString, Styled as _, div};
 use mira_ui::{ActiveTheme as _, StyledExt as _};
 
 use crate::{
     accounts::{Account, AccountId, AccountsStore, setups::SetupId},
+    fleet::view::{FleetSnapshot, SetupView},
     redact::{self, Redactor},
     settings,
     tabs::{
         jobs::ScriptPhase,
-        presence::{Home, Presence, Summary},
+        presence::{Home, Presence, Summary, Waits},
         registry::TabPlayer,
+        script::QueuedJobSummary,
     },
 };
 
 const HIDDEN: &str = "Hidden while Redact is on";
-const HIDDEN_VALUE: &str = "Hidden";
 
 #[derive(Default)]
 struct Store {
@@ -66,19 +67,11 @@ pub(crate) fn on(cx: &App) -> bool {
 }
 
 pub(crate) fn hidden(cx: &App) -> Div {
-    muted(HIDDEN, cx)
-}
-
-pub(crate) fn hidden_value(cx: &App) -> Div {
-    muted(HIDDEN_VALUE, cx)
-}
-
-fn muted(text: &'static str, cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .text_body(theme.typography)
         .text_color(theme.muted_foreground)
-        .child(text)
+        .child(HIDDEN)
 }
 
 pub(crate) fn account_name(
@@ -91,6 +84,10 @@ pub(crate) fn account_name(
     } else {
         name.into()
     }
+}
+
+pub(crate) fn account(account: &Account, cx: &App) -> SharedString {
+    account_name(&account.id(), account.name.clone(), cx)
 }
 
 pub(crate) fn tab(tab: &impl TabPlayer, cx: &App) -> SharedString {
@@ -121,7 +118,7 @@ pub(crate) fn home(home: &Home, cx: &App) -> SharedString {
 
 fn redact_phase(phase: &mut ScriptPhase) {
     if let ScriptPhase::Failed(message) = phase {
-        *message = "Script failed".into();
+        *message = HIDDEN.into();
     }
 }
 
@@ -139,7 +136,7 @@ pub(crate) fn summary(mut summary: Summary, cx: &App) -> Summary {
             .shown
             .as_ref()
             .is_some_and(|shown| matches!(shown.phase, ScriptPhase::Failed(_)))
-            && let Some(shown) = &mut std::sync::Arc::make_mut(&mut summary.script).shown
+            && let Some(shown) = &mut Arc::make_mut(&mut summary.script).shown
         {
             redact_phase(&mut shown.phase);
         }
@@ -150,10 +147,52 @@ pub(crate) fn summary(mut summary: Summary, cx: &App) -> Summary {
 pub(crate) fn presence(presence: Presence, cx: &App) -> Presence {
     match presence {
         Presence::Open(open) => Presence::Open(summary(open, cx)),
+        Presence::Waiting(Waits::ToLogIn(open)) => {
+            Presence::Waiting(Waits::ToLogIn(summary(open, cx)))
+        }
+        Presence::Unopened(_) if on(cx) => Presence::Unopened(HIDDEN.into()),
         Presence::Closed(Some(mut last)) if on(cx) => {
             redact_phase(&mut last.shown.phase);
             Presence::Closed(Some(last))
         }
         other => other,
     }
+}
+
+pub(crate) fn fleet(fleet: &Arc<FleetSnapshot>, cx: &App) -> Arc<FleetSnapshot> {
+    if !on(cx) {
+        return fleet.clone();
+    }
+    let accounts = fleet.accounts.iter();
+    let tabs = fleet.tabs.iter().cloned();
+    let setups = fleet.setups.iter().cloned();
+    Arc::new(FleetSnapshot {
+        accounts: accounts
+            .map(|(id, shown)| (id.clone(), presence(shown.clone(), cx)))
+            .collect(),
+        tabs: tabs
+            .map(|mut tab| {
+                tab.title = named(cx, |names| names.tab(tab.id, tab.account.as_ref())).into();
+                tab.setup = None;
+                tab.status = summary(tab.status, cx);
+                let failed = |job: &QueuedJobSummary| matches!(job.phase, ScriptPhase::Failed(_));
+                if tab.queue.iter().any(failed) {
+                    let jobs = Arc::make_mut(&mut tab.queue);
+                    jobs.iter_mut().for_each(|job| redact_phase(&mut job.phase));
+                }
+                tab
+            })
+            .collect(),
+        setups: setups
+            .map(|mut view: SetupView| {
+                view.setup.name = setup(view.setup.id(), view.setup.name, cx).into();
+                view
+            })
+            .collect(),
+        accounts_revision: fleet.accounts_revision,
+        loaded: fleet.loaded.clone(),
+        timed: fleet.timed,
+        zone: fleet.zone,
+        refresh: fleet.refresh,
+    })
 }

@@ -1,17 +1,15 @@
-use std::{ops::Deref, rc::Rc};
+use std::ops::Deref;
 
 use gpui::{
     App, Context, Div, Entity, EntityId, ParentElement as _, SharedString, Styled as _,
-    Subscription, Task, Transformation, WeakEntity, Window, WindowHandle, div,
-    prelude::FluentBuilder as _, px, radians,
+    Subscription, Task, WeakEntity, Window, WindowHandle, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _,
     components::Empty,
     primitives::{
-        Button, DropdownMenu, Icon, MenuItem,
+        Button, DropdownMenu,
         button::{Size, Variant},
-        icon,
     },
     v_flex,
 };
@@ -19,7 +17,9 @@ use tokio::sync::watch;
 
 use super::{
     Client, PlayerView,
-    client::{bar_separator, bar_title, drag_area, window_bar},
+    client::{TAB_MENU_WIDTH, ToggleTabMenu, bar_separator, bar_title, drag_area, window_bar},
+    clock, redacted,
+    shortcuts::keys_for,
     single_window::{self, Spec},
 };
 use crate::automation::settings::Automation;
@@ -36,6 +36,7 @@ pub(super) struct ShownTab {
     pub(super) automation: Automation,
     pub(super) exit: crate::ruffle::PlayerExit,
     title: SharedString,
+    numbered: Option<SharedString>,
     watching: Option<Vec<Task<()>>>,
     _renamed: Subscription,
 }
@@ -61,6 +62,7 @@ impl ShownTab {
             exit: Default::default(),
             automation,
             title: title.into(),
+            numbered: None,
             watching: Some(Vec::new()),
             _renamed: Subscription::new(|| {}),
         }
@@ -69,6 +71,8 @@ impl ShownTab {
 
 pub(super) struct Followed {
     client: Entity<Client>,
+    several: bool,
+    toggle_menu: bool,
     _changes: Subscription,
 }
 
@@ -77,6 +81,18 @@ impl Followed {
         Self {
             _changes: cx.observe(&client, |tool, _, cx| tool.show(cx)),
             client,
+            several: false,
+            toggle_menu: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fake(client: Entity<Client>) -> Self {
+        Self {
+            client,
+            several: false,
+            toggle_menu: false,
+            _changes: Subscription::new(|| {}),
         }
     }
 }
@@ -104,20 +120,19 @@ pub(super) trait TabTool: gpui::Render {
 
     fn retarget(&mut self, target: ToolTarget, cx: &mut Context<Self>) {
         *self.binding().target = target;
+        cx.notify();
         self.show(cx);
     }
 
+    fn toggle_tab_menu(&mut self, _: &ToggleTabMenu, window: &mut Window, cx: &mut Context<Self>) {
+        if !mira_ui::nav::in_modal(window) {
+            self.binding().client.toggle_menu = true;
+            cx.notify();
+        }
+    }
+
     fn header(&mut self, title: &'static str, window: &Window, cx: &mut Context<Self>) -> Div {
-        let tab = self.binding();
-        header(
-            title,
-            tab.client,
-            tab.shown.as_ref(),
-            *tab.target,
-            Self::retarget,
-            window,
-            cx,
-        )
+        header(title, self.binding(), Self::retarget, window, cx)
     }
 }
 
@@ -202,16 +217,28 @@ pub(super) fn refresh<W: TabTool>(
         target,
         shown,
     } = tool.binding();
-    let found = {
+    let (several, found) = {
         let client = client.read(cx);
         let titled = client.titled_views(cx);
         let ids: Vec<EntityId> = titled.iter().map(|(view, _)| view.entity_id()).collect();
         let selected = client.active_view(cx).map(|(view, _)| view.entity_id());
         let (resolved, id) = resolve(*target, &ids, selected);
         *target = resolved;
-        id.and_then(|id| titled.into_iter().find(|(view, _)| view.entity_id() == id))
+        let found = id.and_then(|id| {
+            let index = ids.iter().position(|other| *other == id)?;
+            let (view, title) = &titled[index];
+            let numbered = titled
+                .iter()
+                .any(|(other, name)| other.entity_id() != id && name == title)
+                .then(|| super::client::numbered_title(title, index));
+            Some((view.clone(), title.clone(), numbered))
+        });
+        (ids.len() > 1, found)
     };
-    let Some((view, title)) = found else {
+    if std::mem::replace(&mut client.several, several) != several {
+        cx.notify();
+    }
+    let Some((view, title, numbered)) = found else {
         *shown = None;
         cx.notify();
         return true;
@@ -222,8 +249,9 @@ pub(super) fn refresh<W: TabTool>(
         && current.id == view.entity_id()
         && current.watching.is_some() == available
     {
-        if current.title != title {
+        if current.title != title || current.numbered != numbered {
             current.title = title;
+            current.numbered = numbered;
             cx.notify();
         }
         return false;
@@ -233,6 +261,7 @@ pub(super) fn refresh<W: TabTool>(
         id: view.entity_id(),
         view: view.downgrade(),
         title,
+        numbered,
         exit: view.read(cx).session.exit.clone(),
         watching: available.then(|| watch(&automation, cx)),
         automation,
@@ -257,70 +286,58 @@ pub(super) fn unavailable(shown: Option<&ShownTab>, hint: &'static str) -> Div {
 
 pub(super) fn header<W: 'static>(
     tool: &'static str,
-    client: &Entity<Client>,
-    shown: Option<&ShownTab>,
-    target: ToolTarget,
+    TabBinding {
+        client,
+        target,
+        shown,
+    }: TabBinding<'_>,
     retarget: fn(&mut W, ToolTarget, &mut Context<W>),
     window: &Window,
     cx: &mut Context<W>,
 ) -> Div {
-    let (mut tabs, selected): (Vec<_>, _) = {
-        let client = client.read(cx);
-        (
-            client
-                .titled_views(cx)
-                .into_iter()
-                .map(|(view, title)| (view.entity_id(), title))
-                .collect(),
-            client.active_view(cx).map(|(view, _)| view.entity_id()),
-        )
+    let toggle_menu = std::mem::take(&mut client.toggle_menu);
+    let target = *target;
+    let follows = target == ToolTarget::Selected && client.several;
+    let Some(shown) = shown else {
+        return title_bar(tool, None, window, cx);
     };
-    if tabs.len() > 1 {
-        let mut counts = std::collections::HashMap::new();
-        for (_, title) in &tabs {
-            *counts.entry(title.clone()).or_insert(0) += 1;
-        }
-        for (index, (_, title)) in tabs.iter_mut().enumerate() {
-            if counts[title] > 1 {
-                *title = format!("{title} ({})", index + 1).into();
-            }
-        }
-    }
+    let title = shown.view.upgrade().map_or_else(
+        || shown.title.clone(),
+        |view| redacted::tab(view.read(cx), cx),
+    );
+    let title = match &shown.numbered {
+        Some(numbered) if shown.title == title => numbered.clone(),
+        _ => title,
+    };
     let this = cx.weak_entity();
-    let menu = shown.map(|shown| {
-        let title = tabs
-            .iter()
-            .find(|(id, _)| *id == shown.id)
-            .map_or_else(|| shown.title.clone(), |(_, title)| title.clone());
-        tab_menu(
-            title,
-            target,
-            tabs,
-            selected,
-            move |target, _, cx| {
-                let _ = this.update(cx, |this, cx| retarget(this, target, cx));
-            },
-            cx,
-        )
-    });
-    title_bar(tool, menu, window, cx)
+    let choose = move |target: ToolTarget, cx: &mut App| {
+        this.update(cx, |this, cx| retarget(this, target, cx)).ok();
+    };
+    let source = client.downgrade();
+    let menu = tab_menu(title, follows, window, cx)
+        .items(move |_, cx| {
+            source
+                .upgrade()
+                .map(|client| client.read(cx).tab_choices(target, choose.clone(), cx))
+                .unwrap_or_default()
+        })
+        .refreshes_every(clock::TICK)
+        .toggle(toggle_menu);
+    title_bar(tool, Some(menu), window, cx)
 }
 
-fn tab_menu(
-    shown: SharedString,
-    target: ToolTarget,
-    tabs: Vec<(EntityId, SharedString)>,
-    selected: Option<EntityId>,
-    pick: impl Fn(ToolTarget, &mut Window, &mut App) + 'static,
+pub(super) fn tab_menu(
+    title: SharedString,
+    follows: bool,
+    window: &Window,
     cx: &App,
 ) -> DropdownMenu {
-    let pick = Rc::new(pick);
-    let pinned = matches!(target, ToolTarget::Pinned(_));
     let theme = cx.theme();
-    let label = if pinned {
-        format!("{shown}, pinned").into()
+    let roomy = window.viewport_size().width >= theme.layout.split_forms;
+    let label = if follows {
+        format!("{title}, following the selected tab").into()
     } else {
-        shown.clone()
+        title.clone()
     };
     DropdownMenu::new("tab-menu")
         .trigger(
@@ -328,58 +345,29 @@ fn tab_menu(
                 .variant(Variant::Ghost)
                 .size(Size::Small)
                 .shows_value()
+                .tooltip("Choose tab")
+                .when_some(keys_for(&ToggleTabMenu, cx), Button::shortcut)
                 .flex_shrink(1.0)
                 .min_w_0()
-                .when(pinned, |trigger| {
-                    trigger.start_slot(
-                        icon(Icon::Pin, theme.foreground)
-                            .size(Size::Small.icon_size())
-                            .with_transformation(Transformation::rotate(radians(
-                                std::f32::consts::FRAC_PI_4,
-                            ))),
+                .child(div().min_w_0().max_w(px(180.0)).truncate().child(title))
+                .when(follows && roomy, |trigger| {
+                    trigger.child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .child("Following"),
                     )
-                })
-                .child(
-                    div()
-                        .min_w_0()
-                        .max_w(px(180.0))
-                        .truncate()
-                        .text_color(theme.foreground)
-                        .child(shown),
-                ),
+                }),
         )
-        .items(move |_, _| {
-            let choose = |choice: ToolTarget| {
-                let pick = pick.clone();
-                move |window: &mut Window, cx: &mut App| pick(choice, window, cx)
-            };
-            let mut items = vec![
-                MenuItem::radio(
-                    "Follow selected tab",
-                    target == ToolTarget::Selected,
-                    choose(ToolTarget::Selected),
-                ),
-                MenuItem::separator(),
-                MenuItem::header("Pin to"),
-            ];
-            items.extend(tabs.iter().map(|(id, title)| {
-                let item = MenuItem::radio(
-                    title.clone(),
-                    target == ToolTarget::Pinned(*id),
-                    choose(ToolTarget::Pinned(*id)),
-                )
-                .id(("tab", *id));
-                if selected == Some(*id) {
-                    item.current("Selected tab")
-                } else {
-                    item
-                }
-            }));
-            items
-        })
+        .width(TAB_MENU_WIDTH)
 }
 
-fn title_bar(tool: &'static str, menu: Option<DropdownMenu>, window: &Window, cx: &App) -> Div {
+pub(super) fn title_bar(
+    tool: &'static str,
+    menu: Option<DropdownMenu>,
+    window: &Window,
+    cx: &App,
+) -> Div {
     window_bar(window, cx)
         .child(bar_title(tool, cx))
         .when_some(menu, |bar, menu| bar.child(bar_separator(cx)).child(menu))
@@ -401,7 +389,7 @@ pub(super) fn watch_changes<T: Send + Sync + 'static, W: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, IntoElement, Render, size};
+    use gpui::{AppContext as _, TestAppContext, VisualContext as _, VisualTestContext};
 
     use super::*;
 
@@ -431,56 +419,95 @@ mod tests {
         );
     }
 
-    struct Scene(ToolTarget, &'static str);
+    #[gpui::test]
+    fn picking_a_tab_stays_on_it_until_following_is_picked(cx: &mut TestAppContext) {
+        use crate::{
+            tabs::registry::TabWindow as _,
+            windows::environment::{self, Environment},
+        };
 
-    impl Render for Scene {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let theme = cx.theme().clone();
-            let [main, alt] = [1, 2].map(EntityId::from);
-            let tabs = vec![(main, "Artix".into()), (alt, self.1.into())];
-            let target = self.0;
-            let (tool, shown) = match target {
-                ToolTarget::Selected => ("Packets", "Artix"),
-                ToolTarget::Pinned(_) => ("Environment", self.1),
-            };
-            let menu = tab_menu(shown.into(), target, tabs, Some(main), |_, _, _| {}, cx)
-                .default_open(matches!(target, ToolTarget::Pinned(_)));
-            div()
-                .size_full()
-                .bg(theme.background)
-                .text_color(theme.foreground)
-                .font_family(theme.font_family.clone())
-                .child(title_bar(tool, Some(menu), window, cx))
-        }
-    }
-
-    #[test]
-    fn snapshot_tool_header() {
-        for (name, target, alt, width) in [
-            (
-                "tool-header-following",
-                ToolTarget::Selected,
-                "Alt 1",
-                420.0,
-            ),
-            (
-                "tool-header-pinned",
-                ToolTarget::Pinned(EntityId::from(2)),
-                "Alt 1",
-                420.0,
-            ),
-            (
-                "tool-header-narrow",
-                ToolTarget::Pinned(EntityId::from(2)),
-                "Sepulchure farm alt",
-                340.0,
-            ),
-        ] {
-            for path in mira_ui::snapshot(name, size(px(width), px(260.0)), move |_, cx| {
-                cx.new(|_| Scene(target, alt))
-            }) {
-                assert!(path.exists(), "{} was not written", path.display());
+        cx.update(mira_ui::init);
+        let (main, game) = cx.add_window_view(PlayerView::detached);
+        let (client, alt) = game.update(|window, cx| {
+            let client = Client::empty_for_tests(&std::env::temp_dir(), cx);
+            let alt = cx.new(|cx| PlayerView::detached(window, cx));
+            client.update(cx, |client, cx| {
+                client.hold(main.clone(), window, cx);
+                client.hold(alt.clone(), window, cx);
+            });
+            (client, alt)
+        });
+        let game = game.window_handle();
+        cx.update(|cx| environment::open(client.clone(), ToolTarget::Selected, cx));
+        cx.run_until_parked();
+        let handle = cx
+            .update(|cx| single_window::shown::<Environment>(cx))
+            .unwrap();
+        let environment = handle.root(cx).unwrap();
+        let mut tool = VisualTestContext::from_window(handle.into(), cx);
+        tool.simulate_accessibility_activation();
+        tool.update(|window, cx| {
+            window.activate_window();
+            crate::windows::shortcuts::apply(cx);
+        });
+        let mut after = |keys: &[&'static str]| {
+            for keys in keys {
+                tool.simulate_keystrokes(keys);
+                tool.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse(keys).unwrap(),
+                });
+                tool.run_until_parked();
             }
-        }
+            environment.update(&mut tool, |tool, _| {
+                let tab = tool.binding();
+                (*tab.target, tab.shown.as_ref().unwrap().id)
+            })
+        };
+        let (main, alt) = (main.entity_id(), alt.entity_id());
+
+        assert_eq!(
+            after(&["tab", "enter", "down", "down", "enter"]),
+            (ToolTarget::Pinned(alt), alt)
+        );
+        assert_eq!(after(&["cmd-k", "enter"]), (ToolTarget::Selected, main));
+        assert_eq!(
+            after(&["cmd-k", "down", "enter"]),
+            (ToolTarget::Pinned(main), main),
+            "a tab can be kept while the client has it selected"
+        );
+        assert_eq!(
+            after(&["cmd-k", "cmd-k", "down", "down", "enter", "escape"]),
+            (ToolTarget::Pinned(main), main),
+            "the shortcut also closes the menu"
+        );
+
+        after(&["cmd-k", "enter"]);
+        let announces = |text, tool: &mut VisualTestContext| {
+            tool.run_until_parked();
+            tool.update(|window, _| window.debug_a11y_tree_json())
+                .unwrap()
+                .contains(text)
+        };
+        assert!(announces(
+            "New tab (1), following the selected tab",
+            &mut tool
+        ));
+        tool.simulate_keystrokes("cmd-k");
+        assert!(announces("Now on New tab (1)", &mut tool));
+        assert!(announces("New tab (2)", &mut tool));
+        tool.simulate_keystrokes("escape");
+        game.update(cx, |_, window, cx| {
+            client.update(cx, |client, cx| client.close_tab(1, window, cx))
+        })
+        .unwrap();
+        assert!(!announces("New tab (1)", &mut tool));
+        assert!(
+            !announces("following the selected tab", &mut tool),
+            "one tab has nothing to follow"
+        );
+
+        tool.simulate_keystrokes("cmd-k");
+        assert!(announces("MenuItemRadio", &mut tool));
+        assert!(!announces("MenuItemCheckBox", &mut tool));
     }
 }

@@ -169,9 +169,9 @@ impl MigrationWindow {
                             cx.listener(|view, _, _, cx| view.choose(Choice::Continue, cx)),
                         ))
                         .child(
-                            Button::new("retry", "Retry")
+                            Button::new("retry", "Try again")
                                 .variant(Variant::Primary)
-                                .tooltip(crate::schedules::RECOVERY_WARNING)
+                                .when_some(crate::schedules::missed_runs(cx), Button::tooltip)
                                 .on_click(
                                     cx.listener(|view, _, _, cx| view.choose(Choice::Retry, cx)),
                                 ),

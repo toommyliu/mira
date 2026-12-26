@@ -187,10 +187,10 @@ impl InputsDialog {
             return Some("This script points to a different file. Close and reopen its inputs.");
         }
         match self.purpose {
-            Purpose::Fill => Some("Fill in its inputs before it starts."),
-            Purpose::Start => Some("Fill in its inputs to start it."),
+            Purpose::Fill => Some("Fill in its inputs before it runs."),
+            Purpose::Start => Some("Fill in its inputs to run it."),
             Purpose::Edit if self.running => {
-                Some("Edits change shared inputs for future starts. Saved presets stay unchanged.")
+                Some("Edits change the saved inputs for the next run. Presets stay the same.")
             }
             Purpose::Edit => None,
         }
@@ -248,7 +248,7 @@ impl Render for InputsDialog {
             self.running_preset
                 .as_ref()
                 .map(|name| {
-                    format!("Running “{name}”. Edits here change shared inputs for future starts.")
+                    format!("Running {name}. Edits change the saved inputs for the next run.")
                 })
                 .or_else(|| self.description().map(str::to_owned)),
             Dialog::description,
@@ -272,11 +272,12 @@ impl Render for InputsDialog {
                 .when(start, |dialog| {
                     dialog.action(
                         Button::new("script-inputs-cancel", "Cancel")
+                            .variant(Variant::Ghost)
                             .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     )
                 })
                 .action(
-                    Button::new("script-inputs-accept", if start { "Start" } else { "Done" })
+                    Button::new("script-inputs-accept", if start { "Run" } else { "Done" })
                         .variant(Variant::Primary)
                         .disabled(blocked)
                         .on_click(cx.listener(|this, _, _, cx| this.accept(cx))),
@@ -693,10 +694,10 @@ mod tests {
         };
         let (viewport, last, _) = laid_out(12, cx);
         let (_, next, _) = laid_out(13, cx);
-        let offset = viewport.bottom() - px(60.0) - last.bottom();
+        let offset = viewport.bottom() - px(8.0) - next.bottom();
         assert!(
-            next.bottom() + offset <= viewport.bottom() - px(8.0),
-            "the row after Last shows before the warning"
+            last.top() + offset >= viewport.top(),
+            "Last shows before the warning"
         );
         host.update(cx, |host, cx| {
             host.dialog.update(cx, |dialog, _| {

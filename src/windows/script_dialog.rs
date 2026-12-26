@@ -81,7 +81,9 @@ impl Content {
             accept,
         };
         let (message, title, responses) = match request {
-            DialogRequest::Alert { message, title } => (message, title, answer(None, "OK".into())),
+            DialogRequest::Alert { message, title } => {
+                (message, title, answer(None, "Continue".into()))
+            }
             DialogRequest::Confirm {
                 message,
                 title,
@@ -93,7 +95,7 @@ impl Content {
                 answer(Some(label(cancel, "Cancel")), label(confirm, "Confirm")),
             ),
             DialogRequest::Prompt { message, title, .. } => {
-                (message, title, answer(Some("Cancel".into()), "OK".into()))
+                (message, title, answer(Some("Cancel".into()), "Send".into()))
             }
             DialogRequest::Choose {
                 message,

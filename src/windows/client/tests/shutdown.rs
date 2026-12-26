@@ -234,7 +234,7 @@ fn review_player_failure(cx: &mut gpui::TestAppContext) {
         assert!(tab.seat.viewer().get("main").is_some());
         assert_eq!(
             crate::remote::sent(tab, cx)["actions"],
-            serde_json::json!(["run"])
+            serde_json::json!(["close", "run", "enqueue"])
         );
         tab.control_revision()
     });
@@ -255,7 +255,7 @@ fn review_player_failure(cx: &mut gpui::TestAppContext) {
         assert!(tab.seat.viewer().get("alt").is_none());
         let row = crate::remote::sent(tab, cx);
         assert_eq!(row["login"], "broken");
-        assert!(row.get("actions").is_none());
+        assert_eq!(row["actions"], serde_json::json!(["close"]));
         assert!(tab.control_revision() > revision);
     });
     assert!(send.is_closed());
@@ -398,7 +398,10 @@ fn player_failure_during_a_paced_login_cancels_the_retry(cx: &mut gpui::TestAppC
             crate::tabs::presence::Login::Broken(_)
         ));
         assert!(!tab.script.status().playing);
-        assert!(crate::remote::sent(tab, cx).get("actions").is_none());
+        assert_eq!(
+            crate::remote::sent(tab, cx)["actions"],
+            serde_json::json!(["close"])
+        );
     });
     std::fs::remove_dir_all(folder).unwrap();
 }
@@ -596,10 +599,7 @@ fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppCo
                 panic!("closing several tabs didn't ask");
             };
             assert_eq!(client.close_title(views, cx), "Close 3 tabs?");
-            assert_eq!(
-                description,
-                "This stops 2 running scripts and logs out all accounts in these tabs."
-            );
+            assert_eq!(description, "The games close and 2 running scripts stop.");
             client.confirm_close(window, cx);
         })
     });

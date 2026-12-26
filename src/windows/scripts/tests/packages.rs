@@ -196,8 +196,8 @@ fn dotnet_retry_resumes_automatic_skua_options(cx: &mut gpui::TestAppContext) {
     use crate::{packages::dotnet::RuntimeState, windows::dotnet::test_runtime};
     let progress = cx.update(|cx| test_runtime(RuntimeState::Failed("Offline".into()), cx));
     let (temp, _, scripts, cx) = skua_fixture(cx, "{}");
-    assert!(enabled("Retry", cx));
-    tab_to(&scripts, "Retry", cx);
+    assert!(enabled("Try again", cx));
+    tab_to(&scripts, "Try again", cx);
     press_enter(cx);
     assert!(tree(cx).to_string().contains("Checking .NET"));
     progress.send_replace(RuntimeState::Downloading {
@@ -213,7 +213,7 @@ fn dotnet_retry_resumes_automatic_skua_options(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     let screen = tree(cx).to_string();
     assert!(!screen.contains(".NET"));
-    assert!(screen.contains("Loading options"));
+    assert!(screen.contains("Loading inputs"));
     assert!(enabled("Run", cx));
     assert!(!screen.contains("Couldn't load Skua options"));
     fs::remove_dir_all(temp).unwrap();
@@ -244,6 +244,11 @@ fn skua_reloads_options_when_a_missing_core_helper_appears(cx: &mut gpui::TestAp
         assert!(scripts.launch(cx).unwrap().1.is_empty())
     });
     load(9, cx);
+    let calls = fs::read_to_string(calls).unwrap();
+    assert!(
+        !calls.contains("--packages"),
+        "a folder with its own CoreBots.cs compiles only its own files"
+    );
 }
 
 #[gpui::test]

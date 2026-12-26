@@ -147,7 +147,7 @@ fn closing_an_account_during_input_checks_cancels_only_its_manual_run(
     manager.update(cx, |manager, cx| {
         assert!(manager.presences(cx)[&id("main")].live().is_some());
         manager.run(accounts(cx, &["main", "alt2"]), hunt.clone(), cx);
-        manager.close(accounts(cx, &["main"]), cx);
+        manager.close(accounts(cx, &["main"]), HashSet::new(), cx);
     });
     cx.run_until_parked();
     assert!(cx.update(|_, cx| Client::holding(&id("main"), cx).is_none()));
@@ -207,7 +207,7 @@ fn a_manual_run_asks_before_replacing_a_paused_job_missing_inputs(cx: &mut gpui:
         let prompt = manager.confirm.as_ref().filter(|confirm| confirm.open);
         prompt.is_some_and(|confirm| matches!(confirm.ask, Ask::Run { .. }))
     }));
-    cx.update(|window, cx| manager.update(cx, |m, cx| m.confirm(window, cx)));
+    manager.update(cx, |m, cx| m.confirm(cx));
     cx.run_until_parked();
     assert_eq!(listed_in(&client, cx), [(hunt, Some(Default::default()))]);
     std::fs::remove_dir_all(dir).unwrap();
@@ -271,16 +271,18 @@ fn an_account_sent_to_two_opening_windows_runs_in_the_one_that_holds_it(
         for home in [Home::Shared, farm_home(&dir)] {
             let main = accounts(cx, &["main"]);
             let calls = calls.clone();
-            manager.act(
-                main,
+            let acted = Client::act_on(
+                main.into_iter().map(Into::into).collect(),
                 Some(home),
                 Attention::Front,
-                cx,
+                |_, _| true,
                 move |client, account, window, cx| {
                     calls.borrow_mut().push(window.window_handle().window_id());
                     client.launch(account, Attention::Front, window, cx);
                 },
+                cx,
             );
+            manager.report(acted, cx);
         }
     });
     cx.run_until_parked();
@@ -374,11 +376,7 @@ fn a_setup_renamed_while_its_window_opens_starts_in_that_window_again(
     let farm = cx.read(|cx| id_of("Warlord farm", cx));
     start_until_its_window_opens(&manager, farm, cx);
     assert_eq!(cx.update(|_, cx| Client::clients(cx).len()), 0);
-    cx.update(|window, cx| {
-        manager.update(cx, |manager, cx| {
-            manager.rename(farm, "Boss farm", window, cx)
-        })
-    });
+    cx.update(|_, cx| rename(farm, "Boss farm", cx));
     cx.run_until_parked();
     let home = Home::Setup {
         id: farm,
@@ -412,11 +410,13 @@ fn removing_a_member_or_deleting_the_setup_leaves_started_scripts_alone(
         id_of("Warlord farm", cx)
     });
     start_until_its_window_opens(&manager, farm, cx);
-    cx.update(|window, cx| {
-        manager.update(cx, |manager, cx| {
-            manager.toggle_member(farm, &accounts(cx, &["main"])[0], cx);
-            manager.delete_setup(farm, AccountsStore::read(cx).generation(), window, cx);
-        })
+    manager.update(cx, |manager, cx| {
+        change_setup(farm, cx, |setup| {
+            setup.members.retain(|id| id != &super::id("main"))
+        });
+        manager
+            .delete_setup(farm, AccountsStore::read(cx).generation(), cx)
+            .unwrap();
     });
     cx.run_until_parked();
     assert!(cx.read(|cx| AccountsStore::read(cx).setup(farm).is_none()));
@@ -447,17 +447,20 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
     };
     let deleted = cx.read(|cx| id_of("Warlord farm", cx));
     let old = start(deleted, cx);
-    let created = cx.update(|window, cx| {
-        manager.update(cx, |manager, cx| {
-            manager.delete_setup(deleted, AccountsStore::read(cx).generation(), window, cx);
-            let members = ["main", "alt2"].map(id).into();
-            let queue = vec![Step::of(dir.join("warlord.ts"))];
-            manager.create_setup(members, queue, window, cx);
-            let created = manager.editing.as_ref().unwrap().setup;
-            manager.rename(created, "Warlord farm", window, cx);
-            manager.set_launch(created, |launch| launch.new_window = true, cx);
-            created
-        })
+    let created = manager.update(cx, |manager, cx| {
+        manager
+            .delete_setup(deleted, AccountsStore::read(cx).generation(), cx)
+            .unwrap();
+        let members = ["main", "alt2"].map(id).into();
+        let queue = vec![Step::of(dir.join("warlord.ts"))];
+        let fill = |setup: &mut Setup| {
+            setup.members = members;
+            setup.queue = queue;
+            setup.launch.new_window = true;
+        };
+        AccountsStore::save_setup(None, "Warlord farm", fill, cx)
+            .unwrap()
+            .0
     });
     assert_ne!(created, deleted);
     assert_ne!(start(created, cx), old);
@@ -519,11 +522,11 @@ fn the_manager_starts_a_setup_as_the_file_holds_it_and_says_when_it_cannot(
     let setups = without["setups"].as_array_mut().unwrap();
     setups.retain(|setup| setup["name"] != "Warlord farm");
     std::fs::write(&path, without.to_string()).unwrap();
-    let gone = "This setup is no longer in the saved setups.";
+    let gone = "This setup was deleted.";
     assert_eq!(start(cx), (false, Some(gone.into())));
 
     std::fs::write(&path, "{").unwrap();
-    let unreadable = "Couldn't read the saved setups.";
+    let unreadable = "accounts.json is damaged. Restore it from a backup, then try again.";
     assert_eq!(start(cx), (false, Some(unreadable.into())));
 
     std::fs::write(&path, saved).unwrap();
@@ -537,13 +540,13 @@ fn the_manager_says_when_the_saved_setup_has_no_script(cx: &mut gpui::TestAppCon
     init_client(&dir, cx);
     let farm = cx.read(|cx| id_of("Warlord farm", cx));
     manager.update(cx, |manager, cx| {
-        manager.set_script(farm, None, cx);
+        set_script(farm, None, cx);
         manager.start_setup(farm, Conflicts::Ask, cx);
     });
     cx.run_until_parked();
     assert_eq!(
         notice(&manager, cx).as_deref(),
-        Some("This setup has no script. Choose one, then start again.")
+        Some("Add a script to this setup first.")
     );
     assert!(cx.read(|cx| Client::clients(cx).is_empty()));
     std::fs::remove_dir_all(dir).unwrap();
@@ -560,16 +563,16 @@ fn the_manager_refuses_a_script_that_is_broken_or_needs_inputs_and_says_why(
         let script = dir.join("farm.ts");
         std::fs::write(&script, source).unwrap();
         manager.update(cx, |manager, cx| {
-            manager.set_script(farm, Some(script), cx);
+            set_script(farm, Some(script), cx);
             manager.start_setup(farm, Conflicts::Ask, cx);
         });
         cx.run_until_parked();
         (cx.read(|cx| dispatched("alt2", cx)), notice(&manager, cx))
     };
 
-    let broken = "farm.ts — Check the script for errors in Scripts.";
+    let broken = "farm.ts: Mira couldn't read the script. Check it in Scripts.";
     assert_eq!(start_with(BROKEN, cx), (false, Some(broken.into())));
-    let unready = "farm.ts — Current inputs needs inputs: Kills. Open Scripts to fill them in.";
+    let unready = "farm.ts needs inputs: Kills. Open Scripts to fill them in.";
     assert_eq!(start_with(NEEDS_KILLS, cx), (false, Some(unready.into())));
     cx.update(|_, cx| {
         let kills = serde_json::json!({ "kills": 5 });
@@ -653,6 +656,43 @@ fn a_manual_start_shows_a_window_only_a_background_start_opened(cx: &mut gpui::T
         manager,
         "a window the user has seen stays where they left it"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_foreground_launch_reveals_a_hidden_window_that_took_the_account_while_opening(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("launch-while-opening", None, cx);
+    init_client(&dir, cx);
+    let opening = cx.update(|_, cx| {
+        cx.default_global::<TabRegistry>().detached = true;
+        Client::open(farm_home(&dir), false, Attention::Background, cx)
+    });
+    let farm = cx.foreground_executor().block_test(opening).unwrap();
+    manager.update(cx, |manager, cx| {
+        let main = accounts(cx, &["main"]);
+        manager.launch(main.clone(), cx);
+        farm.update(cx, |client, window, cx| {
+            client
+                .open_account(
+                    &main[0],
+                    Default::default(),
+                    None,
+                    Attention::Background,
+                    window,
+                    cx,
+                )
+                .unwrap();
+        })
+        .unwrap();
+        assert!(!TabRegistry::was_shown(farm.window_id(), cx));
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(Client::holding(&id("main"), cx), Some(farm));
+        assert!(TabRegistry::was_shown(farm.window_id(), cx));
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -744,7 +784,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
         )
     });
     manager.update(cx, |manager, cx| {
-        manager.change_setup(id_of("Daily", cx), cx, |setup| {
+        change_setup(id_of("Daily", cx), cx, |setup| {
             setup.members = vec![id("alt1")];
         });
         let first = accounts(cx, &["alt8"]);
@@ -761,7 +801,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
         let published = app.update(|cx| crate::remote::published(cx));
         let setups = &published["setups"];
         assert_eq!(setups[0]["name"], "Daily");
-        assert!(setups[0].get("waiting").is_none());
+        assert_eq!(setups[0]["waiting"], 0);
         assert_eq!(setups[1]["name"], "Warlord farm");
         setups[1].clone()
     };
@@ -769,7 +809,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     app.update(|cx| start_one(&farm, cx));
     assert_eq!(waiting(app)["waiting"], 2);
     app.update(|cx| crate::fleet::commands::stop_setup(&farm, cx));
-    assert!(waiting(app).get("waiting").is_none());
+    assert_eq!(waiting(app)["waiting"], 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1023,9 +1063,14 @@ fn asked_to_stop(
         manager.stop_setup(cx);
         match manager.confirm.as_ref().filter(|confirm| confirm.open) {
             Some(super::super::Confirming {
-                ask: Ask::Stop { targets, prompt },
+                ask: Ask::Stop {
+                    targets, prompt, ..
+                },
                 ..
-            }) => Some((targets.clone(), prompt.text(cx).1)),
+            }) => Some((
+                targets.iter().map(|seen| seen.account.id()).collect(),
+                prompt.description(cx),
+            )),
             _ => None,
         }
     })
@@ -1062,7 +1107,7 @@ fn members_count_as_waiting_while_their_setup_is_checked(cx: &mut gpui::TestAppC
     assert_eq!(farm_waiting(&manager, cx), 2);
     let (targets, _) = asked_to_stop(&manager, cx).unwrap();
     assert_eq!(targets, [id("main"), id("alt2")]);
-    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
+    manager.update(cx, |manager, cx| manager.confirm(cx));
     cx.run_until_parked();
     assert_eq!(farm_waiting(&manager, cx), 0);
     assert!(!cx.read(|cx| dispatched("main", cx) || dispatched("alt2", cx)));
@@ -1267,7 +1312,7 @@ fn a_dotnet_failure_of_a_later_step_is_named_beside_the_dotnet_notice() {
     });
     let mut failure = |queue: Vec<Step>| {
         manager.update(cx, |manager, cx| {
-            manager.change_setup(farm, cx, |setup| setup.queue = queue);
+            change_setup(farm, cx, |setup| setup.queue = queue);
             manager.start_setup(farm, Conflicts::Ask, cx);
         });
         cx.run_until_parked();
@@ -1308,8 +1353,11 @@ fn stopping_a_setup_reaches_every_member_whose_window_is_still_opening(
     assert_eq!(farm_waiting(&manager, cx), 2);
     let (targets, description) = asked_to_stop(&manager, cx).unwrap();
     assert_eq!(targets, [id("main"), id("alt2")]);
-    assert_eq!(description, "This stops 2 scripts waiting to start.");
-    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
+    assert_eq!(
+        description,
+        "This stops running and queued scripts on this setup's accounts."
+    );
+    manager.update(cx, |manager, cx| manager.confirm(cx));
     cx.run_until_parked();
     assert_eq!(asked_to_stop(&manager, cx), None);
     assert_eq!(farm_waiting(&manager, cx), 0);
@@ -1340,9 +1388,9 @@ fn stopping_a_setup_counts_running_members_and_those_whose_window_is_still_openi
     assert_eq!(targets, [id("main"), id("alt2")]);
     assert_eq!(
         description,
-        "This stops 1 running script and 1 waiting to start. The accounts stay logged in."
+        "This stops running and queued scripts on this setup's accounts. The accounts stay logged in."
     );
-    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
+    manager.update(cx, |manager, cx| manager.confirm(cx));
     cx.run_until_parked();
     assert!(!cx.read(|cx| dispatched("main", cx) || dispatched("alt2", cx)));
     std::fs::remove_dir_all(dir).unwrap();

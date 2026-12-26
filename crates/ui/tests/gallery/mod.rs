@@ -144,7 +144,7 @@ fn snapshot_toggle_group_multiple() {
     scene_after_keys(
         "toggle-group-multiple",
         420.0,
-        120.0,
+        150.0,
         &["tab", "right", "right"],
         |_, _| {
             div()
@@ -164,6 +164,7 @@ fn snapshot_toggle_group_multiple() {
                     ToggleGroup::multiple("small-days", "Days", ["Sat", "Sun"], [false, true])
                         .small(),
                 )
+                .child(ToggleGroup::new("kinds", "Show", ["All", "Accounts", "Setups"], 0).pills())
                 .into_any_element()
         },
     );
@@ -774,9 +775,6 @@ fn snapshot_attention_and_run_parts() {
                                     .part(2, Tone::Neutral)
                                     .part(1, Tone::Attention),
                                 )
-                                .child(row(Icon::FileCode, "daily.ts"))
-                                .child(row(Icon::MapPin, "Twig · yulgar · Enter"))
-                                .child(row(Icon::User, "Lv 100 · ArchPaladin"))
                                 .child(row(Icon::Server, "Twig"))
                                 .child(
                                     theme

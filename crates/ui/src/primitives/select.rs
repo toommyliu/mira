@@ -8,8 +8,8 @@ use gpui::{
 use super::{
     Align, Button, Icon, Placement, Side,
     menu::{
-        MenuItem, PopupKind, SELECT_MAX_HEIGHT, WINDOW_MARGIN, dismiss, popup_layer, popup_panel,
-        state, trigger_handlers, trigger_probe,
+        MenuItem, PopupKind, SELECT_MAX_HEIGHT, dismiss, popup_layer, popup_panel, state,
+        trigger_handlers, trigger_probe,
     },
 };
 use crate::{ActiveTheme as _, IndexHandler};
@@ -162,16 +162,8 @@ impl RenderOnce for Select {
                 .checked(selected == Some(index))
             })
             .collect();
-        let max_height = match self.placement.side {
-            Side::Bottom | Side::Top => {
-                let room = bounds
-                    .top()
-                    .max(window.viewport_size().height - bounds.bottom());
-                (room - self.placement.side_offset - WINDOW_MARGIN)
-                    .clamp(Pixels::ZERO, SELECT_MAX_HEIGHT)
-            }
-            Side::Left | Side::Right => SELECT_MAX_HEIGHT,
-        };
+        let room = self.placement.room(bounds, window.viewport_size());
+        let max_height = room.min(SELECT_MAX_HEIGHT);
         let panel = popup_panel(
             &self.id,
             items,

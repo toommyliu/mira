@@ -69,6 +69,35 @@ impl Fixture {
         self.release("a");
     }
 
+    pub(crate) fn ultras(&self, version: char) {
+        let repo =
+            r#"{"id":43,"name":"UltrasLW","owner":{"login":"l0newolf12"},"default_branch":"main"}"#;
+        self.api
+            .route("/repos/l0newolf12/UltrasLW", Reply::json(repo));
+        self.api.route("/repositories/43", Reply::json(repo));
+        let commit = version.to_string().repeat(40);
+        self.api.route(
+            "/repos/l0newolf12/UltrasLW/branches/main",
+            Reply::json(
+                json!({"commit":{"sha":commit,"commit":{"tree":{"sha":commit}}}}).to_string(),
+            ),
+        );
+        let path = self.root.join("ultras.zip");
+        let dage = format!("// {version}\nclass Dage {{ void ScriptMain(object bot) {{}} }}");
+        write_zip(
+            &path,
+            &[
+                Item::File("repo/README.md", b"UltrasLW"),
+                Item::File("repo/CoreLoneWolf.cs", b"class CoreLoneWolf {}"),
+                Item::File("repo/UltraDage_LW.cs", dage.as_bytes()),
+            ],
+        );
+        self.api.route(
+            &format!("/repos/l0newolf12/UltrasLW/zipball/{commit}"),
+            Reply::bytes(fs::read(path).unwrap()),
+        );
+    }
+
     pub(crate) fn newer_scripts(&self) {
         self.release("b");
     }
@@ -143,12 +172,6 @@ async fn existing_scripts_and_their_receipt_survive_repeated_installs(cx: &mut T
     let receipt = Receipt::read(&root).unwrap().unwrap();
     assert_eq!(receipt.branch, "Skua");
     assert_eq!(receipt.repository, 42);
-    assert!(
-        packages
-            .read_with(cx, |state, cx| state.recommended(cx))
-            .await
-            .is_empty()
-    );
     let before = fixture.requests();
     fs::write(root.join("Example.cs"), "local edits").unwrap();
     fs::write(root.join("QuestData.json"), "local cache").unwrap();
@@ -177,7 +200,7 @@ async fn installation_preserves_unmanaged_scripts(cx: &mut TestAppContext) {
     let root = fixture.root.join("skua/Scripts");
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("local.cs"), "original").unwrap();
-    let install = packages.update(cx, |state, cx| state.install(skua::locator(), cx).1);
+    let install = packages.update(cx, |state, cx| state.install(SKUA.locator(), cx).1);
     assert!(matches!(install.await, Err(Failure::Other(_))));
     assert!(fixture.requests().is_empty());
     assert_eq!(fs::read(root.join("local.cs")).unwrap(), b"original");
@@ -191,7 +214,7 @@ async fn an_edit_after_extraction_stays_in_the_installed_folder() {
     let github = GitHub::at(&fixture.api.url(), None).unwrap();
     let (bin, trash) = Bin::new(&fixture.root);
     let store = PackageStore::new(fixture.root.join("skua"), trash, Kind::Skua);
-    let installed = service::install(&github, &store, &skua::locator())
+    let installed = service::install(&github, &store, &SKUA.locator())
         .await
         .unwrap();
     let entry = installed.root.join("Example.cs");
@@ -227,7 +250,7 @@ async fn damaged_scripts_do_not_count_as_current(cx: &mut TestAppContext) {
     fixture.scripts();
     let packages = fixture.packages(cx);
     let install =
-        |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.install(skua::locator(), cx).1);
+        |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.install(SKUA.locator(), cx).1);
     let root = install(cx).await.unwrap().root;
     let receipt = fs::read(root.join(RECEIPT)).unwrap();
     fs::remove_file(root.join("CoreBots.cs")).unwrap();
@@ -290,7 +313,7 @@ async fn a_new_collection_does_not_inherit_the_previous_folders_status(cx: &mut 
     fixture.scripts();
     let packages = fixture.packages(cx);
     let install =
-        |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.install(skua::locator(), cx).1);
+        |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.install(SKUA.locator(), cx).1);
     let root = install(cx).await.unwrap().root;
     fs::remove_file(root.join(RECEIPT)).unwrap();
     let check = |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.check(false, cx));
@@ -316,7 +339,7 @@ async fn only_a_recognized_receipt_at_scripts_counts_as_installed(cx: &mut TestA
     fixture.scripts();
     let packages = fixture.packages(cx);
     let install =
-        |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.install(skua::locator(), cx).1);
+        |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.install(SKUA.locator(), cx).1);
     let root = install(cx).await.unwrap().root;
     let backup = root.with_file_name("Backup");
     fs::rename(&root, &backup).unwrap();
@@ -365,7 +388,7 @@ async fn a_redirected_store_reports_how_to_restore_the_scripts(cx: &mut TestAppC
     fixture.scripts();
     let packages = fixture.packages(cx);
     let install =
-        |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.install(skua::locator(), cx).1);
+        |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.install(SKUA.locator(), cx).1);
     let root = install(cx).await.unwrap().root;
     fixture.newer_scripts();
     assert_eq!(
@@ -396,18 +419,15 @@ async fn a_redirected_store_reports_how_to_restore_the_scripts(cx: &mut TestAppC
     packages.read_with(cx, |p, _| {
         assert!(matches!(p.status(&root), Some(PackageStatus::Failed(_))))
     });
-    let checked = packages
-        .update(cx, |p, cx| p.check(false, cx))
-        .await
-        .unwrap();
-    assert_eq!(
-        checked,
-        Checked {
-            failed: 1,
-            available: 0
-        }
-    );
+    let check = |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.check(false, cx));
+    let failed = Checked {
+        failed: 1,
+        available: 0,
+    };
+    assert_eq!(check(cx).await, Ok(failed));
     assert!(moved.join("Scripts/CoreBots.cs").exists());
+    fs::rename(moved.join("Scripts"), moved.join("Elsewhere")).unwrap();
+    assert_eq!(check(cx).await, Ok(failed));
     assert_eq!(fixture.requests().len(), 5);
 }
 
@@ -452,7 +472,7 @@ async fn unreadable_tracked_files_require_confirmation_and_are_kept_in_trash(
     fixture.scripts();
     let packages = fixture.packages(cx);
     let root = packages
-        .update(cx, |p, cx| p.install(skua::locator(), cx).1)
+        .update(cx, |p, cx| p.install(SKUA.locator(), cx).1)
         .await
         .unwrap()
         .root;
@@ -489,7 +509,7 @@ async fn unreadable_script_folders_are_preserved_until_replacement_is_confirmed(
         fixture.scripts();
         let packages = fixture.packages(cx);
         let root = packages
-            .update(cx, |p, cx| p.install(skua::locator(), cx).1)
+            .update(cx, |p, cx| p.install(SKUA.locator(), cx).1)
             .await
             .unwrap()
             .root;
@@ -537,7 +557,7 @@ async fn skua_updates_and_removal_wait_for_the_last_run(cx: &mut TestAppContext)
     fixture.scripts();
     let packages = fixture.packages(cx);
     let root = packages
-        .update(cx, |p, cx| p.install(skua::locator(), cx).1)
+        .update(cx, |p, cx| p.install(SKUA.locator(), cx).1)
         .await
         .unwrap()
         .root;
@@ -588,4 +608,104 @@ async fn skua_updates_and_removal_wait_for_the_last_run(cx: &mut TestAppContext)
     );
     remove(cx).await.unwrap();
     assert!(!root.exists());
+}
+
+fn ultras() -> Locator {
+    Locator::parse("https://github.com/l0newolf12/UltrasLW").unwrap()
+}
+
+#[gpui::test]
+async fn ultras_are_recommended_and_installable_only_beside_skua(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    fixture.ultras('c');
+    let packages = fixture.packages(cx);
+    let install = |locator: Locator, cx: &mut TestAppContext| {
+        packages.update(cx, |p, cx| p.install(locator, cx).1)
+    };
+    let recommended = async |cx: &mut TestAppContext| -> Vec<String> {
+        let listed = packages.read_with(cx, |p, cx| p.recommended(cx)).await;
+        listed.into_iter().map(|choice| choice.name).collect()
+    };
+    assert_eq!(recommended(cx).await, ["Skua"]);
+    let refused = install(ultras(), cx).await.unwrap_err().to_string();
+    assert!(refused.contains("Install Skua first"), "{refused}");
+    assert!(fixture.requests().is_empty());
+    assert!(!fixture.root.join("skua/UltrasLW").exists());
+
+    install(SKUA.locator(), cx).await.unwrap();
+    assert_eq!(recommended(cx).await, ["UltrasLW"]);
+    let installed = install(ultras(), cx).await.unwrap();
+    assert_eq!(installed.name, "UltrasLW");
+    assert!(recommended(cx).await.is_empty());
+    assert_eq!(
+        install(ultras(), cx).await,
+        Err(Failure::AlreadyInstalled(installed.root))
+    );
+}
+
+#[gpui::test]
+async fn ultras_and_skua_update_and_uninstall_independently(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.scripts();
+    fixture.ultras('c');
+    let packages = fixture.packages(cx);
+    let install = |locator: Locator, cx: &mut TestAppContext| {
+        packages.update(cx, |p, cx| p.install(locator, cx).1)
+    };
+    let update = |root: &Path, cx: &mut TestAppContext| {
+        packages.update(cx, |p, cx| p.update(root.to_owned(), false, cx))
+    };
+    let check = |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.check(false, cx));
+    let scripts = install(SKUA.locator(), cx).await.unwrap().root;
+    let receipt = fs::read(scripts.join(RECEIPT)).unwrap();
+    let ultras = install(ultras(), cx).await.unwrap().root;
+    assert_eq!(ultras, fixture.root.join("skua/UltrasLW"));
+    assert!(ultras.join("CoreLoneWolf.cs").is_file());
+    assert_eq!(Receipt::read(&ultras).unwrap().unwrap().repository, 43);
+    assert_eq!(fs::read(scripts.join(RECEIPT)).unwrap(), receipt);
+    assert!(!scripts.join("UltrasLW").exists());
+    let none = Checked::default();
+    assert_eq!(check(cx).await, Ok(none));
+
+    fixture.newer_scripts();
+    assert_eq!(update(&scripts, cx).await, Ok(PackageUpdated::Replaced));
+    let dage = ultras.join("UltraDage_LW.cs");
+    assert!(fs::read_to_string(&dage).unwrap().starts_with("// c"));
+
+    fixture.ultras('d');
+    assert_eq!(
+        check(cx).await,
+        Ok(Checked {
+            available: 1,
+            ..none
+        })
+    );
+    packages.read_with(cx, |p, _| {
+        assert_eq!(p.status(&scripts), Some(&PackageStatus::Current));
+        assert!(matches!(
+            p.status(&ultras),
+            Some(PackageStatus::Available(_))
+        ));
+    });
+    fs::write(&dage, "my edits").unwrap();
+    let Ok(PackageUpdated::Edited(edits)) = update(&ultras, cx).await else {
+        panic!("expected an edit confirmation");
+    };
+    assert_eq!(edits.changed[0].as_str(), "UltraDage_LW.cs");
+    packages
+        .update(cx, |p, cx| p.update(ultras.clone(), true, cx))
+        .await
+        .unwrap();
+    assert!(fs::read_to_string(&dage).unwrap().starts_with("// d"));
+
+    packages
+        .update(cx, |p, cx| p.uninstall(ultras.clone(), cx))
+        .await
+        .unwrap();
+    assert!(!ultras.exists());
+    assert!(scripts.join("CoreBots.cs").is_file());
+    fs::create_dir(&ultras).unwrap();
+    fs::write(ultras.join("mine.cs"), "").unwrap();
+    assert_eq!(check(cx).await, Ok(none));
 }

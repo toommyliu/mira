@@ -67,7 +67,6 @@ pub(super) fn footer(cx: &App) -> impl IntoElement {
             let button = Button::icon("check-updates", Icon::RefreshCw, "Check for updates")
                 .variant(Variant::Ghost)
                 .size(Size::Small)
-                .icon_size(px(14.0))
                 .busy(matches!(state, UpdateState::Checking))
                 .disabled(matches!(state, UpdateState::Unavailable(_)))
                 .on_click(|_, _, cx| UpdateController::check(true, cx).detach());
@@ -237,7 +236,6 @@ pub(super) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
     let button = button
         .variant(Variant::Ghost)
         .size(Size::Small)
-        .icon_size(px(14.0))
         .hide_tooltip();
     let dot = dot(cx).or_else(|| ready_badge(cx));
     let button = match state {
@@ -311,7 +309,9 @@ impl RenderOnce for Restart {
                 .alert()
                 .description(crate::updates::dialog_warning(cx))
                 .action(
-                    Button::new("restart-cancel", "Cancel").on_click(move |_, _, cx| cancel(cx)),
+                    Button::new("restart-cancel", "Cancel")
+                        .variant(Variant::Ghost)
+                        .on_click(move |_, _, cx| cancel(cx)),
                 )
                 .action(
                     Button::new("restart-accept", "Restart")

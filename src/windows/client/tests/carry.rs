@@ -931,8 +931,8 @@ fn snapshot_tabs_held_over_another_sidebar() {
 
 fn held_card(count: usize, cx: &mut App) -> Entity<Card> {
     use crate::{
-        tabs::presence::{Login, ScriptState, Summary},
-        windows::account_card::glance,
+        tabs::presence::{Login, Presence, ScriptState, Summary},
+        windows::glance::Glance,
     };
     let running = ScriptState::test("Daily quests", ScriptPhase::Running, Some(Instant::now()));
     let summary = Summary::test(Login::Online, Some(running));
@@ -941,7 +941,7 @@ fn held_card(count: usize, cx: &mut App) -> Entity<Card> {
             number: 1,
             view: cx.entity_id(),
             title: "Artix".into(),
-            glance: glance(&summary, None, Instant::now()),
+            glance: Glance::of(&Presence::Open(summary), None, Instant::now()),
             unseen: false,
             hint: None,
         },

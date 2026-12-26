@@ -1,19 +1,21 @@
 import solid from "@solidjs/vite-plugin";
-import { defineConfig } from "vite";
+import { type Plugin, defineConfig } from "vite";
 
-const mira = "http://127.0.0.1:47613";
+const applyThemeBeforePaint: Plugin = {
+  name: "apply-theme-before-paint",
+  apply: "build",
+  transformIndexHtml: {
+    order: "post",
+    handler: (html) => html.replace("<script ", '<script blocking="render" '),
+  },
+};
 
 export default defineConfig({
-  plugins: [solid()],
+  plugins: [solid(), applyThemeBeforePaint],
   optimizeDeps: { exclude: ["@ui-sdk/core"] },
   build: {
     target: "es2022",
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
-  },
-  server: {
-    proxy: {
-      "/api": { target: mira, changeOrigin: true, headers: { origin: mira } },
-    },
   },
 });

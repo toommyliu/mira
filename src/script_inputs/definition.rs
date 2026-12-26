@@ -22,16 +22,18 @@ pub(crate) enum Supplied {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Definition(Vec<InputField>);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub(crate) struct InputField {
     pub(crate) key: String,
     pub(crate) group: Option<String>,
     pub(crate) label: String,
     pub(crate) description: Option<String>,
+    #[serde(flatten)]
     pub(crate) kind: InputKind,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum InputKind {
     Text {
         required: bool,
@@ -308,7 +310,7 @@ pub(crate) fn resolve(
             .resolve(values)
             .map_err(|problems| describe(display, &problems)),
         Supplied::StoreUnreadable => Err(format!(
-            "{display} didn't start: saved script inputs couldn't be read. Open Scripts to recover them."
+            "{display} didn't start because Mira can't open your saved script inputs. Open Scripts to fix this."
         )),
     }
 }
