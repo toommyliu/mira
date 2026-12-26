@@ -523,13 +523,30 @@ fn invite_on(origin: SharedString, issued: u64, cx: &App) -> Option<Invite> {
     let grant = devices(cx)?.grant(&origin, issued);
     let lifetime = Duration::from_secs(devices::GRANT_LIFETIME);
     let expires = cx.background_executor().now() + lifetime;
+    let remaining =
+        move || Duration::from_secs((issued + devices::GRANT_LIFETIME).saturating_sub(now()));
+    let wake = cx.on_system_wake(expiry_timer(expires, remaining, cx));
+    Some(Invite {
+        link: format!("{origin}/pair#{grant}").into(),
+        origin,
+        grant,
+        expires,
+        _wake: wake,
+    })
+}
+
+fn expiry_timer<F: Fn() -> Duration + Clone + 'static>(
+    expires: Instant,
+    remaining: F,
+    cx: &App,
+) -> impl FnMut(&mut App) + use<F> {
     // The executor clock stops while the Mac sleeps. Re-arm the timer for
     // the time left on the link when the Mac wakes.
     let schedule = move |cx: &App| {
+        let remaining = remaining.clone();
         cx.spawn(async move |cx| {
             loop {
-                let left = (issued + devices::GRANT_LIFETIME).saturating_sub(now());
-                let delay = Duration::from_secs(left)
+                let delay = remaining()
                     .min(expires.saturating_duration_since(cx.background_executor().now()));
                 if delay.is_zero() {
                     break;
@@ -540,18 +557,11 @@ fn invite_on(origin: SharedString, issued: u64, cx: &App) -> Option<Invite> {
         })
     };
     let mut timer = schedule(cx);
-    let wake = cx.on_system_wake(move |cx| {
+    move |cx| {
         if !timer.is_ready() {
             timer = schedule(cx);
         }
-    });
-    Some(Invite {
-        link: format!("{origin}/pair#{grant}").into(),
-        origin,
-        grant,
-        expires,
-        _wake: wake,
-    })
+    }
 }
 
 pub(crate) fn waiting(invite: &Invite, cx: &App) -> bool {
@@ -768,6 +778,36 @@ mod tests {
         let local = cx.update(|cx| invite(cx)).unwrap();
         cx.update(|cx| fail(Problem::Stopped(String::new()), cx));
         assert!(cx.update(|cx| waiting(&local, cx)));
+    }
+
+    #[gpui::test]
+    fn waking_after_pairing_expires_notifies_settings_without_advancing_the_executor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = crate::test_support::scratch("remote-link-wake");
+        cx.update(|cx| fake(&folder, &[], Some(Reach::Off), None, cx));
+        let lifetime = Duration::from_secs(devices::GRANT_LIFETIME);
+        let remaining = Rc::new(Cell::new(lifetime));
+        let notified = Rc::new(Cell::new(false));
+        let _settings = cx.update(|cx| {
+            let notified = notified.clone();
+            cx.observe_global::<RemoteService>(move |_| notified.set(true))
+        });
+        let mut wake = cx.update(|cx| {
+            let remaining = remaining.clone();
+            expiry_timer(
+                cx.background_executor().now() + lifetime,
+                move || remaining.get(),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(!notified.get());
+
+        remaining.set(Duration::ZERO);
+        cx.update(&mut wake);
+        cx.run_until_parked();
+        assert!(notified.get());
     }
 
     #[gpui::test]
