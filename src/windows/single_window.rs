@@ -72,6 +72,9 @@ pub(crate) fn open<V: 'static + Render>(
                 root,
             } = spec;
             let options = WindowOptions {
+                // AccessKit starts unfocused. Let GPUI install the adapter before
+                // macOS delivers the first key-window notification.
+                focus: false,
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
                 window_min_size: Some(min_size),
                 titlebar: Some(TitlebarOptions {
@@ -92,6 +95,7 @@ pub(crate) fn open<V: 'static + Render>(
                     cx.on_focus_lost(window, move |_, window, cx| window.focus(&root, cx))
                         .detach();
                 });
+                window.activate_window();
                 view
             });
             let opening = cx

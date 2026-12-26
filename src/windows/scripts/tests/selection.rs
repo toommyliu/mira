@@ -394,3 +394,171 @@ fn arrowing_through_sources_keeps_the_selected_one_in_view(cx: &mut gpui::TestAp
     );
     fs::remove_dir_all(temp).unwrap();
 }
+
+#[gpui::test]
+fn computer_use_run_targets_the_original_tab_and_script(cx: &mut gpui::TestAppContext) {
+    use gpui::accesskit::{Action, ActionRequest, NodeId, TreeId};
+
+    let temp = tempfile::tempdir().unwrap();
+    let script = |folder: &str| temp.path().join("scripts").join(folder).join("Daily.ts");
+    let farming = script("Farming");
+    let testing = script("Testing");
+    for file in [&farming, &testing] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            file,
+            "export const meta = { name: 'Daily' }; export default function* () {}",
+        )
+        .unwrap();
+    }
+    let (scripts, cx) = open_skua(temp.path(), &testing, cx);
+    let (client, search) = scripts.update(cx, |scripts, cx| {
+        scripts.launches = Some(vec![]);
+        ((*scripts.client).clone(), scripts.search.focus_handle(cx))
+    });
+    let first = client.read_with(cx, |client, _| client.views()[0].entity_id());
+    let second = cx.update(|window, cx| {
+        let tab = cx.new(|cx| PlayerView::detached(window, cx));
+        client.update(cx, |client, cx| client.hold(tab.clone(), window, cx));
+        window.focus(&search, cx);
+        tab
+    });
+    scripts.update(cx, |scripts, cx| {
+        scripts.retarget(ToolTarget::Pinned(second.entity_id()), cx)
+    });
+    cx.simulate_input("Daily");
+    cx.run_until_parked();
+    let node_id = |cx: &mut gpui::VisualTestContext, label: &str| {
+        let dump = tree(cx);
+        let mut matches = dump["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|node| node["aria"]["label"] == label);
+        let node = matches.next().unwrap_or_else(|| panic!("missing {label}"));
+        assert!(matches.next().is_none());
+        NodeId(node["accesskit_id"].as_str().unwrap().parse().unwrap())
+    };
+    let action = |cx: &mut gpui::VisualTestContext, label: &str| {
+        assert!(enabled(label, cx), "{label} disabled");
+        ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: node_id(cx, label),
+            data: None,
+        }
+    };
+    let press = |cx: &mut gpui::VisualTestContext, request| {
+        cx.update(|window, cx| window.simulate_a11y_action(request, cx));
+    };
+    let old_script = action(cx, "Run");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    cx.run_until_parked();
+    scripts.read_with(cx, |scripts, cx| {
+        assert_eq!(scripts.target(cx).unwrap().path, testing);
+        assert!(scripts.launches.as_ref().unwrap().is_empty());
+        assert!(scripts.queue(cx).is_empty());
+    });
+    let row = action(cx, "Daily, Farming");
+    press(cx, row);
+    press(cx, old_script);
+    cx.run_until_parked();
+    scripts.read_with(cx, |scripts, cx| {
+        assert_eq!(scripts.target(cx).unwrap().path, farming);
+        assert!(scripts.launches.as_ref().unwrap().is_empty());
+        assert!(scripts.queue(cx).is_empty());
+    });
+    let queued = |entry: &Path, cx: &mut gpui::VisualTestContext| {
+        for tab in client.read_with(cx, |client, _| client.views()) {
+            tab.update(cx, |tab, cx| {
+                tab.script
+                    .jobs
+                    .publish_as(crate::tabs::jobs::ScriptStatus::showing(
+                        entry,
+                        ScriptPhase::Queued,
+                        None,
+                    ));
+                cx.notify();
+            });
+        }
+        scripts.update(cx, |_, cx| cx.notify());
+    };
+    queued(&farming, cx);
+    cx.run_until_parked();
+    let search_node = node_id(cx, "Search scripts");
+    let old_stop = action(cx, "Stop Daily");
+    let old_tab = action(cx, "Run");
+    let old_queue = action(cx, "Add to queue");
+    second.update(cx, |_, cx| cx.emit(crate::tabs::script::TabRequest::Close));
+    press(cx, old_tab);
+    press(cx, old_queue);
+    press(cx, old_stop.clone());
+    cx.run_until_parked();
+    scripts.read_with(cx, |scripts, cx| {
+        assert_eq!(scripts.view().unwrap().entity_id(), first);
+        assert!(scripts.launches.as_ref().unwrap().is_empty());
+        assert!(scripts.queue(cx).is_empty());
+    });
+    assert_eq!(node_id(cx, "Search scripts"), search_node);
+    let stop_farming = action(cx, "Stop Daily");
+    assert_ne!(stop_farming.target_node, old_stop.target_node);
+    queued(&testing, cx);
+    press(cx, stop_farming.clone());
+    cx.run_until_parked();
+    assert_ne!(
+        action(cx, "Stop Daily").target_node,
+        stop_farming.target_node
+    );
+    let run = action(cx, "Run");
+    press(cx, run);
+    scripts.read_with(cx, |scripts, _| {
+        assert_eq!(scripts.launches.as_ref().unwrap(), &[(first, farming)]);
+    });
+}
+
+#[gpui::test]
+fn computer_use_open_file_survives_return_with_overlapping_sources(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("scripts/Farming");
+    let daily = folder.join("Daily.ts");
+    let opened = dir.path().join("other.ts");
+    fs::create_dir_all(&folder).unwrap();
+    for file in [&daily, &opened] {
+        fs::write(file, "export default function* () {}").unwrap();
+    }
+    let (scripts, cx) = open_skua(dir.path(), &daily, cx);
+    let search = scripts.update(cx, |scripts, cx| {
+        crate::settings::add_script_folder(folder, cx);
+        scripts.rescan(cx);
+        scripts.search.focus_handle(cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        tree(cx)["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|node| node["aria"]["role"] == "ListBoxOption"
+                && node["aria"]["label"]
+                    .as_str()
+                    .is_some_and(|name| name.contains("Daily")))
+            .count(),
+        2
+    );
+    scripts.update(cx, |s, cx| {
+        s.chosen = Some((None, opened.clone()));
+        s.launches = Some(vec![]);
+        cx.notify();
+    });
+    cx.update(|window, cx| window.focus(&search, cx));
+    cx.simulate_keystrokes("enter enter");
+    scripts.read_with(cx, |scripts, cx| {
+        assert_eq!(scripts.target(cx).unwrap().path, opened);
+        assert!(scripts.launches.as_ref().unwrap().is_empty());
+    });
+}

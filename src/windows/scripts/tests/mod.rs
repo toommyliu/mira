@@ -306,7 +306,8 @@ fn enabled(label: &str, cx: &mut gpui::VisualTestContext) -> bool {
         .values()
         .find(|node| node["aria"]["label"] == label)
         .unwrap_or_else(|| panic!("{label} was missing"))["aria"]["on_action"]
-        .is_array()
+        .as_array()
+        .is_some_and(|actions| actions.iter().any(|action| action == "Click"))
 }
 
 fn focused_label(cx: &mut gpui::VisualTestContext) -> Option<String> {
