@@ -58,6 +58,20 @@ public class ProtocolTests
                     {
                         switch (bot.Config.Get<string>("Note"))
                         {
+                            case "stop":
+                                var (replied, warned) = ((ManualResetEventSlim, ManualResetEventSlim))
+                                    AppContext.GetData(bot.Manager.CompiledScript);
+                                var token = ((IScriptManager)bot.Manager).ScriptCts!.Token;
+                                token.Register(() =>
+                                {
+                                    bot.Log("stopping");
+                                    if (!replied.Wait(TimeSpan.FromSeconds(5)))
+                                        throw new TimeoutException("The other script never got its reply.");
+                                    throw new InvalidOperationException("Stop callback failed.");
+                                });
+                                bot.Log("ready");
+                                warned.Wait(TimeSpan.FromSeconds(10));
+                                return;
                             case "large request": bot.ShowMessageBox(new string('x', 16 << 20), "Trip", true); break;
                             case "large log": bot.Log(new string('x', 16 << 20)); break;
                             case "large error": throw new Exception("Missing item: " + new string('x', 16 << 20));
@@ -158,16 +172,21 @@ public class ProtocolTests
             return id;
         }
 
+        using var replied = new ManualResetEventSlim();
+        using var warned = new ManualResetEventSlim();
+        var assembly = start["assembly"]!.ToString();
+        AppContext.SetData(assembly, (replied, warned));
         try
         {
             Check(Frame("ready"), Read());
             Send(start);
             Check(Frame("events"), Read());
 
-            // Keep the first run waiting for its subscription while a second run fails.
+            // Keep the first run waiting for its subscription while a second run fails or stops.
             var loud = start.DeepClone().AsObject();
             loud["run"] = 8;
-            foreach (var note in new[] { "large request", "large log", "large error" })
+            JsonObject? first = null;
+            foreach (var note in new[] { "large request", "large log", "large error", "stop" })
             {
                 loud["options"]!["Note"] = note;
                 Send(loud);
@@ -175,15 +194,43 @@ public class ProtocolTests
                 while (true)
                 {
                     frame = Read();
+                    if (frame["run"]!.GetValue<long>() == 7)
+                    {
+                        Assert.Equal("stop", note);
+                        Assert.Equal("call", frame["type"]!.ToString());
+                        first = frame;
+                        replied.Set();
+                        continue;
+                    }
                     Assert.Equal(8, frame["run"]!.GetValue<long>());
                     if (frame["type"]!.ToString() == "ended")
                         break;
+                    if (frame["type"]!.ToString() == "log")
+                    {
+                        var text = frame["text"]!.ToString();
+                        if (text == "ready")
+                            Send(new JsonObject { ["type"] = "stop", ["run"] = 8 });
+                        else if (text == "stopping")
+                            Send(Frame("subscribed"));
+                        else
+                        {
+                            Assert.Equal("warn", frame["level"]!.ToString());
+                            Assert.Contains("Stop callback failed.", text);
+                            warned.Set();
+                        }
+                    }
                     if (frame["type"]!.ToString() == "call" && frame["request"]!["op"]!.ToString() != "next")
                     {
                         var reply = Frame("subscribed", frame["id"]!.GetValue<long>());
                         reply["run"] = 8;
                         Send(reply);
                     }
+                }
+                if (note == "stop")
+                {
+                    Assert.True(warned.IsSet);
+                    Assert.Equal("stopped", frame["outcome"]!["kind"]!.ToString());
+                    continue;
                 }
                 Assert.Equal("failed", frame["outcome"]!["kind"]!.ToString());
                 var message = frame["outcome"]!["message"]!.ToString();
@@ -192,8 +239,7 @@ public class ProtocolTests
                     Assert.Contains("Missing item", message);
             }
 
-            Send(Frame("subscribed"));
-            var first = Read();
+            Assert.NotNull(first);
             while (first["request"]?["domain"]?.ToString() is "dropRegistry" or "questRegistry" or "boostRegistry")
             {
                 Send(Frame("subscribed", first["id"]!.GetValue<long>()));
@@ -228,6 +274,9 @@ public class ProtocolTests
         }
         finally
         {
+            AppContext.SetData(assembly, null);
+            replied.Set();
+            warned.Set();
             client.Shutdown(SocketShutdown.Both);
             await worker.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         }

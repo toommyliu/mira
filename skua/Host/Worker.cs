@@ -106,12 +106,12 @@ static partial class Worker
                         replied.Reply(frame);
                         break;
                     case "stop" when runs.TryGetValue(run, out var stopped):
-                        stopped.Stop();
+                        _ = stopped.StopAsync();
                         break;
                 }
             }
             foreach (var run in runs.Values)
-                run.Stop();
+                _ = run.StopAsync();
             SpinWait.SpinUntil(() => runs.IsEmpty, Closing);
         }
 
@@ -205,7 +205,20 @@ static partial class Worker
 
         public void Begin() => new Thread(Body) { Name = $"mira-skua-run-{Id}", IsBackground = true }.Start();
 
-        public void Stop() => stopping.Cancel();
+        public async Task StopAsync()
+        {
+            // Script callbacks can block. The reader must keep serving other tabs.
+            try
+            {
+                await stopping.CancelAsync();
+            }
+            catch (AggregateException error)
+            {
+                var cause = error.GetBaseException();
+                if (cause is not OperationCanceledException)
+                    Log("warn", $"The script's cancellation handler failed: {cause.Message}");
+            }
+        }
 
         private void Body()
         {
