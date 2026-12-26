@@ -1230,7 +1230,7 @@ mod tests {
             json!({
                 "map": map, "area": format!("{map}-1234"), "cell": cell, "pad": pad, "label": cell,
                 "strUsername": "player1", "intLevel": "40", "strClassName": " Mage ",
-                "guildName": "Guild One"
+                "guild": { "Name": "Guild One" }
             })
         };
         let place = Rc::new(RefCell::new(at("battleon", "Enter", "Spawn")));
@@ -1327,7 +1327,7 @@ mod tests {
 
                 *place.borrow_mut() = at("house", "Enter", "Spawn");
                 place.borrow_mut()["house"] = json!("Player Two");
-                place.borrow_mut()["guildName"] = json!(null);
+                place.borrow_mut()["guild"] = json!(null);
                 publish(json!({ "type": "json", "dataObj": { "cmd": "moveToArea", "strMapName": "house" } }))
                     .await;
                 {
