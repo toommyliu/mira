@@ -18,7 +18,7 @@ use crate::{
     tabs::{
         dialogs::{DialogQueue, DialogQueueChanged},
         inspector,
-        jobs::{JobEvent, ScriptPhase, Tab},
+        jobs::{JobEvent, ScriptPhase, ScriptTimestamp, Tab},
         script::{Finished, Purpose, Script, ScriptHost},
         script_log::ScriptLog,
     },
@@ -182,7 +182,7 @@ impl ScriptHost for PlayerView {
 
     fn tab(&self) -> Tab {
         Tab {
-            now: std::time::Instant::now(),
+            now: ScriptTimestamp::now(),
             online: self.online(),
             safe: self.automation.scripts().safe_start_stop,
         }

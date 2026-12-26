@@ -47,7 +47,7 @@ const TIMER_OWNERS = new Set([
 function tokenize(source: string): string[] {
   const tokens: string[] = [];
   const lex =
-    /\/\/[^\n]*|\/\*|[bc]?r(#*)"|[bc]?"(?:\\[\s\S]|[^"\\])*"|b?'(?:\\(?:x\w\w|u\{[\da-f_]+\}|.)|[^'\\\n])'|(?:r#)?\w+|::|\S/gu;
+    /\/\/[^\n]*|\/\*|[bc]?r(#*)"|[bc]?"(?:\\[\s\S]|[^"\\])*"|b?'(?:\\(?:x\w\w|u\{[\da-f_]+\}|.)|[^'\\\n])'|(?:r#)?\w+|::|=>|->|\S/gu;
   for (let match; (match = lex.exec(source));) {
     const token = match[0];
     if (token === "/*") {
@@ -161,16 +161,35 @@ function parse(source: string, scope: string[]) {
     return false;
   }
 
-  function scan(scope: string[], inherited: boolean, end?: string, packetImpl = false, owner = "") {
+  type Block = "match" | "packet";
+  function scan(scope: string[], inherited: boolean, end?: string, owner = "", block?: Block) {
     let fn = owner;
     let test = inherited;
-    let nextBlockIsPacket = false;
+    let angles = 0;
+    let context: "type" | "expression" | "item" = "type";
+    let nextBlock: Block | undefined;
     let format: string | undefined;
     let command: string | undefined;
     while (i < tokens.length) {
       if (end && take(end)) break;
+      if (test && !inherited && end) {
+        const token = tokens[i];
+        const prev = tokens[i - 1]!;
+        if ((token === "where" || token === "type") && tokens[i + 1] !== ":") context = "item";
+        if (!angles && context !== "item" && (token === "if" || token === "=>" || token === "="))
+          context = "expression";
+        // In an expression, < can compare or shift values. Type arguments use ::<.
+        if (token === "<" && (context === "type" || angles || prev === "::")) angles++;
+        if (token === ">" && angles) angles--;
+        if (token === "|" && ["=>", "=", "move", "async"].includes(prev)) {
+          while (take("|")) scan(scope, test, "|", fn);
+          if (take("->")) context = "type";
+          continue;
+        }
+        if (token === "," && !angles && context !== "item") test = inherited;
+      }
       if (
-        packetImpl &&
+        block === "packet" &&
         !test &&
         tokens[i] === "const" &&
         (tokens[i + 1] === "FORMAT" || tokens[i + 1] === "CMD")
@@ -192,6 +211,8 @@ function parse(source: string, scope: string[]) {
           attr === "tokio::test" ||
           attr.startsWith("tokio::test(")
         ) {
+          angles = 0;
+          context = "type";
           test = true;
           if (inner) inherited = true;
         }
@@ -199,38 +220,44 @@ function parse(source: string, scope: string[]) {
       } else if (tokens[i] === "use" && tokens[i + 1] !== "<") {
         i++;
         imports([], scope, test);
-      } else if (tokens[i] === "impl") {
-        nextBlockIsPacket = isPacketImpl(i + 1);
-        i++;
+      } else if (take("impl")) {
+        nextBlock = isPacketImpl(i) ? "packet" : undefined;
+      } else if (take("match")) {
+        // A leading block is the value being matched, before the arms.
+        if (take("{")) scan(scope, test, "}", fn);
+        nextBlock = "match";
       } else if (take("mod")) {
         const visible = tokens[i - 2] === "pub" || tokens[i - 2] === ")";
         const path = [...scope, tokens[i++]!];
         modules.push({ path, test, visible });
         if (take("{")) scan(path, test, "}");
         test = inherited;
-        nextBlockIsPacket = false;
+        nextBlock = undefined;
       } else if (take("{")) {
-        const isPacket = nextBlockIsPacket;
-        nextBlockIsPacket = false;
-        scan(scope, test, "}", isPacket, fn);
+        const inType = angles > 0 && ["<", ",", "!"].includes(tokens[i - 2]!);
+        scan(scope, test, "}", fn, nextBlock);
+        nextBlock = undefined;
+        // A type argument or struct pattern can end before the attributed item.
+        const pattern = tokens[i] === "=>" || (block === "match" && tokens[i] === "if");
+        if (test && !inherited && (inType || pattern)) continue;
         fn = owner;
         test = inherited;
       } else if (take("(")) {
         if (!test && tokens[i - 3] !== "fn" && timers.has(tokens[i - 2]!)) sleeps.add(fn);
-        scan(scope, test, ")", false, fn);
+        scan(scope, test, ")", fn);
       } else if (take("[")) {
-        scan(scope, test, "]", false, fn);
+        scan(scope, test, "]", fn);
       } else if (take(";")) {
         fn = owner;
         test = inherited;
-        nextBlockIsPacket = false;
+        nextBlock = undefined;
       } else if (tokens[i + 1] === "::" && /^\w+$/.test(tokens[i]!)) {
         reference(scope, path([]), test);
       } else {
         i++;
       }
     }
-    if (packetImpl) {
+    if (block === "packet") {
       packets.push({ format, command, test: inherited });
     }
   }
@@ -569,6 +596,48 @@ test("headless production code cannot use gpui or mira_ui", () => {
       file + " imports gpui",
     ]);
   }
+});
+
+test("test-only fields, variants, arms and statements leave production siblings visible", () => {
+  for (const source of [
+    "struct Player { #[cfg(test)] probe: Result<(), mira_ui::Probe>, view: gpui::View }",
+    "struct Player(#[cfg(test)] Option<mira_ui::Probe>, gpui::View);",
+    "enum Event { #[cfg(test)] Probe(mira_ui::Probe), View(gpui::View) }",
+    "fn run(n: i32) { match n { #[cfg(test)] 0 => mira_ui::probe(), _ => gpui::run() } }",
+    "fn check(n: i32) { match n { #[cfg(test)] 0 => n < 1, _ => gpui::ready() } }",
+    "enum Flags { #[cfg(test)] Probe = 1 << 2, Real = gpui::FLAG }",
+    "fn run(x: X) { match x { #[cfg(test)] X::Probe { n } => mira_ui::probe(n), _ => gpui::run() } }",
+    "fn run() { #[cfg(test)] { mira_ui::probe(); } if gpui::ready() {} }",
+    "fn run() { #[cfg(test)] while i < n { i += 1; } gpui::run(); }",
+  ]) {
+    const result = analyze({ "main.rs": "mod ruffle;", "ruffle.rs": source });
+    assert.deepEqual(result.violations, ["ruffle.rs imports gpui"], source);
+  }
+});
+
+test("commas in a test item and its nested types stay test-only", () => {
+  const result = analyze({
+    "main.rs": "mod ruffle;",
+    "ruffle.rs": `
+      impl Player {
+        #[cfg(test)] fn inspect<T, U>() where T: Copy, U: gpui::Render { gpui::run(); }
+      }
+      struct Player { #[cfg(test)] view: Result<fn() -> Vec<(u32, u32)>, gpui::View>, id: u32 }
+      struct Flags { #[cfg(test)] view: Pair<T<{ 1 + 2 }>, gpui::View>, id: u32 }
+      struct Panel { #[cfg(test)] view: Result<ty!{}, gpui::View>, id: u32 }
+      fn choose(x: X) {
+        #[cfg(test)] let check = |a, b| gpui::test(a, b);
+        match { x } {
+          #[cfg(test)] X::A => |a, b| -> Result<(), gpui::Error> { todo!() },
+          #[cfg(test)] X::B => async |a, b| gpui::test(a, b).await,
+          #[cfg(test)] X::C { n } if n < 1 => gpui::probe(n),
+          _ => add,
+        }
+      }
+      #[cfg(test)] mod tools { enum E { A, B(gpui::View) } }
+    `,
+  });
+  assert.deepEqual(result.violations, []);
 });
 
 test("generated bindings stay private to bridge", () => {

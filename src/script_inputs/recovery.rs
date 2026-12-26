@@ -12,6 +12,8 @@ pub(crate) enum RecoveryProblem {
     Unsupported,
     #[error("Restore the damaged migration record at {0} from backup")]
     Record(PathBuf),
+    #[error("Check {} or restore it from a backup.", .0.join(packages::RECEIPT).display())]
+    Package(Arc<Path>),
 }
 
 #[derive(Debug)]
@@ -117,7 +119,16 @@ impl ScriptInputStore {
 impl Recovery {
     pub(crate) fn shown(script: &Path, cx: &App) -> Self {
         let store = cx.global::<ScriptInputStore>();
-        let key = store.key(script);
+        let key = match store.resolve_key(script) {
+            Some(Err(root)) => {
+                return Self {
+                    key: None,
+                    problem: Arc::new(RecoveryProblem::Package(root)),
+                };
+            }
+            Some(Ok(key)) => Some(key),
+            None => None,
+        };
         let problem = store.problem(key.as_deref()).cloned().unwrap_or_else(|| {
             Arc::new(RecoveryProblem::Io(io::Error::other(
                 "Couldn't identify script",
@@ -132,6 +143,12 @@ impl Recovery {
 
     pub(crate) fn run(&self, entry: &Path, cx: &mut App) {
         let store = cx.global::<ScriptInputStore>();
+        if store.open_error().is_none()
+            && let RecoveryProblem::Package(root) = self.problem()
+        {
+            retry_package(root.clone(), cx);
+            return;
+        }
         let key = self.key.clone();
         if !store
             .problem(key.as_deref())
@@ -160,7 +177,7 @@ impl Recovery {
         let job = cx.background_spawn(async move {
             let _lock = lock(&folder)?;
             if let Some(key) = &key
-                && packages.identify(&target) != key.script
+                && packages.identify(&target).ok().as_ref() != Some(&key.script)
             {
                 return Ok((Reload::Retargeted, false));
             }
@@ -261,6 +278,42 @@ impl Recovery {
         })
         .detach();
     }
+}
+
+fn retry_package(root: Arc<Path>, cx: &mut App) {
+    let read = cx.background_spawn(async move {
+        let receipt = packages::Receipt::read(&root);
+        (root, receipt)
+    });
+    cx.spawn(async move |cx| {
+        let (root, result) = read.await;
+        let receipt = match result {
+            Ok(Some(receipt)) => receipt,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::error!(%error, path = %root.display(), "couldn't reload package inputs");
+                return;
+            }
+        };
+        cx.update(|cx| {
+            // An install or removal may have replaced this package during the read.
+            let store = cx.global::<ScriptInputStore>();
+            let Some(Package::Unreadable(shown)) = store.packages.0.get(root.as_ref()) else {
+                return;
+            };
+            if !Arc::ptr_eq(shown, &root) {
+                return;
+            }
+            let package = packages::Installed {
+                root: root.to_path_buf(),
+                name: receipt.repo,
+                repository: receipt.repository,
+                path: receipt.path,
+            };
+            installed(&package, root.to_path_buf(), cx).detach();
+        });
+    })
+    .detach();
 }
 
 enum Reload {
