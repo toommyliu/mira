@@ -6,7 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 
-use crate::{ActiveTheme as _, PointerCursor as _, nav, theme::DISABLED_OPACITY};
+use crate::{ActiveTheme as _, PointerCursor as _, StyledExt as _, nav, theme::DISABLED_OPACITY};
 
 pub(crate) type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -39,8 +39,7 @@ pub(crate) fn labelled(
         .gap(layout.space(2.0))
         .min_h(layout.control)
         .py(theme.space(1.0))
-        .text_size(typography.body)
-        .line_height(typography.body_line)
+        .text_body(typography)
         .text_color(theme.foreground)
         .when(disabled, |row| row.opacity(DISABLED_OPACITY));
     (row, ring)
@@ -76,8 +75,7 @@ pub(crate) fn caption_with(
             column.child(
                 div()
                     .font_weight(gpui::FontWeight::NORMAL)
-                    .text_size(typography.secondary)
-                    .line_height(typography.secondary_line)
+                    .text_caption(typography)
                     .text_color(if invalid {
                         theme.destructive
                     } else {

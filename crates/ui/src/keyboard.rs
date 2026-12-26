@@ -10,23 +10,13 @@ const COMMAND: u32 = 1;
 const SHIFT: u32 = 2;
 
 pub fn pressed(keystroke: &Keystroke) -> Keystroke {
-    with_layout(|layout| {
-        Some(pressed_with(
-            keystroke,
-            live(layout, keystroke.modifiers.platform),
-        ))
-    })
-    .unwrap_or_else(|| keystroke.clone())
+    with_layout(|layout| pressed_with(keystroke, live(layout, keystroke.modifiers.platform)))
+        .unwrap_or_else(|| keystroke.clone())
 }
 
 pub fn typed(keystroke: &Keystroke) -> Keystroke {
-    with_layout(|layout| {
-        Some(typed_with(
-            keystroke,
-            live(layout, keystroke.modifiers.platform),
-        ))
-    })
-    .unwrap_or_else(|| keystroke.clone())
+    with_layout(|layout| typed_with(keystroke, live(layout, keystroke.modifiers.platform)))
+        .unwrap_or_else(|| keystroke.clone())
 }
 
 fn live(layout: *const c_void, command: bool) -> impl Fn(u16, bool) -> Option<String> {
@@ -134,7 +124,7 @@ unsafe extern "C" {
     fn CFRelease(object: *const c_void);
 }
 
-fn with_layout<T>(f: impl FnOnce(*const c_void) -> Option<T>) -> Option<T> {
+fn with_layout<T>(f: impl FnOnce(*const c_void) -> T) -> Option<T> {
     if unsafe { pthread_main_np() } == 0 {
         return None;
     }
@@ -147,7 +137,7 @@ fn with_layout<T>(f: impl FnOnce(*const c_void) -> Option<T>) -> Option<T> {
         let found = if data.is_null() {
             None
         } else {
-            f(CFDataGetBytePtr(data).cast())
+            Some(f(CFDataGetBytePtr(data).cast()))
         };
         CFRelease(source);
         found

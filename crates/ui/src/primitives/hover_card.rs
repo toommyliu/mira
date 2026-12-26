@@ -15,7 +15,7 @@ use super::{
     button::{Size, Variant},
     icon, tooltip,
 };
-use crate::Tone;
+use crate::{StyledExt as _, Tone};
 
 enum Value {
     Text(SharedString, Tone),
@@ -242,9 +242,7 @@ pub(super) fn popup(card: Card, theme: &crate::Theme, window: &Window) -> gpui::
             div()
                 .mb(layout.space(0.5))
                 .line_clamp(2)
-                .text_size(typography.body)
-                .line_height(typography.body_line)
-                .font_weight(FontWeight::MEDIUM)
+                .text_title(typography)
                 .text_color(theme.foreground)
                 .child(card.title),
         )
@@ -264,8 +262,7 @@ pub(super) fn popup(card: Card, theme: &crate::Theme, window: &Window) -> gpui::
             div()
                 .flex()
                 .gap(layout.space(3.0))
-                .text_size(typography.secondary)
-                .line_height(typography.secondary_line)
+                .text_caption(typography)
                 .child(
                     div()
                         .flex_none()
@@ -302,8 +299,7 @@ pub(super) fn popup(card: Card, theme: &crate::Theme, window: &Window) -> gpui::
                                 })
                                 .overflow_y_scroll()
                                 .track_scroll(&scroll)
-                                .text_size(typography.secondary)
-                                .line_height(typography.secondary_line)
+                                .text_caption(typography)
                                 .text_color(theme.muted_foreground)
                                 .children(
                                     card.body

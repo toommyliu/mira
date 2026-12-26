@@ -54,15 +54,7 @@ impl Typography {
 
 impl Default for Typography {
     fn default() -> Self {
-        Self {
-            body: TEXT_BODY,
-            secondary: TEXT_CAPTION,
-            body_line: LINE_BODY,
-            secondary_line: LINE_CAPTION,
-            heading: TEXT_HEADING,
-            heading_line: LINE_HEADING,
-            mono: TEXT_CAPTION,
-        }
+        Self::sized(f32::from(TEXT_BODY))
     }
 }
 
@@ -190,10 +182,6 @@ impl ColorToken {
             ColorToken::Ring => "Focus ring",
             ColorToken::Destructive => "Destructive",
         }
-    }
-
-    fn is_seed(self) -> bool {
-        Self::SEEDS.contains(&self)
     }
 }
 
@@ -368,8 +356,7 @@ impl Theme {
         self.layout.space(units)
     }
     pub fn customized(dark: bool, colors: &[(ColorToken, Hsla)]) -> Self {
-        let preset = Self::preset(dark);
-        let mut theme = preset.clone();
+        let mut theme = Self::preset(dark);
         let chosen = |token| {
             colors
                 .iter()
@@ -389,9 +376,7 @@ impl Theme {
             );
             theme.set_text(foreground.unwrap_or(seeds.text));
         }
-        let (seeds, advanced): (Vec<_>, Vec<_>) =
-            colors.iter().partition(|(token, _)| token.is_seed());
-        for &(token, color) in seeds.into_iter().chain(advanced) {
+        for &(token, color) in colors {
             theme.set_color(token, color);
         }
         theme
@@ -570,6 +555,9 @@ impl Theme {
     }
     pub fn focus_ring(&self, radius: Pixels) -> Div {
         self.ring_around(self.ring, radius, Pixels::ZERO)
+    }
+    pub fn focus_halo(&self, radius: Pixels, border: Pixels) -> Div {
+        self.halo(self.ring.opacity(0.5), radius, border, px(3.0))
     }
     pub fn ring_around(&self, color: Hsla, radius: Pixels, border: Pixels) -> Div {
         self.halo(color.opacity(0.30), radius, border, px(2.0))
@@ -763,24 +751,25 @@ mod tests {
 
     #[test]
     fn the_default_text_size_keeps_the_design_metrics() {
-        let sized = Typography::sized(13.0);
         let default = Typography::default();
         assert_eq!(
-            (
-                sized.body,
-                sized.secondary,
-                sized.body_line,
-                sized.secondary_line,
-                sized.heading,
-                sized.heading_line
-            ),
             (
                 default.body,
                 default.secondary,
                 default.body_line,
                 default.secondary_line,
                 default.heading,
-                default.heading_line
+                default.heading_line,
+                default.mono
+            ),
+            (
+                TEXT_BODY,
+                TEXT_CAPTION,
+                LINE_BODY,
+                LINE_CAPTION,
+                TEXT_HEADING,
+                LINE_HEADING,
+                TEXT_CAPTION
             )
         );
     }

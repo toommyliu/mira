@@ -16,7 +16,7 @@ use super::{
     button::{Size, Variant},
     icon,
 };
-use crate::{ActiveTheme as _, theme::tabular};
+use crate::{ActiveTheme as _, StyledExt as _, theme::tabular};
 
 actions!(
     text_field,
@@ -1085,8 +1085,7 @@ impl Render for Input {
                 field
                     .w_full()
                     .h(height)
-                    .text_size(typography.body)
-                    .line_height(typography.body_line)
+                    .text_body(typography)
                     .text_color(theme.foreground)
             })
             .when(frame == Frame::Boxed, |field| {

@@ -3,12 +3,12 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Toggled, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use super::{label::caption_with, tooltip};
 use crate::{
-    ActiveTheme as _, IndexHandler, PointerCursor as _,
+    ActiveTheme as _, IndexHandler, PointerCursor as _, StyledExt as _,
     nav::{self, ActiveDescendant as _, Axis, Step},
     theme::DISABLED_OPACITY,
 };
@@ -166,12 +166,8 @@ impl RenderOnce for RadioGroup {
                         dot.group_hover("radio", |style| style.border_color(theme.ring))
                     })
                     .when(checked && ring, |dot| {
-                        dot.border_color(theme.ring).child(theme.halo(
-                            theme.ring.opacity(0.5),
-                            px(8.0),
-                            px(1.0),
-                            px(3.0),
-                        ))
+                        dot.border_color(theme.ring)
+                            .child(theme.focus_halo(px(8.0), px(1.0)))
                     })
                     .when(checked, |dot| {
                         dot.child(
@@ -194,11 +190,7 @@ impl RenderOnce for RadioGroup {
                     .group("radio")
                     .aria_label(choice.label.clone())
                     .aria_disabled(disabled)
-                    .aria_toggled(if checked {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
+                    .aria_toggled(checked.into())
                     .aria_position_in_set(index + 1)
                     .aria_size_of_set(count)
                     .when(checked, |radio| {
@@ -210,8 +202,7 @@ impl RenderOnce for RadioGroup {
                         radio.flex_col().flex_none().items_center()
                     })
                     .gap(layout.space(if previews { 2.5 } else { 2.0 }))
-                    .text_size(typography.body)
-                    .line_height(typography.body_line)
+                    .text_body(typography)
                     .text_color(theme.foreground)
                     .when(disabled, |radio| radio.opacity(DISABLED_OPACITY))
                     .when(!disabled, |radio| radio.pointer_cursor(&theme))
@@ -240,11 +231,9 @@ impl RenderOnce for RadioGroup {
                                         ))
                                     })
                                     .when(checked && ring, |frame| {
-                                        frame.child(theme.halo(
-                                            theme.ring.opacity(0.5),
+                                        frame.child(theme.focus_halo(
                                             radius + gap + width,
                                             px(1.0) + gap + width,
-                                            px(3.0),
                                         ))
                                     })
                                     .child(preview),

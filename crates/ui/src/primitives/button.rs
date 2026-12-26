@@ -505,11 +505,7 @@ impl RenderOnce for Button {
                 button.aria_keyshortcuts(keys)
             })
             .when_some(self.selected, |button, pressed| {
-                button.aria_toggled(if pressed {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
+                button.aria_toggled(pressed.into())
             })
             .when_some(self.expanded, |button, expanded| {
                 button.aria_expanded(expanded)

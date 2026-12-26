@@ -1,5 +1,8 @@
 use crate::Theme;
-use gpui::{Div, FontWeight, IntoElement, ParentElement as _, Pixels, Styled, div, px};
+use gpui::{
+    App, Bounds, Canvas, Div, FontWeight, IntoElement, ParentElement as _, Pixels, Styled, Window,
+    canvas, div, px,
+};
 
 pub fn h_flex() -> Div {
     div().flex().flex_row().items_center()
@@ -7,6 +10,12 @@ pub fn h_flex() -> Div {
 
 pub fn v_flex() -> Div {
     div().flex().flex_col()
+}
+
+pub(crate) fn probe(
+    prepaint: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static,
+) -> Canvas<()> {
+    canvas(prepaint, |_, _, _, _| {}).absolute().inset_0()
 }
 
 pub trait StyledExt: Styled + Sized {

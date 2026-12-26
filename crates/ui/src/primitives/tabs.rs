@@ -585,12 +585,7 @@ impl Render {
             })
             .when(current && self.ring, |tab| {
                 tab.border_color(theme.ring)
-                    .child(theme.halo(
-                        theme.ring.opacity(0.5),
-                        theme.radius.control,
-                        px(1.0),
-                        px(3.0),
-                    ))
+                    .child(theme.focus_halo(theme.radius.control, px(1.0)))
                     .child(theme.halo(theme.ring, theme.radius.control, px(1.0), px(1.0)))
             })
             .text_body(typography)

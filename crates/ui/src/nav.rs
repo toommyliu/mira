@@ -110,7 +110,7 @@ pub fn pane_end() -> impl IntoElement {
 }
 
 pub(crate) fn reveal_probe() -> impl IntoElement {
-    canvas(reveal, |_, _, _, _| {}).absolute().inset_0()
+    crate::style::probe(reveal)
 }
 
 fn reveal(target: Bounds<Pixels>, window: &mut Window, cx: &mut App) {

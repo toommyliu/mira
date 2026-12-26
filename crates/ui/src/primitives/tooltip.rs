@@ -481,9 +481,8 @@ pub(crate) fn hover(
                 .font_family(theme.font_family.clone())
                 .font_weight(gpui::FontWeight::NORMAL);
             let content = motion::anchored_frame(content, from, entrance);
-            let selector = id.to_string();
             let panel = div()
-                .debug_selector(|| selector)
+                .debug_selector(|| id.to_string())
                 .id((id, "floating-help"))
                 .relative()
                 .max_w(viewport.width - COLLISION_MARGIN * 2.0)

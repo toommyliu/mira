@@ -899,8 +899,7 @@ pub(crate) fn panel_shell(id: impl Into<ElementId>, theme: &Theme) -> Stateful<D
         .rounded(theme.radius.panel)
         .bg(theme.popover)
         .shadow(theme.popup_shadow())
-        .text_size(typography.body)
-        .line_height(typography.body_line)
+        .text_body(typography)
         .text_color(theme.popover_foreground)
 }
 

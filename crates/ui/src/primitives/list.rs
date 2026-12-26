@@ -12,13 +12,13 @@ use super::{
     menu::{self, ItemsBuilder, MenuState},
 };
 use crate::{
-    ActiveTheme as _, IndexHandler, PointerCursor as _, StyledExt as _, Theme, h_flex,
+    ActiveTheme as _, IndexHandler, PointerCursor as _, ReorderHandler, StyledExt as _, Theme,
+    h_flex,
     nav::{self, ActiveDescendant as _, Axis, Step, Typeahead},
     theme::tabular,
     v_flex,
 };
 
-type ReorderHandler = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
 type RowBuilder = Rc<dyn Fn(usize) -> ListItem>;
 type RangeHandler = Rc<dyn Fn(Range<usize>, &mut Window, &mut App)>;
 
@@ -298,12 +298,7 @@ impl Options {
             .when(disabled, |row| row.opacity(crate::theme::DISABLED_OPACITY))
             .when(current, |row| row.bg(theme.muted))
             .when(current && self.ring, |row| {
-                row.child(theme.halo(
-                    theme.ring.opacity(0.5),
-                    theme.radius.control,
-                    Pixels::ZERO,
-                    px(3.0),
-                ))
+                row.child(theme.focus_halo(theme.radius.control, Pixels::ZERO))
             })
             .when(!current && !disabled && pose == Pose::Rest, |row| {
                 row.hover(|style| style.bg(theme.muted.opacity(0.5)))
@@ -582,11 +577,7 @@ impl RenderOnce for List {
             None => list
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .children(
-                    (0..count)
-                        .map(|index| options.render(index, Pose::Rest, window, cx))
-                        .collect::<Vec<_>>(),
-                )
+                .children((0..count).map(|index| options.render(index, Pose::Rest, window, cx)))
                 .into_any_element(),
         };
         div()
@@ -753,7 +744,6 @@ impl RenderOnce for VirtualList {
             scroll.scroll_to_item(selected, ScrollStrategy::Nearest);
         }
         let reveal = scroll.clone();
-        let render_options = options.clone();
         let bar = Scrollbar::new(
             (self.id.clone(), "scrollbar"),
             scroll.0.borrow().base_handle.clone(),
@@ -774,12 +764,9 @@ impl RenderOnce for VirtualList {
                 uniform_list((self.id, "rows"), self.count, move |range, window, cx| {
                     range
                         .map(|index| {
-                            div().pb(px(1.0)).child(render_options.render(
-                                index,
-                                Pose::Rest,
-                                window,
-                                cx,
-                            ))
+                            div()
+                                .pb(px(1.0))
+                                .child(options.render(index, Pose::Rest, window, cx))
                         })
                         .collect()
                 })

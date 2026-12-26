@@ -297,8 +297,7 @@ fn contact_sheet(frames: &[Frame], crop: Change, scale: u32) -> (RgbaImage, usiz
     let shrink = crop
         .width()
         .div_ceil(room)
-        .max(crop.height().div_ceil(room - label))
-        .max(1);
+        .max(crop.height().div_ceil(room - label));
     let shot = (crop.width() / shrink, crop.height() / shrink);
     let tile = (shot.0, label + shot.1);
     let fit = |edge: u32, length: u32| ((SHEET_EDGE + gap) / (length + gap)).clamp(1, edge);
