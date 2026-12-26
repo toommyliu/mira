@@ -181,7 +181,9 @@ test("idle ticks skip the clock when empty and respect the next live deadline", 
   const interval = setInterval(() => ticks++, 10);
   assert.equal(nextTimer(), 5);
   clearTimeout(early);
+  const later = setTimeout(() => assert.fail(), 20);
   assert.equal(nextTimer(), 10);
+  clearTimeout(later);
   now = 5;
   runTimers();
   assert.equal(ticks, 0);
