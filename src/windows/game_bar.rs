@@ -1943,8 +1943,7 @@ mod tests {
 
     #[gpui::test]
     fn stop_closes_the_question_a_start_is_asking(cx: &mut gpui::TestAppContext) {
-        let folder = std::env::temp_dir().join(format!("mira-bar-stop-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = crate::test_support::scratch("bar-stop");
         let hunt = folder.join("hunt.ts");
         let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
         std::fs::write(&hunt, kills).unwrap();
@@ -2416,11 +2415,7 @@ mod tests {
     ) -> GameOptions {
         use crate::{accounts::AccountId, ids::RunId};
 
-        let folder = std::env::temp_dir().join(format!(
-            "mira-options-{}-{}",
-            std::process::id(),
-            name.is_some()
-        ));
+        let folder = crate::test_support::scratch("options");
         let account = AccountId::of("Artix");
         cx.update(|cx| {
             mira_ui::init(cx);

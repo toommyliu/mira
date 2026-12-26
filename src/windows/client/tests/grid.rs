@@ -616,8 +616,7 @@ fn rapid_grid_switches_follow_the_last_request(cx: &mut gpui::TestAppContext) {
 async fn a_background_start_leaves_the_layout_of_a_window_the_user_has_seen(
     cx: &mut gpui::TestAppContext,
 ) {
-    let folder = std::env::temp_dir().join(format!("mira-background-grid-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = crate::test_support::scratch("background-grid");
     crate::accounts::write_accounts(&folder, &["main"]);
     let script = folder.join("farm.ts");
     let mut setup = Setup::new(

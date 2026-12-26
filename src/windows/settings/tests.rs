@@ -165,11 +165,8 @@ fn settings_reflects_confirmation_changes_from_other_windows(cx: &mut gpui::Test
 
 #[gpui::test]
 fn typing_a_size_applies_it_and_resetting_restores_the_default(cx: &mut gpui::TestAppContext) {
-    let path = std::env::temp_dir().join(format!(
-        "mira-settings-size-{}-{:?}.json",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
     cx.update(|cx| {
         mira_ui::init(cx);
         init(path.clone(), cx);
@@ -193,7 +190,6 @@ fn typing_a_size_applies_it_and_resetting_restores_the_default(cx: &mut gpui::Te
     cx.run_until_parked();
     assert_eq!(size(cx), TextSize::default());
     assert_eq!(cx.update(|_, cx| input.read(cx).text().to_owned()), "13");
-    fs::remove_file(path).ok();
 }
 
 #[test]
@@ -303,11 +299,8 @@ fn returning_to_a_settings_page_restores_its_scroll_position(cx: &mut gpui::Test
 
 #[gpui::test]
 fn resetting_a_page_restores_only_that_pages_settings(cx: &mut gpui::TestAppContext) {
-    let path = std::env::temp_dir().join(format!(
-        "mira-settings-reset-{}-{:?}.json",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
     let chosen = Settings {
         start: Start::Manager,
         appearance: Appearance::Dark,
@@ -393,7 +386,6 @@ fn resetting_a_page_restores_only_that_pages_settings(cx: &mut gpui::TestAppCont
         }
     );
     assert!(!Pane::Shortcuts.changed(&settings(cx)));
-    fs::remove_file(path).ok();
 }
 
 #[gpui::test]
@@ -503,11 +495,8 @@ fn quit_shortcut_select_applies_and_saves_the_chosen_mode(cx: &mut gpui::TestApp
 
 #[gpui::test]
 fn a_recorded_shortcut_is_saved_and_bound_and_a_taken_one_is_not(cx: &mut gpui::TestAppContext) {
-    let path = std::env::temp_dir().join(format!(
-        "mira-settings-shortcut-{}-{:?}.json",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
     cx.update(|cx| {
         settings::load(path.clone(), crate::windows::settings::apply_changes, cx);
         bind_actions(cx);
@@ -528,7 +517,6 @@ fn a_recorded_shortcut_is_saved_and_bound_and_a_taken_one_is_not(cx: &mut gpui::
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["shortcuts"]["bank"], "cmd-j");
     assert_eq!(saved["shortcuts"]["startStopScript"], "cmd-r");
-    fs::remove_file(path).unwrap();
 }
 
 fn update_states() -> Vec<(&'static str, crate::updates::UpdateState)> {

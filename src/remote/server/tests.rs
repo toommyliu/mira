@@ -24,17 +24,6 @@ struct Harness {
     _server: Handle,
 }
 
-fn scratch() -> PathBuf {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let folder = std::env::temp_dir().join(format!(
-        "mira-remote-server-{:x}",
-        u64::from_ne_bytes(random)
-    ));
-    std::fs::create_dir_all(&folder).unwrap();
-    folder
-}
-
 fn harness() -> Harness {
     harness_with(|request, _| answer(request))
 }
@@ -59,7 +48,7 @@ fn answer(request: Request) {
 }
 
 fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Harness {
-    let folder = scratch();
+    let folder = crate::test_support::scratch("remote-server");
     let saved = folder.join("remote-devices.json");
     let lock = File::create(folder.join("remote.lock")).unwrap();
     let devices = Arc::new(Devices::load(saved.clone(), lock, now()).unwrap());

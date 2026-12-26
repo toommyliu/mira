@@ -548,11 +548,14 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::packages::{
-        RECEIPT, SKUA,
-        archive::tests::{Item, scratch, write_zip},
-        fake::{Fake, Reply},
-        store::tests::Bin,
+    use crate::{
+        packages::{
+            RECEIPT, SKUA,
+            archive::tests::{Item, write_zip},
+            fake::{Fake, Reply},
+            store::tests::Bin,
+        },
+        test_support::scratch,
     };
 
     const FIRST: (&str, &str) = (

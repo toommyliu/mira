@@ -575,18 +575,12 @@ mod tests {
         automation::game_settings::RenderingMode,
         domain::rooms::{PrivateRoom, Rooms},
         ids::RunId,
-        test_support::names,
+        test_support::{names, scratch},
     };
-
-    fn temporary_folder() -> PathBuf {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        std::env::temp_dir().join(format!("mira-characters-{:x}", u64::from_ne_bytes(random)))
-    }
 
     #[test]
     fn each_account_keeps_its_own_settings_file_across_restarts() {
-        let folder = temporary_folder();
+        let folder = scratch("characters");
         let mut store = AccountSettingsStore::open(folder.clone());
         let alice = AccountId::of("Alice");
         let bob = AccountId::of("bob");
@@ -639,7 +633,8 @@ mod tests {
 
     #[test]
     fn an_unchanged_value_does_not_write() {
-        let folder = temporary_folder();
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("new");
         let mut store = AccountSettingsStore::open(folder.clone());
         store
             .change(&AccountId::of("alice"), |settings| {
@@ -669,7 +664,7 @@ mod tests {
 
     #[test]
     fn a_failed_save_can_be_retried_with_the_same_edit() {
-        let folder = temporary_folder();
+        let folder = scratch("characters");
         let mut store = AccountSettingsStore::open(folder.clone());
         let alice = AccountId::of("alice");
         store
@@ -853,7 +848,7 @@ mod tests {
 
     #[test]
     fn a_damaged_file_resets_only_its_account_and_survives_a_save() {
-        let folder = temporary_folder();
+        let folder = scratch("characters");
         for (name, contents) in [
             (
                 "alice",
@@ -896,7 +891,8 @@ mod tests {
 
     #[test]
     fn a_username_that_cant_name_a_file_is_not_saved() {
-        let folder = temporary_folder();
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("new");
         let mut store = AccountSettingsStore::open(folder.clone());
         let error = store
             .change(&AccountId::of("../escape"), |settings| {
@@ -909,7 +905,7 @@ mod tests {
 
     #[test]
     fn a_character_folder_follows_a_username_change_and_goes_away_with_the_account() {
-        let folder = temporary_folder();
+        let folder = scratch("characters");
         let shared = folder.join("alice/shared-objects/localhost/AQLite_Data.sol");
         fs::create_dir_all(shared.parent().unwrap()).unwrap();
         fs::write(&shared, "alice's own").unwrap();
@@ -957,7 +953,7 @@ mod tests {
 
     #[test]
     fn a_username_change_keeps_settings_already_under_the_new_name() {
-        let folder = temporary_folder();
+        let folder = scratch("characters");
         fs::create_dir_all(folder.join("bob")).unwrap();
         fs::write(
             folder.join("bob").join(SETTINGS),
@@ -995,7 +991,7 @@ mod tests {
             "frameRate": 30
         }))
         .unwrap();
-        let folder = temporary_folder();
+        let folder = scratch("characters");
         let alice = AccountId::of("Alice");
         let mut store = AccountSettingsStore::open(folder.clone());
         let initial = options.clone();
@@ -1094,7 +1090,7 @@ mod tests {
 
     #[test]
     fn renaming_or_deleting_a_profile_follows_every_account_that_uses_it() {
-        let folder = temporary_folder();
+        let folder = scratch("characters");
         let mut store = AccountSettingsStore::open(folder.clone());
         let (alice, bob, carol) = (
             AccountId::of("alice"),

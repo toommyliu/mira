@@ -299,9 +299,7 @@ fn skua_fixture<'a>(
     Entity<ScriptsWindow>,
     &'a mut gpui::VisualTestContext,
 ) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-options-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("options");
     let script = temp.join("scripts/daily.cs");
     fs::create_dir_all(temp.join("scripts")).unwrap();
     fs::write(&script, "// ScriptMain(").unwrap();
@@ -363,7 +361,7 @@ fn settle_options(cx: &mut gpui::VisualTestContext) {
 }
 
 fn skua_alias() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-    let temp = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let temp = crate::test_support::scratch("skua-alias");
     fs::create_dir_all(temp.join("scripts")).unwrap();
     let a = temp.join("a.cs");
     let b = temp.join("b.cs");
@@ -395,13 +393,7 @@ fn fake_skua_runner() -> Option<PathBuf> {
 
     const CHILD: &str = "MIRA_SKUA_INSPECT_TEST";
     let Some(temp) = env::var_os(CHILD) else {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let temp = env::temp_dir().join(format!(
-            "mira-skua-inspect-{:x}",
-            u64::from_ne_bytes(random)
-        ));
-        fs::create_dir(&temp).unwrap();
+        let temp = crate::test_support::scratch("skua-inspect");
         fs::create_dir(temp.join("skua")).unwrap();
         scripting::fake_skua_runner(
             &temp.join("Resources"),

@@ -2214,7 +2214,7 @@ mod tests {
 
     #[gpui::test]
     fn cmd_w_closes_the_window_after_the_focused_field_goes_away(cx: &mut TestAppContext) {
-        let folder = std::env::temp_dir().join(format!("mira-environment-{}", std::process::id()));
+        let folder = crate::test_support::scratch("environment");
         cx.update(|cx| {
             mira_ui::init(cx);
             crate::windows::bind_keys(cx);

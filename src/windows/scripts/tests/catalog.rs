@@ -71,9 +71,7 @@ fn search_and_the_chosen_source_narrow_the_list() {
 type Interaction = Box<dyn Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle)>;
 
 fn sources_fixture() -> PathBuf {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-sources-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("sources");
     let commit = "4e1c2f0".to_owned() + &"0".repeat(33);
     let receipt = format!(
         r#"{{"repository":1,"owner":"toommyliu","repo":"mira","path":"script-packages/dailies","branch":"main","commit":"{commit}","tree":"{commit}","files":{{}}}}"#
@@ -330,9 +328,7 @@ fn snapshot_script_sources() {
 fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext) {
     use std::os::unix::fs::symlink;
 
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-refocus-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("refocus");
     let write = |file: &str, contents: &str| crate::test_support::write(&temp.join(file), contents);
     let hunt = temp.join("scripts/hunt.ts");
     let source = include_str!("../../../../examples/hunt.ts");
@@ -400,9 +396,7 @@ fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext
 
 #[gpui::test]
 fn the_library_loads_the_scripts_in_view_and_lets_go_of_far_ones(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-preload-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("preload");
     let folder = temp.join("scripts");
     fs::create_dir_all(&folder).unwrap();
     for index in 0..150 {
@@ -462,9 +456,7 @@ fn the_library_loads_the_scripts_in_view_and_lets_go_of_far_ones(cx: &mut gpui::
 
 #[gpui::test]
 fn search_covers_every_source_until_a_source_is_chosen(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-search-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("search");
     let write = |file: &str, contents: &str| crate::test_support::write(&temp.join(file), contents);
     write("scripts/hunt.ts", "");
     write(
@@ -533,10 +525,7 @@ fn search_covers_every_source_until_a_source_is_chosen(cx: &mut gpui::TestAppCon
 
 #[gpui::test]
 fn a_long_source_name_leaves_room_for_its_problem_mark(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp =
-        std::env::temp_dir().join(format!("mira-long-source-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("long-source");
     fs::create_dir_all(temp.join("scripts")).unwrap();
     let missing = temp.join("a folder whose name is far wider than the sidebar row");
     cx.update(mira_ui::init);

@@ -276,7 +276,7 @@ export const inputs = { count: { type: "number", label: "Count", default: 1 } };
 export default function* () {}
 "#;
     for (name, removes) in [("fixed.ts", false), ("removed.ts", true)] {
-        let temp = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let temp = crate::test_support::scratch("queue-inputs");
         fs::create_dir_all(temp.join("scripts")).unwrap();
         let script = temp.join("scripts").join(name);
         fs::write(&script, DECLARES).unwrap();

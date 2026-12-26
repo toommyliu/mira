@@ -494,9 +494,7 @@ async fn game_menu_reports_each_skua_discovery_once(cx: &mut gpui::TestAppContex
 
 #[gpui::test]
 fn the_window_and_saved_inputs_stay_in_step(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-edits-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("edits");
     let script = temp.join("scripts/wheel.ts");
     fs::create_dir_all(script.parent().unwrap()).unwrap();
     fs::write(
@@ -623,9 +621,7 @@ fn saved_inputs_can_be_recovered_without_a_working_input_form() {
 
 #[gpui::test]
 fn starting_fresh_saves_inputs_edited_while_they_were_unreadable(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-fresh-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("fresh");
     let wheel = temp.join("scripts/wheel.ts");
     fs::create_dir_all(wheel.parent().unwrap()).unwrap();
     fs::write(
@@ -680,9 +676,7 @@ fn starting_fresh_saves_inputs_edited_while_they_were_unreadable(cx: &mut gpui::
 
 #[gpui::test]
 fn the_inputs_bar_counts_inputs_to_fix_and_steps_through_them(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-fix-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("fix");
     let script = temp.join("scripts/inputs.ts");
     fs::create_dir_all(script.parent().unwrap()).unwrap();
     fs::write(
@@ -783,9 +777,7 @@ fn the_inputs_bar_counts_inputs_to_fix_and_steps_through_them(cx: &mut gpui::Tes
 
 #[gpui::test]
 fn tabbing_through_inputs_keeps_the_focused_field_in_view(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-tab-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("tab");
     let script = temp.join("scripts/inputs.ts");
     fs::create_dir_all(script.parent().unwrap()).unwrap();
     fs::write(&script, include_str!("../../../../examples/inputs.ts")).unwrap();

@@ -7,11 +7,14 @@ use gpui::TestAppContext;
 use serde_json::json;
 
 use super::*;
-use crate::packages::{
-    RECEIPT,
-    archive::tests::{Item, scratch, write_zip},
-    fake::{Fake, Reply},
-    store::{Receipt, tests::Bin},
+use crate::{
+    packages::{
+        RECEIPT,
+        archive::tests::{Item, write_zip},
+        fake::{Fake, Reply},
+        store::{Receipt, tests::Bin},
+    },
+    test_support::scratch,
 };
 
 pub(crate) struct Fixture {

@@ -63,13 +63,15 @@ pub(crate) fn recommended(resources: &Path, store: &PackageStore) -> Vec<Recomme
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::packages::{
-        Kind,
-        archive::tests::scratch,
-        store::{
-            Receipt,
-            tests::{Bin, receipt, stage_files},
+    use crate::{
+        packages::{
+            Kind,
+            store::{
+                Receipt,
+                tests::{Bin, receipt, stage_files},
+            },
         },
+        test_support::scratch,
     };
 
     fn bundle(root: &Path) -> PathBuf {
