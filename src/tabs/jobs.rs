@@ -343,6 +343,7 @@ impl<R> JobState<R> {
 struct Ending {
     job: Job,
     outcome: Outcome,
+    took: Duration,
     at: Instant,
 }
 
@@ -943,11 +944,15 @@ impl<R> Jobs<R> {
             ),
             Some(JobState::Ended(ending)) => {
                 let ended = ending.shown();
-                let walking = self.leaving.is_some().then(|| ScriptSummary {
-                    phase: ScriptPhase::Stopping,
-                    ..ended.clone()
-                });
-                (Some(walking.unwrap_or_else(|| ended.clone())), Some(ended))
+                let shown = match &self.leaving {
+                    Some(leaving) => ScriptSummary {
+                        phase: ScriptPhase::Stopping,
+                        since: leaving.script.as_ref().map(|_| ending.at - ending.took),
+                        ..ended.clone()
+                    },
+                    None => ended.clone(),
+                };
+                (Some(shown), Some(ended))
             }
         };
         let busy = self.busy();
@@ -1452,7 +1457,8 @@ impl<R> Jobs<R> {
             script: job.script.clone(),
             outcome: outcome.clone(),
         });
-        self.queue.finish(&job, &outcome, took.unwrap_or_default());
+        let took = took.unwrap_or_default();
+        self.queue.finish(&job, &outcome, took);
         if let Outcome::Exited { logout, close_tab } = outcome
             && (logout || close_tab)
         {
@@ -1461,6 +1467,7 @@ impl<R> Jobs<R> {
         self.current = Some(JobState::Ended(Ending {
             job,
             outcome,
+            took,
             at: tab.now,
         }));
     }
