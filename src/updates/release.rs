@@ -255,19 +255,14 @@ mod tests {
     }
 
     #[test]
-    fn offers_only_a_newer_stable_zip_with_a_github_checksum() {
+    fn a_stable_update_requires_a_release_tag_and_a_verified_zip() {
         let current = Version::new(0, 1, 1);
         let version = release("v0.1.2").version(Channel::Stable).unwrap();
         let update = release("v0.1.2").update(version.clone(), &current).unwrap();
         assert_eq!(update.version, Version::new(0, 1, 2));
         assert_eq!(update.zip.sha256, "ab".repeat(32));
-        for tag in ["v0.1.0", "v0.1.1", "v0.1.2-beta.1", "0.1.2", "unversioned"] {
-            assert!(
-                release(tag)
-                    .version(Channel::Stable)
-                    .is_none_or(|v| v <= current),
-                "{tag}"
-            );
+        for tag in ["v0.1.2-beta.1", "0.1.2", "unversioned"] {
+            assert!(release(tag).version(Channel::Stable).is_none(), "{tag}");
         }
         let mut unverified = release("v0.1.2");
         unverified.assets[0].digest = None;
@@ -304,7 +299,8 @@ mod tests {
         use crate::packages::fake::{Fake, Reply};
         use serde_json::json;
         let api = Fake::start();
-        let github = GitHub::at(&api.url(), None).unwrap();
+        api.reject("revoked");
+        let github = GitHub::at(&api.url(), Some("revoked".into())).unwrap();
         let path = format!("/repos/{}/{}/releases", REPOSITORY.0, REPOSITORY.1);
         let release = |tag: &str, prerelease: bool, draft: bool| {
             json!({
@@ -345,6 +341,7 @@ mod tests {
             offered("0.2.0", Channel::Stable).await.as_deref(),
             Some("0.2.1")
         );
+        assert_eq!(offered("0.2.1", Channel::Stable).await, None);
         assert_eq!(
             offered("0.2.0", Channel::Nightly).await.as_deref(),
             Some("0.2.2-nightly.20261128.44")
@@ -371,28 +368,6 @@ mod tests {
             offered("0.2.0", Channel::Nightly).await.as_deref(),
             Some("0.2.1-nightly.20261127.41")
         );
-    }
-
-    #[tokio::test]
-    async fn a_revoked_token_still_finds_updates() {
-        use crate::packages::fake::{Fake, Reply};
-        let api = Fake::start();
-        api.reject("revoked");
-        api.route(
-            &format!("/repos/{}/{}/releases/latest", REPOSITORY.0, REPOSITORY.1),
-            Reply::json(
-                serde_json::json!({
-                    "tag_name": "v0.2.1", "prerelease": false, "draft": false, "html_url": "https://example.com",
-                    "assets": [{"id": 1, "name": ZIP, "size": 2, "digest": format!("sha256:{}", "aa".repeat(32))}]
-                })
-                .to_string(),
-            ),
-        );
-        let github = GitHub::at(&api.url(), Some("revoked".into())).unwrap();
-        let update = latest(&github, &Version::new(0, 2, 0), Channel::Stable, None)
-            .await
-            .unwrap();
-        assert_eq!(update.map(|u| u.version), Some(Version::new(0, 2, 1)));
     }
 
     #[test]

@@ -614,31 +614,35 @@ impl UpdateController {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use super::*;
+    use crate::packages::{Locator, PackageHooks, PackageStatus, SkuaFixture};
 
-    #[gpui::test]
-    async fn package_checks_follow_the_automatic_update_setting(cx: &mut gpui::TestAppContext) {
-        use crate::packages::{Locator, PackageHooks, PackageStatus, SkuaFixture};
-
+    async fn installed(cx: &mut gpui::TestAppContext) -> (SkuaFixture, PathBuf) {
         let fixture = SkuaFixture::new();
         fixture.scripts();
         fixture.init(PackageHooks::NONE, cx);
         let state = cx.read(packages);
         let locator = Locator::parse("auqw/Scripts").unwrap();
-        let installed = state
-            .update(cx, |p, cx| p.install(locator, cx).1)
-            .await
-            .unwrap();
+        let install = state.update(cx, |p, cx| p.install(locator, cx).1);
+        (fixture, install.await.unwrap().root)
+    }
+
+    fn status(root: &Path, cx: &gpui::TestAppContext) -> Option<PackageStatus> {
+        cx.read(|cx| packages(cx).read(cx).status(root).cloned())
+    }
+
+    #[gpui::test]
+    async fn package_checks_follow_the_automatic_update_setting(cx: &mut gpui::TestAppContext) {
+        let (fixture, root) = installed(cx).await;
         cx.update(|cx| {
             crate::settings::init(fixture.root.join("settings.json"), cx);
             let prepared = crate::packages::prepare(cx);
             UpdateController::preview(UpdateState::Unavailable(None)).start(prepared, cx);
         });
         cx.run_until_parked();
-        let status = |cx: &gpui::TestAppContext| {
-            state.read_with(cx, |p, _| p.status(&installed.root).cloned())
-        };
-        assert_eq!(status(cx), Some(PackageStatus::Current));
+        assert_eq!(status(&root, cx), Some(PackageStatus::Current));
         fixture.newer_scripts();
         cx.update(|cx| crate::settings::set_check_updates(false, cx));
         let requests = fixture.requests();
@@ -648,55 +652,17 @@ mod tests {
         cx.update(|cx| crate::settings::set_check_updates(true, cx));
         cx.executor().advance_clock(EVERY);
         cx.run_until_parked();
-        assert!(matches!(status(cx), Some(PackageStatus::Available(_))));
-    }
-
-    #[gpui::test]
-    async fn automatic_package_checks_start_disabled_and_stay_off(cx: &mut gpui::TestAppContext) {
-        use crate::packages::{Locator, PackageHooks, SkuaFixture};
-
-        let fixture = SkuaFixture::new();
-        fixture.scripts();
-        fixture.init(PackageHooks::NONE, cx);
-        let state = cx.read(packages);
-        let locator = Locator::parse("auqw/Scripts").unwrap();
-        let installed = state
-            .update(cx, |p, cx| p.install(locator, cx).1)
-            .await
-            .unwrap();
-        let requests = fixture.requests();
-        cx.update(|cx| {
-            crate::settings::init(fixture.root.join("settings.json"), cx);
-            crate::settings::set_check_updates(false, cx);
-            let prepared = crate::packages::prepare(cx);
-            UpdateController::preview(UpdateState::Unavailable(None)).start(prepared, cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(fixture.requests(), requests);
-        assert_eq!(
-            state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
-            None
-        );
-        cx.executor().advance_clock(EVERY);
-        cx.run_until_parked();
-        assert_eq!(fixture.requests(), requests);
+        assert!(matches!(
+            status(&root, cx),
+            Some(PackageStatus::Available(_))
+        ));
     }
 
     #[gpui::test]
     async fn disabling_automatic_checks_during_preparation_skips_the_first_check(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::packages::{Locator, PackageHooks, SkuaFixture};
-
-        let fixture = SkuaFixture::new();
-        fixture.scripts();
-        fixture.init(PackageHooks::NONE, cx);
-        let state = cx.read(packages);
-        let locator = Locator::parse("auqw/Scripts").unwrap();
-        let installed = state
-            .update(cx, |p, cx| p.install(locator, cx).1)
-            .await
-            .unwrap();
+        let (fixture, root) = installed(cx).await;
         let requests = fixture.requests();
         let (done, ready) = tokio::sync::oneshot::channel::<()>();
         cx.update(|cx| {
@@ -712,27 +678,14 @@ mod tests {
         let _ = done.send(());
         cx.run_until_parked();
         assert_eq!(fixture.requests(), requests);
-        assert_eq!(
-            state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
-            None
-        );
+        assert_eq!(status(&root, cx), None);
     }
 
     #[gpui::test]
     async fn package_check_cadence_starts_after_preparation_finishes(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::packages::{Locator, PackageHooks, PackageStatus, SkuaFixture};
-
-        let fixture = SkuaFixture::new();
-        fixture.scripts();
-        fixture.init(PackageHooks::NONE, cx);
-        let state = cx.read(packages);
-        let locator = Locator::parse("auqw/Scripts").unwrap();
-        let installed = state
-            .update(cx, |p, cx| p.install(locator, cx).1)
-            .await
-            .unwrap();
+        let (fixture, root) = installed(cx).await;
         let (done, ready) = tokio::sync::oneshot::channel::<()>();
         cx.update(|cx| {
             crate::settings::init(fixture.root.join("settings.json"), cx);
@@ -744,32 +697,23 @@ mod tests {
         let prep_time = Duration::from_secs(60 * 60);
         cx.executor().advance_clock(prep_time);
         cx.run_until_parked();
-        assert_eq!(
-            state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
-            None
-        );
+        assert_eq!(status(&root, cx), None);
 
         let _ = done.send(());
         cx.run_until_parked();
-        assert_eq!(
-            state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
-            Some(PackageStatus::Current)
-        );
+        assert_eq!(status(&root, cx), Some(PackageStatus::Current));
 
         fixture.newer_scripts();
         let after_first = fixture.requests();
         cx.executor().advance_clock(EVERY - Duration::from_secs(60));
         cx.run_until_parked();
         assert_eq!(fixture.requests(), after_first);
-        assert_eq!(
-            state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
-            Some(PackageStatus::Current)
-        );
+        assert_eq!(status(&root, cx), Some(PackageStatus::Current));
 
         cx.executor().advance_clock(Duration::from_secs(60));
         cx.run_until_parked();
         assert!(matches!(
-            state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
+            status(&root, cx),
             Some(PackageStatus::Available(_))
         ));
     }
