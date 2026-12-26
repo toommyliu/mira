@@ -89,10 +89,22 @@ enum Area {
     Hue,
 }
 
+struct Drag {
+    area: Area,
+    start: Hsv,
+    focus: gpui::FocusHandle,
+}
+
+impl Drag {
+    fn active(&self, window: &Window) -> bool {
+        self.focus.is_focused(window) && window.is_window_active()
+    }
+}
+
 struct Picker {
     hsv: Cell<Hsv>,
     value: Cell<Option<Hsla>>,
-    dragging: Cell<Option<Area>>,
+    dragging: RefCell<Option<Drag>>,
     square: Cell<Bounds<Pixels>>,
     hue: Cell<Bounds<Pixels>>,
     on_change: RefCell<Option<ColorHandler>>,
@@ -107,20 +119,28 @@ impl Picker {
                 v: 0.0,
             }),
             value: Cell::new(None),
-            dragging: Cell::new(None),
+            dragging: RefCell::new(None),
             square: Cell::new(Bounds::default()),
             hue: Cell::new(Bounds::default()),
             on_change: RefCell::new(None),
         }
     }
 
-    fn sync(&self, value: Hsla) {
-        if self.dragging.get().is_some() || self.value.get() == Some(value) {
+    fn sync(&self, value: Hsla, window: &Window) {
+        let mut drag = self.dragging.borrow_mut();
+        if let Some(current) = drag.as_ref() {
+            if current.active(window) {
+                return;
+            }
+            self.hsv.set(current.start);
+            *drag = None;
+        }
+        if self.value.replace(Some(value)) == Some(value) {
             return;
         }
-        self.value.set(Some(value));
-        if self.hsv.get().color() != value {
-            self.hsv.set(Hsv::of(value, self.hsv.get().h));
+        let hsv = self.hsv.get();
+        if to_bytes(hsv.color()) != to_bytes(value) {
+            self.hsv.set(Hsv::of(value, hsv.h));
         }
     }
 
@@ -150,9 +170,6 @@ impl Picker {
 }
 
 fn fraction(offset: Pixels, length: Pixels) -> f32 {
-    if length <= Pixels::ZERO {
-        return 0.0;
-    }
     (offset / length).clamp(0.0, 1.0)
 }
 
@@ -201,7 +218,7 @@ impl RenderOnce for ColorPicker {
             })
             .read(cx)
             .clone();
-        picker.sync(self.value);
+        picker.sync(self.value, window);
         *picker.on_change.borrow_mut() = self.on_change;
         let label = self.label.clone();
         let hex = window.use_keyed_state((self.id.clone(), "hex"), cx, {
@@ -390,15 +407,10 @@ fn panel(
                 cx.stop_propagation();
             }
         })
-        .on_mouse_down(MouseButton::Left, {
-            let picker = picker.clone();
-            move |event, window, cx| {
-                window.focus(&square_focus, cx);
-                picker.dragging.set(Some(Area::Square));
-                picker.point(Area::Square, event.position);
-                window.refresh();
-            }
-        })
+        .on_mouse_down(
+            MouseButton::Left,
+            start_drag(picker, Area::Square, square_focus),
+        )
         .on_mouse_up(MouseButton::Left, release(picker))
         .on_mouse_up_out(MouseButton::Left, release(picker))
         .child(
@@ -465,15 +477,7 @@ fn panel(
                 cx.stop_propagation();
             }
         })
-        .on_mouse_down(MouseButton::Left, {
-            let picker = picker.clone();
-            move |event, window, cx| {
-                window.focus(&hue_focus, cx);
-                picker.dragging.set(Some(Area::Hue));
-                picker.point(Area::Hue, event.position);
-                window.refresh();
-            }
-        })
+        .on_mouse_down(MouseButton::Left, start_drag(picker, Area::Hue, hue_focus))
         .on_mouse_up(MouseButton::Left, release(picker))
         .on_mouse_up_out(MouseButton::Left, release(picker))
         .child(
@@ -506,12 +510,34 @@ fn panel(
     v_flex().child(square).child(hue)
 }
 
+fn start_drag(
+    picker: &Rc<Picker>,
+    area: Area,
+    focus: gpui::FocusHandle,
+) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {
+    let picker = picker.clone();
+    move |event, window, cx| {
+        window.focus(&focus, cx);
+        picker.dragging.replace(Some(Drag {
+            area,
+            start: picker.hsv.get(),
+            focus: focus.clone(),
+        }));
+        picker.point(area, event.position);
+        window.refresh();
+    }
+}
+
 fn release(picker: &Rc<Picker>) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
     let picker = picker.clone();
     move |event, window, cx| {
-        if let Some(area) = picker.dragging.take() {
-            picker.point(area, event.position);
-            picker.commit(window, cx);
+        if let Some(drag) = picker.dragging.take() {
+            if drag.active(window) {
+                picker.point(drag.area, event.position);
+                picker.commit(window, cx);
+            } else {
+                picker.hsv.set(drag.start);
+            }
             window.refresh();
         }
     }
@@ -526,7 +552,7 @@ fn tracker(picker: &Rc<Picker>, area: Area) -> gpui::Canvas<()> {
             Area::Hue => measure.hue.set(bounds),
         },
         move |_, _, window, _| {
-            if follow.dragging.get() != Some(area) {
+            if follow.dragging.borrow().as_ref().map(|drag| drag.area) != Some(area) {
                 return;
             }
             let moved = follow.clone();
