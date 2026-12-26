@@ -233,20 +233,23 @@ public class ScriptOptionsAndDialogsTests
             {
                 public void ScriptMain(IScriptInterface bot)
                 {
-                    void Ask(MessageBoxButtons buttons) => bot.Log(MessageBox.Show("Join failed.", "Trip", buttons).ToString());
-                    Ask(MessageBoxButtons.RetryCancel);
-                    Ask(MessageBoxButtons.AbortRetryIgnore);
-                    Ask(MessageBoxButtons.YesNoCancel);
-                    Ask(MessageBoxButtons.YesNoCancel);
+                    void Ask(MessageBoxButtons buttons, int count)
+                    {
+                        for (var i = 0; i < count; i++)
+                            bot.Log(MessageBox.Show("Join failed.", "Trip", buttons).ToString());
+                    }
+                    Ask(MessageBoxButtons.RetryCancel, 2);
+                    Ask(MessageBoxButtons.AbortRetryIgnore, 4);
+                    Ask(MessageBoxButtons.YesNoCancel, 4);
                 }
             }
             """;
 
-        var (game, _) = Run(source, "{}", true, 2, 1, null);
+        var (game, _) = Run(source, "{}", true, false, 0, 1, 2, null, 0, 1, 2, null);
 
-        Assert.Equal(["Retry", "Ignore", "No", "Cancel"], game.Logs.Select(log => log.Text));
+        Assert.Equal(["Retry", "Cancel", "Abort", "Retry", "Ignore", "Abort", "Yes", "No", "Cancel", "Cancel"], game.Logs.Select(log => log.Text));
         Assert.Equal("Retry", (string?)game.Asks.First()["confirm"]);
-        Assert.Equal(["Abort", "Retry", "Ignore"], game.Asks.ElementAt(1)["choices"]!.AsArray().Select(choice => (string?)choice));
+        Assert.Equal(["Abort", "Retry", "Ignore"], game.Asks.ElementAt(2)["choices"]!.AsArray().Select(choice => (string?)choice));
         Assert.Equal(["Yes", "No", "Cancel"], game.Asks.Last()["choices"]!.AsArray().Select(choice => (string?)choice));
     }
 
