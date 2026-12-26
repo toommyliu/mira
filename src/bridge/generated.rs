@@ -2272,8 +2272,9 @@ pub(crate) mod world {
 
     pub(crate) fn get_available_monster_map_ids(
         loader: &impl Loader,
+        first_only: bool,
     ) -> Result<Value, BridgeError> {
-        let call_args = vec![];
+        let call_args = vec![Value::Bool(first_only)];
         let reply = loader.call("world.getAvailableMonsterMapIds", call_args)?;
         Ok(decode("world.getAvailableMonsterMapIds", reply)?)
     }

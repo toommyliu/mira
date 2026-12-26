@@ -117,6 +117,12 @@ package {
         isQuestInProgress: function(id:int):Boolean { return world.questTree[id].status != null; },
         getAchievement: function(field:String, index:int):int { return field == "id0" && index == 5 ? 1 : 0; },
         objInfo: {firstNews: false}, actions: {active: []}, GCD: 0, GCDTS: 0,
+        getMonster: function(id:int):Object {
+          for each (var monster:Object in world.monsters) {
+            if (monster.objData.MonMapID == id) return monster;
+          }
+          return null;
+        },
         getMonstersByCell: function(cell:String):Array {
           return world.monsters.filter(function(monster:Object, index:int, all:Array):Boolean {
             return monster.dataLeaf != null && monster.dataLeaf.strFrame == cell;
