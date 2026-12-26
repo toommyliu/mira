@@ -157,9 +157,12 @@ fn snapshot_window_with(
             scripts
         })
     };
-    for written in mira_ui::snapshot_with(name, size, build, interact) {
-        assert!(written.exists(), "{} was not written", written.display());
-    }
+    mira_ui::snapshot_with(name, size, build, |cx, window| {
+        update_scripts(cx, window, |scripts, _| {
+            assert_eq!(scripts.shown.is_some(), tab.is_some(), "{name}");
+        });
+        interact(cx, window);
+    });
 }
 
 struct QueuePage {

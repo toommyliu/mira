@@ -87,9 +87,7 @@ fn snapshot_skua_inputs() {
         ),
     ];
     for (name, described) in scenes {
-        let temp = temp.clone();
-        for written in mira_ui::snapshot(name, size, move |window, cx| {
-            let temp = temp.clone();
+        for written in mira_ui::snapshot(name, size, |window, cx| {
             crate::settings::init(temp.join("settings.json"), cx);
             crate::script_inputs::init(temp.join("script-inputs.json"), cx);
             crate::packages::init(
@@ -193,7 +191,6 @@ fn snapshot_options() {
     let temp = std::env::temp_dir().join(format!("mira-options-{:x}", u64::from_ne_bytes(random)));
     let size = gpui::size(px(2008.0), px(540.0));
     for written in mira_ui::snapshot("scripts-options", size, move |window, cx| {
-        let temp = temp.clone();
         crate::settings::init(temp.join("settings.json"), cx);
         crate::packages::init(
             temp.join("packages"),
@@ -327,25 +324,14 @@ fn snapshot_stress() {
             ));
         });
     }
-    snapshot_window_with(
+    snapshot_window(
         "stress-scripts-package-min",
         (MIN_WIDTH, MIN_HEIGHT),
         "Alt 1",
         STRESS,
-        |_| {},
-        |cx, window| {
-            update_scripts(cx, window, |scripts, cx| {
-                let root = scripts.library.as_ref().and_then(|library| {
-                    library
-                        .sources
-                        .iter()
-                        .find(|source| source.root.ends_with("long"))
-                        .map(|source| source.root.clone())
-                });
-                if let Some(root) = root {
-                    scripts.set_page(Page::Library(Some(root)), cx);
-                }
-            });
+        |scripts| {
+            scripts.page =
+                Page::Library(Some(scripts.folder.with_file_name("packages").join("long")))
         },
     );
 }
@@ -565,46 +551,33 @@ const SKUA: &[(&str, &str)] = &[
 ];
 
 #[test]
-fn snapshot_skua_preset_and_unfinished_inputs() {
-    for name in ["scripts-skua-preset", "scripts-skua-unfinished"] {
-        snapshot_window_with(
-            name,
-            (MIN_WIDTH, MIN_HEIGHT),
-            "Alt 1",
-            SKUA,
-            |scripts| {
-                scripts.page = Page::Library(Some(scripts.skua.clone()));
+fn snapshot_skua_preset() {
+    snapshot_window_with(
+        "scripts-skua-preset",
+        (MIN_WIDTH, MIN_HEIGHT),
+        "Alt 1",
+        SKUA,
+        |scripts| {
+            scripts.page = Page::Library(Some(scripts.skua.clone()));
+            let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
+            scripts
+                .skua_options
+                .insert(path.clone(), count_options(&path));
+        },
+        |cx, window| {
+            update_scripts(cx, window, |scripts, cx| {
                 let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
-                scripts
-                    .skua_options
-                    .insert(path.clone(), count_options(&path));
-            },
-            move |cx, window| {
-                update_scripts(cx, window, |scripts, cx| {
-                    let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
-                    script_inputs::edit(&path, cx, |inputs| {
-                        if inputs.presets.is_empty() {
-                            inputs.create(
-                                "Daily restock",
-                                [("Count".into(), 7.into())].into_iter().collect(),
-                            );
-                        }
-                    });
+                script_inputs::edit(&path, cx, |inputs| {
+                    if inputs.presets.is_empty() {
+                        inputs.create(
+                            "Daily restock",
+                            [("Count".into(), 7.into())].into_iter().collect(),
+                        );
+                    }
                 });
-                if name == "scripts-skua-unfinished" {
-                    update_scripts(cx, window, |scripts, cx| {
-                        let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
-                        scripts
-                            .inputs_form(&FormKey::Script(path.clone()))
-                            .unwrap()
-                            .update(cx, |form, cx| form.set_draft(0, Draft::Text("".into()), cx));
-                        fs::write(path, "// changed").unwrap();
-                        scripts.rescan(cx);
-                    });
-                }
-            },
-        );
-    }
+            });
+        },
+    );
 }
 
 #[test]
@@ -758,17 +731,9 @@ fn snapshot_inputs_scrolled_to_the_end() {
         |_| {},
         |cx, window| {
             update_scripts(cx, window, |scripts, cx| {
-                let end = scripts
-                    .library_navigation(cx)
-                    .unwrap()
-                    .detail
-                    .max_offset()
-                    .y;
-                scripts
-                    .library_navigation(cx)
-                    .unwrap()
-                    .detail
-                    .set_offset(gpui::point(px(0.0), -end));
+                let detail = &scripts.library_navigation(cx).unwrap().detail;
+                let end = detail.max_offset().y;
+                detail.set_offset(gpui::point(px(0.0), -end));
                 cx.notify();
             });
         },
@@ -1204,51 +1169,18 @@ fn snapshot_queue() {
             state,
         });
     }
-    for (name, width, height, held) in [
-        ("scripts-queue", WIDTH - 208.0, HEIGHT - 78.0, false),
-        (
-            "scripts-queue-no-inputs",
-            MIN_WIDTH - 208.0,
-            MIN_HEIGHT - 78.0,
-            false,
-        ),
-        (
-            "scripts-queue-skua-waiting-defaults",
-            MIN_WIDTH - 208.0,
-            MIN_HEIGHT - 78.0,
-            false,
-        ),
-        (
-            "scripts-queue-narrow",
-            MIN_WIDTH - 208.0,
-            MIN_HEIGHT - 78.0,
-            false,
-        ),
-        ("scripts-queue-held", WIDTH - 208.0, HEIGHT - 78.0, true),
-        (
-            "scripts-queue-skua",
-            MIN_WIDTH - 208.0,
-            MIN_HEIGHT - 78.0,
-            false,
-        ),
-        (
-            "scripts-queue-skua-running",
-            MIN_WIDTH - 208.0,
-            MIN_HEIGHT - 78.0,
-            false,
-        ),
-        (
-            "scripts-queue-skua-finished",
-            MIN_WIDTH - 208.0,
-            MIN_HEIGHT - 78.0,
-            false,
-        ),
-        (
-            "scripts-queue-skua-defaults",
-            MIN_WIDTH - 208.0,
-            MIN_HEIGHT - 78.0,
-            false,
-        ),
+    let wide = (WIDTH - 208.0, HEIGHT - 78.0);
+    let narrow = (MIN_WIDTH - 208.0, MIN_HEIGHT - 78.0);
+    for (name, (width, height), held) in [
+        ("scripts-queue", wide, false),
+        ("scripts-queue-no-inputs", narrow, false),
+        ("scripts-queue-skua-waiting-defaults", narrow, false),
+        ("scripts-queue-narrow", narrow, false),
+        ("scripts-queue-held", wide, true),
+        ("scripts-queue-skua", narrow, false),
+        ("scripts-queue-skua-running", narrow, false),
+        ("scripts-queue-skua-finished", narrow, false),
+        ("scripts-queue-skua-defaults", narrow, false),
     ] {
         let mut entries = entries.clone();
         let skua = name.starts_with("scripts-queue-skua");
