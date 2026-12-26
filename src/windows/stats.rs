@@ -18,7 +18,7 @@ const FULL_AREA: Size<Pixels> = Size {
 
 #[derive(Default)]
 pub(super) struct Placement {
-    position: Option<Point<Pixels>>,
+    offset: Option<Point<Pixels>>,
     grab: Option<Point<Pixels>>,
 }
 
@@ -29,7 +29,9 @@ pub(super) fn overlay(
     this: Entity<super::PlayerView>,
     theme: &Theme,
 ) -> impl IntoElement + use<> {
-    let position = placement.position.unwrap_or_else(|| area.top_right());
+    let position = placement
+        .offset
+        .map_or_else(|| area.top_right(), |offset| area.origin + offset);
     let mut panel = panel(report, area.size, theme).into_any_element();
     canvas(
         move |_, window, cx| {
@@ -194,11 +196,9 @@ fn paint_drag(this: Entity<super::PlayerView>, hitbox: Hitbox, window: &mut Wind
                 return;
             };
             if event.pressed_button == Some(MouseButton::Left) {
-                this.stats_placement.position = Some(clamp_position(
-                    event.position - grab,
-                    hitbox.bounds.size,
-                    this.player_bounds,
-                ));
+                let area = this.player_bounds;
+                let origin = clamp_position(event.position - grab, hitbox.bounds.size, area);
+                this.stats_placement.offset = Some(origin - area.origin);
                 cx.stop_propagation();
                 cx.notify();
             } else {
@@ -287,13 +287,15 @@ mod tests {
         });
         cx.simulate_resize(full);
         cx.run_until_parked();
-        let start = cx.debug_bounds("player-stats").unwrap().center();
-        let end = point(start.x, px(510.0));
-        cx.simulate_mouse_move(start, None, Default::default());
-        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
-        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
-        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
-        cx.run_until_parked();
+        let drag = |end, cx: &mut gpui::VisualTestContext| {
+            let start = cx.debug_bounds("player-stats").unwrap().center();
+            cx.simulate_mouse_move(start, None, Default::default());
+            cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+            cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+            cx.run_until_parked();
+        };
+        drag(point(px(840.0), px(510.0)), cx);
         assert!(cx.debug_bounds("player-stats").unwrap().top() > px(275.0));
         let resize = |area, cx: &mut gpui::VisualTestContext| {
             player.update(cx, |player, cx| {
@@ -309,6 +311,14 @@ mod tests {
             tile.contains(&bounds.origin) && tile.contains(&bounds.bottom_right()),
             "{bounds:?} outside {tile:?}"
         );
+        drag(tile.center(), cx);
+        let moved = Bounds::new(point(px(500.0), px(264.0)), tile.size);
+        resize(moved, cx);
+        assert_eq!(
+            cx.debug_bounds("player-stats").unwrap().center(),
+            moved.center()
+        );
+
         resize(Bounds::new(tile.origin, size(px(60.0), px(64.0))), cx);
         assert!(cx.debug_bounds("player-stats").is_none());
         resize(Bounds::new(tile.origin, bounds.size), cx);
