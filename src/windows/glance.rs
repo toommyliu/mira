@@ -210,7 +210,7 @@ pub(super) fn ended(last: &ScriptSummary, now: Instant) -> String {
     };
     match last.time() {
         Some(ScriptTime::Ended(at)) => {
-            format!("{verb} {}", ago(now.saturating_duration_since(at)))
+            format!("{verb} {}", ago(now.saturating_duration_since(at.instant)))
         }
         _ => verb.to_owned(),
     }
@@ -218,8 +218,8 @@ pub(super) fn ended(last: &ScriptSummary, now: Instant) -> String {
 
 pub(super) fn script_time(time: ScriptTime, now: Instant) -> String {
     match time {
-        ScriptTime::Running(since) => span(now.saturating_duration_since(since)),
-        ScriptTime::Ended(at) => ago(now.saturating_duration_since(at)),
+        ScriptTime::Running(since) => span(now.saturating_duration_since(since.instant)),
+        ScriptTime::Ended(at) => ago(now.saturating_duration_since(at.instant)),
     }
 }
 
