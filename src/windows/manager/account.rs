@@ -602,6 +602,7 @@ impl Manager {
             h_flex()
                 .flex_none()
                 .occlude()
+                .debug_selector(|| "account-tools".into())
                 .h(theme.layout.control)
                 .gap(theme.space(1.0))
                 .child(edit)
