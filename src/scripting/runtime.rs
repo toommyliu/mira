@@ -807,7 +807,7 @@ pub(super) fn finalize(outcome: Outcome, stopping: bool, log: &dyn Fn(Level, &st
     }
 }
 
-fn failed(message: String) -> Outcome {
+pub(super) fn failed(message: String) -> Outcome {
     Outcome::Failed {
         message,
         stack: None,

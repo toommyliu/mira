@@ -24,10 +24,11 @@ use worker::{Ended, Worker};
 use super::{
     OperationError,
     calls::{self, Call, CallId, CallResult, Replier, ToPlayer},
+    catalog::file_name,
     dialog::{self, Dialog, ToDialogs},
     feeds::{Feed, FeedId, Feeds},
     limits::Clock,
-    runtime::{Command, Launch, Level, Log, Outcome, RunChannels, finalize},
+    runtime::{Command, Launch, Level, Log, Outcome, RunChannels, failed, finalize},
 };
 use crate::bridge::{self, Event as LoaderEvent, Loader, UnboundedSubscription};
 use crate::domain::counter_attack::CounterAttacks;
@@ -418,10 +419,7 @@ pub(super) fn execute(
     has_inputs: tokio::sync::oneshot::Sender<bool>,
     startup: &Startup,
 ) -> Outcome {
-    let display = launch.entry.file_name().map_or_else(
-        || launch.entry.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let display = file_name(&launch.entry);
     let preparing = SETUP.get().is_some_and(|setup| !setup.runtime.ready());
     if preparing {
         channels
@@ -672,13 +670,6 @@ impl Session {
             "id": id,
             "error": message,
         }));
-    }
-}
-
-fn failed(message: String) -> Outcome {
-    Outcome::Failed {
-        message,
-        stack: None,
     }
 }
 
