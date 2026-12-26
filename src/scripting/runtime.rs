@@ -547,8 +547,12 @@ fn utf8_decoder<'js>(
                 // SAFETY: Only this thread runs the script. No JS runs while we borrow its bytes.
                 let bytes = unsafe { input.as_bytes() }
                     .ok_or_else(|| Exception::throw_type(&ctx, "Detached buffer"))?;
-                let mut text =
-                    String::with_capacity(decoder.max_utf8_buffer_length(bytes.len()).unwrap());
+                let capacity = decoder
+                    .max_utf8_buffer_length(bytes.len())
+                    .ok_or(rquickjs::Error::Allocation)?;
+                let mut text = String::new();
+                text.try_reserve_exact(capacity)
+                    .map_err(|_| rquickjs::Error::Allocation)?;
                 let (_, _, malformed) = decoder.decode_to_string(bytes, &mut text, !stream);
                 if !stream || (fatal && malformed) {
                     decoder = fresh();
