@@ -303,7 +303,10 @@ struct Editor {
     texts: Option<Texts>,
     problem: Option<String>,
     deleting: bool,
+    delete_title: SharedString,
     leaving: Option<Leave>,
+    save_title: SharedString,
+    save_description: SharedString,
     _subscriptions: [Subscription; 2],
 }
 
@@ -341,7 +344,10 @@ impl Editor {
             texts: None,
             problem: None,
             deleting: false,
+            delete_title: SharedString::default(),
             leaving: None,
+            save_title: SharedString::default(),
+            save_description: SharedString::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -362,9 +368,8 @@ impl Editor {
         self.draft.as_mut().map(|draft| &mut draft.form)
     }
 
-    fn changed(&self) -> bool {
-        self.draft()
-            .is_some_and(|draft| draft.changed(&self.library))
+    fn changed_draft(&self) -> Option<&Draft> {
+        self.draft().filter(|draft| draft.changed(&self.library))
     }
 
     fn confirming(&self) -> bool {
@@ -394,11 +399,37 @@ impl Editor {
         }
     }
 
-    fn leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
-        if self.changed() {
-            self.leaving = Some(leave);
-            cx.notify();
+    fn ask_delete(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.draft().and_then(Draft::saved) else {
+            return;
+        };
+        self.delete_title = format!("Delete \u{201c}{name}\u{201d}?").into();
+        self.deleting = true;
+        cx.notify();
+    }
+
+    fn may_leave(&mut self, leave: Leave, cx: &mut Context<Self>) -> Option<Leave> {
+        if self.confirming() {
+            return None;
+        }
+        let Some(draft) = self.changed_draft() else {
+            return Some(leave);
+        };
+        let undo = if draft.saved().is_some() {
+            "Revert"
         } else {
+            "Discard"
+        };
+        self.save_title = format!("Save changes to \u{201c}{}\u{201d}?", draft.label()).into();
+        self.save_description =
+            format!("To leave without saving, cancel and choose {undo}.").into();
+        self.leaving = Some(leave);
+        cx.notify();
+        None
+    }
+
+    fn leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(leave) = self.may_leave(leave, cx) {
             self.go(leave, window, cx);
         }
     }
@@ -856,22 +887,17 @@ impl Editor {
     }
 
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.changed() {
-            return true;
-        }
-        self.leaving = Some(Leave::Close);
-        cx.notify();
-        false
+        self.may_leave(Leave::Close, cx).is_some()
     }
 
     fn profile_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<DropdownMenu> {
         let draft = self.draft()?;
         let shown = draft.label();
-        let saved = draft.saved().map(str::to_owned);
+        let saved = draft.saved();
         let rows: Rc<[(SharedString, Option<String>)]> = self
             .library
             .names()
-            .map(|name| match &saved {
+            .map(|name| match saved {
                 Some(saved) if same_name(saved, name) => (name.to_owned().into(), None),
                 _ => (name.to_owned().into(), Some(name.to_owned())),
             })
@@ -1125,10 +1151,7 @@ impl Editor {
                         Button::new("delete-saved-profile", "Delete…")
                             .variant(Variant::Ghost)
                             .disabled(!saved)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.deleting = true;
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.ask_delete(cx))),
                     ),
             )
             .child(
@@ -1550,17 +1573,6 @@ fn condition_editor(
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let label = self.draft().map(Draft::label).unwrap_or_default();
-        let undo = if self.draft().is_some_and(|draft| draft.saved().is_some()) {
-            "Revert"
-        } else {
-            "Discard"
-        };
-        let deleting_name = self
-            .draft()
-            .and_then(Draft::saved)
-            .unwrap_or_default()
-            .to_owned();
         let body = if self.draft().is_some() {
             let sections = Section::ALL.map(|section| self.section(&theme, section, cx));
             let lanes = div()
@@ -1648,9 +1660,7 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
-                if this.may_close(cx) {
-                    window.remove_window();
-                }
+                this.leave(Leave::Close, window, cx);
             }))
             .child(mira_ui::nav::pointer_probe())
             .child(crate::windows::quit::Overlay)
@@ -1659,11 +1669,7 @@ impl Render for Editor {
             .child(body)
             .children(footer)
             .child(
-                Dialog::new(
-                    "delete-profile",
-                    self.deleting,
-                    format!("Delete \u{201c}{deleting_name}\u{201d}?"),
-                )
+                Dialog::new("delete-profile", self.deleting, self.delete_title.clone())
                 .alert()
                 .description(
                     "Tabs whose auto attack uses it switch to Generic. Scripts that name it will stop with an error.",
@@ -1690,15 +1696,9 @@ impl Render for Editor {
                 }),
             )
             .child(
-                Dialog::new(
-                    "unsaved-profile",
-                    self.leaving.is_some(),
-                    format!("Save changes to \u{201c}{label}\u{201d}?"),
-                )
+                Dialog::new("unsaved-profile", self.leaving.is_some(), self.save_title.clone())
                 .alert()
-                .description(format!(
-                    "To leave without saving, cancel and choose {undo}."
-                ))
+                .description(self.save_description.clone())
                 .action(Button::new("keep-editing", "Cancel").on_click(cx.listener(
                     |this, _, _, cx| {
                         this.leaving = None;
@@ -1992,10 +1992,11 @@ mod tests {
         press(cx, "shift-tab enter");
         assert!(!asking(cx));
         assert_eq!(shown(&editor, cx).as_deref(), Some("Farming"));
-        assert!(editor.read_with(cx, |editor, _| editor.changed()));
+        assert!(editor.read_with(cx, |editor, _| editor.changed_draft().is_some()));
         show(&editor, "Ultra speaker", cx);
         press(cx, "cmd-s");
         assert!(asking(cx));
+        assert!(!editor.update(cx, |editor, cx| editor.may_close(cx)));
         assert_eq!(steps("Farming", cx), 3);
         press(cx, "enter");
         assert_eq!(shown(&editor, cx).as_deref(), Some("Ultra speaker"));
@@ -2005,13 +2006,12 @@ mod tests {
         show(&editor, "Farming", cx);
         assert_eq!(shown(&editor, cx).as_deref(), Some("Farming"));
 
-        editor.update(cx, |editor, cx| {
-            editor.deleting = true;
-            cx.notify();
-        });
+        editor.update(cx, |editor, cx| editor.ask_delete(cx));
         cx.run_until_parked();
         press(cx, "cmd-n");
         assert_eq!(shown(&editor, cx).as_deref(), Some("Farming"));
+        assert!(!editor.update(cx, |editor, cx| editor.may_close(cx)));
+        assert!(!asking(cx));
     }
 
     #[gpui::test]
@@ -2107,10 +2107,10 @@ mod tests {
                 editor
                     .name
                     .update(cx, |input, cx| input.set_text("Grinding", cx));
-                assert!(editor.changed());
+                assert!(editor.changed_draft().is_some());
                 editor.revert(window, cx);
                 assert_eq!(editor.draft().unwrap().name, "Farming");
-                assert!(!editor.changed());
+                assert!(editor.changed_draft().is_none());
             })
         });
     }
