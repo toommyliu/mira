@@ -2093,6 +2093,9 @@ mod tests {
         let dialog_focus = cx.update(|window, cx| window.focused(cx).unwrap());
         press(cx, "cmd-f");
         assert!(cx.update(|window, _| dialog_focus.is_focused(window)));
+        press(cx, "shift-tab");
+        press(cx, "space");
+        assert_eq!(shop_warning(&grabber, cx), Some(("shop 1234".into(), true)));
         press(cx, "escape");
         assert_eq!(shop_warning(&grabber, cx), None);
         assert!(cx.update(|_, cx| settings::shop_warning(cx)));
