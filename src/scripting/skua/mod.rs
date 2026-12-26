@@ -685,4 +685,4 @@ fn failed(message: String) -> Outcome {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::fake_runner;
+pub(crate) use tests::{fake_runner, init_in};

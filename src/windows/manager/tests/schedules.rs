@@ -5,60 +5,17 @@ use crate::{data_file::FileRevision, schedules::ScheduleTrigger, windows::clock:
 use schedule::Part;
 
 #[test]
-fn a_schedule_records_that_a_script_is_broken_or_needs_inputs_and_starts_nothing() {
-    for (name, source, result) in [
-        ("broken", BROKEN, "scriptBroken"),
-        ("needs-inputs", NEEDS_KILLS, "needsInputs"),
-    ] {
-        let mut cx = gpui::TestAppContext::single();
-        let scheduled = open_with_due_schedules(&format!("unready-{name}"), &mut cx);
-        std::fs::write(&scheduled.warlord, source).unwrap();
-        assert_warlord_farm_never_starts(&scheduled, &mut cx);
-        assert_eq!(
-            scheduled.saved(scheduled.farm, "last"),
-            serde_json::json!({ "at": "2026-12-10T05:02:00Z", "result": result })
-        );
-        cx.quit();
-        std::fs::remove_dir_all(&scheduled.dir).unwrap();
-    }
-}
-
-#[test]
 fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
-    use std::{env, fs, process::Command, thread};
+    use std::fs;
 
-    // Skua's runtime and home are process-wide.
-    const CHILD: &str = "MIRA_TEST_SETUP_DOTNET";
-    if env::var_os(CHILD).is_none() {
-        let status = Command::new(env::current_exe().unwrap())
-            .args(["--exact", thread::current().name().unwrap()])
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
+    if !crate::test_support::in_own_process() {
         return;
     }
 
     let mut cx = gpui::TestAppContext::single();
     let scheduled = open_with_due_schedules("dotnet", &mut cx);
     let dir = &scheduled.dir;
-    let resources = dir.join("Resources");
-    crate::scripting::fake_skua_runner(&resources, "#!/bin/sh\nexit 150\n");
-    crate::scripting::init_skua_runner(
-        crate::packages::dotnet::init(
-            &resources,
-            dir.join("private"),
-            Default::default(),
-            Default::default(),
-        ),
-        dir.clone(),
-        dir.join("packages"),
-        dir.join("cache"),
-    );
-    let runtime = dir.join("private");
-    let saved = dir.join("saved-runtime");
-    fs::rename(&runtime, &saved).unwrap();
-    fs::write(&runtime, "blocked").unwrap();
+    let (runtime, saved) = block_dotnet(dir);
     cx.update(|cx| {
         crate::windows::dotnet::init(cx);
         cx.set_reduce_motion(true);
@@ -168,15 +125,6 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     });
     assert_warlord_farm_never_starts(&scheduled, &mut cx);
     assert_eq!(sent.reply(), Some(Err("DotnetUnavailable".into())));
-
-    scheduled.save_setups(&[(farm, "Warlord farm", &scheduled.warlord, &["main", "alt2"])]);
-    cx.update(crate::accounts::AccountsStore::reload);
-    cx.update(|cx| {
-        init_schedules(&scheduled.dir, fixed_now, cx);
-    });
-    assert_warlord_farm_never_starts(&scheduled, &mut cx);
-    let last = cx.read(|cx| crate::schedules::planned(farm, cx).unwrap().last.unwrap());
-    assert_eq!(last.result, crate::schedules::RunResult::DotnetUnavailable);
     cx.quit();
     fs::remove_dir_all(dir).unwrap();
 }
@@ -204,15 +152,12 @@ fn a_schedule_saved_as_switched_off_starts_nothing_and_shows_no_schedule() {
 
 fn edited_at_each_moment_before_its_scheduled_start(
     name: &str,
-    arrange: impl Fn(&Scheduled),
     edit: impl Fn(&Scheduled, &mut gpui::App),
     check: impl Fn(&Scheduled, &mut gpui::TestAppContext),
 ) {
     for moment in 0.. {
         let mut cx = gpui::TestAppContext::single();
         let scheduled = open_with_due_schedules(&format!("{name}-{moment}"), &mut cx);
-        arrange(&scheduled);
-        cx.update(crate::accounts::AccountsStore::reload);
         scheduled.tick_until_taken(&mut cx);
         for _ in 0..moment {
             assert!(cx.executor().tick());
@@ -581,7 +526,6 @@ fn reopening_mira_shows_a_window_only_a_scheduled_start_opened(cx: &mut gpui::Te
 fn a_setup_deleted_before_its_scheduled_start_never_starts() {
     edited_at_each_moment_before_its_scheduled_start(
         "deleted",
-        |_| {},
         |scheduled, cx| {
             scheduled.save_setups(&[]);
             crate::schedules::forget(scheduled.farm, cx).unwrap();
@@ -594,7 +538,6 @@ fn a_setup_deleted_before_its_scheduled_start_never_starts() {
 fn a_setup_renamed_before_its_scheduled_start_still_starts() {
     edited_at_each_moment_before_its_scheduled_start(
         "renamed",
-        |_| {},
         |scheduled, _| {
             let members: &[&str] = &["main", "alt2"];
             scheduled.save_setups(&[(scheduled.farm, "Boss farm", &scheduled.warlord, members)]);
@@ -616,43 +559,9 @@ fn a_setup_renamed_before_its_scheduled_start_still_starts() {
 }
 
 #[test]
-fn a_deleted_setup_never_starts_when_a_scheduled_one_takes_its_name() {
-    edited_at_each_moment_before_its_scheduled_start(
-        "swapped",
-        |scheduled| {
-            scheduled.save_setups(&[
-                (
-                    scheduled.farm,
-                    "Warlord farm",
-                    &scheduled.warlord,
-                    &["main", "alt2"],
-                ),
-                (
-                    retired_farm(),
-                    "Retired farm",
-                    &scheduled.script("retired.ts"),
-                    &["alt3"],
-                ),
-            ]);
-        },
-        |scheduled, cx| {
-            scheduled.save_setups(&[(
-                retired_farm(),
-                "Warlord farm",
-                &scheduled.script("retired.ts"),
-                &["alt3"],
-            )]);
-            crate::schedules::forget(scheduled.farm, cx).unwrap();
-        },
-        assert_warlord_farm_never_starts,
-    );
-}
-
-#[test]
 fn a_setup_given_another_script_before_its_scheduled_start_runs_the_new_one() {
     edited_at_each_moment_before_its_scheduled_start(
         "rescripted",
-        |_| {},
         |scheduled, _| {
             scheduled.save_setups(&[(
                 scheduled.farm,

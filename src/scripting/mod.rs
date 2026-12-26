@@ -57,13 +57,13 @@ pub(crate) use dialog::{Dialog, DialogId, Request as DialogRequest, ToDialogs};
 pub(crate) use fs::init as init_files;
 pub(crate) use limits::Limits;
 pub(crate) use runtime::{Launch, Level, Limit, Outcome, Run, RunTerminal, ScriptExecution};
-#[cfg(test)]
-pub(crate) use skua::fake_runner as fake_skua_runner;
 pub(crate) use skua::{
     Described as SkuaDescribed, Discovery as SkuaDiscovery, Halt as SkuaHalt, RuntimeFailure,
     SourceScan as SkuaSourceScan, Sources as SkuaSources, describe as describe_skua,
     drain_compiler, init as init_skua_runner, locate as locate_skua,
 };
+#[cfg(test)]
+pub(crate) use skua::{fake_runner as fake_skua_runner, init_in as init_skua_in};
 pub(crate) use typings::{
     begin_package_link, install_types, link_importable, link_packages, link_types,
 };

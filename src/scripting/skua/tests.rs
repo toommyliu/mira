@@ -1486,6 +1486,20 @@ pub(crate) fn fake_runner(resources: &Path, script: &str) {
     fs::set_permissions(host, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+pub(crate) fn init_in(resources: &Path, home: &Path) {
+    init(
+        crate::packages::dotnet::init(
+            resources,
+            home.join("private"),
+            Default::default(),
+            Default::default(),
+        ),
+        home.to_owned(),
+        home.join("packages"),
+        home.join("cache"),
+    );
+}
+
 #[test]
 fn external_runs_hold_shared_scripts_during_compile_and_worker_startup() {
     const CHILD: &str = "MIRA_TEST_SCRIPT_HOME";

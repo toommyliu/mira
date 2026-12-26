@@ -648,39 +648,11 @@ export default function* () {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    fn in_skua_test_process() -> bool {
-        use std::{env, process::Command, thread};
-
-        // Skua keeps one home and cache for the process. This fixture deletes both.
-        const CHILD: &str = "MIRA_SKUA_LAUNCH_TEST";
-        if env::var_os(CHILD).is_none() {
-            let test = thread::current();
-            let status = Command::new(env::current_exe().unwrap())
-                .args(["--ignored", "--exact", test.name().unwrap()])
-                .env(CHILD, "1")
-                .status()
-                .unwrap();
-            assert!(status.success());
-            return false;
-        }
-        true
-    }
-
     fn skua_scripts(folder: &Path) -> PathBuf {
         let scripts = folder.join("Scripts");
         std::fs::create_dir_all(&scripts).unwrap();
         let resources = std::env::current_dir().unwrap().join("target/Resources");
-        scripting::init_skua_runner(
-            crate::packages::dotnet::init(
-                &resources,
-                folder.join("private"),
-                Default::default(),
-                Default::default(),
-            ),
-            folder.to_owned(),
-            folder.join("packages"),
-            folder.join("cache"),
-        );
+        scripting::init_skua_in(&resources, folder);
         scripts
     }
 
@@ -689,7 +661,7 @@ export default function* () {
     fn skua_launch_reads_options_once_and_picks_up_changed_includes(cx: &mut gpui::TestAppContext) {
         use std::fs;
 
-        if !in_skua_test_process() {
+        if !crate::test_support::in_own_process() {
             return;
         }
         let (tab, folder, cx) = running_tab(cx);
@@ -2532,7 +2504,7 @@ export default function* () {
     async fn the_dashboard_checks_a_skua_script_before_reading_its_options(
         cx: &mut gpui::TestAppContext,
     ) {
-        if !in_skua_test_process() {
+        if !crate::test_support::in_own_process() {
             return;
         }
         let (game, folder) = live_client(cx).await;

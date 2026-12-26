@@ -81,6 +81,17 @@ fn supply(presences: HashMap<AccountId, Presence>, cx: &mut gpui::App) {
     );
 }
 
+fn block_dotnet(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    let resources = dir.join("Resources");
+    crate::scripting::fake_skua_runner(&resources, "#!/bin/sh\nexit 150\n");
+    crate::scripting::init_skua_in(&resources, dir);
+    let runtime = dir.join("private");
+    let saved = dir.join("saved-runtime");
+    std::fs::rename(&runtime, &saved).unwrap();
+    std::fs::write(&runtime, "blocked").unwrap();
+    (runtime, saved)
+}
+
 fn set_presence(id: AccountId, presence: Presence, cx: &mut gpui::App) {
     let mut presences = TabRegistry::presences(
         AccountsStore::read(cx).accounts().iter().map(Account::id),
