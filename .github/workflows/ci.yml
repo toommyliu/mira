@@ -28,8 +28,8 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" != pull_request ] || ! git diff --quiet HEAD^ HEAD -- \
             .github/workflows/ci.yml skua 'scripts/*skua*' LICENSE global.json \
-            scripts/build-app scripts/bundle-app scripts/bundle-sparkle scripts/install-app scripts/run-dev scripts/package-app \
-            scripts/package_mira.py scripts/test_package_app.py scripts/smoke-sparkle scripts/release.ts .github/workflows/release.yml \
+            scripts/build-app scripts/bundle-app scripts/bundle-sparkle scripts/run-dev scripts/package-app \
+            scripts/package_mira.py scripts/test_package_app.py scripts/smoke-sparkle \
             Cargo.toml Cargo.lock rust-toolchain.toml; then
             echo "check=true" >> "$GITHUB_OUTPUT"
           fi

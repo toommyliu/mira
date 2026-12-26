@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using CommunityToolkit.Mvvm.Messaging;
 using Mira.Skua.Bot;
-using Mira.Skua.Protocol;
 using Skua.Core.Interfaces;
 using Skua.Core.Messaging;
 using Skua.Core.Models.Skills;
@@ -89,17 +88,21 @@ public class SkillServiceTests
         var fight = new Fight();
         var game = new Offline((key, request) => key switch
         {
-            "combat.skillCooldown" => 12.5,
+            "combat.canUseSkill" => (int?)request["skill"] == 2,
+            "combat.skillCooldown" when (int?)request["skill"] == 2 => 12.5,
             "skua.globalCooldownRemaining:" => "8",
+            "skua.canUseSkill:4" => request["args"]![1]!.GetValue<bool>(),
             _ => fight.Answer(key, request),
         });
-        var skills = game.Bot().Skills;
+        var bot = game.Bot();
+        var skills = bot.Skills;
         Assert.True(skills.CanUseSkill(2));
         Assert.Equal(12, skills.SkillCooldownRemaining(2));
         Assert.Equal(8, skills.GlobalCooldownRemaining());
         Assert.True(skills.UseSkill(2));
+        Assert.True(bot.Flash.Call<bool>("canUseSkill", 4, true));
         Assert.Equal([2], fight.Used);
-        Assert.Equal(4, game.Calls.Count);
+        Assert.Equal(5, game.Calls.Count);
     }
 
     [Fact]
@@ -158,8 +161,7 @@ public class SkillServiceTests
         }
         finally
         {
-            if (a.TimerRunning)
-                a.Stop();
+            a.Stop();
             b.Stop();
         }
     }
@@ -872,58 +874,44 @@ public class SkillServiceTests
         }
         finally
         {
-            if (bot.Skills.TimerRunning)
-                bot.Skills.Stop();
+            bot.Skills.Stop();
         }
     }
 
     [Fact]
     public void Stopping_skills_cancels_the_pending_request_without_stopping_the_script()
     {
-        using var run = new CancellationTokenSource();
-        var connection = new PendingRead();
-        var game = new Game(connection, run.Token);
-        var bot = new MiraBot(game, new Status("Test.cs", "Test.dll", run), new ScriptOptions([]), new Dialogs(game));
+        using var started = new ManualResetEventSlim();
+        var cancelled = false;
+        CancellationToken sibling = default;
+        var bot = new Offline((_, _, cancel) =>
+        {
+            if (started.IsSet)
+            {
+                sibling = cancel;
+                return true;
+            }
+            started.Set();
+            cancelled = cancel.WaitHandle.WaitOne(Limit);
+            cancel.ThrowIfCancellationRequested();
+            return null;
+        }).Bot();
         bot.Skills.SetProvider(new Rotation());
         bot.Skills.Start();
         try
         {
-            Assert.True(SpinWait.SpinUntil(() => connection.Started, Limit));
+            Assert.True(started.Wait(Limit, TestContext.Current.CancellationToken));
             Assert.True(bot.Player.IsMember);
             bot.Skills.Stop();
-            Assert.True(connection.Cancelled);
-            Assert.False(connection.Sibling.IsCancellationRequested);
+            Assert.True(cancelled);
+            Assert.False(sibling.IsCancellationRequested);
             Assert.False(bot.ShouldExit);
             Assert.True(bot.Player.IsMember);
         }
         finally
         {
-            run.Cancel();
+            bot.Stop();
         }
-    }
-
-    private sealed class PendingRead : IConnection
-    {
-        public volatile bool Started;
-        public bool Cancelled;
-        public CancellationToken Sibling;
-        public CancellationToken Stopping => CancellationToken.None;
-
-        public byte[]? Call(byte[] request, CancellationToken cancel)
-        {
-            if (Started)
-            {
-                Sibling = cancel;
-                return "true"u8.ToArray();
-            }
-            Started = true;
-            Cancelled = cancel.WaitHandle.WaitOne(Limit);
-            cancel.ThrowIfCancellationRequested();
-            return null;
-        }
-
-        public byte[]? Ask(byte[] dialog, CancellationToken cancel) => throw new NotSupportedException();
-        public void Log(string level, string text) { }
     }
 
     [Theory]
@@ -991,8 +979,7 @@ public class SkillServiceTests
         }
         finally
         {
-            if (bot.Skills.TimerRunning)
-                bot.Skills.Stop();
+            bot.Skills.Stop();
         }
     }
 

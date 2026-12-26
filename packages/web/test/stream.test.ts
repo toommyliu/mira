@@ -1,0 +1,501 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, mock, test } from "node:test";
+import * as Schema from "effect/Schema";
+
+import { API, TabId } from "../src/api.ts";
+import {
+  ANSWER_MS,
+  FOLLOW_TIMEOUT_MS,
+  type Link,
+  PAUSE_AFTER_MS,
+  type Page,
+  openStream,
+} from "../src/stream.ts";
+import { token } from "./fixtures.ts";
+
+const tab = Schema.decodeSync(TabId);
+const encoder = new TextEncoder();
+const frame = (event: string, data: unknown) =>
+  encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+
+type Connection = {
+  send: (event: string, data: unknown) => Promise<void>;
+  end: () => Promise<void>;
+  aborted: () => boolean;
+};
+
+function fakeServer() {
+  const connections: Connection[] = [];
+  const follows: unknown[] = [];
+  const followSignals: (AbortSignal | null | undefined)[] = [];
+  let status = 200;
+  let answer = (_signal?: AbortSignal | null): Promise<Response> =>
+    Promise.resolve(new Response(null, { status: 204 }));
+  const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = String(input);
+    if (url === "/api/v1/events/follow") {
+      follows.push(JSON.parse(String(init?.body)));
+      followSignals.push(init?.signal);
+      return answer(init?.signal);
+    }
+    if (status !== 200) return new Response(null, { status });
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = writable.getWriter();
+    let aborted = false;
+    init?.signal?.addEventListener("abort", () => {
+      aborted = true;
+      void writer.abort(new DOMException("Aborted", "AbortError")).catch(() => undefined);
+    });
+    connections.push({
+      send: (event, data) => writer.write(frame(event, data)),
+      end: () => writer.close(),
+      aborted: () => aborted,
+    });
+    return new Response(readable, { status: 200 });
+  };
+  return {
+    fetch,
+    connections,
+    follows,
+    followSignals,
+    refuse: (code: number) => {
+      status = code;
+    },
+    answerFollows: (next: (signal?: AbortSignal | null) => Promise<Response>) => {
+      answer = next;
+    },
+  };
+}
+
+function fakePage(hidden = false) {
+  let state = hidden;
+  const listeners = new Set<() => void>();
+  const page: Page = {
+    hidden: () => state,
+    onChange: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  return {
+    page,
+    set(next: boolean) {
+      state = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+const settle = async () => {
+  for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+const hello = (streamId: string, api = API) => ({ api, instance: "instance", streamId });
+
+let server = fakeServer();
+const realFetch = globalThis.fetch;
+
+beforeEach(() => {
+  server = fakeServer();
+  globalThis.fetch = server.fetch;
+  mock.timers.enable({ apis: ["setTimeout"] });
+});
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  mock.timers.reset();
+});
+
+function open(page: Page) {
+  const links: Link["kind"][] = [];
+  const logs: number[] = [];
+  const stream = openStream({
+    token,
+    page,
+    listener: {
+      link: (link) => links.push(link.kind),
+      fleet: () => undefined,
+      log: (event) => logs.push(event.tabId),
+    },
+  });
+  return { stream, links, logs };
+}
+
+test("follows the chosen tab on the open stream and again after each reconnect", async () => {
+  const { stream, links } = open(fakePage().page);
+  stream.follow(tab(3));
+  await settle();
+  assert.deepEqual(server.follows, []);
+
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  assert.deepEqual(server.follows, [{ streamId: "first", tabId: 3 }]);
+
+  stream.follow(null);
+  await settle();
+  stream.follow(tab(5));
+  await settle();
+  assert.deepEqual(server.follows.slice(1), [
+    { streamId: "first", tabId: null },
+    { streamId: "first", tabId: 5 },
+  ]);
+  assert.equal(server.connections.length, 1);
+
+  await server.connections[0]?.end();
+  await settle();
+  assert.equal(links.at(-1), "retrying");
+  mock.timers.tick(1_000);
+  await settle();
+  assert.equal(server.connections.length, 2);
+
+  await server.connections[1]?.send("hello", hello("second"));
+  await settle();
+  assert.deepEqual(server.follows.at(-1), { streamId: "second", tabId: 5 });
+  assert.deepEqual(links, ["connecting", "live", "retrying", "live"]);
+  stream.close();
+});
+
+test("reconnects when Mira no longer knows the stream it follows on", async () => {
+  const { stream, links } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  server.answerFollows(() => Promise.resolve(new Response(null, { status: 404 })));
+  stream.follow(tab(3));
+  await settle();
+  assert.equal(server.connections[0]?.aborted(), true);
+  assert.equal(links.at(-1), "retrying");
+
+  server.answerFollows(() => Promise.resolve(new Response(null, { status: 204 })));
+  mock.timers.tick(1_000);
+  await settle();
+  await server.connections[1]?.send("hello", hello("second"));
+  await settle();
+  assert.deepEqual(server.follows.at(-1), { streamId: "second", tabId: 3 });
+  assert.deepEqual(links, ["connecting", "live", "retrying", "live"]);
+  stream.close();
+});
+
+test("a late answer for a replaced stream does not hold up following on the new one", async () => {
+  const { stream, links } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  let answerLate: (response: Response) => void = () => {};
+  server.answerFollows(
+    () =>
+      new Promise((resolve) => {
+        answerLate = resolve;
+      }),
+  );
+  stream.follow(tab(3));
+  await settle();
+  await server.connections[0]?.end();
+  await settle();
+  mock.timers.tick(1_000);
+  await settle();
+  server.answerFollows(() => Promise.resolve(new Response(null, { status: 204 })));
+  await server.connections[1]?.send("hello", hello("second"));
+  await settle();
+  assert.deepEqual(server.follows, [
+    { streamId: "first", tabId: 3 },
+    { streamId: "second", tabId: 3 },
+  ]);
+  assert.equal(server.followSignals[0]?.aborted, true);
+
+  answerLate(new Response(null, { status: 404 }));
+  await settle();
+  assert.equal(server.follows.length, 2);
+  assert.equal(server.connections[1]?.aborted(), false);
+  assert.deepEqual(links, ["connecting", "live", "retrying", "live"]);
+  stream.close();
+});
+
+test("tries a follow again after Mira is briefly busy", async () => {
+  const { stream } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  server.answerFollows(() => Promise.resolve(new Response(null, { status: 503 })));
+  stream.follow(tab(3));
+  await settle();
+  server.answerFollows(() => Promise.resolve(new Response(null, { status: 204 })));
+  mock.timers.tick(1_000);
+  await settle();
+  assert.equal(server.follows.length, 2);
+  assert.equal(server.connections[0]?.aborted(), false);
+
+  stream.follow(tab(5));
+  await settle();
+  mock.timers.tick(60_000);
+  await settle();
+  assert.deepEqual(server.follows.slice(2), [{ streamId: "first", tabId: 5 }]);
+  stream.close();
+});
+
+test("follows a tab again after an answer was lost while switching away from it", async () => {
+  const { stream } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  stream.follow(tab(3));
+  await settle();
+  server.answerFollows(() => Promise.resolve(new Response(null, { status: 503 })));
+  stream.follow(tab(5));
+  await settle();
+  server.answerFollows(() => Promise.resolve(new Response(null, { status: 204 })));
+  stream.follow(tab(3));
+  await settle();
+  assert.deepEqual(server.follows, [
+    { streamId: "first", tabId: 3 },
+    { streamId: "first", tabId: 5 },
+    { streamId: "first", tabId: 3 },
+  ]);
+  stream.close();
+});
+
+test("cuts off a stalled follow request and retries with the latest tab", async () => {
+  const { stream } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  server.answerFollows(
+    (signal) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      }),
+  );
+  stream.follow(tab(3));
+  await settle();
+  stream.follow(tab(5));
+  await settle();
+  assert.equal(server.follows.length, 1);
+  assert.equal(server.followSignals[0]?.aborted, false);
+
+  server.answerFollows(() => Promise.resolve(new Response(null, { status: 204 })));
+  mock.timers.tick(FOLLOW_TIMEOUT_MS);
+  await settle();
+  assert.equal(server.followSignals[0]?.aborted, true);
+
+  mock.timers.tick(1_000);
+  await settle();
+  assert.deepEqual(server.follows, [
+    { streamId: "first", tabId: 3 },
+    { streamId: "first", tabId: 5 },
+  ]);
+  assert.equal(server.connections[0]?.aborted(), false);
+  stream.close();
+});
+
+test("delivers log pages only for the followed tab", async () => {
+  const { stream, logs } = open(fakePage().page);
+  stream.follow(tab(3));
+  await server.connections[0]?.send("hello", hello("first"));
+  await server.connections[0]?.send("log", { tabId: 4, lines: [] });
+  await server.connections[0]?.send("log", { tabId: 3, lines: [] });
+  await settle();
+  assert.deepEqual(logs, [3]);
+  stream.close();
+});
+
+test("gives up on an attempt Mira never answers and tries again", async () => {
+  const { stream, links } = open(fakePage().page);
+  await settle();
+  mock.timers.tick(ANSWER_MS - 1);
+  await settle();
+  assert.equal(server.connections[0]?.aborted(), false);
+
+  mock.timers.tick(1);
+  await settle();
+  assert.equal(server.connections[0]?.aborted(), true);
+  assert.deepEqual(links, ["connecting", "retrying"]);
+
+  mock.timers.tick(1_000);
+  await settle();
+  await server.connections[1]?.send("hello", hello("second"));
+  await settle();
+  mock.timers.tick(ANSWER_MS);
+  await settle();
+  assert.equal(server.connections[1]?.aborted(), false);
+  assert.equal(links.at(-1), "live");
+  stream.close();
+});
+
+test("reconnecting by hand replaces an attempt that is still waiting for Mira", async () => {
+  const { stream, links } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await server.connections[0]?.end();
+  await settle();
+  mock.timers.tick(1_000);
+  await settle();
+  assert.equal(server.connections.length, 2);
+
+  const reconnected = stream.reconnect();
+  await settle();
+  assert.equal(server.connections[1]?.aborted(), true);
+  assert.equal(server.connections.length, 3);
+  await server.connections[2]?.send("hello", hello("third"));
+  await reconnected;
+  assert.deepEqual(links, ["connecting", "live", "retrying", "live"]);
+
+  await stream.reconnect();
+  mock.timers.tick(ANSWER_MS);
+  await settle();
+  assert.equal(server.connections.length, 3);
+  assert.equal(server.connections[2]?.aborted(), false);
+  stream.close();
+});
+
+test("a failed reconnect by hand ends and goes back to trying every second", async () => {
+  const { stream, links } = open(fakePage().page);
+  server.refuse(503);
+  await server.connections[0]?.end();
+  await settle();
+  for (const wait of [1_000, 2_000, 4_000]) {
+    mock.timers.tick(wait);
+    await settle();
+  }
+
+  await stream.reconnect();
+  assert.equal(links.at(-1), "retrying");
+  server.refuse(200);
+  mock.timers.tick(1_000);
+  await settle();
+  assert.equal(server.connections.length, 2);
+  stream.close();
+});
+
+test("showing the page again replaces an attempt that is still waiting for Mira", async () => {
+  const visibility = fakePage();
+  const { stream, links } = open(visibility.page);
+  await settle();
+  visibility.set(true);
+  visibility.set(false);
+  await settle();
+  assert.equal(server.connections[0]?.aborted(), true);
+  assert.equal(server.connections.length, 2);
+
+  await server.connections[1]?.end();
+  await settle();
+  mock.timers.tick(1_000);
+  await settle();
+  assert.equal(links.at(-1), "retrying");
+  assert.equal(server.connections.length, 3);
+  visibility.set(true);
+  visibility.set(false);
+  await settle();
+  assert.equal(server.connections[2]?.aborted(), true);
+  assert.equal(server.connections.length, 4);
+  stream.close();
+});
+
+test("ignores what a replaced attempt still delivers", async () => {
+  const late = new TransformStream<Uint8Array, Uint8Array>();
+  globalThis.fetch = () => Promise.resolve(new Response(late.readable));
+  const { stream, links } = open(fakePage().page);
+  await settle();
+  globalThis.fetch = server.fetch;
+  void stream.reconnect();
+  await late.writable.getWriter().write(frame("hello", hello("replaced")));
+  await settle();
+  assert.equal(links.includes("live"), false);
+
+  await server.connections[0]?.send("hello", hello("second"));
+  await settle();
+  assert.equal(links.at(-1), "live");
+  stream.close();
+});
+
+test("a reconnect by hand ends when showing the page again replaces it", async () => {
+  const visibility = fakePage();
+  const { stream } = open(visibility.page);
+  await server.connections[0]?.end();
+  await settle();
+  const replaced = stream.reconnect();
+  visibility.set(true);
+  visibility.set(false);
+  await replaced;
+  stream.close();
+});
+
+test("reconnecting by hand works while the first attempt after a hidden page hangs", async () => {
+  const visibility = fakePage();
+  const { stream, links } = open(visibility.page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  visibility.set(true);
+  mock.timers.tick(PAUSE_AFTER_MS);
+  visibility.set(false);
+  await settle();
+  assert.equal(links.at(-1), "connecting");
+
+  void stream.reconnect();
+  await settle();
+  assert.equal(server.connections[1]?.aborted(), true);
+  await server.connections[2]?.send("hello", hello("third"));
+  await settle();
+  assert.equal(links.at(-1), "live");
+  stream.close();
+});
+
+test("lets go of the stream 10 s after the page hides and reconnects once it shows", async () => {
+  const visibility = fakePage();
+  const { stream, links } = open(visibility.page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+
+  visibility.set(true);
+  mock.timers.tick(PAUSE_AFTER_MS - 1);
+  await settle();
+  assert.equal(server.connections[0]?.aborted(), false);
+  assert.equal(links.at(-1), "live");
+
+  mock.timers.tick(1);
+  await settle();
+  assert.equal(server.connections[0]?.aborted(), true);
+  assert.equal(links.at(-1), "paused");
+  mock.timers.tick(60_000);
+  await settle();
+  assert.equal(server.connections.length, 1);
+
+  visibility.set(false);
+  await settle();
+  assert.equal(server.connections.length, 2);
+  assert.equal(links.at(-1), "connecting");
+  stream.close();
+});
+
+test("keeps the stream when the page shows again within 10 s", async () => {
+  const visibility = fakePage();
+  const { stream, links } = open(visibility.page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+
+  visibility.set(true);
+  mock.timers.tick(PAUSE_AFTER_MS - 1);
+  visibility.set(false);
+  mock.timers.tick(PAUSE_AFTER_MS);
+  await settle();
+  assert.equal(server.connections.length, 1);
+  assert.equal(server.connections[0]?.aborted(), false);
+  assert.deepEqual(links, ["connecting", "live"]);
+  stream.close();
+});
+
+test("stops for good when Mira speaks a newer API", async () => {
+  const { stream, links } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first", API + 1));
+  await settle();
+  mock.timers.tick(60_000);
+  await settle();
+  assert.equal(links.at(-1), "outdated");
+  assert.equal(server.connections.length, 1);
+  stream.close();
+});
+
+test("stops for good when the device is signed out", async () => {
+  server.refuse(401);
+  const { stream, links } = open(fakePage().page);
+  await settle();
+  mock.timers.tick(60_000);
+  await settle();
+  assert.deepEqual(links, ["connecting", "signedOut"]);
+  stream.close();
+});

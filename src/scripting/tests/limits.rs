@@ -279,11 +279,7 @@ fn a_timer_too_far_off_to_ever_fire_leaves_the_run_stoppable() {
         "import { Effect } from \"effect\";\nsetTimeout(() => console.log(\"fired\"), 1e23);\nexport default function* () { console.log(\"waiting\"); yield* Effect.never; }\n",
     )]);
     let started = start(&folder, "main.js", Limits::default(), Box::new(|_| {}));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while started.logs.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the script started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&started.logs, "the script started");
     started.run.stop();
     let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Stopped);

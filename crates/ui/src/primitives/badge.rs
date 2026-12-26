@@ -2,7 +2,7 @@ use gpui::{
     App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
 };
 
-use crate::{ActiveTheme as _, Tone, theme::tabular};
+use crate::{ActiveTheme as _, StyledExt as _, Tone, theme::tabular};
 
 #[derive(IntoElement)]
 pub struct Badge {
@@ -51,8 +51,7 @@ impl RenderOnce for Badge {
                 gpui::transparent_black()
             })
             .bg(soft)
-            .text_size(typography.secondary)
-            .line_height(typography.secondary_line)
+            .text_caption(typography)
             .font_weight(FontWeight::MEDIUM)
             .font_features(tabular())
             .text_color(text)

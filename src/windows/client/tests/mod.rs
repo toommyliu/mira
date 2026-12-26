@@ -37,6 +37,21 @@ fn client_window(cx: &mut gpui::TestAppContext) -> (Entity<Client>, &mut gpui::V
     (client, cx)
 }
 
+fn app_folder(name: &str, cx: &mut gpui::TestAppContext) -> PathBuf {
+    let folder = crate::test_support::scratch(name);
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        crate::settings::init(folder.join("settings.json"), cx);
+        init(
+            folder.clone(),
+            reqwest::header::HeaderValue::from_static("test"),
+            Armies::new(folder.join("armies")),
+            cx,
+        );
+    });
+    folder
+}
+
 fn daily() -> Home {
     Home::Setup {
         id: SetupId::numbered(1),
@@ -68,12 +83,8 @@ fn launching<'a>(
     cx: &'a mut gpui::TestAppContext,
 ) -> (Entity<Client>, &'a mut gpui::VisualTestContext, PathBuf) {
     let (client, cx) = client_window(cx);
-    let folder = std::env::temp_dir().join(format!("mira-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let accounts = ["main", "alt"]
-        .map(|name| serde_json::json!({ "name": name, "username": name, "password": "hunter2" }));
-    let saved = serde_json::json!({ "accounts": accounts });
-    std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
+    let folder = crate::test_support::scratch(name);
+    crate::accounts::write_accounts(&folder, &["main", "alt"]);
     cx.update(|_, cx| {
         cx.default_global::<TabRegistry>().detached = true;
         crate::accounts::install_from(&folder, cx);
@@ -107,7 +118,7 @@ fn listed(
         let entries = client.sessions[tab].view.read(cx).script.entries();
         entries
             .into_iter()
-            .map(|entry| (entry.script, entry.values))
+            .map(|entry| (entry.script, entry.values.as_deref().cloned()))
             .collect()
     })
 }

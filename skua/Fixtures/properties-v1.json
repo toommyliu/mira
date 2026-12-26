@@ -3,7 +3,7 @@
   "misc": { "request": { "domain": "skua", "op": "miscFreeSlots" }, "ok": 4 },
   "miscOverfull": { "request": { "domain": "skua", "op": "miscFreeSlots" }, "ok": -2 },
   "bank": { "request": { "domain": "skua", "op": "bankFreeSlots" }, "ok": 30 },
-  "house": { "request": { "domain": "skua", "op": "houseFreeSlots" }, "ok": 13 },
+  "house": { "request": { "domain": "skua", "op": "houseFreeSlots" }, "ok": -13 },
   "position": { "request": { "domain": "skua", "op": "position" }, "ok": { "x": "31", "y": "-24" } },
   "mapName": { "request": { "domain": "skua", "op": "mapName" }, "ok": "Town" },
   "mapLoaded": { "request": { "domain": "skua", "op": "mapLoaded" }, "ok": true },

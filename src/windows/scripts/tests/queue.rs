@@ -5,7 +5,7 @@ fn queue_selection_follows_the_entry_and_moves_to_its_neighbor_on_removal() {
     let waiting = |script: &str| QueuedJob {
         id: QueuedJobId::next(),
         script: script.into(),
-        values: Some(Values::new()),
+        values: Some(Values::new().into()),
         state: QueueState::Waiting,
     };
     let mut queue = ["first.ts", "picked.ts", "last.ts"].map(waiting).to_vec();
@@ -47,7 +47,7 @@ fn skua_queue_rejects_defaults_and_edits_from_a_retargeted_form(cx: &mut gpui::T
     cx.run_until_parked();
     tab_to(&scripts, "Use defaults", cx);
     retarget(&alias, &b);
-    press_enter(cx);
+    press(cx, "enter");
     let count = scripts.read_with(cx, |scripts, cx| {
         let queued = &scripts.queue(cx)[0];
         assert!(queued.values.is_none());
@@ -83,11 +83,7 @@ fn skua_unread_queue_options_keep_the_draft_until_defaults_are_accepted(
         } else {
             count_options(&path)
         };
-        scripts.update(cx, |scripts, cx| {
-            scripts.skua_options.insert(path.clone(), options);
-            cx.notify();
-        });
-        cx.run_until_parked();
+        insert_options(&scripts, &path, options, cx);
     };
     let count = |cx: &mut gpui::VisualTestContext| {
         scripts.read_with(cx, |scripts, cx| {
@@ -107,10 +103,10 @@ fn skua_unread_queue_options_keep_the_draft_until_defaults_are_accepted(
         assert!(enabled("Use defaults", cx));
         if accept {
             tab_to(&scripts, "Use defaults", cx);
-            press_enter(cx);
+            press(cx, "enter");
             assert!(enabled("Start queue", cx));
             scripts.read_with(cx, |scripts, cx| {
-                assert_eq!(scripts.queue(cx)[0].values, Some(Values::new()))
+                assert_eq!(scripts.queue(cx)[0].values, Some(Values::new().into()))
             });
         }
         load(false, cx);
@@ -148,33 +144,20 @@ fn reopening_the_queue_requires_accepting_defaults_for_an_incomplete_entry(
     cx.update(|window, cx| {
         scripts.update(cx, |scripts, cx| {
             assert!(scripts.queue(cx)[0].values.is_none());
-            *scripts = ScriptsWindow::new(
-                scripts.client.clone(),
-                temp.join("scripts"),
-                temp.join("types"),
-                ToolTarget::Selected,
-                window,
-                cx,
-            );
+            *scripts = scripts_for_client(scripts.client.clone(), &temp, window, cx);
             scripts.set_page(Page::Queue, cx);
         })
     });
     cx.run_until_parked();
-    scripts.update(cx, |scripts, cx| {
-        scripts
-            .skua_options
-            .insert(path.clone(), count_options(&path));
-        cx.notify();
-    });
-    cx.run_until_parked();
+    insert_options(&scripts, &path, count_options(&path), cx);
     assert!(!enabled("Start queue", cx));
     tab_to(&scripts, "Use defaults", cx);
-    press_enter(cx);
+    press(cx, "enter");
     assert!(enabled("Start queue", cx));
     scripts.read_with(cx, |scripts, cx| {
         let queue = scripts.queue(cx);
         assert_eq!(queue[0].values.as_ref().unwrap()["Count"], 1);
-        assert_eq!(queue[1].values, Some(saved));
+        assert_eq!(queue[1].values, Some(saved.into()));
     });
     fs::remove_dir_all(temp).unwrap();
 }
@@ -201,7 +184,7 @@ fn empty_queue_values_distinguish_skua_defaults_from_scripts_with_no_inputs(
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
     let shown = tree(cx).to_string();
-    assert!(shown.contains("Loading options") && shown.contains("\"Defaults\""));
+    assert!(shown.contains("Loading inputs") && shown.contains("\"Defaults\""));
     for state in [
         QueueState::Underway(ScriptPhase::Running),
         QueueState::Ended {
@@ -216,7 +199,7 @@ fn empty_queue_values_distinguish_skua_defaults_from_scripts_with_no_inputs(
         });
         cx.run_until_parked();
         let shown = tree(cx).to_string();
-        assert!(shown.contains("No inputs") && !shown.contains("\"Defaults\""));
+        assert!(shown.contains("This script has no inputs") && !shown.contains("\"Defaults\""));
     }
     fs::remove_dir_all(temp).unwrap();
 }
@@ -231,7 +214,11 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
         entries: vec![QueuedJob {
             id: QueuedJobId::next(),
             script: path.clone(),
-            values: Some(serde_json::from_value(serde_json::json!({"Count":7})).unwrap()),
+            values: Some(
+                serde_json::from_value::<Values>(serde_json::json!({"Count":7}))
+                    .unwrap()
+                    .into(),
+            ),
             state: QueueState::Waiting,
         }],
         navigation: QueueNavigation::default(),
@@ -248,7 +235,7 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
         assert!(!labels.clone().any(|row| row["label"] == "Items"));
         assert!(labels.any(|row| row["label"] == "Count" && row["value"] == "7"));
     };
-    assert!(tree(cx).to_string().contains("Loading options"));
+    assert!(tree(cx).to_string().contains("Loading inputs"));
     shows_count(cx);
     scripts.update(cx, |scripts, _| {
         scripts.skua_options.insert(
@@ -268,11 +255,11 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(!tree(cx).to_string().contains("Loading options"));
+        assert!(!tree(cx).to_string().contains("Loading inputs"));
         shows_count(cx);
     }
     page.update(cx, |page, cx| {
-        page.entries[0].values = Some(Values::new());
+        page.entries[0].values = Some(Values::new().into());
         cx.notify();
     });
     cx.run_until_parked();
@@ -289,7 +276,7 @@ export const inputs = { count: { type: "number", label: "Count", default: 1 } };
 export default function* () {}
 "#;
     for (name, removes) in [("fixed.ts", false), ("removed.ts", true)] {
-        let temp = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let temp = crate::test_support::scratch("queue-inputs");
         fs::create_dir_all(temp.join("scripts")).unwrap();
         let script = temp.join("scripts").join(name);
         fs::write(&script, DECLARES).unwrap();
@@ -322,7 +309,7 @@ export default function* () {}
             if removes { "Remove" } else { "Use defaults" },
             cx,
         );
-        press_enter(cx);
+        press(cx, "enter");
         let (playing, rows) = queue(cx);
         assert!(playing);
         if removes {

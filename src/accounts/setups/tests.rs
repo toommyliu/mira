@@ -94,15 +94,13 @@ fn a_renamed_setup_needs_a_name_no_other_setup_has() {
     assert_eq!(setups.rename(FARM, "  "), Err(Invalid::NoName));
     assert_eq!(
         setups.rename(BOSSES, "FARM").unwrap_err().to_string(),
-        "Another setup is already called FARM."
+        "Another setup has this name. Choose a different name."
     );
     assert_eq!(setups, before);
     assert!(setups.rename(BOSSES, "bosses").is_ok());
     setups.rename(FARM, " Daily quests ").unwrap();
-    assert_eq!(
-        setups.names().collect::<Vec<_>>(),
-        ["Daily quests", "bosses"]
-    );
+    let names: Vec<_> = setups.list().iter().map(|setup| &setup.name).collect();
+    assert_eq!(names, ["Daily quests", "bosses"]);
 }
 
 #[test]
@@ -130,16 +128,13 @@ fn setups_are_created_renamed_edited_duplicated_and_removed(cx: &mut gpui::TestA
     let dir = tempfile::tempdir().unwrap();
     let (second, copy) = cx.update(|cx| {
         install_from(dir.path(), cx);
-        let dailies = AccountsStore::create_setup(vec![], vec![], cx).unwrap();
-        let second = AccountsStore::create_setup(vec![], vec![], cx).unwrap();
-        let name = |id, cx: &App| AccountsStore::read(cx).setup(id).unwrap().name.clone();
-        assert_eq!(name(dailies, cx), "New setup");
-        assert_eq!(name(second, cx), "New setup 2");
+        let (dailies, _) = AccountsStore::save_setup(None, "Daily", |_| {}, cx).unwrap();
+        let (second, _) = AccountsStore::save_setup(None, "Bosses", |_| {}, cx).unwrap();
         assert!(matches!(
-            AccountsStore::rename_setup(dailies, " ", cx),
+            AccountsStore::save_setup(Some(dailies), " ", |_| {}, cx),
             Err(SetupError::Invalid(Invalid::NoName))
         ));
-        AccountsStore::rename_setup(dailies, " Dailies ", cx).unwrap();
+        AccountsStore::save_setup(Some(dailies), " Dailies ", |_| {}, cx).unwrap();
         AccountsStore::edit_setup(
             dailies,
             |setup| {
@@ -165,7 +160,7 @@ fn setups_are_created_renamed_edited_duplicated_and_removed(cx: &mut gpui::TestA
         .iter()
         .map(|setup| (setup.id(), setup.name.as_str()))
         .collect();
-    assert_eq!(names, [(second, "New setup 2"), (copy, "Dailies copy")]);
+    assert_eq!(names, [(second, "Bosses"), (copy, "Dailies copy")]);
     let copy = reopened.get(copy).unwrap();
     assert_eq!(copy.members, [account("main")]);
     assert_eq!(copy.queue.len(), 2);

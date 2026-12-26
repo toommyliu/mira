@@ -71,9 +71,7 @@ fn search_and_the_chosen_source_narrow_the_list() {
 type Interaction = Box<dyn Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle)>;
 
 fn sources_fixture() -> PathBuf {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-sources-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("sources");
     let commit = "4e1c2f0".to_owned() + &"0".repeat(33);
     let receipt = format!(
         r#"{{"repository":1,"owner":"toommyliu","repo":"mira","path":"script-packages/dailies","branch":"main","commit":"{commit}","tree":"{commit}","files":{{}}}}"#
@@ -81,6 +79,9 @@ fn sources_fixture() -> PathBuf {
     let farming = receipt.replace("script-packages/dailies", "script-packages/farming");
     let skua_receipt = format!(
         r#"{{"repository":2,"owner":"auqw","repo":"Scripts","path":"","branch":"Skua","commit":"{commit}","tree":"{commit}","files":{{}}}}"#
+    );
+    let ultras_receipt = format!(
+        r#"{{"repository":3,"owner":"l0newolf12","repo":"UltrasLW","path":"","branch":"main","commit":"{commit}","tree":"{commit}","files":{{}}}}"#
     );
     for (file, contents) in [
         ("scripts/hunt.ts", ""),
@@ -113,28 +114,24 @@ fn sources_fixture() -> PathBuf {
             r#"[{"name":"Free Daily Boost","description":"Claims the daily boost reward you pick.","tags":["daily","boost","free"],"path":"Dailies/FreeDailyBoost.cs"}]"#,
         ),
         ("skua/Scripts/Dailies/FreeDailyBoost.cs", ""),
+        ("skua/UltrasLW/.mira-install.json", ultras_receipt.as_str()),
+        (
+            "skua/UltrasLW/UltraDage_LW.cs",
+            "/*\nname: Ultra Dage LW\ndescription: Four-player army script for Ultra Dage.\ntags: ultra, dage, army\n*/\nclass Dage { void ScriptMain(IScriptInterface bot) {} }",
+        ),
     ] {
-        let path = temp.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
+        crate::test_support::write(&temp.join(file), contents);
     }
     temp
 }
 
 fn sources_window(temp: &Path) -> impl Fn(&mut Window, &mut App) -> Entity<ScriptsWindow> + Copy {
     move |window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
+        init_stores(temp, cx);
         crate::settings::collapse_sources(cx, |sources| *sources = Default::default());
         crate::settings::add_script_folder(temp.join("community"), cx);
         crate::settings::add_script_folder(temp.join("unplugged"), cx);
         crate::settings::add_script_folder(temp.join("backup/scripts"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
-            cx,
-        );
         crate::packages::packages(cx).update(cx, |packages, _| {
             packages.mark(
                 temp.join("packages/toommyliu-mira-dailies"),
@@ -144,18 +141,9 @@ fn sources_window(temp: &Path) -> impl Fn(&mut Window, &mut App) -> Entity<Scrip
             );
             packages.mark(temp.join("packages/farming"), PackageStatus::Current);
         });
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
         crate::windows::shortcuts::apply(cx);
         cx.new(|cx| {
-            let client = scripts_client(temp, cx);
-            let mut scripts = ScriptsWindow::new(
-                client,
-                temp.join("scripts"),
-                temp.join("types"),
-                ToolTarget::Selected,
-                window,
-                cx,
-            );
+            let mut scripts = scripts_window(temp, window, cx);
             scripts.shown = Some(ShownTab::fake(
                 "Alt 1",
                 crate::automation::settings::Automation::default(),
@@ -185,13 +173,7 @@ fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
                 cx.update(|cx| crate::settings::collapsed_sources(cx).packages),
                 "the click collapses Packages"
             );
-            for key in ["shift-tab", "tab"] {
-                cx.update_window(window, |_, window, cx| {
-                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::press_keys(cx, window, &["shift-tab", "tab"]);
             let image = cx.capture_screenshot(window).unwrap();
             let scale = image.width() / WIDTH as u32;
             let middle = middle * scale;
@@ -244,6 +226,17 @@ fn snapshot_script_sources() {
             });
         })
     };
+    let open_actions = |root: PathBuf| -> Interaction {
+        let pick = select(root);
+        let open = pointer(
+            gpui::point(px(WIDTH - 24.0), px(62.0)),
+            Some(gpui::MouseButton::Left),
+        );
+        Box::new(move |cx, window| {
+            pick(cx, window);
+            open(cx, window);
+        })
+    };
     let all_current = || -> Interaction {
         let pick = select(temp.join("packages/farming"));
         let dailies = temp.join("packages/toommyliu-mira-dailies");
@@ -256,7 +249,7 @@ fn snapshot_script_sources() {
             pick(cx, window);
         })
     };
-    let shots: [(&str, Interaction); 11] = [
+    let shots: [(&str, Interaction); 12] = [
         (
             "scripts-sources-collapsed",
             Box::new(|cx, window| {
@@ -269,17 +262,7 @@ fn snapshot_script_sources() {
         ("scripts-sources", Box::new(|_, _| {})),
         (
             "scripts-source-actions",
-            Box::new({
-                let pick = select(temp.join("packages/toommyliu-mira-dailies"));
-                let open = pointer(
-                    gpui::point(px(WIDTH - 24.0), px(62.0)),
-                    Some(gpui::MouseButton::Left),
-                );
-                move |cx, window| {
-                    pick(cx, window);
-                    open(cx, window);
-                }
-            }),
+            open_actions(temp.join("packages/toommyliu-mira-dailies")),
         ),
         (
             "scripts-source-problem",
@@ -293,19 +276,10 @@ fn snapshot_script_sources() {
         ("scripts-source-folder", select(temp.join("community"))),
         ("scripts-source-default", select(temp.join("scripts"))),
         ("scripts-source-skua", select(temp.join("skua/Scripts"))),
+        ("scripts-source-ultras", select(temp.join("skua/UltrasLW"))),
         (
             "scripts-source-default-actions",
-            Box::new({
-                let pick = select(temp.join("scripts"));
-                let open = pointer(
-                    gpui::point(px(WIDTH - 24.0), px(62.0)),
-                    Some(gpui::MouseButton::Left),
-                );
-                move |cx, window| {
-                    pick(cx, window);
-                    open(cx, window);
-                }
-            }),
+            open_actions(temp.join("scripts")),
         ),
         (
             "scripts-updates-card",
@@ -313,9 +287,7 @@ fn snapshot_script_sources() {
         ),
     ];
     for (name, interact) in shots {
-        for written in mira_ui::snapshot_with(name, size, build, interact) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        mira_ui::snapshot_with(name, size, build, interact);
     }
     let smallest = gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT));
     let shots: [(&str, Interaction); 4] = [
@@ -343,9 +315,7 @@ fn snapshot_script_sources() {
         ),
     ];
     for (name, interact) in shots {
-        for written in mira_ui::snapshot_with(name, smallest, build, interact) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        mira_ui::snapshot_with(name, smallest, build, interact);
     }
     fs::remove_dir_all(temp).unwrap();
 }
@@ -354,14 +324,8 @@ fn snapshot_script_sources() {
 fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext) {
     use std::os::unix::fs::symlink;
 
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-refocus-{:x}", u64::from_ne_bytes(random)));
-    let write = |file: &str, contents: &str| {
-        let path = temp.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
-    };
+    let temp = crate::test_support::scratch("refocus");
+    let write = |file: &str, contents: &str| crate::test_support::write(&temp.join(file), contents);
     let hunt = temp.join("scripts/hunt.ts");
     let source = include_str!("../../../../examples/hunt.ts");
     write("first.ts", source);
@@ -373,30 +337,14 @@ fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext
     symlink(temp.join("first.ts"), &hunt).unwrap();
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
+        init_stores(&temp, cx);
         crate::script_inputs::save(
             &hunt,
             [("kills".into(), 10.into())].into_iter().collect(),
             cx,
         );
         window.activate_window();
-        let client = scripts_client(&temp, cx);
-        ScriptsWindow::new(
-            client,
-            temp.join("scripts"),
-            temp.join("types"),
-            ToolTarget::Selected,
-            window,
-            cx,
-        )
+        scripts_window(&temp, window, cx)
     });
     cx.run_until_parked();
     let names = |cx: &mut gpui::VisualTestContext| {
@@ -431,11 +379,7 @@ fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext
     cx.run_until_parked();
     assert_eq!(names(cx), ["daily.ts", "Hunt Ultra"]);
 
-    scripts.update(cx, |scripts, cx| {
-        scripts.pick(hunt.clone());
-        cx.notify();
-    });
-    cx.run_until_parked();
+    pick(&scripts, &hunt, cx);
     assert_eq!(kills(cx), 5);
     write("second.ts", &source.replace("default: 5", "default: 12"));
     write("scripts/daily.ts", "export const meta = { name: 'Daily' };");
@@ -448,9 +392,7 @@ fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext
 
 #[gpui::test]
 fn the_library_loads_the_scripts_in_view_and_lets_go_of_far_ones(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-preload-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("preload");
     let folder = temp.join("scripts");
     fs::create_dir_all(&folder).unwrap();
     for index in 0..150 {
@@ -462,24 +404,8 @@ fn the_library_loads_the_scripts_in_view_and_lets_go_of_far_ones(cx: &mut gpui::
     }
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = scripts_client(&temp, cx);
-        ScriptsWindow::new(
-            client,
-            folder.clone(),
-            temp.join("types"),
-            ToolTarget::Selected,
-            window,
-            cx,
-        )
+        init_stores(&temp, cx);
+        scripts_window(&temp, window, cx)
     });
     cx.simulate_resize(gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT)));
     let settle = |cx: &mut gpui::VisualTestContext| {
@@ -526,14 +452,8 @@ fn the_library_loads_the_scripts_in_view_and_lets_go_of_far_ones(cx: &mut gpui::
 
 #[gpui::test]
 fn search_covers_every_source_until_a_source_is_chosen(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-search-{:x}", u64::from_ne_bytes(random)));
-    let write = |file: &str, contents: &str| {
-        let path = temp.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
-    };
+    let temp = crate::test_support::scratch("search");
+    let write = |file: &str, contents: &str| crate::test_support::write(&temp.join(file), contents);
     write("scripts/hunt.ts", "");
     write(
         "packages/dailies/package.json",
@@ -542,24 +462,8 @@ fn search_covers_every_source_until_a_source_is_chosen(cx: &mut gpui::TestAppCon
     write("packages/dailies/scripts/spin.ts", "");
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = scripts_client(&temp, cx);
-        let scripts = ScriptsWindow::new(
-            client,
-            temp.join("scripts"),
-            temp.join("types"),
-            ToolTarget::Selected,
-            window,
-            cx,
-        );
+        init_stores(&temp, cx);
+        let scripts = scripts_window(&temp, window, cx);
         window.focus(&scripts.focus, cx);
         scripts
     });
@@ -617,34 +521,15 @@ fn search_covers_every_source_until_a_source_is_chosen(cx: &mut gpui::TestAppCon
 
 #[gpui::test]
 fn a_long_source_name_leaves_room_for_its_problem_mark(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp =
-        std::env::temp_dir().join(format!("mira-long-source-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("long-source");
     fs::create_dir_all(temp.join("scripts")).unwrap();
     let missing = temp.join("a folder whose name is far wider than the sidebar row");
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
+        init_stores(&temp, cx);
         crate::settings::add_script_folder(missing.clone(), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
         window.activate_window();
-        let client = scripts_client(&temp, cx);
-        ScriptsWindow::new(
-            client,
-            temp.join("scripts"),
-            temp.join("types"),
-            ToolTarget::Selected,
-            window,
-            cx,
-        )
+        scripts_window(&temp, window, cx)
     });
     cx.simulate_resize(gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT)));
     cx.run_until_parked();

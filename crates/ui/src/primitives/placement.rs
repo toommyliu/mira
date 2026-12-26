@@ -38,11 +38,28 @@ impl Placement {
         }
     }
 
+    pub(super) fn submenu() -> Self {
+        Self {
+            side_offset: Pixels::ZERO,
+            ..Self::new(Side::Right, Align::Start)
+        }
+    }
+
     pub(super) fn menubar() -> Self {
         Self {
             side_offset: px(8.0),
             ..Self::new(Side::Bottom, Align::Start)
         }
+    }
+
+    pub(super) fn room(self, target: Bounds<Pixels>, viewport: Size<Pixels>) -> Pixels {
+        let room = match self.side {
+            Side::Top | Side::Bottom => {
+                target.top().max(viewport.height - target.bottom()) - self.side_offset
+            }
+            Side::Left | Side::Right => viewport.height - COLLISION_MARGIN,
+        };
+        (room - COLLISION_MARGIN).max(Pixels::ZERO)
     }
 
     pub(super) fn resolve(

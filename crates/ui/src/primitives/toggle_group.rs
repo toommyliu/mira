@@ -12,6 +12,7 @@ use crate::{
 };
 
 const INSET: gpui::Pixels = px(2.0);
+const PILL: gpui::Pixels = px(22.0);
 
 type SegmentToggle = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 
@@ -70,6 +71,13 @@ impl From<String> for ToggleItem {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Segments,
+    Pills,
+    Grid(u16),
+}
+
 #[derive(IntoElement)]
 pub struct ToggleGroup {
     id: ElementId,
@@ -78,6 +86,7 @@ pub struct ToggleGroup {
     pick: Pick,
     full_width: bool,
     small: bool,
+    look: Look,
     disabled: bool,
 }
 
@@ -98,6 +107,7 @@ impl ToggleGroup {
             },
             full_width: false,
             small: false,
+            look: Look::Segments,
             disabled: false,
         }
     }
@@ -118,12 +128,24 @@ impl ToggleGroup {
             },
             full_width: false,
             small: false,
+            look: Look::Segments,
             disabled: false,
         }
     }
 
     pub fn small(mut self) -> Self {
         self.small = true;
+        self
+    }
+
+    pub fn pills(mut self) -> Self {
+        self.look = Look::Pills;
+        self
+    }
+
+    pub fn columns(mut self, columns: u16) -> Self {
+        self.look = Look::Grid(columns);
+        self.full_width = true;
         self
     }
 
@@ -195,7 +217,11 @@ impl RenderOnce for ToggleGroup {
         .filter(|_| !disabled);
         let on_key = choose.clone();
         let full_width = self.full_width;
-        let (height, text, line) = if self.small {
+        let look = self.look;
+        let pills = look == Look::Pills;
+        let (height, text, line) = if pills {
+            (PILL, typography.secondary, typography.secondary_line)
+        } else if self.small {
             (
                 layout.control_sm,
                 typography.secondary,
@@ -205,6 +231,11 @@ impl RenderOnce for ToggleGroup {
             (layout.control, typography.body, typography.body_line)
         };
         let (plate, plate_edge) = theme.plate();
+        let radius = if pills {
+            height / 2.0
+        } else {
+            theme.radius.small
+        };
         let group = div()
             .id(self.id.clone())
             .role(if multiple {
@@ -244,11 +275,16 @@ impl RenderOnce for ToggleGroup {
                 }
                 cx.stop_propagation();
             })
-            .flex()
-            .h(height)
-            .p(INSET)
-            .rounded(theme.radius.control)
-            .bg(theme.muted)
+            .map(|group| match look {
+                Look::Segments => group
+                    .flex()
+                    .h(height)
+                    .p(INSET)
+                    .rounded(theme.radius.control)
+                    .bg(theme.muted),
+                Look::Pills => group.flex().flex_wrap().gap(layout.space(1.0)),
+                Look::Grid(columns) => group.grid().grid_cols(columns).gap(layout.space(1.0)),
+            })
             .when(full_width, |group| group.w_full())
             .children(self.options.into_iter().enumerate().map(|(index, option)| {
                 let checked = on.get(index).copied().unwrap_or(false);
@@ -278,31 +314,47 @@ impl RenderOnce for ToggleGroup {
                         if full_width {
                             segment.flex_1().flex_basis(px(0.0)).min_w_0()
                         } else {
-                            segment.flex_none()
+                            segment.flex_none().max_w_full()
                         }
                     })
                     .px(layout.space(2.0))
                     .items_center()
                     .justify_center()
                     .gap(layout.space(1.0))
-                    .h_full()
-                    .rounded(theme.radius.small)
+                    .rounded(radius)
                     .border_1()
-                    .border_color(gpui::transparent_black())
-                    .when(checked, |segment| {
-                        segment.bg(plate).border_color(plate_edge)
+                    .map(|segment| match (look, checked) {
+                        (Look::Segments, true) => {
+                            segment.h_full().bg(plate).border_color(plate_edge)
+                        }
+                        (Look::Segments, false) => {
+                            segment.h_full().border_color(gpui::transparent_black())
+                        }
+                        (Look::Pills, true) => segment
+                            .h(height)
+                            .bg(theme.secondary)
+                            .border_color(gpui::transparent_black()),
+                        (Look::Grid(_), true) => segment
+                            .h(height)
+                            .bg(theme.secondary)
+                            .border_color(theme.input),
+                        (_, false) => segment.h(height).border_color(theme.border),
                     })
                     .when(index == current && ring, |segment| {
                         segment.border_color(theme.ring).child(theme.halo(
                             theme.ring.opacity(0.5),
-                            theme.radius.small,
+                            radius,
                             px(1.0),
                             px(3.0),
                         ))
                     })
                     .text_size(text)
                     .line_height(line)
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(if pills {
+                        FontWeight::NORMAL
+                    } else {
+                        FontWeight::MEDIUM
+                    })
                     .text_color(if checked {
                         theme.foreground
                     } else {

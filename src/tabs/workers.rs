@@ -128,22 +128,14 @@ impl Workers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ruffle::shared_objects::seed, test_support::scratch};
+    use crate::{
+        ruffle::shared_objects::seed,
+        test_support::{scratch, write},
+    };
     use std::fs;
-
-    fn write(path: &Path, contents: &str) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
-    }
-
-    fn read(path: &Path) -> String {
-        fs::read_to_string(path).unwrap()
-    }
 
     #[gpui::test]
     async fn a_first_copy_waits_for_the_shared_players_final_save(cx: &mut gpui::TestAppContext) {
-        use crate::worker::Worker;
-        use futures::FutureExt as _;
         use std::{sync::mpsc, time::Duration};
 
         cx.executor().allow_parking();
@@ -186,7 +178,7 @@ mod tests {
         assert_eq!(opened, Some(seed(&existing)));
         finish.send(()).unwrap();
         let ready = opening.await.unwrap().unwrap();
-        assert_eq!(read(&ready.join("options.sol")), "saved");
+        assert_eq!(fs::read(ready.join("options.sol")).unwrap(), b"saved");
         fs::remove_dir_all(data).unwrap();
     }
 }

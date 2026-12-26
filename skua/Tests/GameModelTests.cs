@@ -4,8 +4,6 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Skua.Core.Models.Auras;
 using Skua.Core.Models.Factions;
-using Skua.Core.Models.Monsters;
-using Skua.Core.Models.Players;
 using Skua.Core.Models.Servers;
 
 namespace Mira.Skua.Tests;
@@ -273,9 +271,16 @@ public class GameModelTests
     }
 
     [Fact]
-    public void An_aura_without_a_name_has_an_empty_one()
+    public void Target_lookups_skip_auras_without_a_name()
     {
-        Assert.Equal("", new Aura().Name);
-        Assert.Equal("", new AuraSnapshot().Name);
+        const string rows = """[{},{"nam":"Haste"}]""";
+        var target = new Offline(answers: new()
+        {
+            ["skua.targetAuras"] = rows,
+            ["skua.GetAuraSnapshots:Target"] = rows,
+        }).Bot().Target;
+
+        Assert.Equal("Haste", target.GetAura("haste")?.Name);
+        Assert.Equal("Haste", target.GetAuraSnapshot("haste")?.Name);
     }
 }

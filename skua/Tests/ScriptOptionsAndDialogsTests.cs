@@ -299,25 +299,13 @@ public class ScriptOptionsAndDialogsTests
 
     private static (Offline Game, JsonArray Fields) Run(string source, string options, params JsonNode?[] answers)
     {
-        var root = Directory.CreateTempSubdirectory("mira-skua-options-");
-        var context = new RunContext("test-options", null);
-        try
-        {
-            var scripts = Directory.CreateDirectory(Path.Combine(root.FullName, "Scripts")).FullName;
-            File.WriteAllText(Path.Combine(scripts, "Test.cs"), source);
-            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Test.cs");
-            var start = new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(),
-                "Test.cs", Encoding.UTF8.GetBytes(options));
-            var replies = new Queue<JsonNode?>(answers);
-            var game = new Offline() { Answer = _ => replies.Dequeue() };
+        using var home = new ScriptHome();
+        home.Write("Test.cs", source);
+        var start = home.Start("Test.cs", out var compiled) with { Options = Encoding.UTF8.GetBytes(options) };
+        var replies = new Queue<JsonNode?>(answers);
+        var game = new Offline { Answer = _ => replies.Dequeue() };
 
-            Assert.Equal(Outcome.Completed, context.Runner().Run(start, game));
-            return (game, compiled["options"]!["fields"]!.AsArray());
-        }
-        finally
-        {
-            context.Unload();
-            root.Delete(recursive: true);
-        }
+        Assert.Equal(Outcome.Completed, ScriptHome.Run(start, game));
+        return (game, compiled["options"]!["fields"]!.AsArray());
     }
 }
