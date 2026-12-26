@@ -58,6 +58,13 @@ public class ProtocolTests
                     {
                         switch (bot.Config.Get<string>("Note"))
                         {
+                            case "stop":
+                                var token = ((IScriptManager)bot.Manager).ScriptCts!.Token;
+                                var callback = new System.Threading.Tasks.TaskCompletionSource<int>();
+                                token.Register(() => callback.SetResult(Environment.CurrentManagedThreadId));
+                                bot.Log("ready");
+                                bot.Log(callback.Task.WaitAsync(TimeSpan.FromSeconds(5)).Result.ToString());
+                                return;
                             case "large request": bot.ShowMessageBox(new string('x', 16 << 20), "Trip", true); break;
                             case "large log": bot.Log(new string('x', 16 << 20)); break;
                             case "large error": throw new Exception("Missing item: " + new string('x', 16 << 20));
@@ -129,7 +136,12 @@ public class ProtocolTests
         client.Connect(listener.LocalEndPoint!);
         using var peer = listener.Accept();
         using var stream = new NetworkStream(client) { ReadTimeout = 10000, WriteTimeout = 10000 };
-        var worker = Task.Run(() => Worker.Listen((int)peer.Handle), TestContext.Current.CancellationToken);
+        var reader = 0;
+        var worker = Task.Run(() =>
+        {
+            reader = Environment.CurrentManagedThreadId;
+            Worker.Listen((int)peer.Handle);
+        }, TestContext.Current.CancellationToken);
 
         void Send(JsonObject frame)
         {
@@ -164,13 +176,14 @@ public class ProtocolTests
             Send(start);
             Check(Frame("events"), Read());
 
-            // Keep the first run waiting for its subscription while a second run fails.
+            // Keep the first run waiting for its subscription while a second run fails or stops.
             var loud = start.DeepClone().AsObject();
             loud["run"] = 8;
-            foreach (var note in new[] { "large request", "large log", "large error" })
+            foreach (var note in new[] { "large request", "large log", "large error", "stop" })
             {
                 loud["options"]!["Note"] = note;
                 Send(loud);
+                string? callback = null;
                 JsonObject frame;
                 while (true)
                 {
@@ -178,12 +191,26 @@ public class ProtocolTests
                     Assert.Equal(8, frame["run"]!.GetValue<long>());
                     if (frame["type"]!.ToString() == "ended")
                         break;
+                    if (frame["type"]!.ToString() == "log")
+                    {
+                        if (frame["text"]!.ToString() == "ready")
+                            Send(new JsonObject { ["type"] = "stop", ["run"] = 8 });
+                        else
+                            callback = frame["text"]!.ToString();
+                    }
                     if (frame["type"]!.ToString() == "call" && frame["request"]!["op"]!.ToString() != "next")
                     {
                         var reply = Frame("subscribed", frame["id"]!.GetValue<long>());
                         reply["run"] = 8;
                         Send(reply);
                     }
+                }
+                if (note == "stop")
+                {
+                    Assert.Equal("stopped", frame["outcome"]!["kind"]!.ToString());
+                    Assert.NotNull(callback);
+                    Assert.NotEqual(reader.ToString(), callback);
+                    continue;
                 }
                 Assert.Equal("failed", frame["outcome"]!["kind"]!.ToString());
                 var message = frame["outcome"]!["message"]!.ToString();
