@@ -309,7 +309,7 @@ impl RenderOnce for Dialog {
         let close = self.on_close.clone();
         let dismiss = self.on_close.clone().filter(|_| !self.alert);
         let close_size = Size::Small;
-        let backdrop_close = dismiss.clone();
+        let backdrop_close = dismiss.clone().filter(|_| self.open);
         let close_focus = nav::focus_handle((self.id.clone(), "close"), window, cx).tab_index(1);
         let close_id = self.id.clone();
         let next_focus = focus.clone();
@@ -364,6 +364,17 @@ impl RenderOnce for Dialog {
                                     Role::Dialog
                                 })
                                 .aria_label(self.title.clone())
+                                .when(window.is_a11y_active(), |panel| {
+                                    let open = self.open;
+                                    let modal = self.over.is_none();
+                                    panel.a11y_synthetic_children(move |builder| {
+                                        if !open {
+                                            builder.parent_node().set_hidden();
+                                        } else if modal {
+                                            builder.parent_node().set_modal();
+                                        }
+                                    })
+                                })
                                 .when_some(self.description.clone(), |panel, description| {
                                     panel.aria_description(description)
                                 })
@@ -427,6 +438,7 @@ impl RenderOnce for Dialog {
                                                     div()
                                                         .id((self.id.clone(), "title"))
                                                         .role(Role::Heading)
+                                                        .aria_label(self.title.clone())
                                                         .aria_level(2)
                                                         .min_w_0()
                                                         .text_size(typography.body)
@@ -554,7 +566,10 @@ impl RenderOnce for Dialog {
                                         )
                                     },
                                 ),
-                        )),
+                        ))
+                        .when(!self.open, |backdrop| {
+                            backdrop.child(div().absolute().inset_0().occlude())
+                        }),
                 )),
             ),
         )

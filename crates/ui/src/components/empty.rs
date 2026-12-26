@@ -1,6 +1,7 @@
 use gpui::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::{ActiveTheme as _, StyledExt as _, h_flex};
@@ -48,6 +49,9 @@ impl RenderOnce for Empty {
             .px(layout.space(6.0))
             .child(
                 div()
+                    .id("empty-title")
+                    .role(gpui::Role::Status)
+                    .aria_label(self.title.clone())
                     .map(|title| {
                         if self.compact {
                             title.text_body(typography).font_weight(FontWeight::MEDIUM)

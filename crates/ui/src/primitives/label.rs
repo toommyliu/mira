@@ -27,6 +27,7 @@ pub(crate) fn labelled(
     let row = div()
         .id(id)
         .aria_label(label)
+        .aria_disabled(disabled)
         .when_some(description, |row, description| {
             row.aria_description(description)
         })

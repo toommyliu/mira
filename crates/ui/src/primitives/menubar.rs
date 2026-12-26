@@ -327,16 +327,14 @@ fn render_entry(
     let is_open = state.read(cx).is_open();
     let press = {
         let bar = bar.clone();
-        Rc::new(
-            move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
-                if bar.states[index].read(cx).is_open() {
-                    menu::close(&bar.states[index], true, window, cx);
-                } else {
-                    bar.show(index, false, false, window, cx);
-                }
-                cx.stop_propagation();
-            },
-        )
+        Rc::new(move |window: &mut Window, cx: &mut App| {
+            if bar.states[index].read(cx).is_open() {
+                menu::close(&bar.states[index], true, window, cx);
+            } else {
+                bar.show(index, false, false, window, cx);
+            }
+            cx.stop_propagation();
+        })
     };
     let keys = {
         let bar = bar.clone();

@@ -15,7 +15,7 @@ use gpui::{
 
 use super::{
     Button, Icon, Scrollbar,
-    button::{KeyHandler, PressHandler},
+    button::{KeyHandler, PressHandler, TriggerHandler},
     small_icon,
 };
 use crate::{
@@ -53,6 +53,7 @@ enum Kind {
 type Preview = Box<dyn FnOnce(&App) -> AnyElement>;
 
 pub struct MenuItem {
+    id: Option<ElementId>,
     kind: Kind,
     label: SharedString,
     preview: Option<Preview>,
@@ -77,6 +78,7 @@ pub struct MenuItem {
 impl MenuItem {
     fn with(kind: Kind, label: SharedString) -> Self {
         Self {
+            id: None,
             kind,
             label,
             preview: None,
@@ -160,6 +162,11 @@ impl MenuItem {
 
     pub fn detail(mut self, element: impl IntoElement) -> Self {
         self.detail = Some(element.into_any_element());
+        self
+    }
+
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
         self
     }
 
@@ -911,6 +918,7 @@ fn rows(
         .enumerate()
         .map(|(index, item)| {
             let MenuItem {
+                id,
                 kind: item_kind,
                 label,
                 start,
@@ -1061,7 +1069,7 @@ fn rows(
                         }
                         None => (body, end, keys),
                     };
-                    row(index, parent.is_some(), metas, state, layout)
+                    row(id, index, parent.is_some(), metas, state, layout)
                         .when(has_detail, |row| row.items_start())
                         .rounded(theme.radius.control)
                         .when(!disabled, |row| row.pointer_cursor(theme))
@@ -1245,6 +1253,7 @@ impl RenderOnce for OpenSubmenu {
 }
 
 fn row(
+    id: Option<ElementId>,
     index: usize,
     nested: bool,
     metas: &Rc<[Meta]>,
@@ -1255,7 +1264,8 @@ fn row(
     let click_state = state.clone();
     let click_metas = metas.clone();
     h_flex()
-        .id(("item", index))
+        .id(id.unwrap_or_else(|| ("item", index).into()))
+        .aria_disabled(!metas[index].navigable)
         .flex_none()
         .gap(layout.space(2.0))
         .px(layout.space(2.0))
@@ -1272,9 +1282,11 @@ fn row(
                 });
             })
         })
-        .on_click(move |event, window, cx| {
-            let shift = event.modifiers().shift;
-            activate(&click_metas, index, &click_state, false, shift, window, cx);
+        .when(metas[index].navigable, |row| {
+            row.on_click(move |event, window, cx| {
+                let shift = event.modifiers().shift;
+                activate(&click_metas, index, &click_state, false, shift, window, cx);
+            })
         })
         .when(!nested, |row| {
             let open_state = state.clone();
@@ -1643,19 +1655,17 @@ pub(crate) fn trigger_handlers(
     items: Option<ItemsBuilder>,
     initial: Option<usize>,
     beside: bool,
-) -> (PressHandler, KeyHandler) {
+) -> (TriggerHandler, KeyHandler) {
     let press_state = state.clone();
     let key_state = state.clone();
-    let press = Rc::new(
-        move |_: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
-            if !press_state.read(cx).open {
-                open(&press_state, initial, None, window, cx);
-            } else if !beside {
-                close(&press_state, true, window, cx);
-            }
-            cx.stop_propagation();
-        },
-    );
+    let press = Rc::new(move |window: &mut Window, cx: &mut App| {
+        if !press_state.read(cx).open {
+            open(&press_state, initial, None, window, cx);
+        } else if !beside {
+            close(&press_state, true, window, cx);
+        }
+        cx.stop_propagation();
+    });
     let keys = Rc::new(
         move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
             let from_end = match event.keystroke.key.as_str() {

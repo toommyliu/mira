@@ -193,6 +193,7 @@ impl RenderOnce for RadioGroup {
                     .role(Role::RadioButton)
                     .group("radio")
                     .aria_label(choice.label.clone())
+                    .aria_disabled(disabled)
                     .aria_toggled(if checked {
                         Toggled::True
                     } else {
