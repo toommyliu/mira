@@ -192,6 +192,10 @@ impl Scene {
             .collect()
     }
 
+    fn since(&self) -> Option<Instant> {
+        self.jobs.status.shown.as_ref()?.since
+    }
+
     fn can_stop(&self) -> bool {
         self.jobs.status.can_stop
     }

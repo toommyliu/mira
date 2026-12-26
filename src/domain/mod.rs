@@ -250,11 +250,11 @@ mod tests {
     use std::cell::RefCell;
 
     use serde_json::json;
-    use tokio::task::{LocalSet, spawn_local, yield_now};
+    use tokio::task::{spawn_local, yield_now};
 
     use super::*;
     use crate::bridge::{Events, Value};
-    use testing::{FakeLoader, readiness};
+    use testing::{FakeLoader, packet};
 
     #[test]
     fn names_ignore_outer_whitespace_and_case_but_preserve_accents_and_spacing() {
@@ -278,14 +278,8 @@ mod tests {
         }
     }
 
-    fn server(packet: serde_json::Value) -> Event {
-        Event::ExtensionResponse {
-            packet: packet.to_string().into(),
-        }
-    }
-
     fn fight(players: serde_json::Value) -> Event {
-        server(json!({ "type": "json", "dataObj": { "cmd": "ct", "p": players } }))
+        packet(json!({ "cmd": "ct", "p": players }))
     }
 
     fn crowd(size: usize, you: &str, state: i32) -> Event {
@@ -305,168 +299,127 @@ mod tests {
         start.elapsed() >= AFTER_COMBAT
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn the_cooldown_follows_only_your_state_and_reads_your_name_once_per_update() {
-        LocalSet::new()
-            .run_until(async {
-                let username = Rc::new(RefCell::new("Hero"));
-                let loader = Rc::new(FakeLoader::new({
-                    let username = username.clone();
-                    move |callback, args| {
-                        assert_eq!(
-                            (callback, args),
-                            (
-                                "flash.getGameObjectS",
-                                &[Value::from("loginInfo.strUsername")][..]
-                            )
-                        );
-                        Ok(Value::String(
-                            serde_json::to_string(*username.borrow()).unwrap(),
-                        ))
-                    }
-                }));
-                let events = Events::default();
-                let cooldown = CombatCooldown::default();
-                let tracking = spawn_local(
-                    cooldown
-                        .clone()
-                        .track(loader.clone(), events.subscribe(CombatCooldown::wants)),
-                );
-                let send = async |event: &Event| {
-                    let before = loader.total_calls();
-                    events.publish(event);
-                    yield_now().await;
-                    loader.total_calls() - before
-                };
-
-                for size in [0, 1, 4, 8, 12] {
-                    assert_eq!(
-                        send(&crowd(size, "hero", 2)).await,
-                        usize::from(size > 0),
-                        "{size} players"
-                    );
-                }
-                assert_eq!(send(&crowd(1, "", 2)).await, 0);
+        let username = Rc::new(RefCell::new("Hero"));
+        let loader = Rc::new(FakeLoader::new({
+            let username = username.clone();
+            move |callback, args| {
                 assert_eq!(
-                    send(&server(json!({ "type": "json", "dataObj":
-                        { "cmd": "uotls", "unm": "", "o": { "intState": 2 } } }))).await,
-                    0
+                    (callback, args),
+                    (
+                        "flash.getGameObjectS",
+                        &[Value::from("loginInfo.strUsername")][..]
+                    )
                 );
-                assert_eq!(
-                    send(&fight(json!({ "player1": { "intHP": 5 }, "hero": null }))).await,
-                    0
-                );
-                assert_eq!(send(&crowd(12, "HERO", 1)).await, 1);
-                assert!(settles_late(&cooldown).await);
-
-                assert_eq!(send(&crowd(12, "hero", 1)).await, 1);
-                assert!(!settles_late(&cooldown).await, "others' fights don't count");
-
-                let update = |state: i32| {
-                    server(json!({ "type": "json", "dataObj": { "cmd": "uotls", "unm": "hero", "o": { "intState": state } } }))
-                };
-                let line = |changes: &str| {
-                    server(json!({ "type": "str", "dataObj": ["uotls", "-1", "Hero", changes] }))
-                };
-                assert_eq!(send(&update(2)).await, 1);
-                assert_eq!(send(&line("strFrame:r2,strPad:Left")).await, 0);
-                assert_eq!(send(&line("intState:1")).await, 1);
-                assert!(settles_late(&cooldown).await);
-
-                assert_eq!(
-                    send(&Event::Connection {
-                        status: "OnConnectionLost".into()
-                    })
-                    .await,
-                    0
-                );
-                *username.borrow_mut() = "Sidekick";
-                assert_eq!(send(&crowd(2, "sidekick", 1)).await, 1);
-                send(&crowd(2, "hero", 2)).await;
-                send(&crowd(2, "hero", 1)).await;
-                assert!(
-                    !settles_late(&cooldown).await,
-                    "the previous login's fights don't count"
-                );
-                send(&update(2)).await;
-                send(&crowd(1, "SIDEKICK", 2)).await;
-                send(&line("intState:0")).await;
-                assert!(!settles_late(&cooldown).await);
-                send(&crowd(1, "SIDEKICK", 0)).await;
-                assert!(settles_late(&cooldown).await);
-
-                tracking.abort();
-            })
-            .await;
-    }
-
-    #[derive(Clone, Copy)]
-    struct Facts {
-        logged_in: bool,
-        world_loaded: bool,
-        avatar_loaded: bool,
-    }
-
-    const LOGGED_OUT: Facts = Facts {
-        logged_in: false,
-        world_loaded: true,
-        avatar_loaded: true,
-    };
-    const LOADING_AVATAR: Facts = Facts {
-        logged_in: true,
-        world_loaded: true,
-        avatar_loaded: false,
-    };
-    const READY: Facts = Facts {
-        logged_in: true,
-        world_loaded: true,
-        avatar_loaded: true,
-    };
-
-    fn game(facts: Rc<Cell<Facts>>) -> FakeLoader {
-        FakeLoader::new(move |callback, _| {
-            let facts = facts.get();
-            match callback {
-                "player.getReadiness" => Ok(readiness(
-                    facts.logged_in,
-                    facts.world_loaded,
-                    facts.avatar_loaded,
-                )),
-                other => panic!("unexpected call {other}"),
+                Ok(Value::String(
+                    serde_json::to_string(*username.borrow()).unwrap(),
+                ))
             }
+        }));
+        let events = Events::default();
+        let cooldown = CombatCooldown::default();
+        let tracking = spawn_local(
+            cooldown
+                .clone()
+                .track(loader.clone(), events.subscribe(CombatCooldown::wants)),
+        );
+        let send = async |event: &Event| {
+            let before = loader.total_calls();
+            events.publish(event);
+            yield_now().await;
+            loader.total_calls() - before
+        };
+
+        for size in [0, 1, 4, 8, 12] {
+            assert_eq!(
+                send(&crowd(size, "hero", 2)).await,
+                usize::from(size > 0),
+                "{size} players"
+            );
+        }
+        assert_eq!(send(&crowd(1, "", 2)).await, 0);
+        assert_eq!(
+            send(&packet(
+                json!({ "cmd": "uotls", "unm": "", "o": { "intState": 2 } })
+            ))
+            .await,
+            0
+        );
+        assert_eq!(
+            send(&fight(json!({ "player1": { "intHP": 5 }, "hero": null }))).await,
+            0
+        );
+        assert_eq!(send(&crowd(12, "HERO", 1)).await, 1);
+        assert!(settles_late(&cooldown).await);
+
+        assert_eq!(send(&crowd(12, "hero", 1)).await, 1);
+        assert!(!settles_late(&cooldown).await, "others' fights don't count");
+
+        let update = |state: i32| {
+            packet(json!({ "cmd": "uotls", "unm": "hero", "o": { "intState": state } }))
+        };
+        let line = |changes: &str| packet(json!(["uotls", "-1", "Hero", changes]));
+        assert_eq!(send(&update(2)).await, 1);
+        assert_eq!(send(&line("strFrame:r2,strPad:Left")).await, 0);
+        assert_eq!(send(&line("intState:1")).await, 1);
+        assert!(settles_late(&cooldown).await);
+
+        assert_eq!(
+            send(&Event::Connection {
+                status: "OnConnectionLost".into()
+            })
+            .await,
+            0
+        );
+        *username.borrow_mut() = "Sidekick";
+        assert_eq!(send(&crowd(2, "sidekick", 1)).await, 1);
+        send(&crowd(2, "hero", 2)).await;
+        send(&crowd(2, "hero", 1)).await;
+        assert!(
+            !settles_late(&cooldown).await,
+            "the previous login's fights don't count"
+        );
+        send(&update(2)).await;
+        send(&crowd(1, "SIDEKICK", 2)).await;
+        send(&line("intState:0")).await;
+        assert!(!settles_late(&cooldown).await);
+        send(&crowd(1, "SIDEKICK", 0)).await;
+        assert!(settles_late(&cooldown).await);
+
+        tracking.abort();
+    }
+
+    const LOGGED_OUT: f64 = 0.0;
+    const LOADING_AVATAR: f64 = 2.0;
+    const READY: f64 = 3.0;
+
+    fn game(readiness: Rc<Cell<f64>>) -> FakeLoader {
+        FakeLoader::new(move |callback, _| {
+            assert_eq!(callback, "player.getReadiness");
+            Ok(Value::Number(readiness.get()))
         })
     }
 
-    fn change_at(facts: &Rc<Cell<Facts>>, at: Duration, to: Facts) -> impl Future<Output = ()> {
-        let facts = facts.clone();
+    fn change_at(readiness: &Rc<Cell<f64>>, at: Duration, to: f64) -> impl Future<Output = ()> {
+        let readiness = readiness.clone();
         async move {
             sleep(at).await;
-            facts.set(to);
+            readiness.set(to);
         }
     }
 
     #[test]
     fn in_game_needs_a_login_and_a_world_and_ready_also_needs_the_avatar() {
-        for logged_in in [false, true] {
-            for world_loaded in [false, true] {
-                for avatar_loaded in [false, true] {
-                    let loader = game(Rc::new(Cell::new(Facts {
-                        logged_in,
-                        world_loaded,
-                        avatar_loaded,
-                    })));
-                    assert_eq!(
-                        auth::in_game(&loader),
-                        Ok(logged_in && world_loaded),
-                        "{logged_in} {world_loaded} {avatar_loaded}"
-                    );
-                    assert_eq!(
-                        ready(&loader),
-                        Ok(logged_in && world_loaded && avatar_loaded),
-                        "{logged_in} {world_loaded} {avatar_loaded}"
-                    );
-                }
-            }
+        for (readiness, in_game, avatar_ready) in [
+            (LOGGED_OUT, false, false),
+            (1.0, false, false),
+            (LOADING_AVATAR, true, false),
+            (READY, true, true),
+        ] {
+            let loader = game(Rc::new(Cell::new(readiness)));
+            assert_eq!(auth::in_game(&loader), Ok(in_game), "{readiness}");
+            assert_eq!(ready(&loader), Ok(avatar_ready), "{readiness}");
         }
     }
 

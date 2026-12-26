@@ -421,6 +421,14 @@ pub(crate) fn set_sidebar_width(width: SidebarWidth, cx: &mut App) {
     persist(cx, |s| replace(&mut s.sidebar_width, width));
 }
 
+pub(crate) fn manager_sidebar(cx: &App) -> bool {
+    !get(cx).hide_manager_sidebar
+}
+
+pub(crate) fn set_manager_sidebar(open: bool, cx: &mut App) {
+    persist(cx, |s| replace(&mut s.hide_manager_sidebar, !open));
+}
+
 pub(crate) fn start_replacements(cx: &App) -> bool {
     get(cx).start_replacements
 }
@@ -518,18 +526,6 @@ pub(crate) fn replace_script_folder(old: &Path, new: PathBuf, cx: &mut App) {
 
 pub(crate) fn remove_script_folder(folder: &Path, cx: &mut App) {
     persist(cx, |s| remove(&mut s.script_folders, folder));
-}
-
-pub(crate) fn hidden_recent_scripts(cx: &App) -> &[PathBuf] {
-    &get(cx).hidden_recent_scripts
-}
-
-pub(crate) fn hide_recent_script(script: PathBuf, cx: &mut App) {
-    persist(cx, |s| add(&mut s.hidden_recent_scripts, script));
-}
-
-pub(crate) fn show_recent_script(script: &Path, cx: &mut App) {
-    persist(cx, |s| remove(&mut s.hidden_recent_scripts, script));
 }
 
 pub(crate) fn shop_warning(cx: &App) -> bool {

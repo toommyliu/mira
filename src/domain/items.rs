@@ -140,7 +140,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness, value},
+        domain::testing::{FakeLoader, packet, readiness, value},
     };
 
     #[derive(Default)]
@@ -181,14 +181,7 @@ mod tests {
                 "bank.withdraw" if account.full => Value::Bool(false),
                 "bank.withdraw" => {
                     account.inventory = std::mem::take(&mut account.bank);
-                    publisher.publish(&Event::ExtensionResponse {
-                        packet: json!({
-                            "type": "json",
-                            "dataObj": { "cmd": "bankToInv", "ItemID": "5" },
-                        })
-                        .to_string()
-                        .into(),
-                    });
+                    publisher.publish(&packet(json!({ "cmd": "bankToInv", "ItemID": "5" })));
                     Value::Bool(true)
                 }
                 other => panic!("unexpected call {other}"),

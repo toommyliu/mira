@@ -79,12 +79,6 @@ pub(super) struct Rule {
     pub(super) measure: Measure,
 }
 
-impl Default for Rule {
-    fn default() -> Self {
-        Self::new(Subject::MyHp)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Problem {
     pub(super) at: Item,
@@ -147,7 +141,7 @@ impl FormStep {
             .iter()
             .map(Rule::parse)
             .collect::<Result<_, _>>()?;
-        Ok((when, millis(&self.pause, "The pause")?))
+        Ok((when, millis(&self.pause)?))
     }
 }
 
@@ -239,18 +233,16 @@ impl Rule {
     }
 
     fn of(condition: &Condition) -> Self {
-        let defaults = Rule::default();
         let vital = |subject, bound: &Bound<Amount>| {
             let (value, percent) = match bound.limit() {
                 Amount::Points(points) => (points.to_string(), false),
                 Amount::Percent(percent) => (percent.to_string(), true),
             };
             Rule {
-                subject,
                 at_most: at_most(bound),
                 value,
                 percent,
-                ..Rule::default()
+                ..Rule::new(subject)
             }
         };
         match condition {
@@ -268,15 +260,14 @@ impl Rule {
                 measure,
                 bound,
             } => Rule {
-                subject: match on {
-                    Holder::Me => Subject::AuraOnMe,
-                    Holder::Target => Subject::AuraOnTarget,
-                },
                 at_most: at_most(bound),
                 value: bound.limit().get().to_string(),
                 name: name.as_str().to_owned(),
                 measure: *measure,
-                ..defaults
+                ..Rule::new(match on {
+                    Holder::Me => Subject::AuraOnMe,
+                    Holder::Target => Subject::AuraOnTarget,
+                })
             },
         }
     }
@@ -299,7 +290,7 @@ fn text(value: &str, missing: &str) -> Result<Text, String> {
     Text::try_from(value.to_owned()).map_err(|_| missing.to_owned())
 }
 
-fn millis(value: &str, what: &str) -> Result<Millis, String> {
+fn millis(value: &str) -> Result<Millis, String> {
     let value = value.trim();
     if value.is_empty() {
         return Ok(Millis::default());
@@ -307,7 +298,7 @@ fn millis(value: &str, what: &str) -> Result<Millis, String> {
     value
         .parse::<u64>()
         .map(Millis::from)
-        .map_err(|_| format!("{what} needs a whole number of milliseconds."))
+        .map_err(|_| "The pause needs a whole number of milliseconds.".to_owned())
 }
 
 fn pause_text(pause: Millis) -> String {
@@ -468,9 +459,8 @@ mod tests {
     fn a_bad_field_names_its_item_and_what_it_needs() {
         let mut form = Form::of(&Profile::generic());
         form.steps[2].when.push(Rule {
-            subject: Subject::AuraOnTarget,
             value: "2".into(),
-            ..Rule::default()
+            ..Rule::new(Subject::AuraOnTarget)
         });
         assert_eq!(
             form.parse(),
@@ -494,7 +484,7 @@ mod tests {
         form.priority[0].pause = " ".into();
         form.priority[0].when.push(Rule {
             value: "120".into(),
-            ..Rule::default()
+            ..Rule::new(Subject::MyHp)
         });
         assert!(form.parse().is_err());
         form.priority[0].when[0].percent = false;

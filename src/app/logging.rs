@@ -350,10 +350,8 @@ mod tests {
 
     #[test]
     fn the_log_keeps_the_previous_run_and_rotates_at_its_size_limit() {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let directory =
-            std::env::temp_dir().join(format!("mira-logs-{:x}", u64::from_ne_bytes(random)));
+        let root = crate::test_support::scratch("logs");
+        let directory = root.join("Mira");
         let read = |name: &str| fs::read_to_string(directory.join(name)).unwrap();
 
         let mut first = LogFile::open(directory.clone(), 16).unwrap();
@@ -371,6 +369,6 @@ mod tests {
         second.write_all(b"a line longer than the limit\n").unwrap();
         assert_eq!(read("mira.previous.log"), "line 2\nline 3\n");
         assert_eq!(read("mira.log"), "a line longer than the limit\n");
-        fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 }

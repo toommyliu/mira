@@ -91,7 +91,7 @@ function fieldType(
     case 'default,skip_serializing_if="Millis::is_zero"':
       if (module.resolve(type) === "domain::arguments::Millis") return type;
       break;
-    case 'deserialize_with="MonMapId::deserialize_query",serialize_with="MonMapId::serialize_number"':
+    case 'deserialize_with="MonMapId::deserialize_query"':
       if (module.resolve(type) === "domain::world::MonMapId") return type;
       break;
     case 'default,skip_serializing_if="Measure::is_stacks"':

@@ -2,7 +2,7 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
-use super::{player, world};
+use super::{auth::random_below, player, world};
 use crate::bridge::{self, BridgeError, Loader};
 
 const PRIVATE: RangeInclusive<u32> = 1_001..=99_999;
@@ -96,12 +96,8 @@ fn resolve(
 }
 
 fn random() -> u32 {
-    let mut bytes = [0; 4];
-    let random = match getrandom::getrandom(&mut bytes) {
-        Ok(()) => u32::from_le_bytes(bytes),
-        Err(_) => 0,
-    };
-    RANDOM.start() + random % (RANDOM.end() - RANDOM.start() + 1)
+    let span = u64::from(RANDOM.end() - RANDOM.start() + 1);
+    RANDOM.start() + random_below(span) as u32
 }
 
 #[cfg(test)]

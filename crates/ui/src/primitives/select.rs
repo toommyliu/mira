@@ -1,76 +1,24 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, ElementId, FocusHandle, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use super::{
     Align, Button, Icon, Placement, Side,
     menu::{
-        MenuItem, PopupKind, SELECT_MAX_HEIGHT, WINDOW_MARGIN, dismiss, popup_layer, popup_panel,
-        state, trigger_handlers, trigger_probe,
+        MenuItem, PopupKind, SELECT_MAX_HEIGHT, dismiss, popup_layer, popup_panel, state,
+        trigger_handlers, trigger_probe,
     },
 };
 use crate::{ActiveTheme as _, IndexHandler};
-
-pub struct SelectOption {
-    label: SharedString,
-    start: Option<AnyElement>,
-    end: Option<AnyElement>,
-    description: Option<SharedString>,
-}
-
-impl SelectOption {
-    pub fn new(label: impl Into<SharedString>) -> Self {
-        Self {
-            label: label.into(),
-            start: None,
-            end: None,
-            description: None,
-        }
-    }
-
-    pub fn start_slot(mut self, element: impl IntoElement) -> Self {
-        self.start = Some(element.into_any_element());
-        self
-    }
-
-    pub fn end_slot(mut self, element: impl IntoElement) -> Self {
-        self.end = Some(element.into_any_element());
-        self
-    }
-
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
-        self
-    }
-}
-
-impl From<SharedString> for SelectOption {
-    fn from(label: SharedString) -> Self {
-        Self::new(label)
-    }
-}
-
-impl From<&'static str> for SelectOption {
-    fn from(label: &'static str) -> Self {
-        Self::new(label)
-    }
-}
-
-impl From<String> for SelectOption {
-    fn from(label: String) -> Self {
-        Self::new(label)
-    }
-}
 
 #[derive(IntoElement)]
 pub struct Select {
     id: ElementId,
     label: SharedString,
-    options: Vec<SelectOption>,
+    options: Vec<SharedString>,
     selected: Option<usize>,
     placeholder: SharedString,
     width: Option<Pixels>,
@@ -87,7 +35,7 @@ impl Select {
     pub fn new(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
-        options: impl IntoIterator<Item = impl Into<SelectOption>>,
+        options: impl IntoIterator<Item = impl Into<SharedString>>,
         selected: Option<usize>,
     ) -> Self {
         Self {
@@ -169,7 +117,7 @@ impl RenderOnce for Select {
         let is_open = state.read(cx).open;
         let muted = cx.theme().muted_foreground;
         let selected = self.selected.filter(|&index| index < self.options.len());
-        let value = selected.map(|index| self.options[index].label.clone());
+        let value = selected.map(|index| self.options[index].clone());
         let count = self.options.len();
         let initial = selected.or((count > 0).then_some(0));
         let (press, keys) = trigger_handlers(&state, None, initial, false);
@@ -206,34 +154,16 @@ impl RenderOnce for Select {
             .enumerate()
             .map(|(index, option)| {
                 let on_select = on_select.clone();
-                let mut item = MenuItem::action(option.label, move |window, cx| {
+                MenuItem::action(option, move |window, cx| {
                     if let Some(on_select) = &on_select {
                         on_select(index, window, cx);
                     }
                 })
-                .checked(selected == Some(index));
-                if let Some(start) = option.start {
-                    item = item.start_slot(start);
-                }
-                if let Some(end) = option.end {
-                    item = item.end_slot(end);
-                }
-                if let Some(description) = option.description {
-                    item = item.description(description);
-                }
-                item
+                .checked(selected == Some(index))
             })
             .collect();
-        let max_height = match self.placement.side {
-            Side::Bottom | Side::Top => {
-                let room = bounds
-                    .top()
-                    .max(window.viewport_size().height - bounds.bottom());
-                (room - self.placement.side_offset - WINDOW_MARGIN)
-                    .clamp(Pixels::ZERO, SELECT_MAX_HEIGHT)
-            }
-            Side::Left | Side::Right => SELECT_MAX_HEIGHT,
-        };
+        let room = self.placement.room(bounds, window.viewport_size());
+        let max_height = room.min(SELECT_MAX_HEIGHT);
         let panel = popup_panel(
             &self.id,
             items,

@@ -9,12 +9,35 @@ app="$(cd "$(dirname "$1")" && pwd)/Mira (Dev).app"
 "$scripts/bundle-app" --dev "$1" "$app" "$CARGO_PKG_VERSION"
 resources="$app/Contents/Resources"
 ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$resources/script-packages"
-target="$scripts/../target"
-relative=../../../..
-if [ "$resources/$relative" -ef "$target" ]; then
-    target=$relative
-fi
-rm -rf "$resources/skua"
-ln -s "$target/Resources/skua" "$resources/skua"
+(
+    cd "$resources"
+    target="$scripts/../target"
+    if [ ../../../.. -ef "$target" ]; then
+        target=../../../..
+    fi
+    manifest="$scripts/../skua/runtime.json"
+    runner="$target/Resources/skua"
+    if [ -s "$runner/Mira.Skua.dll" ] && ! cmp -s "$manifest" "$runner/runtime.json"; then
+        runner=
+    fi
+    if [ -z "$runner" ] || [ ! -s "$runner/Mira.Skua.dll" ]; then
+        for bundle in "$target/Mira.app" "${HOME:-}/Applications/Mira.app" /Applications/Mira.app; do
+            candidate="$bundle/Contents/Resources/skua"
+            [ -s "$candidate/Mira.Skua.dll" ] || continue
+            cmp -s "$manifest" "$candidate/runtime.json" || continue
+            plist="$bundle/Contents/Info.plist"
+            id=$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null) || continue
+            [ "$id" = com.mira.app ] || continue
+            version=$(plutil -extract MiraReleaseVersion raw -o - "$plist" 2>/dev/null) || continue
+            [ "$version" = "$CARGO_PKG_VERSION" ] || continue
+            runner=$candidate
+            break
+        done
+    fi
+    rm -rf "$resources/skua"
+    if [ -n "$runner" ]; then
+        ln -s "$runner" "$resources/skua"
+    fi
+)
 shift
 exec "$app/Contents/MacOS/mira" "$@"

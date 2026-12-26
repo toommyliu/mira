@@ -1,19 +1,21 @@
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
+use chrono::{DateTime, Local, NaiveDate};
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyBinding, Keystroke, Menu, MenuItem,
     ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, actions, div, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder as _, px, size,
+    Styled as _, Subscription, Task, Window, actions, div, linear_color_stop, linear_gradient,
+    point, prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
     ActiveTheme as _, ColorToken, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
-    components::{Disclosure, Empty, Group, ShortcutField, ShortcutRefusal},
+    components::{Disclosure, Empty, Group, ShortcutField, ShortcutRefusal, format_keystroke},
     h_flex,
     primitives::{
-        Alert, Button, ColorPicker, Dialog, Icon, Input, InputEvent, Numeric, QrCode, Radio,
-        RadioGroup, Scrollbar, Select, Switch, Tab, Tabs, Toast,
+        Alert, Align, Button, ColorPicker, Dialog, DropdownMenu, Icon, Input, InputEvent,
+        MenuItem as PopupItem, Numeric, QrCode, Radio, RadioGroup, Scrollbar, Select, Switch, Tab,
+        Tabs, Toast,
         button::{Size, Variant as ButtonVariant},
         text_field::Find,
     },
@@ -460,6 +462,15 @@ impl Pane {
         }
     }
 
+    fn icon(self) -> Icon {
+        match self {
+            Pane::General => Icon::Settings,
+            Pane::Appearance => Icon::Palette,
+            Pane::Shortcuts => Icon::Keyboard,
+            Pane::Remote => Icon::MonitorSmartphone,
+        }
+    }
+
     fn resets(self) -> bool {
         matches!(self, Pane::Appearance | Pane::Shortcuts)
     }
@@ -483,11 +494,12 @@ impl Pane {
     }
 }
 
-fn remote_access_section(
-    on: bool,
-    pair: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> Section {
+const PAIR_BROWSER: &str = "Pair a browser";
+const PAIR_ANOTHER_DEVICE: &str = "Pair another device";
+const SCAN_OR_OPEN: &str = "Scan the code or open the link on a device in your tailnet.";
+const COPIED_FOR: Duration = Duration::from_secs(2);
+
+fn remote_access_section(on: bool, pair: AnyElement, cx: &App) -> Section {
     let status = remote::status(cx);
     let description: SharedString = match &status {
         remote::Status::Loading => "Checking paired devices…".into(),
@@ -541,17 +553,7 @@ fn remote_access_section(
         )
         .into_any_element(),
     });
-    let label = match reach {
-        remote::Reach::Connected(_) => "Pair a device",
-        remote::Reach::Off | remote::Reach::Checking | remote::Reach::Failed(_) => "Pair a browser",
-    };
-    section.row(Row::new(
-        label,
-        None,
-        Button::new("pair-device", "Pair…")
-            .size(Size::Small)
-            .on_click(pair),
-    ))
+    section.row(Row::new(PAIR_BROWSER, None, pair))
 }
 
 fn open_button(id: &'static str, url: impl Into<SharedString>) -> Button {
@@ -568,7 +570,7 @@ fn paired_devices_section(cx: &App) -> Option<Section> {
     if devices.is_empty() && unsaved.is_none() {
         return None;
     }
-    let now = remote::now();
+    let today = Local::now().date_naive();
     let mut section = Section::titled("Paired devices");
     if !devices.is_empty() {
         section.header_end = Some(
@@ -603,7 +605,7 @@ fn paired_devices_section(cx: &App) -> Option<Section> {
                     } else {
                         "Tailscale"
                     },
-                    used(now, device.last_used)
+                    used(today, device.last_used)
                 )
                 .into(),
             ),
@@ -616,9 +618,15 @@ fn paired_devices_section(cx: &App) -> Option<Section> {
     Some(section)
 }
 
-fn used(now: u64, at: u64) -> String {
-    match now.saturating_sub(at) / (24 * 60 * 60) {
-        0 => "Used today".to_owned(),
+fn used(today: NaiveDate, at: u64) -> String {
+    let Some(last) = i64::try_from(at)
+        .ok()
+        .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+    else {
+        return "Last use unknown".to_owned();
+    };
+    match (today - last.with_timezone(&Local).date_naive()).num_days() {
+        ..=0 => "Used today".to_owned(),
         1 => "Used yesterday".to_owned(),
         days => format!("Used {days} days ago"),
     }
@@ -714,6 +722,7 @@ struct SettingsWindow {
 struct Pairing {
     invite: remote::Invite,
     code: Option<QrCode>,
+    copied: Option<Task<()>>,
     closed: bool,
 }
 
@@ -817,7 +826,7 @@ impl SettingsWindow {
             Pane::Appearance => self.appearance(advanced, cx),
             Pane::Shortcuts => self.shortcuts(cx),
             Pane::Remote => {
-                let pair = cx.listener(|this, _, _, cx| this.pair(cx));
+                let pair = self.pair_control(cx);
                 let on = settings::get(cx).remote_access;
                 [remote_access_section(on, pair, cx)]
                     .into_iter()
@@ -1159,11 +1168,25 @@ impl SettingsWindow {
                         }
                     })
                 };
-                let changed = !shortcut.is_default(overrides);
-                let reset = changed.then(|| {
-                    reset_button(shortcut, shortcut.label(), move |window, cx| {
+                let mut description = None;
+                let reset = (!shortcut.is_default(overrides)).then(|| {
+                    let button = reset_button(shortcut, shortcut.label(), move |window, cx| {
                         record(shortcut.default_keystroke(), window, cx).ok();
-                    })
+                    });
+                    if let Some(keys) = shortcut.default_keys()
+                        && let Some(other) = shortcut.conflict(keys, overrides)
+                        && let Some(default) = shortcut.default_keystroke()
+                    {
+                        let message = SharedString::from(format!(
+                            "{} uses {}.",
+                            other.label(),
+                            format_keystroke(&default)
+                        ));
+                        description = Some(message.clone());
+                        button.disabled(true).tooltip(message)
+                    } else {
+                        button
+                    }
                 });
                 let field = ShortcutField::new(
                     SharedString::from(format!("{shortcut:?}")),
@@ -1171,11 +1194,15 @@ impl SettingsWindow {
                     keys,
                 )
                 .on_change(record);
-                section.row(Row::new(
-                    shortcut.label(),
-                    None,
-                    h_flex().gap(layout.space(1.0)).children(reset).child(field),
-                ))
+                section.row(Row {
+                    label: shortcut.label().into(),
+                    description,
+                    control: h_flex()
+                        .gap(layout.space(1.0))
+                        .children(reset)
+                        .child(field)
+                        .into_any_element(),
+                })
             })
     }
 
@@ -1261,21 +1288,42 @@ impl SettingsWindow {
         })
     }
 
-    fn pair(&mut self, cx: &mut Context<Self>) {
-        self.pairing = remote::invite(cx).map(|invite| Pairing {
+    fn pair(&mut self, invite: Option<remote::Invite>, cx: &mut Context<Self>) {
+        let Some(invite) = invite else {
+            return;
+        };
+        self.pairing = Some(Pairing {
             code: invite
                 .tailscale()
                 .then(|| QrCode::new("Pairing link", &invite.link))
                 .flatten(),
             invite,
+            copied: None,
             closed: false,
         });
         cx.notify();
     }
 
-    fn open_pairing_here(&mut self, cx: &mut Context<Self>) {
-        if let Some(here) = remote::invite_here(cx) {
-            cx.open_url(&here.link);
+    fn copy_pairing_link(&mut self, cx: &mut Context<Self>) {
+        let Some(pairing) = &mut self.pairing else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(pairing.invite.link.to_string()));
+        pairing.copied = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(pairing) = &mut this.pairing {
+                    pairing.copied = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn open_pairing_link(&mut self, cx: &mut Context<Self>) {
+        if let Some(pairing) = &self.pairing {
+            cx.open_url(&pairing.invite.link);
         }
         self.close_pairing(cx);
     }
@@ -1287,55 +1335,122 @@ impl SettingsWindow {
         }
     }
 
+    fn pair_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !matches!(remote::reach(cx), Some(remote::Reach::Connected(_))) {
+            return Button::new("pair-device", "Pair…")
+                .size(Size::Small)
+                .on_click(cx.listener(|this, _, _, cx| this.pair(remote::invite(cx), cx)))
+                .into_any_element();
+        }
+        let this = cx.weak_entity();
+        let menu = DropdownMenu::new("pair-menu")
+            .align(Align::End)
+            .trigger(
+                Button::new("pair-device", "Pair")
+                    .size(Size::Small)
+                    .end_slot(Icon::ChevronDown),
+            )
+            .items(move |_, _| {
+                let (here, elsewhere) = (this.clone(), this.clone());
+                vec![
+                    PopupItem::action("On this Mac…", move |_, cx| {
+                        let _ = here.update(cx, |this, cx| this.pair(remote::invite(cx), cx));
+                    }),
+                    PopupItem::action("On another device…", move |_, cx| {
+                        let _ = elsewhere.update(cx, |this, cx| {
+                            this.pair(remote::invite_over_tailscale(cx), cx);
+                        });
+                    }),
+                ]
+            });
+        div()
+            .debug_selector(|| "settings-pair".into())
+            .child(menu)
+            .into_any_element()
+    }
+
     fn pair_dialog(&self, cx: &mut Context<Self>) -> Dialog {
-        let pairing = self.pairing.as_ref();
-        let open =
-            pairing.is_some_and(|pairing| !pairing.closed && remote::waiting(&pairing.invite, cx));
-        let link = pairing
-            .map(|pairing| pairing.invite.link.clone())
-            .unwrap_or_default();
-        let code = pairing.and_then(|pairing| pairing.code.clone());
+        let Some(pairing) = &self.pairing else {
+            return Dialog::new("pair", false, PAIR_BROWSER);
+        };
+        let open = !pairing.closed && remote::waiting(&pairing.invite, cx);
+        let elsewhere = pairing.invite.tailscale();
         let redact = super::redacted::on(cx);
         let closing = cx.weak_entity();
         let theme = cx.theme();
-        let (title, description) = match (code.is_some(), redact) {
-            (true, false) => (
-                "Pair a device",
-                "Scan the code with your phone or copy the link.",
-            ),
-            (true, true) => (
-                "Pair a device",
-                "Copy the link and open it on your other device.",
-            ),
-            (false, _) => ("Pair a browser", "Open the link in a browser on this Mac."),
-        };
-        let body = if redact {
+        let link = if redact {
             super::redacted::hidden(cx)
         } else {
+            let link = &pairing.invite.link;
+            let (address, path) = link.split_at(link.rfind('/').unwrap_or_default());
             v_flex()
-                .gap(theme.space(3.0))
-                .children(code.map(|code| h_flex().justify_center().child(code)))
+                .font_family(theme.mono_family.clone())
+                .text_size(theme.typography.mono)
+                .child(address.to_owned())
                 .child(
                     div()
-                        .w_full()
-                        .font_family(theme.mono_family.clone())
-                        .text_size(theme.typography.mono)
                         .text_color(theme.muted_foreground)
-                        .child(link.clone()),
+                        .child(path.to_owned()),
                 )
         };
-        Dialog::new("pair-device", open, title)
-            .description(description)
-            .body(body)
-            .action(
-                Button::new("copy-pairing-link", "Copy link").on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
-                }),
-            )
-            .action(
-                Button::new("open-pairing-link", "Open on this Mac")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_pairing_here(cx))),
-            )
+        let (glyph, label) = if pairing.copied.is_some() {
+            (Icon::Check, "Copied")
+        } else {
+            (Icon::Copy, "Copy link")
+        };
+        let link = h_flex()
+            .gap(theme.space(2.0))
+            .p(theme.space(2.0))
+            .child(link.flex_1().min_w_0())
+            .child(
+                Button::icon("copy-pairing-link", glyph, label)
+                    .size(Size::Small)
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_pairing_link(cx))),
+            );
+        let code = pairing.code.clone().filter(|_| !redact);
+        let title = if elsewhere {
+            PAIR_ANOTHER_DEVICE
+        } else {
+            PAIR_BROWSER
+        };
+        let scannable = code.is_some();
+        let field = v_flex()
+            .rounded(theme.radius.control)
+            .bg(theme.input_fill())
+            .border_1()
+            .border_color(theme.input)
+            .children(code.map(|code| {
+                h_flex()
+                    .gap(theme.space(4.0))
+                    .p(theme.space(2.0))
+                    .border_b_1()
+                    .border_color(theme.input)
+                    .child(code)
+                    .child(
+                        div()
+                            .id("pairing-help")
+                            .role(Role::Label)
+                            .aria_label(SCAN_OR_OPEN)
+                            .flex_1()
+                            .min_w_0()
+                            .child(SCAN_OR_OPEN),
+                    )
+            }))
+            .child(link);
+        Dialog::new("pair", open, title)
+            .width(theme.space(110.0))
+            .when(elsewhere && !scannable, |dialog| {
+                dialog.description("Open the link on a device in your tailnet.")
+            })
+            .body(field)
+            .when(!elsewhere, |dialog| {
+                dialog.default_action(
+                    Button::new("open-pairing-link", "Open")
+                        .variant(ButtonVariant::Primary)
+                        .end_slot(Icon::ArrowUpRight)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_pairing_link(cx))),
+                )
+            })
             .on_close(move |_, cx| {
                 let _ = closing.update(cx, |this, cx| this.close_pairing(cx));
             })
@@ -1377,7 +1492,10 @@ impl Render for SettingsWindow {
             "settings-pane",
             "Settings sections",
             Pane::ALL.len(),
-            |index| Tab::new(Pane::ALL[index].label()),
+            |index| {
+                let pane = Pane::ALL[index];
+                Tab::new(pane.label()).start_slot(pane.icon())
+            },
         )
         .page_sidebar()
         .selected(if query.is_empty() {
@@ -1405,9 +1523,7 @@ impl Render for SettingsWindow {
             "Results"
         };
         let header = h_flex()
-            .flex_none()
-            .pt(layout.space(4.0))
-            .w_full()
+            .size_full()
             .max_w(px(600.0))
             .mx_auto()
             .px(layout.space(7.0))
@@ -1423,19 +1539,20 @@ impl Render for SettingsWindow {
             )
             .when(query.is_empty() && self.pane.resets(), |header| {
                 header.child(
-                    Button::new("reset-page", "Reset to defaults…")
-                        .variant(ButtonVariant::Ghost)
-                        .size(Size::Small)
-                        .mr(-layout.space(2.0))
-                        .disabled(!changed)
-                        .on_click(confirm_reset),
+                    div().occlude().mr(-layout.space(2.0)).child(
+                        Button::new("reset-page", "Reset to defaults…")
+                            .variant(ButtonVariant::Ghost)
+                            .size(Size::Small)
+                            .disabled(!changed)
+                            .on_click(confirm_reset),
+                    ),
                 )
             });
-        div()
-            .flex()
-            .flex_col()
+        h_flex()
+            .items_stretch()
             .size_full()
-            .window_surface(theme)
+            .window_text(theme)
+            .bg(theme.frame)
             .key_context(FOCUS_SCOPE)
             .track_focus(&self.focus)
             .on_action(|_: &CloseSession, window, _| window.remove_window())
@@ -1445,72 +1562,85 @@ impl Render for SettingsWindow {
             .child(reset_dialog)
             .child(pair_dialog)
             .child(
-                window_bar(window, cx)
-                    .child(bar_title("Settings", cx))
-                    .child(drag_area().flex_1().h_full()),
-            )
-            .children(save_warning(cx))
-            .child(
-                h_flex()
-                    .items_stretch()
-                    .flex_1()
-                    .min_h_0()
+                theme
+                    .sidebar_pane()
+                    .border_r_0()
                     .child(
-                        theme
-                            .sidebar_pane()
-                            .h_full()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .p(layout.space(2.0))
-                                    .child(self.search.clone()),
-                            )
-                            .child(tabs)
-                            .child(div().flex_1())
-                            .child(crate::windows::updates::footer(cx)),
+                        window_bar(window, cx)
+                            .border_b_0()
+                            .child(bar_title("Settings", cx))
+                            .child(drag_area().flex_1()),
                     )
                     .child(
-                        v_flex().flex_1().min_w_0().child(header).child(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_h_0()
-                                .child(
+                        div()
+                            .flex_none()
+                            .p(layout.space(2.0))
+                            .child(self.search.clone()),
+                    )
+                    .child(tabs)
+                    .child(div().flex_1())
+                    .child(crate::windows::updates::footer(cx)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .bg(theme.background)
+                    .rounded_l(theme.radius.control)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .h(layout.chrome + layout.space(3.0))
+                            .pt(layout.space(3.0))
+                            .child(drag_area().absolute().inset_0())
+                            .child(header),
+                    )
+                    .children(save_warning(cx).map(|warning| {
+                        warning
+                            .w_full()
+                            .max_w(px(600.0))
+                            .mx_auto()
+                            .px(layout.space(7.0))
+                            .pb_0()
+                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                div()
+                                    .id("settings")
+                                    .size_full()
+                                    .max_w(px(600.0))
+                                    .mx_auto()
+                                    .overflow_y_scroll()
+                                    .track_scroll(scroll)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(layout.space(8.0))
+                                    .px(layout.space(7.0))
+                                    .pt(layout.space(4.0))
+                                    .pb(layout.space(4.0))
+                                    .children(groups),
+                            )
+                            .when(scroll.offset().y < px(0.0), |pane| {
+                                pane.child(
                                     div()
-                                        .id("settings")
-                                        .size_full()
-                                        .max_w(px(600.0))
-                                        .mx_auto()
-                                        .overflow_y_scroll()
-                                        .track_scroll(scroll)
-                                        .flex()
-                                        .flex_col()
-                                        .gap(layout.space(8.0))
-                                        .px(layout.space(7.0))
-                                        .pt(layout.space(4.0))
-                                        .pb(layout.space(4.0))
-                                        .children(groups),
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(layout.space(6.0))
+                                        .bg(linear_gradient(
+                                            180.0,
+                                            linear_color_stop(theme.background, 0.0),
+                                            linear_color_stop(theme.background.opacity(0.0), 1.0),
+                                        )),
                                 )
-                                .when(scroll.offset().y < px(0.0), |pane| {
-                                    pane.child(
-                                        div()
-                                            .absolute()
-                                            .top_0()
-                                            .left_0()
-                                            .right_0()
-                                            .h(layout.space(6.0))
-                                            .bg(linear_gradient(
-                                                180.0,
-                                                linear_color_stop(theme.background, 0.0),
-                                                linear_color_stop(
-                                                    theme.background.opacity(0.0),
-                                                    1.0,
-                                                ),
-                                            )),
-                                    )
-                                })
-                                .child(Scrollbar::new("settings-scrollbar", scroll.clone())),
-                        ),
+                            })
+                            .child(Scrollbar::new("settings-scrollbar", scroll.clone())),
                     ),
             )
     }

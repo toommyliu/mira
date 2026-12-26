@@ -5,7 +5,7 @@ use serde_json::Value as Json;
 
 use super::calls::{CallId, Replier};
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(
     tag = "op",
     rename_all = "camelCase",

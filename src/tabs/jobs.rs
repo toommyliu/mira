@@ -111,9 +111,9 @@ impl Job {
         })
     }
 
-    fn row(&self, state: QueueState, include_values: bool) -> QueuedJob {
+    fn row(&self, state: QueueState) -> QueuedJob {
         let values = match &self.inputs {
-            JobInputs::Listed(values) if include_values => values.as_deref().cloned(),
+            JobInputs::Listed(values) => values.clone(),
             _ => None,
         };
         QueuedJob {
@@ -187,7 +187,7 @@ impl Queue {
         self.waiting.iter().map(|job| (job.id, &*job.script))
     }
 
-    pub(super) fn requested(request: JobRequest) -> Self {
+    pub(crate) fn requested(request: JobRequest) -> Self {
         let mut queue = Self::default();
         queue.enqueue_request(request);
         queue
@@ -313,13 +313,10 @@ impl Queue {
 
     fn finish(&mut self, job: &Job, outcome: &Outcome, took: Duration) {
         if job.listed() {
-            self.ended.push(job.row(
-                QueueState::Ended {
-                    outcome: outcome.clone(),
-                    took,
-                },
-                true,
-            ));
+            self.ended.push(job.row(QueueState::Ended {
+                outcome: outcome.clone(),
+                took,
+            }));
         }
     }
 
@@ -393,6 +390,7 @@ impl<R> JobState<R> {
 struct Ending {
     job: Job,
     outcome: Outcome,
+    took: Duration,
     at: Instant,
 }
 
@@ -441,22 +439,14 @@ enum StopReason {
 }
 
 impl StopReason {
-    fn then(self, later: StopReason) -> StopReason {
+    fn update(&mut self, later: Self) {
         match (self, later) {
-            (_, later @ StopReason::Replaced { .. }) => later,
-            (StopReason::Replaced { by, .. }, StopReason::User | StopReason::CharacterChanged) => {
-                StopReason::Replaced {
-                    by,
-                    start: OnLoad::Idle,
-                }
+            (first, later @ Self::Replaced { .. }) => *first = later,
+            (Self::Replaced { start, .. }, Self::User | Self::CharacterChanged) => {
+                *start = OnLoad::Idle
             }
-            (
-                first @ (StopReason::Replaced { .. }
-                | StopReason::User
-                | StopReason::CharacterChanged),
-                _,
-            ) => first,
-            (_, later) => later,
+            (Self::Replaced { .. } | Self::User | Self::CharacterChanged, _) => {}
+            (first, later) => *first = later,
         }
     }
 
@@ -623,7 +613,47 @@ impl ScriptPhase {
 pub(crate) struct ScriptSummary {
     pub(crate) entry: PathBuf,
     pub(crate) phase: ScriptPhase,
-    pub(crate) since: Option<Instant>,
+    since: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq)]
+pub(crate) enum ScriptTime {
+    Running(Instant),
+    Ended(Instant),
+}
+
+impl ScriptSummary {
+    pub(crate) fn new(
+        entry: impl Into<PathBuf>,
+        phase: ScriptPhase,
+        since: Option<Instant>,
+    ) -> Self {
+        Self {
+            entry: entry.into(),
+            phase,
+            since,
+        }
+    }
+
+    pub(crate) fn ended_by(self, now: Instant) -> Self {
+        Self {
+            since: self.since.or(Some(now)),
+            ..self
+        }
+    }
+
+    pub(crate) fn time(&self) -> Option<ScriptTime> {
+        match self.phase {
+            ScriptPhase::Running | ScriptPhase::Stopping => self.since.map(ScriptTime::Running),
+            ScriptPhase::Finished | ScriptPhase::Stopped | ScriptPhase::Failed(_) => {
+                self.since.map(ScriptTime::Ended)
+            }
+            ScriptPhase::Loaded
+            | ScriptPhase::Queued
+            | ScriptPhase::Held
+            | ScriptPhase::NeedsInput => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -676,24 +706,25 @@ impl ScriptStatus {
         phase: ScriptPhase,
         since: Option<Instant>,
     ) -> Self {
+        Self::of(ScriptSummary::new(entry, phase, since))
+    }
+
+    pub(crate) fn of(shown: ScriptSummary) -> Self {
+        let phase = &shown.phase;
         let run = matches!(phase, ScriptPhase::Running | ScriptPhase::NeedsInput);
-        let stopping = phase == ScriptPhase::Stopping;
+        let stopping = *phase == ScriptPhase::Stopping;
         let waits = matches!(phase, ScriptPhase::Queued | ScriptPhase::Held);
-        let busy = run || stopping || phase == ScriptPhase::Held;
+        let busy = run || stopping || *phase == ScriptPhase::Held;
         Self {
             running: run || stopping,
             engaged: run,
-            keeps: run || phase == ScriptPhase::Held,
+            keeps: run || *phase == ScriptPhase::Held,
             live: run || stopping,
-            asks: phase == ScriptPhase::NeedsInput,
+            asks: *phase == ScriptPhase::NeedsInput,
             can_run: !busy,
             can_retry: phase.failure().is_some(),
             can_stop: run || waits,
-            shown: Some(ScriptSummary {
-                entry: entry.into(),
-                phase,
-                since,
-            }),
+            shown: Some(shown),
             ..Self::default()
         }
     }
@@ -795,6 +826,10 @@ impl<R> Jobs<R> {
                 tab,
                 &mut effects,
             ),
+            JobEvent::Replace(launch) if self.asks_for(&launch.entry) => {
+                effects.push(Effect::Unask);
+                self.run_with(launch, tab, &mut effects);
+            }
             JobEvent::Replace(launch) => {
                 self.load(launch.entry, OnLoad::Run(launch.inputs), tab, &mut effects)
             }
@@ -1141,11 +1176,15 @@ impl<R> Jobs<R> {
             ),
             Some(JobState::Ended(ending)) => {
                 let ended = ending.shown();
-                let walking = self.leaving.is_some().then(|| ScriptSummary {
-                    phase: ScriptPhase::Stopping,
-                    ..ended.clone()
-                });
-                (Some(walking.unwrap_or_else(|| ended.clone())), Some(ended))
+                let shown = match &self.leaving {
+                    Some(leaving) => ScriptSummary {
+                        phase: ScriptPhase::Stopping,
+                        since: leaving.script.as_ref().map(|_| ending.at - ending.took),
+                        ..ended.clone()
+                    },
+                    None => ended.clone(),
+                };
+                (Some(shown), Some(ended))
             }
         };
         let busy = self.busy();
@@ -1411,6 +1450,17 @@ impl<R> Jobs<R> {
         self.start(job, character, None, tab, effects);
     }
 
+    fn asks_for(&self, script: &Path) -> bool {
+        matches!(
+            &self.current,
+            Some(JobState::Starting {
+                job,
+                step: StartStep::Asking { .. },
+                ..
+            }) if job.script == script
+        )
+    }
+
     fn unasked(&mut self, script: &Path) {
         match self.current.take() {
             Some(JobState::Starting {
@@ -1568,6 +1618,10 @@ impl<R> Jobs<R> {
     }
 
     fn stop(&mut self, why: StopReason, tab: &Tab, effects: &mut Vec<Effect>) {
+        if let Some(JobState::Stopping { why: first, .. }) = &mut self.current {
+            first.update(why);
+            return;
+        }
         match self.current.take() {
             Some(JobState::Running {
                 job,
@@ -1582,21 +1636,6 @@ impl<R> Jobs<R> {
                     run,
                     since,
                     why,
-                });
-            }
-            Some(JobState::Stopping {
-                job,
-                character,
-                run,
-                since,
-                why: first,
-            }) => {
-                self.current = Some(JobState::Stopping {
-                    job,
-                    character,
-                    run,
-                    since,
-                    why: first.then(why),
                 });
             }
             current => {
@@ -1650,7 +1689,8 @@ impl<R> Jobs<R> {
             script: job.script.clone(),
             outcome: outcome.clone(),
         });
-        self.queue.finish(&job, &outcome, took.unwrap_or_default());
+        let took = took.unwrap_or_default();
+        self.queue.finish(&job, &outcome, took);
         if let Outcome::Exited { logout, close_tab } = outcome
             && (logout || close_tab)
         {
@@ -1659,6 +1699,7 @@ impl<R> Jobs<R> {
         self.current = Some(JobState::Ended(Ending {
             job,
             outcome,
+            took,
             at: tab.now,
         }));
     }
@@ -1739,60 +1780,44 @@ impl<R> Jobs<R> {
     }
 
     fn offline(&mut self, lost: bool, tab: &Tab, effects: &mut Vec<Effect>) {
-        let lost = self.owner.clone().filter(|_| lost);
-        match (self.current.take(), lost) {
-            (
-                Some(JobState::Held {
-                    job,
-                    character,
-                    until: ResumeCondition::Dropped,
-                    since,
-                }),
-                _,
-            ) => {
-                self.current = Some(JobState::Held {
-                    job,
-                    character,
-                    until: ResumeCondition::Online,
-                    since,
-                });
-            }
-            (
-                Some(JobState::Running {
-                    job,
-                    character,
-                    run,
-                    since,
-                }),
-                Some(owner),
-            ) => {
+        if let Some(JobState::Held { until, .. }) = &mut self.current {
+            *until = ResumeCondition::Online;
+            return;
+        }
+        let Some(owner) = self.owner.as_ref().filter(|_| lost) else {
+            return;
+        };
+        match self.current.take() {
+            Some(JobState::Running {
+                job,
+                character,
+                run,
+                since,
+            }) => {
                 effects.push(Effect::Stop);
                 self.current = Some(JobState::Stopping {
                     job,
-                    character: Some(character.unwrap_or(owner)),
+                    character: Some(character.unwrap_or_else(|| owner.clone())),
                     run,
                     since,
                     why: StopReason::ConnectionLost,
                 });
             }
-            (
-                Some(JobState::Starting {
-                    job,
-                    character,
-                    step: StartStep::Retreating { .. },
-                    ..
-                }),
-                Some(owner),
-            ) => {
+            Some(JobState::Starting {
+                job,
+                character,
+                step: StartStep::Retreating { .. },
+                ..
+            }) => {
                 effects.push(Effect::Log(job.script.clone(), RunEvent::Interrupted));
                 self.current = Some(JobState::Held {
                     job,
-                    character: character.unwrap_or(owner),
+                    character: character.unwrap_or_else(|| owner.clone()),
                     until: ResumeCondition::Online,
                     since: tab.now,
                 });
             }
-            (current, _) => self.current = current,
+            current => self.current = current,
         }
     }
 
@@ -1865,20 +1890,26 @@ impl<R> Jobs<R> {
         }
     }
 
-    pub(crate) fn asking(&self, id: QueuedJobId) -> bool {
-        matches!(
-            &self.current,
-            Some(JobState::Starting { job, step: StartStep::Asking { .. }, .. }) if job.id == id
-        )
+    pub(crate) fn input_job(&self) -> Option<QueuedJobId> {
+        match &self.current {
+            Some(JobState::Starting {
+                job,
+                step: StartStep::Asking { .. },
+                ..
+            }) => Some(job.id),
+            _ => None,
+        }
     }
 
     pub(crate) fn entries(&self) -> Vec<QueuedJob> {
-        self.queue
-            .ended
-            .iter()
-            .cloned()
-            .chain(self.live_rows(true))
-            .collect()
+        let live = self.live_jobs().map(|(job, phase)| {
+            job.row(
+                phase
+                    .cloned()
+                    .map_or(QueueState::Waiting, QueueState::Underway),
+            )
+        });
+        self.queue.ended.iter().cloned().chain(live).collect()
     }
 
     pub(super) fn summaries(
@@ -1895,27 +1926,22 @@ impl<R> Jobs<R> {
                 Some(*took),
             )
         });
-        ended.chain(self.live_rows(false).map(|job| {
-            let phase = match job.state {
-                QueueState::Waiting => ScriptPhase::Queued,
-                QueueState::Underway(phase) => phase,
-                QueueState::Ended { .. } => unreachable!(),
-            };
-            (job.id, job.script, phase, None)
+        ended.chain(self.live_jobs().map(|(job, phase)| {
+            (
+                job.id,
+                job.script.clone(),
+                phase.cloned().unwrap_or(ScriptPhase::Queued),
+                None,
+            )
         }))
     }
 
-    fn live_rows(&self, include_values: bool) -> impl Iterator<Item = QueuedJob> {
-        let shown = self.status.shown.as_ref();
+    fn live_jobs(&self) -> impl Iterator<Item = (&Job, Option<&ScriptPhase>)> {
         let underway = self
             .listed()
-            .zip(shown)
-            .map(|(job, shown)| job.row(QueueState::Underway(shown.phase.clone()), include_values));
-        let waiting = self
-            .queue
-            .waiting
-            .iter()
-            .map(move |job| job.row(QueueState::Waiting, include_values));
+            .zip(self.status.shown.as_ref())
+            .map(|(job, shown)| (job, Some(&shown.phase)));
+        let waiting = self.queue.waiting.iter().map(|job| (job, None));
         underway.into_iter().chain(waiting)
     }
 
@@ -1951,15 +1977,8 @@ impl<R> Jobs<R> {
     }
 
     fn listed(&self) -> Option<&Job> {
-        match &self.current {
-            Some(
-                JobState::Starting { job, .. }
-                | JobState::Running { job, .. }
-                | JobState::Stopping { job, .. }
-                | JobState::Held { job, .. },
-            ) if job.listed() => Some(job),
-            _ => None,
-        }
+        let job = self.current.as_ref()?.job()?;
+        (self.busy() && job.listed()).then_some(job)
     }
 }
 

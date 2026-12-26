@@ -316,8 +316,8 @@ fn scripts_can_only_import_effect_and_their_own_folder() {
         ),
     ]);
     std::os::unix::fs::symlink(
-        packages.0.join("outside.ts"),
-        packages.0.join("dailies/lib/link.ts"),
+        packages.0.path().join("outside.ts"),
+        packages.0.path().join("dailies/lib/link.ts"),
     )
     .unwrap();
     let finished = run_in(
@@ -591,14 +591,6 @@ fn vendored_scripts_load_and_stop_at_the_ready_check_while_logged_out() {
         )
         .finish();
         assert_eq!(finished.outcome, Outcome::Completed, "{script}");
-        let calls: Vec<Request> = player
-            .seen()
-            .into_iter()
-            .filter_map(|seen| match seen {
-                Seen::Call(_, request) => Some(request),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(calls, [Request::Player(P::Ready)], "{script}");
+        assert_eq!(player.requests(), [Request::Player(P::Ready)], "{script}");
     }
 }

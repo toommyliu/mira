@@ -9,7 +9,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use tokio::sync::oneshot;
 
 use super::{
-    Kind, Sha,
+    COLLECTIONS, Collection, Kind, RECEIPT, SKUA, Sha,
     bundled::{self, Recommended},
     github::{Account, GitHub, Locator},
     service::{self, Failure, Installed, PackageUpdated},
@@ -107,7 +107,6 @@ impl PackageManager {
 
 pub(crate) fn prepare(cx: &mut App) -> Task<()> {
     let resources = bundled::resources();
-    let (done, ready) = oneshot::channel();
     packages(cx).update(cx, |packages, cx| {
         packages.resources = resources;
         packages.activity = Some(Activity::Preparing);
@@ -120,44 +119,23 @@ pub(crate) fn prepare(cx: &mut App) -> Task<()> {
                 tracing::warn!(%error, "couldn't clean up unfinished package downloads");
             }
             let _ = this.update(cx, |this, cx| this.finish(cx));
-            let _ = done.send(());
         })
-        .detach();
-    });
-    cx.spawn(async move |_| {
-        let _ = ready.await;
     })
 }
 
 #[cfg(test)]
-pub(crate) fn init(
-    root: PathBuf,
-    skua: PathBuf,
-    token_path: PathBuf,
-    hooks: PackageHooks,
-    cx: &mut App,
-) {
-    let manager = PackageManager::new(
-        root,
-        skua,
-        Account::new(token_path),
-        hooks,
-        Arc::default(),
-        cx,
-    );
-    cx.set_global(manager);
+pub(crate) fn init(root: PathBuf, skua: PathBuf, token_path: PathBuf, cx: &mut App) {
+    init_with(Account::new(token_path), root, skua, cx);
 }
 
 #[cfg(test)]
 pub(crate) fn init_against(api: String, root: PathBuf, skua: PathBuf, cx: &mut App) {
-    let manager = PackageManager::new(
-        root,
-        skua,
-        Account::against(api, PathBuf::new()),
-        PackageHooks::NONE,
-        Arc::default(),
-        cx,
-    );
+    init_with(Account::against(api, PathBuf::new()), root, skua, cx);
+}
+
+#[cfg(test)]
+fn init_with(github: Account, root: PathBuf, skua: PathBuf, cx: &mut App) {
+    let manager = PackageManager::new(root, skua, github, PackageHooks::NONE, Arc::default(), cx);
     cx.set_global(manager);
 }
 
@@ -198,7 +176,11 @@ impl Packages {
     }
 
     pub(crate) fn skua_scripts(&self) -> PathBuf {
-        self.skua.package(skua::FOLDER)
+        self.skua.package(SKUA.folder)
+    }
+
+    pub(crate) fn skua_home(&self) -> &Path {
+        self.skua.root()
     }
 
     pub(crate) fn root(&self) -> &Path {
@@ -237,10 +219,7 @@ impl Packages {
         let resources = self.resources.clone();
         let (mira, skua) = (self.mira.clone(), self.skua.clone());
         cx.background_spawn(async move {
-            let mut packages = Vec::new();
-            if !matches!(skua::receipt(&skua), Ok(Some(_))) {
-                packages.push(skua::recommended());
-            }
+            let mut packages = skua::recommended(&skua);
             if let Some(resources) = resources {
                 packages.extend(bundled::recommended(&resources, &mira));
             }
@@ -253,10 +232,9 @@ impl Packages {
         locator: Locator,
         cx: &mut Context<Self>,
     ) -> (oneshot::Sender<()>, Task<InstallResult>) {
-        let (store, locator) = if skua::is(&locator) {
-            (self.skua.clone(), skua::locator())
-        } else {
-            (self.mira.clone(), locator)
+        let (store, locator) = match Collection::at(&locator) {
+            Some(collection) => (self.skua.clone(), collection.locator()),
+            None => (self.mira.clone(), locator),
         };
         let (cancel, cancelled) = oneshot::channel();
         let on_installed = self.hooks.on_installed;
@@ -318,12 +296,17 @@ impl Packages {
                     service::check(&github, &mira, &receipt).await,
                 ));
             }
-            if let Some(receipt) = skua::receipt(&skua).transpose() {
-                let result = match receipt {
-                    Ok(receipt) => service::check(&github, &skua, &receipt).await,
+            for collection in COLLECTIONS {
+                let root = skua.package(collection.folder);
+                if collection.needs.is_some() && root.join(RECEIPT).symlink_metadata().is_err() {
+                    continue;
+                }
+                let result = match collection.receipt(&skua) {
+                    Ok(None) => continue,
+                    Ok(Some(receipt)) => service::check(&github, &skua, &receipt).await,
                     Err(message) => Err(message),
                 };
-                results.push((skua.package(skua::FOLDER), result));
+                results.push((root, result));
             }
             Ok::<_, String>(results)
         });
@@ -527,27 +510,14 @@ mod tests {
 
     use super::*;
     use crate::packages::{
-        archive::tests::scratch,
-        fake::{Fake, Reply},
-        store::tests::{Bin, receipt, stage_files},
+        fake::Reply,
+        store::tests::{receipt, stage_files},
     };
 
     #[gpui::test]
     async fn package_actions_wait_for_startup_cleanup(cx: &mut TestAppContext) {
-        let root = scratch("state");
-        let (_bin, trash) = Bin::new(&root);
-        let store = PackageStore::new(root.join("packages"), trash.clone(), Kind::Mira);
-        let skua = PackageStore::new(root.join("skua"), trash, Kind::Skua);
-        let fake = Fake::start();
-        let packages = cx.new(|_| {
-            Packages::new(
-                Account::against(fake.url(), root.join("token")),
-                store.clone(),
-                skua,
-                PackageHooks::NONE,
-                Arc::default(),
-            )
-        });
+        let fixture = skua_tests::Fixture::new();
+        let packages = fixture.packages(cx);
         cx.update(|cx| {
             PackageManager(packages.clone()).start(cx).detach();
         });
@@ -561,7 +531,6 @@ mod tests {
         assert_eq!(early, Err(Failure::Other(BUSY.into())));
         cx.run_until_parked();
         packages.read_with(cx, |packages, _| assert_eq!(packages.activity(), None));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[gpui::test]
@@ -571,7 +540,7 @@ mod tests {
         fixture.init(PackageHooks::NONE, cx);
         let state = cx.read(packages);
         let installed = state
-            .update(cx, |p, cx| p.install(skua::locator(), cx).1)
+            .update(cx, |p, cx| p.install(SKUA.locator(), cx).1)
             .await
             .unwrap();
         cx.update(|cx| {
@@ -608,7 +577,7 @@ mod tests {
             cx,
         );
         let state = cx.read(packages);
-        let mut install = state.update(cx, |p, cx| p.install(skua::locator(), cx).1);
+        let mut install = state.update(cx, |p, cx| p.install(SKUA.locator(), cx).1);
         cx.run_until_parked();
         assert!(!cx.read(|cx| cx.has_global::<Adoption>()));
         assert!(futures::poll!(&mut install).is_pending());
@@ -659,12 +628,12 @@ mod tests {
         assert!(!cx.read(|cx| cx.has_global::<Removed>()));
     }
 
-    #[gpui::test]
-    async fn a_check_asked_for_while_busy_runs_once_the_work_ends(cx: &mut TestAppContext) {
-        let root = scratch("state");
-        let (_bin, trash) = Bin::new(&root);
-        let store = PackageStore::new(root.join("packages"), trash.clone(), Kind::Mira);
-        let skua = PackageStore::new(root.join("skua"), trash, Kind::Skua);
+    fn one_outdated_and_one_gone(
+        cx: &mut TestAppContext,
+    ) -> (skua_tests::Fixture, Entity<Packages>, PackageStore, String) {
+        let fixture = skua_tests::Fixture::new();
+        let packages = fixture.packages(cx);
+        let store = packages.read_with(cx, |packages, _| packages.mira.clone());
         let (staged, files) = stage_files(&store, &[("scripts/a.ts", "a")]);
         store
             .publish(staged, "o-r", &receipt(files.clone()))
@@ -676,27 +645,23 @@ mod tests {
             ..receipt(files)
         };
         store.publish(staged, "o-gone", &gone).unwrap();
-        let fake = Fake::start();
-        fake.route(
+        fixture.api.route(
             "/repositories/7",
             Reply::json(r#"{"id":7,"name":"r","owner":{"login":"o"},"default_branch":"main"}"#),
         );
         let newer = "c".repeat(40);
-        fake.route(
+        fixture.api.route(
             "/repos/o/r/branches/main",
             Reply::json(format!(
                 r#"{{"commit":{{"sha":"{newer}","commit":{{"tree":{{"sha":"{newer}"}}}}}}}}"#
             )),
         );
-        let packages = cx.new(|_| {
-            Packages::new(
-                Account::against(fake.url(), root.join("token")),
-                store.clone(),
-                skua,
-                PackageHooks::NONE,
-                Arc::default(),
-            )
-        });
+        (fixture, packages, store, newer)
+    }
+
+    #[gpui::test]
+    async fn a_check_asked_for_while_busy_runs_once_the_work_ends(cx: &mut TestAppContext) {
+        let (_fixture, packages, store, newer) = one_outdated_and_one_gone(cx);
         let uninstall = packages.update(cx, |packages, cx| {
             let uninstall = packages.uninstall(store.package("o-gone"), cx);
             packages.check_when_idle(false, cx);
@@ -711,30 +676,18 @@ mod tests {
                 "the check runs after the uninstall instead of being dropped"
             );
         });
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[gpui::test]
     async fn uninstall_clears_update_status_and_skips_the_package_in_future_checks(
         cx: &mut TestAppContext,
     ) {
-        let root = scratch("state");
-        let (_bin, trash) = Bin::new(&root);
-        let store = PackageStore::new(root.join("packages"), trash.clone(), Kind::Mira);
-        let skua = PackageStore::new(root.join("skua"), trash, Kind::Skua);
+        let fixture = skua_tests::Fixture::new();
+        let packages = fixture.packages(cx);
+        let store = packages.read_with(cx, |packages, _| packages.mira.clone());
         let (staged, files) = stage_files(&store, &[("package.json", "{}"), ("scripts/a.ts", "a")]);
         store.publish(staged, "o-r", &receipt(files)).unwrap();
         let installed = store.package("o-r");
-        let fake = Fake::start();
-        let packages = cx.new(|_| {
-            Packages::new(
-                Account::against(fake.url(), root.join("token")),
-                store,
-                skua,
-                PackageHooks::NONE,
-                Arc::default(),
-            )
-        });
         let (uninstall, check) = packages.update(cx, |packages, cx| {
             packages.mark(
                 installed.clone(),
@@ -760,50 +713,14 @@ mod tests {
                 .await,
             Ok(Checked::default())
         );
-        assert!(fake.requests().is_empty());
-        fs::remove_dir_all(root).unwrap();
+        assert!(fixture.requests().is_empty());
     }
 
     #[gpui::test]
     async fn launch_checks_only_log_failures_but_manual_checks_report_them(
         cx: &mut TestAppContext,
     ) {
-        let root = scratch("state");
-        let (_bin, trash) = Bin::new(&root);
-        let store = PackageStore::new(root.join("packages"), trash.clone(), Kind::Mira);
-        let skua = PackageStore::new(root.join("skua"), trash, Kind::Skua);
-        let (staged, files) = stage_files(&store, &[("scripts/a.ts", "a")]);
-        store
-            .publish(staged, "o-r", &receipt(files.clone()))
-            .unwrap();
-        let (staged, _) = stage_files(&store, &[("scripts/a.ts", "a")]);
-        let gone = super::store::Receipt {
-            repository: 8,
-            repo: "gone".into(),
-            ..receipt(files)
-        };
-        store.publish(staged, "o-gone", &gone).unwrap();
-        let fake = Fake::start();
-        fake.route(
-            "/repositories/7",
-            Reply::json(r#"{"id":7,"name":"r","owner":{"login":"o"},"default_branch":"main"}"#),
-        );
-        let newer = "c".repeat(40);
-        fake.route(
-            "/repos/o/r/branches/main",
-            Reply::json(format!(
-                r#"{{"commit":{{"sha":"{newer}","commit":{{"tree":{{"sha":"{newer}"}}}}}}}}"#
-            )),
-        );
-        let packages = cx.new(|_| {
-            Packages::new(
-                Account::against(fake.url(), root.join("token")),
-                store.clone(),
-                skua,
-                PackageHooks::NONE,
-                Arc::default(),
-            )
-        });
+        let (fixture, packages, store, newer) = one_outdated_and_one_gone(cx);
 
         let quiet = packages
             .update(cx, |packages, cx| packages.check(true, cx))
@@ -858,7 +775,7 @@ mod tests {
             );
         });
 
-        fake.route(
+        fixture.api.route(
             "/repos/o/r/branches/main",
             Reply::json(format!(
                 r#"{{"commit":{{"sha":"{}","commit":{{"tree":{{"sha":"{}"}}}}}}}}"#,
@@ -876,7 +793,6 @@ mod tests {
                 Some(&PackageStatus::Current)
             );
         });
-        fs::remove_dir_all(root).unwrap();
     }
 }
 

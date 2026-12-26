@@ -14,7 +14,7 @@ use futures::{FutureExt as _, future::Shared};
 use gpui::{App, Global, SharedString, Task};
 
 use crate::{
-    packages,
+    packages::{self, COLLECTIONS},
     scripting::catalog::{CatalogEntry, ScriptSource, SourceKind, file_name, read_name, scan_all},
     settings,
 };
@@ -56,14 +56,16 @@ impl Roots {
             built_in: cx.global::<ScriptCatalog>().built_in.clone(),
             added: settings::script_folders(cx).to_vec(),
             packages: packages.root().to_owned(),
-            skua: packages.skua_scripts(),
+            skua: packages.skua_home().to_owned(),
         }
     }
 
-    fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+    fn paths(&self) -> impl Iterator<Item = PathBuf> {
         iter::once(&self.built_in)
             .chain(&self.added)
-            .chain([&self.packages, &self.skua])
+            .chain([&self.packages])
+            .cloned()
+            .chain(COLLECTIONS.map(|collection| self.skua.join(collection.folder)))
     }
 }
 
@@ -124,9 +126,14 @@ pub(crate) struct LibrarySnapshot {
     pub(crate) entries: Vec<LibraryEntry>,
     pub(crate) importable: Vec<(String, PathBuf)>,
     by_id: HashMap<String, usize>,
+    by_path: HashMap<PathBuf, usize>,
 }
 
 impl LibrarySnapshot {
+    pub(crate) fn id_for(&self, path: &Path) -> Option<&str> {
+        Some(&self.entries[*self.by_path.get(path)?].remote.as_ref()?.id)
+    }
+
     pub(crate) fn type_folders(&self) -> impl Iterator<Item = &Path> {
         iter::once(&self.roots.built_in)
             .chain(&self.roots.added)
@@ -160,6 +167,7 @@ impl LibrarySnapshot {
             .filter_map(|root| fs::canonicalize(root).ok())
             .collect();
         let library = scan_all(&roots.built_in, &roots.added, &roots.packages, &roots.skua);
+        let mut by_path = HashMap::with_capacity(library.entries.len());
         let mut by_id = HashMap::with_capacity(library.entries.len());
         let entries = library
             .entries
@@ -172,6 +180,7 @@ impl LibrarySnapshot {
                     && let Some(identity) = script_identity(&entry.path)
                 {
                     let id = format!("{:016x}", key.hash_one((&entry.path, identity)));
+                    by_path.insert(entry.path.clone(), index);
                     by_id.insert(id.clone(), index);
                     entry.remote = Some(RemoteScriptId { id, identity });
                 }
@@ -187,6 +196,7 @@ impl LibrarySnapshot {
             entries,
             importable: library.importable,
             by_id,
+            by_path,
         })
     }
 }
@@ -210,6 +220,7 @@ pub(crate) struct ScriptCatalog {
     revision: Cell<u64>,
     names: RefCell<HashMap<PathBuf, CachedName>>,
     names_generation: Cell<u64>,
+    listing_generation: Cell<u64>,
 }
 
 impl Global for ScriptCatalog {}
@@ -225,6 +236,11 @@ impl ScriptCatalog {
     pub(super) fn names_generation(cx: &App) -> u64 {
         cx.try_global::<Self>()
             .map_or(0, |catalog| catalog.names_generation.get())
+    }
+
+    pub(crate) fn listing_generation(cx: &App) -> u64 {
+        cx.try_global::<Self>()
+            .map_or(0, |catalog| catalog.listing_generation.get())
     }
 
     pub(crate) fn latest(cx: &App) -> Option<Arc<LibrarySnapshot>> {
@@ -287,6 +303,11 @@ impl ScriptCatalog {
                         catalog.pending.take();
                         if !reused {
                             catalog.latest.replace(Some(snapshot.clone()));
+                            if changed {
+                                catalog
+                                    .listing_generation
+                                    .set(catalog.listing_generation.get() + 1);
+                            }
                             let names = snapshot
                                 .entries
                                 .iter()
@@ -356,12 +377,57 @@ impl ScriptCatalog {
             sources: vec![],
             entries: vec![entry],
             importable: vec![],
+            by_path: HashMap::from([(path.to_owned(), 0)]),
             by_id: HashMap::from([(id.clone(), 0)]),
         };
         cx.global_mut::<Self>()
             .latest
             .replace(Some(Arc::new(snapshot)));
         id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keep_loading(cx: &mut App) {
+        let scan = cx
+            .background_executor()
+            .spawn(std::future::pending())
+            .shared();
+        cx.set_global(Self {
+            pending: RefCell::new(Some(scan)),
+            ..Self::default()
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn supply(sources: Vec<ScriptSource>, entries: Vec<CatalogEntry>, cx: &mut App) {
+        let names: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.name.clone().into()))
+            .collect();
+        let empty = PathBuf::new;
+        let snapshot = Arc::new(LibrarySnapshot {
+            roots: Roots {
+                built_in: empty(),
+                added: vec![],
+                packages: empty(),
+                skua: empty(),
+            },
+            invalidation: cx.global::<Self>().invalidation.get(),
+            modified: vec![],
+            expires: cx.background_executor().now(),
+            sources,
+            entries: entries.into_iter().map(LibraryEntry::from).collect(),
+            importable: vec![],
+            by_id: HashMap::new(),
+            by_path: HashMap::new(),
+        });
+        let catalog = cx.global_mut::<Self>();
+        catalog.latest.replace(Some(snapshot.clone()));
+        catalog
+            .pending
+            .replace(Some(Task::ready(snapshot).shared()));
+        let revision = catalog.next_revision();
+        publish_names(revision, names, cx);
     }
 
     fn next_revision(&self) -> u64 {
@@ -398,9 +464,7 @@ fn learn_at(
     names: impl IntoIterator<Item = (PathBuf, SharedString)>,
     cx: &App,
 ) -> bool {
-    let Some(catalog) = cx.try_global::<ScriptCatalog>() else {
-        return false;
-    };
+    let catalog = cx.global::<ScriptCatalog>();
     let final_names: HashMap<PathBuf, SharedString> = names.into_iter().collect();
     let mut known = catalog.names.borrow_mut();
     let mut changed = false;
@@ -458,26 +522,35 @@ mod tests {
         publish_names(revision, names, cx);
     }
 
-    #[gpui::test]
-    fn refresh_only_notifies_on_changes_and_rejects_invalidated_snapshots(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
+    fn catalog(source: &str, cx: &mut gpui::TestAppContext) -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
         let scripts = root.join("scripts");
         fs::create_dir(&scripts).unwrap();
         let path = scripts.join("hunt.ts");
-        fs::write(&path, "").unwrap();
-        let changes = Rc::new(Cell::new(0));
+        fs::write(&path, source).unwrap();
         cx.update(|cx| {
             cx.set_global(ScriptCatalog::new(scripts));
             crate::settings::init(root.join("settings.json"), cx);
             packages::init_against(String::new(), root.join("packages"), root.join("skua"), cx);
         });
-        let _watch = cx.update(|cx| {
-            let changes = changes.clone();
-            cx.observe_global::<ScriptCatalog>(move |_| changes.set(changes.get() + 1))
-        });
+        (folder, path)
+    }
+
+    fn count_changes(cx: &mut gpui::TestAppContext) -> (Rc<Cell<usize>>, gpui::Subscription) {
+        let changes = Rc::new(Cell::new(0));
+        let seen = changes.clone();
+        let watch =
+            cx.update(|cx| cx.observe_global::<ScriptCatalog>(move |_| seen.set(seen.get() + 1)));
+        (changes, watch)
+    }
+
+    #[gpui::test]
+    fn refresh_only_notifies_on_changes_and_rejects_invalidated_snapshots(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_folder, path) = catalog("", cx);
+        let (changes, _watch) = count_changes(cx);
         for _ in 0..2 {
             cx.update(|cx| drop(ScriptCatalog::refresh(cx)));
             cx.run_until_parked();
@@ -496,18 +569,62 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_refresh_during_a_full_scan_rescans_after_it_finishes(cx: &mut gpui::TestAppContext) {
+    fn skua_and_ultraslw_scripts_have_ids_and_follow_changes(cx: &mut gpui::TestAppContext) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let scripts = root.join("scripts");
-        fs::create_dir(&scripts).unwrap();
-        let path = scripts.join("hunt.ts");
-        fs::write(&path, "export const meta = { name: 'Old' };").unwrap();
+        let commit = "1".repeat(40);
+        let receipt = |repository, owner, repo, branch| {
+            serde_json::json!({
+                "repository": repository, "owner": owner, "repo": repo, "path": "",
+                "branch": branch, "commit": commit, "tree": commit, "files": {},
+            })
+            .to_string()
+        };
+        let main = "public void ScriptMain(IScriptInterface bot) {}";
+        let write = |path: &str, text: &str| {
+            let path = root.join("skua").join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        };
+        write(
+            "Scripts/.mira-install.json",
+            &receipt(1, "auqw", "Scripts", "Skua"),
+        );
+        write(
+            "Scripts/scripts.json",
+            r#"[{"name":"Boost","path":"Boost.cs"}]"#,
+        );
+        let boost = write("Scripts/Boost.cs", main);
+        write(
+            "UltrasLW/.mira-install.json",
+            &receipt(2, "l0newolf12", "UltrasLW", "main"),
+        );
+        let dage = write("UltrasLW/UltraDage_LW.cs", main);
         cx.update(|cx| {
-            cx.set_global(ScriptCatalog::new(scripts));
+            cx.set_global(ScriptCatalog::new(root.join("scripts")));
             crate::settings::init(root.join("settings.json"), cx);
             packages::init_against(String::new(), root.join("packages"), root.join("skua"), cx);
         });
+        let listed = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| drop(ScriptCatalog::refresh(cx)));
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let snapshot = ScriptCatalog::latest(cx).unwrap();
+                let ids = snapshot.entries.iter().map(|entry| &entry.remote);
+                ids.map(|remote| ScriptCatalog::resolve_id(&remote.as_ref().unwrap().id, cx))
+                    .map(|resolved| resolved.unwrap().0)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(listed(cx), [boost.clone(), dage.clone()]);
+        let warden = write("UltrasLW/UltraWarden_LW.cs", main);
+        assert_eq!(listed(cx), [boost, dage, warden]);
+    }
+
+    #[gpui::test]
+    fn a_refresh_during_a_full_scan_rescans_after_it_finishes(cx: &mut gpui::TestAppContext) {
+        let (_folder, path) = catalog("export const meta = { name: 'Old' };", cx);
 
         cx.update(|cx| drop(ScriptCatalog::ensure_fresh(cx)));
         let dispatcher = cx.executor().dispatcher().as_test().unwrap().clone();
@@ -530,11 +647,7 @@ mod tests {
         let path = temp.path().join("hunt.ts");
         fs::write(&path, "export const meta = { name: 'Old' };").unwrap();
         cx.update(|cx| cx.set_global(ScriptCatalog::default()));
-        let changes = Rc::new(Cell::new(0));
-        let _watch = cx.update(|cx| {
-            let changes = changes.clone();
-            cx.observe_global::<ScriptCatalog>(move |_| changes.set(changes.get() + 1))
-        });
+        let (changes, _watch) = count_changes(cx);
         let scan = |cx: &mut App| learn([(path.clone(), "New".into())], cx);
         cx.update(|cx| {
             assert_eq!(name(&path, cx), "hunt.ts");
@@ -560,11 +673,7 @@ mod tests {
         let other = dir.path().join("other.ts");
         fs::write(&hunt, "export const meta = { name: 'New' };").unwrap();
         cx.update(|cx| cx.set_global(ScriptCatalog::default()));
-        let changes = Rc::new(Cell::new(0));
-        let _watch = cx.update(|cx| {
-            let changes = changes.clone();
-            cx.observe_global::<ScriptCatalog>(move |_| changes.set(changes.get() + 1))
-        });
+        let (changes, _watch) = count_changes(cx);
 
         let scan_rev = cx.update(|cx| {
             let rev = cx.global::<ScriptCatalog>().next_revision();
@@ -650,11 +759,7 @@ mod tests {
         fs::write(&hunt, "export const meta = { name: \"Hunt\" };").unwrap();
         fs::write(&plain, "export default function* () {}").unwrap();
         cx.update(|cx| cx.set_global(ScriptCatalog::default()));
-        let changes = Rc::new(Cell::new(0));
-        let _watch = cx.update(|cx| {
-            let changes = changes.clone();
-            cx.observe_global::<ScriptCatalog>(move |_| changes.set(changes.get() + 1))
-        });
+        let (changes, _watch) = count_changes(cx);
         let name = |path: &Path, cx: &mut gpui::TestAppContext| cx.update(|cx| name(path, cx));
 
         assert_eq!(name(&hunt, cx), "hunt.ts");
