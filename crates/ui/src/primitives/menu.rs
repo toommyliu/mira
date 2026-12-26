@@ -447,7 +447,8 @@ pub(crate) fn dismiss(state: &Entity<MenuState>) -> PressHandler {
     let state = state.clone();
     Rc::new(move |event, window, cx| {
         if !over_trigger(&state, event, cx) {
-            close(&state, false, window, cx)
+            let restore = state.read(cx).focus.contains_focused(window, cx);
+            close(&state, restore, window, cx);
         }
     })
 }
@@ -642,6 +643,17 @@ fn key_down(
         close(state, true, window, cx);
         return;
     }
+    if matches!(key, "backspace" | "delete") {
+        let active = match submenu {
+            Some((parent, at)) => at.and_then(|i| metas[parent].submenu.as_ref()?.get(i)),
+            None => highlighted.map(|i| &metas[i]),
+        };
+        if let Some(dismiss) = active.and_then(|item| item.dismiss.as_ref()) {
+            run_dismiss(dismiss, state, window, cx);
+        }
+        cx.stop_propagation();
+        return;
+    }
     if let Some((parent, Some(at))) = submenu
         && let Some(sub) = &metas[parent].submenu
     {
@@ -678,11 +690,6 @@ fn key_down(
     }
     match key {
         "escape" => back_to_row(state, window, cx),
-        "backspace" | "delete" => {
-            if let Some(dismiss) = highlighted.and_then(|index| metas[index].dismiss.clone()) {
-                run_dismiss(&dismiss, state, window, cx);
-            }
-        }
         "enter" | "space" if activates => {
             if let Some(index) = highlighted {
                 activate(metas, index, state, true, shift, window, cx);

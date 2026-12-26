@@ -57,16 +57,18 @@ impl Menubar {
         }
     }
 
+    fn entry(mut self, trigger: Button, panel: Option<Panel>) -> Self {
+        self.slots
+            .push(Slot::Entry(Box::new(Entry { trigger, panel })));
+        self
+    }
+
     pub fn menu(
-        mut self,
+        self,
         trigger: Button,
         items: impl Fn(&mut Window, &mut App) -> Vec<MenuItem> + 'static,
     ) -> Self {
-        self.slots.push(Slot::Entry(Box::new(Entry {
-            trigger,
-            panel: Some(Panel::Menu(Rc::new(items))),
-        })));
-        self
+        self.entry(trigger, Some(Panel::Menu(Rc::new(items))))
     }
 
     pub fn popover(
@@ -85,20 +87,12 @@ impl Menubar {
         self.panel(trigger, Rc::new(content), true)
     }
 
-    fn panel(mut self, trigger: Button, content: Content, rows: bool) -> Self {
-        self.slots.push(Slot::Entry(Box::new(Entry {
-            trigger,
-            panel: Some(Panel::Popover { content, rows }),
-        })));
-        self
+    fn panel(self, trigger: Button, content: Content, rows: bool) -> Self {
+        self.entry(trigger, Some(Panel::Popover { content, rows }))
     }
 
-    pub fn button(mut self, button: Button) -> Self {
-        self.slots.push(Slot::Entry(Box::new(Entry {
-            trigger: button,
-            panel: None,
-        })));
-        self
+    pub fn button(self, button: Button) -> Self {
+        self.entry(button, None)
     }
 
     pub fn on_dismiss(
@@ -156,10 +150,9 @@ impl Bar {
     }
 
     fn over_trigger(&self, event: &MouseDownEvent, cx: &App) -> bool {
-        self.states
-            .iter()
-            .zip(&self.panels)
-            .any(|(state, &panel)| panel && menu::over_trigger(state, event, cx))
+        self.states.iter().enumerate().any(|(i, state)| {
+            self.panels[i] && self.enabled[i] && menu::over_trigger(state, event, cx)
+        })
     }
 
     fn anchor(&self, index: usize, joins_previous: bool, cx: &App) -> Bounds<Pixels> {
@@ -365,7 +358,7 @@ fn render_entry(
                 }
             })
     };
-    let mut trigger = entry
+    let trigger = entry
         .trigger
         .focus(bar.triggers[index].clone())
         .trigger(is_open, press, keys)
@@ -392,14 +385,7 @@ fn render_entry(
     let panel = match panel {
         Panel::Menu(items) => {
             let items = items(window, cx);
-            menu::attach(
-                super::Placement::menubar(),
-                anchor,
-                &state,
-                on_outside,
-                window,
-                |window| menu::popup(&id, label, items, MENU_MAX_HEIGHT, &state, window, cx),
-            )
+            menu::popup(&id, label, items, MENU_MAX_HEIGHT, &state, window, cx)
         }
         Panel::Popover { content, rows } => {
             let close = PopoverClose::returning_focus(state.clone());
@@ -411,16 +397,16 @@ fn render_entry(
                 panel.p(cx.theme().space(3.0))
             }
             .child(content);
-            menu::attach(
-                super::Placement::menubar(),
-                anchor,
-                &state,
-                on_outside,
-                window,
-                |_| panel.into_any_element(),
-            )
+            panel.into_any_element()
         }
     };
-    trigger = trigger.attach(panel.into_any_element());
-    trigger.into_any_element()
+    let layer = menu::attach(
+        super::Placement::menubar(),
+        anchor,
+        &state,
+        on_outside,
+        window,
+        |_| panel,
+    );
+    trigger.attach(layer.into_any_element()).into_any_element()
 }
