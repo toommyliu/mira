@@ -398,9 +398,7 @@ fn learn_at(
     names: impl IntoIterator<Item = (PathBuf, SharedString)>,
     cx: &App,
 ) -> bool {
-    let Some(catalog) = cx.try_global::<ScriptCatalog>() else {
-        return false;
-    };
+    let catalog = cx.global::<ScriptCatalog>();
     let final_names: HashMap<PathBuf, SharedString> = names.into_iter().collect();
     let mut known = catalog.names.borrow_mut();
     let mut changed = false;
@@ -458,26 +456,35 @@ mod tests {
         publish_names(revision, names, cx);
     }
 
-    #[gpui::test]
-    fn refresh_only_notifies_on_changes_and_rejects_invalidated_snapshots(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
+    fn catalog(source: &str, cx: &mut gpui::TestAppContext) -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
         let scripts = root.join("scripts");
         fs::create_dir(&scripts).unwrap();
         let path = scripts.join("hunt.ts");
-        fs::write(&path, "").unwrap();
-        let changes = Rc::new(Cell::new(0));
+        fs::write(&path, source).unwrap();
         cx.update(|cx| {
             cx.set_global(ScriptCatalog::new(scripts));
             crate::settings::init(root.join("settings.json"), cx);
             packages::init_against(String::new(), root.join("packages"), root.join("skua"), cx);
         });
-        let _watch = cx.update(|cx| {
-            let changes = changes.clone();
-            cx.observe_global::<ScriptCatalog>(move |_| changes.set(changes.get() + 1))
-        });
+        (folder, path)
+    }
+
+    fn count_changes(cx: &mut gpui::TestAppContext) -> (Rc<Cell<usize>>, gpui::Subscription) {
+        let changes = Rc::new(Cell::new(0));
+        let seen = changes.clone();
+        let watch =
+            cx.update(|cx| cx.observe_global::<ScriptCatalog>(move |_| seen.set(seen.get() + 1)));
+        (changes, watch)
+    }
+
+    #[gpui::test]
+    fn refresh_only_notifies_on_changes_and_rejects_invalidated_snapshots(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_folder, path) = catalog("", cx);
+        let (changes, _watch) = count_changes(cx);
         for _ in 0..2 {
             cx.update(|cx| drop(ScriptCatalog::refresh(cx)));
             cx.run_until_parked();
@@ -497,17 +504,7 @@ mod tests {
 
     #[gpui::test]
     fn a_refresh_during_a_full_scan_rescans_after_it_finishes(cx: &mut gpui::TestAppContext) {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let scripts = root.join("scripts");
-        fs::create_dir(&scripts).unwrap();
-        let path = scripts.join("hunt.ts");
-        fs::write(&path, "export const meta = { name: 'Old' };").unwrap();
-        cx.update(|cx| {
-            cx.set_global(ScriptCatalog::new(scripts));
-            crate::settings::init(root.join("settings.json"), cx);
-            packages::init_against(String::new(), root.join("packages"), root.join("skua"), cx);
-        });
+        let (_folder, path) = catalog("export const meta = { name: 'Old' };", cx);
 
         cx.update(|cx| drop(ScriptCatalog::ensure_fresh(cx)));
         let dispatcher = cx.executor().dispatcher().as_test().unwrap().clone();
@@ -530,11 +527,7 @@ mod tests {
         let path = temp.path().join("hunt.ts");
         fs::write(&path, "export const meta = { name: 'Old' };").unwrap();
         cx.update(|cx| cx.set_global(ScriptCatalog::default()));
-        let changes = Rc::new(Cell::new(0));
-        let _watch = cx.update(|cx| {
-            let changes = changes.clone();
-            cx.observe_global::<ScriptCatalog>(move |_| changes.set(changes.get() + 1))
-        });
+        let (changes, _watch) = count_changes(cx);
         let scan = |cx: &mut App| learn([(path.clone(), "New".into())], cx);
         cx.update(|cx| {
             assert_eq!(name(&path, cx), "hunt.ts");
@@ -560,11 +553,7 @@ mod tests {
         let other = dir.path().join("other.ts");
         fs::write(&hunt, "export const meta = { name: 'New' };").unwrap();
         cx.update(|cx| cx.set_global(ScriptCatalog::default()));
-        let changes = Rc::new(Cell::new(0));
-        let _watch = cx.update(|cx| {
-            let changes = changes.clone();
-            cx.observe_global::<ScriptCatalog>(move |_| changes.set(changes.get() + 1))
-        });
+        let (changes, _watch) = count_changes(cx);
 
         let scan_rev = cx.update(|cx| {
             let rev = cx.global::<ScriptCatalog>().next_revision();
@@ -650,11 +639,7 @@ mod tests {
         fs::write(&hunt, "export const meta = { name: \"Hunt\" };").unwrap();
         fs::write(&plain, "export default function* () {}").unwrap();
         cx.update(|cx| cx.set_global(ScriptCatalog::default()));
-        let changes = Rc::new(Cell::new(0));
-        let _watch = cx.update(|cx| {
-            let changes = changes.clone();
-            cx.observe_global::<ScriptCatalog>(move |_| changes.set(changes.get() + 1))
-        });
+        let (changes, _watch) = count_changes(cx);
         let name = |path: &Path, cx: &mut gpui::TestAppContext| cx.update(|cx| name(path, cx));
 
         assert_eq!(name(&hunt, cx), "hunt.ts");

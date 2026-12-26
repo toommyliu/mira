@@ -782,6 +782,7 @@ impl TabHandle {
                     TabCommand::ReplaceWith(launch) => view.update(cx, |view, cx| {
                         view.script_event(JobEvent::Replace(launch), cx);
                         view.changed(cx);
+                        view.supersede_pending_runs(cx);
                     }),
                     TabCommand::Run(launch) => {
                         view.update(cx, |view, cx| view.start_script(launch, cx))
@@ -807,19 +808,12 @@ impl TabHandle {
             return Err(Rejected::Stopped);
         }
         let login = matches!(command, TabCommand::Login);
-        let supersedes = matches!(
-            command,
-            TabCommand::Close | TabCommand::Stop | TabCommand::ReplaceWith(_)
-        );
         if !(self.dispatch)(command, cx) {
             return Err(if login || closing {
                 Rejected::Gone
             } else {
                 Rejected::Stopped
             });
-        }
-        if supersedes && let Some(id) = &self.account {
-            PendingRuns::edit(cx).cancel(id);
         }
         if !closing && self.exit.stopped() {
             return Err(Rejected::Stopped);
