@@ -1,6 +1,6 @@
 use gpui::{
-    AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
-    point, px, relative, size,
+    AppContext as _, Context, IntoElement, ParentElement as _, Styled as _, Window, div, point, px,
+    relative, size,
 };
 use mira_ui::{
     ActiveTheme as _, Tone,
@@ -848,68 +848,6 @@ fn snapshot_tabs() {
     });
 }
 
-struct Form {
-    walk: gpui::Entity<mira_ui::primitives::Input>,
-}
-
-impl Render for Form {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = cx.theme().layout;
-        let typography = cx.theme().typography;
-        use mira_ui::{
-            components::{Empty, FieldRow, Group},
-            primitives::Field,
-        };
-        let theme = cx.theme().clone();
-        div()
-            .size_full()
-            .p(layout.space(4.0))
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .font_family(theme.font_family.clone())
-            .text_size(typography.body)
-            .flex()
-            .gap(layout.space(4.0))
-            .child(
-                div()
-                    .w(px(300.0))
-                    .flex()
-                    .flex_col()
-                    .gap(layout.space(3.0))
-                    .child(
-                        Group::new()
-                            .title("Gameplay")
-                            .child(
-                                FieldRow::new("Auto relogin")
-                                    .description("Log back in after a disconnect")
-                                    .child(
-                                        Switch::new("relogin", "Auto relogin", true).hide_label(),
-                                    ),
-                            )
-                            .child(FieldRow::new("Collisions").child(
-                                Switch::new("collisions", "Collisions", false).hide_label(),
-                            )),
-                    )
-                    .child(
-                        Field::new("Walk speed", self.walk.clone())
-                            .description("Default is 8")
-                            .end_slot(
-                                Button::icon("reset", Icon::RotateCcw, "Reset walk speed")
-                                    .size(Size::XSmall),
-                            ),
-                    ),
-            )
-            .child(
-                div().flex_1().child(
-                    Empty::new("No scripts yet", "Add a folder or install a package.")
-                        .compact()
-                        .action(Button::new("show", "Show in Finder"))
-                        .action(Button::new("add", "Add folder…").variant(Variant::Primary)),
-                ),
-            )
-    }
-}
-
 #[test]
 fn snapshot_input_drag_selection() {
     use gpui::{Focusable as _, MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput};
@@ -969,8 +907,11 @@ fn snapshot_input_drag_selection() {
 
 #[test]
 fn snapshot_form() {
-    use mira_ui::primitives::{Input, Numeric};
-    snapshot("form", size(px(620.0), px(260.0)), |_, cx| {
+    use mira_ui::{
+        components::{Empty, FieldRow, Group},
+        primitives::{Field, Input, Numeric},
+    };
+    snapshot("form", size(px(620.0), px(260.0)), |window, cx| {
         let walk = cx.new(|cx| {
             let mut input = Input::new("Walk speed", cx)
                 .numeric(Numeric {
@@ -983,7 +924,58 @@ fn snapshot_form() {
             input.set_text("12", cx);
             input
         });
-        cx.new(|_| Form { walk })
+        Scene::open(
+            move |_, cx| {
+                let layout = cx.theme().layout;
+                div()
+                    .size_full()
+                    .flex()
+                    .gap(layout.space(4.0))
+                    .child(
+                        div()
+                            .w(px(300.0))
+                            .flex()
+                            .flex_col()
+                            .gap(layout.space(3.0))
+                            .child(
+                                Group::new()
+                                    .title("Gameplay")
+                                    .child(
+                                        FieldRow::new("Auto relogin")
+                                            .description("Log back in after a disconnect")
+                                            .child(
+                                                Switch::new("relogin", "Auto relogin", true)
+                                                    .hide_label(),
+                                            ),
+                                    )
+                                    .child(FieldRow::new("Collisions").child(
+                                        Switch::new("collisions", "Collisions", false).hide_label(),
+                                    )),
+                            )
+                            .child(
+                                Field::new("Walk speed", walk.clone())
+                                    .description("Default is 8")
+                                    .end_slot(
+                                        Button::icon("reset", Icon::RotateCcw, "Reset walk speed")
+                                            .size(Size::XSmall),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div().flex_1().child(
+                            Empty::new("No scripts yet", "Add a folder or install a package.")
+                                .compact()
+                                .action(Button::new("show", "Show in Finder"))
+                                .action(
+                                    Button::new("add", "Add folder…").variant(Variant::Primary),
+                                ),
+                        ),
+                    )
+                    .into_any_element()
+            },
+            window,
+            cx,
+        )
     });
 }
 
@@ -1118,15 +1110,13 @@ fn snapshot_long_select_scrolls() {
                     Select::new(
                         "font",
                         "Font",
-                        (0..40)
-                            .map(|index| {
-                                gpui::SharedString::from(if index % 3 == 1 {
-                                    format!("Hiragino Kaku Gothic ProN W{index}")
-                                } else {
-                                    format!("Font family {index}")
-                                })
-                            })
-                            .collect::<Vec<_>>(),
+                        (0..40).map(|index| {
+                            if index % 3 == 1 {
+                                format!("Hiragino Kaku Gothic ProN W{index}")
+                            } else {
+                                format!("Font family {index}")
+                            }
+                        }),
                         Some(0),
                     )
                     .width(px(176.0))
