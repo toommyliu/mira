@@ -412,6 +412,24 @@ impl Condition {
                 bridge::combat::can_use_skill(loader, skill.index())
             }
             Self::MonsterDeath => bridge::skua::monster_death(loader),
+            Self::QuestRange {
+                start_id,
+                end_id,
+                initial,
+            } => {
+                if let Value::Bool(ready) =
+                    bridge::skua::quest_range_ready(loader, *start_id, *end_id, *initial as f64)?
+                {
+                    return Ok(ready);
+                }
+                let tree = read::<HashMap<i32, Quest>>(bridge::flash::get_game_object(
+                    loader,
+                    "world.questTree",
+                ))
+                .unwrap_or_default();
+                Ok(tree.len() > *initial
+                    || tree.values().any(|q| (*start_id..=*end_id).contains(&q.id)))
+            }
             Self::Quest {
                 quest_id,
                 in_progress,
@@ -460,19 +478,6 @@ impl Condition {
                 let path = format!("world.questTree.{quest_id}");
                 Ok(read::<Quest>(bridge::flash::get_game_object(loader, &path))
                     .is_some_and(|q| q.id == *quest_id))
-            }
-            Self::QuestRange {
-                start_id,
-                end_id,
-                initial,
-            } => {
-                let tree = read::<HashMap<i32, Quest>>(bridge::flash::get_game_object(
-                    loader,
-                    "world.questTree",
-                ))
-                .unwrap_or_default();
-                Ok(tree.len() > *initial
-                    || tree.values().any(|q| (*start_id..=*end_id).contains(&q.id)))
             }
             Self::ItemEquip { query } => Ok(query
                 .items(loader, "world.myAvatar.items")
@@ -538,13 +543,6 @@ mod tests {
                 "flash.getGameObject",
                 r#"{"QuestID":13}"#,
                 r#"{"QuestID":"12"}"#,
-            ),
-            (
-                json!({"kind":"questRange","startId":10,"endId":12,"initial":1}),
-                json!({"cmd":"getQuests2"}),
-                "flash.getGameObject",
-                r#"{"9":{"QuestID":9}}"#,
-                r#"{"9":{"QuestID":9},"13":{"QuestID":13}}"#,
             ),
             (
                 json!({"kind":"itemEquip","query":"Hat"}),
@@ -619,9 +617,10 @@ mod tests {
                 "skua.availableMonsters" => {
                     Value::String(r#"[{"MonMapID":8,"MonID":"9","strMonName":"Wisp"}]"#.into())
                 }
+                "skua.questRangeReady" => Value::Null,
                 "flash.getGameObject" => {
                     assert_eq!(args, &[Value::String("world.questTree".into())]);
-                    Value::String(r#"{"12":{"QuestID":12}}"#.into())
+                    Value::String(r#"{"12":{"QuestID":" 12 "}}"#.into())
                 }
                 "skua.findItemsByName" | "skua.findItemsById" => {
                     assert_eq!(args[0], Value::String("world.myAvatar.items".into()));
@@ -957,6 +956,11 @@ mod tests {
                 json!({"kind":"monsterDeath"}),
                 json!({"cmd":"ct","m":{"9":{"intState":0}}}),
                 "skua.monsterDeath",
+            ),
+            (
+                json!({"kind":"questRange","startId":10,"endId":12,"initial":1}),
+                json!({"cmd":"getQuests2"}),
+                "skua.questRangeReady",
             ),
             (
                 json!({"kind":"quest","questId":9,"inProgress":true}),
