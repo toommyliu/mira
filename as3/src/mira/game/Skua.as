@@ -246,9 +246,24 @@ package mira.game {
       return state == 1 || state == 2;
     }
 
-    private static function canonicalId(value:*):Boolean {
+    private static function canonicalInt(value:*):Boolean {
       var id:int = int(value);
       return value === id || value === String(id);
+    }
+
+    [BridgeExport]
+    public static function restReady():* {
+      if (!playing()) {
+        return true;
+      }
+      var me:Object = Main.Game.world.myAvatar;
+      var leaf:Object = me.dataLeaf;
+      if (int(leaf.intHP) < int(leaf.intHPMax)) {
+        return false;
+      }
+      // Skua reads current MP from objData. Player.isFullyRested uses dataLeaf.
+      var mana:* = "intMP" in me.objData ? me.objData.intMP : 0;
+      return canonicalInt(mana) ? int(mana) >= int(leaf.intMPMax) : null;
     }
 
     private static const NON_ASCII:RegExp = /[^\x00-\x7f]/;
@@ -267,7 +282,7 @@ package mira.game {
         }
         var data:Object = monster.objData;
         // Rust decodes the whole list before matching and folds Unicode names.
-        if (!canonicalId(data.MonID) || !canonicalId(data.MonMapID) ||
+        if (!canonicalInt(data.MonID) || !canonicalInt(data.MonMapID) ||
             (query is String && NON_ASCII.test(data.strMonName))) {
           return null;
         }

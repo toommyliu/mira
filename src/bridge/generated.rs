@@ -231,6 +231,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.questRangeReady",
     "skua.questReady",
     "skua.rejectExcept",
+    "skua.restReady",
     "skua.selfAuras",
     "skua.skillTurn",
     "skua.targetAuras",
@@ -2161,6 +2162,12 @@ pub(crate) mod skua {
         let call_args = vec![Value::String(whitelist.to_owned())];
         let reply = loader.call("skua.rejectExcept", call_args)?;
         Ok(decode("skua.rejectExcept", reply)?)
+    }
+
+    pub(crate) fn rest_ready(loader: &impl Loader) -> Result<Value, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.restReady", call_args)?;
+        Ok(decode("skua.restReady", reply)?)
     }
 
     pub(crate) fn self_auras(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
