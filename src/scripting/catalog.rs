@@ -225,11 +225,7 @@ fn package(
     };
     let installed = origin.is_some() || problem.is_some();
     let mut source = ScriptSource {
-        name: root
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
-            .into(),
+        name: file_name(&root).into(),
         root,
         kind: SourceKind::Package {
             version: None,

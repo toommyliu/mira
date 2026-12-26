@@ -131,6 +131,16 @@ fn harness(worker: Arc<Worker>, grace: Duration) -> Harness {
     }
 }
 
+fn run(session: Session, clock: &Clock, commands: &mpsc::Receiver<Command>) -> Outcome {
+    session.run(
+        &compiled(),
+        Path::new("/x.cs"),
+        Values::new(),
+        clock,
+        commands,
+    )
+}
+
 fn frame(stream: &mut UnixStream, value: Json) {
     write(stream, &value).unwrap();
 }
@@ -270,13 +280,7 @@ fn stopping_asks_the_worker_and_waits_for_it_to_end_the_run() {
         frame(&mut theirs, protocol()["stopped"].take());
         (start["type"].clone(), stop, theirs)
     });
-    let outcome = harness.session.run(
-        &compiled(),
-        Path::new("/x.cs"),
-        Values::new(),
-        &Clock::new(),
-        &harness.commands,
-    );
+    let outcome = run(harness.session, &Clock::new(), &harness.commands);
     let (start, stop, _open) = fake.join().unwrap();
     assert_eq!(outcome, Outcome::Stopped);
     assert_eq!(start, "start");
@@ -301,13 +305,7 @@ fn a_run_that_fails_after_its_stop_is_stopped_and_logs_the_failure() {
         );
         theirs
     });
-    let outcome = harness.session.run(
-        &compiled(),
-        Path::new("/x.cs"),
-        Values::new(),
-        &Clock::new(),
-        &harness.commands,
-    );
+    let outcome = run(harness.session, &Clock::new(), &harness.commands);
     let _open = fake.join().unwrap();
     assert_eq!(outcome, Outcome::Stopped);
     assert_eq!(
@@ -347,13 +345,7 @@ fn a_run_that_ignores_stop_is_abandoned_and_its_worker_retired() {
             clock.request_stop();
             let _ = inbox.send(Command::Stop);
         });
-        harness.session.run(
-            &compiled(),
-            Path::new("/x.cs"),
-            Values::new(),
-            &clock,
-            &harness.commands,
-        )
+        run(harness.session, &clock, &harness.commands)
     });
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(outcome, Outcome::Stopped);
@@ -383,13 +375,7 @@ fn a_run_that_ended_while_its_stop_ran_out_keeps_its_worker() {
         );
         theirs
     });
-    let outcome = harness.session.run(
-        &compiled(),
-        Path::new("/x.cs"),
-        Values::new(),
-        &Clock::new(),
-        &harness.commands,
-    );
+    let outcome = run(harness.session, &Clock::new(), &harness.commands);
     let _open = fake.join().unwrap();
     assert_eq!(outcome, Outcome::Stopped);
     let (other, _) = mpsc::channel();
@@ -418,13 +404,7 @@ fn a_stop_during_startup_never_sends_start_to_the_worker() {
     let harness = harness(worker.clone(), STOP_GRACE);
     let clock = Clock::new();
     clock.stop_now();
-    let outcome = harness.session.run(
-        &compiled(),
-        Path::new("/x.cs"),
-        Values::new(),
-        &clock,
-        &harness.commands,
-    );
+    let outcome = run(harness.session, &clock, &harness.commands);
     assert_eq!(outcome, Outcome::Stopped);
     assert!(!harness.home.in_use());
     worker.send(&json!({"type": "next"})).unwrap();
@@ -447,13 +427,7 @@ fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
             clock.stop_now();
             harness.inbox.send(Command::Shutdown).unwrap();
         });
-        harness.session.run(
-            &compiled(),
-            Path::new("/x.cs"),
-            Values::new(),
-            &clock,
-            &harness.commands,
-        )
+        run(harness.session, &clock, &harness.commands)
     });
     assert_eq!(outcome, Outcome::Stopped);
     assert_eq!(next(&mut theirs), json!({ "type": "stop", "run": 7 }));
@@ -492,13 +466,7 @@ fn a_panicking_session_keeps_scripts_until_its_worker_exits() {
         json!({ "type": "log", "run": 7, "level": "info", "text": "hello" }),
     );
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        harness.session.run(
-            &compiled(),
-            Path::new("/x.cs"),
-            Values::new(),
-            &Clock::new(),
-            &harness.commands,
-        )
+        run(harness.session, &Clock::new(), &harness.commands)
     }));
     assert!(result.is_err());
     assert!(harness.home.in_use());
@@ -532,13 +500,7 @@ fn a_reply_too_large_to_send_becomes_an_error() {
         );
         reply
     });
-    let outcome = harness.session.run(
-        &compiled(),
-        Path::new("/x.cs"),
-        Values::new(),
-        &Clock::new(),
-        &harness.commands,
-    );
+    let outcome = run(harness.session, &Clock::new(), &harness.commands);
     let reply = fake.join().unwrap();
     assert_eq!(outcome, Outcome::Completed);
     assert_eq!(reply["id"], 3);
@@ -552,13 +514,7 @@ fn losing_the_worker_fails_the_run() {
     let fake = thread::spawn(move || {
         let _start = next(&mut theirs);
     });
-    let outcome = harness.session.run(
-        &compiled(),
-        Path::new("/x.cs"),
-        Values::new(),
-        &Clock::new(),
-        &harness.commands,
-    );
+    let outcome = run(harness.session, &Clock::new(), &harness.commands);
     fake.join().unwrap();
     assert!(!harness.home.in_use());
     assert_eq!(
@@ -588,13 +544,7 @@ fn losing_the_worker_after_a_hard_stop_stops_the_run() {
                 harness.inbox.send(Command::Shutdown).unwrap();
                 harness.inbox.send(command).unwrap();
             });
-            harness.session.run(
-                &compiled(),
-                Path::new("/x.cs"),
-                Values::new(),
-                &clock,
-                &harness.commands,
-            )
+            run(harness.session, &clock, &harness.commands)
         });
         assert_eq!(outcome, Outcome::Stopped);
         assert_eq!(next(&mut theirs), json!({ "type": "stop", "run": 7 }));
@@ -625,13 +575,7 @@ fn a_run_that_ended_before_a_hard_stop_keeps_its_outcome() {
                     json!({ "type": "ended", "run": 7, "outcome": reported }),
                 );
             });
-            harness.session.run(
-                &compiled(),
-                Path::new("/x.cs"),
-                Values::new(),
-                &clock,
-                &harness.commands,
-            )
+            run(harness.session, &clock, &harness.commands)
         });
         assert_eq!(outcome, expected);
     }
@@ -681,13 +625,7 @@ fn a_hard_stop_while_an_earlier_line_is_logged_keeps_the_outcome_the_worker_sent
                 resume.send(()).unwrap();
                 assert_eq!(logged.recv().unwrap(), "last");
             });
-            let outcome = harness.session.run(
-                &compiled(),
-                Path::new("/x.cs"),
-                Values::new(),
-                &clock,
-                &harness.commands,
-            );
+            let outcome = run(harness.session, &clock, &harness.commands);
             fake.join().unwrap();
             outcome
         });
@@ -730,13 +668,7 @@ fn shut_down_while_logging(behind: Vec<Command>) -> (RunTerminal, Vec<String>) {
             inbox.send(log_frame("after")).unwrap();
         }
     });
-    let outcome = harness.session.run(
-        &compiled(),
-        Path::new("/x.cs"),
-        Values::new(),
-        &clock,
-        &harness.commands,
-    );
+    let outcome = run(harness.session, &clock, &harness.commands);
     (RunTerminal::new(outcome, &clock), logs.try_iter().collect())
 }
 
@@ -805,13 +737,7 @@ fn a_failure_read_after_a_requested_stop_and_a_hard_stop_is_stopped() {
         stopper.request_stop();
         stopper.stop_now();
     });
-    let outcome = harness.session.run(
-        &compiled(),
-        Path::new("/x.cs"),
-        Values::new(),
-        &clock,
-        &harness.commands,
-    );
+    let outcome = run(harness.session, &clock, &harness.commands);
     assert_eq!(
         RunTerminal::new(outcome, &clock),
         RunTerminal {
@@ -872,35 +798,29 @@ async fn only_supported_callbacks_reach_the_loader_and_events_stream_raw() {
     let events = Events::default();
     let tab = Tab::default();
     let feeds = tab.feeds();
-    let subscribe = |wants| events.subscribe_unbounded(wants);
-    assert_eq!(
-        serve(
-            &loader,
-            true,
-            subscribe,
-            &CounterAttacks::default(),
-            &feeds,
-            Request::Call {
-                function: "skua.findAddedItem".into(),
-                args: vec![json!(100)],
-            }
-        )
-        .await,
-        Ok(json!("{}"))
-    );
-    assert_eq!(
+    let attacks = CounterAttacks::default();
+    let ask = |request| {
         serve(
             &loader,
             true,
             |wants| events.subscribe_unbounded(wants),
-            &CounterAttacks::default(),
+            &attacks,
             &feeds,
-            Request::Call {
-                function: "flash.getGameObject".into(),
-                args: vec![json!("world.strFrame")],
-            }
+            request,
         )
-        .await,
+    };
+    let export = |function: &str, args| {
+        ask(Request::Call {
+            function: function.into(),
+            args,
+        })
+    };
+    assert_eq!(
+        export("skua.findAddedItem", vec![json!(100)]).await,
+        Ok(json!("{}"))
+    );
+    assert_eq!(
+        export("flash.getGameObject", vec![json!("world.strFrame")]).await,
         Ok(json!("{}"))
     );
     for refused in [
@@ -913,18 +833,7 @@ async fn only_supported_callbacks_reach_the_loader_and_events_stream_raw() {
         "flash.setServerPacketLines",
     ] {
         assert_eq!(
-            serve(
-                &loader,
-                true,
-                |wants| events.subscribe_unbounded(wants),
-                &CounterAttacks::default(),
-                &feeds,
-                Request::Call {
-                    function: refused.into(),
-                    args: Vec::new(),
-                }
-            )
-            .await,
+            export(refused, Vec::new()).await,
             Err(OperationError::NotExposed(refused.into()))
         );
     }
@@ -944,18 +853,7 @@ async fn only_supported_callbacks_reach_the_loader_and_events_stream_raw() {
     let (1, calls::ScriptRequest::Skua(subscribe)) = call(v1["events"].take()) else {
         panic!("expected an event subscription");
     };
-    assert_eq!(
-        serve(
-            &loader,
-            true,
-            |wants| events.subscribe_unbounded(wants),
-            &CounterAttacks::default(),
-            &feeds,
-            subscribe
-        )
-        .await,
-        Ok(Json::Null)
-    );
+    assert_eq!(ask(subscribe).await, Ok(Json::Null));
     tab.turn();
     events.publish(&LoaderEvent::Progress { percent: 40 });
     events.publish(&LoaderEvent::Debug {
@@ -1041,7 +939,6 @@ async fn client_only_jumps_guard_the_landing_even_without_a_move_packet() {
 
 #[derive(Default)]
 struct Room {
-    map: String,
     cell: String,
     loading: bool,
     reloading: bool,
@@ -1062,14 +959,11 @@ fn room_with_a_frogzard(room: &Rc<RefCell<Room>>, events: &Rc<Events>) -> Rc<Fak
         Ok(match (callback, args) {
             ("player.getReadiness", _) => Flash::Number(if room.reloading { 1.0 } else { 3.0 }),
             ("auth.isLoggedIn", _) => Flash::Bool(true),
-            ("player.getMap", _) => Flash::String(room.map.clone()),
             ("world.getCells", _) => Flash::List(vec!["Enter".into(), "r2".into()]),
             ("flash.isNull", _) => Flash::Bool(false),
-            ("player.getCell", _) => Flash::String(room.cell.clone()),
             ("world.isCellReady", [Flash::String(cell), ..]) => {
                 Flash::Bool(!room.loading && *cell == room.cell)
             }
-            ("player.getAuras", _) => Flash::List(Vec::new()),
             ("player.hasAura", _) => Flash::Bool(false),
             ("combat.hasTarget", _) => Flash::Bool(room.target.is_some()),
             ("world.getAvailableMonsterMapIds", _) => Flash::List(vec![Flash::Number(7.0)]),
@@ -1101,7 +995,7 @@ fn room_with_a_frogzard(room: &Rc<RefCell<Room>>, events: &Rc<Events>) -> Rc<Fak
                 if path == "world.goto" =>
             {
                 if !room.ignores_goto {
-                    (room.map, room.cell) = ("yulgar".into(), "Enter".into());
+                    room.cell = "Enter".into();
                     (room.loading, room.target) = (true, None);
                     send(&format!("%xt%zm%cmd%1%goto%{name}%"));
                 }
@@ -1163,7 +1057,6 @@ impl Fighting {
         };
 
         let room = Rc::new(RefCell::new(Room {
-            map: "battleon".into(),
             cell: "Enter".into(),
             ..Room::default()
         }));
@@ -1322,7 +1215,7 @@ async fn auto_attack_holds_its_fire_while_a_skua_map_reload_lands() {
                 args: vec![json!("world.reloadCurrentMap")],
             };
             assert_eq!(fighting.skua(reload).await, Ok(Json::Null));
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            fighting.holds_fire(Duration::from_secs(1)).await;
             fighting.room.borrow_mut().reloading = false;
             fighting.game_sends("%xt%zm%moveToCell%1%Enter%Spawn%");
             fighting.holds_fire_until_the_cell_is_ready().await;
@@ -1465,6 +1358,20 @@ fn a_script_whose_options_could_not_be_read_gets_the_saved_values_as_they_are() 
     );
 }
 
+pub(super) fn init_in(root: &Path, home: PathBuf) {
+    init(
+        dotnet::init(
+            &root.join("Resources"),
+            root.join("private"),
+            Default::default(),
+            Default::default(),
+        ),
+        home,
+        root.join("packages"),
+        root.join("cache"),
+    );
+}
+
 pub(crate) fn fake_runner(resources: &Path, script: &str) {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -1526,17 +1433,7 @@ echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}
 
     fs::create_dir_all(home.join("Scripts")).unwrap();
     fs::write(home.join("Scripts/CoreBots.cs"), "").unwrap();
-    init(
-        crate::packages::dotnet::init(
-            &root.join("Resources"),
-            root.join("private"),
-            Default::default(),
-            Default::default(),
-        ),
-        home.clone(),
-        root.join("packages"),
-        root.join("cache"),
-    );
+    init_in(&root, home.clone());
     fs::create_dir_all(&package).unwrap();
     let entry = root.join("Example.cs");
     fs::write(package.join("Example.cs"), "//cs_include CoreBots.cs").unwrap();
@@ -1609,17 +1506,7 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
     let entry = root.join("Example.cs");
     fs::create_dir_all(&bundle).unwrap();
     fs::write(&entry, "class Example {}").unwrap();
-    init(
-        crate::packages::dotnet::init(
-            &resources,
-            root.join("private"),
-            Default::default(),
-            Default::default(),
-        ),
-        root.clone(),
-        root.join("packages"),
-        root.join("cache"),
-    );
+    init_in(&root, root.clone());
     let check =
         || describe(&entry, Discovery::Explicit, pending()).map(|(description, _)| description);
     let unavailable = || {

@@ -297,12 +297,6 @@ fn parent_segments(root: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn dir_name(root: &Path) -> String {
-    root.file_name()
-        .map(|dir| dir.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 fn source_mark(theme: &Theme, state: &SourceState) -> Option<impl IntoElement> {
     let (glyph, label, tone) = match state {
         SourceState::Problem(_) => (Icon::CircleAlert, "Problem", Tone::Danger),
@@ -1244,7 +1238,7 @@ impl ScriptsWindow {
         let library = self.library.as_ref();
         let built_in = SourceRow {
             root: self.folder.clone(),
-            name: dir_name(&self.folder).into(),
+            name: file_name(&self.folder).into(),
             qualifier: None,
             description: None,
             path: home_relative(&self.folder),
@@ -1303,7 +1297,7 @@ impl ScriptsWindow {
                 parent_segments,
             ),
             qualify(installed.into_iter().map(row).collect(), |root| {
-                vec![dir_name(root)]
+                vec![file_name(root)]
             }),
         )
     }
