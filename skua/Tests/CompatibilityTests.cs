@@ -633,12 +633,23 @@ public class CompatibilityTests(ITestOutputHelper output)
         var usage = Inspect("""
             async void Run() { await Task.Yield(); bot.Wait.ForDrop("item"); }
             new Thread(Run).Start();
-            Process.Start(string.Empty);
+            Action open = () => Process.Start(string.Empty);
             new Process()?.Start();
             """);
 
         Assert.DoesNotContain(usage.Members.Keys, key => key.Contains("Mira.Skua.Bot.Faults") || key.Contains("ProcessLaunch"));
         Assert.Contains(usage.Members.Keys, key => key.Contains("IScriptWait.ForDrop("));
+    }
+
+    [Fact]
+    public void Skipped_launches_keep_later_bindings_in_the_same_columns()
+    {
+        static Compatibility Scan(string body) => new(null, "same inputs", 1, 1, []) { Usage = Inspect(body) };
+
+        var baseline = Scan("""; bot.Wait.ForDrop("item");""");
+        var current = Scan("""Process.Start(string.Empty); bot.Wait.ForDrop("item");""");
+
+        Assert.Empty(current.Compare(baseline).Regressions);
     }
 
     [Fact]

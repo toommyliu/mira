@@ -2,6 +2,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Mira.Skua;
 
@@ -93,13 +94,20 @@ static class Rewrite
     {
         switch (node)
         {
-            case InvocationExpressionSyntax launch when ProcessStart(launch, model) is { } method:
-                // A call is valid in a void expression body.
+            case ExpressionStatementSyntax { Expression: InvocationExpressionSyntax launch } when ProcessStart(launch, model) is not null:
+                return current => SyntaxFactory.EmptyStatement().WithTriviaFrom(current);
+            case InvocationExpressionSyntax launch when launch.Parent is not ExpressionStatementSyntax && ProcessStart(launch, model) is { } method:
                 if (launch.Expression is MemberBindingExpressionSyntax binding)
                     return current => ((InvocationExpressionSyntax)current).WithExpression(
                         binding.WithName(SyntaxFactory.IdentifierName("SkipProcessStart")));
-                var skip = method.IsStatic ? "Skip()" : "SkipProcessStart(null)";
-                return current => SyntaxFactory.ParseExpression($"global::Skua.Core.Utils.ProcessLaunch.{skip}").WithTriviaFrom(current);
+                // A void expression body needs a call. Keep the existing value substitutions
+                // elsewhere because the compatibility report tracks columns after rewriting.
+                if (model.GetOperation(launch)?.Parent is IExpressionStatementOperation)
+                    return current => SyntaxFactory.ParseExpression("global::Skua.Core.Utils.ProcessLaunch.Skip()").WithTriviaFrom(current);
+                var nothing = method.IsStatic
+                    ? SyntaxFactory.ParseExpression("((global::System.Diagnostics.Process)null)")
+                    : SyntaxFactory.LiteralExpression(SyntaxKind.FalseLiteralExpression);
+                return current => SyntaxFactory.ParenthesizedExpression(nothing).WithTriviaFrom(current);
             case ArgumentSyntax argument when ThreadStart(argument, model) is { } start:
                 return current => Guard((ArgumentSyntax)current, start);
             case MethodDeclarationSyntax declaration when declaration.Modifiers.Any(SyntaxKind.AsyncKeyword)
