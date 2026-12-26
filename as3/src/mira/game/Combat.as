@@ -63,7 +63,6 @@ package mira.game {
     }
 
     [BridgeExport]
-    [BridgeTsReturnType("FlashTypes.TargetInfo | null")]
     public static function getTarget():Object {
       if (!Player.hasAvatar()) {
         return null;
@@ -123,7 +122,6 @@ package mira.game {
     }
 
     [BridgeExport]
-    [BridgeTsReturnType("FlashTypes.ConsumableSkillItem | null")]
     public static function getConsumableSkillItem():Object {
       var game:Object = Main.Game;
       if (!game.world.actions || !game.world.actions.active) {
@@ -152,7 +150,6 @@ package mira.game {
       };
     }
 
-    [BridgeTsParamType("selector: FlashTypes.MonsterSelector | null")]
     [BridgeExport]
     public static function useSkill(index:String, selector:Object = null, force:Boolean = false):Boolean {
       var game:Object = Main.Game;
@@ -335,8 +332,6 @@ package mira.game {
       };
     }
 
-    [BridgeTsParamType("selector: FlashTypes.MonsterSelector")]
-    [BridgeTsReturnType("FlashTypes.ConsumableCastDispatch | null")]
     [BridgeExport]
     public static function castConsumableOnMonster(selector:Object, expectedItemId:int):Object {
       // Queued requests can outlive the equipped item or target, and testAction
@@ -450,7 +445,6 @@ package mira.game {
       game.world.cancelTarget();
     }
 
-    [BridgeTsParamType("selector: FlashTypes.MonsterSelector")]
     [BridgeExport]
     public static function attackMonster(selector:Object):Boolean {
       if (!selector)
