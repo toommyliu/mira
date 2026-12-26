@@ -850,7 +850,7 @@ mod tests {
         bridge::Events,
         domain::{
             AFTER_COMBAT, State,
-            testing::{FakeLoader, readiness},
+            testing::{FakeLoader, readiness, value},
         },
     };
 
@@ -988,6 +988,26 @@ mod tests {
         ItemQuery::Name(name.into())
     }
 
+    async fn equip_named(
+        loader: &FakeLoader,
+        events: &Events,
+        name: &str,
+    ) -> Result<bool, BridgeError> {
+        let subscribe = |wants| events.subscribe(wants);
+        let cooldown = CombatCooldown::default();
+        equip(loader, subscribe, &cooldown, &by_name(name), false).await
+    }
+
+    async fn unequip_named(
+        loader: &FakeLoader,
+        events: &Events,
+        name: &str,
+    ) -> Result<bool, BridgeError> {
+        let subscribe = |wants| events.subscribe(wants);
+        let cooldown = CombatCooldown::default();
+        unequip(loader, subscribe, &cooldown, &by_name(name)).await
+    }
+
     #[test]
     fn enhancement_and_class_rank_appear_only_on_items_that_have_them() {
         let potion = with(
@@ -1037,38 +1057,14 @@ mod tests {
 
     #[test]
     fn gear_boosts_keep_known_kinds_and_drop_the_rest() {
-        let boost = |fields: &[(&str, Value)]| {
-            Value::Object(
-                fields
-                    .iter()
-                    .map(|(key, value)| ((*key).to_owned(), value.clone()))
-                    .collect(),
-            )
-        };
-        let sword = with(
-            item(4.0, "Sword", "Sword"),
-            &[(
-                "boosts",
-                Value::List(vec![
-                    boost(&[
-                        ("kind", text("damage")),
-                        ("against", text("undead")),
-                        ("percent", Value::Number(75.0)),
-                    ]),
-                    boost(&[
-                        ("kind", text("classPoints")),
-                        ("percent", Value::Number(25.0)),
-                    ]),
-                    boost(&[
-                        ("kind", text("damage")),
-                        ("against", text("goblin")),
-                        ("percent", Value::Number(10.0)),
-                    ]),
-                    boost(&[("kind", text("luck")), ("percent", Value::Number(10.0))]),
-                    boost(&[("kind", text("gold")), ("percent", Value::Number(0.0))]),
-                ]),
-            )],
-        );
+        let boosts = value(json!([
+            { "kind": "damage", "against": "undead", "percent": 75 },
+            { "kind": "classPoints", "percent": 25 },
+            { "kind": "damage", "against": "goblin", "percent": 10 },
+            { "kind": "luck", "percent": 10 },
+            { "kind": "gold", "percent": 0 }
+        ]));
+        let sword = with(item(4.0, "Sword", "Sword"), &[("boosts", boosts)]);
         assert_eq!(
             serde_json::to_value(item_from(Value::Object(sword)).unwrap()).unwrap()["boosts"],
             json!([
@@ -1086,35 +1082,13 @@ mod tests {
             vec![armor()],
             vec![("inventory.equip", vec![other.clone(), ours])],
         );
-        let subscribe = |wants| events.subscribe(wants);
-        assert_eq!(
-            equip(
-                &loader,
-                subscribe,
-                &CombatCooldown::default(),
-                &by_name("armor"),
-                false
-            )
-            .await,
-            Ok(true)
-        );
+        assert_eq!(equip_named(&loader, &events, "armor").await, Ok(true));
 
         let (loader, events, _) = bag(
             vec![armor()],
             vec![("inventory.equip", vec![other.clone()])],
         );
-        let subscribe = |wants| events.subscribe(wants);
-        assert_eq!(
-            equip(
-                &loader,
-                subscribe,
-                &CombatCooldown::default(),
-                &by_name("Armor"),
-                false
-            )
-            .await,
-            Ok(false)
-        );
+        assert_eq!(equip_named(&loader, &events, "Armor").await, Ok(false));
 
         let too_soon = json!(["warning", "-1", "You cannot do that too soon after combat."]);
         let (loader, events, retried) = bag(
@@ -1128,18 +1102,7 @@ mod tests {
                 ),
             ],
         );
-        let subscribe = |wants| events.subscribe(wants);
-        assert_eq!(
-            equip(
-                &loader,
-                subscribe,
-                &CombatCooldown::default(),
-                &by_name("Armor"),
-                false
-            )
-            .await,
-            Ok(true)
-        );
+        assert_eq!(equip_named(&loader, &events, "Armor").await, Ok(true));
         assert_eq!(retried.borrow().sent.len(), 3);
 
         let (loader, events, _) = bag(
@@ -1148,18 +1111,7 @@ mod tests {
                 .map(|_| ("inventory.equip", vec![too_soon.clone()]))
                 .collect(),
         );
-        let subscribe = |wants| events.subscribe(wants);
-        assert_eq!(
-            equip(
-                &loader,
-                subscribe,
-                &CombatCooldown::default(),
-                &by_name("Armor"),
-                false
-            )
-            .await,
-            Ok(false)
-        );
+        assert_eq!(equip_named(&loader, &events, "Armor").await, Ok(false));
 
         for (states, waits) in [
             (&[State::Combat, State::Idle][..], true),
@@ -1263,18 +1215,7 @@ mod tests {
             vec![potion()],
             vec![("inventory.equip", vec![loaded(400, 0), loaded(214, 1)])],
         );
-        let subscribe = |wants| events.subscribe(wants);
-        assert_eq!(
-            equip(
-                &loader,
-                subscribe,
-                &CombatCooldown::default(),
-                &by_name("Potion"),
-                false
-            )
-            .await,
-            Ok(true)
-        );
+        assert_eq!(equip_named(&loader, &events, "Potion").await, Ok(true));
 
         let (loader, events, bag) = bag(
             vec![potion()],
@@ -1283,29 +1224,8 @@ mod tests {
                 ("inventory.equip", vec![loaded(214, 1)]),
             ],
         );
-        let subscribe = |wants| events.subscribe(wants);
-        assert_eq!(
-            equip(
-                &loader,
-                &subscribe,
-                &CombatCooldown::default(),
-                &by_name("Potion"),
-                false
-            )
-            .await,
-            Ok(false)
-        );
-        assert_eq!(
-            equip(
-                &loader,
-                &subscribe,
-                &CombatCooldown::default(),
-                &by_name("Potion"),
-                false
-            )
-            .await,
-            Ok(true)
-        );
+        assert_eq!(equip_named(&loader, &events, "Potion").await, Ok(false));
+        assert_eq!(equip_named(&loader, &events, "Potion").await, Ok(true));
         assert_eq!(bag.borrow().sent, ["inventory.equip", "inventory.equip"]);
     }
 
@@ -1358,54 +1278,15 @@ mod tests {
             vec![helm.clone()],
             vec![("inventory.unequip", vec![removed])],
         );
-        let subscribe = |wants| events.subscribe(wants);
-        assert_eq!(
-            unequip(
-                &loader,
-                subscribe,
-                &CombatCooldown::default(),
-                &by_name("Helm")
-            )
-            .await,
-            Ok(true)
-        );
+        assert_eq!(unequip_named(&loader, &events, "Helm").await, Ok(true));
 
         let (loader, events, _) = bag(vec![helm], Vec::new());
-        let subscribe = |wants| events.subscribe(wants);
-        assert_eq!(
-            unequip(
-                &loader,
-                subscribe,
-                &CombatCooldown::default(),
-                &by_name("Helm")
-            )
-            .await,
-            Ok(false)
-        );
+        assert_eq!(unequip_named(&loader, &events, "Helm").await, Ok(false));
 
         let equipped_potion = with(potion(), &[("equipped", Value::Bool(true))]);
         let (loader, events, bag) = bag(vec![equipped_potion, armor()], Vec::new());
-        let subscribe = |wants| events.subscribe(wants);
-        assert_eq!(
-            unequip(
-                &loader,
-                &subscribe,
-                &CombatCooldown::default(),
-                &by_name("Potion")
-            )
-            .await,
-            Ok(true)
-        );
-        assert_eq!(
-            unequip(
-                &loader,
-                &subscribe,
-                &CombatCooldown::default(),
-                &by_name("Armor")
-            )
-            .await,
-            Ok(true)
-        );
+        assert_eq!(unequip_named(&loader, &events, "Potion").await, Ok(true));
+        assert_eq!(unequip_named(&loader, &events, "Armor").await, Ok(true));
         assert_eq!(bag.borrow().sent, ["inventory.unequip"]);
     }
 

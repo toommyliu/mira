@@ -915,7 +915,7 @@ mod tests {
         Event, Events, Value, from_json,
         tests::{as3_fixture, fixture},
     };
-    use crate::domain::testing::{FakeLoader, debug_logs, readiness};
+    use crate::domain::testing::{FakeLoader, debug_logs, readiness, text};
 
     fn player(hp: i32) -> (FakeLoader, Rc<RefCell<Vec<(f64, f64)>>>) {
         let walks = Rc::new(RefCell::new(Vec::new()));
@@ -990,10 +990,6 @@ mod tests {
     fn traveller(place: Place) -> (FakeLoader, Rc<RefCell<Place>>) {
         let place = Rc::new(RefCell::new(place));
         let state = place.clone();
-        let text = |value: &Value| match value {
-            Value::String(text) => text.clone(),
-            other => panic!("expected text, got {other:?}"),
-        };
         let loader = FakeLoader::new(move |callback, args| {
             let mut place = state.borrow_mut();
             Ok(match callback {

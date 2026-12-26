@@ -126,43 +126,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::testing::FakeLoader;
-
-    fn aura(fields: &[(&str, Value)]) -> Value {
-        Value::Object(
-            fields
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), value.clone()))
-                .collect(),
-        )
-    }
-
-    fn text(value: &str) -> Value {
-        Value::String(value.into())
-    }
+    use crate::domain::testing::{FakeLoader, value};
 
     #[test]
     fn auras_report_their_value_stack_and_timer() {
         let loader = FakeLoader::new(|callback, _| {
             assert_eq!(callback, "player.getAuras");
-            Ok(Value::List(vec![
-                aura(&[
-                    ("name", text("Spirit Power")),
-                    ("value", Value::Number(40.0)),
-                    ("stack", Value::Number(3.0)),
-                    ("category", text("buff")),
-                    ("persistent", Value::Bool(false)),
-                    ("duration", Value::Number(5.0)),
-                    ("expiresAt", Value::Number(6_000.0)),
-                ]),
-                aura(&[
-                    ("name", text("Skill Locked")),
-                    ("value", text("Aura of Swords")),
-                    ("persistent", Value::Bool(true)),
-                    ("duration", Value::Number(0.0)),
-                ]),
-                aura(&[("icon", text("isp1"))]),
-            ]))
+            Ok(value(json!([
+                { "name": "Spirit Power", "value": 40, "stack": 3, "category": "buff",
+                  "persistent": false, "duration": 5, "expiresAt": 6_000 },
+                { "name": "Skill Locked", "value": "Aura of Swords", "persistent": true,
+                  "duration": 0 },
+                { "icon": "isp1" }
+            ])))
         });
         assert_eq!(
             serde_json::to_value(player(&loader).unwrap()).unwrap(),
@@ -193,12 +169,7 @@ mod tests {
 
     #[test]
     fn names_match_regardless_of_case() {
-        let loader = FakeLoader::new(|_, _| {
-            Ok(Value::List(vec![aura(&[(
-                "name",
-                text("Positive Charge"),
-            )])]))
-        });
+        let loader = FakeLoader::new(|_, _| Ok(value(json!([{ "name": "Positive Charge" }]))));
         let auras = player(&loader).unwrap();
         assert!(has_any(&auras, &["Negative Charge?", "positive charge"]));
         assert!(!has_any(&auras, &["Positive Charge?"]));

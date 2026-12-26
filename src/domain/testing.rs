@@ -8,6 +8,7 @@ use std::{
 
 use tracing_subscriber::{Layer, layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
+use super::roster::{PlayerPlace, PlayerPresence};
 use crate::bridge::{BridgeError, Loader, Moves, Value};
 
 type Handler = Box<dyn FnMut(&'static str, &[Value]) -> Result<Value, BridgeError>>;
@@ -137,6 +138,28 @@ pub(crate) fn warnings_from(target: &'static str) -> Warnings {
             })
             .set_default(),
         count,
+    }
+}
+
+pub(crate) fn status(username: &str, cell: &str) -> PlayerPresence {
+    PlayerPresence {
+        username: username.into(),
+        place: Some(PlayerPlace {
+            server: "Twilly".into(),
+            map: "battleon".into(),
+            room: Some(1234),
+            house: None,
+            cell: cell.into(),
+            pad: "Spawn".into(),
+        }),
+        script: None,
+    }
+}
+
+pub(crate) fn text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => panic!("expected text, got {other:?}"),
     }
 }
 

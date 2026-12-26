@@ -178,22 +178,18 @@ pub(crate) async fn swap(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+    use std::rc::Rc;
 
     use serde_json::json;
 
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness, selects},
+        domain::testing::{FakeLoader, readiness, selects, value},
     };
 
     fn row(id: f64, name: &str) -> Value {
-        Value::Object(BTreeMap::from([
-            ("itemId".to_owned(), Value::Number(id)),
-            ("name".to_owned(), Value::String(name.into())),
-            ("quantity".to_owned(), Value::Number(1.0)),
-        ]))
+        value(json!({ "itemId": id, "name": name, "quantity": 1 }))
     }
 
     fn packet(data: serde_json::Value) -> Event {
@@ -204,31 +200,16 @@ mod tests {
         }
     }
 
-    struct Account {
-        bag: Vec<(f64, &'static str)>,
-        house: Vec<(f64, &'static str)>,
-        bank: Vec<(f64, &'static str)>,
-        loaded: bool,
-        replies: Vec<serde_json::Value>,
-    }
-
     fn account(
         bag: Vec<(f64, &'static str)>,
         house: Vec<(f64, &'static str)>,
         bank: Vec<(f64, &'static str)>,
-        replies: Vec<serde_json::Value>,
+        mut replies: Vec<serde_json::Value>,
     ) -> (FakeLoader, Rc<Events>) {
         let events = Rc::new(Events::default());
-        let state = Rc::new(RefCell::new(Account {
-            bag,
-            house,
-            bank,
-            loaded: false,
-            replies,
-        }));
+        let mut loaded = false;
         let publisher = events.clone();
         let loader = FakeLoader::new(move |callback, args| {
-            let mut account = state.borrow_mut();
             let find = |items: &[(f64, &str)], selector: &Value| {
                 items
                     .iter()
@@ -237,23 +218,19 @@ mod tests {
             };
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "bank.isLoaded" => Value::Bool(account.loaded),
+                "bank.isLoaded" => Value::Bool(loaded),
                 "bank.loadItems" => {
-                    account.loaded = true;
+                    loaded = true;
                     Value::Null
                 }
-                "bank.getItems" => Value::List(
-                    account
-                        .bank
-                        .iter()
-                        .map(|(id, name)| row(*id, name))
-                        .collect(),
-                ),
-                "bank.getItem" => find(&account.bank, &args[0]),
-                "inventory.getItem" => find(&account.bag, &args[0]),
-                "house.getItem" => find(&account.house, &args[0]),
+                "bank.getItems" => {
+                    Value::List(bank.iter().map(|(id, name)| row(*id, name)).collect())
+                }
+                "bank.getItem" => find(&bank, &args[0]),
+                "inventory.getItem" => find(&bag, &args[0]),
+                "house.getItem" => find(&house, &args[0]),
                 "bank.deposit" | "bank.withdraw" | "bank.swap" => {
-                    for reply in std::mem::take(&mut account.replies) {
+                    for reply in std::mem::take(&mut replies) {
                         publisher.publish(&packet(reply));
                     }
                     Value::Bool(true)

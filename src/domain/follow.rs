@@ -437,7 +437,7 @@ pub(crate) mod tests {
         bridge::{Events, Value},
         domain::{
             roster::{PlayerPresence, Roster, Seat},
-            testing::{FakeLoader, readiness},
+            testing::{FakeLoader, readiness, text, value},
         },
     };
 
@@ -464,14 +464,7 @@ pub(crate) mod tests {
         }
 
         fn place(&self) -> PlayerPlace {
-            PlayerPlace {
-                server: self.server.into(),
-                map: self.map.into(),
-                room: Some(self.room),
-                house: None,
-                cell: self.cell.into(),
-                pad: "Left".into(),
-            }
+            place(self.server, self.map, Some(self.room), self.cell)
         }
     }
 
@@ -538,13 +531,6 @@ pub(crate) mod tests {
             username: "Follower".into(),
             place: world.online.then(|| world.me.place()),
             script: None,
-        }
-    }
-
-    fn text(value: &Value) -> String {
-        match value {
-            Value::String(text) => text.clone(),
-            other => panic!("expected text, got {other:?}"),
         }
     }
 
@@ -637,23 +623,10 @@ pub(crate) mod tests {
                         world.spawns += 1;
                         Value::Null
                     }
-                    "players.get" => {
-                        if world.me.room_of(&world.leader) {
-                            Value::Object(
-                                [
-                                    ("username", Value::String("leader".into())),
-                                    ("userId", Value::Number(2.0)),
-                                    ("cell", Value::String(world.leader.cell.into())),
-                                    ("pad", Value::String("Left".into())),
-                                ]
-                                .into_iter()
-                                .map(|(key, value)| (key.to_owned(), value))
-                                .collect(),
-                            )
-                        } else {
-                            Value::Null
-                        }
-                    }
+                    "players.get" if world.me.room_of(&world.leader) => value(json!({
+                        "username": "leader", "userId": 2, "cell": world.leader.cell, "pad": "Left"
+                    })),
+                    "players.get" => Value::Null,
                     "player.jump" if world.dead => Value::Null,
                     "player.jump" => {
                         let cell = text(&args[0]);
@@ -766,6 +739,19 @@ pub(crate) mod tests {
             tab: RefCell::new(None),
             logins: Rc::new(Logins::default()),
         }
+    }
+
+    fn leader_on_yorumi() -> Scene {
+        let scene = scene(
+            at("battleon", 1, "Enter"),
+            Spot {
+                server: "Yorumi",
+                ..at("yulgar", 5, "Enter")
+            },
+        );
+        scene.logins.connected(&*scene.loader);
+        scene.open_leader_tab();
+        scene
     }
 
     pub(crate) struct Following {
@@ -1175,15 +1161,7 @@ pub(crate) mod tests {
     async fn a_switch_is_a_move_that_fights_stand_down_for() {
         LocalSet::new()
             .run_until(async {
-                let scene = scene(
-                    at("battleon", 1, "Enter"),
-                    Spot {
-                        server: "Yorumi",
-                        ..at("yulgar", 5, "Enter")
-                    },
-                );
-                scene.logins.connected(&*scene.loader);
-                scene.open_leader_tab();
+                let scene = leader_on_yorumi();
                 scene.world.borrow_mut().connect = Some("Server is full.");
                 let calm = scene.loader.moves().calm().await;
                 let _following = scene.follow();
@@ -1200,17 +1178,10 @@ pub(crate) mod tests {
         static GATE: auth::LoginGate = auth::LoginGate::new();
         LocalSet::new()
             .run_until(async {
-                let mut scene = scene(
-                    at("battleon", 1, "Enter"),
-                    Spot {
-                        server: "Yorumi",
-                        ..at("yulgar", 5, "Enter")
-                    },
-                );
+                let mut scene = leader_on_yorumi();
                 scene.logins = Rc::new(Logins::gated(&GATE));
                 scene.logins.reserve_slot();
                 scene.logins.connected(&*scene.loader);
-                scene.open_leader_tab();
                 let following = scene.follow();
                 settle().await;
                 assert!(scene.loader.moves().moving());
@@ -1226,15 +1197,7 @@ pub(crate) mod tests {
     async fn stopping_mid_switch_connects_without_following_into_the_next_map() {
         LocalSet::new()
             .run_until(async {
-                let scene = scene(
-                    at("battleon", 1, "Enter"),
-                    Spot {
-                        server: "Yorumi",
-                        ..at("yulgar", 5, "Enter")
-                    },
-                );
-                scene.logins.connected(&*scene.loader);
-                scene.open_leader_tab();
+                let scene = leader_on_yorumi();
                 scene.world.borrow_mut().login_takes = Duration::from_secs(8);
                 let following = scene.follow();
                 settle().await;
@@ -1351,15 +1314,7 @@ pub(crate) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_game_error_during_a_switch_ends_the_follow() {
-        let scene = scene(
-            at("battleon", 1, "Enter"),
-            Spot {
-                server: "Yorumi",
-                ..at("yulgar", 5, "Enter")
-            },
-        );
-        scene.logins.connected(&*scene.loader);
-        scene.open_leader_tab();
+        let scene = leader_on_yorumi();
         scene.world.borrow_mut().login_throws = true;
         let subscribe = |wants| scene.events.subscribe(wants);
         let mut follow = Follow::new("Leader", "Follower", subscribe);
@@ -1395,15 +1350,7 @@ pub(crate) mod tests {
     async fn a_refused_switch_is_reported_and_finished_later_without_another_logout() {
         LocalSet::new()
             .run_until(async {
-                let scene = scene(
-                    at("battleon", 1, "Enter"),
-                    Spot {
-                        server: "Yorumi",
-                        ..at("yulgar", 5, "Enter")
-                    },
-                );
-                scene.logins.connected(&*scene.loader);
-                scene.open_leader_tab();
+                let scene = leader_on_yorumi();
                 scene.world.borrow_mut().connect = Some("Server is full.");
                 let following = scene.follow();
                 settle().await;
@@ -1430,29 +1377,25 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_refused_switch_waits_out_its_backoff_once_the_tab_is_back_on_its_old_server() {
+    async fn a_disconnect_during_a_refused_switchs_backoff_does_not_end_it() {
         LocalSet::new()
             .run_until(async {
-                let yorumi = Spot {
-                    server: "Yorumi",
-                    ..at("yulgar", 5, "Enter")
-                };
-                let scene = scene(at("battleon", 1, "Enter"), yorumi);
-                scene.logins.connected(&*scene.loader);
-                scene.open_leader_tab();
+                let scene = leader_on_yorumi();
                 scene.world.borrow_mut().connect = Some("Server is full.");
                 let following = scene.follow();
                 sleep(Duration::from_secs(20)).await;
                 scene.moves();
 
-                {
-                    let mut world = scene.world.borrow_mut();
-                    world.online = true;
-                    world.selection = None;
+                for online in [true, false, true] {
+                    {
+                        let mut world = scene.world.borrow_mut();
+                        world.online = online;
+                        world.selection = None;
+                    }
+                    scene.publish_me();
+                    settle().await;
                 }
-                scene.events.publish(&moved_to("battleon"));
-                scene.publish_me();
-                settle().await;
+                let yorumi = scene.world.borrow().leader;
                 scene.leader_to(Spot {
                     cell: "r2",
                     ..yorumi
@@ -1468,53 +1411,10 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_disconnect_during_a_refused_switchs_backoff_does_not_end_it() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(
-                    at("battleon", 1, "Enter"),
-                    Spot {
-                        server: "Yorumi",
-                        ..at("yulgar", 5, "Enter")
-                    },
-                );
-                scene.logins.connected(&*scene.loader);
-                scene.open_leader_tab();
-                scene.world.borrow_mut().connect = Some("Server is full.");
-                let _following = scene.follow();
-                sleep(Duration::from_secs(20)).await;
-                scene.moves();
-
-                for online in [true, false, true] {
-                    {
-                        let mut world = scene.world.borrow_mut();
-                        world.online = online;
-                        world.selection = None;
-                    }
-                    scene.publish_me();
-                    settle().await;
-                }
-                assert_eq!(scene.moves(), Vec::<String>::new());
-
-                sleep(Duration::from_secs(15)).await;
-                assert_eq!(scene.moves()[..3], ["logout", "login", "connect Yorumi"]);
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_leader_that_changes_servers_during_a_refused_switch_is_followed_there() {
         LocalSet::new()
             .run_until(async {
-                let scene = scene(
-                    at("battleon", 1, "Enter"),
-                    Spot {
-                        server: "Yorumi",
-                        ..at("yulgar", 5, "Enter")
-                    },
-                );
-                scene.logins.connected(&*scene.loader);
-                scene.open_leader_tab();
+                let scene = leader_on_yorumi();
                 scene.world.borrow_mut().connect = Some("Server is full.");
                 let _following = scene.follow();
                 sleep(Duration::from_secs(20)).await;
@@ -1552,14 +1452,7 @@ pub(crate) mod tests {
     async fn a_switch_the_roster_has_not_caught_up_with_does_not_log_out_again() {
         LocalSet::new()
             .run_until(async {
-                let scene = scene(
-                    at("battleon", 1, "Enter"),
-                    Spot {
-                        server: "Yorumi",
-                        ..at("yulgar", 5, "Enter")
-                    },
-                );
-                scene.open_leader_tab();
+                let scene = leader_on_yorumi();
                 {
                     let mut world = scene.world.borrow_mut();
                     world.lag = true;
@@ -1631,13 +1524,8 @@ pub(crate) mod tests {
     async fn a_switch_left_unfinished_starts_over_once_the_tab_is_back_in_a_map() {
         LocalSet::new()
             .run_until(async {
-                let yorumi = Spot {
-                    server: "Yorumi",
-                    ..at("yulgar", 5, "Enter")
-                };
-                let scene = scene(at("battleon", 1, "Enter"), yorumi);
-                scene.logins.connected(&*scene.loader);
-                scene.open_leader_tab();
+                let scene = leader_on_yorumi();
+                let yorumi = scene.world.borrow().leader;
                 scene.world.borrow_mut().connect = Some("Server is full.");
                 let _following = scene.follow();
                 settle().await;

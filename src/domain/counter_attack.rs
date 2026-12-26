@@ -672,42 +672,34 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn sun_s_heat_on_you_holds_skills_while_it_is_on_for_at_most_thirty_seconds() {
-        let auras = |names: &[&str]| {
-            let names: Vec<String> = names.iter().map(|name| (*name).into()).collect();
+        let heat = |on: bool| {
             FakeLoader::new(move |callback, args| {
                 assert_eq!(callback, "player.hasAura");
                 assert_eq!(args, [Value::String("Sun's Heat".into())]);
-                Ok(Value::Bool(
-                    names
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case("Sun's Heat")),
-                ))
+                Ok(Value::Bool(on))
             })
         };
         let attacks = CounterAttacks::default();
-        assert_eq!(attacks.holds_skills(&auras(&["Focus"])), Ok(false));
-        assert_eq!(
-            attacks.holds_skills(&auras(&["Focus", "Sun's Heat"])),
-            Ok(true)
-        );
+        assert_eq!(attacks.holds_skills(&heat(false)), Ok(false));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(true));
         advance(LONGEST).await;
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(false));
-        assert_eq!(attacks.holds_skills(&auras(&[])), Ok(false));
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(true));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(false));
+        assert_eq!(attacks.holds_skills(&heat(false)), Ok(false));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(true));
         advance(Duration::from_secs(25)).await;
         assert_eq!(read(&aura("aura++", "p:1", "Sun's Heat")), []);
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(true));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(true));
         advance(Duration::from_secs(5)).await;
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(false));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(false));
         assert_eq!(read(&aura("aura-", "p:2", "Sun's Heat")), []);
         for signal in read(&aura("aura-", "p:1", "Sun's Heat")) {
             attacks.apply(signal);
         }
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(true));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(true));
         advance(LONGEST).await;
         attacks.apply(Signal::Reset);
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(true));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(true));
         attacks.set_enabled(false);
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(false));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(false));
     }
 }

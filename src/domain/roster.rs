@@ -248,21 +248,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-
-    fn status(username: &str, cell: &str) -> PlayerPresence {
-        PlayerPresence {
-            username: username.into(),
-            place: Some(PlayerPlace {
-                server: "Twilly".into(),
-                map: "battleon".into(),
-                room: Some(1234),
-                house: None,
-                cell: cell.into(),
-                pad: "Spawn".into(),
-            }),
-            script: None,
-        }
-    }
+    use crate::domain::testing::status;
 
     fn cell(listed: Option<ListedPlayer>) -> Option<String> {
         Some(listed?.status.place?.cell)

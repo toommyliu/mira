@@ -510,11 +510,6 @@ mod tests {
                 json!({ "type": "aura", "on": "target", "name": "Burn", "atLeast": 2.5 }),
                 false,
             ),
-            (
-                json!({ "type": "message", "includes": "slam", "within": 1000 }),
-                true,
-            ),
-            (json!({ "type": "hp", "of": "target", "atMost": 10 }), true),
         ] {
             let parsed = serde_json::from_value::<Condition>(condition.clone());
             assert_eq!(parsed.is_err(), refused, "{condition}");

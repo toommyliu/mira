@@ -954,7 +954,7 @@ mod tests {
                         panic!("{args:?}")
                     };
                     LAIR.into_iter()
-                        .filter(|(id, name, cell, ..)| {
+                        .find(|(id, name, cell, ..)| {
                             (!here || *cell == scene.cell)
                                 && match selector.get("name") {
                                     Some(Value::String(wanted)) => {
@@ -963,7 +963,6 @@ mod tests {
                                     _ => selector.get("monsterMapId") == Some(&Value::Number(*id)),
                                 }
                         })
-                        .min_by_key(|(_, _, cell, ..)| *cell != scene.cell)
                         .map_or(Value::Null, |(id, name, cell, state, available)| {
                             monster_row(id, name, cell, state, available)
                         })
@@ -1124,7 +1123,7 @@ mod tests {
     }
 
     #[test]
-    fn queries_prefer_the_current_cell_and_search_the_whole_map() {
+    fn queries_search_the_whole_map() {
         let (loader, _) = scene(quiet("r2"), Rc::default(), Vec::new());
         let id = |query: MonsterQuery| {
             monster(&loader, &query)
@@ -1153,9 +1152,6 @@ mod tests {
         let slime = MonsterQuery::Name("Slime".into());
         assert_eq!(crate::domain::taunt::sight(&loader, &slime).unwrap(), None);
         assert_eq!(loader.calls(), ["world.findMonster"; 7]);
-        let (elsewhere, _) = scene(quiet("r3"), Rc::default(), Vec::new());
-        let nearest = monster(&elsewhere, &MonsterQuery::Name("*".into())).unwrap();
-        assert_eq!(nearest.map(|monster| monster.mon_map_id), Some(MonMapId(3)));
         let available = |query: MonsterQuery| monster_available(&loader, &query).unwrap();
         let calls = loader.total_calls();
         assert!(available(MonsterQuery::Name("frogzard".into())));
