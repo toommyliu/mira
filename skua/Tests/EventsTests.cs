@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using CommunityToolkit.Mvvm.Messaging;
 using Mira.Skua.Bot;
@@ -41,6 +42,27 @@ public class EventsTests
         Assert.Equal(["battleon"], maps);
         Assert.Equal([4], kills);
         Assert.Equal(1, afk);
+    }
+
+    [Fact]
+    public void Player_death_matches_the_packet_key_in_any_culture()
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("tr-TR");
+            var bot = Offline.Bot(new Dictionary<string, JsonNode?> { ["flash.getGameObjectS:loginInfo.strUsername"] = "\"IceMage\"" });
+            var deaths = 0;
+            bot.Events.PlayerDeath += () => deaths++;
+
+            bot.EventSource.Extension(JObject.Parse("""{"params":{"type":"json","dataObj":{"cmd":"ct","p":{"icemage":{"intHP":0}}}}}"""));
+
+            Assert.Equal(1, deaths);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
     }
 
     [Fact]
