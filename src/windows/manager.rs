@@ -1438,9 +1438,9 @@ impl Manager {
         }
     }
 
-    fn start_beside(&mut self, conflicts: Conflicts, cx: &mut Context<Self>) {
+    fn start_free(&mut self, cx: &mut Context<Self>) {
         if let Some(Ask::Start { setup, .. }) = self.answer(cx) {
-            self.start_setup(setup, conflicts, cx);
+            self.start_setup(setup, Conflicts::Skip, cx);
         }
     }
 

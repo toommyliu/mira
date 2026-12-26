@@ -33,7 +33,7 @@ use crate::{
     fleet::view::FleetSnapshot,
     ruffle::net,
     schedules, script_inputs, settings,
-    tabs::{script_catalog, setup::Conflicts},
+    tabs::script_catalog,
     windows::{
         capitalized,
         client::{
@@ -771,13 +771,6 @@ impl Manager {
                 .on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
                 .into_any_element()
         };
-        let beside = |id: &'static str, label: &'static str, conflicts: Conflicts| {
-            Button::new(id, label)
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.start_beside(conflicts.clone(), cx)),
-                )
-                .into_any_element()
-        };
         let shown = |id: &AccountId, name: &str| {
             redacted::account_name(id, name.to_owned(), cx).to_string()
         };
@@ -807,13 +800,10 @@ impl Manager {
                     .is_some_and(|setup| setup.members.len() > names.len());
                 let mut choices = vec![cancel()];
                 if some_free {
-                    choices.push(beside("confirm-skip", "Skip busy", Conflicts::Skip));
+                    let skip = Button::new("confirm-skip", "Skip busy")
+                        .on_click(cx.listener(|this, _, _, cx| this.start_free(cx)));
+                    choices.push(skip.into_any_element());
                 }
-                choices.push(beside(
-                    "confirm-enqueue",
-                    "Add to queue",
-                    Conflicts::Enqueue,
-                ));
                 choices.push(button);
                 (
                     format!("Start {}?", redacted::setup(*setup, name.clone(), cx)),

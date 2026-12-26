@@ -476,19 +476,16 @@ impl Manager {
             Button::new("stop-setup", "Stop")
                 .on_click(cx.listener(|this, _, _, cx| this.stop_setup(cx)))
         });
-        let this = cx.weak_entity();
-        let start = |key: &'static str, label: &'static str, conflicts: Conflicts| {
-            let this = this.clone();
-            Button::new(key, label)
-                .disabled(missing.is_some())
-                .when_some(missing, Button::tooltip)
-                .on_click(move |event, _, cx| {
-                    if event.click_count() == 1 {
-                        let conflicts = conflicts.clone();
-                        let _ = this.update(cx, |this, cx| this.start_setup(id, conflicts, cx));
-                    }
-                })
-        };
+        let start = Button::new("start-setup", "Start")
+            .variant(Variant::Primary)
+            .disabled(missing.is_some())
+            .when_some(missing, Button::tooltip)
+            .when(missing.is_none(), |start| start.shortcut("⌘⏎"))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 1 {
+                    this.start_setup(id, Conflicts::Ask, cx)
+                }
+            }));
         [
             Some(
                 Button::new("edit-setup", "Edit")
@@ -500,12 +497,7 @@ impl Manager {
                     ),
             ),
             stop,
-            Some(start("queue-setup", "Add to queue", Conflicts::Enqueue)),
-            Some(
-                start("start-setup", "Start", Conflicts::Ask)
-                    .variant(Variant::Primary)
-                    .when(missing.is_none(), |start| start.shortcut("⌘⏎")),
-            ),
+            Some(start),
         ]
         .into_iter()
         .flatten()

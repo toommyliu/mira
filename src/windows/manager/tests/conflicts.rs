@@ -149,10 +149,9 @@ fn a_manual_run_matches_effective_inputs_and_asks_before_replacing_different_val
 }
 
 #[test]
-fn a_start_that_finds_a_busy_account_can_replace_wait_behind_or_leave_its_script() {
+fn a_start_that_finds_a_busy_account_can_replace_or_leave_its_script() {
     for (conflicts, held) in [
         (Conflicts::Replace, [true, true]),
-        (Conflicts::Enqueue, [true, true]),
         (Conflicts::Skip, [false, true]),
     ] {
         let mut app = gpui::TestAppContext::single();
@@ -187,7 +186,7 @@ fn a_start_that_finds_a_busy_account_can_replace_wait_behind_or_leave_its_script
         cx.update(|_, cx| {
             manager.update(cx, |manager, cx| match &conflicts {
                 Conflicts::Replace => manager.confirm(cx),
-                _ => manager.start_beside(conflicts.clone(), cx),
+                _ => manager.start_free(cx),
             })
         });
         cx.run_until_parked();
@@ -504,7 +503,7 @@ fn a_start_that_finds_busy_accounts_can_be_cancelled(cx: &mut gpui::TestAppConte
         cx.run_until_parked();
         assert_eq!(busy_in_prompt(&manager, cx).unwrap(), names);
         let screen = accessibility_tree(cx).to_string();
-        for action in ["Cancel", "Add to queue", "Replace"] {
+        for action in ["Cancel", "Replace"] {
             assert!(screen.contains(action), "{action}");
         }
         assert_eq!(screen.contains("Skip busy"), some_free);
