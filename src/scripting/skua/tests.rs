@@ -941,6 +941,7 @@ async fn client_only_jumps_guard_the_landing_even_without_a_move_packet() {
 struct Room {
     cell: String,
     loading: bool,
+    reloading: bool,
     ignores_goto: bool,
     target: Option<f64>,
     fired: usize,
@@ -956,7 +957,8 @@ fn room_with_a_frogzard(room: &Rc<RefCell<Room>>, events: &Rc<Events>) -> Rc<Fak
     Rc::new(FakeLoader::new(move |callback, args| {
         let mut room = room.borrow_mut();
         Ok(match (callback, args) {
-            ("player.getReadiness", _) => Flash::Number(3.0),
+            ("player.getReadiness", _) => Flash::Number(if room.reloading { 1.0 } else { 3.0 }),
+            ("auth.isLoggedIn", _) => Flash::Bool(true),
             ("world.getCells", _) => Flash::List(vec!["Enter".into(), "r2".into()]),
             ("flash.isNull", _) => Flash::Bool(false),
             ("world.isCellReady", [Flash::String(cell), ..]) => {
@@ -997,6 +999,22 @@ fn room_with_a_frogzard(room: &Rc<RefCell<Room>>, events: &Rc<Events>) -> Rc<Fak
                     (room.loading, room.target) = (true, None);
                     send(&format!("%xt%zm%cmd%1%goto%{name}%"));
                 }
+                Flash::Null
+            }
+            ("flash.callGameFunction0", [Flash::String(path)])
+                if path == "world.reloadCurrentMap" =>
+            {
+                (room.reloading, room.loading, room.target) = (true, true, None);
+                Flash::Null
+            }
+            ("flash.callGameFunction", [Flash::String(path), Flash::String(packet)])
+                if path == "sfc.sendString" =>
+            {
+                if let Some(cell) = packet.strip_prefix("%xt%zm%moveToCell%1%") {
+                    room.cell = cell.split('%').next().unwrap_or_default().into();
+                    (room.loading, room.target) = (true, None);
+                }
+                send(packet);
                 Flash::Null
             }
             (other, args) => panic!("unexpected call {other} {args:?}"),
@@ -1188,6 +1206,24 @@ async fn a_skua_goto_the_game_ignores_or_refuses_holds_fire_no_longer() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn auto_attack_holds_its_fire_while_a_skua_map_reload_lands() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let fighting = Fighting::start().await;
+            let reload = Request::Call {
+                function: "flash.callGameFunction0".into(),
+                args: vec![json!("world.reloadCurrentMap")],
+            };
+            assert_eq!(fighting.skua(reload).await, Ok(Json::Null));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fighting.room.borrow_mut().reloading = false;
+            fighting.game_sends("%xt%zm%moveToCell%1%Enter%Spawn%");
+            fighting.holds_fire_until_the_cell_is_ready().await;
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn auto_attack_pauses_again_for_a_second_move_in_the_same_cell() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -1199,6 +1235,21 @@ async fn auto_attack_pauses_again_for_a_second_move_in_the_same_cell() {
                 (room.loading, room.target) = (true, None);
             }
             fighting.game_sends("%xt%zm%moveToCell%1%r2%Left%");
+            fighting.holds_fire_until_the_cell_is_ready().await;
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_attack_holds_its_fire_while_a_move_sent_as_a_raw_packet_lands() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let fighting = Fighting::start().await;
+            let sent = crate::domain::packets::send_to_server(
+                &fighting.loader,
+                "%xt%zm%moveToCell%1%r2%Left%",
+            );
+            assert_eq!(sent, Ok(true));
             fighting.holds_fire_until_the_cell_is_ready().await;
         })
         .await;
