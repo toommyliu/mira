@@ -94,17 +94,39 @@ fn pointer(
     }
 }
 
+fn snapshot_client(
+    folder: &Path,
+    name: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Client> {
+    let client = scripts_client(folder, cx);
+    if let Some(name) = name {
+        let view = cx.new(|cx| {
+            let mut view = PlayerView::detached(window, cx);
+            view.bar.identified(Some(crate::domain::player::Identity {
+                name: name.into(),
+                guild: None,
+                level: None,
+                class: None,
+            }));
+            view
+        });
+        client.update(cx, |client, cx| client.hold(view, window, cx));
+    }
+    client
+}
+
 fn snapshot_window_with(
     name: &str,
     size: (f32, f32),
-    tab: &'static str,
+    tab: impl Into<Option<&'static str>>,
     files: &[(&str, &str)],
     setup: fn(&mut ScriptsWindow),
     interact: impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle),
 ) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-scripts-{:x}", u64::from_ne_bytes(random)));
+    let tab = tab.into();
+    let temp = crate::test_support::scratch("scripts");
     for (file, contents) in files {
         let path = temp.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -122,7 +144,7 @@ fn snapshot_window_with(
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
         cx.new(|cx| {
-            let client = scripts_client(&temp, cx);
+            let client = snapshot_client(&temp, tab, window, cx);
             let mut scripts = ScriptsWindow::new(
                 client,
                 temp.join("scripts"),
@@ -131,10 +153,6 @@ fn snapshot_window_with(
                 window,
                 cx,
             );
-            scripts.shown = Some(ShownTab::fake(
-                tab,
-                crate::automation::settings::Automation::default(),
-            ));
             setup(&mut scripts);
             scripts
         })

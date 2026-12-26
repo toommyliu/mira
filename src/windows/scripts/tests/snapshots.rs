@@ -270,7 +270,7 @@ fn snapshot_options() {
 fn snapshot_window(
     name: &str,
     size: (f32, f32),
-    tab: &'static str,
+    tab: impl Into<Option<&'static str>>,
     files: &[(&str, &str)],
     setup: fn(&mut ScriptsWindow),
 ) {
@@ -654,31 +654,22 @@ fn snapshot_skua_input_recovery() {
             SKUA,
             |_| {},
             move |cx, window| {
-                cx.update_window(window, |root, window, cx| {
-                    let scripts = root.downcast::<ScriptsWindow>().unwrap();
-                    let client = scripts.read(cx).client.clone();
-                    let tab = cx.new(|cx| PlayerView::detached(window, cx));
-                    client.update(cx, |client, cx| client.hold(tab, window, cx));
-                    scripts.update(cx, |scripts, cx| {
-                        scripts.show(cx);
-                        let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
-                        scripts.skua_options.insert(
-                            path.clone(),
-                            if unread {
-                                unread_options(&path)
-                            } else {
-                                count_options(&path)
-                            },
-                        );
-                        scripts.edit_queue(cx, |queue| {
-                            let id = queue.add(path, Values::new());
-                            queue.set_values(id, None);
-                        });
-                        scripts.set_page(Page::Queue, cx);
+                update_scripts(cx, window, |scripts, cx| {
+                    let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
+                    scripts.skua_options.insert(
+                        path.clone(),
+                        if unread {
+                            unread_options(&path)
+                        } else {
+                            count_options(&path)
+                        },
+                    );
+                    scripts.edit_queue(cx, |queue| {
+                        let id = queue.add(path, Values::new());
+                        queue.set_values(id, None);
                     });
-                })
-                .unwrap();
-                cx.run_until_parked();
+                    scripts.set_page(Page::Queue, cx);
+                });
             },
         );
     }
@@ -1050,18 +1041,14 @@ fn snapshot_log() {
 
 #[test]
 fn snapshot_empty_pages() {
-    let pages: [(&str, &[(&str, &str)], fn(&mut ScriptsWindow)); 3] = [
-        ("scripts-empty-min", &[], |_| {}),
-        ("scripts-queue-min", NESTED, |scripts| {
-            scripts.page = Page::Queue
-        }),
-        ("scripts-log-no-tab-min", NESTED, |scripts| {
-            scripts.page = Page::Log
-        }),
-    ];
-    for (name, files, setup) in pages {
-        snapshot_window(name, (MIN_WIDTH, MIN_HEIGHT), "Alt 1", files, setup);
-    }
+    let size = (MIN_WIDTH, MIN_HEIGHT);
+    snapshot_window("scripts-empty-min", size, "Alt 1", &[], |_| {});
+    snapshot_window("scripts-queue-min", size, "Alt 1", NESTED, |scripts| {
+        scripts.page = Page::Queue;
+    });
+    snapshot_window("scripts-log-no-tab-min", size, None, NESTED, |scripts| {
+        scripts.page = Page::Log;
+    });
 }
 
 const LONG_ERROR: &str = "Couldn't find Ultra Avatar Tyndarius in r4 of ultratyndarius after 30 seconds. Check that the cell matches the map and that the monster spawns while you're in the room.
@@ -1297,7 +1284,7 @@ fn snapshot_queue() {
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
             let scripts = cx.new(|cx| {
-                let client = scripts_client(&temp, cx);
+                let client = snapshot_client(&temp, skua.then_some("Alt 1"), window, cx);
                 ScriptsWindow::new(
                     client,
                     temp.join("scripts"),
@@ -1307,16 +1294,13 @@ fn snapshot_queue() {
                     cx,
                 )
             });
-            if skua {
+            if skua && !entries[selected].waiting() {
                 scripts.update(cx, |scripts, _| {
-                    scripts.shown = Some(ShownTab::fake("Alt 1", Default::default()));
-                    if !entries[selected].waiting() {
-                        let script = &entries[selected].script;
-                        scripts.skua_options.insert(
-                            script.clone(),
-                            skua_field(script, "Items", InputKind::Boolean { default: true }),
-                        );
-                    }
+                    let script = &entries[selected].script;
+                    scripts.skua_options.insert(
+                        script.clone(),
+                        skua_field(script, "Items", InputKind::Boolean { default: true }),
+                    );
                 });
             }
             let entries = entries.clone();
