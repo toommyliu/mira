@@ -1532,6 +1532,21 @@ export default function* () {
     }
 
     #[gpui::test]
+    fn loading_a_script_only_asks_for_inputs_the_user_can_fill(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = tab(cx);
+        let load = |file: &str, source, cx: &mut gpui::VisualTestContext| {
+            let path = folder.join(file);
+            std::fs::write(&path, source).unwrap();
+            tab.update(cx, |tab, cx| tab.load_script(path, false, cx));
+            cx.run_until_parked();
+            tab.read_with(cx, |tab, cx| tab.asking_inputs(cx))
+        };
+        assert!(!load("broken.ts", "export const inputs = {", cx));
+        assert!(load("hunt.ts", KILLS, cx));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     fn starting_a_loaded_file_again_asks_once_its_saved_inputs_no_longer_resolve(
         cx: &mut gpui::TestAppContext,
     ) {
