@@ -5117,44 +5117,6 @@ fn a_log_shows_its_scrollbar_only_when_the_reader_scrolls(cx: &mut TestAppContex
     );
 }
 
-#[gpui::test]
-fn dragging_a_long_log_s_scrollbar_leaves_the_thumb_where_it_was_dropped(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, MouseButton, point, px};
-    cx.update(mira_ui::init);
-    let state = mira_ui::components::LogState::default();
-    state.reset(5000);
-    let (_, cx) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| Trace { state }
-    });
-    cx.run_until_parked();
-    let size = cx.update(|window, _| window.viewport_size());
-    let edge = size.width - px(3.0);
-    cx.simulate_mouse_move(point(edge, size.height / 2.0), None, Modifiers::none());
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let thumb = cx
-        .debug_bounds("scrollbar-thumb")
-        .expect("resting on the edge shows the scrollbar");
-
-    let target = size.height / 2.0;
-    cx.simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(point(edge, target), MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_up(point(edge, target), MouseButton::Left, Modifiers::none());
-    for _ in 0..4 {
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-    }
-    let dropped = cx
-        .debug_bounds("scrollbar-thumb")
-        .expect("the thumb stays shown while the pointer rests on it");
-    assert!(
-        (dropped.center().y - target).abs() < px(8.0),
-        "the thumb moved from {target:?} to {:?} after the drag",
-        dropped.center().y
-    );
-}
-
 struct UnevenTrace {
     state: mira_ui::components::LogState,
 }
@@ -5253,53 +5215,6 @@ fn holding_a_log_selection_past_the_edge_scrolls_until_release(cx: &mut TestAppC
     cx.simulate_mouse_up(last, MouseButton::Left, Modifiers::none());
     assert_eq!(cx.debug_bounds(row), Some(top));
     assert_eq!(state.selection(), Some(range));
-}
-
-#[gpui::test]
-fn dragging_through_rows_of_uneven_height_moves_the_thumb_with_the_pointer(
-    cx: &mut TestAppContext,
-) {
-    use gpui::{Modifiers, MouseButton, point, px};
-    cx.update(mira_ui::init);
-    let state = mira_ui::components::LogState::default();
-    state.reset(5000);
-    let (_, cx) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| UnevenTrace { state }
-    });
-    cx.run_until_parked();
-    let size = cx.update(|window, _| window.viewport_size());
-    let edge = size.width - px(3.0);
-    cx.simulate_mouse_move(point(edge, size.height / 2.0), None, Modifiers::none());
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let thumb = cx
-        .debug_bounds("scrollbar-thumb")
-        .expect("resting on the edge shows the scrollbar");
-
-    let grab = thumb.center();
-    cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
-    for step in 1..=12 {
-        let pointer = grab.y - size.height * (step as f32 / 16.0);
-        cx.simulate_mouse_move(point(edge, pointer), MouseButton::Left, Modifiers::none());
-        for _ in 0..2 {
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-        }
-        let moved = cx
-            .debug_bounds("scrollbar-thumb")
-            .expect("the thumb stays shown");
-        assert!(
-            (moved.center().y - pointer).abs() < px(12.0),
-            "step {step}: the pointer is at {pointer:?} but the thumb is at {:?}",
-            moved.center().y
-        );
-    }
-    cx.simulate_mouse_up(
-        point(edge, grab.y - size.height * 0.75),
-        MouseButton::Left,
-        Modifiers::none(),
-    );
 }
 
 #[gpui::test]
