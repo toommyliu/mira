@@ -122,13 +122,11 @@ public class ScriptInfoTests
     {
         const string variable = "MIRA_SKUA_DIR";
         var previous = Environment.GetEnvironmentVariable(variable);
-        var root = Directory.CreateTempSubdirectory("mira-skua-catalog-");
-        var context = new RunContext("catalog", null);
+        using var home = new ScriptHome();
         try
         {
-            Environment.SetEnvironmentVariable(variable, root.FullName);
-            var scripts = root.CreateSubdirectory("Scripts").FullName;
-            File.WriteAllText(Path.Combine(scripts, "Catalog.cs"), $$"""
+            Environment.SetEnvironmentVariable(variable, home.Root.FullName);
+            home.Write("Catalog.cs", $$"""
                 using Skua.Core.Models.GitHub;
                 public class Catalog
                 {
@@ -138,17 +136,13 @@ public class ScriptInfoTests
                     }
                 }
                 """);
-            var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Catalog.cs");
-            var start = new Start(1, compiled["assembly"]!.ToString(), null, "Catalog", "Catalog.cs", "{}"u8.ToArray());
             var game = new Offline();
-            Assert.Equal(Outcome.Completed, context.Runner().Run(start, game));
+            Assert.Equal(Outcome.Completed, ScriptHome.Run(home.Start("Catalog.cs"), game));
             return game.Logs.Select(log => log.Text).ToArray();
         }
         finally
         {
-            context.Unload();
             Environment.SetEnvironmentVariable(variable, previous);
-            root.Delete(recursive: true);
         }
     }
 }

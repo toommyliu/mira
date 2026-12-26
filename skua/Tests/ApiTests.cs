@@ -120,11 +120,10 @@ public class ScriptFilesTests
     {
         const string variable = "MIRA_SKUA_DIR";
         var previous = Environment.GetEnvironmentVariable(variable);
-        var root = Directory.CreateTempSubdirectory("mira-skua-files-");
+        using var folder = new ScriptHome();
         try
         {
-            var local = Directory.CreateDirectory(Path.Combine(root.FullName, "local")).FullName;
-            File.WriteAllText(Path.Combine(local, "Paths.cs"), """
+            folder.Write("Paths.cs", """
                 using Skua.Core.Models.GitHub;
 
                 public class Paths
@@ -142,23 +141,14 @@ public class ScriptFilesTests
                     }
                 }
                 """);
-            Environment.SetEnvironmentVariable(variable, local);
-            var compiled = Compiler.Compile(local, Path.Combine(root.FullName, "cache"), "Paths.cs");
-            Assert.Equal(local, compiled["options"]!["fields"]![0]!["default"]!.ToString());
+            Environment.SetEnvironmentVariable(variable, folder.Scripts);
+            var start = folder.Start("Paths.cs", out var compiled);
+            Assert.Equal(folder.Scripts, compiled["options"]!["fields"]![0]!["default"]!.ToString());
 
-            var home = Path.Combine(root.FullName, "Mira home");
+            var home = Path.Combine(folder.Root.FullName, "Mira home");
             Environment.SetEnvironmentVariable(variable, home);
-            var start = new Start(1, compiled["assembly"]!.ToString(), null, "Paths", "Paths.cs", "{}"u8.ToArray());
             var game = new Offline();
-            var context = new RunContext("paths", null);
-            try
-            {
-                Assert.Equal(Outcome.Completed, context.Runner().Run(start, game));
-            }
-            finally
-            {
-                context.Unload();
-            }
+            Assert.Equal(Outcome.Completed, ScriptHome.Run(start, game));
 
             Assert.Contains(game.Logs, log => log.Text ==
                 $"{home}/options|{home}/QuestData.json|{home}/Scripts/Local.cs|{home}/Scripts/Skills/AdvancedSkills.json|{home}/Scripts/JunkItems.json");
@@ -167,7 +157,6 @@ public class ScriptFilesTests
         finally
         {
             Environment.SetEnvironmentVariable(variable, previous);
-            root.Delete(recursive: true);
         }
     }
 }
