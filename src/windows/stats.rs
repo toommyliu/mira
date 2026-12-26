@@ -1,9 +1,8 @@
 use gpui::{
-    Anchor, App, Bounds, DispatchPhase, Div, Entity, Hitbox, HitboxBehavior,
+    AvailableSpace, Bounds, DispatchPhase, Div, Entity, Hitbox, HitboxBehavior,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, PathBuilder, Pixels, Point, Size, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, anchored, canvas, div, fill, point, px,
-    size,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, fill, point, px, size,
 };
 use mira_ui::Theme;
 
@@ -30,39 +29,40 @@ pub(super) fn overlay(
     this: Entity<super::PlayerView>,
     theme: &Theme,
 ) -> impl IntoElement + use<> {
-    let (anchor, position) = placement.position.map_or_else(
-        || {
-            (
-                Anchor::TopRight,
-                point(area.right() - MARGIN, area.top() + MARGIN),
-            )
+    let position = placement.position.unwrap_or_else(|| area.top_right());
+    let mut panel = panel(report, area.size, theme).into_any_element();
+    canvas(
+        move |_, window, cx| {
+            let size = panel.layout_as_root(
+                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                window,
+                cx,
+            );
+            if size.width > area.size.width || size.height > area.size.height {
+                return None;
+            }
+            let origin = clamp_position(position, size, area);
+            panel.prepaint_at(origin, window, cx);
+            let hitbox =
+                window.insert_hitbox(Bounds::new(origin, size), HitboxBehavior::BlockMouse);
+            Some((panel, hitbox))
         },
-        |position| (Anchor::TopLeft, position),
-    );
-    let panel = panel(report, area.size, theme).child(
-        canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::BlockMouse),
-            move |_, hitbox, window, cx| paint_drag(this.clone(), hitbox, window, cx),
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full(),
-    );
-    anchored()
-        .anchor(anchor)
-        .position(position)
-        .snap_to_window_with_margin(gpui::Edges {
-            top: area.top() + MARGIN,
-            ..gpui::Edges::all(MARGIN)
-        })
-        .child(panel)
+        move |_, visible, window, cx| {
+            if let Some((mut panel, hitbox)) = visible {
+                panel.paint(window, cx);
+                paint_drag(this, hitbox, window);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 fn panel(report: Report, area: Size<Pixels>, theme: &Theme) -> Stateful<Div> {
     let typography = theme.typography;
     let face = div()
         .id("player-stats")
+        .debug_selector(|| "player-stats".into())
         .role(gpui::Role::Group)
         .relative()
         .occlude()
@@ -169,7 +169,7 @@ fn timing(timing: Option<Timing>) -> String {
     )
 }
 
-fn paint_drag(this: Entity<super::PlayerView>, hitbox: Hitbox, window: &mut Window, _: &mut App) {
+fn paint_drag(this: Entity<super::PlayerView>, hitbox: Hitbox, window: &mut Window) {
     let down = this.clone();
     let down_hitbox = hitbox.clone();
     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -223,12 +223,15 @@ fn clamp_position(
     panel: Size<Pixels>,
     area: Bounds<Pixels>,
 ) -> Point<Pixels> {
-    let min = area.origin + point(MARGIN, MARGIN);
-    let max = point(
-        (area.right() - panel.width - MARGIN).max(min.x),
-        (area.bottom() - panel.height - MARGIN).max(min.y),
-    );
-    point(origin.x.clamp(min.x, max.x), origin.y.clamp(min.y, max.y))
+    let fit = |at: Pixels, start: Pixels, remaining: Pixels| {
+        let room = remaining.max(Pixels::ZERO);
+        let inset = MARGIN.min(room / 2.0);
+        at.clamp(start + inset, start + room - inset)
+    };
+    point(
+        fit(origin.x, area.left(), area.size.width - panel.width),
+        fit(origin.y, area.top(), area.size.height - panel.height),
+    )
 }
 
 #[cfg(test)]
@@ -268,6 +271,48 @@ mod tests {
     #[test]
     fn snapshot_stats_in_a_grid_tile() {
         snapshot_tile("player-stats-grid-tile", size(px(460.0), px(264.0)));
+    }
+
+    #[gpui::test]
+    fn a_dragged_panel_stays_in_its_tile_after_resizing(cx: &mut gpui::TestAppContext) {
+        cx.update(mira_ui::init);
+        let full = size(px(960.0), px(550.0));
+        let (player, cx) = cx.add_window_view(|window, cx| {
+            let mut player = super::super::PlayerView::detached(window, cx);
+            player.tiled = true;
+            player.selected = true;
+            player.player_bounds = Bounds::new(Point::default(), full);
+            player.stats = Some(Report::sample());
+            player
+        });
+        cx.simulate_resize(full);
+        cx.run_until_parked();
+        let start = cx.debug_bounds("player-stats").unwrap().center();
+        let end = point(start.x, px(510.0));
+        cx.simulate_mouse_move(start, None, Default::default());
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("player-stats").unwrap().top() > px(275.0));
+        let resize = |area, cx: &mut gpui::VisualTestContext| {
+            player.update(cx, |player, cx| {
+                player.player_bounds = area;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let tile = Bounds::new(point(px(40.0), px(32.0)), size(px(460.0), px(264.0)));
+        resize(tile, cx);
+        let bounds = cx.debug_bounds("player-stats").unwrap();
+        assert!(
+            tile.contains(&bounds.origin) && tile.contains(&bounds.bottom_right()),
+            "{bounds:?} outside {tile:?}"
+        );
+        resize(Bounds::new(tile.origin, size(px(60.0), px(64.0))), cx);
+        assert!(cx.debug_bounds("player-stats").is_none());
+        resize(Bounds::new(tile.origin, bounds.size), cx);
+        assert_eq!(cx.debug_bounds("player-stats").unwrap().origin, tile.origin);
     }
 
     #[test]
