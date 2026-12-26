@@ -496,6 +496,24 @@ async fn each_tool_window_opens_from_its_saved_shortcut_and_closes_with_its_clie
 }
 
 #[gpui::test]
+async fn a_new_client_focuses_its_first_game(cx: &mut gpui::TestAppContext) {
+    let folder = init_tool_windows(cx);
+    let game = cx
+        .update(|cx| {
+            cx.default_global::<TabRegistry>().detached = true;
+            Client::open(Home::Shared, true, Attention::Front, cx)
+        })
+        .await
+        .unwrap();
+    game.update(cx, |client, window, cx| {
+        let player = &client.sessions[client.active].view;
+        assert!(player.focus_handle(cx).is_focused(window));
+    })
+    .unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
 fn only_a_window_opened_in_front_appears_and_takes_focus(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         mira_ui::init(cx);

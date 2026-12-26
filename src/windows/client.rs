@@ -550,7 +550,9 @@ impl Client {
                 weak.update(cx, |client, cx| client.may_close_window(window, cx))
                     .unwrap_or(true)
             });
-            window.focus(&view.read(cx).focus_handle(cx), cx);
+            if window.focused(cx).is_none() {
+                window.focus(&view.read(cx).focus_handle(cx), cx);
+            }
             view
         })
     }
@@ -1358,28 +1360,21 @@ impl Client {
                 }
             },
         };
-        let mut font = window.text_style().font();
-        font.weight = gpui::FontWeight::MEDIUM;
+        let theme = cx.theme();
         let widest = status
             .states
             .iter()
             .map(|state| {
-                let run = gpui::TextRun {
-                    len: state.len(),
-                    font: font.clone(),
-                    color: gpui::Hsla::default(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                window
-                    .text_system()
-                    .shape_line(state.clone(), typography.body, &[run], None)
-                    .width
+                super::text_width(
+                    state,
+                    typography.body,
+                    gpui::FontWeight::MEDIUM,
+                    window,
+                    theme,
+                )
             })
             .fold(Pixels::ZERO, Pixels::max);
         let text = status.states[usize::from(status.on)].clone();
-        let theme = cx.theme();
         let pill = div()
             .id("hotkey-status")
             .debug_selector(|| "hotkey-status".into())
