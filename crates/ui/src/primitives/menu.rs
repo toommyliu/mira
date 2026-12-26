@@ -1420,7 +1420,11 @@ enum Away {
 fn away(handle: &ScrollHandle, index: usize) -> Option<Away> {
     let viewport = handle.bounds();
     let row = handle.bounds_for_item(index)?;
-    let offset = handle.offset().y;
+    // Wheel events can overshoot either end until GPUI clamps the offset in prepaint.
+    let offset = handle
+        .offset()
+        .y
+        .clamp(-handle.max_offset().y, Pixels::ZERO);
     if row.bottom() + offset <= viewport.top() {
         Some(Away::Above)
     } else if row.top() + offset >= viewport.bottom() {
