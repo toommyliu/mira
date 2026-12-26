@@ -208,22 +208,27 @@ public class World
     }
 
     [BridgeExport]
-    public static function getAvailableMonsterMapIds():Array
+    public static function getAvailableMonsterMapIds(firstOnly:Boolean):Array
     {
-      var game:Object = Main.Game;
+      var world:Object = Main.Game.world;
+      var cell:String = world.strFrame;
       var ids:Array = [];
 
-      for each (var mon:Object in game.world.getMonstersByCell(game.world.strFrame))
+      for each (var mon:Object in world.monsters)
       {
-        if (!mon || !mon.dataLeaf)
+        if (!mon || !mon.dataLeaf || mon.dataLeaf.strFrame != cell)
         {
           continue;
         }
 
         var monsterMapId:Number = Number(mon.dataLeaf.MonMapID);
-        if (!isNaN(monsterMapId) && isMonsterAvailable(monsterMapId))
+        if (monsterMapId == int(monsterMapId) && isMonsterAvailable(monsterMapId))
         {
           ids.push(monsterMapId);
+          if (firstOnly)
+          {
+            break;
+          }
         }
       }
 

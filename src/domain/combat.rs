@@ -175,9 +175,11 @@ pub(crate) fn targeting(loader: &impl Loader, id: MonMapId) -> Result<bool, Brid
 fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<bool, BridgeError> {
     #[expect(
         clippy::disallowed_methods,
-        reason = "Rust filters out monsters that are countering"
+        reason = "only active counters require more than the first available monster"
     )]
-    let Value::List(ids) = bridge::world::get_available_monster_map_ids(loader)? else {
+    let Value::List(ids) =
+        bridge::world::get_available_monster_map_ids(loader, !counter_attacks.any())?
+    else {
         return Ok(false);
     };
     match ids.into_iter().find_map(|id| match id {
@@ -2226,6 +2228,28 @@ mod tests {
             });
         }
         counter_attacks
+    }
+
+    #[test]
+    fn auto_attack_only_requests_alternatives_during_a_counter() {
+        for (blocked, expected) in [(false, 7.0), (true, 9.0)] {
+            let counters = countering(if blocked { &[7] } else { &[] });
+            let loader = FakeLoader::new(move |callback, args| {
+                Ok(match callback {
+                    "world.getAvailableMonsterMapIds" => {
+                        assert_eq!(args, [Value::Bool(!blocked)]);
+                        Value::List(vec![number(7.0), number(9.0)])
+                    }
+                    "combat.attackMonster" => {
+                        assert_eq!(selected(&args[0]), expected);
+                        Value::Bool(true)
+                    }
+                    _ => panic!("unexpected {callback}"),
+                })
+            });
+            assert_eq!(attack_any(&loader, &counters), Ok(true));
+            assert_eq!(loader.total_calls(), 2);
+        }
     }
 
     #[tokio::test(start_paused = true)]

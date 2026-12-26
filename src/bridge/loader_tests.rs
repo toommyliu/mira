@@ -1203,7 +1203,7 @@ impl Callbacks<'_> {
 
     fn check_available_monsters(&self) {
         let monster = |id: f64, name: &str, state: i32| {
-            json!({"pMC":{}, "objData":{"strMonName":name, "MonID":52},
+            json!({"pMC":{}, "objData":{"strMonName":name, "MonID":52, "MonMapID":id as i32},
                 "dataLeaf":{"strFrame":"ENTER", "MonMapID":id, "intState":state}})
         };
         self.set(
@@ -1228,6 +1228,12 @@ impl Callbacks<'_> {
             ])
         );
         assert_eq!(available(Json::Null).as_array().unwrap().len(), 3);
+
+        let ids = |first: bool| self.call("world.getAvailableMonsterMapIds", json!([first]));
+        assert_eq!(ids(true), json!([]));
+        self.set("world.strFrame", json!("ENTER"));
+        assert_eq!(ids(true), json!([3.0]));
+        assert_eq!(ids(false), json!([3.0, 4.0]));
     }
 
     fn check_sparse_monsters(&self) {
