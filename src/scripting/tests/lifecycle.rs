@@ -85,11 +85,7 @@ export default function* () {
 "#,
     )]);
     let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while started.logs.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the script started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&started.logs, "the script started");
     started.run.stop();
     let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Stopped);
@@ -126,11 +122,7 @@ export default function* () {
 "#,
     )]);
     let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while started.logs.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the script started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&started.logs, "the script started");
     started.run.stop();
     let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Stopped);
@@ -162,11 +154,7 @@ export default function* () {
 "#,
     )]);
     let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while started.logs.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the script started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&started.logs, "the script started");
     started.run.stop();
     let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Stopped);
@@ -471,11 +459,7 @@ export default function* () {
 "#,
     )]);
     let started = start(&folder, "main.ts", Limits::default(), Box::new(|_| {}));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while started.logs.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the script started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&started.logs, "the script started");
     started.run.stop();
     let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Stopped);
@@ -503,8 +487,8 @@ export default function* () {
 
 #[test]
 fn exiting_in_finally_preserves_the_error_and_skips_logout() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let player = FakePlayer::default();
+    let finished = play(
         r#"import { Script } from "mira";
 
 export default function* () {
@@ -521,15 +505,8 @@ export default function* () {
   }
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         player.answering(|_, _| Some(Ok(json!(null)))),
-    )
-    .finish();
+    );
     assert_eq!(finished.logs, ["cleanup finished"]);
     let (message, stack) = failure(&finished.outcome);
     assert_eq!(message, "script failed");
@@ -695,8 +672,8 @@ export default function* () {
 
 #[test]
 fn exiting_from_a_fork_logs_out_after_cleanup() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let player = FakePlayer::default();
+    let finished = play(
         r#"import { Effect } from "effect";
 import { Auth, Script } from "mira";
 
@@ -707,15 +684,8 @@ export default function* () {
   yield* Effect.never.pipe(Effect.ensuring(Auth.isLoggedIn()));
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         player.answering(|_, _| Some(Ok(json!(true)))),
-    )
-    .finish();
+    );
     assert_eq!(
         finished.outcome,
         Outcome::Exited {
@@ -728,14 +698,7 @@ export default function* () {
         "{:?}",
         finished.elapsed
     );
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    let requests = player.requests();
     assert_eq!(requests, [A::LoggedIn, A::Logout].map(Request::Auth));
 }
 
@@ -767,11 +730,7 @@ export default function* () {
             _ => Some(Ok(json!(null))),
         }),
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while player.held.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the listener started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&player.held, "the listener started");
     started.run.refuse_game_calls();
     started.run.stop();
     let finished = started.finish();
@@ -785,10 +744,7 @@ export default function* () {
         "{error}"
     );
     assert!(
-        !player
-            .seen()
-            .iter()
-            .any(|seen| matches!(seen, Seen::Call(_, Request::Auth(A::Logout)))),
+        !player.requests().contains(&Request::Auth(A::Logout)),
         "the cleanup logged out"
     );
 }
@@ -817,11 +773,7 @@ export default function* () {
             _ => Some(Ok(json!(null))),
         }),
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while player.held.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the logout was sent");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&player.held, "the logout was sent");
     started.run.stop();
     for call in player.held.lock().unwrap().drain(..) {
         call.reply.send(Ok(json!(null)));
@@ -860,11 +812,7 @@ export default function* () {
             _ => Some(Ok(json!(null))),
         }),
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while player.held.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "cleanup started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&player.held, "cleanup started");
     started.run.stop();
     for call in player.held.lock().unwrap().drain(..) {
         call.reply.send(Ok(json!(true)));
@@ -877,10 +825,7 @@ export default function* () {
         }
     );
     assert!(
-        player
-            .seen()
-            .iter()
-            .any(|seen| matches!(seen, Seen::Call(_, Request::Auth(A::Logout)))),
+        player.requests().contains(&Request::Auth(A::Logout)),
         "logged out"
     );
 }
@@ -888,8 +833,8 @@ export default function* () {
 #[test]
 fn exiting_wins_over_a_root_the_abort_ends() {
     for resumed in ["Effect.void", r#"Effect.die(new Error("aborted"))"#] {
-        let folder = Folder::new(&[(
-            "main.ts",
+        let player = FakePlayer::default();
+        let finished = play(
             &format!(
                 r#"import {{ Effect }} from "effect";
 import {{ Script }} from "mira";
@@ -904,15 +849,8 @@ export default function* () {{
 }}
 "#
             ),
-        )]);
-        let player = FakePlayer::default();
-        let finished = start(
-            &folder,
-            "main.ts",
-            Limits::default(),
             player.answering(|_, _| Some(Ok(json!(null)))),
-        )
-        .finish();
+        );
         assert_eq!(
             finished.outcome,
             Outcome::Exited {
@@ -985,11 +923,7 @@ export default function* () { console.log("ready"); yield* Effect.never; }
         ("done.js", "export default function* () {}\n"),
     ]);
     let waiting = start(&folder, "waits.js", Limits::default(), Box::new(drop));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while waiting.logs.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the script started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&waiting.logs, "the script started");
     assert_eq!(waiting.run.terminal().get(), None);
     assert_eq!(
         waiting.shut_down(),
@@ -1032,11 +966,7 @@ export default function* () {
         ..Limits::default()
     };
     let started = start(&folder, "main.ts", limits, Box::new(drop));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while started.logs.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the listener started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&started.logs, "the listener started");
     assert_eq!(
         started.shut_down(),
         RunTerminal {
@@ -1083,11 +1013,7 @@ export default function* () {{
             ..Limits::default()
         };
         let started = start(&folder, "main.ts", limits, Box::new(drop));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while started.logs.lock().unwrap().is_empty() {
-            assert!(Instant::now() < deadline, "the microtask started");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for(&started.logs, "the microtask started");
         assert_eq!(
             started.shut_down(),
             RunTerminal {
@@ -1161,11 +1087,7 @@ export default function* () {{
             Limits::default(),
             player.answering(|_, _| None),
         );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while player.held.lock().unwrap().is_empty() {
-            assert!(Instant::now() < deadline, "cleanup started");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for(&player.held, "cleanup started");
         assert_eq!(
             started.shut_down(),
             RunTerminal {
@@ -1185,11 +1107,7 @@ fn stopping_interrupts_a_loop_that_never_yields() {
     ] {
         let folder = Folder::new(&[("main.js", script)]);
         let started = start(&folder, "main.js", Limits::default(), Box::new(|_| {}));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while started.logs.lock().unwrap().is_empty() {
-            assert!(Instant::now() < deadline, "the script started");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for(&started.logs, "the script started");
         let stopped = Instant::now();
         started.run.stop();
         assert_eq!(started.finish().outcome, Outcome::Stopped, "{script}");
@@ -1312,20 +1230,14 @@ export default function* () {
 
 #[test]
 fn a_failed_call_with_no_script_frame_keeps_the_runtime_stack() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let player = FakePlayer::default();
+    let finished = play(
         r#"import { Army } from "mira";
 
 export default function* () {
   yield* Army.joinMap("bossmap");
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         player.answering(|_, _| {
             Some(Err(BridgeError::Threw {
                 callback: "army.sync",
@@ -1333,8 +1245,7 @@ export default function* () {
             }
             .into()))
         }),
-    )
-    .finish();
+    );
     let (message, stack) = failure(&finished.outcome);
     assert_eq!(message, "army.sync threw: boom");
     assert!(stack.contains("internal:/"), "stack was {stack}");
@@ -1342,8 +1253,8 @@ export default function* () {
 
 #[test]
 fn interrupting_a_fiber_cancels_its_pending_call() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let player = FakePlayer::default();
+    let finished = play(
         r#"import { Effect } from "effect";
 import { Player } from "mira";
 
@@ -1352,15 +1263,8 @@ export default function* () {
   console.log(result._tag);
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         player.answering(|_, _| None),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["None"]);
     assert_eq!(
@@ -1400,11 +1304,7 @@ fn a_reply_after_a_run_stops_never_reaches_the_next_run() {
         Limits::default(),
         player.answering(|_, _| None),
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while player.held.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the join reached the player");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&player.held, "the join reached the player");
     travelling.run.stop();
     assert_eq!(travelling.finish().outcome, Outcome::Stopped);
     assert_eq!(player.seen().last(), Some(&Seen::Ended));
@@ -1427,10 +1327,8 @@ fn a_reply_after_a_run_stops_never_reaches_the_next_run() {
 #[test]
 fn cleanup_refuses_background_work_before_registering_with_the_player() {
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Army, Events, Packets, Player, Script, Session } from "mira";
+    let finished = play(
+        r#"import { Army, Events, Packets, Player, Script, Session } from "mira";
 
 export default function* () {
   try {
@@ -1453,12 +1351,8 @@ export default function* () {
   }
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(|_, _| Some(Ok(json!(true)))),
-    )
-    .finish();
+    );
     assert!(matches!(finished.outcome, Outcome::Exited { .. }));
     assert_eq!(player.seen(), [Seen::Ended]);
     assert_eq!(finished.logs, ["true"; 6]);
@@ -1466,23 +1360,16 @@ export default function* () {
 
 #[test]
 fn a_panic_on_the_script_thread_fails_the_run_and_ends_it_on_the_player() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let player = FakePlayer::default();
+    let finished = play(
         r#"import { Auth } from "mira";
 
 export default function* () {
   yield* Auth.isLoggedIn();
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         player.answering(|_, _| panic!("the player broke")),
-    )
-    .finish();
+    );
     let (message, _) = failure(&finished.outcome);
     assert!(message.contains("the player broke"), "{message}");
     let seen = player.seen();

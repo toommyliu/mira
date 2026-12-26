@@ -21,10 +21,7 @@ use super::{
     calls::{Call, CallResult, ScriptRequest as Request},
     runtime::{Dialogs, Player},
 };
-use crate::{
-    ids::RunId,
-    script_inputs::{Supplied, Values},
-};
+use crate::script_inputs::{Supplied, Values};
 
 struct Folder(PathBuf);
 
@@ -97,6 +94,19 @@ fn start(folder: &Folder, entry: &str, limits: Limits, player: Player) -> Starte
     )
 }
 
+fn start_forwarding(folder: &Folder) -> (Started, mpsc::Receiver<ToPlayer>) {
+    let (send, messages) = mpsc::channel();
+    let started = start(
+        folder,
+        "main.ts",
+        Limits::default(),
+        Box::new(move |message| {
+            let _ = send.send(message);
+        }),
+    );
+    (started, messages)
+}
+
 fn start_with(
     folder: &Folder,
     entry: &str,
@@ -156,7 +166,7 @@ enum Seen {
 
 #[derive(Clone, Default)]
 struct FakePlayer {
-    seen: Arc<Mutex<Vec<(RunId, Seen)>>>,
+    seen: Arc<Mutex<Vec<Seen>>>,
     held: Arc<Mutex<Vec<Call>>>,
 }
 
@@ -167,12 +177,12 @@ impl FakePlayer {
     ) -> Player {
         let fake = self.clone();
         Box::new(move |message| {
-            let (run, seen) = match &message {
-                ToPlayer::Call(call) => (call.run, Seen::Call(call.id.0, call.request.clone())),
-                ToPlayer::Cancel { run, id } => (*run, Seen::Cancel(id.0)),
-                ToPlayer::Ended(run) => (*run, Seen::Ended),
+            let seen = match &message {
+                ToPlayer::Call(call) => Seen::Call(call.id.0, call.request.clone()),
+                ToPlayer::Cancel { id, .. } => Seen::Cancel(id.0),
+                ToPlayer::Ended(_) => Seen::Ended,
             };
-            fake.seen.lock().unwrap().push((run, seen));
+            fake.seen.lock().unwrap().push(seen);
             if let ToPlayer::Call(call) = message {
                 let mut held = fake.held.lock().unwrap();
                 match answer(&call.request, &mut held) {
@@ -184,11 +194,16 @@ impl FakePlayer {
     }
 
     fn seen(&self) -> Vec<Seen> {
-        self.seen
-            .lock()
-            .unwrap()
-            .drain(..)
-            .map(|(_, seen)| seen)
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+
+    fn requests(&self) -> Vec<Request> {
+        self.seen()
+            .into_iter()
+            .filter_map(|seen| match seen {
+                Seen::Call(_, request) => Some(request),
+                _ => None,
+            })
             .collect()
     }
 }
@@ -196,6 +211,20 @@ impl FakePlayer {
 fn run(files: &[(&str, &str)]) -> Finished {
     let folder = Folder::new(files);
     run_in(&folder, files[0].0, Limits::default())
+}
+
+fn play(source: &str, player: Player) -> Finished {
+    let folder = Folder::new(&[("main.ts", source)]);
+    start(&folder, "main.ts", Limits::default(), player).finish()
+}
+
+#[track_caller]
+fn wait_for<T>(items: &Mutex<Vec<T>>, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while items.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn failure(outcome: &Outcome) -> (&str, &str) {

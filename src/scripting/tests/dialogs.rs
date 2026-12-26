@@ -117,15 +117,7 @@ export default function* () {
         DG::Prompt { message, .. } if message == "Note?" => dialog.accept(""),
         _ => dialog.accept("Frogzard"),
     });
-    let finished = start_with(
-        &folder,
-        "main.ts",
-        Supplied::Values(Values::new()),
-        Limits::default(),
-        Box::new(|_| {}),
-        dialogs,
-    )
-    .finish();
+    let finished = run_asking(&folder, "main.ts", Limits::default(), dialogs).finish();
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(
         finished.logs,
@@ -184,15 +176,7 @@ export default function* () {
         ),
     ]);
     let (dialogs, shown) = asking(|dialog, held| held.push(dialog));
-    let finished = start_with(
-        &folder,
-        "timeout.ts",
-        Supplied::Values(Values::new()),
-        Limits::default(),
-        Box::new(|_| {}),
-        dialogs,
-    )
-    .finish();
+    let finished = run_asking(&folder, "timeout.ts", Limits::default(), dialogs).finish();
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["None"]);
     assert!(matches!(
@@ -201,19 +185,8 @@ export default function* () {
     ));
 
     let (dialogs, shown) = asking(|dialog, held| held.push(dialog));
-    let started = start_with(
-        &folder,
-        "stop.ts",
-        Supplied::Values(Values::new()),
-        Limits::default(),
-        Box::new(|_| {}),
-        dialogs,
-    );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while shown.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the prompt opened");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let started = run_asking(&folder, "stop.ts", Limits::default(), dialogs);
+    wait_for(&shown, "the prompt opened");
     started.run.stop();
     assert_eq!(started.finish().outcome, Outcome::Stopped);
     assert!(matches!(
@@ -327,16 +300,10 @@ export default function* () {
 
 #[test]
 fn malformed_dialog_arguments_fail_the_script_at_the_call() {
-    for (call, expected) in [
-        ("Script.confirm(42 as any)", "Mira can't show"),
-        (
-            "Script.prompt(\"Kills?\", { default: 100 as any })",
-            "Mira can't show",
-        ),
-        (
-            "Script.alert(\"x\", { title: { nested: true } as any })",
-            "Mira can't show",
-        ),
+    for call in [
+        "Script.confirm(42 as any)",
+        "Script.prompt(\"Kills?\", { default: 100 as any })",
+        "Script.alert(\"x\", { title: { nested: true } as any })",
     ] {
         let folder = Folder::new(&[(
             "main.ts",
@@ -347,7 +314,7 @@ fn malformed_dialog_arguments_fail_the_script_at_the_call() {
         let (dialogs, shown) = asking(|dialog, _| dialog.accept(""));
         let finished = run_asking(&folder, "main.ts", Limits::default(), dialogs).finish();
         let (message, stack) = failure(&finished.outcome);
-        assert!(message.starts_with(expected), "{call}: {message}");
+        assert!(message.starts_with("Mira can't show"), "{call}: {message}");
         assert!(stack.contains("main.ts:3"), "{call}: {stack}");
         assert!(shown.lock().unwrap().is_empty());
     }
@@ -371,11 +338,7 @@ export default function* () {
         ..Limits::default()
     };
     let started = run_asking(&folder, "main.ts", limits, dialogs);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while shown.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the confirm opened");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&shown, "the confirm opened");
     started.run.stop();
     let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Stopped);

@@ -6,8 +6,10 @@ use crate::{
     },
     bridge::{Event, Events, Value},
     domain::{rooms::Rooms, testing::FakeLoader},
+    ids::RunId,
     scripting::{
         self, OperationError,
+        army::Request as AY,
         auth::Request as A,
         automation::{
             Change, ReloginRequest as AR, RulePatch, ScriptOptionsRequest as SO,
@@ -18,6 +20,7 @@ use crate::{
         drops::Request as D,
         environment::{BoostRequest as BR, DropRequest as DR, QuestRequest as QR},
         flash::Request as FL,
+        follow::Request as FO,
         house::Request as H,
         http::{Method as HM, Request as HR},
         inventory::{Request as I, TempRequest as T},
@@ -108,11 +111,7 @@ export default function* () {
             _ => Some(Ok(json!(null))),
         }),
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while player.held.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the first deposit never arrived");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_for(&player.held, "the first deposit never arrived");
     std::thread::sleep(Duration::from_millis(50));
     let first = player.held.lock().unwrap().pop().unwrap();
     let answered = Instant::now();
@@ -130,8 +129,8 @@ export default function* () {
 
 #[test]
 fn a_script_drives_the_game_through_the_mira_module() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let player = FakePlayer::default();
+    let finished = play(
         r#"import { Player } from "mira";
 
 export default function* () {
@@ -140,12 +139,6 @@ export default function* () {
   console.log(`${yield* Player.getAcs()} ACs`);
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
                 Request::Player(P::JoinMap { .. }) => json!(true),
@@ -156,8 +149,7 @@ export default function* () {
                 other => panic!("unexpected {other:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["battleon 1200 idle", "1250 ACs"]);
     assert_eq!(
@@ -181,26 +173,16 @@ export default function* () {
     );
 }
 
-fn assert_script_requests(source: &str, expected: serde_json::Value) {
+fn script_requests(source: &str) -> Vec<Request> {
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[("main.ts", source)]),
-        "main.ts",
-        Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
-    )
-    .finish();
+    let finished = play(source, player.answering(|_, _| Some(Ok(json!(null)))));
     assert_eq!(finished.outcome, Outcome::Completed);
-    let requests: Vec<_> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    player.requests()
+}
+
+fn assert_script_requests(source: &str, expected: serde_json::Value) {
     assert_eq!(
-        requests,
+        script_requests(source),
         serde_json::from_value::<Vec<Request>>(expected).unwrap()
     );
 }
@@ -452,13 +434,7 @@ export default function* () {
 }
 "#,
     )]);
-    let (send, messages) = mpsc::channel();
-    let started = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        Box::new(move |message| send.send(message).unwrap()),
-    );
+    let (started, messages) = start_forwarding(&folder);
     let room = Rc::new(Cell::new(20000));
     let current = room.clone();
     let mut open = false;
@@ -546,10 +522,7 @@ export default function* () {
 
 #[tokio::test]
 async fn scripts_can_list_factions_read_one_and_check_rank_requirements() {
-    use crate::{
-        bridge::Value,
-        domain::{roster::Roster, testing::value},
-    };
+    use crate::domain::{roster::Roster, testing::value};
 
     let folder = Folder::new(&[(
         "main.ts",
@@ -568,15 +541,7 @@ export default function* () {
 }
 "#,
     )]);
-    let (send, messages) = mpsc::channel();
-    let started = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        Box::new(move |message| {
-            let _ = send.send(message);
-        }),
-    );
+    let (started, messages) = start_forwarding(&folder);
     let loader = FakeLoader::new(|callback, args| {
         Ok(match (callback, args) {
             ("player.getFactions", []) => value(json!([{ "FactionID": 8, "sName": "Good" }])),
@@ -629,8 +594,7 @@ export default function* () {
 
 #[test]
 fn auth_requests_reach_the_player_typed() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let requests = script_requests(
         r#"import { Auth } from "mira";
 
 export default function* () {
@@ -643,24 +607,7 @@ export default function* () {
   yield* Auth.connect("Twilly");
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
-    )
-    .finish();
-    assert_eq!(finished.outcome, Outcome::Completed);
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    );
     assert_eq!(
         requests,
         [
@@ -680,8 +627,7 @@ export default function* () {
 
 #[test]
 fn automation_requests_reach_the_player_typed() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let requests = script_requests(
         r#"import { AutoRelogin, Script, Settings } from "mira";
 
 export default function* () {
@@ -694,24 +640,7 @@ export default function* () {
   yield* Settings.update({ hidePlayers: true, walkSpeed: 12, customGuild: null, antiCounter: false, antiAfk: true, autoZone: true });
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
-    )
-    .finish();
-    assert_eq!(finished.outcome, Outcome::Completed);
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    );
     assert_eq!(
         requests,
         [
@@ -766,8 +695,8 @@ export default function* () {
 
 #[test]
 fn http_requests_reach_the_player_typed_and_fail_with_tagged_errors() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let player = FakePlayer::default();
+    let finished = play(
         r#"import * as Http from "mira/http";
 
 function* fetchJson(url: string) {
@@ -812,12 +741,6 @@ export default function* () {
   }
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             let Request::Http(request) = request else {
                 return None;
@@ -840,8 +763,7 @@ export default function* () {
                 "text": text,
             })))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(
         finished.logs,
@@ -852,14 +774,7 @@ export default function* () {
             "RequestError network https://example.com/down connection refused",
         ]
     );
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    let requests = player.requests();
     let get = |path: &str| HR {
         url: format!("https://example.com/{path}"),
         method: HM::Get,
@@ -979,8 +894,7 @@ export default function* () {
 
 #[test]
 fn an_inherited_ok_cannot_turn_a_failed_call_into_a_success() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let finished = play(
         r#"import { Player } from "mira";
 
 export default function* () {
@@ -988,14 +902,8 @@ export default function* () {
   yield* Player.getHp();
 }
 "#,
-    )]);
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         FakePlayer::default().answering(|_, _| Some(Err(OperationError::Refused("disconnected")))),
-    )
-    .finish();
+    );
     assert!(failure(&finished.outcome).0.contains("disconnected"));
 }
 
@@ -1003,8 +911,8 @@ export default function* () {
 fn quest_replies_distinguish_a_missing_choice_from_a_void_action() {
     use crate::automation::settings::Automation;
 
-    let folder = Folder::new(&[(
-        "main.ts",
+    let tab = Automation::default();
+    let finished = play(
         r#"import { Quests } from "mira";
 
 export default function* () {
@@ -1015,12 +923,6 @@ export default function* () {
   console.log((yield* Quests.unregisterAll()) === undefined);
 }
 "#,
-    )]);
-    let tab = Automation::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         FakePlayer::default().answering(move |request, _| {
             let Request::QuestRegistry(request) = request else {
                 panic!("unexpected request {request:?}");
@@ -1031,8 +933,7 @@ export default function* () {
                 request.clone(),
             ))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["7 true 50", "true", "true"]);
 }
@@ -1082,13 +983,7 @@ export default function* () {
         .replace("OPTIONS", options)
         .replace("END", end);
         let folder = Folder::new(&[("main.ts", &source)]);
-        let (player, messages) = mpsc::channel();
-        let started = start(
-            &folder,
-            "main.ts",
-            Limits::default(),
-            Box::new(move |msg| player.send(msg).unwrap()),
-        );
+        let (started, messages) = start_forwarding(&folder);
         let next = || messages.recv_timeout(Duration::from_secs(10)).unwrap();
         for _ in 0..7 {
             let tab = automation.clone();
@@ -1198,8 +1093,7 @@ export default function* () {{
 
 #[test]
 fn beep_checks_the_count_when_yielded_and_caps_repetitions() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let requests = script_requests(
         r#"import { Script } from "mira";
 
 export default function* () {
@@ -1218,24 +1112,7 @@ export default function* () {
   yield* Script.beep(1_000_000);
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
-    )
-    .finish();
-    assert_eq!(finished.outcome, Outcome::Completed);
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    );
     assert_eq!(
         requests,
         [1, 3, 16, 16].map(|times| Request::Script(SC::Beep {
@@ -1289,8 +1166,7 @@ export default function* () {
 fn environment_requests_reach_the_player_typed() {
     use crate::{automation::quests::Registered, domain::inventory::ItemQuery};
 
-    let folder = Folder::new(&[(
-        "main.ts",
+    let requests = script_requests(
         r#"import { Drops, Player, Quests } from "mira";
 
 export default function* () {
@@ -1315,24 +1191,7 @@ export default function* () {
   yield* Player.boosts.configure({ enabled: false }, { temporary: false });
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
-    )
-    .finish();
-    assert_eq!(finished.outcome, Outcome::Completed);
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    );
     let gem = || ItemQuery::Name("Gem".into());
     let boost = || vec![ItemQuery::Name("XP Boost".into())];
     assert_eq!(
@@ -1405,8 +1264,7 @@ export default function* () {
 fn world_requests_reach_the_player_typed() {
     use crate::domain::world::{MonMapId, MonsterQuery};
 
-    let folder = Folder::new(&[(
-        "main.ts",
+    let requests = script_requests(
         r#"import { World } from "mira";
 
 export default function* () {
@@ -1424,24 +1282,7 @@ export default function* () {
   yield* World.reload();
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
-    )
-    .finish();
-    assert_eq!(finished.outcome, Outcome::Completed);
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    );
     let five = || MonsterQuery::MonMapId {
         mon_map_id: MonMapId(5),
     };
@@ -1476,8 +1317,8 @@ export default function* () {
 
 #[test]
 fn flash_requests_reach_the_player_typed() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let player = FakePlayer::default();
+    let finished = play(
         r#"import { Flash } from "mira";
 
 export default function* () {
@@ -1490,30 +1331,16 @@ export default function* () {
   yield* Flash.call("world.rest");
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
                 Request::Flash(FL::Get { .. }) => json!(2500),
                 _ => json!(null),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["hp 2500"]);
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    let requests = player.requests();
     assert_eq!(
         requests,
         [
@@ -1804,10 +1631,9 @@ export default function* () {
 
 #[test]
 fn waits_treat_a_past_deadline_as_no_wait_and_infinity_as_no_limit() {
-    use scripting::{army::Request as AY, feeds::Request as F};
+    use scripting::feeds::Request as F;
 
-    let folder = Folder::new(&[(
-        "main.ts",
+    let finished = play(
         r#"import { Effect } from "effect";
 import { Army, Script, Wait, type Duration } from "mira";
 
@@ -1846,18 +1672,12 @@ export default function* () {
   }
 }
 "#,
-    )]);
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         FakePlayer::default().answering(|request, _| match request {
             Request::Feeds(F::Next { .. }) => None,
             Request::Army(AY::Until { .. }) => Some(Ok(json!(false))),
             _ => Some(Ok(json!(null))),
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     let forever = ["true", "waiting", "waiting", "waiting", "waiting"];
     let expected = [["true false null null"; 5], forever, forever].concat();
@@ -1873,8 +1693,7 @@ fn combat_player_and_aura_requests_reach_the_player_typed() {
     };
     use scripting::combat::Farm;
 
-    let folder = Folder::new(&[(
-        "main.ts",
+    let requests = script_requests(
         r#"import { Combat, Player, Players } from "mira";
 
 export default function* () {
@@ -1916,24 +1735,7 @@ export default function* () {
   yield* Players.get("player1");
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
-    )
-    .finish();
-    assert_eq!(finished.outcome, Outcome::Completed);
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    );
     let skill = |slot: u8| serde_json::from_value(json!(slot)).unwrap();
     let mut expected: Vec<Request> = [
         C::Target,
@@ -2121,8 +1923,7 @@ fn item_requests_reach_the_player_typed() {
         shops::ShopItemQuery,
     };
 
-    let folder = Folder::new(&[(
-        "main.ts",
+    let requests = script_requests(
         r#"import { Bank, Drops, House, Inventory, Items, Shops, TempInventory } from "mira";
 
 export default function* () {
@@ -2194,24 +1995,7 @@ export default function* () {
   yield* Shops.enhanceItem("Sword", { enhancement: "lucky", special: "spiral carve" });
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
-    )
-    .finish();
-    assert_eq!(finished.outcome, Outcome::Completed);
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    );
     let name = |name: &str| ItemQuery::Name(name.into());
     let id = |item_id: i32| ItemQuery::ItemId { item_id };
     let mut expected: Vec<Request> = [
@@ -2437,15 +2221,7 @@ export default function* () {
 }
 "#,
     )]);
-    let (send, messages) = mpsc::channel();
-    let started = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
-        Box::new(move |message| {
-            let _ = send.send(message);
-        }),
-    );
+    let (started, messages) = start_forwarding(&folder);
     let loader = FakeLoader::new(|callback, _| panic!("unexpected call {callback}"));
     let events = Events::default();
     let cooldown = CombatCooldown::default();
@@ -2485,8 +2261,7 @@ export default function* () {
 fn ensure_warns_when_a_banked_stack_cant_be_withdrawn() {
     use crate::domain::inventory::ItemQuery;
 
-    let folder = Folder::new(&[(
-        "main.ts",
+    let finished = play(
         r#"import { Items } from "mira";
 
 export default function* () {
@@ -2495,11 +2270,6 @@ export default function* () {
   console.log(`${yield* Items.ensure("Ore")}`);
 }
 "#,
-    )]);
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         FakePlayer::default().answering(|request, _| match request {
             Request::Items(IT::Ensure { query, .. }) => Some(Ok(match query {
                 ItemQuery::Name(name) if name.as_str() == "Ore" => json!("missing"),
@@ -2508,8 +2278,7 @@ export default function* () {
             })),
             _ => None,
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(
         finished.logs,
@@ -2524,8 +2293,7 @@ export default function* () {
 
 #[test]
 fn installed_scripts_can_still_load_a_single_quest() {
-    let folder = Folder::new(&[(
-        "main.ts",
+    let finished = play(
         r#"import { Quests } from "mira";
 
 export default function* () {
@@ -2534,11 +2302,6 @@ export default function* () {
   console.log(loaded === true, missing === false);
 }
 "#,
-    )]);
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         FakePlayer::default().answering(|request, _| {
             let Request::Quests(Q::LoadBatch { quest_ids, silent }) = request else {
                 panic!("unexpected {request:?}");
@@ -2549,8 +2312,7 @@ export default function* () {
                 _ => panic!("unexpected {request:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["true true"]);
 }
@@ -2559,8 +2321,8 @@ export default function* () {
 fn quest_requests_reach_the_player_typed() {
     use crate::domain::quests::TurnIns;
 
-    let folder = Folder::new(&[(
-        "main.ts",
+    let player = FakePlayer::default();
+    let finished = play(
         r#"import { Quests } from "mira";
 
 export default function* () {
@@ -2586,12 +2348,6 @@ export default function* () {
   yield* Quests.fakeComplete(6552, { silent: true });
 }
 "#,
-    )]);
-    let player = FakePlayer::default();
-    let finished = start(
-        &folder,
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
                 Request::Quests(Q::Get { quest_id: 6552, .. }) => {
@@ -2603,18 +2359,10 @@ export default function* () {
                 _ => json!(null),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["waitingForReset true", "true false false"]);
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    let requests = player.requests();
     assert_eq!(
         requests,
         [
@@ -2699,12 +2447,9 @@ fn army_requests(seen: Vec<Seen>) -> Vec<scripting::army::Request> {
 
 #[test]
 fn army_requests_reach_the_player_typed() {
-    use scripting::army::Request as AY;
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Army } from "mira";
+    let finished = play(
+        r#"import { Army } from "mira";
 
 export default function* () {
   const army = yield* Army.start("ultras", { timeout: "2 seconds" });
@@ -2714,9 +2459,6 @@ export default function* () {
   console.log(JSON.stringify(yield* Army.gather("count", { kills: 2 }, { timeout: "1.5 millis" })));
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
                 Request::Army(AY::Start { .. }) => army_info(),
@@ -2725,8 +2467,7 @@ export default function* () {
                 other => panic!("unexpected {other:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(
         finished.logs,
@@ -2760,14 +2501,10 @@ export default function* () {
 fn until_works_in_rounds_and_reports_done_until_the_army_settles() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use scripting::army::Request as AY;
     let player = FakePlayer::default();
-    let kills = Arc::new(AtomicUsize::new(0));
-    let counted = kills.clone();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Army, Combat, Inventory } from "mira";
+    let counted = AtomicUsize::new(0);
+    let finished = play(
+        r#"import { Army, Combat, Inventory } from "mira";
 
 export default function* () {
   yield* Army.start("ultras");
@@ -2784,9 +2521,6 @@ export default function* () {
   console.log("settled");
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(move |request, held| {
             Some(Ok(match request {
                 Request::Army(AY::Start { .. }) => army_info(),
@@ -2810,8 +2544,7 @@ export default function* () {
                 other => panic!("unexpected {other:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["settled"]);
     let seen = player.seen();
@@ -2852,19 +2585,11 @@ export default function* () {
 fn loop_taunt_sends_the_plan_asks_skip_when_on_each_turn_and_leaves_on_stop() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use scripting::army::Request as AY;
     let player = FakePlayer::default();
     let checks = Arc::new(AtomicUsize::new(0));
     let hp = checks.clone();
-    let release = |held: &mut Vec<Call>, wanted: fn(&Request) -> bool| {
-        let position = held.iter().position(|call| wanted(&call.request))?;
-        held.remove(position).reply.send(Ok(json!(null)));
-        Some(())
-    };
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Army, Player } from "mira";
+    let finished = play(
+        r#"import { Army, Player } from "mira";
 
 export default function* () {
   yield* Army.start("ultras");
@@ -2890,31 +2615,21 @@ export default function* () {
   console.log("done");
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(move |request, held| {
-            let last_turn =
-                |request: &Request| matches!(request, Request::Army(AY::TauntTurn { .. }));
-            let sync = |request: &Request| matches!(request, Request::Army(AY::Sync { .. }));
             Some(Ok(match request {
                 Request::Army(AY::Start { .. }) => army_info(),
                 Request::Army(AY::LoopTaunt { .. } | AY::TauntLeave) => json!(null),
-                Request::Army(AY::TauntTurn { answered }) => {
-                    match serde_json::to_value(answered.map(|answered| answered.cast)).unwrap() {
-                        serde_json::Value::Null => json!({ "lease": 4, "assignment": 1 }),
-                        serde_json::Value::Bool(false) => json!({ "lease": 5, "assignment": 1 }),
-                        _ => {
-                            let _ = release(held, sync);
-                            return None;
+                Request::Army(AY::TauntTurn { answered }) => match answered.map(|turn| turn.cast) {
+                    None => json!({ "lease": 4, "assignment": 1 }),
+                    Some(false) => json!({ "lease": 5, "assignment": 1 }),
+                    Some(true) => {
+                        if let Some(sync) = held.pop() {
+                            sync.reply.send(Ok(json!(null)));
                         }
+                        return None;
                     }
-                }
-                Request::Army(AY::Sync { .. })
-                    if held.iter().any(|call| last_turn(&call.request)) =>
-                {
-                    json!(null)
-                }
+                },
+                Request::Army(AY::Sync { .. }) if !held.is_empty() => json!(null),
                 Request::Army(AY::Sync { .. }) => return None,
                 Request::Player(P::Hp) => json!(if hp.fetch_add(1, Ordering::SeqCst) == 0 {
                     10
@@ -2924,8 +2639,7 @@ export default function* () {
                 other => panic!("unexpected {other:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["done"]);
     assert_eq!(checks.load(Ordering::SeqCst), 2);
@@ -2959,12 +2673,9 @@ export default function* () {
 
 #[test]
 fn until_skips_the_work_when_the_army_is_already_done() {
-    use scripting::army::Request as AY;
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Army, Combat, Inventory } from "mira";
+    let finished = play(
+        r#"import { Army, Combat, Inventory } from "mira";
 
 export default function* () {
   yield* Army.start("ultras");
@@ -2974,9 +2685,6 @@ export default function* () {
   });
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
                 Request::Army(AY::Start { .. }) => army_info(),
@@ -2985,8 +2693,7 @@ export default function* () {
                 other => panic!("unexpected {other:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(
         army_requests(player.seen()),
@@ -3005,12 +2712,9 @@ export default function* () {
 
 #[test]
 fn join_map_joins_the_army_room_and_agrees_on_the_result() {
-    use scripting::army::Request as AY;
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Army } from "mira";
+    let finished = play(
+        r#"import { Army } from "mira";
 
 export default function* () {
   yield* Army.start("ultras");
@@ -3018,9 +2722,6 @@ export default function* () {
   console.log(yield* Army.joinMap("BossMap", destination));
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
                 Request::Army(AY::Start { .. }) => army_info(),
@@ -3031,18 +2732,10 @@ export default function* () {
                 other => panic!("unexpected {other:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["false"]);
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    let requests = player.requests();
     assert_eq!(
         requests,
         [
@@ -3072,12 +2765,9 @@ export default function* () {
 
 #[test]
 fn army_join_map_uses_the_base_map_for_travel_and_coordination() {
-    use scripting::army::Request as AY;
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Army } from "mira";
+    let finished = play(
+        r#"import { Army } from "mira";
 
 export default function* () {
   yield* Army.start("ultras");
@@ -3086,9 +2776,6 @@ export default function* () {
   }
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
                 Request::Army(AY::Start { .. }) => army_info(),
@@ -3101,8 +2788,7 @@ export default function* () {
                 other => panic!("unexpected {other:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["true", "true", "true", "false", "false"]);
     let labels: Vec<_> = army_requests(player.seen())
@@ -3121,21 +2807,15 @@ export default function* () {
 #[test]
 fn equip_set_puts_on_the_gear_in_order_and_drinks_the_pots() {
     use crate::domain::inventory::ItemQuery;
-    use scripting::army::Request as AY;
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Army } from "mira";
+    let finished = play(
+        r#"import { Army } from "mira";
 
 export default function* () {
   yield* Army.start("ultras");
   console.log(yield* Army.equipSet("boss"));
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             let item = |name: &str| ItemQuery::Name(name.into());
             Some(Ok(match request {
@@ -3166,18 +2846,10 @@ export default function* () {
                 other => panic!("unexpected {other:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["true"]);
-    let requests: Vec<Request> = player
-        .seen()
-        .into_iter()
-        .filter_map(|seen| match seen {
-            Seen::Call(_, request) => Some(request),
-            _ => None,
-        })
-        .collect();
+    let requests = player.requests();
     let item = |name: &str| ItemQuery::Name(name.into());
     let equip = |name: &str| {
         Request::Inventory(I::Equip {
@@ -3233,13 +2905,10 @@ export default function* () {
 fn take_turns_passes_each_turn_on_and_leaves_when_stopped() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use scripting::army::Request as AY;
     let player = FakePlayer::default();
     let turns = AtomicUsize::new(0);
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Army, Script } from "mira";
+    let finished = play(
+        r#"import { Army, Script } from "mira";
 
 export default function* () {
   yield* Army.start("ultras");
@@ -3257,9 +2926,6 @@ export default function* () {
   console.log(turns);
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(move |request, _| {
             Some(Ok(match request {
                 Request::Army(AY::Start { .. }) => army_info(),
@@ -3272,8 +2938,7 @@ export default function* () {
                 other => panic!("unexpected {other:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["3"]);
     let seen = player.seen();
@@ -3314,12 +2979,9 @@ export default function* () {
 
 #[test]
 fn cancelling_before_or_during_delivery_identifies_the_original_acquisition() {
-    use scripting::army::Request as AY;
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Deferred, Effect, Fiber, Scheduler } from "effect";
+    let finished = play(
+        r#"import { Deferred, Effect, Fiber, Scheduler } from "effect";
 import { Army, Player } from "mira";
 
 export default function* () {
@@ -3365,9 +3027,6 @@ export default function* () {
   for (const rotation of rotations) yield* cancel(rotation);
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
                 Request::Army(AY::Start { .. }) => army_info(),
@@ -3375,8 +3034,7 @@ export default function* () {
                 _ => json!(null),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(
         finished.logs,
@@ -3400,12 +3058,10 @@ export default function* () {
 
 #[test]
 fn each_rotation_callback_closes_its_subscriptions_before_the_next_turn_or_stop() {
-    use scripting::{army::Request as AY, feeds::Request as F, packets::Request as PK};
+    use scripting::{feeds::Request as F, packets::Request as PK};
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Deferred, Effect } from "effect";
+    let finished = play(
+        r#"import { Deferred, Effect } from "effect";
 import { Army, Packets } from "mira";
 
 export default function* () {
@@ -3431,9 +3087,6 @@ export default function* () {
   }
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
                 Request::Army(AY::Start { .. }) => army_info(),
@@ -3442,8 +3095,7 @@ export default function* () {
                 _ => json!(null),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     let mut open = None;
     let mut closed = 0;
@@ -3465,7 +3117,6 @@ export default function* () {
 
 #[test]
 fn a_background_acquisition_that_finishes_during_cleanup_is_released_once() {
-    use scripting::{army::Request as AY, follow::Request as FO};
     for (acquire, release) in [
         (r#"Player.follow("Leader")"#, Request::Follow(FO::Stop)),
         (
@@ -3494,10 +3145,8 @@ export default function* () {
   }
 }
 "#.replace("ACQUIRE", acquire);
-        let finished = start(
-            &Folder::new(&[("main.ts", &source)]),
-            "main.ts",
-            Limits::default(),
+        let finished = play(
+            &source,
             player.answering(|request, held| match request {
                 Request::Army(AY::Start { .. }) => Some(Ok(army_info())),
                 Request::Follow(FO::Start { .. })
@@ -3511,8 +3160,7 @@ export default function* () {
                 }
                 _ => Some(Ok(json!(null))),
             }),
-        )
-        .finish();
+        );
         assert!(
             matches!(finished.outcome, Outcome::Exited { .. }),
             "{:?}",
@@ -3532,12 +3180,9 @@ export default function* () {
 
 #[test]
 fn exiting_stops_both_rotations_before_script_cleanup() {
-    use scripting::army::Request as AY;
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Effect } from "effect";
+    let finished = play(
+        r#"import { Effect } from "effect";
 import { Army, Player, Script } from "mira";
 
 export default function* () {
@@ -3559,9 +3204,6 @@ export default function* () {
   }
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
                 Request::Player(P::Hp) => json!(100),
@@ -3576,8 +3218,7 @@ export default function* () {
                 other => panic!("unexpected {other:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert!(matches!(finished.outcome, Outcome::Exited { .. }));
     assert!(finished.logs.is_empty(), "{:?}", finished.logs);
     let seen = player.seen();
@@ -3599,16 +3240,13 @@ export default function* () {
 
 #[test]
 fn exiting_from_a_rotation_preserves_callback_cleanup_failures() {
-    use scripting::army::Request as AY;
     for rotation in [
         r#"Army.takeTurns("turns", { players: [1], turn: act })"#,
         r#"Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus", skipWhen: act }]])"#,
     ] {
-        let finished = start(
-            &Folder::new(&[(
-                "main.ts",
-                &format!(
-                    r#"import {{ Army, Script }} from "mira";
+        let finished = play(
+            &format!(
+                r#"import {{ Army, Script }} from "mira";
 
 export default function* () {{
   yield* Army.start("ultras");
@@ -3623,10 +3261,7 @@ export default function* () {{
   yield* Script.sleep(Infinity);
 }}
 "#
-                ),
-            )]),
-            "main.ts",
-            Limits::default(),
+            ),
             FakePlayer::default().answering(|request, _| {
                 Some(Ok(match request {
                     Request::Army(AY::Start { .. }) => army_info(),
@@ -3638,8 +3273,7 @@ export default function* () {{
                     other => panic!("unexpected {other:?}"),
                 }))
             }),
-        )
-        .finish();
+        );
         assert_eq!(
             failure(&finished.outcome).0,
             "rotation cleanup failed",
@@ -3650,12 +3284,9 @@ export default function* () {{
 
 #[test]
 fn a_turn_that_fails_fails_the_script_and_leaves_the_rotation() {
-    use scripting::army::Request as AY;
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Army, Script } from "mira";
+    let finished = play(
+        r#"import { Army, Script } from "mira";
 
 export default function* () {
   yield* Army.start("ultras");
@@ -3668,9 +3299,6 @@ export default function* () {
   yield* Script.sleep("1 minute");
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(|request, _| {
             Some(Ok(match request {
                 Request::Army(AY::Start { .. }) => army_info(),
@@ -3679,8 +3307,7 @@ export default function* () {
                 other => panic!("unexpected {other:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(failure(&finished.outcome).0, "no scroll");
     assert!(army_requests(player.seen()).contains(&AY::Leave {
         label: "taunt".into()
@@ -3689,12 +3316,9 @@ export default function* () {
 
 #[test]
 fn stopping_a_follow_again_leaves_a_later_follow_running() {
-    use scripting::follow::Request as FO;
     let player = FakePlayer::default();
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Player } from "mira";
+    let finished = play(
+        r#"import { Player } from "mira";
 
 export default function* () {
   const first = yield* Player.follow("Leader");
@@ -3704,9 +3328,6 @@ export default function* () {
   yield* Player.getHp();
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(|request, held| match request {
             Request::Follow(FO::Start { .. }) => Some(Ok(json!(null))),
             Request::Follow(FO::Next) => None,
@@ -3717,8 +3338,7 @@ export default function* () {
             Request::Player(P::Hp) => Some(Ok(json!(100))),
             other => panic!("unexpected {other:?}"),
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     let seen = player.seen();
     assert!(
@@ -3741,20 +3361,14 @@ export default function* () {
 
 #[test]
 fn a_move_that_fails_while_stopping_a_follow_fails_the_script() {
-    use scripting::follow::Request as FO;
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
-            r#"import { Player } from "mira";
+    let finished = play(
+        r#"import { Player } from "mira";
 
 export default function* () {
   const following = yield* Player.follow("Leader");
   yield* following.stop();
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         FakePlayer::default().answering(|request, held| match request {
             Request::Follow(FO::Start { .. }) => Some(Ok(json!(null))),
             Request::Follow(FO::Next) => None,
@@ -3767,14 +3381,12 @@ export default function* () {
             }
             other => panic!("unexpected {other:?}"),
         }),
-    )
-    .finish();
+    );
     assert!(failure(&finished.outcome).0.contains("move failed"));
 }
 
 #[test]
 fn a_stop_whose_caller_gives_up_is_not_cancelled() {
-    use scripting::follow::Request as FO;
     let player = FakePlayer::default();
     let folder = Folder::new(&[(
         "main.ts",
@@ -3803,11 +3415,7 @@ export default function* () {
             other => panic!("unexpected {other:?}"),
         }),
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while started.logs.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the caller timed out");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&started.logs, "the caller timed out");
     assert!(
         started
             .outcome
@@ -3839,18 +3447,10 @@ export default function* () {
 fn following_logs_why_it_is_stuck_and_stop_waits_for_it_to_end() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use scripting::follow::Request as FO;
     let player = FakePlayer::default();
     let nexts = AtomicUsize::new(0);
     let released = Arc::new(AtomicBool::new(false));
-    let checked = released.clone();
-    let release = |held: &mut Vec<Call>, wanted: fn(&Request) -> bool| {
-        let position = held.iter().position(|call| wanted(&call.request))?;
-        Some(held.remove(position))
-    };
-    let finished = start(
-        &Folder::new(&[(
-            "main.ts",
+    let finished = play(
             r#"import { Player } from "mira";
 
 export default function* () {
@@ -3862,28 +3462,23 @@ export default function* () {
   console.log("done");
 }
 "#,
-        )]),
-        "main.ts",
-        Limits::default(),
         player.answering(move |request, held| {
-            let hp = |request: &Request| matches!(request, Request::Player(P::Hp));
-            let next = |request: &Request| matches!(request, Request::Follow(FO::Next));
             Some(Ok(match request {
                 Request::Follow(FO::Start { .. }) => json!(null),
                 Request::Follow(FO::Next) => match nexts.fetch_add(1, Ordering::SeqCst) {
                     0 => json!({ "reason": "lockedZone" }),
                     1 => json!({ "reason": "server", "server": "Yorumi", "message": "Server is full." }),
                     _ => {
-                        if let Some(call) = release(held, hp) {
+                        if let Some(call) = held.pop() {
                             call.reply.send(Ok(json!(100)));
                         }
                         return None;
                     }
                 },
-                Request::Player(P::Hp) if held.iter().any(|call| next(&call.request)) => json!(100),
+                Request::Player(P::Hp) if !held.is_empty() => json!(100),
                 Request::Player(P::Hp) => return None,
                 Request::Follow(FO::Stop) => {
-                    if let Some(call) = release(held, next) {
+                    if let Some(call) = held.pop() {
                         let released = released.clone();
                         std::thread::spawn(move || {
                             std::thread::sleep(Duration::from_millis(200));
@@ -3894,14 +3489,13 @@ export default function* () {
                     json!(null)
                 }
                 Request::Player(P::Mp) => {
-                    assert!(checked.load(Ordering::SeqCst), "stop returned before next did");
+                    assert!(released.load(Ordering::SeqCst), "stop returned before next did");
                     json!(50)
                 }
                 other => panic!("unexpected {other:?}"),
             }))
         }),
-    )
-    .finish();
+    );
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(
         finished.logs,
@@ -3935,7 +3529,6 @@ export default function* () {
 
 #[test]
 fn stopping_a_script_waits_for_follow_before_joining_a_map_in_cleanup() {
-    use scripting::follow::Request as FO;
     let player = FakePlayer::default();
     let (stopping, stopped) = mpsc::channel();
     let grace = Duration::from_millis(150);
@@ -3972,11 +3565,7 @@ export default function* () {
             other => panic!("unexpected {other:?}"),
         }),
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while started.logs.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the script started following");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for(&started.logs, "the script started following");
     assert!(
         started
             .outcome
