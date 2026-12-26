@@ -1,12 +1,15 @@
 mod aqw;
 mod cache;
 mod http;
+#[cfg(test)]
+mod origin;
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use once_cell::sync::OnceCell;
+use reqwest::Method;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::Instrument as _;
 use url::Url;
@@ -39,7 +42,6 @@ impl PlayerNetwork {
             http: http.clone(),
             cookies: Default::default(),
             cache: cache::Cache::shared(),
-            deadline: Duration::from_secs(300),
             device: self.device.clone(),
             tasks: Mutex::new(Vec::new()),
         })
@@ -64,15 +66,8 @@ pub(super) struct Net {
     http: reqwest::Client,
     cookies: Arc<reqwest::cookie::Jar>,
     cache: Option<Arc<cache::Cache>>,
-    deadline: Duration,
     device: reqwest::header::HeaderValue,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Method {
-    Get,
-    Post,
 }
 
 pub(super) struct HttpRequest {

@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
+use reqwest::Method;
 use ruffle_core::backend::navigator::{
     ErrorResponse, NavigationMethod, NavigatorBackend, OwnedFuture, Request, SuccessResponse,
     get_encoding,
@@ -12,7 +13,7 @@ use ruffle_core::socket::{ConnectionState, SocketAction, SocketHandle};
 use url::{ParseError, Url};
 
 use crate::ruffle::executor::Executor;
-use crate::ruffle::net::{HttpBody, HttpRequest, HttpResponse, Method, Net, SocketEvent};
+use crate::ruffle::net::{HttpBody, HttpRequest, HttpResponse, Net, SocketEvent};
 use crate::ruffle::{Msg, Output};
 
 pub(crate) struct Navigator {
@@ -75,8 +76,8 @@ impl NavigatorBackend for Navigator {
         };
         let response = self.net.fetch(HttpRequest {
             method: match request.method() {
-                NavigationMethod::Get => Method::Get,
-                NavigationMethod::Post => Method::Post,
+                NavigationMethod::Get => Method::GET,
+                NavigationMethod::Post => Method::POST,
             },
             url: url.clone(),
             headers: request

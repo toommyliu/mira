@@ -1,12 +1,9 @@
 use super::Cache;
-use crate::ruffle::net::{HttpRequest, Method, Net, NetError, PlayerNetwork, http_client};
-use reqwest::header::HeaderValue;
+use crate::ruffle::net::{HttpRequest, Net, NetError, origin::Origin};
 use std::fs;
 use std::io::Write;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use tokio::io::AsyncWriteExt;
-use url::Url;
 
 const PUBLIC: &str = "Cache-Control: public, max-age=2678400\r\nETag: \"v1\"\r\n";
 const SWF: &str = "Content-Type: application/x-shockwave-flash\r\n";
@@ -18,78 +15,14 @@ fn ok(headers: &str, body: &str) -> String {
     )
 }
 
-struct Origin {
-    network: PlayerNetwork,
-    address: std::net::SocketAddr,
-    requests: tokio::sync::mpsc::UnboundedReceiver<String>,
+fn stored_file(dir: &tempfile::TempDir) -> PathBuf {
+    let mut files = fs::read_dir(dir.path()).unwrap();
+    files.next().unwrap().unwrap().path()
 }
 
-impl Origin {
-    async fn new(responses: impl IntoIterator<Item = String>) -> Self {
-        use tokio::io::{AsyncBufReadExt, BufReader};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (tx, requests) = tokio::sync::mpsc::unbounded_channel();
-        let responses = responses.into_iter().collect::<Vec<_>>();
-        tokio::spawn(async move {
-            for response in responses {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut input = BufReader::new(&mut socket);
-                let mut request = String::new();
-                while !request.ends_with("\r\n\r\n") {
-                    assert_ne!(input.read_line(&mut request).await.unwrap(), 0);
-                }
-                tx.send(request.to_ascii_lowercase()).unwrap();
-                let response = response.replacen("\r\n", "\r\nConnection: close\r\n", 1);
-                socket
-                    .write_all(format!("HTTP/1.1 {response}").as_bytes())
-                    .await
-                    .unwrap();
-            }
-        });
-        let network = PlayerNetwork::new(
-            Arc::default(),
-            HeaderValue::from_static("0123456789abcdef0123456789abcdef"),
-        );
-        network
-            .http
-            .set(
-                http_client(
-                    reqwest::Client::builder()
-                        .no_proxy()
-                        .resolve("game.aq.com", address),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-        Self {
-            address,
-            requests,
-            network,
-        }
-    }
-
-    fn client(&self, cache: Arc<Cache>) -> Net {
-        let mut net = self
-            .network
-            .open(tokio::runtime::Handle::current())
-            .unwrap();
-        net.cache = Some(cache);
-        net
-    }
-
-    fn request(&self, asset: &str) -> HttpRequest {
-        HttpRequest {
-            method: Method::Get,
-            url: Url::parse(&format!(
-                "http://game.aq.com:{}/game/gamefiles/{asset}",
-                self.address.port()
-            ))
-            .unwrap(),
-            headers: vec![],
-            body: None,
-        }
-    }
+fn age(path: &Path) -> Duration {
+    let modified = path.metadata().unwrap().modified().unwrap();
+    modified.elapsed().unwrap()
 }
 
 async fn fetch(net: &Net, request: HttpRequest) -> Result<Vec<u8>, NetError> {
@@ -150,12 +83,7 @@ async fn tabs_share_downloads_and_revalidate_changed_versions_without_sharing_co
             .count(),
         1
     );
-    let file = fs::read_dir(dir.path())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let file = stored_file(&dir);
     fs::File::open(&file)
         .unwrap()
         .set_modified(SystemTime::now() - Duration::from_hours(30 * 24))
@@ -167,15 +95,7 @@ async fn tabs_share_downloads_and_revalidate_changed_versions_without_sharing_co
             .unwrap(),
         b"first"
     );
-    assert!(
-        file.metadata()
-            .unwrap()
-            .modified()
-            .unwrap()
-            .elapsed()
-            .unwrap()
-            < Duration::from_hours(24)
-    );
+    assert!(age(&file) < super::DAY);
     for version in [2, 2, 3, 3] {
         let bytes = fetch(&restarted, origin.request(&format!("map.swf?v={version}")))
             .await
@@ -235,12 +155,7 @@ async fn rejects_private_expired_and_corrupt_swfs() {
     assert_eq!(get().await.unwrap(), b"expired");
     assert_eq!(get().await.unwrap(), b"complete");
     assert_eq!(get().await.unwrap(), b"complete");
-    let path = fs::read_dir(dir.path())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let path = stored_file(&dir);
     fs::OpenOptions::new()
         .write(true)
         .open(path)
@@ -269,10 +184,10 @@ async fn cleans_up_unused_files_even_below_capacity() {
     let dir = tempfile::tempdir().unwrap();
     let unused = dir.path().join("unused.entry");
     let partial = dir.path().join("abandoned.part");
-    for path in [&unused, &partial] {
+    for (path, days) in [(&unused, 32), (&partial, 2)] {
         fs::File::create(path)
             .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_hours(32 * 24))
+            .set_modified(SystemTime::now() - Duration::from_hours(days * 24))
             .unwrap();
     }
     let origin = Origin::new([ok(PUBLIC, "asset")]).await;
@@ -386,12 +301,7 @@ async fn revalidating_unchanged_content_does_not_rewrite_the_file() {
             b"same"
         );
     }
-    let path = fs::read_dir(dir.path())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let path = stored_file(&dir);
     let before = path.metadata().unwrap();
     for _ in 0..2 {
         assert_eq!(
@@ -504,12 +414,7 @@ async fn revalidations_do_not_postpone_daily_disk_touches() {
     for _ in 0..2 {
         fetch(&net, origin.request("game.swf?ver=1")).await.unwrap();
     }
-    let path = fs::read_dir(dir.path())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let path = stored_file(&dir);
     fs::File::open(&path)
         .unwrap()
         .set_modified(SystemTime::now() - Duration::from_hours(26))
@@ -521,15 +426,7 @@ async fn revalidations_do_not_postpone_daily_disk_touches() {
         let request = origin.request(&format!("game.swf?ver={version}"));
         assert_eq!(fetch(&net, request).await.unwrap(), b"same");
     }
-    assert!(
-        path.metadata()
-            .unwrap()
-            .modified()
-            .unwrap()
-            .elapsed()
-            .unwrap()
-            < super::DAY
-    );
+    assert!(age(&path) < super::DAY);
 }
 
 #[tokio::test]

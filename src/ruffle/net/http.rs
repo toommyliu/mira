@@ -3,6 +3,7 @@ use reqwest::header::{self, HeaderMap, HeaderName, HeaderValue};
 
 use super::*;
 
+const DEADLINE: Duration = Duration::from_secs(300);
 const REDIRECT_LIMIT: usize = 10;
 
 fn http_url(url: &Url) -> Result<(), NetError> {
@@ -35,7 +36,7 @@ impl Net {
         let cookies = self.cookies.clone();
         let device = self.device.clone();
         let cache = self.cache.clone();
-        let deadline = tokio::time::Instant::now() + self.deadline;
+        let deadline = tokio::time::Instant::now() + DEADLINE;
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.spawn(async move {
             let load = load(&http, &cookies, &device, cache, request);
@@ -189,20 +190,14 @@ async fn send(
             hop_headers.insert(header::COOKIE, value);
         }
         let mut builder = http
-            .request(
-                match method {
-                    Method::Get => reqwest::Method::GET,
-                    Method::Post => reqwest::Method::POST,
-                },
-                url.clone(),
-            )
+            .request(method.clone(), url.clone())
             .headers(hop_headers);
         if hop == 0
             && let Some(tag) = etag
         {
             builder = builder.header(header::IF_NONE_MATCH, tag);
         }
-        if method == Method::Get {
+        if method == Method::GET {
             builder = builder.header(header::CONTENT_TYPE, "");
         }
         if let Some((bytes, mime)) = &body {
@@ -225,7 +220,7 @@ async fn send(
             return Ok(response);
         };
         if hop == REDIRECT_LIMIT {
-            return Err(NetError::Http("too many HTTP redirects".into()));
+            break;
         }
         let location = location
             .to_str()
@@ -233,7 +228,6 @@ async fn send(
         let next = url
             .join(location)
             .map_err(|e| NetError::Http(e.to_string()))?;
-        http_url(&next)?;
         if next.origin() != url.origin() {
             for name in [
                 header::AUTHORIZATION,
@@ -246,8 +240,8 @@ async fn send(
                 headers.remove(name);
             }
         }
-        if status == 303 || (matches!(status, 301 | 302) && method == Method::Post) {
-            method = Method::Get;
+        if status == 303 || (matches!(status, 301 | 302) && method == Method::POST) {
+            method = Method::GET;
             body = None;
             for name in [
                 header::CONTENT_TYPE,
@@ -262,79 +256,41 @@ async fn send(
         }
         url = next;
     }
-    unreachable!()
+    Err(NetError::Http("too many HTTP redirects".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        io::{BufRead, BufReader, Write},
-        net::{TcpListener, TcpStream},
-    };
-
-    fn receive(stream: &mut TcpStream) -> String {
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut request = String::new();
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            request.push_str(&line.to_ascii_lowercase());
-            if line == "\r\n" {
-                break;
-            }
-        }
-        request
-    }
+    use crate::ruffle::net::origin::Origin;
 
     #[tokio::test]
     async fn aqw_requests_use_player_headers_and_keep_game_cookies() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            for index in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                requests.push(receive(&mut stream));
-                let headers = if index == 0 {
-                    "Set-Cookie: __cflb=fixture; Path=/\r\n"
-                } else {
-                    ""
-                };
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-                .unwrap();
-            }
-            requests
-        });
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .resolve("game.aq.com", address)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
+        let reply = |headers| format!("200 OK\r\n{headers}Content-Length: 0\r\n\r\n");
+        let mut origin =
+            Origin::new([reply("Set-Cookie: __cflb=fixture; Path=/\r\n"), reply("")]).await;
+        let net = origin
+            .network
+            .open(tokio::runtime::Handle::current())
             .unwrap();
-        let cookies = reqwest::cookie::Jar::default();
-        let device = HeaderValue::from_static("0123456789abcdef0123456789abcdef");
-        for method in [Method::Get, Method::Post] {
+        for method in [Method::GET, Method::POST] {
             send(
-                &client,
-                &cookies,
-                &device,
+                &net.http,
+                &net.cookies,
+                &net.device,
                 HttpRequest {
-                    method,
+                    method: method.clone(),
                     url: Url::parse(&format!(
                         "http://game.aq.com:{}/game/api/test",
-                        address.port()
+                        origin.address.port()
                     ))
                     .unwrap(),
-                    headers: if method == Method::Post {
+                    headers: if method == Method::POST {
                         vec![("artixmode".into(), "launcher".into())]
                     } else {
                         vec![]
                     },
-                    body: (method == Method::Post).then(|| {
+                    body: (method == Method::POST).then(|| {
                         (
                             b"user=fixture&pass=fixture&option=1".to_vec(),
                             "application/x-www-form-urlencoded".into(),
@@ -346,7 +302,7 @@ mod tests {
             .await
             .unwrap();
         }
-        let requests = server.join().unwrap();
+        let requests = [(); 2].map(|()| origin.requests.try_recv().unwrap());
         for request in &requests {
             assert!(request.contains("user-agent: ruffle/0.7.1 (https://ruffle.rs)\r\n"));
             assert!(request.contains("accept: */*\r\n"));
