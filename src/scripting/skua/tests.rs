@@ -37,7 +37,7 @@ fn compiled() -> Compiled {
         core: Some("/cache/core/SkuaCore.dll".into()),
         class: "Trip".into(),
         sources: Default::default(),
-        source_hashes: None,
+        source_hashes: Default::default(),
         outputs: Default::default(),
         definition: Definition::new(Vec::new()),
         unread: None,
