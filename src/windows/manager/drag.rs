@@ -1,10 +1,9 @@
 use std::{collections::HashSet, rc::Rc};
 
 use gpui::{
-    App, Bounds, Canvas, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollHandle, Styled as _, Subscription, Window, canvas, point, px,
+    Bounds, Canvas, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ScrollHandle, Styled as _, Subscription, canvas, point, px,
 };
-use mira_ui::ActiveTheme as _;
 
 use super::Manager;
 use crate::accounts::AccountId;
@@ -260,12 +259,7 @@ impl Manager {
                 else {
                     return;
                 };
-                let pulled = drag.pull(bounds) != px(0.0);
-                if drag.phase == Phase::Moving && matches!(drag.over, Over::Grid { .. }) {
-                    let area = drag.area(&rows) + rows.scroll.offset();
-                    paint_box(area, bounds, window, cx);
-                }
-                if pulled {
+                if drag.pull(bounds) != px(0.0) {
                     let (rows, manager) = (rows.clone(), manager.clone());
                     let since = cx.background_executor().now();
                     window.on_next_frame(move |_, cx| {
@@ -300,20 +294,6 @@ impl Manager {
         .absolute()
         .inset_0()
     }
-}
-
-fn paint_box(area: Bounds<Pixels>, list: Bounds<Pixels>, window: &mut Window, cx: &App) {
-    let theme = cx.theme();
-    window.with_content_mask(Some(gpui::ContentMask { bounds: list }), |window| {
-        window.paint_quad(gpui::quad(
-            area,
-            px(2.0),
-            theme.foreground.opacity(0.05),
-            px(1.0),
-            theme.foreground.opacity(0.25),
-            gpui::BorderStyle::Solid,
-        ));
-    });
 }
 
 #[cfg(test)]
