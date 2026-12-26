@@ -270,7 +270,7 @@ async fn attempt_once(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
     use tokio::{task::LocalSet, time::Instant};
@@ -585,6 +585,30 @@ pub(super) mod tests {
             last = Some(countdown);
         }
         ends
+    }
+
+    pub(crate) fn published_while_a_script_switches_servers() -> Vec<ConnectionStatus> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        LocalSet::new().block_on(&runtime, async {
+            let running = start(Settings::default());
+            running.world.connect();
+            after(1).await;
+            running.statuses.borrow_mut().clear();
+            running.world.game.borrow_mut().failing_logins = 1;
+            let logins = running.logins.clone();
+            let switching = tokio::task::spawn_local(async move {
+                let (_stop, stopped) = watch::channel(false);
+                logins.switch("Yorumi", &stopped).await
+            });
+            after(1).await;
+            assert_eq!(running.world.game.borrow().logouts, 1);
+            assert!(!switching.is_finished());
+            running.statuses.take()
+        })
     }
 
     fn last(running: &Running) -> Option<ConnectionStatus> {
@@ -1081,6 +1105,91 @@ pub(super) mod tests {
         assert_eq!(game.logins.len(), 1);
         assert_eq!(game.connects, ["Yorumi"]);
         assert!(game.connected);
+    }
+
+    const SCRIPT_LOGIN: ConnectionStatus = ConnectionStatus::LoggingIn { attempt: 1, of: 1 };
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_script_switch_reads_as_logging_in_until_it_joins_the_new_server() {
+        let running = start(Settings::default());
+        running.world.connect();
+        after(1).await;
+        running.world.game.borrow_mut().slow_login = true;
+        running.statuses.borrow_mut().clear();
+        let (_stop, stopped) = watch::channel(false);
+        assert_eq!(running.logins.switch("Yorumi", &stopped).await, Ok(true));
+        after(1).await;
+        assert_eq!(running.world.game.borrow().logouts, 1);
+        assert!(
+            matches!(
+                running.statuses.borrow().as_slice(),
+                [
+                    SCRIPT_LOGIN,
+                    ConnectionStatus::Joining { .. },
+                    ConnectionStatus::Online { server: Some(server), .. },
+                ] if server == "Yorumi"
+            ),
+            "{:?}",
+            running.statuses.borrow()
+        );
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_script_that_logs_out_reads_as_logged_out_except_while_it_logs_back_in() {
+        let running = start(Settings::default());
+        running.world.connect();
+        after(1).await;
+        running.statuses.borrow_mut().clear();
+        running.logins.script(auth::ScriptRequest::Logout).await;
+        after(1).await;
+        assert_eq!(running.statuses.take(), [ConnectionStatus::LoggedOut]);
+        running.logins.script(auth::ScriptRequest::Login).await;
+        after(1).await;
+        let login = [SCRIPT_LOGIN, ConnectionStatus::LoggedOut];
+        assert_eq!(running.statuses.take(), login);
+        running
+            .connect_from_script("Yorumi")
+            .await
+            .unwrap()
+            .unwrap();
+        after(1).await;
+        assert_eq!(running.statuses.borrow()[0], SCRIPT_LOGIN);
+        assert_eq!(online_server(&running).as_deref(), Some("Yorumi"));
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_script_switch_that_ends_without_a_connection_reads_as_logged_out() {
+        for ending in ["refused", "cancelled", "logged out"] {
+            let running = start(Settings::default());
+            running.world.connect();
+            after(1).await;
+            running.statuses.borrow_mut().clear();
+            if ending == "refused" {
+                running.world.refuse("Yorumi", ("full", "Full"));
+            } else {
+                running.world.game.borrow_mut().failing_logins = 1;
+            }
+            let logins = running.logins.clone();
+            let switching = tokio::task::spawn_local(async move {
+                let (_stop, stopped) = watch::channel(false);
+                logins.switch("Yorumi", &stopped).await
+            });
+            after(1).await;
+            match ending {
+                "refused" => assert!(switching.await.unwrap().is_err()),
+                "cancelled" => switching.abort(),
+                _ => {
+                    assert_eq!(last(&running), Some(SCRIPT_LOGIN));
+                    running.logins.script(auth::ScriptRequest::Logout).await;
+                }
+            }
+            after(1).await;
+            assert_eq!(
+                *running.statuses.borrow(),
+                [SCRIPT_LOGIN, ConnectionStatus::LoggedOut],
+                "{ending}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]

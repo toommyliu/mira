@@ -63,6 +63,25 @@ enum Attempt {
     Reconnect(auth::LastLogin),
 }
 
+enum Working {
+    Attempt(ConnectionStatus),
+    Script { offline: ConnectionStatus },
+}
+
+impl Working {
+    fn script(request: &auth::ScriptRequest) -> Self {
+        let offline = match request {
+            auth::ScriptRequest::Logout(_) => ConnectionStatus::LoggedOut,
+            auth::ScriptRequest::Login(_)
+            | auth::ScriptRequest::Connect { .. }
+            | auth::ScriptRequest::SwitchServer { .. } => {
+                ConnectionStatus::LoggingIn { attempt: 1, of: 1 }
+            }
+        };
+        Self::Script { offline }
+    }
+}
+
 enum AttemptOutcome {
     Login(LoginOutcome),
     Script(auth::ScriptOutcome),
@@ -106,6 +125,13 @@ impl ConnectionController {
         matches!(
             *self.status.borrow(),
             Some(ConnectionStatus::Joining { .. })
+        )
+    }
+
+    fn logging_in(&self) -> bool {
+        matches!(
+            *self.status.borrow(),
+            Some(ConnectionStatus::LoggingIn { .. })
         )
     }
 
@@ -218,19 +244,24 @@ impl ConnectionController {
                     }
                     let countdown =
                         Countdown::starting(Duration::from_secs(current.delay_seconds.into()));
-                    let working = RefCell::new(match attempt {
-                        Attempt::SignIn(..) => Some(ConnectionStatus::LoggingIn {
+                    let working = RefCell::new(match &attempt {
+                        Attempt::SignIn(..) => Working::Attempt(ConnectionStatus::LoggingIn {
                             attempt: 1,
                             of: current.retries + 1,
                         }),
-                        Attempt::Reconnect(_) => {
-                            Some(ConnectionStatus::Reconnecting(Recovery::Waiting(countdown)))
-                        }
-                        Attempt::Script(_) => None,
+                        Attempt::Reconnect(_) => Working::Attempt(ConnectionStatus::Reconnecting(
+                            Recovery::Waiting(countdown),
+                        )),
+                        Attempt::Script(request) => Working::script(request),
                     });
                     match &*working.borrow() {
-                        Some(status) => self.set(status.clone()),
-                        None => self.refresh_relogin(),
+                        Working::Attempt(status) => self.set(status.clone()),
+                        Working::Script { offline }
+                            if *self.status.borrow() == Some(ConnectionStatus::LoggedOut) =>
+                        {
+                            self.set(offline.clone());
+                        }
+                        Working::Script { .. } => self.refresh_relogin(),
                     }
                     let desired_server = attempt.desired_server().map(str::to_owned);
                     let progress = Cell::new(ConnectProgress::Idle);
@@ -431,6 +462,9 @@ impl ConnectionController {
                                 dialog = None;
                                 self.reconnect()
                             } else {
+                                if self.logging_in() {
+                                    self.set(ConnectionStatus::LoggedOut);
+                                }
                                 Action::Observe
                             };
                         }
@@ -522,7 +556,7 @@ impl ConnectionController {
         loader: &impl Loader,
         dialog: &mut Option<DialogWatch<'_>>,
         desired_server: Option<&str>,
-        working: &RefCell<Option<ConnectionStatus>>,
+        working: &RefCell<Working>,
         progress: &Cell<ConnectProgress>,
     ) -> bool {
         let mut lost = false;
@@ -640,7 +674,7 @@ impl ConnectionController {
         settings: &auto_relogin::Settings,
         countdown: Countdown,
         progress: &Cell<ConnectProgress>,
-        working: &RefCell<Option<ConnectionStatus>>,
+        working: &RefCell<Working>,
     ) -> Result<AttemptOutcome, auto_relogin::AttemptError> {
         let automatic = matches!(attempt, Attempt::Reconnect(_));
         let (credentials, server) = match attempt {
@@ -676,7 +710,7 @@ impl ConnectionController {
                         of,
                     },
                 };
-                working.replace(Some(status.clone()));
+                working.replace(Working::Attempt(status.clone()));
                 self.set(status);
             },
         )
@@ -689,11 +723,11 @@ impl ConnectionController {
         loader: &impl Loader,
         event: &Result<Event, Lagged>,
         desired_server: Option<&str>,
-        working: &RefCell<Option<ConnectionStatus>>,
+        working: &RefCell<Working>,
     ) -> bool {
         if is_connected(loader, event) {
             if !self.join(loader, desired_server)
-                && let Some(status) = &*working.borrow()
+                && let Working::Attempt(status) = &*working.borrow()
             {
                 self.set(status.clone());
             }
@@ -702,9 +736,11 @@ impl ConnectionController {
         let dropped = self.connected();
         let logged_out = self.logins.take_logout();
         match &*working.borrow() {
-            Some(status) => self.set(status.clone()),
-            None if logged_out => self.set(ConnectionStatus::LoggedOut),
-            None => self.disconnected(),
+            Working::Attempt(status) => self.set(status.clone()),
+            Working::Script { offline } if logged_out || self.logging_in() => {
+                self.set(offline.clone());
+            }
+            Working::Script { .. } => self.disconnected(),
         }
         dropped && !logged_out
     }
