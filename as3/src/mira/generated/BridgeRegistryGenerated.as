@@ -251,6 +251,7 @@ package mira.generated
       external.externalize("skua.mapLoaded", Skua.mapLoaded);
       external.externalize("skua.mapTitle", Skua.mapTitle);
       external.externalize("skua.monsterDeath", Skua.monsterDeath);
+      external.externalize("skua.monsterSpawnReady", Skua.monsterSpawnReady);
       external.externalize("skua.questRangeReady", Skua.questRangeReady);
       external.externalize("skua.questReady", Skua.questReady);
       external.externalize("skua.rejectExcept", Skua.rejectExcept);

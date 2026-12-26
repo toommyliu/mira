@@ -227,6 +227,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.mapLoaded",
     "skua.mapTitle",
     "skua.monsterDeath",
+    "skua.monsterSpawnReady",
     "skua.questRangeReady",
     "skua.questReady",
     "skua.rejectExcept",
@@ -2117,6 +2118,15 @@ pub(crate) mod skua {
         let call_args = vec![];
         let reply = loader.call("skua.monsterDeath", call_args)?;
         Ok(decode("skua.monsterDeath", reply)?)
+    }
+
+    pub(crate) fn monster_spawn_ready(
+        loader: &impl Loader,
+        query: Value,
+    ) -> Result<Value, BridgeError> {
+        let call_args = vec![query];
+        let reply = loader.call("skua.monsterSpawnReady", call_args)?;
+        Ok(decode("skua.monsterSpawnReady", reply)?)
     }
 
     pub(crate) fn quest_range_ready(
