@@ -56,16 +56,16 @@ objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLTex
 once_cell = "1"
 percent-encoding = "2"
 oxc = { version = "0.157", features = ["ast_visit", "codegen", "semantic", "transformer"] }
-objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSColor", "NSControl", "NSView", "NSResponder", "NSGraphics", "NSWindow"] }
+objc2-app-kit = "0.3"
 objc2-core-graphics = "0.3"
-objc2-foundation = { version = "0.3", features = ["NSBundle", "NSDate", "NSDateFormatter", "NSError", "NSFileManager", "NSFormatter", "NSGeometry", "NSLocale", "NSNotification", "NSPathUtilities", "NSURL"] }
-objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer", "CATransaction"] }
+objc2-foundation = "0.3"
+objc2-quartz-core = "0.3"
 raw-window-handle = "0.6"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["cookies", "native-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["cookies", "native-tls"] }
 rquickjs = { git = "https://github.com/DelSkayn/rquickjs", rev = "65683b3eb73a1818287357ddf2c3fddd23d281d4", features = ["loader"] }
 ruffle_core = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f94605ba3a167ac87524efe8", features = ["aac", "audio", "default_compatibility_rules", "default_font", "lzma", "mp3", "nellymoser", "stats"] }
-ruffle_frontend_utils = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f94605ba3a167ac87524efe8", default-features = false, features = ["cpal", "fs"] }
+ruffle_frontend_utils = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f94605ba3a167ac87524efe8", default-features = false, features = ["cpal"] }
 ruffle_render = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f94605ba3a167ac87524efe8" }
 ruffle_render_wgpu = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f94605ba3a167ac87524efe8" }
 serde = { version = "1", features = ["derive"] }
