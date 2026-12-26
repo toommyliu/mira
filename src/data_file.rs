@@ -208,6 +208,29 @@ pub(crate) fn stage(path: &Path, bytes: &[u8], mode: u32) -> io::Result<NamedTem
     Ok(file)
 }
 
+pub(crate) struct ClaimedFile(NamedTempFile);
+
+impl ClaimedFile {
+    pub(crate) fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+pub(crate) fn claim(path: &Path) -> io::Result<Option<ClaimedFile>> {
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.is_dir() => return Err(io::ErrorKind::IsADirectory.into()),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let staged = stage(path, &[], 0o600)?;
+    match fs::rename(path, staged.path()) {
+        Ok(()) => Ok(Some(ClaimedFile(staged))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn sweep(root: &Path) {
     let mut folders = vec![root.to_owned()];
     while let Some(folder) = folders.pop() {
@@ -376,6 +399,78 @@ mod tests {
         active.persist(&path).unwrap();
         assert_eq!(fs::read(path).unwrap(), b"new");
         assert_eq!(fs::read(neighbor).unwrap(), b"other");
+    }
+
+    #[test]
+    fn a_claimed_file_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resume.json");
+        assert!(claim(&path).unwrap().is_none());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        fs::write(&path, "plan").unwrap();
+        let claimed = claim(&path).unwrap().unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read(claimed.path()).unwrap(), b"plan");
+        assert!(claim(&path).unwrap().is_none());
+        drop(claimed);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_one_of_many_claimants_gets_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resume.json");
+        for _ in 0..20 {
+            fs::write(&path, "plan").unwrap();
+            let start = std::sync::Barrier::new(8);
+            let claims: Vec<_> = std::thread::scope(|scope| {
+                let claimants: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            claim(&path).unwrap()
+                        })
+                    })
+                    .collect();
+                claimants
+                    .into_iter()
+                    .filter_map(|claimant| claimant.join().unwrap())
+                    .collect()
+            });
+            assert_eq!(claims.len(), 1);
+            assert_eq!(fs::read(claims[0].path()).unwrap(), b"plan");
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_claim_abandoned_by_a_crash_is_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resume.json");
+        fs::write(&path, "plan").unwrap();
+        let claimed = claim(&path).unwrap().unwrap();
+        let name = claimed.path().file_name().unwrap().to_str().unwrap();
+        let mut exited = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        exited.wait().unwrap();
+        let crashed = name.replace(&std::process::id().to_string(), &exited.id().to_string());
+        fs::copy(claimed.path(), dir.path().join(crashed)).unwrap();
+
+        sweep(dir.path());
+
+        assert!(claimed.path().exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_directory_cannot_be_claimed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resume.json");
+        fs::create_dir(&path).unwrap();
+        let error = claim(&path).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::IsADirectory);
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
