@@ -1037,6 +1037,33 @@ impl Callbacks<'_> {
             self.call("quests.getAccepted", json!([]))[0]["status"],
             "inProgress"
         );
+
+        let changes = self
+            .0
+            .subscribe(|event| matches!(event, super::Event::QuestStatusChanged));
+        let mouse = |kind: &str| self.call("flash.callGameFunction", json!(["questMouse", kind]));
+        self.call("quests.getLoaded", json!([]));
+        self.call("quests.watchStatus", json!([true]));
+        mouse("click");
+        assert!(changes.try_drain().is_none());
+        assert_eq!(self.call("quests.abandon", json!([42])), true);
+        assert!(changes.try_drain().is_some());
+
+        for kind in ["mouseUp", "click"] {
+            self.set("world.questTree.42.status", json!(1));
+            self.call("quests.getLoaded", json!([]));
+            self.set("world.questTree.42.status", Json::Null);
+            mouse(kind);
+            assert!(changes.try_drain().is_some(), "{kind}");
+            mouse("click");
+            assert!(changes.try_drain().is_none());
+        }
+        self.call("quests.watchStatus", json!([false]));
+        self.set("world.questTree.42.status", json!(1));
+        self.call("quests.getLoaded", json!([]));
+        self.set("world.questTree.42.status", Json::Null);
+        mouse("click");
+        assert!(changes.try_drain().is_none());
     }
 
     fn check_settings_refresh(&self) {

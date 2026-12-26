@@ -150,6 +150,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.isAvailable",
     "quests.isInProgress",
     "quests.load",
+    "quests.watchStatus",
     "settings.enemyMagnet",
     "settings.provokeCell",
     "settings.refresh",
@@ -266,6 +267,7 @@ pub(crate) enum Event {
     ExtensionResponse { packet: crate::bridge::Response },
     Loaded,
     Progress { percent: i32 },
+    QuestStatusChanged,
     SmartFoxDebug { line: String },
 }
 
@@ -288,6 +290,7 @@ impl Event {
             "onProgress" => Self::Progress {
                 percent: decode("onProgress", arg(args, 0))?,
             },
+            "onQuestStatusChanged" => Self::QuestStatusChanged,
             "onSmartFoxDebug" => Self::SmartFoxDebug {
                 line: decode("onSmartFoxDebug", arg(args, 0))?,
             },
@@ -1461,6 +1464,12 @@ pub(crate) mod quests {
         let call_args = vec![Value::String(quest_ids.to_owned()), Value::Bool(silent)];
         let reply = loader.call("quests.load", call_args)?;
         Ok(decode("quests.load", reply)?)
+    }
+
+    pub(crate) fn watch_status(loader: &impl Loader, enabled: bool) -> Result<(), BridgeError> {
+        let call_args = vec![Value::Bool(enabled)];
+        let reply = loader.call("quests.watchStatus", call_args)?;
+        Ok(decode("quests.watchStatus", reply)?)
     }
 }
 

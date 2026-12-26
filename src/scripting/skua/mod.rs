@@ -369,7 +369,8 @@ fn item(event: LoaderEvent) -> Option<Json> {
         LoaderEvent::SmartFoxDebug { line } => ("smartFoxDebug", "line", line),
         LoaderEvent::Loaded => return Some(json!({ "event": "loaded" })),
         LoaderEvent::Connection { status } => ("connection", "status", status),
-        LoaderEvent::ConnectionDialog { .. }
+        LoaderEvent::QuestStatusChanged
+        | LoaderEvent::ConnectionDialog { .. }
         | LoaderEvent::Debug { .. }
         | LoaderEvent::Progress { .. } => return None,
     };

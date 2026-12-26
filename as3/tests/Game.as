@@ -113,6 +113,7 @@ package {
         arrSolid: [1], arrSolidR: [2], map: new MovieClip(),
         invTree: {2: {sName: "Ore", ItemID: 2, iQty: 1}}, shopinfo: {items: [null, ring]},
         questTree: {42: {QuestID: 42, sName: "Daily", sField: "id0", iIndex: 5}},
+        abandonQuest: function(id:int):void { world.questTree[id].status = null; },
         getQuestValue: function(index:int):int { history.push(["quest", index]); return 0; },
         isQuestInProgress: function(id:int):Boolean { return world.questTree[id].status != null; },
         getAchievement: function(field:String, index:int):int { return field == "id0" && index == 5 ? 1 : 0; },
@@ -457,6 +458,10 @@ package {
         labels.push([label.text, label.visible, label.mouseEnabled]);
       }
       return labels;
+    }
+
+    public function questMouse(type:String):void {
+      dispatchEvent(new MouseEvent(type, true));
     }
 
     public function chatKey(code:uint):void {

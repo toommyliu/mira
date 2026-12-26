@@ -174,6 +174,7 @@ package mira.generated
       external.externalize("quests.isAvailable", Quests.isAvailable);
       external.externalize("quests.isInProgress", Quests.isInProgress);
       external.externalize("quests.load", Quests.load);
+      external.externalize("quests.watchStatus", Quests.watchStatus);
       external.externalize("settings.enemyMagnet", Settings.enemyMagnet);
       external.externalize("settings.provokeCell", Settings.provokeCell);
       external.externalize("settings.refresh", Settings.refresh);

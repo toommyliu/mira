@@ -1,5 +1,7 @@
 package mira.game {
   import mira.Main;
+  import flash.display.Stage;
+  import flash.events.MouseEvent;
   import flash.utils.getTimer;
 
   [BridgeNamespace("quests")]
@@ -12,6 +14,8 @@ package mira.game {
     private static const MAX_SLOT_VALUE:int = 35;
 
     private static var lastLoad:int = -LOAD_SPACING;
+    private static var watchers:int = 0;
+    private static const accepted:Vector.<int> = new Vector.<int>();
 
     private static function find(questId:int):Object {
       return Main.Game.world.questTree[questId];
@@ -249,13 +253,53 @@ package mira.game {
     [BridgeExport]
     public static function getLoaded():Array {
       var rows:Array = [];
+      accepted.length = 0;
       for each (var quest:Object in Main.Game.world.questTree) {
         if (quest) {
-          rows.push(row(quest));
+          var entry:Object = row(quest);
+          rows.push(entry);
+          if (entry.status == "inProgress") {
+            accepted.push(entry.id);
+          }
         }
       }
 
       return rows;
+    }
+
+    // Abandon sends no packet. The quest window uses click and the confirmation popup uses mouseUp.
+    [BridgeExport]
+    public static function watchStatus(enabled:Boolean):void {
+      var stage:Stage = Main.getInstance().getStage();
+      if (enabled) {
+        if (++watchers == 1) {
+          stage.addEventListener(MouseEvent.CLICK, checkStatus);
+          stage.addEventListener(MouseEvent.MOUSE_UP, checkStatus);
+          checkStatus();
+        }
+      }
+      else if (watchers > 0 && --watchers == 0) {
+        stage.removeEventListener(MouseEvent.CLICK, checkStatus);
+        stage.removeEventListener(MouseEvent.MOUSE_UP, checkStatus);
+      }
+    }
+
+    private static function checkStatus(event:MouseEvent = null):void {
+      if (!watchers || !accepted.length || !Main.Game.world) {
+        return;
+      }
+      var tree:Object = Main.Game.world.questTree;
+      if (!tree) {
+        return;
+      }
+      for each (var id:int in accepted) {
+        var quest:Object = tree[id];
+        if (!quest || quest.status == null) {
+          accepted.length = 0;
+          Main.getInstance().emitQuestStatusChanged();
+          return;
+        }
+      }
     }
 
     private static function status(quest:Object):String {
@@ -446,6 +490,7 @@ package mira.game {
       }
 
       Main.Game.world.abandonQuest(questId);
+      checkStatus();
       return true;
     }
   }

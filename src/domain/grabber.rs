@@ -118,17 +118,18 @@ impl GrabSource {
         match self {
             GrabSource::Shop => |event| changes(event, &["loadShop"]),
             GrabSource::Quests => |event| {
-                changes(
-                    event,
-                    &[
-                        "getQuests",
-                        "getQuests2",
-                        "getQuest",
-                        "acceptQuest",
-                        "updateQuest",
-                        "ccqr",
-                    ],
-                )
+                matches!(event, Event::QuestStatusChanged)
+                    || changes(
+                        event,
+                        &[
+                            "getQuests",
+                            "getQuests2",
+                            "getQuest",
+                            "acceptQuest",
+                            "updateQuest",
+                            "ccqr",
+                        ],
+                    )
             },
             GrabSource::Inventory => |event| {
                 changes(
@@ -394,7 +395,16 @@ pub(crate) async fn run(
         GrabJob::Items { reply } => {
             let _ = reply.try_send(items(loader));
         }
-        GrabJob::Watch { source, changed } => watch(&subscribe, source, &changed).await,
+        GrabJob::Watch { source, changed } => {
+            let events = subscribe(source.changed_by());
+            let watching = source == GrabSource::Quests
+                && !changed.is_closed()
+                && bridge::quests::watch_status(loader, true).is_ok();
+            watch(events, &changed).await;
+            if watching {
+                let _ = bridge::quests::watch_status(loader, false);
+            }
+        }
     }
 }
 
@@ -408,12 +418,7 @@ fn changes(event: &Event, also: &[&str]) -> bool {
         .any(|cmd| packet.matches(Format::Json, cmd))
 }
 
-async fn watch(
-    subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
-    source: GrabSource,
-    changed: &async_channel::Sender<()>,
-) {
-    let events = subscribe(source.changed_by());
+async fn watch(events: Subscription, changed: &async_channel::Sender<()>) {
     loop {
         tokio::select! {
             biased;
@@ -1297,7 +1302,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local")]
-    async fn a_watched_source_hears_only_the_packets_that_change_it() {
+    async fn a_watched_source_hears_only_changes_to_its_rows() {
         let events = std::rc::Rc::new(crate::bridge::Events::default());
         let packet = |cmd: &str| Event::ExtensionResponse {
             packet: json!({ "type": "json", "dataObj": { "cmd": cmd } })
@@ -1309,7 +1314,11 @@ mod tests {
             let (changed, changes) = async_channel::bounded(1);
             let events = events.clone();
             tokio::task::spawn_local(async move {
-                let loader = FakeLoader::new(|callback, _| panic!("unexpected {callback}"));
+                let loader = FakeLoader::new(move |callback, _| {
+                    assert_eq!(source, GrabSource::Quests);
+                    assert_eq!(callback, "quests.watchStatus");
+                    Ok(Value::Undefined)
+                });
                 let job = GrabJob::Watch { source, changed };
                 let subscribe = |wants| events.subscribe(wants);
                 run(&loader, subscribe, &CombatCooldown::default(), job).await;
@@ -1350,6 +1359,13 @@ mod tests {
                 "{cmd}"
             );
         }
+
+        events.publish(&Event::QuestStatusChanged);
+        settle().await;
+        assert_eq!(
+            heard(&[&shop, &quests, &bank, &monsters]),
+            [false, true, false, false]
+        );
     }
 
     #[test]

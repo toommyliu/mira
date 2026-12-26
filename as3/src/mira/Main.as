@@ -186,6 +186,11 @@ package mira {
 			this.external.call("onLoaded");
 		}
 
+		[BridgeEvent("onQuestStatusChanged")]
+		public function emitQuestStatusChanged():void {
+			this.external.call("onQuestStatusChanged");
+		}
+
 		[BridgeEvent("onSmartFoxDebug")]
 		public function emitSmartFoxDebug(line:String):void {
 			this.external.call("onSmartFoxDebug", line);
