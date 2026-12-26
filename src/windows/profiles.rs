@@ -1968,6 +1968,10 @@ mod tests {
     #[gpui::test]
     fn leaving_unsaved_changes_asks_whether_to_save_them(cx: &mut gpui::TestAppContext) {
         let (editor, cx) = open_editor("leave", cx);
+        cx.simulate_accessibility_activation();
+        let dialog = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| window.debug_a11y_tree_json().unwrap())
+        };
         let add_step = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 editor.update(cx, |editor, cx| {
@@ -1998,6 +2002,9 @@ mod tests {
         press(cx, "enter");
         assert_eq!(shown(&editor, cx).as_deref(), Some("Ultra speaker"));
         assert_eq!(steps("Farming", cx), 4);
+        let fading = dialog(cx);
+        assert!(fading.contains("Save changes to “Farming”?"));
+        assert!(fading.contains("cancel and choose Revert"));
 
         press(cx, "cmd-n");
         show(&editor, "Farming", cx);
@@ -2010,6 +2017,9 @@ mod tests {
         assert_eq!(shown(&editor, cx).as_deref(), Some("Farming"));
         assert!(!editor.update(cx, |editor, cx| editor.may_close(cx)));
         assert!(!asking(cx));
+        press(cx, "tab enter");
+        assert_eq!(shown(&editor, cx).as_deref(), Some("Ultra speaker"));
+        assert!(dialog(cx).contains("Delete “Farming”?"));
     }
 
     #[gpui::test]
