@@ -628,15 +628,28 @@ public class CompatibilityTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void Inventory_ignores_runner_fault_handlers_but_keeps_script_calls()
+    public void Inventory_ignores_runner_helpers_but_keeps_script_calls()
     {
         var usage = Inspect("""
             async void Run() { await Task.Yield(); bot.Wait.ForDrop("item"); }
             new Thread(Run).Start();
+            Action open = () => Process.Start(string.Empty);
+            new Process()?.Start();
             """);
 
-        Assert.DoesNotContain(usage.Members.Keys, key => key.Contains("Mira.Skua.Bot.Faults"));
+        Assert.DoesNotContain(usage.Members.Keys, key => key.Contains("Mira.Skua.Bot.Faults") || key.Contains("ProcessLaunch"));
         Assert.Contains(usage.Members.Keys, key => key.Contains("IScriptWait.ForDrop("));
+    }
+
+    [Fact]
+    public void Skipped_launches_keep_later_bindings_in_the_same_columns()
+    {
+        static Compatibility Scan(string body) => new(null, "same inputs", 1, 1, []) { Usage = Inspect(body) };
+
+        var baseline = Scan("""; bot.Wait.ForDrop("item");""");
+        var current = Scan("""Process.Start(string.Empty); bot.Wait.ForDrop("item");""");
+
+        Assert.Empty(current.Compare(baseline).Regressions);
     }
 
     [Fact]

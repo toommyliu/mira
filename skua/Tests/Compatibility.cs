@@ -80,7 +80,7 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
 
         foreach (var (signature, old) in previous.Usage.Members)
         {
-            if (ApiUsage.IsFaultHandler(signature))
+            if (ApiUsage.IsRunnerHelper(signature))
                 notes.Add($"Ignored runner binding {signature}.");
             else if (!Usage.Members.TryGetValue(signature, out var current))
                 regressions.Add($"Lost binding {signature} (previously at {old.Example}).");

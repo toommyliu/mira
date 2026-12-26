@@ -2,6 +2,32 @@ namespace Mira.Skua.Tests;
 
 public class CompilerTests
 {
+    [Theory]
+    [InlineData("Action run = () => Process.Start(string.Empty); run(); return true;")]
+    [InlineData("void Run() => process.Start(); Run(); return true;")]
+    [InlineData("Process missing = null; return process?.Start() == false && missing?.Start() is null;")]
+    [InlineData("return Process.Start(string.Empty) is null && !process.Start() && new Job().Start();")]
+    public void Process_launches_are_skipped_in_statements_and_expressions(string body)
+    {
+        using var home = new ScriptHome();
+        home.Write("Probe.cs", $$"""
+            public class Job { public bool Start() => true; }
+            public class Probe
+            {
+                public List<IOption> Options = [new Option<bool>("Skipped", "Skipped", "", Skipped())];
+                private static bool Skipped()
+                {
+                    using var process = new Process();
+                    {{body}}
+                }
+                public void ScriptMain(IScriptInterface bot) { }
+            }
+            """);
+        var options = home.Compile("Probe.cs")["options"]!;
+        Assert.Null(options["unread"]);
+        Assert.True(options["fields"]![0]!["default"]!.GetValue<bool>());
+    }
+
     [Fact]
     public void Copying_a_valid_build_or_its_options_cannot_change_another_script()
     {

@@ -2,6 +2,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Mira.Skua;
 
@@ -93,10 +94,16 @@ static class Rewrite
     {
         switch (node)
         {
-            case ExpressionStatementSyntax { Expression: InvocationExpressionSyntax launch } when IsProcessStart(launch, model):
+            case ExpressionStatementSyntax { Expression: InvocationExpressionSyntax launch } when ProcessStart(launch, model) is not null:
                 return current => SyntaxFactory.EmptyStatement().WithTriviaFrom(current);
-            case InvocationExpressionSyntax launch when launch.Parent is not ExpressionStatementSyntax && IsProcessStart(launch, model):
-                var method = (IMethodSymbol)model.GetSymbolInfo(launch).Symbol!;
+            case InvocationExpressionSyntax launch when launch.Parent is not ExpressionStatementSyntax && ProcessStart(launch, model) is { } method:
+                if (launch.Expression is MemberBindingExpressionSyntax binding)
+                    return current => ((InvocationExpressionSyntax)current).WithExpression(
+                        binding.WithName(SyntaxFactory.IdentifierName("SkipProcessStart")));
+                // A void expression body needs a call. Keep the existing value substitutions
+                // elsewhere because the compatibility report tracks columns after rewriting.
+                if (model.GetOperation(launch)?.Parent is IExpressionStatementOperation)
+                    return current => SyntaxFactory.ParseExpression("global::Skua.Core.Utils.ProcessLaunch.Skip()").WithTriviaFrom(current);
                 var nothing = method.IsStatic
                     ? SyntaxFactory.ParseExpression("((global::System.Diagnostics.Process)null)")
                     : SyntaxFactory.LiteralExpression(SyntaxKind.FalseLiteralExpression);
@@ -117,10 +124,12 @@ static class Rewrite
         }
     }
 
-    private static bool IsProcessStart(InvocationExpressionSyntax launch, SemanticModel model) =>
-        launch.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Start" } or IdentifierNameSyntax { Identifier.ValueText: "Start" }
+    private static IMethodSymbol? ProcessStart(InvocationExpressionSyntax launch, SemanticModel model) =>
+        launch.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Start" }
+            or MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Start" }
+            or IdentifierNameSyntax { Identifier.ValueText: "Start" }
         && model.GetSymbolInfo(launch).Symbol is IMethodSymbol method
-        && method.ContainingType.ToDisplayString() == "System.Diagnostics.Process";
+        && method.ContainingType.ToDisplayString() == "System.Diagnostics.Process" ? method : null;
 
     private static bool IsAsyncVoid(ISymbol? symbol) => symbol is IMethodSymbol { IsAsync: true, ReturnsVoid: true };
 

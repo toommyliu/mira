@@ -30,8 +30,10 @@ sealed class ApiUsage
     [JsonInclude] public HashSet<string>? Initializers { get; private set; }
     [JsonInclude] public Dictionary<string, HashSet<string>>? ImplicitCalls { get; private set; }
 
-    public static bool IsFaultHandler(string signature) =>
-        signature == "Mira.Skua.Bot.Faults" || signature.StartsWith("Mira.Skua.Bot.Faults.", StringComparison.Ordinal);
+    public static bool IsRunnerHelper(string signature) =>
+        signature is "Mira.Skua.Bot.Faults" or "Skua.Core.Utils.ProcessLaunch"
+        || signature.StartsWith("Mira.Skua.Bot.Faults.", StringComparison.Ordinal)
+        || signature.StartsWith("Skua.Core.Utils.ProcessLaunch.", StringComparison.Ordinal);
 
     public void Inspect(CSharpCompilation compilation)
     {
@@ -143,7 +145,7 @@ sealed class ApiUsage
         if (symbol is IMethodSymbol reduced && reduced.GetConstructedReducedFrom() is { } extension)
             symbol = extension;
         var key = symbol.ToDisplayString();
-        if (IsFaultHandler(key))
+        if (IsRunnerHelper(key))
             return;
         var type = symbol switch
         {
