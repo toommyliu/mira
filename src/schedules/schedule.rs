@@ -47,33 +47,19 @@ impl<'de> Deserialize<'de> for ScheduleTrigger {
                 formatter.write_str("a schedule object with at and days")
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut at = None;
-                let mut days = None;
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "at" => {
-                            if at.is_some() {
-                                return Err(de::Error::duplicate_field("at"));
-                            }
-                            let text: String = map.next_value()?;
-                            at = Some(parse_clock_seconds(&text).ok_or_else(|| {
-                                de::Error::custom("a schedule time must be HH:MM:SS")
-                            })?);
-                        }
-                        "days" => {
-                            if days.is_some() {
-                                return Err(de::Error::duplicate_field("days"));
-                            }
-                            days = Some(map.next_value()?);
-                        }
-                        other => return Err(de::Error::unknown_field(other, &["at", "days"])),
-                    }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Fields {
+                    at: String,
+                    days: Days,
                 }
-                Ok(ScheduleTrigger {
-                    at: at.ok_or_else(|| de::Error::missing_field("at"))?,
-                    days: days.ok_or_else(|| de::Error::missing_field("days"))?,
-                })
+
+                let Fields { at, days } =
+                    Fields::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                let at = parse_clock_seconds(&at)
+                    .ok_or_else(|| de::Error::custom("a schedule time must be HH:MM:SS"))?;
+                Ok(ScheduleTrigger { at, days })
             }
         }
 
