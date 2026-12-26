@@ -652,7 +652,7 @@ pub(crate) fn fake(
         start(devices, cx);
         let running = cx.global_mut::<RemoteService>().running.as_mut().unwrap();
         running.reach = reach;
-        // The fixture answers requests directly and leaves no receiver parked in GPUI.
+        // Cancel the receiver before server shutdown can wake it from outside the GPUI test thread.
         running._requests = Task::ready(());
     }
 }
