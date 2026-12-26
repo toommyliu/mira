@@ -12,9 +12,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use encoding_rs::UTF_8;
 use rquickjs::{
     CatchResultExt, CaughtError, Coerced, Context, Ctx, Exception, Function, Module, Object,
-    Persistent, Promise, Runtime, function::Opt, promise::PromiseState,
+    Persistent, Promise, Runtime, TypedArray,
+    function::{MutFn, Opt},
+    promise::PromiseState,
 };
 use tokio::sync::{oneshot, watch};
 
@@ -524,6 +527,41 @@ fn activity_line(message: &str) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
+fn utf8_decoder<'js>(
+    ctx: Ctx<'js>,
+    fatal: bool,
+    ignore_bom: bool,
+) -> rquickjs::Result<Function<'js>> {
+    let fresh = move || {
+        if ignore_bom {
+            UTF_8.new_decoder_without_bom_handling()
+        } else {
+            UTF_8.new_decoder_with_bom_removal()
+        }
+    };
+    let mut decoder = fresh();
+    Function::new(
+        ctx,
+        MutFn::new(
+            move |ctx: Ctx<'js>, input: TypedArray<'js, u8>, stream: bool| {
+                // SAFETY: Only this thread runs the script. No JS runs while we borrow its bytes.
+                let bytes = unsafe { input.as_bytes() }
+                    .ok_or_else(|| Exception::throw_type(&ctx, "Detached buffer"))?;
+                let mut text =
+                    String::with_capacity(decoder.max_utf8_buffer_length(bytes.len()).unwrap());
+                let (_, _, malformed) = decoder.decode_to_string(bytes, &mut text, !stream);
+                if !stream || (fatal && malformed) {
+                    decoder = fresh();
+                }
+                if fatal && malformed {
+                    return Err(Exception::throw_type(&ctx, "Invalid UTF-8"));
+                }
+                Ok(text)
+            },
+        ),
+    )
+}
+
 fn setup<'js>(
     ctx: &Ctx<'js>,
     entry: &str,
@@ -547,6 +585,17 @@ fn setup<'js>(
     let install: Function = prelude.get("install").catch(ctx)?;
     let host = Object::new(ctx.clone()).catch(ctx)?;
     host.set("inputs", inputs).catch(ctx)?;
+    host.set(
+        "encodeUtf8",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, text: rquickjs::String<'js>| {
+            // rquickjs reports Unknown when the UTF-8 allocation fails. Keep QuickJS's OOM.
+            let text = text.to_cstring().map_err(|_| rquickjs::Error::Exception)?;
+            TypedArray::<u8>::new_copy(ctx, text.as_bytes())
+        }),
+    )
+    .catch(ctx)?;
+    host.set("utf8Decoder", Function::new(ctx.clone(), utf8_decoder))
+        .catch(ctx)?;
     let exit = clock.clone();
     host.set(
         "beginExit",
