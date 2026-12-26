@@ -7,6 +7,8 @@ Calling any of these Skua APIs stops the script with an error naming the call.
 
 - `Bot.Auto`, `Bot.Stats`, `Bot.AuraMonitor`, and `Bot.GameProxy`
 - `Bot.SellJunk`
+- Setting `Bot.Combat.EnableCounterHandler` to `true`
+- Subscribing to `Bot.Events.CounterAttack` or `Bot.Events.ReloginTriggered`
 - `Bot.Flash.FromFlashXml`
 - `Bot.Manager.Compile` and `Bot.Manager.LoadScriptConfig`
 - `Bot.Map.FindMapItems` and `Bot.Map.ClearMapItemsCache`

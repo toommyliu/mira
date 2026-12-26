@@ -22,11 +22,11 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
     public event QuestTurnInEventHandler? QuestTurnedIn { add => Add(nameof(QuestTurnedIn), value); remove => Remove(nameof(QuestTurnedIn), value); }
     public event MapChangedEventHandler? MapChanged { add => Add(nameof(MapChanged), value); remove => Remove(nameof(MapChanged), value); }
     public event CellChangedEventHandler? CellChanged { add => Add(nameof(CellChanged), value); remove => Remove(nameof(CellChanged), value); }
-    public event ReloginTriggeredEventHandler? ReloginTriggered { add => Add(nameof(ReloginTriggered), value); remove => Remove(nameof(ReloginTriggered), value); }
+    public event ReloginTriggeredEventHandler? ReloginTriggered { add => throw Unsupported.Member("Events.ReloginTriggered"); remove { } }
     public event ExtensionPacketEventHandler? ExtensionPacketReceived { add => Add(nameof(ExtensionPacketReceived), value); remove => Remove(nameof(ExtensionPacketReceived), value); }
     public event AFKEventHandler? PlayerAFK { add => Add(nameof(PlayerAFK), value); remove => Remove(nameof(PlayerAFK), value); }
     public event TryBuyItemHandler? TryBuyItem { add => Add(nameof(TryBuyItem), value); remove => Remove(nameof(TryBuyItem), value); }
-    public event CounterAttackHandler? CounterAttack { add => Add(nameof(CounterAttack), value); remove => Remove(nameof(CounterAttack), value); }
+    public event CounterAttackHandler? CounterAttack { add => throw Unsupported.Member("Events.CounterAttack"); remove { } }
     public event ItemDroppedHandler? ItemDropped { add => Add(nameof(ItemDropped), value); remove => Remove(nameof(ItemDropped), value); }
     public event ItemSoldHandler? ItemSold { add => Add(nameof(ItemSold), value); remove => Remove(nameof(ItemSold), value); }
     public event ItemBoughtHandler? ItemBought { add => Add(nameof(ItemBought), value); remove => Remove(nameof(ItemBought), value); }

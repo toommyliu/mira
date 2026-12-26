@@ -10,7 +10,15 @@ public sealed class Combat(Game game, Paths paths, Func<IScriptMonster> monsters
     private readonly object attackGate = new();
     private volatile TaskCompletionSource? attackPause;
 
-    public bool EnableCounterHandler { get; set; }
+    public bool EnableCounterHandler
+    {
+        get => false;
+        set
+        {
+            if (value)
+                throw Unsupported.Member("Combat.EnableCounterHandler");
+        }
+    }
 
     public bool StopAttacking
     {
