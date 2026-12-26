@@ -54,6 +54,7 @@ const BODY_DEADLINE: Duration = Duration::from_secs(10);
 const BODY_DEADLINE: Duration = Duration::from_millis(300);
 const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 const ASK_DEADLINE: Duration = Duration::from_secs(5);
+const SCRIPT_DEADLINE: Duration = SKUA_COMPILE_TIMEOUT.saturating_add(ASK_DEADLINE);
 const KEEPALIVE: Duration = Duration::from_secs(20);
 const GZIP_AT: usize = 512;
 const SHELL_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -211,7 +212,7 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                     } else {
                         Request::Servers
                     };
-                    match ask(&state, ASK_DEADLINE, query).await {
+                    match ask(&state, query).await {
                         Some(body) => json_bytes(StatusCode::OK, body, accepted),
                         None => refused(Refusal::Busy, accepted),
                     }
@@ -229,9 +230,8 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
             else {
                 return status(StatusCode::NOT_FOUND);
             };
-            let inputs = SKUA_COMPILE_TIMEOUT + ASK_DEADLINE;
             result(
-                ask(&state, inputs, |reply| Request::Inputs {
+                ask(&state, |reply| Request::Inputs {
                     id: id.into(),
                     reply,
                 })
@@ -264,7 +264,7 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                 Err(code) => return invalid(code, accepted),
             };
             result(
-                ask(&state, ASK_DEADLINE, |reply| Request::Command {
+                ask(&state, |reply| Request::Command {
                     device: signed.device,
                     command,
                     reply,
@@ -585,19 +585,14 @@ impl Drop for Unfollow {
     }
 }
 
-async fn ask<T>(
-    state: &State,
-    deadline: Duration,
-    request: impl FnOnce(oneshot::Sender<T>) -> Request,
-) -> Option<T> {
-    Some(subscribe(state, deadline, request, || ()).await?.0)
+async fn ask<T>(state: &State, request: impl FnOnce(oneshot::Sender<T>) -> Request) -> Option<T> {
+    Some(subscribe(state, request, || ()).await?.0)
 }
 
 // Acquire the drop guard only after queuing the matching request. Cancellation
 // while waiting for an ask permit must not detach another viewer.
 async fn subscribe<T, G>(
     state: &State,
-    deadline: Duration,
     request: impl FnOnce(oneshot::Sender<T>) -> Request,
     guard: impl FnOnce() -> G,
 ) -> Option<(T, G)> {
@@ -606,14 +601,20 @@ async fn subscribe<T, G>(
         .ok()?
         .ok()?;
     let (reply, replied) = oneshot::channel();
-    state.shared.requests.try_send(request(reply)).ok()?;
+    let request = request(reply);
+    let deadline = match &request {
+        Request::Inputs { .. } => SCRIPT_DEADLINE,
+        Request::Command { command, .. } if command.reads_script_inputs() => SCRIPT_DEADLINE,
+        _ => ASK_DEADLINE,
+    };
+    state.shared.requests.try_send(request).ok()?;
     let guard = guard();
     Some((time::timeout(deadline, replied).await.ok()?.ok()?, guard))
 }
 
 async fn attach(state: &State) -> Option<Attached> {
     Some(
-        subscribe(state, ASK_DEADLINE, Request::Attach, || {
+        subscribe(state, Request::Attach, || {
             Attached(state.shared.requests.clone())
         })
         .await?
@@ -624,7 +625,6 @@ async fn attach(state: &State) -> Option<Attached> {
 async fn follow(state: &State, tab: u64) -> Option<Following> {
     let (tick, mut unfollow) = subscribe(
         state,
-        ASK_DEADLINE,
         |reply| Request::Follow { tab, reply },
         || Unfollow(Some(state.shared.requests.clone()), tab),
     )
@@ -785,7 +785,7 @@ async fn feed(
             () = std::future::ready(()), if following.as_ref().is_some_and(|follow| follow.pending) => {
                 let Some(follow) = following.as_mut() else {continue};
                 let (tab, after) = (follow.tab, follow.after);
-                let page = ask(state, ASK_DEADLINE, |reply| Request::Read { tab, after, reply }).await.flatten();
+                let page = ask(state, |reply| Request::Read { tab, after, reply }).await.flatten();
                 if target.has_changed().ok()? {continue;}
                 let Some(follow) = following.as_mut() else {continue};
                 if let Some(page) = page {

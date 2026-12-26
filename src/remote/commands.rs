@@ -33,6 +33,15 @@ pub(super) struct Command {
     action: Action,
 }
 
+impl Command {
+    pub(super) fn reads_script_inputs(&self) -> bool {
+        matches!(
+            self.action,
+            Action::Run(_) | Action::Replace(_) | Action::Enqueue(_) | Action::StartSetup { .. }
+        )
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(
     tag = "type",

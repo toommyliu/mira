@@ -28,6 +28,35 @@ fn harness() -> Harness {
     harness_with(|request, _| answer(request))
 }
 
+fn paired_app() -> (
+    State,
+    DeviceId,
+    async_channel::Receiver<Request>,
+    watch::Sender<Bytes>,
+) {
+    let folder = crate::test_support::scratch("remote-deadlines");
+    let lock = File::create(folder.join("remote.lock")).unwrap();
+    let devices = Devices::load(folder.join("remote-devices.json"), lock, now()).unwrap();
+    let grant = devices.grant(LOOPBACK, now());
+    let (device, _) = devices
+        .redeem(&grant, LOOPBACK, "Test".into(), now())
+        .unwrap();
+    let (requests, received) = async_channel::unbounded();
+    let snapshots = watch::Sender::new(Bytes::from_static(SNAPSHOT.as_bytes()));
+    let state = State {
+        shared: Shared {
+            devices: Arc::new(devices),
+            requests,
+            snapshots: snapshots.subscribe(),
+            serve: watch::channel(None).1,
+            instance: "abc".into(),
+        },
+        streams: Mutex::default(),
+        asks: Semaphore::new(MAX_ASKS),
+    };
+    (state, device.id, received, snapshots)
+}
+
 fn answer(request: Request) {
     match request {
         Request::Attach(reply) => {
@@ -870,6 +899,38 @@ fn a_follow_the_app_refuses_releases_no_other_follower() {
     stream.until("following");
     assert_eq!(follow(Value::Null), 204);
     assert_eq!(received.recv_timeout(Duration::from_secs(2)), Ok(5));
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_script_starts_can_wait_out_a_compile() {
+    let (state, device, requests, _snapshots) = paired_app();
+    for action in ["run", "replace", "enqueue", "start_setup", "stop"] {
+        let target = json!({"tabId": 7, "revision": 1});
+        let mut order = match action {
+            "start_setup" => {
+                json!({"setupId": "00000000-0000-4000-8000-000000000001", "name": "Daily"})
+            }
+            "stop" => json!({"target": target}),
+            _ => json!({"target": target, "scriptId": "hunt"}),
+        };
+        order["instance"] = json!("abc");
+        order["type"] = json!(action);
+        let command = serde_json::from_value(order).unwrap();
+        let send = ask(&state, |reply| Request::Command {
+            device: device.clone(),
+            command,
+            reply,
+        });
+        let slow = async {
+            let Request::Command { reply, .. } = requests.recv().await.unwrap() else {
+                panic!()
+            };
+            time::sleep(SKUA_COMPILE_TIMEOUT).await;
+            let _ = reply.send(Ok(Value::Null));
+        };
+        let (response, ()) = tokio::join!(send, slow);
+        assert_eq!(response.is_some(), action != "stop", "{action}");
+    }
 }
 
 #[test]
