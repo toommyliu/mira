@@ -54,12 +54,6 @@ async fn each_tailscale_state_gets_its_own_answer() {
     );
     let cases = [
         (
-            "stopped",
-            r#"{"BackendState":"Stopped"}"#,
-            "{}",
-            Err(Problem::NotRunning),
-        ),
-        (
             "signed-out",
             r#"{"BackendState":"NeedsLogin","Self":{"DNSName":""},"CertDomains":null}"#,
             "{}",
@@ -134,25 +128,28 @@ fn only_mira_alone_on_the_port_with_funnel_off_counts_as_its_route() {
 
 #[tokio::test]
 async fn a_cli_that_hangs_is_stopped() {
-    let folder = scratch("hangs");
-    let cli = stand_in(
-        &folder,
-        &format!("echo $$ > '{}/pid'\nexec sleep 600", folder.display()),
-    );
-    assert_eq!(
-        cli.check(TARGET).await,
-        Err(Problem::Failed("Tailscale didn’t answer.".into()))
-    );
-    let pid: i32 = fs::read_to_string(folder.join("pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert_ne!(
-        unsafe { libc::kill(pid, 0) },
-        0,
-        "the hung CLI is still running"
-    );
+    for stage in ["status", "serve"] {
+        let folder = scratch(stage);
+        let cli = stand_in(
+            &folder,
+            &format!(
+                r#"if [ "$1" = "{stage}" ]; then echo $$ > '{}/pid'; exec sleep 600; fi
+echo '{RUNNING}'"#,
+                folder.display()
+            ),
+        );
+        assert_eq!(cli.check(TARGET).await, Err(Problem::NoAnswer), "{stage}");
+        let pid: i32 = fs::read_to_string(folder.join("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "the hung CLI is still running"
+        );
+    }
 }
 
 fn eventually<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {

@@ -40,6 +40,7 @@ pub(super) struct Cli {
 pub(super) enum Problem {
     Missing,
     NotRunning,
+    NoAnswer,
     NoHttps,
     PortTaken,
     Funnel,
@@ -53,6 +54,7 @@ impl Problem {
         match self {
             Problem::Missing => "Mira couldn’t find Tailscale.".into(),
             Problem::NotRunning => "Tailscale isn’t running or is signed out.".into(),
+            Problem::NoAnswer => "Tailscale didn’t answer.".into(),
             Problem::NoHttps => {
                 "Turn on MagicDNS and HTTPS certificates at login.tailscale.com/admin/dns.".into()
             }
@@ -106,7 +108,7 @@ impl Cli {
         command
     }
 
-    async fn ask(&self, args: &[&str]) -> Result<Vec<u8>, Problem> {
+    async fn ask(&self, args: &[&str], deadline: time::Instant) -> Result<Vec<u8>, Problem> {
         let mut child = tokio::process::Command::from(self.command(&self.program))
             .args(args)
             .stdin(Stdio::null())
@@ -117,7 +119,7 @@ impl Cli {
             .map_err(|error| Problem::Failed(format!("Couldn’t run Tailscale: {error}")))?;
         let mut stdout = child.stdout.take().expect("stdout is piped");
         let mut output = Vec::new();
-        let finished = time::timeout(ASK_DEADLINE, async {
+        let finished = time::timeout_at(deadline, async {
             stdout.read_to_end(&mut output).await?;
             child.wait().await
         })
@@ -127,16 +129,17 @@ impl Cli {
             Ok(Err(error)) => Err(Problem::Failed(format!("Couldn’t run Tailscale: {error}"))),
             Err(_) => {
                 let _ = child.kill().await;
-                Err(Problem::Failed("Tailscale didn’t answer.".into()))
+                Err(Problem::NoAnswer)
             }
         }
     }
 
     pub(super) async fn check(&self, target: &str) -> Result<String, Problem> {
-        let name = node(&self.ask(&["status", "--json"]).await?)?;
-        self.settle(&name, target, Port::Free)
-            .await
-            .map_err(|problem| problem.unwrap_or(Problem::PortTaken))?;
+        let status = self
+            .ask(&["status", "--json"], time::Instant::now() + ASK_DEADLINE)
+            .await?;
+        let name = node(&status)?;
+        self.settle(&name, target, Port::Free).await?;
         Ok(name)
     }
 
@@ -146,34 +149,36 @@ impl Cli {
         target: &str,
         instance: &str,
     ) -> Result<(), Problem> {
-        self.settle(name, target, Port::Ours)
-            .await
-            .map_err(|problem| {
-                problem.unwrap_or_else(|| {
-                    Problem::Unreachable("Tailscale didn’t start serving Mira.".into())
-                })
-            })?;
+        self.settle(name, target, Port::Ours).await?;
         probe(name, instance).await
     }
 
-    async fn settle(&self, name: &str, target: &str, wanted: Port) -> Result<(), Option<Problem>> {
-        let settled = async {
-            loop {
-                match port(
-                    &self.ask(&["serve", "status", "--json"]).await?,
-                    name,
-                    target,
-                )? {
-                    Port::Funnel => return Err(Problem::Funnel),
-                    Port::Taken => return Err(Problem::PortTaken),
-                    found if found == wanted => return Ok(()),
-                    _ => time::sleep(Duration::from_millis(200)).await,
-                }
+    async fn settle(&self, name: &str, target: &str, wanted: Port) -> Result<(), Problem> {
+        let deadline = time::Instant::now() + SETTLE_DEADLINE;
+        let mut answered = false;
+        loop {
+            let status = match self.ask(&["serve", "status", "--json"], deadline).await {
+                Err(Problem::NoAnswer) if answered => break,
+                other => other?,
+            };
+            match port(&status, name, target)? {
+                Port::Funnel => return Err(Problem::Funnel),
+                Port::Taken => return Err(Problem::PortTaken),
+                found if found == wanted => return Ok(()),
+                _ => answered = true,
             }
-        };
-        match time::timeout(SETTLE_DEADLINE, settled).await {
-            Ok(settled) => settled.map_err(Some),
-            Err(_) => Err(None),
+            time::sleep_until(deadline.min(time::Instant::now() + Duration::from_millis(200)))
+                .await;
+            if time::Instant::now() >= deadline {
+                break;
+            }
+        }
+        if wanted == Port::Free {
+            Err(Problem::PortTaken)
+        } else {
+            Err(Problem::Unreachable(
+                "Tailscale didn’t start serving Mira.".into(),
+            ))
         }
     }
 
@@ -236,7 +241,12 @@ struct Node {
 }
 
 fn node(json: &[u8]) -> Result<String, Problem> {
-    let status: Status = serde_json::from_slice(json).map_err(|_| Problem::NotRunning)?;
+    let status: Status = serde_json::from_slice(json).map_err(|error| {
+        if !json.is_empty() {
+            tracing::debug!(%error, "couldn't read Tailscale status");
+        }
+        Problem::NotRunning
+    })?;
     if status.backend_state != "Running" {
         return Err(Problem::NotRunning);
     }
@@ -274,8 +284,10 @@ struct Handler {
 }
 
 fn port(json: &[u8], name: &str, target: &str) -> Result<Port, Problem> {
-    let config: Option<Config> = serde_json::from_slice(json)
-        .map_err(|_| Problem::Failed("Couldn’t read the Tailscale Serve settings.".into()))?;
+    let config: Option<Config> = serde_json::from_slice(json).map_err(|error| {
+        tracing::debug!(%error, "couldn't read the Tailscale Serve settings");
+        Problem::Failed("Couldn’t read the Tailscale Serve settings.".into())
+    })?;
     let config = config.unwrap_or_default();
     let host = format!("{name}:{PORT}");
     let tcp = PORT.to_string();
@@ -315,7 +327,16 @@ struct Health {
 }
 
 async fn probe(name: &str, instance: &str) -> Result<(), Problem> {
-    let unreachable = |error: reqwest::Error| Problem::Unreachable(error.without_url().to_string());
+    let unreachable = |error: reqwest::Error| {
+        let error = error.without_url();
+        let message = if error.is_timeout() {
+            "The connection timed out.".to_owned()
+        } else {
+            error.to_string()
+        };
+        tracing::debug!(cause = %format_args!("{:#}", anyhow::Error::new(error)), "Tailscale health check failed");
+        Problem::Unreachable(message)
+    };
     let response = reqwest::Client::builder()
         .timeout(PROBE_DEADLINE)
         .redirect(reqwest::redirect::Policy::none())
