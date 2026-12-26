@@ -186,6 +186,7 @@ pub struct Popover {
     placement: Placement,
     width: Pixels,
     height: Option<Pixels>,
+    max_height: Option<Pixels>,
     spans_trigger: bool,
     inset: Option<Pixels>,
     default_open: bool,
@@ -203,6 +204,7 @@ impl Popover {
             placement: Placement::new(Side::Bottom, Align::Center),
             width: POPOVER_WIDTH,
             height: None,
+            max_height: None,
             spans_trigger: false,
             inset: None,
             default_open: false,
@@ -232,6 +234,11 @@ impl Popover {
 
     pub fn height(mut self, height: Pixels) -> Self {
         self.height = Some(height);
+        self
+    }
+
+    pub fn max_height(mut self, height: Pixels) -> Self {
+        self.max_height = Some(height);
         self
     }
 
@@ -309,6 +316,7 @@ impl RenderOnce for Popover {
                 }
             });
         }
+        menu::close_when_focus_leaves(&state, window, cx);
         focus_first_on_open(&self.id, &state, false, window, cx);
         let is_open = was_open && self.open != Some(false);
         let toggle = {
@@ -353,11 +361,12 @@ impl RenderOnce for Popover {
         } else {
             self.width
         };
+        let room = self.placement.room(anchor, window.viewport_size());
         let panel = panel(&self.id, label, closer, Some(width), window, cx)
             .when_some(self.inset, |panel, inset| panel.p(inset))
-            .when_some(self.height, |panel, height| {
-                let room = self.placement.room(anchor, window.viewport_size());
-                panel.h(height.min(room))
+            .when_some(self.height, |panel, height| panel.h(height.min(room)))
+            .when_some(self.max_height, |panel, height| {
+                panel.flex().flex_col().max_h(height.min(room))
             })
             .child(content);
         trigger = trigger.attach(

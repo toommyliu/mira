@@ -27,7 +27,6 @@ use super::{
     Manager, Page, Scope, Topic,
     commands::{self, ScriptRef, SetupDraft, SetupUpdateError},
     input,
-    overview::small,
     picker::ROW,
     presets::{self, PresetMenu},
     run::{ACCOUNTS, footer_note},
@@ -85,7 +84,6 @@ struct Carry {
 
 enum Stage {
     Editing,
-    AskingDelete,
     Saving { sent: SetupDraft, _save: Task<()> },
 }
 
@@ -106,8 +104,6 @@ pub(super) struct SetupForm {
     pub(super) error: Option<SharedString>,
     scroll: ScrollHandle,
     add: FocusHandle,
-    delete: FocusHandle,
-    keep: FocusHandle,
     _scan: Task<()>,
     _name: Subscription,
 }
@@ -141,10 +137,6 @@ impl SetupForm {
         }
         let inputs = script_inputs::inputs(&step.pick.script, cx);
         Some(inputs.map_or(&[], |inputs| &inputs.presets))
-    }
-
-    fn asking(&self, cx: &App) -> bool {
-        matches!(self.stage, Stage::AskingDelete) && self.saved_name(cx).is_some()
     }
 
     fn saved_name(&self, cx: &App) -> Option<SharedString> {
@@ -273,8 +265,6 @@ impl Manager {
             error: None,
             scroll: ScrollHandle::new(),
             add: cx.focus_handle(),
-            delete: cx.focus_handle(),
-            keep: cx.focus_handle(),
             _scan: Self::find_gone_scripts(cx),
             _name: named,
         });
@@ -471,8 +461,8 @@ impl Manager {
 
     pub(super) fn save_setup_form(&mut self, cx: &mut Context<Self>) {
         let Some(form) = self.setup_form.as_ref().filter(|form| {
-            let busy = form.asking(cx) || matches!(form.stage, Stage::Saving { .. });
-            form.open && !busy && form.reason(cx).is_none()
+            let saving = matches!(form.stage, Stage::Saving { .. });
+            form.open && !saving && form.reason(cx).is_none()
         }) else {
             return;
         };
@@ -534,52 +524,6 @@ impl Manager {
         }
     }
 
-    pub(super) fn ask_delete_setup(
-        &mut self,
-        asking: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.change_setup_form(cx, |form, cx| {
-            let (stage, focus) = if asking {
-                (Stage::AskingDelete, &form.keep)
-            } else {
-                (Stage::Editing, &form.delete)
-            };
-            window.focus(focus, cx);
-            form.stage = stage;
-        });
-    }
-
-    fn delete_edited_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = &self.setup_form else {
-            return;
-        };
-        let (Some(id), Stage::AskingDelete) = (form.editing, &form.stage) else {
-            return;
-        };
-        let (revision, name, page) = (form.revision, form.name.entity_id(), self.page.clone());
-        self.ask_delete_setup(false, window, cx);
-        if let Err(error) = self.delete_setup(id, revision, cx) {
-            self.finish_setup_form(Err(error), cx);
-            return;
-        }
-        let manager = cx.weak_entity();
-        AccountsStore::on_failure(cx, move |error, cx| {
-            let _ = manager.update(cx, |manager, cx| {
-                if let Some(form) = &mut manager.setup_form
-                    && form.name.entity_id() == name
-                {
-                    form.open = true;
-                    form.error = Some(error);
-                    form.revision = AccountsStore::read(cx).generation();
-                    manager.set_page(page, cx);
-                }
-            });
-        });
-        self.close_setup_form(cx);
-    }
-
     pub(super) fn setup_dialog(
         &self,
         theme: &Theme,
@@ -623,62 +567,17 @@ impl Manager {
             .title_slot(setup_title(theme, form, window, cx))
             .when(form.editing.is_some(), Dialog::opens_on_panel)
             .on_close(move |window, cx| close((), window, cx));
-        let start = h_flex().flex_1().min_w_0().gap(theme.space(1.5));
-        let name = form.saved_name(cx);
-        if let Some(name) = name.clone().filter(|_| form.asking(cx)) {
-            let question = SharedString::from(format!("Delete {name}? Its accounts stay in Mira."));
-            let keep =
-                cx.listener(|this, _: &(), window, cx| this.ask_delete_setup(false, window, cx));
-            return dialog
-                .on_escape(move |window, cx| keep(&(), window, cx))
-                .footer_start_slot(
-                    start.child(
-                        footer_note(theme, None, question.clone())
-                            .text_size(small(theme))
-                            .text_color(theme.popover_foreground),
-                    ),
-                )
-                .action(
-                    Button::new("setup-keep", "Keep setup")
-                        .description(question.clone())
-                        .variant(Variant::Ghost)
-                        .focus(form.keep.clone())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.ask_delete_setup(false, window, cx)
-                        })),
-                )
-                .action(
-                    Button::new("setup-delete-now", "Delete setup")
-                        .description(question)
-                        .variant(Variant::Danger)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.delete_edited_setup(window, cx)),
-                        ),
-                );
-        }
         let saving = matches!(form.stage, Stage::Saving { .. });
-        let delete = name.map(|_| {
-            Button::new("setup-delete", "Delete")
-                .variant(Variant::Ghost)
-                .text_color(theme.destructive)
-                .disabled(saving)
-                .focus(form.delete.clone())
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.ask_delete_setup(true, window, cx)),
-                )
-        });
         let reason = form.reason(cx);
         let note = footer_note(theme, form.error.clone(), reason.unwrap_or_default().into());
-        dialog
-            .footer_start_slot(start.children(delete).child(note))
-            .action(
-                Button::new("setup-save", save)
-                    .variant(Variant::Primary)
-                    .disabled(reason.is_some())
-                    .busy(saving)
-                    .when_some(reason, Button::description)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_setup_form(cx))),
-            )
+        dialog.footer_start_slot(note).action(
+            Button::new("setup-save", save)
+                .variant(Variant::Primary)
+                .disabled(reason.is_some())
+                .busy(saving)
+                .when_some(reason, Button::description)
+                .on_click(cx.listener(|this, _, _, cx| this.save_setup_form(cx))),
+        )
     }
 
     fn steps_section(&self, theme: &Theme, form: &SetupForm, cx: &mut Context<Self>) -> Div {

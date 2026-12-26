@@ -22,6 +22,7 @@ const FARM: &str = r#"export const inputs = {
     class: { type: "select", label: "Class", options: ["Farm", "Solo"], default: "Farm" }
 };
 export default function* () {}"#;
+const EVERYONE: RunRequest = RunRequest::All { shown: Vec::new() };
 const PLAIN: &str = "export default function* () {}";
 
 struct Script {
@@ -223,7 +224,7 @@ fn snapshot_a_run_on_several_accounts() {
         ("manager-run-opening", opening()),
         ("manager-run-min", smallest()),
     ] {
-        shoot_run(name, window, || RunRequest::All, "hunt.ts", |_, _| {});
+        shoot_run(name, window, || EVERYONE, "hunt.ts", |_, _| {});
     }
 }
 
@@ -277,7 +278,7 @@ fn snapshot_inputs_for_one_run() {
         shoot_run(
             name,
             window,
-            || RunRequest::All,
+            || EVERYONE,
             "warlord.ts",
             |cx, owner| {
                 let manager = cx
@@ -304,7 +305,7 @@ fn snapshot_a_search_that_finds_nothing() {
     shoot_run(
         "manager-run-no-results",
         opening(),
-        || RunRequest::All,
+        || EVERYONE,
         "warlord.ts",
         typed("z z z"),
     );
@@ -549,7 +550,7 @@ fn is_open(manager: &gpui::Entity<Manager>, cx: &mut TestWindow) -> bool {
 
 #[gpui::test]
 fn the_request_decides_which_accounts_start_picked(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_run("starts", RunRequest::All, "hunt.ts", cx);
+    let (manager, cx, dir) = open_run("starts", EVERYONE, "hunt.ts", cx);
     assert_eq!(picked(cx), ["alt6", "alt8"]);
     assert_eq!(text("all-accounts", cx), "Accounts · 2 of 10");
 
@@ -597,7 +598,7 @@ fn the_dialog_always_opens_on_the_first_script_in_the_list(cx: &mut gpui::TestAp
 
 #[gpui::test]
 fn the_head_of_the_account_list_picks_many_at_once(cx: &mut gpui::TestAppContext) {
-    let (_, cx, dir) = open_run("quick", RunRequest::All, "hunt.ts", cx);
+    let (_, cx, dir) = open_run("quick", EVERYONE, "hunt.ts", cx);
     press("all-accounts", cx);
     assert_eq!(picked(cx).len(), ROSTER.len());
     press("clear-accounts", cx);
@@ -620,11 +621,11 @@ fn the_head_of_the_account_list_picks_many_at_once(cx: &mut gpui::TestAppContext
 
 #[gpui::test]
 fn a_run_for_any_account_offers_all_of_them_from_a_setup(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_run("any", RunRequest::All, "hunt.ts", cx);
+    let (manager, cx, dir) = open_run("any", EVERYONE, "hunt.ts", cx);
     let members = cx.read(|cx| setup_named("Warlord farm", cx).members.len());
     for (request, offered) in [
         (RunRequest::Accounts(Vec::new()), members),
-        (RunRequest::All, ROSTER.len()),
+        (EVERYONE, ROSTER.len()),
     ] {
         cx.update(|window, cx| {
             manager.update(cx, |manager, cx| {
@@ -635,6 +636,28 @@ fn a_run_for_any_account_offers_all_of_them_from_a_setup(cx: &mut gpui::TestAppC
         cx.run_until_parked();
         press("all-accounts", cx);
         assert_eq!(picked(cx).len(), offered);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn running_from_the_header_picks_free_accounts_that_are_shown(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_run("shown", EVERYONE, "hunt.ts", cx);
+    let cases: [(&[&str], &[&str]); 4] = [
+        (&["main", "alt4", "alt8"], &["alt8"]),
+        (&["main", "alt4"], &["alt4"]),
+        (&["main"], &["alt6", "alt8"]),
+        (&[], &["alt6", "alt8"]),
+    ];
+    for (shown, expected) in cases {
+        let shown = shown.iter().map(|name| id(name)).collect();
+        cx.update(|window, cx| {
+            manager.update(cx, |manager, cx| {
+                manager.open_run(RunRequest::All { shown }, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(picked(cx), expected);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -702,7 +725,7 @@ fn the_footer_says_what_the_run_does_to_the_picked_accounts() {
 
 #[gpui::test]
 fn each_picked_account_says_what_the_run_does_to_it(cx: &mut gpui::TestAppContext) {
-    let (_, cx, dir) = open_run("notes", RunRequest::All, "daily.ts", cx);
+    let (_, cx, dir) = open_run("notes", EVERYONE, "daily.ts", cx);
     assert_eq!(row_note("main", cx), "daily.ts");
     assert_eq!(row_note("alt4", cx), "Offline");
     press("all-accounts", cx);
@@ -1647,7 +1670,7 @@ fn scripts_that_share_a_name_and_folder_show_where_they_come_from(cx: &mut gpui:
 
 #[gpui::test]
 fn slash_goes_to_the_script_search(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_run("slash", RunRequest::All, "hunt.ts", cx);
+    let (manager, cx, dir) = open_run("slash", EVERYONE, "hunt.ts", cx);
     focus_on("accounts-list", cx);
     keys("/ d a i l y", cx);
     let query = manager.read_with(cx, |manager, cx| {
@@ -1918,8 +1941,8 @@ fn the_manager_says_who_refused_a_script_after_the_dialog_closes(cx: &mut gpui::
     assert_eq!(
         notice(&manager, cx).as_deref(),
         Some(
-            "Couldn't add the script to 1 queue. \
-             alt2: The tab can't do that now. Check the current script and queue."
+            "Couldn't add the script to the queue on alt2. \
+             The tab can't do that now. Check the current script and queue."
         )
     );
     std::fs::remove_dir_all(dir).unwrap();
@@ -1937,7 +1960,7 @@ fn a_script_chosen_while_another_is_queued_stays_open(cx: &mut gpui::TestAppCont
     assert!(is_open(&manager, cx) && can_press("run-queue", cx));
     assert_eq!(lit(cx), ["Daily quests"]);
     assert_eq!(picked(cx), ["alt2", "main"]);
-    assert!(notice(&manager, cx).unwrap().contains("alt2: "));
+    assert!(notice(&manager, cx).unwrap().contains(" on alt2. "));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1954,7 +1977,7 @@ fn accounts_chosen_while_a_script_is_queued_stay_chosen(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
     assert!(is_open(&manager, cx) && can_press("run-queue", cx));
     assert_eq!(picked(cx), ["main"]);
-    assert!(notice(&manager, cx).unwrap().contains("alt2: "));
+    assert!(notice(&manager, cx).unwrap().contains(" on alt2. "));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1971,7 +1994,7 @@ fn an_account_that_fails_while_a_script_is_queued_still_says_why(cx: &mut gpui::
     });
     cx.run_until_parked();
     assert!(!is_open(&manager, cx));
-    assert!(notice(&manager, cx).unwrap().contains("alt2: "));
+    assert!(notice(&manager, cx).unwrap().contains("main and alt2. "));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -2197,7 +2220,7 @@ fn a_skua_script_that_needs_dotnet_can_be_read_again(cx: &mut gpui::TestAppConte
 
 #[gpui::test]
 fn the_script_list_is_rebuilt_only_when_it_would_change(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_run("listing", RunRequest::All, "hunt.ts", cx);
+    let (manager, cx, dir) = open_run("listing", EVERYONE, "hunt.ts", cx);
     let listing = |cx: &mut TestWindow| {
         manager.read_with(cx, |manager, cx| {
             manager.run.as_ref().unwrap().picker.listing(cx)

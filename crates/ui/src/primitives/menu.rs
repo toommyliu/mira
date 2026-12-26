@@ -552,6 +552,31 @@ pub(crate) fn close(state: &Entity<MenuState>, restore: bool, window: &mut Windo
     }
 }
 
+pub(super) fn close_when_focus_leaves(
+    state: &Entity<MenuState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if state.read(cx).focus_out.is_some() {
+        return;
+    }
+    state.update(cx, |menu, cx| {
+        let focus = menu.focus.clone();
+        menu.focus_out = Some(cx.on_focus_out(&focus, window, |menu, _, window, cx| {
+            let left_window = menu.stays_open_in_background && !window.is_window_active();
+            if !menu.open || left_window {
+                return;
+            }
+            let state = cx.entity();
+            window.defer(cx, move |window, cx| {
+                if !state.read(cx).focus.contains_focused(window, cx) {
+                    close(&state, false, window, cx);
+                }
+            });
+        }));
+    });
+}
+
 fn close_soon(state: Entity<MenuState>, window: &mut Window, cx: &mut App) {
     window.defer(cx, move |window, cx| {
         let menu = state.read(cx);
@@ -1798,19 +1823,7 @@ impl RenderOnce for DropdownMenu {
             .state
             .clone()
             .unwrap_or_else(|| state(&self.id, self.default_open, window, cx));
-        if state.read(cx).focus_out.is_none() {
-            state.update(cx, |menu, cx| {
-                let focus = menu.focus.clone();
-                menu.focus_out = Some(cx.on_focus_out(&focus, window, |menu, _, _, cx| {
-                    if menu.open {
-                        menu.open = false;
-                        menu.submenu = None;
-                        menu.return_focus = None;
-                        cx.notify();
-                    }
-                }));
-            });
-        }
+        close_when_focus_leaves(&state, window, cx);
         let trigger = self
             .trigger
             .unwrap_or_else(|| Button::new((self.id.clone(), "trigger"), "Menu"));

@@ -1,6 +1,7 @@
 use gpui::Size;
 
-use super::*;
+use super::{account_page::servers, *};
+use crate::fleet::servers::ServerDirectory;
 use crate::ruffle::net::Server;
 
 fn waiting(name: &str) -> ScriptState {
@@ -215,6 +216,13 @@ fn snapshot_the_overview_and_a_setup() {
             cx.set_global(crate::updates::UpdateController::preview(update));
         },
     );
+    shoot(
+        "manager-setup-no-sidebar-min",
+        size(px(720.0), px(420.0)),
+        Scene::MidRun,
+        Some("Daily"),
+        |_, _, cx| crate::settings::set_manager_sidebar(false, cx),
+    );
     for (name, scene) in [
         ("manager-not-started", Scene::NotStarted),
         ("manager-mid-run", Scene::MidRun),
@@ -222,6 +230,18 @@ fn snapshot_the_overview_and_a_setup() {
     ] {
         shoot(name, opening(), scene, Some("Daily"), |_, _, _| {});
     }
+    shoot(
+        "manager-setup-empty",
+        opening(),
+        Scene::NotStarted,
+        Some("Daily"),
+        |_, _, cx| {
+            change_setup(id_of("Daily", cx), cx, |setup| {
+                setup.members.clear();
+                setup.queue.clear();
+            });
+        },
+    );
     shoot(
         "manager-setup-min",
         size(px(720.0), px(420.0)),
@@ -238,11 +258,44 @@ fn snapshot_a_selection_at_opening_and_minimum_size() {
     };
     shoot("manager-selected", opening(), Scene::MidRun, None, select);
     shoot(
+        "manager-selected-server",
+        opening(),
+        Scene::MidRun,
+        None,
+        |manager, _, cx| {
+            let tabs = ["main", "alt1", "alt2"].map(|username| {
+                let presence = online(username, "battleon", "Enter", None);
+                set_presence(id(username), presence.clone(), cx);
+                let mut tab = tab_for(username, &presence);
+                let server = if username == "alt2" {
+                    "Galanoth"
+                } else {
+                    "Artix"
+                };
+                tab.status.place.as_mut().unwrap().server = Some(server.into());
+                tab
+            });
+            TabRegistry::supply_tabs(tabs.into(), cx);
+            cx.set_global(ServerDirectory::sample(servers()));
+            manager.checked.extend(["main", "alt1", "alt2"].map(id));
+            manager.move_servers(["main", "alt1", "alt2"].map(id).into(), HashSet::new(), cx);
+        },
+    );
+    shoot(
         "manager-selected-min",
         size(px(720.0), px(420.0)),
         Scene::MidRun,
         None,
-        select,
+        move |manager, window, cx| {
+            let presence = online("alt8", "battleon", "Enter", None);
+            let mut tab = tab_for("alt8", &presence);
+            let mut script = (*tab.status.script).clone();
+            script.can_retry = true;
+            tab.status.script = Arc::new(script);
+            tab.controls.login = true;
+            TabRegistry::supply_tabs(vec![tab], cx);
+            select(manager, window, cx)
+        },
     );
 }
 
@@ -293,7 +346,7 @@ fn snapshot_every_confirmation() {
         None,
         |manager, _, cx| {
             let targets = accounts(cx, &["alt2", "alt1", "alt8"]);
-            manager.close(targets, cx)
+            manager.close(targets, HashSet::new(), cx)
         },
     );
     shoot(

@@ -127,10 +127,39 @@ fn tab_goes_from_a_setups_menu_on_into_its_page(cx: &mut gpui::TestAppContext) {
     for _ in 0..8 {
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();
-        if focused(cx) == "Edit setup" {
+        if focused(cx) == "Edit" {
             break;
         }
     }
-    assert_eq!(focused(cx), "Edit setup");
+    assert_eq!(focused(cx), "Edit");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn an_unfinished_setup_offers_what_it_still_needs(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_setups("setup-unfinished", Some("Daily"), cx);
+    let shows = |label: &str, cx: &mut gpui::VisualTestContext| {
+        accessibility_tree(cx)
+            .to_string()
+            .contains(&format!("\"{label}\""))
+    };
+    assert!(shows("Add schedule", cx));
+    for (clear, needs) in [
+        (
+            (|setup| setup.members.clear()) as fn(&mut Setup),
+            "Add accounts",
+        ),
+        (|setup| setup.queue.clear(), "Add scripts and accounts"),
+    ] {
+        cx.update(|_, cx| change_setup(id_of("Daily", cx), cx, clear));
+        cx.run_until_parked();
+        assert!(!shows("Add schedule", cx));
+        press(needs, cx);
+        assert!(manager.read_with(cx, |manager, _| {
+            manager.setup_form.as_ref().is_some_and(|form| form.open)
+        }));
+        keystroke("escape", cx);
+        assert_eq!(focused(cx), needs);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

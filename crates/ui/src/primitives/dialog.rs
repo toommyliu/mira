@@ -146,7 +146,6 @@ pub struct Dialog {
     actions: Vec<AnyElement>,
     default_action: Option<usize>,
     on_close: Option<CloseHandler>,
-    on_escape: Option<CloseHandler>,
     scroll: Option<ScrollHandle>,
     over: Option<DialogBackdrop>,
     focus: Option<DialogFocus>,
@@ -172,7 +171,6 @@ impl Dialog {
             actions: Vec::new(),
             default_action: None,
             on_close: None,
-            on_escape: None,
             scroll: None,
             over: None,
             focus: None,
@@ -249,11 +247,6 @@ impl Dialog {
 
     pub fn on_close(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(f));
-        self
-    }
-
-    pub fn on_escape(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_escape = Some(Rc::new(f));
         self
     }
 
@@ -355,7 +348,7 @@ impl RenderOnce for Dialog {
             return div().absolute().into_any_element();
         };
         let theme = cx.theme().clone();
-        let escape = self.on_escape.or_else(|| self.on_close.clone());
+        let escape = self.on_close.clone();
         let dismiss = self.on_close.clone().filter(|_| !self.alert);
         let close_size = Size::Small;
         let backdrop_close = dismiss.clone();

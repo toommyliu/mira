@@ -163,21 +163,20 @@ const SCENES: &[(&str, Act)] = &[
         manager.open_page(cast.id(6), cx)
     }),
     ("switching-server", |cast, manager, _, cx| {
-        manager.open_page(cast.id(1), cx);
-        manager.pick_server(cx)
+        manager.move_servers(vec![cast.id(1)], HashSet::new(), cx)
     }),
     ("search", |_, manager, window, cx| {
         manager.open_search(window, cx)
     }),
     ("run", |cast, manager, window, cx| {
-        manager.open_run(RunRequest::All, window, cx);
+        manager.open_run(RunRequest::All { shown: Vec::new() }, window, cx);
         manager.pick_targets([1, 2, 3, 4].map(|number| cast.id(number)).into(), cx)
     }),
     ("run-one", |cast, manager, window, cx| {
         manager.open_run(RunRequest::Account(cast.id(1)), window, cx)
     }),
     ("stop", |cast, manager, _, cx| {
-        manager.stop(vec![cast.account(1, cx)], cx)
+        manager.stop(vec![cast.account(1, cx)], HashSet::new(), cx)
     }),
     ("stop-setup", |_, manager, _, cx| {
         manager.open_scope(Scope::Setup(SetupId::numbered(1)), cx);
@@ -203,7 +202,7 @@ const SCENES: &[(&str, Act)] = &[
         )
     }),
     ("close", |cast, manager, _, cx| {
-        manager.close(vec![cast.account(1, cx)], cx)
+        manager.close(vec![cast.account(1, cx)], HashSet::new(), cx)
     }),
     ("remove", |cast, manager, _, cx| {
         let account = cast.account(1, cx);
@@ -242,10 +241,6 @@ const SCENES: &[(&str, Act)] = &[
     ("edit-setup", |_, manager, window, cx| {
         manager.edit_setup(SetupId::numbered(1), window, cx)
     }),
-    ("delete-in-form", |_, manager, window, cx| {
-        manager.edit_setup(SetupId::numbered(1), window, cx);
-        manager.ask_delete_setup(true, window, cx)
-    }),
     ("edit-account", |cast, manager, _, cx| {
         let account = cast.account(1, cx);
         manager.edit(Some(&account), cx)
@@ -253,8 +248,10 @@ const SCENES: &[(&str, Act)] = &[
     ("queue-refused", |cast, manager, _, cx| {
         manager.notice = Some(Notice {
             topic: Topic::Actions,
-            text: "Couldn't add the script to 1 queue.".into(),
-            refused: vec![(cast.account(1, cx), UNAVAILABLE)],
+            says: Says::Refused {
+                doing: "add the script to the queue on",
+                accounts: vec![(cast.account(1, cx), UNAVAILABLE)],
+            },
         });
     }),
 ];
@@ -360,10 +357,12 @@ fn menus_name_servers_and_hide_setups_while_redact_is_on(cx: &mut gpui::TestAppC
         cx.notify();
     });
     cx.run_until_parked();
-    press("Login server", cx);
+    press("More", cx);
+    keystroke("right", cx);
     says("\"label\":\"Artix\"", cx);
-    keystroke("escape", cx);
-    press("Add to setup", cx);
+    keystroke("left", cx);
+    keystroke("down", cx);
+    keystroke("right", cx);
     says(
         "\"MenuItem\",\"on_action\":[\"Click\"],\"label\":\"Setup 2\"",
         cx,

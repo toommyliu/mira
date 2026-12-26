@@ -21,7 +21,7 @@ enum Phase {
 }
 
 pub(super) enum Over {
-    Grid { add: bool },
+    Grid { from: Option<AccountId> },
     Targets { from: AccountId },
 }
 
@@ -55,6 +55,14 @@ impl Rows {
             let bounds = self.scroll.bounds_for_item(self.first + at)?;
             Some((id, bounds))
         })
+    }
+
+    pub(super) fn at(&self, position: Point<Pixels>) -> Option<AccountId> {
+        let position = self.content(position);
+        let mut placed = self.placed();
+        placed
+            .find(|(_, row)| row.contains(&position))
+            .map(|(id, _)| id.clone())
     }
 
     fn touching(&self, area: Bounds<Pixels>) -> Vec<AccountId> {
@@ -163,22 +171,22 @@ impl Manager {
         };
         cx.notify();
         match &drag.over {
-            Over::Grid { add } => {
+            Over::Grid { from } => {
                 let found = rows.touching(drag.area(rows));
-                let start = if drag.pointer.y < drag.pressed.y {
+                let nearest = if drag.pointer.y < drag.pressed.y {
                     found.last()
                 } else {
                     found.first()
                 };
-                if let Some(start) = start {
+                if let Some(start) = from.as_ref().or(nearest) {
                     self.cursor = Some(start.clone());
                 }
-                let mut checked = if *add {
-                    drag.before.clone()
+                let mut checked = drag.before.clone();
+                if from.as_ref().is_some_and(|from| drag.before.contains(from)) {
+                    checked.retain(|id| !found.contains(id));
                 } else {
-                    HashSet::new()
-                };
-                checked.extend(found);
+                    checked.extend(found);
+                }
                 if self.checked.is_empty() && !checked.is_empty() {
                     self.check_stale_servers(cx);
                 }
@@ -208,20 +216,12 @@ impl Manager {
         cx.notify();
     }
 
-    fn end_drag(&mut self, rows: &Rows, cx: &mut Context<Self>) -> bool {
+    fn end_drag(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(drag) = self.drag.take() else {
             return false;
         };
         cx.notify();
-        if drag.phase != Phase::Pressed {
-            return true;
-        }
-        if matches!(drag.over, Over::Grid { add: false })
-            && !rows.placed().any(|(_, row)| row.contains(&drag.from))
-        {
-            self.checked.clear();
-        }
-        false
+        drag.phase != Phase::Pressed
     }
 
     fn scroll_dragged(&mut self, rows: &Rows, elapsed: f32, cx: &mut Context<Self>) {
@@ -282,14 +282,14 @@ impl Manager {
                             if event.pressed_button == Some(MouseButton::Left) {
                                 manager.drag_to(event.position, &moved, cx);
                             } else {
-                                manager.end_drag(&moved, cx);
+                                manager.end_drag(cx);
                             }
                         });
                     }
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if phase.capture() && event.button == MouseButton::Left {
-                        let dragged = manager.update(cx, |manager, cx| manager.end_drag(&rows, cx));
+                        let dragged = manager.update(cx, |manager, cx| manager.end_drag(cx));
                         if dragged.unwrap_or_default() {
                             cx.stop_propagation();
                         }

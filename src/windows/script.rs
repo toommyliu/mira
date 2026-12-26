@@ -3315,8 +3315,7 @@ export default function* () {
         std::fs::write(&kills, format!("{KILLS}\n{QUICK}")).unwrap();
         let stoppable = |tab: &PlayerView, cx: &App| {
             let manager = Presence::Open(tab.summary(cx));
-            let found = manager.running().or_else(|| manager.queued());
-            found.map(Path::to_path_buf)
+            manager.running_or_queued().map(Path::to_path_buf)
         };
         tab.update(cx, |tab, cx| {
             tab.edit_queue(cx, |queue| {
