@@ -35,11 +35,14 @@ pub(crate) struct Receipt {
 
 impl Receipt {
     pub(crate) fn read(package: &Path) -> Result<Option<Self>, String> {
-        match fs::read(package.join(RECEIPT)) {
+        let record = package.join(RECEIPT);
+        match fs::read(&record) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map(Some)
                 .map_err(|error| format!("Its install record is damaged: {error}.")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !record.is_symlink() => {
+                Ok(None)
+            }
             Err(error) => Err(format!("Couldn't read its install record: {error}.")),
         }
     }
@@ -934,6 +937,8 @@ pub(crate) mod tests {
         assert!(staging_is_empty(&store));
 
         assert_eq!(Receipt::read(&root), Ok(None));
+        std::os::unix::fs::symlink("missing", root.join(RECEIPT)).unwrap();
+        assert!(Receipt::read(&root).is_err());
         fs::write(installed.join(RECEIPT), "{").unwrap();
         assert!(
             Receipt::read(&installed)

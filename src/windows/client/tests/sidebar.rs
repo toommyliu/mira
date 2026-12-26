@@ -291,3 +291,11 @@ fn snapshot_sidebar_widths() {
         });
     }
 }
+
+#[gpui::test]
+fn the_sidebar_moves_the_window_by_its_top_row_only(cx: &mut gpui::TestAppContext) {
+    use crate::windows::window_drag::starts_at;
+    let (_, cx) = with_sidebar(cx);
+    assert!(starts_at(point(px(120.0), px(10.0)), cx));
+    assert!(!starts_at(point(px(120.0), px(600.0)), cx));
+}
