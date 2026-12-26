@@ -153,6 +153,10 @@ fn another_window_can_switch_tabs_while_a_player_is_stopping(cx: &mut gpui::Test
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+struct OpenMenu(async_channel::Sender<()>);
+
+impl gpui::Global for OpenMenu {}
+
 pub(super) fn player_channels(
     tab: &Entity<PlayerView>,
     cx: &mut gpui::VisualTestContext,
@@ -170,10 +174,48 @@ pub(super) fn player_channels(
             exited,
             outputs,
             stats,
+            |_, _, cx| {
+                let (close, selection) = async_channel::bounded(1);
+                cx.set_global(OpenMenu(close));
+                cx.spawn(async move |_, _| {
+                    let _ = selection.recv().await;
+                })
+            },
             cx,
         ));
     });
     (exit, send, sample)
+}
+
+#[gpui::test]
+fn a_connection_change_reaches_the_tab_while_its_context_menu_is_open(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ruffle::{Output, context_menu::ContextMenu, view::StagePoint};
+
+    let (client, cx, folder) = launching("open-player-menu", cx);
+    let tab = opened_by_hand(&client, cx);
+    let (exit, send, _stats) = player_channels(&tab, cx);
+    send.try_send(Output::Menu(ContextMenu {
+        items: Vec::new(),
+        at: StagePoint { x: 0.5, y: 0.5 },
+        smooth_motion: false,
+        stats: false,
+    }))
+    .unwrap();
+    cx.run_until_parked();
+
+    send.try_send(Output::Connection(online_as("main")))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |tab, _| tab.online()));
+    let menu = cx.update(|_, cx| cx.global::<OpenMenu>().0.clone());
+    assert!(!menu.is_closed());
+
+    assert!(exit.send(Ok(crate::ruffle::Shutdown)).is_ok());
+    cx.run_until_parked();
+    assert!(menu.is_closed());
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[gpui::test]

@@ -66,7 +66,7 @@ use crate::{
     domain::roster::{Roster, Seat},
     ruffle::{
         Msg, Output, PlayerLaunch, Runtime, Surface,
-        context_menu::MenuSelection,
+        context_menu::{ContextMenu, MenuSelection},
         extras::ExtrasStore,
         shared_objects::PlayerStorage,
         view::{Edit, StageFit, ViewEvent, Viewport},
@@ -283,7 +283,14 @@ impl PlayerView {
             Self::watch_script_options(&automation, cx);
             let packets =
                 cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
-            let outputs = Self::watch_player(session.exit.clone(), exited, outputs, stats, cx);
+            let outputs = Self::watch_player(
+                session.exit.clone(),
+                exited,
+                outputs,
+                stats,
+                Self::present_menu,
+                cx,
+            );
             let full_screen = window.is_fullscreen();
             session.set_full_screen(full_screen);
             let focus = cx.focus_handle();
@@ -409,6 +416,7 @@ impl PlayerView {
         mut exited: tokio::sync::oneshot::Receiver<anyhow::Result<crate::ruffle::Shutdown>>,
         outputs: async_channel::Receiver<Output>,
         mut stats: tokio::sync::watch::Receiver<Option<crate::ruffle::stats::Report>>,
+        present_menu: fn(&Self, ContextMenu, &mut Context<Self>) -> gpui::Task<()>,
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {
         let stats_exit = exit.clone();
@@ -432,193 +440,78 @@ impl PlayerView {
             }
         });
         cx.spawn(async move |this, cx| {
+            let mut menu_task = None;
             let listen = async {
                 while let Ok(output) = outputs.recv().await {
                     if exit.stopped() {
                         break;
                     }
-                    let menu = match output {
-                        Output::Menu(menu) => menu,
+                    let updated = match output {
+                        Output::Menu(menu) => this.update(cx, |this: &mut Self, cx| {
+                            menu_task = Some(present_menu(this, menu, cx));
+                        }),
                         Output::Beep => {
                             objc2_app_kit::NSBeep();
-                            continue;
+                            Ok(())
                         }
                         Output::Link(url) => {
-                            if this
-                                .update(cx, |_: &mut Self, cx| cx.open_url(url.as_str()))
-                                .is_err()
-                            {
-                                break;
-                            }
-                            continue;
+                            this.update(cx, |_: &mut Self, cx| cx.open_url(url.as_str()))
                         }
-                        Output::FrameClock(enabled) => {
-                            if this
-                                .update(cx, |this: &mut Self, _| {
-                                    this.native.set_frame_clock(enabled)
-                                })
-                                .is_err()
-                            {
-                                break;
+                        Output::FrameClock(enabled) => this.update(cx, |this: &mut Self, _| {
+                            this.native.set_frame_clock(enabled)
+                        }),
+                        Output::AutoRelogin(report) => this.update(cx, |this: &mut Self, cx| {
+                            match report {
+                                auto_relogin::Report::Servers(servers) => this.servers = servers,
+                                auto_relogin::Report::LoginCaptured => this.login_captured = true,
                             }
-                            continue;
-                        }
-                        Output::AutoRelogin(report) => {
-                            if this
-                                .update(cx, |this: &mut Self, cx| {
-                                    match report {
-                                        auto_relogin::Report::Servers(servers) => {
-                                            this.servers = servers
-                                        }
-                                        auto_relogin::Report::LoginCaptured => {
-                                            this.login_captured = true
-                                        }
-                                    }
-                                    cx.notify();
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                            continue;
-                        }
+                            cx.notify();
+                        }),
                         Output::Loading(_) | Output::Loaded => {
-                            let loading = match output {
-                                Output::Loading(percent) => Loading::Percent(percent),
-                                _ => Loading::Done,
-                            };
-                            if this
-                                .update(cx, |this: &mut Self, cx| {
-                                    this.loading = loading;
-                                    this.changed(cx);
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                            continue;
+                            this.update(cx, |this: &mut Self, cx| {
+                                this.loading = match output {
+                                    Output::Loading(percent) => Loading::Percent(percent),
+                                    _ => Loading::Done,
+                                };
+                                this.changed(cx);
+                            })
                         }
-                        Output::Location(arrival) => {
-                            if this
-                                .update(cx, |this: &mut Self, cx| {
-                                    let identity = this.bar.located(arrival);
-                                    cx.emit(PresenceChanged);
-                                    if this.identified(identity, cx) {
-                                        this.changed(cx);
-                                    } else {
-                                        this.publish_status(cx);
-                                        cx.notify();
-                                    }
-                                })
-                                .is_err()
-                            {
-                                break;
+                        Output::Location(arrival) => this.update(cx, |this: &mut Self, cx| {
+                            let identity = this.bar.located(arrival);
+                            cx.emit(PresenceChanged);
+                            if this.identified(identity, cx) {
+                                this.changed(cx);
+                            } else {
+                                this.publish_status(cx);
+                                cx.notify();
                             }
-                            continue;
-                        }
+                        }),
                         Output::Connection(status) => {
-                            if this
-                                .update(cx, |this: &mut Self, cx| this.signed_in(status, cx))
-                                .is_err()
-                            {
-                                break;
-                            }
-                            continue;
+                            this.update(cx, |this: &mut Self, cx| this.signed_in(status, cx))
                         }
                         Output::Watchdog(fired) => {
-                            if this
-                                .update(cx, |this: &mut Self, cx| this.watchdog_fired(fired, cx))
-                                .is_err()
-                            {
-                                break;
-                            }
-                            continue;
+                            this.update(cx, |this: &mut Self, cx| this.watchdog_fired(fired, cx))
                         }
-                        Output::Cursor(cursor) => {
-                            if this
-                                .update(cx, |this: &mut Self, cx| {
-                                    this.cursor = cursor;
-                                    cx.notify();
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                            continue;
-                        }
+                        Output::Cursor(cursor) => this.update(cx, |this: &mut Self, cx| {
+                            this.cursor = cursor;
+                            cx.notify();
+                        }),
                         Output::FullScreen(full) => {
                             let Ok(window) = this.read_with(cx, |this, _| this.window) else {
                                 break;
                             };
-                            if window
-                                .update(cx, |_, window, _| {
-                                    if window.is_fullscreen() != full {
-                                        window.toggle_fullscreen();
-                                    }
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                            continue;
-                        }
-                        Output::Stage(stage) => {
-                            if this
-                                .update(cx, |this: &mut Self, cx| {
-                                    this.stage = stage;
-                                    cx.notify();
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                            continue;
-                        }
-                    };
-                    let Ok((view, bounds, extras)) = this.update(cx, |this: &mut Self, _| {
-                        (
-                            this.native.input_view(),
-                            this.player_bounds,
-                            this.extras.get(),
-                        )
-                    }) else {
-                        break;
-                    };
-                    let (smooth_motion, stats) = (menu.smooth_motion, menu.stats);
-                    let selection = menu::show(view.clone(), bounds, menu, extras).await;
-                    if exit.stopped() {
-                        break;
-                    }
-                    menu::sync_modifiers(&view);
-                    let Ok(window) = this.read_with(cx, |this, _| this.window) else {
-                        break;
-                    };
-                    if window
-                        .update(cx, |_, window, cx| {
-                            this.update(cx, |this, cx| {
-                                match selection {
-                                    Some(MenuSelection::Extra(extra)) => {
-                                        crate::settings::set_extras(this.extras.toggle(extra), cx);
-                                    }
-                                    Some(MenuSelection::SmoothMotion) => {
-                                        crate::settings::change_player(cx, |player| {
-                                            player.smooth_motion = !smooth_motion;
-                                        });
-                                    }
-                                    Some(MenuSelection::Stats) => {
-                                        crate::settings::change_player(cx, |player| {
-                                            player.performance_stats = !stats;
-                                        });
-                                    }
-                                    _ => {}
+                            window.update(cx, |_, window, _| {
+                                if window.is_fullscreen() != full {
+                                    window.toggle_fullscreen();
                                 }
-                                this.session.close_menu(selection);
-                                this.restore_modifiers(window);
                             })
-                        })
-                        .and_then(|updated| updated)
-                        .is_err()
-                    {
+                        }
+                        Output::Stage(stage) => this.update(cx, |this: &mut Self, cx| {
+                            this.stage = stage;
+                            cx.notify();
+                        }),
+                    };
+                    if updated.is_err() {
                         break;
                     }
                 }
@@ -635,6 +528,45 @@ impl PlayerView {
                 Err(_) => crate::ruffle::UNEXPECTED_EXIT.into(),
             };
             let _ = this.update(cx, |this, cx| this.player_failed(error, cx));
+        })
+    }
+
+    fn present_menu(&self, menu: ContextMenu, cx: &mut Context<Self>) -> gpui::Task<()> {
+        let view = self.native.input_view();
+        let exit = self.session.exit.clone();
+        let (smooth_motion, stats) = (menu.smooth_motion, menu.stats);
+        let selection = menu::show(view.clone(), self.player_bounds, menu, self.extras.get());
+        cx.spawn(async move |this, cx| {
+            let selection = selection.await;
+            if exit.stopped() {
+                return;
+            }
+            menu::sync_modifiers(&view);
+            let Ok(window) = this.read_with(cx, |this, _| this.window) else {
+                return;
+            };
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |this: &mut Self, cx| {
+                    match selection {
+                        Some(MenuSelection::Extra(extra)) => {
+                            crate::settings::set_extras(this.extras.toggle(extra), cx);
+                        }
+                        Some(MenuSelection::SmoothMotion) => {
+                            crate::settings::change_player(cx, |player| {
+                                player.smooth_motion = !smooth_motion;
+                            });
+                        }
+                        Some(MenuSelection::Stats) => {
+                            crate::settings::change_player(cx, |player| {
+                                player.performance_stats = !stats;
+                            });
+                        }
+                        _ => {}
+                    }
+                    this.session.close_menu(selection);
+                    this.restore_modifiers(window);
+                });
+            });
         })
     }
 
