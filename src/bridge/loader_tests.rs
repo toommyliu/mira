@@ -1257,6 +1257,16 @@ impl Callbacks<'_> {
             self.call("skua.skillTurn", json!([false])),
             json!({"alive":true, "ready":true, "cooldown":0.0, "rank":4.0})
         );
+        let range_ready =
+            |start, end, initial| self.call("skua.questRangeReady", json!([start, end, initial]));
+        assert_eq!(range_ready(44, 50, 3), true);
+        assert_eq!(range_ready(45, 50, 3), false);
+        assert_eq!(range_ready(45, 50, 2), true);
+        self.set("world.questTree.44.QuestID", json!("47"));
+        assert_eq!(range_ready(45, 47, 3), true);
+        self.set("world.questTree.44.QuestID", json!(1.5));
+        assert_eq!(range_ready(42, 50, 2), Json::Null);
+        self.set("world.questTree.44.QuestID", json!(44));
         assert_eq!(self.call("skua.questReady", json!([42, true])), false);
         assert_eq!(self.call("skua.questReady", json!([43, true])), true);
         assert_eq!(self.call("skua.questReady", json!([43, false])), false);

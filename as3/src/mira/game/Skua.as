@@ -246,6 +246,31 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function questRangeReady(startId:int, endId:int, initial:Number):* {
+      if (!playing()) {
+        return true;
+      }
+
+      var tree:Object = Main.Game.world.questTree;
+      var count:int = 0;
+      var matched:Boolean = false;
+      for (var key:String in tree) {
+        var quest:Object = tree[key];
+        var value:* = quest && "QuestID" in quest ? quest.QuestID : null;
+        var id:int = int(value);
+        // Leave noncanonical keys and IDs to the wire decoder.
+        if (String(int(key)) != key || (value !== id && value !== String(id))) {
+          return null;
+        }
+        count++;
+        if (id >= startId && id <= endId) {
+          matched = true;
+        }
+      }
+      return !(tree is Array) && (matched || count > initial);
+    }
+
+    [BridgeExport]
     public static function questReady(questId:int, inProgress:Boolean):Boolean {
       return !playing() || Quests.isInProgress(questId) == inProgress;
     }
