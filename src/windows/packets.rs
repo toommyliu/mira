@@ -131,7 +131,7 @@ pub(super) struct Packets {
     log_lines: Rc<LinesState>,
     send_scroll: ScrollHandle,
     selection: Option<Selection>,
-    inspected: Option<u64>,
+    inspected: Option<(u64, SharedString)>,
     inspector_scroll: ScrollHandle,
     times: bool,
     search: Entity<Input>,
@@ -178,14 +178,21 @@ impl TabTool for Packets {
             .as_ref()
             .and_then(|shown| shown.view.upgrade())
             .map(|view| view.read(cx).packets.clone());
-        self._log_changes = self
-            .log
-            .as_ref()
-            .map(|log| cx.observe(log, |_, _, cx| cx.notify()));
+        self._log_changes = self.log.as_ref().map(|log| {
+            cx.observe(log, |this, log, cx| {
+                if let Some((id, _)) = &this.inspected
+                    && *id < log.read(cx).dropped()
+                {
+                    this.inspected = None;
+                }
+                cx.notify();
+            })
+        });
         self.visible = Visible::default();
         self.log_lines = Rc::default();
         self.send_scroll = ScrollHandle::new();
         self.selection = None;
+        self.inspected = None;
         self.queued = None;
         self.notice = None;
         self.cancel_edit(cx);
@@ -404,8 +411,8 @@ impl Packets {
             Notice::new(
                 format!(
                     "The queue sends to the {}, not the {}",
-                    target_word(settings.target),
-                    target_word(target)
+                    target_label(settings.target).to_lowercase(),
+                    target_label(target).to_lowercase()
                 ),
                 Tone::Warning,
             )
@@ -803,15 +810,22 @@ impl Packets {
         let drag = LogDrag::for_log(("packets", log.entity_id()), window, cx);
         let lines = self.lines(empty, capturing, drag.clone(), cx);
         let side = window.viewport_size().width >= theme.layout.split_packets;
-        let single = self.selection.and_then(Selection::single);
-        if !drag.active() && self.inspected != single {
-            self.inspected = single;
+        let first = log.read(cx).dropped();
+        let single = self
+            .selection
+            .and_then(Selection::single)
+            .filter(|&id| id >= first);
+        if !drag.active() && self.inspected.as_ref().map(|(id, _)| *id) != single {
+            self.inspected = single.map(|id| {
+                let text = self.packet(id, cx).map(|packet| readable(&packet.text));
+                (id, text.unwrap_or_default())
+            });
             self.inspector_scroll = ScrollHandle::new();
         }
-        let panel = self
-            .inspected
-            .and_then(|id| self.packet(id, cx))
-            .map(|packet| self.packet_panel(theme, &packet, side, cx));
+        let panel = self.inspected.as_ref().and_then(|(id, text)| {
+            let packet = self.packet(*id, cx)?;
+            Some(self.packet_panel(theme, &packet, text.clone(), side, cx))
+        });
         let trace = v_flex()
             .flex_1()
             .min_w_0()
@@ -959,24 +973,17 @@ impl Packets {
         &self,
         theme: &Theme,
         packet: &Packet,
+        text: SharedString,
         side: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let layout = theme.layout;
         let typography = theme.typography;
-        let text: SharedString = if packet.text.starts_with('{') {
-            serde_json::from_str::<serde_json::Value>(&packet.text)
-                .ok()
-                .and_then(|json| serde_json::to_string_pretty(&json).ok())
-                .map_or_else(|| packet.text.clone(), SharedString::from)
-        } else {
-            packet.text.clone()
-        };
         let direction = match packet.from {
             Sender::Client => "Outbound",
             Sender::Server => "Inbound",
         };
-        let copy = packet.text.to_string();
+        let copy = packet.text.clone();
         let this = cx.weak_entity();
         let menu_packet = packet.clone();
         let header = theme
@@ -996,7 +1003,7 @@ impl Packets {
                     .size(Size::Small)
                     .variant(Variant::Ghost)
                     .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()))
                     }),
             )
             .child(
@@ -1417,17 +1424,20 @@ fn replay(packet: &Packet) -> (PacketTarget, String) {
     }
 }
 
+fn readable(text: &SharedString) -> SharedString {
+    if !text.starts_with('{') {
+        return text.clone();
+    }
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|json| serde_json::to_string_pretty(&json).ok())
+        .map_or_else(|| text.clone(), SharedString::from)
+}
+
 fn target_label(target: PacketTarget) -> &'static str {
     match target {
         PacketTarget::Server => "Server",
         PacketTarget::Client => "Client",
-    }
-}
-
-fn target_word(target: PacketTarget) -> &'static str {
-    match target {
-        PacketTarget::Server => "server",
-        PacketTarget::Client => "client",
     }
 }
 
@@ -1462,7 +1472,7 @@ fn queue_status(
 fn tag(from: Sender) -> &'static str {
     match from {
         Sender::Client => "out",
-        Sender::Server => "in",
+        Sender::Server => "in ",
     }
 }
 
@@ -1484,10 +1494,7 @@ fn row(line: &Line, times: bool) -> Row {
     let (at, tag, level, text) = match line {
         Line::Packet(packet) => (
             packet.at,
-            Some(match packet.from {
-                Sender::Client => "out",
-                Sender::Server => "in ",
-            }),
+            Some(tag(packet.from)),
             LogLevel::Info,
             packet.preview.clone(),
         ),
@@ -1509,7 +1516,10 @@ impl Render for Packets {
         let theme = cx.theme().clone();
         let automation = self.shown.as_ref().map(|shown| shown.automation.clone());
         let pages = automation.as_ref().map(|automation| {
-            let labels = [("Log", 0), ("Send", automation.spammer().packets.len())];
+            let labels = [
+                ("Log", 0),
+                ("Send", automation.watch_spammer().borrow().packets.len()),
+            ];
             let this = cx.weak_entity();
             Tabs::new("packets-pages", "Pages", labels.len(), move |index| {
                 let (name, count) = labels[index];
@@ -1889,6 +1899,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn evicting_a_packet_releases_its_inspector_while_sending(cx: &mut TestAppContext) {
+        use crate::automation::packets::{Captured, MAX_LINES};
+        let (packets, _, cx) = open(cx);
+        let log = cx.update(|window, cx| {
+            let tab = cx.new(|cx| PlayerView::detached(window, cx));
+            let log = tab.read(cx).packets.clone();
+            packets.update(cx, |packets, cx| {
+                packets
+                    .client
+                    .update(cx, |client, cx| client.hold(tab, window, cx));
+                packets.show(cx);
+                packets.page = Page::Log;
+                packets.selection = Some(Selection::one(0));
+                cx.notify();
+            });
+            log
+        });
+        log.update(cx, |log, cx| {
+            log.extend(vec![Captured::Packet {
+                at: SystemTime::UNIX_EPOCH,
+                from: Sender::Server,
+                text: r#"{"cmd":"moveToArea"}"#.into(),
+            }]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        packets.update(cx, |packets, cx| {
+            assert!(packets.inspected.is_some());
+            packets.page = Page::Send;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        log.update(cx, |log, cx| {
+            log.extend((0..MAX_LINES).map(|_| Captured::Lost {
+                at: SystemTime::UNIX_EPOCH,
+            }));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        packets.read_with(cx, |packets, _| assert!(packets.inspected.is_none()));
+    }
+
+    #[gpui::test]
     fn returning_to_the_log_restores_the_packet_inspector_scroll(cx: &mut TestAppContext) {
         let (packets, _, cx) = open(cx);
         packets.update(cx, |packets, cx| {
@@ -1900,8 +1953,7 @@ mod tests {
                         at: SystemTime::UNIX_EPOCH,
                         from: Sender::Server,
                         text,
-                    })
-                    .collect(),
+                    }),
             );
             packets.log = Some(cx.new(|_| log));
             packets.selection = Some(Selection::one(0));
@@ -2066,8 +2118,7 @@ mod tests {
                         from,
                         text: text.into(),
                     },
-                )
-                .into(),
+                ),
             );
             packets.log = Some(cx.new(|_| log));
             packets.times = false;

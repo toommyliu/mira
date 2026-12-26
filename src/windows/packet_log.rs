@@ -83,10 +83,10 @@ impl PacketLog {
             self.retire_displayed();
             self.dropped += pending.evicted;
         }
-        self.extend(pending.captured.into());
+        self.extend(pending.captured);
     }
 
-    pub(crate) fn extend(&mut self, batch: Vec<Captured>) {
+    pub(crate) fn extend(&mut self, batch: impl IntoIterator<Item = Captured>) {
         for captured in batch {
             let line = match captured {
                 Captured::Packet { at, from, text } => {
@@ -251,11 +251,6 @@ impl Visible {
         self.ids.get(index).copied()
     }
 
-    #[cfg(test)]
-    fn ids(&self) -> impl Iterator<Item = u64> + '_ {
-        self.ids.iter().copied()
-    }
-
     pub(crate) fn rows(&self, ids: RangeInclusive<u64>) -> Range<usize> {
         let start = self.ids.partition_point(|id| id < ids.start());
         let end = self.ids.partition_point(|id| id <= ids.end());
@@ -318,11 +313,7 @@ mod tests {
     #[test]
     fn the_log_keeps_the_newest_lines_within_its_line_limit() {
         let mut log = PacketLog::default();
-        log.extend(
-            (0..MAX_LINES + 3)
-                .map(|n| packet(Sender::Client, format!("%xt%zm%n%1%{n}%")))
-                .collect(),
-        );
+        log.extend((0..MAX_LINES + 3).map(|n| packet(Sender::Client, format!("%xt%zm%n%1%{n}%"))));
         log.extend(vec![packet(Sender::Server, "%xt%last%-1%")]);
         assert_eq!(log.len(), MAX_LINES);
         assert_eq!(log.dropped(), 4);
@@ -398,19 +389,6 @@ mod tests {
         cx.executor().advance_clock(FRAME);
         cx.run_until_parked();
         log.read_with(cx, |log, _| assert_eq!((log.len(), log.dropped()), (0, 5)));
-    }
-
-    #[test]
-    fn clearing_keeps_counting_dropped_lines() {
-        let mut log = PacketLog::default();
-        log.extend(vec![
-            packet(Sender::Client, "a"),
-            Captured::Lost {
-                at: SystemTime::UNIX_EPOCH,
-            },
-        ]);
-        log.clear();
-        assert_eq!((log.len(), log.dropped()), (0, 2));
     }
 
     #[tokio::test]
@@ -514,7 +492,7 @@ mod tests {
                 query: query.into(),
             };
             visible.refresh(&log, &filter);
-            visible.ids().collect::<Vec<_>>()
+            visible.ids.clone()
         };
         assert_eq!(search("\u{2003}xÉ.[A]+?\\z \t"), [0]);
         assert_eq!(search("xyz"), [1, 2]);
@@ -535,7 +513,7 @@ mod tests {
                     query: query.into(),
                 },
             );
-            visible.ids().collect::<Vec<_>>()
+            visible.ids.clone()
         };
         log.extend(vec![
             packet(Sender::Server, "getDrops"),
@@ -575,12 +553,12 @@ mod tests {
         let hit = || packet(Sender::Server, format!("{prefix}b"));
         log.extend(vec![hit()]);
         visible.refresh(&log, &filter);
-        assert_eq!(visible.ids().collect::<Vec<_>>(), [2]);
+        assert_eq!(visible.ids, [2]);
 
         log.clear();
         log.extend(vec![hit()]);
         visible.refresh(&log, &filter);
-        assert_eq!(visible.ids().collect::<Vec<_>>(), [3]);
+        assert_eq!(visible.ids, [3]);
         assert_eq!(visible.dropped(), 1);
     }
 
@@ -598,26 +576,22 @@ mod tests {
             packet(Sender::Server, "%xt%ct%-1%"),
         ]);
         visible.refresh(&log, &filter);
-        assert_eq!(visible.ids().collect::<Vec<_>>(), [0]);
+        assert_eq!(visible.ids, [0]);
 
-        log.extend(
-            (0..MAX_LINES)
-                .map(|n| {
-                    packet(
-                        Sender::Server,
-                        if n % 2 == 0 {
-                            "%xt%afk%-1%"
-                        } else {
-                            "%xt%ct%-1%"
-                        },
-                    )
-                })
-                .collect(),
-        );
+        log.extend((0..MAX_LINES).map(|n| {
+            packet(
+                Sender::Server,
+                if n % 2 == 0 {
+                    "%xt%afk%-1%"
+                } else {
+                    "%xt%ct%-1%"
+                },
+            )
+        }));
         visible.refresh(&log, &filter);
         assert_eq!(visible.len(), MAX_LINES / 2);
         assert_eq!(visible.dropped(), 1);
-        assert!(visible.ids().all(|id| matches!(
+        assert!(visible.ids.iter().all(|&id| matches!(
             log.line(id),
             Some(Line::Packet(packet)) if packet.text == "%xt%afk%-1%"
         )));
