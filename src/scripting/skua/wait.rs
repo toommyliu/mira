@@ -210,15 +210,24 @@ fn available(loader: &impl Loader, action: &str) -> bool {
 impl NameOrId {
     #[expect(
         clippy::disallowed_methods,
-        reason = "Skua accepts tagged monsters and matches either monster ID or map ID"
+        reason = "Skua needs the wire decoder for unusual IDs and Unicode name matching"
     )]
-    fn spawned(&self, loader: &impl Loader) -> bool {
-        read::<Vec<Monster>>(bridge::skua::available_monsters(loader)).is_some_and(|monsters| {
+    fn spawned(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
+        let query = match self {
+            Self::Name(name) if name == "*" => Value::Null,
+            Self::Name(name) => Value::String(domain::name_key(name)),
+            Self::Id(id) => Value::Number(f64::from(*id)),
+        };
+        if let Value::Bool(ready) = bridge::skua::monster_spawn_ready(loader, query)? {
+            return Ok(ready);
+        }
+        let monsters = read::<Vec<Monster>>(bridge::skua::available_monsters(loader));
+        Ok(monsters.is_some_and(|monsters| {
             monsters.iter().any(|monster| match self {
                 Self::Name(name) => name == "*" || domain::same_name(&monster.name, name),
                 Self::Id(id) => monster.id == *id || monster.map_id == *id,
             })
-        })
+        }))
     }
 
     fn items(&self, loader: &impl Loader, path: &str) -> impl Iterator<Item = Item> {
@@ -412,6 +421,7 @@ impl Condition {
                 bridge::combat::can_use_skill(loader, skill.index())
             }
             Self::MonsterDeath => bridge::skua::monster_death(loader),
+            Self::MonsterSpawn { query, .. } => query.spawned(loader),
             Self::QuestRange {
                 start_id,
                 end_id,
@@ -473,7 +483,6 @@ impl Condition {
                 .unwrap_or_default()
                 .eq_ignore_ascii_case(name)),
             Self::MapLoaded { .. } => bridge::skua::map_loaded(loader),
-            Self::MonsterSpawn { query, .. } => Ok(query.spawned(loader)),
             Self::QuestLoad { quest_id } => {
                 let path = format!("world.questTree.{quest_id}");
                 Ok(read::<Quest>(bridge::flash::get_game_object(loader, &path))
@@ -530,13 +539,6 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn built_in_waits_ignore_unrelated_traffic_and_check_once_per_batch() {
         for (query, change, callback, before, after) in [
-            (
-                json!({"kind":"monsterSpawn","query":" wisp ","intervalMs":100}),
-                json!(["respawnMon", "-1", "8"]),
-                "skua.availableMonsters",
-                "[]",
-                r#"[{"strMonName":"Wisp"}]"#,
-            ),
             (
                 json!({"kind":"questLoad","questId":12}),
                 json!({"cmd":"getQuests"}),
@@ -614,6 +616,7 @@ mod tests {
         let loader = FakeLoader::new(|name, args| {
             Ok(match name {
                 "player.getAvatarState" => Value::Number(2.0),
+                "skua.monsterSpawnReady" => Value::Null,
                 "skua.availableMonsters" => {
                     Value::String(r#"[{"MonMapID":8,"MonID":"9","strMonName":"Wisp"}]"#.into())
                 }
@@ -744,13 +747,11 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_monster_can_appear_locally_after_the_last_movement_packet() {
-        let mut snapshots = ["[]", "[]", r#"[{"MonMapID":8}]"#].into_iter();
-        let loader = FakeLoader::new(move |name, _| {
-            Ok(match name {
-                "player.getAvatarState" => Value::Number(1.0),
-                "skua.availableMonsters" => Value::String(snapshots.next().unwrap().into()),
-                other => panic!("{other}"),
-            })
+        let mut snapshots = [false, false, true].into_iter();
+        let loader = FakeLoader::new(move |name, args| {
+            assert_eq!(name, "skua.monsterSpawnReady");
+            assert_eq!(args, &[Value::Number(8.0)]);
+            Ok(Value::Bool(snapshots.next().unwrap()))
         });
         let condition = Condition::MonsterSpawn {
             query: NameOrId::Id(8),
@@ -771,7 +772,7 @@ mod tests {
             Ok(true)
         );
         assert_eq!(moved.elapsed(), Duration::from_millis(40));
-        assert_eq!(loader.total_calls(), 6);
+        assert_eq!(loader.total_calls(), 3);
     }
 
     #[tokio::test(start_paused = true)]
@@ -906,10 +907,8 @@ mod tests {
         let mut alive = true;
         let loader = FakeLoader::new(move |name, _| {
             Ok(match name {
-                "player.getAvatarState" => {
-                    Value::Number(if std::mem::take(&mut alive) { 1.0 } else { 0.0 })
-                }
-                "skua.availableMonsters" => Value::String("[]".into()),
+                "skua.monsterSpawnReady" => Value::Bool(!std::mem::take(&mut alive)),
+                "player.getAvatarState" => Value::Number(0.0),
                 "combat.canUseSkill" => Value::Bool(false),
                 "player.getMap" => Value::Null,
                 other => panic!("{other}"),
@@ -929,7 +928,7 @@ mod tests {
         assert!(timeout(short, &mut wait).await.is_err());
         events.publish(&packet(json!({"cmd":"ct","p":{"Hero":{"intState":0}}})));
         assert_eq!(timeout(short, wait).await.unwrap(), Ok(true));
-        assert_eq!(loader.total_calls(), 3);
+        assert_eq!(loader.total_calls(), 2);
 
         for query in [
             json!({"kind":"mapName","map":"Town"}),
@@ -946,12 +945,17 @@ mod tests {
                 Ok(false)
             );
         }
-        assert_eq!(loader.total_calls(), 9);
+        assert_eq!(loader.total_calls(), 8);
     }
 
     #[tokio::test(start_paused = true)]
     async fn waits_recheck_the_game_after_a_batch_of_relevant_packets() {
         for (query, change, callback) in [
+            (
+                json!({"kind":"monsterSpawn","query":" wisp ","intervalMs":1000}),
+                json!(["respawnMon", "-1", "8"]),
+                "skua.monsterSpawnReady",
+            ),
             (
                 json!({"kind":"monsterDeath"}),
                 json!({"cmd":"ct","m":{"9":{"intState":0}}}),
@@ -1131,6 +1135,23 @@ mod tests {
         });
         assert_eq!(condition.wait(&loader, subscription, None).await, Ok(true));
         assert_eq!(loader.total_calls(), 0);
+    }
+
+    #[test]
+    fn only_a_bare_star_matches_any_spawn() {
+        for (query, expected) in [
+            ("*", Value::Null),
+            (" * ", Value::String("*".into())),
+            (" WISP ", Value::String("wisp".into())),
+        ] {
+            let loader = FakeLoader::new(move |name, args| {
+                assert_eq!(name, "skua.monsterSpawnReady");
+                assert_eq!(args, std::slice::from_ref(&expected));
+                Ok(Value::Bool(false))
+            });
+            assert_eq!(NameOrId::Name(query.into()).spawned(&loader), Ok(false));
+            assert_eq!(loader.total_calls(), 1);
+        }
     }
 
     #[test]

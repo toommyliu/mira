@@ -176,13 +176,17 @@ package mira.game {
       return monster && monster.objData && monster.objData.strMonName is String;
     }
 
+    private static function availableHere(monster:Object, cell:String):Boolean {
+      return hasMonsterData(monster) && monster.pMC && monster.dataLeaf && monster.dataLeaf.strFrame == cell;
+    }
+
     [BridgeExport]
     public static function availableMonsters():String {
       var world:Object = Main.Game.world;
       var cell:String = world.strFrame;
       var rows:Array = [];
       for each (var monster:Object in world.monsters) {
-        if (hasMonsterData(monster) && monster.pMC && monster.dataLeaf && monster.dataLeaf.strFrame == cell) {
+        if (availableHere(monster, cell)) {
           rows.push(monsterData(monster));
         }
       }
@@ -243,6 +247,38 @@ package mira.game {
     private static function playing():Boolean {
       var state:* = Player.getAvatarState();
       return state == 1 || state == 2;
+    }
+
+    private static function canonicalId(value:*):Boolean {
+      var id:int = int(value);
+      return value === id || value === String(id);
+    }
+
+    private static const NON_ASCII:RegExp = /[^\x00-\x7f]/;
+
+    [BridgeExport]
+    public static function monsterSpawnReady(query:Object):* {
+      if (!playing()) {
+        return true;
+      }
+      var world:Object = Main.Game.world;
+      var cell:String = world.strFrame;
+      var matched:Boolean = false;
+      for each (var monster:Object in world.monsters) {
+        if (!availableHere(monster, cell)) {
+          continue;
+        }
+        var data:Object = monster.objData;
+        // Rust decodes the whole list before matching and folds Unicode names.
+        if (!canonicalId(data.MonID) || !canonicalId(data.MonMapID) ||
+            (query is String && NON_ASCII.test(data.strMonName))) {
+          return null;
+        }
+        matched ||= query is String
+          ? Names.matches(data.strMonName, String(query))
+          : query == null || data.MonID == query || data.MonMapID == query;
+      }
+      return matched;
     }
 
     [BridgeExport]
