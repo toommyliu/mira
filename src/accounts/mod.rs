@@ -60,6 +60,10 @@ impl Account {
         AccountId::of(&self.username)
     }
 
+    pub(crate) fn has_credentials(&self) -> bool {
+        !self.username.trim().is_empty() && !self.password.is_empty()
+    }
+
     pub(crate) fn credentials(&self) -> Credentials {
         Credentials {
             username: self.username.clone(),

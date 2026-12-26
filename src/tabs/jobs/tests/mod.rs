@@ -1,6 +1,7 @@
 mod batch;
 mod randomized;
 mod reconnect;
+mod resume;
 mod transitions;
 mod watchdog;
 
@@ -182,6 +183,13 @@ impl Scene {
     fn shows(&self) -> Option<(&str, ScriptPhase)> {
         let shown = self.jobs.status.shown.as_ref()?;
         Some((shown.entry.to_str()?, shown.phase.clone()))
+    }
+
+    fn ran(&self) -> Vec<(&str, Supplied)> {
+        self.launches
+            .iter()
+            .map(|launch| (launch.entry.to_str().unwrap(), launch.inputs.clone()))
+            .collect()
     }
 
     fn can_stop(&self) -> bool {

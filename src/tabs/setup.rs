@@ -17,7 +17,7 @@ use crate::{
     tabs::{
         access::{Accepted, PendingRuns, Target},
         inspector::{InputError, InputRead},
-        jobs::{BatchMode, ResolvedStep, ScriptStatus},
+        jobs::{BatchMode, Queue, ResolvedStep, ScriptStatus},
         launches::Attention,
         presence::{Home, Presence, QueuedLaunch, Waits},
         registry::TabRegistry,
@@ -375,10 +375,7 @@ pub(crate) fn dispatch(
                 BatchMode::Replace => runs.start_accepted(&id, accepted),
                 BatchMode::Enqueue => runs.append_accepted(&id, accepted),
             };
-            Target {
-                account,
-                run: Some(run),
-            }
+            Target::running(account, run, Queue::of_steps(&steps))
         })
         .collect();
     let dispatch = Dispatch {

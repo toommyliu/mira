@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     mem,
     path::{Path, PathBuf},
     sync::Arc,
@@ -7,7 +8,13 @@ use std::{
 
 use uuid::Uuid;
 
-use super::queue::{QueueState, QueuedJob, QueuedJobId};
+use super::{
+    queue::{QueueState, QueuedJob, QueuedJobId},
+    resume::{
+        AfterRun, CapturedJob, CapturedWork, RestoredWork, SavedCurrentJob, SavedQueuedJob,
+        Terminal,
+    },
+};
 use crate::{
     accounts::AccountId,
     automation::watchdog::{Fired, WatchdogAction},
@@ -88,6 +95,22 @@ impl Job {
         }
     }
 
+    fn restored(id: QueuedJobId, script: PathBuf, inputs: JobInputs) -> Self {
+        Self {
+            id,
+            origin: Origin::Account,
+            ..Self::new(script, inputs)
+        }
+    }
+
+    fn saved(&self) -> Option<SavedCurrentJob> {
+        Some(SavedCurrentJob {
+            script: self.script.clone(),
+            values: (**self.values()?).clone(),
+            queued: self.listed(),
+        })
+    }
+
     fn row(&self, state: QueueState, include_values: bool) -> QueuedJob {
         let values = match &self.inputs {
             JobInputs::Listed(values) if include_values => values.as_deref().cloned(),
@@ -160,16 +183,43 @@ impl Queue {
         self.waiting.first().map(|job| job.script.as_path())
     }
 
+    pub(super) fn jobs(&self) -> impl Iterator<Item = (QueuedJobId, &Path)> {
+        self.waiting.iter().map(|job| (job.id, &*job.script))
+    }
+
+    pub(super) fn requested(request: JobRequest) -> Self {
+        let mut queue = Self::default();
+        queue.enqueue_request(request);
+        queue
+    }
+
+    pub(crate) fn of_steps(steps: &[ResolvedStep]) -> Self {
+        let mut queue = Self::default();
+        queue.batch(BatchMode::Enqueue, steps);
+        queue
+    }
+
+    pub(super) fn capture(&self) -> CapturedWork {
+        CapturedWork {
+            current: CapturedJob::None,
+            playing: self.playing,
+            waiting: self
+                .waiting
+                .iter()
+                .map(|job| SavedQueuedJob {
+                    script: job.script.clone(),
+                    values: job.values().map(|values| (**values).clone()),
+                })
+                .collect(),
+        }
+    }
+
     pub(super) fn waiting_len(&self) -> usize {
         self.waiting.len()
     }
 
     pub(super) fn is_playing(&self) -> bool {
         self.playing
-    }
-
-    pub(super) fn ends(&self) -> Option<[QueuedJobId; 2]> {
-        Some([self.waiting.first()?.id, self.waiting.last()?.id])
     }
 
     pub(crate) fn enqueue_request(&mut self, request: JobRequest) {
@@ -873,6 +923,154 @@ impl<R> Jobs<R> {
         if skips {
             effects.extend(self.handle(JobEvent::Skip, tab));
         }
+        effects
+    }
+
+    pub(super) fn capture(
+        &self,
+        account: &AccountId,
+        terminal: impl FnOnce(&R) -> Terminal,
+    ) -> Option<CapturedWork> {
+        if self.closing || self.owner.as_ref() != Some(account) {
+            return None;
+        }
+        let restarts = |job: &Job| job.saved().map_or(CapturedJob::None, CapturedJob::Restarts);
+        let current = match &self.current {
+            Some(JobState::Disabled { .. }) => return None,
+            Some(
+                JobState::Starting {
+                    character: Some(character),
+                    ..
+                }
+                | JobState::Running {
+                    character: Some(character),
+                    ..
+                }
+                | JobState::Stopping {
+                    character: Some(character),
+                    ..
+                }
+                | JobState::Held { character, .. },
+            ) if character != account => return None,
+            None
+            | Some(
+                JobState::Loaded { .. }
+                | JobState::Ended(_)
+                | JobState::Starting {
+                    step: StartStep::Checking { .. } | StartStep::Asking { .. },
+                    ..
+                },
+            ) => CapturedJob::None,
+            Some(
+                JobState::Starting {
+                    job,
+                    step: StartStep::Retreating { .. } | StartStep::Launching { .. },
+                    ..
+                }
+                | JobState::Held { job, .. },
+            ) => restarts(job),
+            Some(JobState::Running { job, run, .. }) => CapturedJob::Live {
+                terminal: terminal(run),
+                then: job
+                    .saved()
+                    .map_or(AfterRun::Leave, AfterRun::RestartIfShutDown),
+            },
+            Some(JobState::Stopping { job, run, why, .. }) => CapturedJob::Live {
+                terminal: terminal(run),
+                then: match why {
+                    StopReason::Watchdog(_) | StopReason::ConnectionLost => job
+                        .saved()
+                        .map_or(AfterRun::Leave, AfterRun::RestartIfStopped),
+                    StopReason::Replaced {
+                        by,
+                        start: OnLoad::Run(Supplied::Values(values)),
+                    } => AfterRun::Start(SavedCurrentJob {
+                        script: by.clone(),
+                        values: values.clone(),
+                        queued: false,
+                    }),
+                    StopReason::User
+                    | StopReason::Skipped
+                    | StopReason::Replaced { .. }
+                    | StopReason::CharacterChanged => AfterRun::Leave,
+                },
+            },
+        };
+        Some(CapturedWork {
+            current,
+            ..self.queue.capture()
+        })
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        account: AccountId,
+        work: RestoredWork,
+        tab: &Tab,
+    ) -> Vec<Effect> {
+        let disabled = matches!(self.current, Some(JobState::Disabled { .. }));
+        if self.closing || disabled || self.busy() || !self.queue.waiting.is_empty() {
+            return Vec::new();
+        }
+        let walking = self.retreat();
+        let mut effects = Vec::new();
+        self.change_hands(&account, &mut effects);
+        if let Some(current) = work.current {
+            let inputs = if current.queued {
+                JobInputs::Listed(Some(current.values))
+            } else {
+                JobInputs::Given(current.values)
+            };
+            self.current = Some(JobState::Held {
+                job: Job::restored(current.id, current.script, inputs),
+                character: account,
+                until: ResumeCondition::Online,
+                since: tab.now,
+            });
+        }
+        self.queue.waiting = work
+            .waiting
+            .into_iter()
+            .map(|row| Job::restored(row.id, row.script, JobInputs::Listed(row.values)))
+            .collect();
+        self.queue.playing = work.playing;
+        self.advance(None, tab, &mut effects);
+        self.recall(walking, &mut effects);
+        self.publish();
+        effects
+    }
+
+    pub(super) fn stop_restored(&mut self, ids: &HashSet<QueuedJobId>, tab: &Tab) -> Vec<Effect> {
+        let running = match &self.current {
+            Some(
+                JobState::Starting { job, .. }
+                | JobState::Running { job, .. }
+                | JobState::Held { job, .. },
+            ) => ids.contains(&job.id),
+            Some(JobState::Stopping { job, why, .. }) => why.restarts() && ids.contains(&job.id),
+            _ => false,
+        };
+        let waiting = self.queue.waiting.iter().any(|job| ids.contains(&job.id));
+        if self.closing || !(running || waiting) {
+            return Vec::new();
+        }
+        let walking = self.retreat();
+        let mut effects = Vec::new();
+        self.queue.waiting.retain(|job| !ids.contains(&job.id));
+        if self.queue.waiting.is_empty() && (running || self.listed().is_none()) {
+            self.queue.pause();
+        }
+        if running {
+            let why = if self.queue.playing {
+                StopReason::Skipped
+            } else {
+                StopReason::User
+            };
+            self.stop(why, tab, &mut effects);
+        }
+        self.advance(None, tab, &mut effects);
+        self.recall(walking, &mut effects);
+        self.publish();
         effects
     }
 
@@ -1744,6 +1942,12 @@ impl<R> Jobs<R> {
 
     pub(super) fn has_active_row(&self) -> bool {
         self.listed().is_some()
+    }
+
+    pub(super) fn has_any(&self, ids: &HashSet<QueuedJobId>) -> bool {
+        let current = self.current.as_ref().and_then(JobState::job);
+        let mut jobs = current.into_iter().chain(&self.queue.waiting);
+        jobs.any(|job| ids.contains(&job.id))
     }
 
     fn listed(&self) -> Option<&Job> {

@@ -3,7 +3,8 @@ use std::time::Instant;
 use std::{path::Path, sync::Arc};
 
 use super::{
-    jobs::{Queue, ScriptPhase, ScriptStatus, ScriptSummary},
+    jobs::{ScriptPhase, ScriptStatus, ScriptSummary},
+    launches::Launch,
     queue::QueuedJobId,
     script_catalog,
 };
@@ -171,11 +172,13 @@ pub(crate) struct QueuedLaunch {
 }
 
 impl QueuedLaunch {
-    pub(super) fn read(queue: &Queue, cx: &App) -> Option<Self> {
+    pub(super) fn read(launch: &Launch, cx: &App) -> Option<Self> {
+        let (first, script) = launch.jobs().next()?;
+        let last = launch.jobs().last()?.0;
         Some(Self {
-            script: ScriptState::queued(queue.next()?, cx),
-            waiting: queue.waiting_len(),
-            ends: queue.ends()?,
+            script: ScriptState::queued(script, cx),
+            waiting: launch.jobs().count(),
+            ends: [first, last],
         })
     }
 }

@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -24,6 +24,7 @@ use crate::{
         presence::TabSummaryChanged,
         queue::{QueuedJob, QueuedJobId},
         registry::{TabPlayer, TabRegistry},
+        resume::RestoredWork,
         script_catalog,
         script_log::ScriptLog,
     },
@@ -766,6 +767,19 @@ pub(crate) trait ScriptHost:
             .handle(JobEvent::SigningIn(account), &tab);
         effects.extend(self.script_mut().jobs.take(pending_jobs, &tab));
         self.carry_out(effects, cx);
+    }
+
+    fn restore_jobs(&mut self, account: AccountId, work: RestoredWork, cx: &mut Context<Self>) {
+        let tab = self.tab();
+        let effects = self.script_mut().jobs.restore(account, work, &tab);
+        self.carry_out(effects, cx);
+    }
+
+    fn stop_restored(&mut self, ids: &HashSet<QueuedJobId>, cx: &mut Context<Self>) {
+        let tab = self.tab();
+        let effects = self.script_mut().jobs.stop_restored(ids, &tab);
+        self.carry_out(effects, cx);
+        self.changed(cx);
     }
 
     fn stop_script(&mut self, cx: &mut Context<Self>)

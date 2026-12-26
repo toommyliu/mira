@@ -38,7 +38,7 @@ use crate::{
     tabs::{
         access::{Accepted, PendingRuns, Target, Validation},
         inspector::{self, InputError},
-        jobs::{BatchMode, ResolvedStep},
+        jobs::{BatchMode, Queue, ResolvedStep},
         launches::Attention,
         presence::{Home, Presence},
         registry::{TabRegistry, TabWindow},
@@ -382,9 +382,9 @@ fn logging_in(accounts: Vec<Account>, cx: &mut App) -> Vec<Target> {
     let pending = PendingRuns::edit(cx);
     accounts
         .into_iter()
-        .map(|account| Target {
-            run: Some(pending.log_in(&account.id())),
-            account,
+        .map(|account| {
+            let run = pending.log_in(&account.id());
+            Target::logging_in(account, run)
         })
         .collect()
 }
@@ -804,20 +804,20 @@ impl Manager {
         }
         self.remember(&script, cx);
         let pending = PendingRuns::edit(cx);
-        let runs: Vec<_> = runs
-            .into_iter()
-            .map(|account| Target {
-                run: Some(pending.start_accepted(&account.id(), accepted)),
-                account,
-            })
-            .collect();
-        let running: HashSet<_> = runs.iter().map(|target| target.account.id()).collect();
-        let logins = logging_in(logins, cx);
         let steps = [ResolvedStep {
             script,
             values,
             preset: None,
         }];
+        let runs: Vec<_> = runs
+            .into_iter()
+            .map(|account| {
+                let run = pending.start_accepted(&account.id(), accepted);
+                Target::running(account, run, Queue::of_steps(&steps))
+            })
+            .collect();
+        let running: HashSet<_> = runs.iter().map(|target| target.account.id()).collect();
+        let logins = logging_in(logins, cx);
         self.act(
             runs.into_iter().chain(logins),
             Some(Home::Shared),
