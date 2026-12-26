@@ -54,7 +54,7 @@ enum QuitPhase {
 impl Hint {
     fn label(&self) -> &'static str {
         if self.hold {
-            "Hold ⌘Q to quit"
+            "Hold ⌘Q or press twice to quit"
         } else {
             "Press ⌘Q twice to quit"
         }
