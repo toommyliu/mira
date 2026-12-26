@@ -480,6 +480,12 @@ pub(crate) mod tests {
 
         press(QuitShortcut::Hold, 10000, active);
         active.deactivate_window();
+        assert!(active.update(|_, cx| cx.active_window().is_none()));
+        press(QuitShortcut::DoublePress, 11000, active);
+        assert!(
+            confirmation.first.get().is_some(),
+            "inactive windows still need confirmation"
+        );
         active.update(|window, _| window.activate_window());
         active.run_until_parked();
         assert!(active.debug_bounds("shortcut-hint").is_none());
