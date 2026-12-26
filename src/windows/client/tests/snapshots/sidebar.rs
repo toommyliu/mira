@@ -216,7 +216,7 @@ fn idle() -> Vec<Look> {
         ),
         Look::new("stopped", "Cysero", in_game(Stopped, RAN)),
         Look::new("online", "Warlic", in_game(Loaded, RAN)),
-        Look::new("online-no-script", "Reens", at_login(Login::Online, None)),
+        Look::new("online-no-script", "reens", at_login(Login::Online, None)),
         Look::new(
             "logged-out-script",
             "Tomix",

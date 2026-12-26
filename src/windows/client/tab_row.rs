@@ -17,6 +17,7 @@ use super::super::glance::{Glance, Ink, dot};
 use crate::tabs::presence::Standing;
 
 const MARK: Pixels = px(8.0);
+const MARK_OPTICAL_DROP: Pixels = px(1.0);
 const RING_STROKE: Pixels = px(1.0);
 const CORE: Pixels = px(2.0);
 const ARCS: u8 = 8;
@@ -130,7 +131,12 @@ impl RenderOnce for Mark {
         let ring_ink = cx.theme().foreground.opacity(0.6);
         let resting = Shape::of(self.face, ring_ink);
         let moving = motion::morph(self.id, resting, window, cx);
-        let mark = div().relative().flex_none().size(MARK).rounded_full();
+        let mark = div()
+            .relative()
+            .top(MARK_OPTICAL_DROP)
+            .flex_none()
+            .size(MARK)
+            .rounded_full();
         match (moving, self.face) {
             (None, Face::Dot(ink)) => mark.bg(ink),
             (None, Face::Running) => mark.border(RING_STROKE).border_color(ring_ink).child(
