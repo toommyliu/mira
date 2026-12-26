@@ -9,7 +9,7 @@ use super::{
     arrive, bank, combat,
     events::{LoaderIdentity, own_change, updates_players},
     inventory::{self, ItemQuery, Row},
-    players, poll,
+    players, poll, quests,
     rooms::{self, Rooms},
     same_name,
     wait::{self, Waited},
@@ -98,10 +98,6 @@ pub(crate) async fn wait_for_combat_exit(
     )
     .await?;
     Ok(waited != Waited::TimedOut)
-}
-
-pub(crate) fn alive(loader: &impl Loader) -> Result<bool, BridgeError> {
-    bridge::player::is_alive(loader)
 }
 
 pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, BridgeError> {
@@ -633,7 +629,7 @@ pub(crate) async fn respawned(
             })
             .is_some()
         },
-        || Ok(alive(loader)?.then_some(())),
+        || Ok(bridge::player::is_alive(loader)?.then_some(())),
     )
     .await?;
     Ok(revived == Waited::Ready(()))
@@ -856,12 +852,7 @@ pub(crate) async fn equip_outfit(
     if !bridge::outfits::equip(loader, name, keep_colors)? {
         return Ok(false);
     }
-    let ids = Value::List(
-        items
-            .into_iter()
-            .map(|id| Value::Number(f64::from(id)))
-            .collect(),
-    );
+    let ids = quests::id_list(&items);
     let equipped = wait::until(
         changes,
         Some(OUTFIT_TIMEOUT),

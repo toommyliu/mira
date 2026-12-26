@@ -435,7 +435,7 @@ async fn settle(
     let last_start = deadline - STAY_IDLE;
     let mut idle_until = None;
     loop {
-        if changes.saw_disconnect() || !player::alive(loader)? {
+        if changes.saw_disconnect() || !bridge::player::is_alive(loader)? {
             return Ok(Some(false));
         }
         if player::state(loader)? == Some(State::Idle) {

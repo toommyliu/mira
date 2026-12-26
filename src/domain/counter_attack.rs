@@ -17,33 +17,20 @@ use super::{
     events::{GameEvent, GameEventKind, LocalPlayerIdentity, TargetType, targets},
     world::MonMapId,
 };
-use crate::bridge::{BridgeError, Event, Loader, UnboundedSubscription, packets::disconnected};
+use crate::bridge::{
+    self, BridgeError, Event, Loader, UnboundedSubscription, packets::disconnected,
+};
 
 const GRACE: Duration = Duration::from_secs(7);
 const LONGEST: Duration = Duration::from_secs(30);
 const SUNS_HEAT: &str = "Sun's Heat";
 
-struct Triggers {
-    warnings: Vec<Regex>,
-    monster_auras: Vec<Regex>,
-}
-
-static TRIGGERS: LazyLock<Triggers> = LazyLock::new(|| {
-    let patterns = |sources: &[&str]| {
-        sources
-            .iter()
-            .map(|source| Regex::new(&format!("(?i){source}")).expect("a valid trigger pattern"))
-            .collect()
-    };
-    Triggers {
-        warnings: patterns(&[r"prepares\s+a\s+counter\s+attack"]),
-        monster_auras: patterns(&[r"\bcounter\b.*\battack\b"]),
-    }
+static WARNING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)prepares\s+a\s+counter\s+attack").expect("a valid trigger pattern")
 });
 
-fn matches(patterns: &[Regex], text: &str) -> bool {
-    patterns.iter().any(|pattern| pattern.is_match(text))
-}
+static COUNTER_AURA: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bcounter\b.*\battack\b").expect("a valid trigger pattern"));
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Signal {
@@ -94,7 +81,7 @@ pub(crate) fn signals(event: &Event, me: &impl LocalPlayerIdentity) -> Vec<Signa
     let mut signals = Vec::new();
     for (text, mon_map_id) in fight.messages() {
         if let Some(mon_map_id) = mon_map_id
-            && matches(&TRIGGERS.warnings, text)
+            && WARNING.is_match(text)
         {
             signals.push(Signal::Begin {
                 mon_map_id,
@@ -103,7 +90,7 @@ pub(crate) fn signals(event: &Event, me: &impl LocalPlayerIdentity) -> Vec<Signa
         }
     }
     for (kind, id, aura) in fight.auras(true) {
-        if kind == TargetType::Monster && matches(&TRIGGERS.monster_auras, &aura.name) {
+        if kind == TargetType::Monster && COUNTER_AURA.is_match(&aura.name) {
             signals.push(Signal::Begin {
                 mon_map_id: MonMapId(id),
                 lasts: seconds(aura.duration) + GRACE,
@@ -112,7 +99,7 @@ pub(crate) fn signals(event: &Event, me: &impl LocalPlayerIdentity) -> Vec<Signa
     }
     for (kind, id, aura) in fight.auras(false) {
         match kind {
-            TargetType::Monster if matches(&TRIGGERS.monster_auras, &aura.name) => {
+            TargetType::Monster if COUNTER_AURA.is_match(&aura.name) => {
                 signals.push(Signal::End {
                     mon_map_id: MonMapId(id),
                 });
@@ -443,14 +430,11 @@ impl CounterAttacks {
     }
 
     pub(crate) fn holds_skills(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
-        Ok(self.enabled() && self.skill_hold(auras::has(loader, SUNS_HEAT)?))
+        Ok(self.enabled() && self.skill_hold(bridge::player::has_aura(loader, SUNS_HEAT)?))
     }
 
     pub(super) fn held_by(&self, auras: &[auras::Aura]) -> bool {
-        if !self.enabled() {
-            return false;
-        }
-        self.skill_hold(auras.iter().any(|aura| aura.is_named(SUNS_HEAT)))
+        self.enabled() && self.skill_hold(auras.iter().any(|aura| aura.is_named(SUNS_HEAT)))
     }
 
     fn skill_hold(&self, on: bool) -> bool {

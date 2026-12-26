@@ -419,6 +419,13 @@ pub(super) fn rows<T>(value: Value, parse: fn(Value) -> Option<T>) -> Vec<T> {
     }
 }
 
+pub(super) fn texts(value: Value) -> Vec<String> {
+    rows(value, |value| match value {
+        Value::String(text) => Some(text),
+        _ => None,
+    })
+}
+
 #[expect(clippy::disallowed_methods, reason = "lists the entire inventory")]
 pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
     Ok(rows(bridge::inventory::get_items(loader)?, item_from))
@@ -735,14 +742,7 @@ async fn equip_consumable(
         })
         .await;
         // seia carries only the action id, which items with the same sMeta share.
-        Ok(loaded
-            && self::item(
-                loader,
-                &ItemQuery::ItemId {
-                    item_id: item.item_id,
-                },
-            )?
-            .is_some_and(|now| now.equipped))
+        Ok(loaded && bridge::inventory::is_equipped(loader, by_id(item.item_id))?)
     })
     .await
 }
@@ -958,6 +958,9 @@ mod tests {
                 }
                 "inventory.getItem" => selected(&bag)
                     .map_or(Value::Null, |index| Value::Object(bag.items[index].clone())),
+                "inventory.isEquipped" => Value::Bool(selected(&bag).is_some_and(|index| {
+                    bag.items[index].get("equipped") == Some(&Value::Bool(true))
+                })),
                 "inventory.equip" | "inventory.unequip" | "inventory.wear" | "inventory.use" => {
                     bag.sent.push(callback);
                     let index = selected(&bag).expect("the item is in the bag");

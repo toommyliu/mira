@@ -206,7 +206,7 @@ pub(super) async fn serve(
         Request::Gold => reply!(i32, player::get_gold(loader)?),
         Request::Acs => reply!(i32, player::get_acs(loader)?),
         Request::State => reply!(Option<domain::State>, domain::player::state(loader)?),
-        Request::Alive => reply!(bool, domain::player::alive(loader)?),
+        Request::Alive => reply!(bool, bridge::player::is_alive(loader)?),
         Request::Position => reply!(
             Option<Position>,
             domain::player::position(loader)?.map(|(x, y)| Position { x, y })
@@ -220,7 +220,7 @@ pub(super) async fn serve(
         Request::Outfits => reply!(Vec<String>, domain::player::outfit_names(loader)?),
         Request::Auras => reply!(Vec<auras::Aura>, auras::player(loader)?),
         Request::Aura { name } => reply!(Option<auras::Aura>, auras::named(loader, name.as_str())?),
-        Request::HasAura { name } => reply!(bool, auras::has(loader, name.as_str())?),
+        Request::HasAura { name } => reply!(bool, bridge::player::has_aura(loader, name.as_str())?),
     })
 }
 

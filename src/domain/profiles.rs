@@ -29,10 +29,9 @@ pub(crate) struct Trigger {
     pub(crate) skill: Skill,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum OnCooldown {
-    #[default]
     Skip,
     Wait,
 }
@@ -157,20 +156,11 @@ impl Amount {
     }
 }
 
-impl fmt::Display for Amount {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Amount::Points(points) => write!(f, "{points}"),
-            Amount::Percent(percent) => write!(f, "{percent}%"),
-        }
-    }
-}
-
 impl Serialize for Amount {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             Amount::Points(points) => serializer.serialize_u32(*points),
-            Amount::Percent(_) => serializer.collect_str(self),
+            Amount::Percent(percent) => serializer.collect_str(&format_args!("{percent}%")),
         }
     }
 }

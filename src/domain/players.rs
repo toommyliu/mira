@@ -149,7 +149,7 @@ impl Vitals {
 
 #[derive(Deserialize)]
 pub(crate) struct ExitAreaLine {
-    _cmd: String,
+    _cmd: IgnoredAny,
     _room: IgnoredAny,
     _id: IgnoredAny,
     #[serde(deserialize_with = "wire::text")]

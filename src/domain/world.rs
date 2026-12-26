@@ -1,6 +1,6 @@
 use std::{cmp::Reverse, collections::BTreeMap, fmt, time::Duration};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
     POLL, Readiness, State,
@@ -8,6 +8,7 @@ use super::{
     arrive,
     auras::{self, Aura},
     events::{GameEvent, GameEventKind, LoaderIdentity},
+    inventory::{row, rows, texts},
     player, poll, same_name, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
@@ -39,10 +40,6 @@ impl MonMapId {
         Self::from_number(f64::deserialize(input)?)
             .ok_or_else(|| serde::de::Error::custom("invalid monster map ID"))
     }
-
-    fn serialize_number<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_f64(f64::from(self.0))
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -55,21 +52,12 @@ impl fmt::Display for MonsterId {
     }
 }
 
-impl MonsterId {
-    fn serialize_number<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_f64(f64::from(self.0))
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
 pub(crate) enum MonsterQuery {
     Name(Name),
     MonMapId {
-        #[serde(
-            deserialize_with = "MonMapId::deserialize_query",
-            serialize_with = "MonMapId::serialize_number"
-        )]
+        #[serde(deserialize_with = "MonMapId::deserialize_query")]
         mon_map_id: MonMapId,
     },
     InvalidMonMapId {
@@ -95,9 +83,7 @@ impl MonsterQuery {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Monster {
-    #[serde(serialize_with = "MonMapId::serialize_number")]
     pub(crate) mon_map_id: MonMapId,
-    #[serde(serialize_with = "MonsterId::serialize_number")]
     pub(super) monster_id: MonsterId,
     pub(super) name: String,
     pub(super) race: String,
@@ -503,14 +489,9 @@ pub(crate) fn monsters(
         clippy::disallowed_methods,
         reason = "lists every monster in the requested scope"
     )]
-    let Value::List(rows) = bridge::world::get_monsters(loader, scope)? else {
-        return Ok(Vec::new());
-    };
-    Ok(rows
-        .into_iter()
-        .filter_map(monster_from)
-        .filter(|monster| cell.is_none_or(|cell| same_name(&monster.cell, cell)))
-        .collect())
+    let mut monsters = rows(bridge::world::get_monsters(loader, scope)?, monster_from);
+    monsters.retain(|monster| cell.is_none_or(|cell| same_name(&monster.cell, cell)));
+    Ok(monsters)
 }
 
 pub(crate) fn monster(
@@ -693,48 +674,26 @@ async fn map_loaded(loader: &impl Loader) -> Result<bool, BridgeError> {
     .await
 }
 
-fn texts(value: Value) -> Vec<String> {
-    let Value::List(items) = value else {
-        return Vec::new();
-    };
-    items
-        .into_iter()
-        .filter_map(|item| match item {
-            Value::String(text) => Some(text),
-            _ => None,
-        })
-        .collect()
-}
-
 pub(crate) fn monster_from(value: Value) -> Option<Monster> {
-    let Value::Object(mut fields) = value else {
-        return None;
-    };
-    let auras = fields
+    let mut row = row(value)?;
+    let auras = row
+        .0
         .remove("auras")
         .map_or_else(Vec::new, auras::from_rows);
-    let number = |key: &str| match fields.get(key) {
-        Some(Value::Number(number)) if number.is_finite() => *number,
-        _ => 0.0,
-    };
-    let text = |key: &str| match fields.get(key) {
-        Some(Value::String(text)) => text.clone(),
-        _ => String::new(),
-    };
-    let mon_map_id = MonMapId::from_number(number("monMapId"))?;
-    (mon_map_id.0 > 0).then(|| Monster {
-        mon_map_id,
-        monster_id: MonsterId(wire::whole(number("monsterId")).unwrap_or_default()),
-        name: text("name"),
-        race: text("race"),
-        cell: text("cell"),
+    let number = |key: &str| row.number(key).unwrap_or_default();
+    Some(Monster {
+        mon_map_id: MonMapId(row.positive("monMapId")?),
+        monster_id: MonsterId(row.integer("monsterId").unwrap_or_default()),
+        name: row.text("name"),
+        race: row.text("race"),
+        cell: row.text("cell"),
         hp: number("hp"),
         max_hp: number("maxHp"),
         level: number("level"),
         state: State::from_game(number("state") as i32),
         auras,
-        available: matches!(fields.get("available"), Some(Value::Bool(true))),
-        aggressive: matches!(fields.get("aggressive"), Some(Value::Bool(true))),
+        available: row.flag("available"),
+        aggressive: row.flag("aggressive"),
     })
 }
 
@@ -756,7 +715,7 @@ impl Packet for EventPacket {
 
 #[derive(Deserialize)]
 pub(crate) struct RespawnMonLine {
-    _cmd: String,
+    _cmd: serde::de::IgnoredAny,
     _room: serde::de::IgnoredAny,
     #[serde(deserialize_with = "id_list")]
     pub(crate) ids: Vec<MonMapId>,
@@ -769,7 +728,7 @@ impl Packet for RespawnMonLine {
 
 #[derive(Deserialize)]
 pub(crate) struct MonsterStateLine {
-    _cmd: String,
+    _cmd: serde::de::IgnoredAny,
     _room: serde::de::IgnoredAny,
     #[serde(deserialize_with = "packet_mon_map_id")]
     pub(crate) id: Option<MonMapId>,
@@ -1110,7 +1069,7 @@ mod tests {
         assert_eq!(loader.calls(), ["world.getMonsters", "world.getMonsters"]);
         assert_eq!(
             serde_json::to_value(&all[0]).unwrap(),
-            json!({ "monMapId": 1.0, "monsterId": 101.0, "name": "Frogzard", "race": "Beast",
+            json!({ "monMapId": 1, "monsterId": 101, "name": "Frogzard", "race": "Beast",
                     "cell": "r2", "hp": 900.0, "maxHp": 1000.0, "level": 12.0, "state": "idle",
                     "aggressive": true,
                     "auras": [{ "name": "Burn", "value": null, "stack": 1,
@@ -1156,8 +1115,9 @@ mod tests {
         let (loader, _) = scene(quiet("r2"), Rc::default(), Vec::new());
         for id in [1.0, 1.5, 1e20, -1.2, 2147483648.0, -2147483649.0] {
             let selector = json!({ "monMapId": id });
-            let query: MonsterQuery = serde_json::from_value(selector.clone()).unwrap();
-            assert_eq!(serde_json::to_value(&query).unwrap(), selector);
+            let query: MonsterQuery = serde_json::from_value(selector).unwrap();
+            let written = serde_json::to_value(&query).unwrap();
+            assert_eq!(written["monMapId"].as_f64(), Some(id));
             assert_eq!(monster(&loader, &query).unwrap().is_some(), id == 1.0);
             assert_eq!(monster_available(&loader, &query).unwrap(), id == 1.0);
         }

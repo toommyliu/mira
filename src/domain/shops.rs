@@ -6,7 +6,7 @@ use super::{
     POLL, Readiness,
     combat::selector,
     enhancements::{self, EnhancementKind, Slot},
-    inventory::{ItemCount, ItemQuery, Row, by_id, item_count, list, ready_item, reply, row},
+    inventory::{ItemCount, ItemQuery, by_id, item_count, list, ready_item, reply, row},
     player,
     rooms::{self, Rooms},
     wait::{self, Waited},
@@ -79,21 +79,18 @@ pub(crate) struct Shop {
 }
 
 fn item_from(value: Value) -> Option<ShopItem> {
-    let Value::Object(mut fields) = value else {
-        return None;
-    };
-    let requirements = list(&mut fields, "requirements")
+    let mut item = row(value)?;
+    let requirements = list(&mut item.0, "requirements")
         .into_iter()
         .filter_map(|value| item_count(&row(value)?))
         .collect();
-    let faction = fields.remove("faction").and_then(row).and_then(|faction| {
+    let faction = item.0.remove("faction").and_then(row).and_then(|faction| {
         Some(FactionRequirement {
             id: faction.positive("id")?,
             name: faction.text("name"),
             rep: faction.integer("rep").unwrap_or(0),
         })
     });
-    let item = Row(fields);
     let category = item.text("category");
     let enhancement = if category.eq_ignore_ascii_case("enhancement") {
         Slot::of(&item.text("slot")).map(|slot| {
@@ -127,14 +124,11 @@ fn item_from(value: Value) -> Option<ShopItem> {
 }
 
 fn shop_from(value: Value) -> Option<Shop> {
-    let Value::Object(mut fields) = value else {
-        return None;
-    };
-    let items = list(&mut fields, "items")
+    let mut shop = row(value)?;
+    let items = list(&mut shop.0, "items")
         .into_iter()
         .filter_map(item_from)
         .collect();
-    let shop = Row(fields);
     Some(Shop {
         id: shop.positive("id")?,
         name: shop.text("name"),

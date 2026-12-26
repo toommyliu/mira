@@ -115,10 +115,6 @@ pub(crate) fn named(loader: &impl Loader, name: &str) -> Result<Option<Aura>, Br
     Ok(aura_from(bridge::player::get_aura(loader, name)?))
 }
 
-pub(crate) fn has(loader: &impl Loader, name: &str) -> Result<bool, BridgeError> {
-    bridge::player::has_aura(loader, name)
-}
-
 pub(crate) fn has_any(auras: &[Aura], names: &[&str]) -> bool {
     auras
         .iter()

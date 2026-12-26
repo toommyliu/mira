@@ -50,7 +50,7 @@ pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
         ),
         Request::Slots => reply!(i32, bridge::house::get_slots(loader)?),
         Request::UsedSlots => reply!(i32, bridge::house::get_used_slots(loader)?),
-        Request::AvailableSlots => reply!(i32, house::available_slots(loader)?),
+        Request::AvailableSlots => reply!(i32, bridge::house::get_available_slots(loader)?),
     })
 }
 

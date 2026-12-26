@@ -235,18 +235,11 @@ impl Viewer {
             let mut entries = self.roster.0.entries.lock().unwrap();
             Roster::entry(&mut entries, &key).subscribe()
         };
-        loop {
-            {
-                let entry = changes.borrow_and_update();
-                if Some(entry.version) != after {
-                    return (entry.version, self.listed(&entry));
-                }
-            }
-            if changes.changed().await.is_err() {
-                let entry = changes.borrow();
-                return (entry.version, self.listed(&entry));
-            }
-        }
+        let entry = changes
+            .wait_for(|entry| Some(entry.version) != after)
+            .await
+            .expect("a watched name stays in the roster");
+        (entry.version, self.listed(&entry))
     }
 }
 
