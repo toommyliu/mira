@@ -20,7 +20,7 @@ use mira_ui::{
 
 use super::{
     Ask, Manager, Scope,
-    blocker::{Answering, Blocker, MissingInputs, Quick, ServerList, server_of},
+    blocker::{Answering, Blocker, MissingInputs, Quick, SERVER_ROW, ServerList, server_of},
     overview::{can_launch, edit_item, remove_item, small},
     run::{RunRequest, quiet},
     tab_of,
@@ -56,7 +56,7 @@ use crate::{
 
 const FACT_LINE: Pixels = px(20.0);
 const SERVER_TRIGGER: Pixels = px(24.0);
-const SERVER_MENU_HEIGHT: Pixels = px(360.0);
+const SERVER_MENU_ROWS: f32 = 11.0;
 const QUEUE_ROW: Pixels = px(32.0);
 const LOG_MIN: Pixels = px(240.0);
 pub(super) const PICKER_WIDTH: Pixels = px(380.0);
@@ -692,12 +692,14 @@ impl Manager {
         let connect = Rc::new(with(cx, move |this, server, cx| {
             this.connect(number, server, cx)
         }));
-        let inset = theme.space(2.5);
+        let inset = theme.space(1.5);
+        let focus_ring = px(2.0);
+        let row_padding = theme.space(2.5);
         Popover::new(("server-menu", number))
             .align(Align::Start)
             .width(PICKER_WIDTH)
-            .max_height(SERVER_MENU_HEIGHT)
-            .inset(theme.space(1.5))
+            .max_height(SERVER_ROW * SERVER_MENU_ROWS + inset * 2.0)
+            .inset(inset - focus_ring)
             .trigger(trigger)
             .on_open_change(opened)
             .content(move |close, _, _| {
@@ -716,8 +718,10 @@ impl Manager {
                             .id("server-menu-scroll")
                             .min_h_0()
                             .overflow_y_scroll()
+                            .scrollbar_width(Scrollbar::GUTTER)
                             .track_scroll(&scroll)
-                            .px(inset)
+                            .px(row_padding + focus_ring)
+                            .py(focus_ring)
                             .child(nav::pane_start(scroll.clone()))
                             .child(ServerList::new("switch", vec![here.clone()], choose))
                             .child(nav::pane_end()),
