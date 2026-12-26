@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtempDisposable, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,32 +8,48 @@ import { test } from "node:test";
 
 import {
   cachedSite,
-  nightlyBuilds,
   plan,
   pruneCache,
   releaseFile,
   releaseSites,
+  unreleased,
 } from "../build-versions.ts";
 
-test("commits since the newest release belong to the nightly that first shipped them", () => {
-  const log = [
-    "feat: not in a nightly yet (#9)\x1fHEAD -> main, origin/main",
-    "fix: second build (#8)\x1ftag: v0.3.2-nightly.20261205.45",
-    "perf: also second build (#7)\x1f",
-    "feat: first build (#6)\x1forigin/feature, tag: v0.3.2-nightly.20261205.42",
-    "perf: also first build\x1f",
-  ].join("\n");
-  assert.deepEqual(nightlyBuilds(log), [
-    {
-      version: "0.3.2-nightly.20261205.45",
-      subjects: ["fix: second build (#8)", "perf: also second build (#7)"],
-    },
-    {
-      version: "0.3.2-nightly.20261205.42",
-      subjects: ["feat: first build (#6)", "perf: also first build"],
-    },
-  ]);
-  assert.deepEqual(nightlyBuilds(""), []);
+test("a nightly merged into a release branch lists only the changes it first shipped", async () => {
+  await using repo = await mkdtempDisposable(join(tmpdir(), "mira-docs-test-"));
+  const env = { ...process.env, GIT_COMMITTER_DATE: "2026-12-04T12:00:00Z" };
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: repo.path, encoding: "utf8", env }).trim();
+  git("init", "--quiet", "-b", "main");
+  git("config", "user.name", "CI");
+  git("config", "user.email", "ci@example.org");
+  const tree = git("write-tree");
+  const commit = (subject: string, ...parents: string[]) =>
+    git("commit-tree", tree, "-m", subject, ...parents.flatMap((parent) => ["-p", parent]));
+  const stable = commit("chore: release 0.3.1");
+  const latest = { label: "v0.3.1", base: "/", ref: stable };
+  git("update-ref", "refs/tags/v0.3.1-nightly.20261204.8", stable);
+  const branch = commit("feat: release branch only", stable);
+
+  env.GIT_COMMITTER_DATE = "2026-12-05T12:00:00Z";
+  const first = commit("feat: first build", stable);
+  const second = commit("fix: second build", commit("perf: also second build", first));
+  git("update-ref", "refs/tags/v0.3.2-nightly.20261205.9", first);
+  git("update-ref", "refs/tags/v0.3.2-nightly.20261205.10", second);
+  git("update-ref", "HEAD", branch);
+  assert.deepEqual(await unreleased(latest, repo.path), { since: "0.3.1", builds: [] });
+
+  git("update-ref", "HEAD", commit("Merge main into release", branch, second));
+  assert.deepEqual(await unreleased(latest, repo.path), {
+    since: "0.3.1",
+    builds: [
+      {
+        version: "0.3.2-nightly.20261205.10",
+        subjects: ["fix: second build", "perf: also second build"],
+      },
+      { version: "0.3.2-nightly.20261205.9", subjects: ["feat: first build"] },
+    ],
+  });
 });
 
 test("the newest release is served at the root and older ones under their tag", () => {
