@@ -31,7 +31,7 @@ pub enum Flow {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pose {
     Rest,
-    Sorting,
+    Sorting { place: usize },
     Lifted,
 }
 
@@ -111,6 +111,7 @@ pub struct Sortable {
     roaming: Option<Roaming>,
     hosting: Option<(Guests, ArriveHandler)>,
     scroll: Option<ScrollHandle>,
+    after: Option<AnyElement>,
 }
 
 impl Sortable {
@@ -132,7 +133,13 @@ impl Sortable {
             roaming: None,
             hosting: None,
             scroll: None,
+            after: None,
         }
+    }
+
+    pub fn after(mut self, element: impl IntoElement) -> Self {
+        self.after = Some(element.into_any_element());
+        self
     }
 
     pub fn scrolls(mut self, handle: &ScrollHandle) -> Self {
@@ -225,6 +232,16 @@ struct Aim {
     block: Block,
     landing: Option<Landing>,
     shifts: Vec<Point<Pixels>>,
+}
+
+impl Aim {
+    fn place(&self, row: usize) -> usize {
+        let place = row - self.rows.iter().filter(|held| **held < row).count();
+        match &self.landing {
+            Some(landing) if place >= landing.to => place + self.rows.len(),
+            _ => place,
+        }
+    }
 }
 
 struct Landing {
@@ -534,6 +551,7 @@ impl RenderOnce for Sortable {
             roaming,
             hosting,
             scroll,
+            after,
         } = self;
         let own = keys.len();
         let (guests, on_arrive) = hosting.unzip();
@@ -619,10 +637,11 @@ impl RenderOnce for Sortable {
             state.update(cx, |state, _| state.settle = None);
         }
 
-        let pose = if aim.is_some() {
-            Pose::Sorting
-        } else {
-            Pose::Rest
+        let pose = |row| match &aim {
+            Some(aim) => Pose::Sorting {
+                place: aim.place(row),
+            },
+            None => Pose::Rest,
         };
         let children: Vec<_> = window.with_id(id.clone(), |window| {
             window.with_id(generation, |window| {
@@ -637,7 +656,11 @@ impl RenderOnce for Sortable {
                             .as_ref()
                             .filter(|aim| aim.rows.contains(&index))
                             .map(|_| slots.borrow()[index].size);
-                        let hollow = guest.or(lifted);
+                        let gliding = settling.as_ref().and_then(|(glides, _)| {
+                            let glide = glides.iter().find(|glide| glide.row == index)?;
+                            Some(glide.size)
+                        });
+                        let hollow = guest.or(lifted).or(gliding);
                         let (x, y, content) = match hollow {
                             Some(size) => {
                                 let gap = div().w(size.width).h(size.height);
@@ -651,12 +674,9 @@ impl RenderOnce for Sortable {
                                     motion::travel((key.clone(), axis), f32::from(to), window, cx)
                                 };
                                 let (x, y) = (travel("x", shift.x), travel("y", shift.y));
-                                (x, y, item((index, pose), window, cx))
+                                (x, y, item((index, pose(index)), window, cx))
                             }
                         };
-                        let gliding = settling.as_ref().is_some_and(|(glides, _)| {
-                            glides.iter().any(|glide| glide.row == index)
-                        });
                         let measure = slots.clone();
                         let weak = state.downgrade();
                         let key = key.clone();
@@ -665,14 +685,7 @@ impl RenderOnce for Sortable {
                             .id(key.clone())
                             .flex_none()
                             .relative()
-                            .child(
-                                div()
-                                    .relative()
-                                    .left(px(x))
-                                    .top(px(y))
-                                    .when(gliding, |content| content.invisible())
-                                    .child(content),
-                            )
+                            .child(div().relative().left(px(x)).top(px(y)).child(content))
                             .child(
                                 canvas(
                                     move |bounds, _, _| {
@@ -792,7 +805,8 @@ impl RenderOnce for Sortable {
         let carrying = state.downgrade();
         let carried = on_carry.clone();
         let release = state.downgrade();
-        container.children(children).children(floating).child(
+        let rows = container.children(children).children(after);
+        rows.children(floating).child(
             canvas(
                 |_, _, _| {},
                 move |_, _, window, _| {

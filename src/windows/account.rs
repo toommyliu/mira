@@ -2,10 +2,7 @@ use std::time::Instant;
 
 use gpui::{App, Context, EventEmitter, SharedString};
 
-use super::{
-    Loading, PlayerView,
-    account_card::{self, Glance},
-};
+use super::{Loading, PlayerView, glance::Glance};
 use crate::{
     accounts::{Account, AccountId},
     automation::sign_in::ConnectionStatus,
@@ -14,7 +11,7 @@ use crate::{
         roster::{PlayerPlace, PlayerPresence},
     },
     tabs::{
-        jobs::{Queue, ScriptSummary},
+        jobs::Queue,
         presence::{
             Character, Login, Place, PlayerIdentified, PresenceChanged, ScriptState, Summary,
             TabSummaryChanged,
@@ -190,21 +187,15 @@ impl PlayerView {
         let left = self.script.status().left.clone()?;
         Some(ScriptState {
             name: script_catalog::name(&left.entry, cx),
-            shown: ScriptSummary {
-                since: left.since.or_else(|| Some(Instant::now())),
-                ..left
-            },
+            shown: left.ended_by(Instant::now()),
         })
     }
 
     pub(super) fn glance(&self, now: Instant, cx: &App) -> Glance {
         let asking = self.dialog_queue().read(cx).active();
         let question = asking.as_ref().map(|dialog| dialog.request.message());
-        account_card::glance(
-            &super::redacted::summary(self.summary(cx), cx),
-            question,
-            now,
-        )
+        let summary = super::redacted::summary(self.summary(cx), cx);
+        Glance::open(&summary, question, now)
     }
 
     pub(super) fn character(&self) -> Option<&str> {

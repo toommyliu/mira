@@ -1550,6 +1550,7 @@ impl Render for Packets {
             .id("packets")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &CloseSession, window, _| window.remove_window()))
+            .on_action(cx.listener(Self::toggle_tab_menu))
             .when(automation.is_some() && self.log.is_some(), |root| {
                 root.on_action(Find::route(move |cx| {
                     this.update(cx, |this, cx| {

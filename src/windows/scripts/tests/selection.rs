@@ -77,7 +77,7 @@ fn local_skua_options_load_on_selection_in_library_and_queue(cx: &mut gpui::Test
 #[gpui::test]
 fn skua_options_do_not_take_focus_from_another_control_or_selection(cx: &mut gpui::TestAppContext) {
     let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
-    assert!(tree(cx).to_string().contains("Loading options"));
+    assert!(tree(cx).to_string().contains("Loading inputs"));
     let search = scripts.read_with(cx, |scripts, cx| scripts.search.focus_handle(cx));
     cx.update(|window, cx| window.focus(&search, cx));
     insert_options(&scripts, &path, count_options(&path), cx);
@@ -88,7 +88,7 @@ fn skua_options_do_not_take_focus_from_another_control_or_selection(cx: &mut gpu
         scripts.set_page(Page::Queue, cx);
     });
     cx.run_until_parked();
-    assert!(tree(cx).to_string().contains("Loading options"));
+    assert!(tree(cx).to_string().contains("Loading inputs"));
     scripts.update(cx, |scripts, cx| {
         scripts
             .skua_options
@@ -143,7 +143,7 @@ fn skua_empty_options_leave_focus_on_the_scripts_list(cx: &mut gpui::TestAppCont
     let (scripts, cx) = open_skua(&temp, &script, cx);
     tab_to(&scripts, "Scripts", cx);
     settle_options(cx);
-    assert!(tree(cx).to_string().contains("No inputs"));
+    assert!(tree(cx).to_string().contains("This script has no inputs"));
     assert_eq!(focused_label(cx).as_deref(), Some("Scripts"));
     cx.simulate_keystrokes("tab");
     cx.run_until_parked();
@@ -168,7 +168,7 @@ fn only_selected_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) 
     }
     let (scripts, cx) = open_skua(&temp, &skua.join("s00.cs"), cx);
     let dialogs = scripts.read_with(cx, |scripts, _| scripts.package_dialogs.clone());
-    assert!(tree(cx).to_string().contains("Loading options"));
+    assert!(tree(cx).to_string().contains("Loading inputs"));
     fs::write(skua.join(packages::RECEIPT), SKUA_RECEIPT).unwrap();
     fs::write(skua.join("CoreBots.cs"), "").unwrap();
     dialogs.update(cx, |_, cx| cx.emit(PackageEvent::Installed(skua.clone())));
@@ -180,7 +180,7 @@ fn only_selected_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) 
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(tree(cx).to_string().contains("Loading options"));
+    assert!(tree(cx).to_string().contains("Loading inputs"));
     cx.executor().advance_clock(Duration::from_millis(250));
     cx.run_until_parked();
     let script = skua.join("s39.cs");
@@ -220,6 +220,7 @@ fn only_selected_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) 
         let entries: Vec<_> = log
             .lines()
             .map(|line| line.split_once(" --entry ").unwrap().1)
+            .map(|entry| entry.split_once(" --packages ").unwrap().0)
             .collect();
         assert_eq!(entries, expected);
         log

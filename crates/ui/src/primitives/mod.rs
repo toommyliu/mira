@@ -24,6 +24,7 @@ mod popover;
 mod progress;
 mod qr_code;
 mod radio_group;
+mod safe_triangle;
 mod scrollbar;
 mod select;
 mod signal;

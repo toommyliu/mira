@@ -1,8 +1,6 @@
-use mira_ui::Tone;
-
 use super::*;
 use crate::{data_file::FileRevision, schedules::ScheduleTrigger, windows::clock::Hours};
-use schedule::Part;
+use schedule::{Part, last_text, next_text, schedule_text};
 
 #[test]
 fn a_schedule_records_that_a_script_is_broken_or_needs_inputs_and_starts_nothing() {
@@ -102,7 +100,7 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
         assert!(
             accessibility_tree(&mut window)
                 .to_string()
-                .contains("Retry")
+                .contains("Try again")
         );
         assert_eq!(notice(&manager, &mut window), None);
     }
@@ -121,13 +119,13 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     assert!(screen.contains("Reinstall Mira"), "{screen}");
     fs::rename(dir.join("host"), &host).unwrap();
 
-    let search = window.update(|window, cx| {
-        let search = manager.read(cx).search.focus_handle(cx);
-        window.focus(&search, cx);
-        search
+    let focus = window.update(|window, cx| {
+        let focus = manager.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        focus
     });
     window.simulate_keystrokes("f6");
-    assert!(!window.update(|window, _| search.is_focused(window)));
+    assert!(!window.update(|window, _| focus.is_focused(window)));
     manager.update(&mut cx, |manager, cx| manager.refuse("Unrelated error", cx));
     fs::remove_file(&runtime).unwrap();
     fs::rename(&saved, &runtime).unwrap();
@@ -135,9 +133,9 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     window.executor().advance_clock(Duration::from_secs(1));
     assert_warlord_farm_never_starts(&scheduled, &mut cx);
     let screen = accessibility_tree(&mut window).to_string();
-    assert!(!screen.contains("Retry"));
+    assert!(!screen.contains("Try again"));
     assert!(screen.contains("Unrelated error"));
-    assert!(window.update(|window, _| search.is_focused(window)));
+    assert!(window.update(|window, _| focus.is_focused(window)));
 
     // A later C# script can restore the runtime before Manager receives the first failure.
     manager.update(&mut cx, |manager, cx| {
@@ -150,7 +148,7 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     assert!(
         notice(&manager, &mut window)
             .unwrap()
-            .contains("Try starting again")
+            .contains("The launch stopped before .NET was ready")
     );
     assert_warlord_farm_never_starts(&scheduled, &mut cx);
 
@@ -268,28 +266,22 @@ fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppCon
     recovery.run_until_parked();
     let alert = accessibility_tree(recovery).to_string();
     assert!(alert.contains("Start fresh"));
-    assert!(alert.contains("replace active work"));
+    assert!(alert.contains("missed runs start right away"));
 
     let (_manager, cx) = cx.add_window_view(|_, cx| Manager::new(cx));
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
-    let card = |cx: &mut gpui::VisualTestContext| {
+    let next = |cx: &mut gpui::VisualTestContext| {
         cx.read(|cx| {
-            super::schedule::card_rows(
-                &crate::schedules::planned(scheduled.farm, cx).unwrap(),
-                crate::schedules::now(cx),
-                crate::windows::clock::Hours::TwentyFour,
-            )
+            let planned = crate::schedules::planned(scheduled.farm, cx).unwrap();
+            next_text(planned.next.unwrap(), crate::schedules::now(cx))
         })
     };
     let screen = accessibility_tree(cx).to_string();
-    assert!(screen.contains("Schedules paused"));
-    assert!(screen.contains("View → Client, then View → Scripts"));
-    assert!(screen.contains("Overdue runs"));
-    assert_eq!(
-        card(cx)[1],
-        ("Next run", "Overdue · After recovery".into(), Tone::Warning)
-    );
+    assert!(screen.contains("Schedules are paused"));
+    assert!(screen.contains("Open Scripts to fix this."));
+    assert!(screen.contains("missed runs start right away"));
+    assert_eq!(next(cx), "Overdue");
 
     std::fs::write(&legacy, "{}").unwrap();
     cx.update(|_, cx| {
@@ -299,9 +291,9 @@ fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppCon
     assert!(
         !accessibility_tree(cx)
             .to_string()
-            .contains("Schedules paused")
+            .contains("Schedules are paused")
     );
-    assert_eq!(card(cx)[1].2, Tone::Neutral);
+    assert!(next(cx).starts_with("Next run "));
     assert_eq!(
         scheduled.saved(scheduled.farm, "last"),
         serde_json::json!({
@@ -502,7 +494,7 @@ fn a_setup_whose_accounts_are_all_gone_refuses_every_start(cx: &mut gpui::TestAp
     cx.run_until_parked();
     assert_eq!(
         notice(&manager, cx).as_deref(),
-        Some("This setup has no accounts. Choose some, then start again.")
+        Some("Add at least one account to this setup first.")
     );
     std::fs::remove_dir_all(scheduled.dir).unwrap();
 }
@@ -682,11 +674,11 @@ fn save_shown(
 ) -> (bool, Option<(Part, String)>) {
     manager.update(cx, |manager, cx| manager.save_schedule(cx));
     cx.run_until_parked();
-    schedule_form(manager, cx, |form, cx| {
+    manager.read_with(cx, |manager, cx| {
+        let error = manager.schedule.as_ref().and_then(|form| form.error(cx));
         (
-            form.open,
-            form.error_text(cx)
-                .map(|(part, text)| (part, text.to_string())),
+            manager.schedule.is_some(),
+            error.map(|(part, text)| (part, text.to_string())),
         )
     })
 }
@@ -705,7 +697,7 @@ fn schedule_form<R>(
 fn a_new_schedule_starts_five_minutes_after_refresh_and_saves_what_was_entered(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (manager, cx, dir) = open_manager("schedule-new", None, cx);
+    let (manager, cx, dir) = open_manager("schedule-new", Some("Daily"), cx);
     cx.simulate_accessibility_activation();
     let daily = manager.update(cx, |manager, cx| {
         let daily = id_of("Daily", cx);
@@ -784,29 +776,10 @@ fn editing_only_days_in_manager_keeps_saved_seconds_until_time_changes(
 }
 
 #[gpui::test]
-fn first_schedule_warns_when_inputs_are_unavailable(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("schedule-first-paused", None, cx);
-    cx.simulate_accessibility_activation();
-    let legacy = dir.join("script-inputs.json");
-    std::fs::write(&legacy, "{").unwrap();
-    manager.update(cx, |manager, cx| {
-        crate::script_inputs::init(legacy, cx);
-        manager.edit_schedule(id_of("Daily", cx), cx);
-    });
-    cx.run_until_parked();
-    assert!(
-        accessibility_tree(cx)
-            .to_string()
-            .contains("Schedules paused until saved inputs are available.")
-    );
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[gpui::test]
 fn editing_an_existing_schedule_fills_its_saved_days_and_time_without_the_refresh_hint(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (manager, cx, dir) = open_manager("schedule-existing", None, cx);
+    let (manager, cx, dir) = open_manager("schedule-existing", Some("Daily"), cx);
     cx.simulate_accessibility_activation();
     let saturday = ScheduleTrigger {
         at: chrono::NaiveTime::from_hms_opt(21, 0, 0).unwrap(),
@@ -831,21 +804,16 @@ fn editing_an_existing_schedule_fills_its_saved_days_and_time_without_the_refres
             .to_string()
             .contains("Dailies refresh")
     );
-    let rows = cx.read(|cx| {
+    let (when, next) = cx.read(|cx| {
         let planned = crate::schedules::planned(daily, cx).unwrap();
-        super::schedule::card_rows(&planned, crate::schedules::now(cx), Hours::Twelve)
+        (
+            schedule_text(planned.trigger, Hours::Twelve),
+            next_text(planned.next.unwrap(), crate::schedules::now(cx)),
+        )
     });
-    assert_eq!(rows[0].1, "Sat at 9:00 PM");
-    assert_eq!(rows[1].1, "Dec 12 at 9:00 PM");
+    assert_eq!(when, "Saturdays at 9:00 PM");
+    assert_eq!(next, "Next run Saturday");
     std::fs::remove_dir_all(dir).unwrap();
-}
-
-struct Refused {
-    case: &'static str,
-    time: &'static str,
-    no_days: bool,
-    part: Part,
-    message: &'static str,
 }
 
 #[gpui::test]
@@ -859,17 +827,13 @@ fn a_setup_left_with_no_accounts_can_still_open_its_schedule(cx: &mut gpui::Test
     });
     cx.run_until_parked();
 
-    let trigger = gpui::point(px(705.0), px(62.0));
-    cx.simulate_mouse_move(trigger, None, gpui::Modifiers::none());
-    cx.simulate_click(trigger, gpui::Modifiers::none());
-    cx.run_until_parked();
-
-    assert!(cx.debug_bounds("menu-panel").is_some());
+    click("schedule-control", cx);
+    assert!(cx.debug_bounds("popover-panel").is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
-fn the_schedule_dialog_refuses_each_bad_entry_and_leaves_the_file_alone(
+fn the_schedule_popover_refuses_each_bad_time_and_leaves_the_file_alone(
     cx: &mut gpui::TestAppContext,
 ) {
     let (manager, cx, dir) = open_manager("schedule-refused", None, cx);
@@ -877,47 +841,21 @@ fn the_schedule_dialog_refuses_each_bad_entry_and_leaves_the_file_alone(
         crate::schedules::save(id_of("Daily", cx), due_trigger(), cx).unwrap();
     });
     let before = schedules_file(&dir).unwrap();
-    let time = |case, time| Refused {
-        case,
-        time,
-        no_days: false,
-        part: Part::Time,
-        message: "Enter a time like 18:30 or 6:30 PM.",
-    };
-    let cases = [
-        time("a time with one minute digit", "6:3"),
-        time("a time with a space for a minute digit", "6: 3"),
-        time("an hour past 23", "25:00"),
-        time("an afternoon hour past 12", "13pm"),
-        time("an hour alone", "18"),
-        time("no time", ""),
-        Refused {
-            case: "a time on no weekday",
-            time: "18:00",
-            no_days: true,
-            part: Part::Days,
-            message: "Choose at least one day.",
-        },
-    ];
-    for Refused {
-        case,
-        time,
-        no_days,
-        part,
-        message,
-    } in cases
-    {
+    for (case, time) in [
+        ("a time with one minute digit", "6:3"),
+        ("a time with a space for a minute digit", "6: 3"),
+        ("an hour past 23", "25:00"),
+        ("an afternoon hour past 12", "13pm"),
+        ("an hour alone", "18"),
+        ("no time", ""),
+    ] {
         manager.update(cx, |manager, cx| {
             manager.edit_schedule(id_of("Daily", cx), cx)
         });
-        schedule_form(&manager, cx, |form, cx| {
-            if no_days {
-                form.days = chrono::WeekdaySet::EMPTY;
-            }
-            set_text(&form.time, time, cx);
-        });
+        schedule_form(&manager, cx, |form, cx| set_text(&form.time, time, cx));
+        let message = "Enter a time like 18:30 or 6:30 PM".to_owned();
         let shown = save_shown(&manager, cx);
-        assert_eq!(shown, (true, Some((part, message.to_owned()))), "{case}");
+        assert_eq!(shown, (true, Some((Part::Time, message))), "{case}");
         assert_eq!(schedules_file(&dir).unwrap(), before, "{case}");
         manager.update(cx, |manager, cx| manager.close_schedule(cx));
     }
@@ -965,7 +903,7 @@ fn any_text_in_the_time_field_is_taken_or_refused_and_save_never_crashes(
             shown,
             (
                 true,
-                Some((Part::Time, "Enter a time like 18:30 or 6:30 PM.".to_owned()))
+                Some((Part::Time, "Enter a time like 18:30 or 6:30 PM".to_owned()))
             ),
             "{written:?}"
         );
@@ -976,7 +914,7 @@ fn any_text_in_the_time_field_is_taken_or_refused_and_save_never_crashes(
 }
 
 #[gpui::test]
-fn the_schedule_dialog_takes_a_time_written_each_common_way(cx: &mut gpui::TestAppContext) {
+fn the_schedule_popover_takes_a_time_written_each_common_way(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("schedule-time-forms", None, cx);
     let daily = cx.read(|cx| id_of("Daily", cx));
     for (written, saved) in [
@@ -1020,30 +958,22 @@ fn a_scheduled_time_reads_in_the_hour_cycle_the_mac_uses(cx: &mut gpui::TestAppC
     let schedule = |hours, cx: &mut gpui::VisualTestContext| {
         cx.read(|cx| {
             let planned = crate::schedules::planned(daily, cx).unwrap();
-            super::schedule::card_rows(&planned, crate::schedules::now(cx), hours)[0]
-                .1
-                .clone()
+            schedule_text(planned.trigger, hours)
         })
     };
-    assert_eq!(
-        schedule(crate::windows::clock::Hours::Twelve, cx),
-        "Every day at 6:30 PM"
-    );
-    assert_eq!(
-        schedule(crate::windows::clock::Hours::TwentyFour, cx),
-        "Every day at 18:30"
-    );
+    assert_eq!(schedule(Hours::Twelve, cx), "Daily at 6:30 PM");
+    assert_eq!(schedule(Hours::TwentyFour, cx), "Daily at 18:30");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn refused_saving(
     name: &str,
     setup: &str,
-    arrange: impl FnOnce(&mut Manager, &std::path::Path, &mut Context<Manager>),
+    arrange: impl FnOnce(&std::path::Path, &mut gpui::App),
     cx: &mut gpui::TestAppContext,
 ) -> (bool, Option<(Part, String)>) {
     let (manager, cx, dir) = open_manager(name, None, cx);
-    manager.update(cx, |manager, cx| arrange(manager, &dir, cx));
+    cx.update(|_, cx| arrange(&dir, cx));
     let before = schedules_file(&dir);
     manager.update(cx, |manager, cx| {
         manager.edit_schedule(id_of(setup, cx), cx)
@@ -1054,13 +984,11 @@ fn refused_saving(
     shown
 }
 
-fn with_script(
-    source: &'static str,
-) -> impl FnOnce(&mut Manager, &std::path::Path, &mut Context<Manager>) {
-    move |manager, dir, cx| {
+fn with_script(source: &'static str) -> impl FnOnce(&std::path::Path, &mut gpui::App) {
+    move |dir, cx| {
         let script = dir.join("farm.ts");
         std::fs::write(&script, source).unwrap();
-        manager.set_script(id_of("Warlord farm", cx), Some(script), cx);
+        set_script(id_of("Warlord farm", cx), Some(script), cx);
     }
 }
 
@@ -1071,7 +999,7 @@ fn a_schedule_waits_for_its_setup_to_be_saved(cx: &mut gpui::TestAppContext) {
     let hunt = dir.join("hunt.ts");
     manager.update(cx, |manager, cx| {
         let farm = id_of("Warlord farm", cx);
-        manager.set_script(farm, Some(hunt), cx);
+        set_script(farm, Some(hunt), cx);
         manager.edit_schedule(farm, cx);
     });
     let (open, error) = save_shown(&manager, cx);
@@ -1087,21 +1015,46 @@ fn a_schedule_waits_for_its_setup_to_be_saved(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn a_setup_changed_since_its_schedule_was_opened_takes_a_second_save(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("schedule-changed-setup", None, cx);
+    let daily = cx.update(|_, cx| id_of("Daily", cx));
+    let before = schedules_file(&dir);
+    manager.update(cx, |manager, cx| {
+        manager.edit_schedule(daily, cx);
+        let members = vec![id("alt7")];
+        AccountsStore::edit_setup(daily, |setup| setup.members = members, cx).unwrap();
+    });
+    assert_eq!(
+        save_shown(&manager, cx),
+        (
+            true,
+            Some((
+                Part::Setup,
+                "The setup changed. Save the schedule again.".into()
+            ))
+        )
+    );
+    assert_eq!(schedules_file(&dir), before);
+    assert!(!save_shown(&manager, cx).0);
+    assert!(cx.read(|cx| crate::schedules::planned(daily, cx)).is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn saving_refuses_a_setup_with_no_script(cx: &mut gpui::TestAppContext) {
     let shown = refused_saving(
         "schedule-no-script",
         "Warlord farm",
-        |manager, _, cx| manager.set_script(id_of("Warlord farm", cx), None, cx),
+        |_, cx| set_script(id_of("Warlord farm", cx), None, cx),
         cx,
     );
     assert_eq!(
         shown,
         (
             true,
-            Some((
-                Part::Setup,
-                "Choose a script for this setup before scheduling it.".into()
-            ))
+            Some((Part::Setup, "Add a script to this setup first.".into()))
         )
     );
 }
@@ -1113,7 +1066,7 @@ fn saving_a_skua_schedule_defers_the_runner_check_until_start(cx: &mut gpui::Tes
     std::fs::write(&script, "public class Farm {}").unwrap();
     let farm = manager.update(cx, |manager, cx| {
         let farm = id_of("Warlord farm", cx);
-        manager.set_script(farm, Some(script), cx);
+        set_script(farm, Some(script), cx);
         manager.edit_schedule(farm, cx);
         farm
     });
@@ -1125,7 +1078,7 @@ fn saving_a_skua_schedule_defers_the_runner_check_until_start(cx: &mut gpui::Tes
     cx.run_until_parked();
     assert_eq!(
         notice(&manager, cx).as_deref(),
-        Some("Farm.cs — Check the script for errors in Scripts.")
+        Some("Farm.cs: Mira couldn't read the script. Check it in Scripts.")
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1143,7 +1096,7 @@ fn saving_a_skua_schedule_checks_presets_without_inspecting_options(cx: &mut gpu
             .unwrap()
             .selected_preset_id
             .unwrap();
-        manager.change_setup(farm, cx, |setup| {
+        change_setup(farm, cx, |setup| {
             setup.queue = [preset, uuid::Uuid::new_v4()]
                 .map(|preset| Step {
                     script: script.clone(),
@@ -1158,12 +1111,12 @@ fn saving_a_skua_schedule_checks_presets_without_inspecting_options(cx: &mut gpu
     assert!(open);
     assert_eq!(
         error.unwrap().1,
-        "Step 2 · Farm.cs — Preset missing. Choose another preset."
+        "Step 2 · Farm.cs: Missing preset. Choose another."
     );
     assert!(cx.read(|cx| crate::schedules::planned(farm, cx).is_none()));
     manager.update(cx, |manager, cx| {
         manager.close_schedule(cx);
-        manager.change_setup(farm, cx, |setup| {
+        change_setup(farm, cx, |setup| {
             setup.queue[1].preset = Some(preset);
         });
         manager.edit_schedule(farm, cx);
@@ -1182,7 +1135,7 @@ fn saving_refuses_a_setup_whose_script_has_an_error(cx: &mut gpui::TestAppContex
             true,
             Some((
                 Part::Setup,
-                "farm.ts — Check the script for errors in Scripts.".into()
+                "farm.ts: Mira couldn't read the script. Check it in Scripts.".into()
             ))
         )
     );
@@ -1202,8 +1155,7 @@ fn saving_refuses_a_setup_whose_script_still_needs_inputs(cx: &mut gpui::TestApp
             true,
             Some((
                 Part::Setup,
-                "farm.ts — Current inputs needs inputs: Kills. Open Scripts to fill them in."
-                    .into()
+                "farm.ts needs inputs: Kills. Open Scripts to fill them in.".into()
             ))
         )
     );
@@ -1214,7 +1166,7 @@ fn saving_refuses_a_setup_whose_saved_inputs_cannot_be_read(cx: &mut gpui::TestA
     let shown = refused_saving(
         "schedule-inputs-unreadable",
         "Warlord farm",
-        |_, dir, cx| {
+        |dir, cx| {
             let saved = dir.join("unreadable-inputs.json");
             std::fs::write(&saved, "{ not json").unwrap();
             crate::script_inputs::init(saved, cx);
@@ -1227,47 +1179,152 @@ fn saving_refuses_a_setup_whose_saved_inputs_cannot_be_read(cx: &mut gpui::TestA
             true,
             Some((
                 Part::Setup,
-                "warlord.ts — Saved inputs couldn’t be read. Open Scripts to recover them.".into()
+                "warlord.ts: Mira can't open your saved script inputs. Open Scripts to fix this."
+                    .into()
             ))
         )
     );
 }
 
 #[gpui::test]
-fn closing_the_dialog_any_way_while_save_reads_the_script_saves_nothing(
+fn closing_the_popover_any_way_while_save_reads_the_script_saves_nothing(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (manager, cx, dir) = open_manager("schedule-closed-mid-save", None, cx);
+    let (manager, cx, dir) = open_manager("schedule-closed-mid-save", Some("Daily"), cx);
+    cx.simulate_accessibility_activation();
+    cx.update(|window, _| window.activate_window());
     let daily = cx.read(|cx| id_of("Daily", cx));
-    for (case, kept) in [("cancel", true), ("remove", false)] {
-        manager.update(cx, |manager, cx| {
-            crate::schedules::save(daily, due_trigger(), cx).unwrap();
-            manager.edit_schedule(daily, cx);
-        });
+    type Close = fn(&gpui::Entity<Manager>, &mut gpui::VisualTestContext);
+    let ways: [(&str, &str, Close); 5] = [
+        ("cancel", "Cancel", |_, cx| {
+            let enter = gpui::Keystroke::parse("enter").unwrap();
+            let down = gpui::KeyDownEvent {
+                keystroke: enter.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            let up = gpui::KeyUpEvent { keystroke: enter };
+            cx.update(|window, cx| {
+                window.dispatch_event(gpui::PlatformInput::KeyDown(down), cx);
+                window.dispatch_event(gpui::PlatformInput::KeyUp(up), cx);
+            })
+        }),
+        ("escape", "Days", |_, cx| keystroke("escape", cx)),
+        ("trigger", "Days", |_, cx| {
+            let trigger = cx.debug_bounds("schedule-control").unwrap().center();
+            cx.simulate_click(trigger, gpui::Modifiers::none())
+        }),
+        ("outside", "Days", |_, cx| {
+            cx.simulate_click(gpui::point(px(900.0), px(500.0)), gpui::Modifiers::none())
+        }),
+        ("remove", "Days", |manager, cx| {
+            manager.update(cx, |manager, cx| manager.remove_schedule(cx))
+        }),
+    ];
+    for (way, focus, close) in ways {
+        cx.update(|_, cx| crate::schedules::save(daily, due_trigger(), cx).unwrap());
         let saved = schedules_file(&dir).unwrap();
-        schedule_form(&manager, cx, |form, cx| {
-            set_text(&form.time, "18:30", cx);
-        });
-        manager.update(cx, |manager, cx| {
-            manager.save_schedule(cx);
-            if kept {
-                manager.close_schedule(cx);
-            } else {
-                manager.remove_schedule(cx);
-            }
-        });
+        click("schedule-control", cx);
+        schedule_form(&manager, cx, |form, cx| set_text(&form.time, "18:30", cx));
         cx.run_until_parked();
-        let expected = if kept {
-            saved
-        } else {
+        tab_to(focus, cx);
+        manager.update(cx, |manager, cx| manager.save_schedule(cx));
+        close(&manager, cx);
+        cx.run_until_parked();
+        let expected = if way == "remove" {
             "{\n  \"setups\": {}\n}\n".to_owned()
+        } else {
+            saved
         };
-        assert_eq!(schedules_file(&dir).unwrap(), expected, "{case}");
+        assert_eq!(schedules_file(&dir).unwrap(), expected, "{way}");
         assert!(
             manager.read_with(cx, |manager, _| !manager.dialog_open()),
-            "{case}"
+            "{way}"
         );
+        assert!(cx.debug_bounds("popover-panel").is_none(), "{way}");
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn looking_at_another_window_keeps_the_schedule_being_edited(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("schedule-background", Some("Daily"), cx);
+    cx.update(|window, _| window.activate_window());
+    click("schedule-control", cx);
+    schedule_form(&manager, cx, |form, cx| set_text(&form.time, "18:30", cx));
+    manager.update(cx, |manager, cx| manager.save_schedule(cx));
+    cx.deactivate_window();
+    cx.run_until_parked();
+    let saved = schedules_file(&dir).unwrap();
+    assert!(saved.contains("18:30"), "{saved}");
+
+    cx.update(|window, _| window.activate_window());
+    click("schedule-control", cx);
+    schedule_form(&manager, cx, |form, cx| set_text(&form.time, "19:45", cx));
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("popover-panel").is_some());
+    let time = schedule_form(&manager, cx, |form, cx| {
+        form.time.read(cx).text().to_owned()
+    });
+    assert_eq!(time, "19:45");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_popover_closes_itself_after_a_save_and_when_its_setup_goes_away(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("schedule-closes-itself", Some("Daily"), cx);
+    let daily = cx.read(|cx| id_of("Daily", cx));
+    click("schedule-control", cx);
+    assert!(cx.debug_bounds("popover-panel").is_some());
+    assert_eq!(save_shown(&manager, cx), (false, None));
+    assert!(cx.debug_bounds("popover-panel").is_none());
+
+    click("schedule-control", cx);
+    assert!(manager.read_with(cx, |manager, _| manager.dialog_open()));
+    cx.update(|_, cx| AccountsStore::remove_setup(daily, cx).unwrap());
+    cx.run_until_parked();
+    assert!(manager.read_with(cx, |manager, _| !manager.dialog_open()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_schedule_needs_a_day_and_one_left_with_none_is_removed(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("schedule-days", Some("Daily"), cx);
+    cx.simulate_accessibility_activation();
+    cx.update(|window, _| window.activate_window());
+    let daily = cx.read(|cx| id_of("Daily", cx));
+    let planned = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| crate::schedules::planned(daily, cx).map(|planned| planned.trigger.days.set()))
+    };
+    let shown = |cx: &mut gpui::VisualTestContext| accessibility_tree(cx).to_string();
+    click("schedule-control", cx);
+    press("Clear days", cx);
+    assert!(shown(cx).contains("Choose at least one day"));
+    assert_eq!(save_shown(&manager, cx), (true, None));
+    assert_eq!(schedules_file(&dir), None);
+
+    press("All days", cx);
+    assert!(!shown(cx).contains("Choose at least one day"));
+    tab_to("Days", cx);
+    for key in ["space", "right", "space"] {
+        keystroke(key, cx);
+    }
+    press("Save", cx);
+    let mut later = chrono::WeekdaySet::ALL;
+    later.remove(chrono::Weekday::Mon);
+    later.remove(chrono::Weekday::Tue);
+    assert_eq!(planned(cx), Some(later));
+
+    click("schedule-control", cx);
+    press("Clear days", cx);
+    assert!(!shown(cx).contains("Choose at least one day"));
+    press("Remove schedule", cx);
+    assert_eq!(planned(cx), None);
+    assert!(shown(cx).contains("Add schedule"));
+    assert!(cx.debug_bounds("popover-panel").is_none());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1278,7 +1335,7 @@ fn saving_refuses_a_start_another_setup_with_a_shared_account_makes_at_the_same_
     let shown = refused_saving(
         "schedule-clash",
         "Warlord farm",
-        |_, _, cx| {
+        |_, cx| {
             let mondays = ScheduleTrigger {
                 at: crate::schedules::default_start(cx),
                 days: crate::schedules::Days::of([chrono::Weekday::Mon].into_iter().collect())
@@ -1323,14 +1380,13 @@ fn saving_refuses_a_start_shared_with_a_setup_that_takes_the_account_in_outside_
     manager.update(cx, |manager, cx| {
         manager.edit_schedule(farm, cx);
         manager.save_schedule(cx);
-        assert_eq!(manager.schedule.as_ref().unwrap().error, None);
+        assert_eq!(manager.schedule.as_ref().unwrap().error(cx), None);
     });
     with_daily_members(&["alt1", "alt2"]);
     cx.run_until_parked();
     schedule_form(&manager, cx, |form, cx| {
-        assert!(form.open);
         assert_eq!(
-            form.error_text(cx),
+            form.error(cx),
             Some((
                 Part::Time,
                 "alt2 is also in Daily, which is scheduled to start at the same time.".into()
@@ -1362,8 +1418,8 @@ async fn saving_refuses_a_start_shared_with_a_schedule_that_could_not_be_read_at
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
     cx.update(|cx| {
         crate::accounts::install_from(dir.path(), cx);
-        let before_the_reset = || "2026-12-09T12:00:00Z".parse().unwrap();
-        init_schedules(dir.path(), before_the_reset, cx);
+        let before_the_run = || "2026-12-09T12:00:00Z".parse().unwrap();
+        init_schedules(dir.path(), before_the_run, cx);
     });
     cx.run_until_parked();
     assert_eq!(cx.read(|cx| crate::schedules::planned(daily, cx)), None);
@@ -1402,7 +1458,7 @@ fn setups_sharing_an_account_can_start_at_different_moments(cx: &mut gpui::TestA
 fn renaming_a_setup_keeps_its_schedule_and_leaves_the_schedule_file_alone(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (manager, cx, dir) = open_manager("schedule-renamed", None, cx);
+    let (_, cx, dir) = open_manager("schedule-renamed", None, cx);
     let daily = cx.update(|_, cx| {
         let daily = id_of("Daily", cx);
         let plan = due_trigger();
@@ -1414,11 +1470,7 @@ fn renaming_a_setup_keeps_its_schedule_and_leaves_the_schedule_file_alone(
     assert!(planned.is_some());
     let written = FileRevision::of(&schedules).unwrap();
 
-    cx.update(|window, cx| {
-        manager.update(cx, |manager, cx| {
-            manager.rename(daily, "Dailies", window, cx)
-        })
-    });
+    cx.update(|_, cx| rename(daily, "Dailies", cx));
     cx.run_until_parked();
     let unwritten = FileRevision::of(&schedules).unwrap() == written;
     assert!(unwritten, "a rename writes no schedule file");
@@ -1483,7 +1535,7 @@ fn manager_warns_when_removing_a_schedule_or_its_setup_leaves_the_schedule_on_di
     cx.simulate_accessibility_activation();
     let daily = cx.read(|cx| id_of("Daily", cx));
     for delete_setup in [false, true] {
-        let blocked = cx.update(|window, cx| {
+        let blocked = cx.update(|_, cx| {
             crate::schedules::save(daily, due_trigger(), cx).unwrap();
             let blocked = block_replacement(dir.join("schedules.json"));
             manager.update(cx, |manager, cx| {
@@ -1491,7 +1543,9 @@ fn manager_warns_when_removing_a_schedule_or_its_setup_leaves_the_schedule_on_di
                     while let Some(account) = AccountsStore::read(cx).accounts().first() {
                         AccountsStore::remove_account(&account.id(), cx).unwrap();
                     }
-                    manager.delete_setup(daily, AccountsStore::read(cx).generation(), window, cx);
+                    manager
+                        .delete_setup(daily, AccountsStore::read(cx).generation(), cx)
+                        .unwrap();
                 } else {
                     manager.edit_schedule(daily, cx);
                     manager.remove_schedule(cx);
@@ -1546,61 +1600,79 @@ fn removing_a_schedule_deletes_it_from_the_file(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::TestAppContext) {
-    let (_, cx, dir) = open_manager("schedule-card-updates", None, cx);
+fn a_scheduled_run_updates_the_setup_page_on_its_own(cx: &mut gpui::TestAppContext) {
+    let (_, cx, dir) = open_manager("schedule-page-updates", Some("Warlord farm"), cx);
+    cx.simulate_accessibility_activation();
+    let at = fixed_now() + chrono::TimeDelta::minutes(1);
+    let daily = at.with_timezone(&chrono::Local).time();
     cx.update(|_, cx| {
         supply(HashMap::new(), cx);
-    });
-    let at = fixed_now() + chrono::TimeDelta::minutes(1);
-    let local = |at: chrono::DateTime<chrono::Utc>| {
-        at.with_timezone(&chrono::Local)
-            .format("%b %-d at %H:%M")
-            .to_string()
-    };
-    let daily = at.with_timezone(&chrono::Local).time();
-    let farm = cx.update(|_, cx| {
         let farm = id_of("Warlord farm", cx);
         crate::schedules::save(farm, ScheduleTrigger::every_day(daily), cx).unwrap();
-        farm
     });
     cx.run_until_parked();
-    let rows = |cx: &mut gpui::VisualTestContext| {
-        cx.read(|cx| {
-            let planned = crate::schedules::planned(farm, cx).unwrap();
-            super::schedule::card_rows(
-                &planned,
-                crate::schedules::now(cx),
-                crate::windows::clock::Hours::TwentyFour,
-            )
-        })
-    };
-    let schedule = format!("Every day at {}", daily.format("%H:%M"));
-    assert_eq!(
-        rows(cx),
-        [
-            ("Schedule", schedule.clone(), Tone::Neutral),
-            ("Next run", local(at), Tone::Neutral),
-        ]
-    );
-    assert!(cx.debug_bounds("scheduled-Warlord farm").is_some());
+    let time = Hours::of_this_mac().time(daily);
+    let shown = |cx: &mut gpui::VisualTestContext| accessibility_tree(cx).to_string();
+    assert!(shown(cx).contains(&format!("Daily at {time} · Next run today")));
 
     cx.executor().advance_clock(Duration::from_secs(60));
     cx.run_until_parked();
-    assert_eq!(
-        rows(cx),
-        [
-            ("Schedule", schedule, Tone::Neutral),
-            (
-                "Next run",
-                local(at + chrono::TimeDelta::days(1)),
-                Tone::Neutral
-            ),
-            (
-                "Last run",
-                format!("Unavailable · {}", local(at)),
-                Tone::Danger
-            ),
-        ]
-    );
+    assert!(shown(cx).contains(&format!("Daily at {time} · Next run tomorrow")));
+    click("schedule-control", cx);
+    assert!(shown(cx).contains(&format!("Last run: Unavailable today at {time}")));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_schedule_names_its_days_and_runs_in_words() {
+    use crate::schedules::{Days, NextRun, RunResult, ScheduleOutcome};
+    use chrono::{TimeZone as _, Weekday::*};
+
+    let at = chrono::NaiveTime::from_hms_opt(3, 0, 0).unwrap();
+    for (days, words) in [
+        (&[Mon][..], "Mondays"),
+        (&[Sat, Sun], "Weekends"),
+        (&[Mon, Tue, Wed, Thu, Fri], "Weekdays"),
+        (&[Mon, Tue, Wed, Thu, Fri, Sat, Sun], "Daily"),
+        (&[Mon, Tue, Wed, Thu], "Mon to Thu"),
+        (&[Mon, Tue], "Mon, Tue"),
+        (&[Mon, Wed, Fri], "Mon, Wed, Fri"),
+        (&[Mon, Tue, Thu, Fri, Sat, Sun], "Daily except Wed"),
+        (&[Tue, Wed, Thu, Fri, Sat, Sun], "Tue to Sun"),
+    ] {
+        let days = Days::of(days.iter().copied().collect()).unwrap();
+        let trigger = ScheduleTrigger { at, days };
+        let shown = schedule_text(trigger, Hours::Twelve);
+        assert_eq!(shown, format!("{words} at 3:00 AM"));
+    }
+
+    let noon = |day| {
+        let local = chrono::Local.with_ymd_and_hms(2026, 12, day, 12, 0, 0);
+        local.unwrap().to_utc()
+    };
+    for (day, words) in [
+        (9, "Next run today"),
+        (10, "Next run tomorrow"),
+        (15, "Next run Tuesday"),
+        (16, "Next run Dec 16"),
+    ] {
+        assert_eq!(next_text(NextRun::At(noon(day)), noon(9)), words);
+    }
+    assert_eq!(next_text(NextRun::Paused, noon(9)), "Paused");
+    assert_eq!(next_text(NextRun::Overdue, noon(9)), "Overdue");
+
+    for (day, result, words) in [
+        (9, RunResult::Started, "Last run: Started today at 12:00 PM"),
+        (
+            8,
+            RunResult::NoMembers,
+            "Last run: No accounts Tue, Dec 8 at 12:00 PM",
+        ),
+    ] {
+        let last = ScheduleOutcome {
+            at: noon(day),
+            result,
+        };
+        assert_eq!(last_text(last, noon(9), Hours::Twelve), words);
+    }
 }

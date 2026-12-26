@@ -220,6 +220,50 @@ async fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(
 }
 
 #[gpui::test]
+fn the_tab_menu_shortcut_switches_tabs_while_the_sidebar_is_hidden(cx: &mut gpui::TestAppContext) {
+    let (client, cx, folder) = launching("tab-menu-shortcut", cx);
+    cx.update(|_, cx| {
+        bind_keys(cx);
+        crate::windows::shortcuts::apply(cx);
+    });
+    for name in ["main", "alt"] {
+        signed_out_tab(&client, &account(name), cx);
+    }
+    let press = |keys, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        let active = client.read_with(cx, |client, _| client.active);
+        (cx.debug_bounds("menu-panel").is_some(), active)
+    };
+    let show_sidebar = |open, cx: &mut gpui::VisualTestContext| {
+        client.update(cx, |client, cx| {
+            client.sidebar.open = open;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+
+    show_sidebar(false, cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        client.update(cx, |client, cx| client.select(0, window, cx));
+    });
+    assert_eq!(press("cmd-k", cx), (true, 0));
+    assert_eq!(press("down enter", cx), (false, 1));
+    assert_eq!(press("cmd-k", cx), (true, 1));
+    assert_eq!(press("cmd-k", cx), (false, 1));
+
+    show_sidebar(true, cx);
+    assert_eq!(press("cmd-k", cx), (false, 1));
+    show_sidebar(false, cx);
+    assert!(
+        cx.debug_bounds("menu-panel").is_none(),
+        "a press with the sidebar open waits for nothing"
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
 fn holding_command_shows_tab_numbers_while_the_tab_menu_is_open(cx: &mut gpui::TestAppContext) {
     let (client, cx, folder) = launching("tab-menu-numbers", cx);
     cx.simulate_accessibility_activation();
@@ -425,14 +469,14 @@ async fn dotnet_retry_stays_in_the_client_after_scripts_reads_it(cx: &mut gpui::
         cx.update(|window, _| window.debug_a11y_tree_json())
             .unwrap()
     };
-    assert!(screen(&mut owner).contains("Retry"));
+    assert!(screen(&mut owner).contains("Try again"));
     owner.simulate_keystrokes("f6 escape");
     cx.run_until_parked();
-    assert!(!screen(&mut owner).contains("Retry"));
+    assert!(!screen(&mut owner).contains("Try again"));
     let mut scripts = gpui::VisualTestContext::from_window(scripts.into(), cx);
     scripts.update(|window, _| window.activate_window());
     scripts.simulate_accessibility_activation();
-    assert!(screen(&mut scripts).contains("Retry"));
+    assert!(screen(&mut scripts).contains("Try again"));
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -597,7 +641,7 @@ fn the_hidden_sidebar_counts_what_needs_you_then_what_finished() {
     assert_eq!(says(&[]), None);
     assert_eq!(says(&[(&running, true), (&finished, false)]), None);
     for (tabs, expected) in [
-        ([(&running, false), (&finished, true)], "1 finished"),
+        ([(&running, false), (&finished, true)], "1 done"),
         ([(&finished, true), (&failed, false)], "1 needs you"),
         ([(&choosing, false), (&failed, false)], "2 need you"),
     ] {

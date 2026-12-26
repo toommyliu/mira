@@ -3,7 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::Window;
+use gpui::{App, Window};
+use mira_ui::{ActiveTheme as _, Theme};
 use objc2::{
     AnyThread, DefinedClass, define_class, msg_send,
     rc::Retained,
@@ -11,7 +12,8 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSView, NSWindow, NSWindowDidChangeOcclusionStateNotification, NSWindowOcclusionState,
+    NSColor, NSView, NSViewLayerContentsPlacement, NSWindow,
+    NSWindowDidChangeOcclusionStateNotification, NSWindowOcclusionState,
 };
 use objc2_foundation::{NSNotificationCenter, NSRunLoop, NSRunLoopCommonModes};
 use objc2_quartz_core::{CACurrentMediaTime, CADisplayLink, CAFrameRateRange};
@@ -67,6 +69,31 @@ pub(super) fn view_of(window: &Window) -> Result<Retained<NSView>, Error> {
         return Err(Error::NoAppKitView);
     };
     unsafe { Retained::retain(handle.ns_view.cast::<NSView>().as_ptr()) }.ok_or(Error::NoAppKitView)
+}
+
+pub(super) fn anchor_content_during_resize(window: &mut Window, cx: &mut App) {
+    let Ok(view) = view_of(window) else {
+        return;
+    };
+    // AppKit otherwise stretches the previous frame between resize and redraw.
+    view.setLayerContentsPlacement(NSViewLayerContentsPlacement::TopLeft);
+    resize_background(window, cx);
+    window
+        .observe_global::<Theme>(cx, resize_background)
+        .detach();
+}
+
+// Newly exposed edges show the window background until Metal presents the next frame.
+fn resize_background(window: &mut Window, cx: &mut App) {
+    if let Some(native) = view_of(window).ok().and_then(|view| view.window()) {
+        let color = cx.theme().background.to_rgb();
+        native.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+            color.r.into(),
+            color.g.into(),
+            color.b.into(),
+            1.0,
+        )));
+    }
 }
 
 impl NativeView {

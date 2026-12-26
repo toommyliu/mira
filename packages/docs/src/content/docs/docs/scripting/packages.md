@@ -11,7 +11,7 @@ A script package is a GitHub repository (or a folder inside one) containing at l
 2. Paste a GitHub repository or folder URL into **GitHub link** (use a branch URL like `github.com/owner/repo/tree/dev` to install from a non-default branch).
 3. Click **Install**.
 
-Installed packages live in `~/Mira/packages` (except Skua, which lives in `~/Mira/skua/Scripts`) and are checked for updates alongside Mira itself. Mira will ask before overwriting any local edits.
+Installed packages live in `~/Mira/packages`, except Skua in `~/Mira/skua/Scripts` and UltrasLW in `~/Mira/skua/UltrasLW`. They are checked for updates alongside Mira itself. Mira will ask before overwriting any local edits.
 
 ## Recommended packages
 
@@ -19,6 +19,7 @@ You can install built-in recommendations directly from **Recommended**:
 
 - [`@mira/dailies`](/reference/packages/dailies/) runs Elders' Blood and Wheel of Doom.
 - [Skua](/docs/scripting/skua/setup/) adds C# script support.
+- [UltrasLW](/docs/scripting/skua/setup/#install-ultraslw) adds army scripts for ultra bosses and dungeons. Mira recommends it once Skua is installed.
 
 ## Package structure
 

@@ -531,7 +531,7 @@ fn snapshot_menu() {
                             MenuItem::action("Remove account…", |_, _| {})
                                 .danger()
                                 .disabled(true)
-                                .description("Close this account's tab before removing it."),
+                                .description("Close the tab first"),
                         ]
                     }),
             )

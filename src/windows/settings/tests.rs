@@ -244,7 +244,7 @@ fn a_shortcut_reset_explains_who_uses_the_default_until_it_is_free(cx: &mut gpui
             .clone()
     };
     let blocked = reset(cx);
-    assert_eq!(blocked["description"], "Start/stop script uses ⌘B.");
+    assert_eq!(blocked["description"], "Run or stop script uses ⌘B.");
     assert_eq!(blocked["disabled"], true);
     view.update(cx, |_, cx| {
         set_shortcut(Shortcut::StartStopScript, None, cx).unwrap();
@@ -513,10 +513,10 @@ fn a_recorded_shortcut_is_saved_and_bound_and_a_taken_one_is_not(cx: &mut gpui::
         bind_actions(cx);
         crate::windows::shortcuts::apply(cx);
         let keys = |keys: &'static str| Some(Keystroke::parse(keys).unwrap());
-        set_shortcut(Shortcut::Bank, keys("cmd-k"), cx).unwrap();
+        set_shortcut(Shortcut::Bank, keys("cmd-j"), cx).unwrap();
         assert_eq!(
             crate::windows::shortcuts::keys_for(&crate::windows::OpenBank, cx).as_deref(),
-            Some("⌘K")
+            Some("⌘J")
         );
         assert!(set_shortcut(Shortcut::StartStopScript, keys("cmd-,"), cx).is_err());
         assert_eq!(
@@ -526,7 +526,7 @@ fn a_recorded_shortcut_is_saved_and_bound_and_a_taken_one_is_not(cx: &mut gpui::
     });
     cx.run_until_parked();
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["shortcuts"]["bank"], "cmd-k");
+    assert_eq!(saved["shortcuts"]["bank"], "cmd-j");
     assert_eq!(saved["shortcuts"]["startStopScript"], "cmd-r");
     fs::remove_file(path).unwrap();
 }
@@ -1012,7 +1012,7 @@ fn snapshot_settings_window() {
             ]),
         },
         shortcuts: Overrides::from([
-            (Shortcut::Bank, Some("cmd-k".into())),
+            (Shortcut::Bank, Some("cmd-j".into())),
             (Shortcut::Packets, None),
         ]),
         ..Settings::default()

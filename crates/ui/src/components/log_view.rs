@@ -204,6 +204,16 @@ impl LogState {
         inner.list.is_following_tail() || inner.list.max_offset_for_scrollbar().y <= px(0.0)
     }
 
+    pub fn can_scroll(&self, by: Pixels) -> bool {
+        let list = self.list();
+        if by > px(0.0) {
+            let top = list.logical_scroll_top();
+            top.item_ix > 0 || top.offset_in_item > px(0.0)
+        } else {
+            -list.scroll_px_offset_for_scrollbar().y < list.max_offset_for_scrollbar().y
+        }
+    }
+
     pub fn jump_to_latest(&self) {
         self.0.borrow().list.set_follow_mode(FollowMode::Tail);
     }

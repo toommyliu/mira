@@ -2,6 +2,61 @@
 
 # Changelog
 
+## 0.7.0
+
+December 26, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.7.0)
+
+### Breaking changes
+
+- Setups run one shared list of scripts, so accounts that had their own script or preset move to separate setups.
+- Continue is gone from setups, and Start always runs their scripts from the first one.
+- Setups launch in Manager's account list order instead of an order of their own.
+- Schedules set to daily reset now run at that time on the Mac's clock and no longer follow New York time.
+- Customize tabs… is gone from the sidebar, and every tab uses the same two-line layout.
+- Script calls fail with an error when a number, duration or target is invalid instead of ignoring it.
+
+### New
+
+- **Redesigned Manager.** Overview puts accounts that need attention first, and each account has a queue and log.
+- **Redesigned web dashboard.** It matches Manager, edits setups, schedules and queues, and changes servers.
+- **Script queues in setups.** In Edit setup, add several scripts or presets and drag them into the order to run.
+- **Actions on several accounts.** Tick accounts in Overview to log in, run, stop, restart or close them together.
+- **Statuses in the sidebar.** Tabs show their script and activity, with an amber dot on those that need attention.
+- **Tabs that move between windows.** Drag a tab out of the sidebar for a new window, or onto another window's sidebar.
+- **Redact.** Turn on Settings → General → Redact to hide names, gear, chat, gold and rooms when sharing the screen.
+- **UltrasLW.** With Skua installed, choose Scripts → Install package → UltrasLW to add army scripts for ultra bosses.
+- **Minimal rendering for Skua.** In Scripts → CoreBots, turn on Minimal rendering to stop drawing during Anti-lag.
+- Run script in Manager and on the dashboard sets the script, inputs, preset and accounts in one dialog.
+- The dashboard can set Skua script options, search and export logs, redact names and switch themes.
+- Press ⌘K to search in Manager and on the dashboard, or to pick a tab in tool windows.
+- ⌘-click or Shift-click sidebar tabs to move or close several at once.
+- Drag the sidebar's edge to resize it, or all the way left to hide it.
+
+### Bugfixes and improvements
+
+- Ruffle is updated for better performance.
+- Idle tabs, hidden tabs and Skua scripts make fewer calls into the game.
+- Script prompts and input forms cover only their own tab, so other tabs stay usable.
+- Auto relogin reconnects after a drop that follows a failed or redirected server switch.
+- Tabs keep showing that they are reconnecting until the character is online.
+- Editing auto relogin settings no longer logs in a tab that was logged out by hand.
+- Skua scripts no longer leave a tab at 10 FPS after running with Anti-lag.
+- The tab picker in tool windows shows each tab's status and when it follows the selected tab.
+- The tab menu no longer lists Grid view, which stays in the sidebar, the View menu and on ⌃⌘G.
+- The dashboard's server list shows ping and lets members pick full servers.
+- Menus stay open when the pointer moves diagonally, and submenus scroll with the keyboard.
+- Window contents no longer stretch and jump during a resize.
+- About follows the Light or Dark appearance setting.
+- The app icon, install window and docs landing page have a new look.
+- Names in script calls match despite extra spaces, and event filters also ignore case.
+- Events.on, Packets.on and Session.on keep listening when started inside Wait.forEvent or Wait.forPacket.
+- Script calls accept objects with extra fields instead of failing.
+- Settings.update and Quests.register accept the null values that Settings.get and Quests.getRegistered return.
+- Combat.farm and item checks treat a quantity of 0 or less as already met.
+- Army.joinMap accepts map names that already include a room number.
+- Script.beep plays at most 16 times per call.
+- Editors recognize queueMicrotask, atob and btoa in scripts.
+
 ## 0.6.0
 
 December 20, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.6.0)

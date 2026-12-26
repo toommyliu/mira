@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace Mira.Skua.Tests;
 
 public class CompilerTests : IDisposable
@@ -336,6 +338,100 @@ public class CompilerTests : IDisposable
         finally
         {
             Unlock(home.Root);
+        }
+    }
+
+    [Fact]
+    public void Includes_prefer_an_installed_package_over_a_copy_in_the_scripts_folder()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-compile-");
+        try
+        {
+            var home = root.FullName;
+            var scripts = Path.Combine(home, "Scripts");
+            void Write(string path, string text)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(home, path))!);
+                File.WriteAllText(Path.Combine(home, path), text);
+            }
+            string Probe(string count, params string[] includes) => $$"""
+                {{string.Join("\n", includes.Select(include => "//cs_include " + include))}}
+                public class Probe
+                {
+                    public List<IOption> Options = [new Option<int>("Count", "Count", "", {{count}})];
+                    public void ScriptMain(IScriptInterface bot) { }
+                }
+                """;
+            (int Count, JsonObject Sources) Compile(string entry)
+            {
+                var result = Compiler.Compile(scripts, Path.Combine(home, "cache"), entry, ["Pack"]);
+                return (result["options"]!["fields"]![0]!["default"]!.GetValue<int>(), result["sources"]!.AsObject());
+            }
+            string Helper(string name, int count) => $"public static class {name} {{ public const int Count = {count}; }}";
+
+            Write("Scripts/Farm/Gold.cs", Helper("Gold", 1));
+            Write("Scripts/Bare.cs", Helper("Bare", 2));
+            Write("Bare.cs", Helper("Bare", 50));
+            Write("Farm/Gold.cs", Helper("Gold", 500));
+            Write("Scripts/Pack/Helper.cs", Helper("Helper", 10));
+            Write("Scripts/Pack/Local.cs", Helper("Local", 100));
+            Write("Scripts/Mixed.cs", Probe(
+                "Gold.Count + Bare.Count + Helper.Count + Local.Count",
+                "Scripts/Farm/Gold.cs", "Bare.cs", "Scripts/pack/helper.cs", "Pack\\Local.cs"));
+
+            var (copied, before) = Compile("Mixed.cs");
+            Assert.Equal(113, copied);
+            Assert.True(before.ContainsKey(Path.Combine(scripts, "Pack", "Helper.cs")));
+            Assert.Contains(before, source => source is { Key: var path, Value: null }
+                && path.Equals(Path.Combine(home, "Pack", "Helper.cs"), StringComparison.OrdinalIgnoreCase));
+
+            Write("Pack/Helper.cs", Helper("Helper", 20));
+            var entry = Path.Combine(home, "Pack", "Run.cs");
+            Write("Pack/Run.cs", Probe("Helper.Count + 5", "Scripts/Pack/Helper.cs"));
+
+            var (installed, after) = Compile("Mixed.cs");
+            Assert.Equal(123, installed);
+            Assert.EndsWith("/Pack/Helper.cs", after[Path.Combine(home, "Pack", "Helper.cs")]!.ToString(), StringComparison.Ordinal);
+            Assert.False(after.ContainsKey(Path.Combine(scripts, "Pack", "Helper.cs")));
+            Assert.True(after.ContainsKey(Path.Combine(home, "Pack", "Local.cs")));
+            Assert.Null(after[Path.Combine(home, "Pack", "Local.cs")]);
+            Assert.True(after.ContainsKey(Path.Combine(scripts, "Farm", "Gold.cs")));
+
+            Assert.Equal(25, Compile(entry).Count);
+
+            Write("Pack/Helper.cs", Helper("Helper", 30));
+            Assert.Equal(133, Compile("Mixed.cs").Count);
+            Directory.Delete(Path.Combine(home, "Pack"), recursive: true);
+            Assert.Equal(113, Compile("Mixed.cs").Count);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Installed_scripts_can_include_each_other()
+    {
+        var root = Directory.CreateTempSubdirectory("mira-skua-compile-");
+        try
+        {
+            var scripts = root.CreateSubdirectory("Scripts").FullName;
+            var pack = root.CreateSubdirectory("Pack").FullName;
+            foreach (var (name, other) in new[] { ("A", "B"), ("B", "A") })
+                File.WriteAllText(Path.Combine(pack, name + ".cs"), $$"""
+                    //cs_include Scripts/Pack/{{other}}.cs
+                    public class {{name}} { public void ScriptMain(IScriptInterface bot) { } }
+                    """);
+
+            var compiled = Compiler.Compile(
+                scripts, Path.Combine(root.FullName, "cache"), Path.Combine(pack, "A.cs"), ["Pack"]);
+
+            Assert.Equal("A", compiled["class"]!.ToString());
+        }
+        finally
+        {
+            root.Delete(recursive: true);
         }
     }
 

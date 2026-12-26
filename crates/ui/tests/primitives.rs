@@ -210,6 +210,15 @@ fn a_list_wider_than_its_select_starts_at_the_selects_start_edge(cx: &mut TestAp
     assert_eq!(list.left(), field.left());
 }
 
+fn hover_at(cx: &mut VisualTestContext, x: f32, y: f32) {
+    cx.simulate_mouse_move(
+        gpui::point(gpui::px(x), gpui::px(y)),
+        None,
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+}
+
 struct Sources {
     focus: FocusHandle,
 }
@@ -286,6 +295,168 @@ fn a_long_menu_with_submenus_scrolls_inside_the_window(cx: &mut TestAppContext) 
     }
 }
 
+#[gpui::test]
+fn crossing_a_sibling_keeps_a_left_opening_submenu_until_the_pointer_rests(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{px, size};
+
+    struct Folders;
+
+    impl Render for Folders {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().pl(px(350.0)).child(
+                DropdownMenu::new("folders")
+                    .width(px(180.0))
+                    .default_open(true)
+                    .items(|_, _| {
+                        ["Daily", "Weekly"]
+                            .map(|name| {
+                                MenuItem::submenu(
+                                    name,
+                                    vec![
+                                        MenuItem::action("Run", |_, _| {})
+                                            .start_slot(div().debug_selector(move || name.into())),
+                                        MenuItem::action("Edit", |_, _| {}),
+                                        MenuItem::action("Remove", |_, _| {}),
+                                    ],
+                                )
+                            })
+                            .into()
+                    }),
+            )
+        }
+    }
+
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|_, _| Folders);
+    cx.simulate_resize(size(px(560.0), px(300.0)));
+    cx.run_until_parked();
+    let panel = cx.debug_bounds("menu-panel").unwrap();
+    let x = f32::from(panel.left());
+    let y = f32::from(panel.top());
+    hover_at(cx, x + 140.0, y + 16.0);
+    assert!(cx.debug_bounds("Daily").unwrap().left() < panel.left());
+    hover_at(cx, x + 70.0, y + 38.0);
+    hover_at(cx, x + 70.0, y + 40.0);
+    assert!(cx.debug_bounds("Daily").is_some());
+    cx.simulate_event(gpui::MouseExitEvent::default());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(450));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("Daily").is_some(),
+        "leaving the window cancels the switch"
+    );
+
+    hover_at(cx, x + 140.0, y + 16.0);
+    hover_at(cx, x + 70.0, y + 40.0);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(450));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Weekly").is_some());
+}
+
+const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+struct Statuses {
+    focus: FocusHandle,
+    status: Entity<&'static str>,
+    renders: usize,
+}
+
+impl Render for Statuses {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let status = self.status.clone();
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .child(
+                DropdownMenu::new("statuses")
+                    .trigger(Button::new("statuses", "Statuses"))
+                    .refreshes_every(MINUTE)
+                    .items(move |_, cx| {
+                        let status = *status.read(cx);
+                        vec![
+                            MenuItem::action("Alt 1", |_, _| {})
+                                .end_slot(div().debug_selector(|| status.into()).child(status)),
+                        ]
+                    }),
+            )
+    }
+}
+
+#[gpui::test]
+fn an_open_menu_redraws_with_what_its_items_read_and_a_closed_one_ignores_it(
+    cx: &mut TestAppContext,
+) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Statuses {
+            focus,
+            status: cx.new(|_| "queued"),
+            renders: 0,
+        }
+    });
+    cx.run_until_parked();
+    let becomes = |status, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.status.update(cx, |shown, cx| {
+                *shown = status;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| view.renders)
+    };
+
+    let closed = view.read_with(cx, |view, _| view.renders);
+    assert_eq!(becomes("starting", cx), closed);
+    press(cx, "tab");
+    press(cx, "enter");
+    assert!(cx.debug_bounds("starting").is_some());
+    becomes("running", cx);
+    assert!(cx.debug_bounds("running").is_some());
+    press(cx, "escape");
+    let closed = view.read_with(cx, |view, _| view.renders);
+    assert_eq!(becomes("done", cx), closed);
+}
+
+#[gpui::test]
+fn a_menu_that_shows_times_refreshes_only_while_it_is_open(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Statuses {
+            focus,
+            status: cx.new(|_| "queued"),
+            renders: 0,
+        }
+    });
+    let minutes_redraw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let before = view.read_with(cx, |view, _| view.renders);
+        for _ in 0..2 {
+            cx.executor().advance_clock(MINUTE);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |view, _| view.renders) - before
+    };
+    assert_eq!(minutes_redraw(cx), 0);
+    press(cx, "tab");
+    press(cx, "enter");
+    assert_eq!(minutes_redraw(cx), 2);
+    press(cx, "escape");
+    assert_eq!(minutes_redraw(cx), 0);
+}
+
 struct Presets {
     focus: FocusHandle,
 }
@@ -320,6 +491,44 @@ impl Render for Presets {
                     }),
             )
     }
+}
+
+#[gpui::test]
+fn moving_to_a_preset_preview_across_another_preset_keeps_the_preview(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Presets { focus }
+    });
+    cx.simulate_resize(size(px(600.0), px(400.0)));
+    cx.run_until_parked();
+    press(cx, "tab");
+    press(cx, "enter");
+    let menu = cx.debug_bounds("menu-panel").unwrap();
+    let top = f32::from(menu.top());
+    hover_at(cx, 40.0, top + 18.0);
+    hover_at(cx, 130.0, top + 45.0);
+    assert!(cx.debug_bounds("Daily-top").is_some());
+    hover_at(cx, 250.0, top + 90.0);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Daily-top").is_some());
+    hover_at(cx, 130.0, top + 45.0);
+    assert!(cx.debug_bounds("Weekly-top").is_some());
+
+    cx.simulate_resize(size(px(320.0), px(400.0)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let menu = cx.debug_bounds("menu-panel").unwrap();
+    let top = f32::from(menu.top());
+    hover_at(cx, 40.0, top + 18.0);
+    hover_at(cx, 80.0, top + 45.0);
+    assert!(cx.debug_bounds("Daily-top").unwrap().top() >= menu.bottom());
 }
 
 #[gpui::test]
@@ -488,11 +697,16 @@ fn pinned_rows_at_the_end_stay_below_a_list_that_scrolls(cx: &mut TestAppContext
 }
 
 struct CheckedFarAway {
+    checked: usize,
+    nested: bool,
     focus: FocusHandle,
 }
 
 impl Render for CheckedFarAway {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use mira_ui::ActiveTheme as _;
+        let (checked, nested) = (self.checked, self.nested);
+        let row_height = cx.theme().layout.control;
         div()
             .key_context(FOCUS_SCOPE)
             .track_focus(&self.focus)
@@ -500,54 +714,145 @@ impl Render for CheckedFarAway {
             .child(
                 DropdownMenu::new("tabs")
                     .trigger(Button::new("tabs", "Tabs"))
-                    .items(|_, _| {
-                        (0..30usize)
+                    .items(move |_, _| {
+                        let rows = (0..30usize)
                             .map(|index| {
-                                let item = MenuItem::action(format!("Tab {index}"), |_, _| {})
-                                    .checked(index == 25);
-                                if index == 25 {
-                                    item.start_slot(div().debug_selector(|| "current".into()))
-                                } else {
-                                    item
-                                }
+                                MenuItem::action(format!("Tab {index}"), |_, _| {})
+                                    .checked(index == checked)
+                                    .start_slot(
+                                        div()
+                                            .h(row_height)
+                                            .debug_selector(move || format!("row-{index}")),
+                                    )
                             })
-                            .collect()
+                            .collect();
+                        if nested {
+                            vec![MenuItem::submenu("Tabs", rows)]
+                        } else {
+                            rows
+                        }
                     }),
             )
     }
 }
 
-#[gpui::test]
-fn an_arrow_scrolls_back_to_the_checked_row(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, px, size};
+fn checked_far_away(
+    checked: usize,
+    nested: bool,
+    cx: &mut TestAppContext,
+) -> &mut VisualTestContext {
+    use gpui::{px, size};
     cx.update(mira_ui::init);
     let (_, cx) = cx.add_window_view(|window, cx| {
         let focus = cx.focus_handle();
         window.activate_window();
         window.focus(&focus, cx);
-        CheckedFarAway { focus }
+        CheckedFarAway {
+            checked,
+            nested,
+            focus,
+        }
     });
     cx.simulate_resize(size(px(600.0), px(240.0)));
     cx.run_until_parked();
     for key in ["tab", "enter"] {
         press(cx, key);
     }
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let current = cx.debug_bounds("current").unwrap();
+    if nested {
+        press(cx, "right");
+    }
+    settle(cx);
+    cx
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn an_arrow_scrolls_back_to_the_checked_row(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, px};
+    let cx = checked_far_away(25, false, cx);
+    let current = cx.debug_bounds("row-25").unwrap();
     assert!(current.top() > px(240.0), "{current:?}");
     let arrow = cx.debug_bounds("scroll-to-checked").unwrap();
     let panel = cx.debug_bounds("menu-panel").unwrap();
     assert!(
-        arrow.left() > panel.center().x && arrow.right() < panel.right(),
-        "the arrow sits over the check column, clear of the row labels: {arrow:?} in {panel:?}"
+        (arrow.center().x - panel.center().x).abs() < px(1.0),
+        "{arrow:?} in {panel:?}"
     );
     cx.simulate_click(arrow.center(), Modifiers::none());
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let current = cx.debug_bounds("current").unwrap();
+    settle(cx);
+    let current = cx.debug_bounds("row-25").unwrap();
     assert!(current.bottom() <= px(240.0), "{current:?}");
     assert!(cx.debug_bounds("scroll-to-checked").is_none());
+}
+
+#[gpui::test]
+fn scrolling_past_either_end_does_not_flash_the_arrow(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    for (index, row, delta) in [(28, "row-28", -1000.0), (1, "row-1", 1000.0)] {
+        let cx = checked_far_away(index, true, cx);
+        let position = cx.debug_bounds("row-2").unwrap().center();
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(delta))),
+            ..Default::default()
+        });
+        // Check the first frame, before a second layout could hide a stray arrow.
+        let checked = cx.debug_bounds(row).unwrap();
+        assert!(
+            checked.top() >= px(0.0) && checked.bottom() <= px(240.0),
+            "{checked:?}"
+        );
+        assert!(cx.debug_bounds("scroll-to-checked").is_none());
+    }
+}
+
+fn assert_clear_of_arrow(row: &'static str, cx: &mut VisualTestContext) {
+    use gpui::px;
+    settle(cx);
+    let bounds = cx.debug_bounds(row).unwrap();
+    let arrow = cx.debug_bounds("scroll-to-checked").unwrap();
+    assert!(
+        bounds.top() >= px(0.0) && bounds.bottom() <= px(240.0),
+        "{row} is out of view: {bounds:?}"
+    );
+    assert!(
+        bounds.bottom() <= arrow.top() || bounds.top() >= arrow.bottom(),
+        "{row} is under the arrow: {bounds:?} and {arrow:?}"
+    );
+}
+
+fn assert_moving_keeps_rows_clear_of_the_arrow(nested: bool, cx: &mut TestAppContext) {
+    let down = checked_far_away(25, nested, cx);
+    for row in [
+        "row-1", "row-2", "row-3", "row-4", "row-5", "row-6", "row-7", "row-8", "row-9",
+    ] {
+        press(down, "down");
+        assert_clear_of_arrow(row, down);
+    }
+    let up = checked_far_away(4, nested, cx);
+    press(up, "end");
+    for row in [
+        "row-28", "row-27", "row-26", "row-25", "row-24", "row-23", "row-22", "row-21", "row-20",
+    ] {
+        press(up, "up");
+        assert_clear_of_arrow(row, up);
+    }
+}
+
+#[gpui::test]
+fn the_keyboard_keeps_a_menu_row_clear_of_the_arrow(cx: &mut TestAppContext) {
+    assert_moving_keeps_rows_clear_of_the_arrow(false, cx);
+}
+
+#[gpui::test]
+fn the_keyboard_keeps_a_submenu_row_clear_of_the_arrow(cx: &mut TestAppContext) {
+    assert_moving_keeps_rows_clear_of_the_arrow(true, cx);
 }
 
 struct Closable {
@@ -1027,10 +1332,9 @@ fn a_menu_row_opens_beside_itself_on_hover_and_closes_on_another_row(cx: &mut Te
     let full = cx
         .debug_bounds("full")
         .expect("hovering the row opens its menu");
-    assert!(
-        full.top() <= row.y && full.bottom() >= row.y && full.left() >= px(244.0),
-        "the menu opens beside the row with its first choice level with it: {full:?}"
-    );
+    let panel = cx.debug_bounds("menu-panel").unwrap();
+    assert_eq!(panel.origin, point(px(240.0), px(40.0)));
+    assert!(panel.contains(&full.origin));
     pointer(cx, point(px(242.0), row.y));
     pointer(cx, point(full.left() + px(40.0), full.top()));
     assert!(
@@ -1042,6 +1346,74 @@ fn a_menu_row_opens_beside_itself_on_hover_and_closes_on_another_row(cx: &mut Te
         cx.debug_bounds("full").is_none(),
         "moving to another row closes it at once"
     );
+}
+
+#[gpui::test]
+fn a_diagonal_path_to_a_lower_menu_choice_can_cross_the_next_row(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let picked = Rc::new(Cell::new(None));
+    let cx = rendering_window(picked.clone(), cx);
+    hover_rendering_row(cx);
+    for (x, y) in [(160.0, 69.0), (180.0, 74.0), (180.0, 75.0), (230.0, 84.0)] {
+        hover_at(cx, x, y);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
+        cx.run_until_parked();
+    }
+    let choice = cx.debug_bounds("minimal").expect("the submenu stayed open");
+    cx.simulate_click(choice.center(), gpui::Modifiers::none());
+    assert_eq!(picked.get(), Some("Minimal"));
+}
+
+#[gpui::test]
+fn adjacent_hover_menus_switch_when_the_pointer_turns_away(cx: &mut TestAppContext) {
+    struct Rows;
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .w(gpui::px(200.0))
+                .children(["Server", "Profile"].map(|name| {
+                    DropdownMenu::row(name, name, "Default", cx).items(move |_, _| {
+                        vec![
+                            MenuItem::action("First", |_, _| {})
+                                .start_slot(div().debug_selector(move || name.into())),
+                            MenuItem::action("Second", |_, _| {}),
+                            MenuItem::action("Third", |_, _| {}),
+                        ]
+                    })
+                }))
+        }
+    }
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|_, _| Rows);
+    cx.run_until_parked();
+    hover_at(cx, 50.0, 14.0);
+    hover_at(cx, 125.0, 38.0);
+    assert!(cx.debug_bounds("Server").is_some());
+    assert!(cx.debug_bounds("Profile").is_none());
+    hover_at(cx, 105.0, 40.0);
+    assert!(cx.debug_bounds("Server").is_none());
+    assert!(cx.debug_bounds("Profile").is_some());
+}
+
+#[gpui::test]
+fn turning_back_or_resting_on_a_different_row_closes_a_hover_menu(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let cx = rendering_window(Rc::default(), cx);
+    hover_rendering_row(cx);
+    hover_at(cx, 180.0, 74.0);
+    assert!(cx.debug_bounds("minimal").is_some());
+    hover_at(cx, 170.0, 74.0);
+    assert!(cx.debug_bounds("minimal").is_none());
+    hover_rendering_row(cx);
+    hover_at(cx, 180.0, 74.0);
+    assert!(cx.debug_bounds("minimal").is_some());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("minimal").is_none());
 }
 
 struct Servers {
@@ -1631,6 +2003,58 @@ fn tab_cycles_inside_an_open_popover_and_escape_still_closes_it(cx: &mut TestApp
     assert_eq!(*toggled.borrow(), ["restart", "safe", "restart"]);
     assert!(cx.debug_bounds("options-panel").is_none());
     assert!(!pressed.get());
+}
+
+struct RetryInPopover {
+    retried: Rc<Cell<bool>>,
+}
+
+impl Render for RetryInPopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = cx.focus_handle();
+        cx.on_focus_lost(window, move |_, window, cx| {
+            let survivor = window.focus_lost_restore_target(cx);
+            window.focus(survivor.as_ref().unwrap_or(&root), cx);
+        })
+        .detach();
+        let retried = self.retried.clone();
+        div().size_full().child(
+            mira_ui::primitives::Popover::new("servers")
+                .default_open(true)
+                .trigger(Button::new("servers", "Servers"))
+                .content(move |_, _, _| {
+                    let press = retried.clone();
+                    div()
+                        .children((!retried.get()).then(|| {
+                            Button::new("retry", "Check again").on_click(move |_, window, _| {
+                                press.set(true);
+                                window.refresh();
+                            })
+                        }))
+                        .into_any_element()
+                }),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_popover_stays_open_when_its_focused_control_goes_away(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let retried = Rc::new(Cell::new(false));
+    let (_, cx) = cx.add_window_view(|window, _| {
+        window.activate_window();
+        RetryInPopover {
+            retried: retried.clone(),
+        }
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    cx.run_until_parked();
+    assert!(retried.get());
+    assert!(cx.debug_bounds("popover-panel").is_some());
 }
 
 struct ServerInPopover {
@@ -2689,6 +3113,104 @@ fn a_tooltip_fades_as_soon_as_the_pointer_leaves_its_trigger(cx: &mut TestAppCon
     assert!(gone_after_fade(cx), "leaving onto the tooltip itself");
 }
 
+struct ShortcutButtons;
+
+impl Render for ShortcutButtons {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let button = |id: &'static str, disabled: bool| {
+            div()
+                .debug_selector(move || id.into())
+                .size(gpui::px(100.0))
+                .child(Button::new(id, "Run").shortcut("⌘⏎").disabled(disabled))
+        };
+        div()
+            .size_full()
+            .child(button("ready", false))
+            .child(button("blocked", true))
+    }
+}
+
+#[gpui::test]
+fn a_button_offers_its_shortcut_only_while_it_works(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|window, _| {
+        window.activate_window();
+        ShortcutButtons
+    });
+    cx.run_until_parked();
+    for (button, tip, offered) in [
+        ("ready", "ready-tooltip", true),
+        ("blocked", "blocked-tooltip", false),
+    ] {
+        let at =
+            cx.debug_bounds(button).unwrap().origin + gpui::point(gpui::px(8.0), gpui::px(8.0));
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(tip).is_some(), offered, "{button}");
+    }
+}
+
+struct HelpfulMenu {
+    toggle: bool,
+}
+
+impl Render for HelpfulMenu {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            div().w(gpui::px(80.0)).child(
+                DropdownMenu::new("tabs")
+                    .trigger(
+                        Button::new("tabs-trigger", "Artix")
+                            .tooltip("Choose tab")
+                            .shortcut("⌘K"),
+                    )
+                    .toggle(std::mem::take(&mut self.toggle))
+                    .items(|_, _| vec![MenuItem::action("Artix", |_, _| {})]),
+            ),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_tooltip_names_its_shortcut_and_makes_way_for_the_menu_it_opens(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, _| {
+        window.activate_window();
+        HelpfulMenu { toggle: false }
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| {
+        (
+            cx.debug_bounds("tabs-trigger-tooltip").is_some(),
+            cx.debug_bounds("menu-panel").is_some(),
+        )
+    };
+    let trigger = gpui::point(gpui::px(20.0), gpui::px(14.0));
+
+    cx.simulate_mouse_move(trigger, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (true, false));
+    let tree = accessibility_tree(cx);
+    let button = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|node| node["aria"]["label"] == "Artix")
+        .unwrap();
+    assert_eq!(button["aria"]["description"], "Choose tab");
+    assert_eq!(button["aria"]["keyboard_shortcut"], "⌘K");
+
+    view.update(cx, |view, cx| {
+        view.toggle = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (false, true));
+}
+
 struct Cards;
 
 impl Render for Cards {
@@ -2756,6 +3278,36 @@ fn hover_cards_wait_for_a_rest_hand_off_without_stacking_and_close_at_once(
         (false, false),
         "b waits again once the group goes cold"
     );
+}
+
+#[gpui::test]
+fn a_neighboring_trigger_does_not_replace_a_hover_card_on_the_way_to_it(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|_, _| Cards);
+    cx.run_until_parked();
+    hover_at(cx, 30.0, 15.0);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(750));
+    cx.run_until_parked();
+    let card = cx.debug_bounds("a-card").unwrap();
+    hover_at(cx, 75.0, 34.0);
+    hover_at(cx, 85.0, 39.0);
+    assert!(cx.debug_bounds("a-card").is_some());
+    assert!(cx.debug_bounds("b-card").is_none());
+    hover_at(cx, 110.0, 45.0);
+    assert!(card.contains(&gpui::point(gpui::px(110.0), gpui::px(45.0))));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(450));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("a-card").is_some());
+
+    hover_at(cx, 30.0, 15.0);
+    hover_at(cx, 75.0, 34.0);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(450));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("a-card").is_none());
+    assert!(cx.debug_bounds("b-card").is_some());
 }
 
 struct InvalidAboveTheFold {
@@ -3031,7 +3583,7 @@ struct Rows {
 
 impl Render for Rows {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        use mira_ui::primitives::{Flow, Sortable};
+        use mira_ui::primitives::{Flow, Pose, Sortable};
         div().flex().children((0..self.lists).map(|list| {
             let moves = self.moves.clone();
             let rows = Sortable::new(
@@ -3043,7 +3595,16 @@ impl Render for Rows {
                     .when(self.scroll.is_some(), |rows| rows.h(gpui::px(60.0))),
                 Flow::Column,
                 0..self.count,
-                |_, _, _| div().h(gpui::px(20.0)).into_any_element(),
+                |(index, pose), _, _| {
+                    let row = div().h(gpui::px(20.0));
+                    match pose {
+                        Pose::Sorting { place } => {
+                            row.debug_selector(move || format!("row-{index}-at-{place}"))
+                        }
+                        Pose::Rest | Pose::Lifted => row,
+                    }
+                    .into_any_element()
+                },
                 move |rows, to, _, _| moves.borrow_mut().push((list, rows[0], to)),
             )
             .pin_first(self.pinned);
@@ -3113,6 +3674,16 @@ fn a_dragged_row_lands_on_the_row_nearest_its_center(cx: &mut TestAppContext) {
     lift(cx, 10.0, 10.0, 60.0);
     release(cx, 10.0, 60.0);
     assert_eq!(*moves.borrow(), [(0, 0, 2)]);
+}
+
+#[gpui::test]
+fn rows_know_where_they_would_land_while_another_is_dragged(cx: &mut TestAppContext) {
+    let (_, cx) = rows(1, 0, cx);
+    lift(cx, 10.0, 10.0, 60.0);
+    cx.run_until_parked();
+    for row in ["row-1-at-0", "row-2-at-1", "row-3-at-3"] {
+        assert!(cx.debug_bounds(row).is_some(), "{row}");
+    }
 }
 
 #[gpui::test]
@@ -3658,6 +4229,17 @@ fn menubar_switches_to_a_hovered_trigger_once_an_entry_is_open(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn crossing_a_menubar_neighbor_on_the_way_into_the_panel_keeps_it_open(cx: &mut TestAppContext) {
+    let mut bar = game_bar(cx);
+    bar.click(Bar::FILE);
+    bar.hover((75.0, 13.0));
+    bar.hover((83.0, 21.0));
+    bar.hover((98.0, 52.0));
+    bar.keys("enter");
+    assert_eq!(bar.chosen(), ["new"]);
+}
+
+#[gpui::test]
 fn menubar_moves_between_entries_with_left_and_right(cx: &mut TestAppContext) {
     let mut bar = game_bar(cx);
     bar.keys("tab right enter enter");
@@ -4028,6 +4610,109 @@ fn escape_closes_a_popover_back_onto_its_trigger(cx: &mut TestAppContext) {
         press(cx, key);
     }
     assert_eq!(toggled.get(), 1);
+}
+
+struct OwnedPopover {
+    focus: FocusHandle,
+    shown: bool,
+    open: bool,
+    reports: Vec<bool>,
+}
+
+impl Render for OwnedPopover {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let changed = cx.listener(|this, open: &bool, _, cx| {
+            this.open = *open;
+            this.reports.push(*open);
+            cx.notify();
+        });
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .when(self.shown, |root| {
+                root.child(
+                    mira_ui::primitives::Popover::new("schedule")
+                        .trigger(Button::new("schedule", "Schedule"))
+                        .content(|_, _, _| Button::new("save", "Save").into_any_element())
+                        .open(self.open)
+                        .on_open_change(move |open, window, cx| changed(&open, window, cx)),
+                )
+            })
+    }
+}
+
+fn owned_popover(cx: &mut TestAppContext) -> (Entity<OwnedPopover>, &mut VisualTestContext) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        OwnedPopover {
+            focus,
+            shown: true,
+            open: false,
+            reports: Vec::new(),
+        }
+    });
+    cx.run_until_parked();
+    press(cx, "tab");
+    (view, cx)
+}
+
+#[gpui::test]
+fn a_popover_tells_its_owner_about_every_way_it_opens_and_closes(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let (view, cx) = owned_popover(cx);
+    fn click(cx: &mut VisualTestContext, at: f32) {
+        cx.simulate_click(point(px(at), px(at)), Modifiers::none());
+        cx.run_until_parked();
+    }
+    type Close = fn(&mut VisualTestContext);
+    let ways: [(&str, Close); 4] = [
+        ("escape", |cx| press(cx, "escape")),
+        ("trigger", |cx| click(cx, 10.0)),
+        ("outside", |cx| click(cx, 700.0)),
+        ("another window", |cx| cx.deactivate_window()),
+    ];
+    for (way, close) in ways {
+        click(cx, 10.0);
+        assert!(cx.debug_bounds("popover-panel").is_some(), "{way}");
+        close(cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("popover-panel").is_none(), "{way}");
+        let reports = view.update(cx, |view, _| std::mem::take(&mut view.reports));
+        assert_eq!(reports, [true, false], "{way}");
+    }
+}
+
+#[gpui::test]
+fn a_popover_opens_and_closes_when_its_owner_says_so(cx: &mut TestAppContext) {
+    let (view, cx) = owned_popover(cx);
+    let set = |cx: &mut VisualTestContext, shown, open| {
+        view.update(cx, |view, cx| {
+            (view.shown, view.open) = (shown, open);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    set(cx, true, true);
+    assert!(cx.debug_bounds("popover-panel").is_some());
+    set(cx, true, false);
+    assert!(cx.debug_bounds("popover-panel").is_none());
+
+    press(cx, "enter");
+    assert!(
+        cx.debug_bounds("popover-panel").is_some(),
+        "the keyboard goes back to the trigger when the owner closes the popover"
+    );
+    set(cx, false, true);
+    // Test windows draw at the end of an update, so what a frame drops is released in the next one.
+    cx.update(|_, _| {});
+    assert!(
+        !view.read_with(cx, |view, _| view.open),
+        "a popover removed while open tells its owner it closed"
+    );
 }
 
 #[gpui::test]

@@ -12,7 +12,7 @@ use gpui::{App, Entity, EntityId, SharedString, Subscription, Task};
 use super::{
     dialogs::{ActiveDialog, DialogQueueChanged, DialogReply},
     inspector::{self, InputRead},
-    jobs::{JobEvent, JobRequest, Queue},
+    jobs::{BatchMode, JobEvent, JobRequest, Queue, ResolvedStep},
     launches::Attention,
     presence::{Home, Login, Presence, PresenceChanged, Summary, TabSummaryChanged},
     queue::QueuedJobId,
@@ -74,11 +74,12 @@ impl PendingWork {
     }
 }
 
+type ObserveTabs = fn(fn(&mut App), fn(&mut App), &mut App) -> TabObserver;
 type PresenceSource = Box<dyn Fn(&mut HashMap<AccountId, Presence>, &App)>;
 
 pub(super) struct TabAccess {
     stop_accounts: fn(&[AccountId], &mut App),
-    account_command: fn(Account, AccountCommand, Attention, &mut App) -> Task<DispatchOutcome>,
+    account_command: fn(Vec<Target>, AccountCommand, Attention, &mut App) -> Task<DispatchOutcome>,
     rename_setup: fn(crate::accounts::setups::SetupId, &str, &mut App),
     dispatch_setup: fn(Dispatch, &mut App) -> Task<DispatchOutcome>,
     pub(super) restore_accounts: fn(Vec<Target>, Attention, &mut App) -> Task<DispatchOutcome>,
@@ -89,7 +90,7 @@ pub(super) struct TabAccess {
     collect: fn(&mut TabObserver, &mut TabState, &mut App),
     find: fn(u64, &App) -> Option<TabHandle>,
     account_tab: fn(&AccountId, &App) -> Option<u64>,
-    observe: fn(fn(&mut App), &mut App) -> TabObserver,
+    observe: ObserveTabs,
 }
 
 impl TabAccess {
@@ -284,6 +285,10 @@ impl PendingRuns {
     pub(crate) fn append_accepted(&mut self, account: &AccountId, by: Accepted) -> PendingRun {
         let marks = self.watermarks.entry(account.clone()).or_default();
         marks.latest_script = marks.latest_script.max(by);
+        self.track_script(account)
+    }
+
+    pub(crate) fn track_script(&mut self, account: &AccountId) -> PendingRun {
         let latest = self.accept();
         let pending = self.accounts.entry(account.clone()).or_default();
         pending.latest = latest;
@@ -435,38 +440,36 @@ pub(crate) enum AccountCommand {
     Launch,
     Run {
         job: JobRequest,
-        wanted: PendingRun,
         require_idle: bool,
     },
+    RunBatch {
+        modes: HashMap<AccountId, BatchMode>,
+        step: ResolvedStep,
+    },
     Close,
+    Show,
 }
 
 fn dispatch_account<W: TabWindow>(
-    account: Account,
+    targets: Vec<Target>,
     command: AccountCommand,
     attention: Attention,
     cx: &mut App,
 ) -> Task<DispatchOutcome> {
-    let home = (!matches!(command, AccountCommand::Close)).then_some(Home::Shared);
-    let (target, joins_tab, require_idle) = match &command {
-        AccountCommand::Launch => {
-            let run = PendingRuns::edit(cx).log_in(&account.id());
-            (Target::logging_in(account, run), false, false)
+    let home = match command {
+        AccountCommand::Close | AccountCommand::Show => None,
+        _ => Some(Home::Shared),
+    };
+    let (joins_tab, require_idle) = match &command {
+        // A foreground request still needs to reveal a window opened in the meantime.
+        AccountCommand::Launch => (attention == Attention::Front, false),
+        AccountCommand::Run { job, require_idle } => (!job.replace && !require_idle, *require_idle),
+        AccountCommand::RunBatch { .. } | AccountCommand::Close | AccountCommand::Show => {
+            (true, false)
         }
-        AccountCommand::Run {
-            job,
-            wanted,
-            require_idle,
-        } => {
-            let joins_tab = !job.replace && !require_idle;
-            let jobs = Queue::requested(job.clone());
-            let target = Target::running(account, wanted.clone(), jobs);
-            (target, joins_tab, *require_idle)
-        }
-        AccountCommand::Close => (account.into(), true, false),
     };
     W::act_on(
-        vec![target],
+        targets,
         home,
         attention,
         move |id, cx| {
@@ -481,7 +484,19 @@ fn dispatch_account<W: TabWindow>(
             AccountCommand::Run { job, .. } => {
                 client.run_script(account, job.clone(), attention, window, cx)
             }
+            AccountCommand::RunBatch { modes, step } => match modes.get(&account.id()) {
+                Some(mode) => client.run_batch(
+                    account,
+                    *mode,
+                    std::slice::from_ref(step),
+                    attention,
+                    window,
+                    cx,
+                ),
+                None => client.launch(account, attention, window, cx),
+            },
             AccountCommand::Close => client.close_account(&account.id(), window, cx),
+            AccountCommand::Show => client.show_account(&account.id(), window, cx),
         },
         cx,
     )
@@ -503,7 +518,7 @@ impl TabRegistry {
     }
 
     pub(crate) fn account_command(
-        account: Account,
+        targets: Vec<Target>,
         command: AccountCommand,
         attention: Attention,
         cx: &mut App,
@@ -511,7 +526,7 @@ impl TabRegistry {
         let Some(access) = Self::access(cx) else {
             return Task::ready(DispatchOutcome::Unreached);
         };
-        (access.account_command)(account, command, attention, cx)
+        (access.account_command)(targets, command, attention, cx)
     }
 
     pub(super) fn dispatch_setup(dispatch: Dispatch, cx: &mut App) -> Task<DispatchOutcome> {
@@ -548,7 +563,43 @@ impl TabRegistry {
         });
         access.collect = |_, state, cx| {
             (Self::access(cx).unwrap().presences)(&mut state.presences, cx);
+            if let Some(tabs) = cx.try_global::<SuppliedTabs>() {
+                state.tabs = tabs.0.clone();
+            }
         };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn supply_tabs(tabs: Vec<TabSummary>, cx: &mut App) {
+        cx.set_global(SuppliedTabs(tabs));
+        cx.global_mut::<Self>();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn supply_handles(
+        account_tab: fn(&AccountId, &App) -> Option<u64>,
+        find: fn(u64, &App) -> Option<TabHandle>,
+        cx: &mut App,
+    ) {
+        let access = cx.global_mut::<Self>().access.as_mut().unwrap();
+        access.account_tab = account_tab;
+        access.find = find;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn supply_account_commands(
+        stop_accounts: fn(&[AccountId], &mut App),
+        account_command: fn(
+            Vec<Target>,
+            AccountCommand,
+            Attention,
+            &mut App,
+        ) -> Task<DispatchOutcome>,
+        cx: &mut App,
+    ) {
+        let access = cx.global_mut::<Self>().access.as_mut().unwrap();
+        access.stop_accounts = stop_accounts;
+        access.account_command = account_command;
     }
 
     pub(crate) fn presences(
@@ -562,10 +613,20 @@ impl TabRegistry {
         presences
     }
 
-    pub(crate) fn observe(mark: fn(&mut App), cx: &mut App) -> Option<TabObserver> {
-        Some((Self::access(cx)?.observe)(mark, cx))
+    pub(crate) fn observe(
+        mark: fn(&mut App),
+        activity: fn(&mut App),
+        cx: &mut App,
+    ) -> Option<TabObserver> {
+        Some((Self::access(cx)?.observe)(mark, activity, cx))
     }
 }
+
+#[cfg(test)]
+struct SuppliedTabs(Vec<TabSummary>);
+
+#[cfg(test)]
+impl gpui::Global for SuppliedTabs {}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct TabControls {
@@ -597,7 +658,9 @@ pub(crate) struct TabState {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct TabSummary {
+    pub(crate) account: Option<AccountId>,
     pub(crate) active_dialog: Option<Arc<ActiveDialog>>,
+    pub(crate) input_job: Option<QueuedJobId>,
     pub(crate) queue: Arc<[QueuedJobSummary]>,
     pub(crate) queue_paused: bool,
     pub(crate) id: TabId,
@@ -611,7 +674,9 @@ impl TabSummary {
     pub(crate) fn read(tab: &impl TabPlayer, setup: Option<SharedString>, cx: &App) -> Self {
         let status = tab.script().status();
         Self {
+            account: None,
             active_dialog: tab.dialog_queue().read(cx).active(),
+            input_job: tab.script().jobs.input_job(),
             queue: tab.script().queue_summary(cx),
             queue_paused: !status.playing && (status.waiting > 0 || status.can_stop_queue),
             id: tab.tab_id(),
@@ -628,6 +693,10 @@ pub(crate) enum TabCommand {
         reply_id: DialogId,
         reply: DialogReply,
     },
+    AnswerInputs {
+        job: QueuedJobId,
+        launch: Launch,
+    },
     Enqueue(PathBuf, Values),
     PauseQueue,
     ResumeQueue,
@@ -640,7 +709,6 @@ pub(crate) enum TabCommand {
     ClearQueue,
     RestartScript,
     Run(Launch),
-    Replace(PathBuf),
     ReplaceWith(Launch),
     Close,
     SelectServer(String),
@@ -727,6 +795,18 @@ impl TabHandle {
                         let queue = view.read(cx).dialog_queue().clone();
                         return queue.update(cx, |queue, cx| queue.reply(reply_id, reply, cx));
                     }
+                    TabCommand::AnswerInputs { job, launch } => {
+                        let player = view.read(cx);
+                        if player.script().jobs.input_job() != Some(job)
+                            || player.script().entry() != Some(&launch.entry)
+                        {
+                            return false;
+                        }
+                        view.update(cx, |view, cx| {
+                            view.start_script(launch, cx);
+                            view.close_inputs(cx);
+                        });
+                    }
                     TabCommand::Enqueue(entry, values) => {
                         view.update(cx, |view, cx| {
                             view.apply_queue_edit(cx, |queue| {
@@ -776,9 +856,6 @@ impl TabHandle {
                         None => view.update(cx, |view, cx| view.stop_script(cx)),
                     },
                     TabCommand::Login => return W::log_in(&view, cx),
-                    TabCommand::Replace(entry) => {
-                        view.update(cx, |view, cx| view.load_script(entry, true, cx))
-                    }
                     TabCommand::ReplaceWith(launch) => view.update(cx, |view, cx| {
                         view.script_event(JobEvent::Replace(launch), cx);
                         view.changed(cx);
@@ -824,15 +901,17 @@ impl TabHandle {
 
 pub(crate) struct TabObserver {
     mark: fn(&mut App),
+    activity: fn(&mut App),
     clients: HashMap<EntityId, [Subscription; 2]>,
     views: HashMap<EntityId, [Subscription; 3]>,
     _new_clients: Subscription,
 }
 
 impl TabObserver {
-    fn new<W: TabWindow>(mark: fn(&mut App), cx: &mut App) -> Self {
+    fn new<W: TabWindow>(mark: fn(&mut App), activity: fn(&mut App), cx: &mut App) -> Self {
         Self {
             mark,
+            activity,
             clients: HashMap::new(),
             views: HashMap::new(),
             _new_clients: cx.observe_new::<W>(move |_, _, cx| mark(cx)),
@@ -853,6 +932,7 @@ impl TabObserver {
 
     fn follow<W: TabWindow>(&mut self, state: &mut TabState, cx: &mut App) {
         let mark = self.mark;
+        let activity = self.activity;
         let mut clients = std::mem::take(&mut self.clients);
         let mut views = std::mem::take(&mut self.views);
         let mut subscriptions = Vec::new();
@@ -866,8 +946,9 @@ impl TabObserver {
                     let view = &session.view;
                     let player = view.read(cx);
                     state.loaded.extend(player.script().entry().cloned());
-                    let tab = TabSummary::read(player, setup.clone(), cx);
-                    let summary = linked.then(|| tab.status.clone());
+                    let mut tab = TabSummary::read(player, setup.clone(), cx);
+                    tab.account = linked;
+                    let summary = tab.account.as_ref().map(|_| tab.status.clone());
                     state.tabs.push(tab);
                     subscriptions.push(view.clone());
                     summary
@@ -898,7 +979,13 @@ impl TabObserver {
                             &view.read(cx).dialog_queue().clone(),
                             move |_, _: &DialogQueueChanged, cx| mark(cx),
                         ),
-                        cx.subscribe(&view, move |_, _: &TabSummaryChanged, cx| mark(cx)),
+                        cx.subscribe(
+                            &view,
+                            move |_, change: &TabSummaryChanged, cx| match change {
+                                TabSummaryChanged::Activity => activity(cx),
+                                TabSummaryChanged::State => mark(cx),
+                            },
+                        ),
                         cx.subscribe(&view, move |_, _: &PresenceChanged, cx| mark(cx)),
                     ]
                 }),
@@ -929,7 +1016,7 @@ impl TabRegistry {
             count: |_| 0,
             presences: Box::new(|_, _| {}),
             collect: |_, _, _| unreachable!(),
-            observe: |_, _| unreachable!(),
+            observe: |_, _, _| unreachable!(),
         });
     }
 }

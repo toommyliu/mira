@@ -1735,6 +1735,7 @@ impl Render for LoaderGrabber {
             .id("loader-grabber")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &CloseSession, window, _| window.remove_window()))
+            .on_action(cx.listener(Self::toggle_tab_menu))
             .when(has_tab, |root| {
                 root.on_action(Find::in_search(&self.search))
             })

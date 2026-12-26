@@ -505,7 +505,7 @@ fn unreadable_accounts_stay_untouched_and_their_setups_move_once_the_file_is_rep
         cx.update(|cx| {
             install_from(dir.path(), cx);
             assert!(AccountsStore::read(cx).open_error().is_some(), "{damaged}");
-            assert!(AccountsStore::create_setup(vec![], vec![], cx).is_err());
+            assert!(AccountsStore::save_setup(None, "Farm", |_| {}, cx).is_err());
         });
         assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
