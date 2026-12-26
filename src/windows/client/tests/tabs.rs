@@ -327,7 +327,6 @@ pub(super) fn init_tool_windows(cx: &mut gpui::TestAppContext) -> PathBuf {
             folder.join("packages"),
             folder.join("skua"),
             folder.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(folder.join("inputs.json"), cx);

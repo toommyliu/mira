@@ -94,7 +94,6 @@ fn snapshot_skua_inputs() {
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
-                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             let script = temp.join("skua/Scripts/Dailies/FreeDailyBoost.cs");
@@ -196,7 +195,6 @@ fn snapshot_options() {
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         let scripts = cx.new(|cx| {
@@ -1229,7 +1227,6 @@ fn snapshot_queue() {
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
-                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);

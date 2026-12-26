@@ -132,7 +132,6 @@ fn sources_window(temp: &Path) -> impl Fn(&mut Window, &mut App) -> Entity<Scrip
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::packages::packages(cx).update(cx, |packages, _| {
@@ -378,7 +377,6 @@ fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -467,7 +465,6 @@ fn the_library_loads_the_scripts_in_view_and_lets_go_of_far_ones(cx: &mut gpui::
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -547,7 +544,6 @@ fn search_covers_every_source_until_a_source_is_chosen(cx: &mut gpui::TestAppCon
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -631,7 +627,6 @@ fn a_long_source_name_leaves_room_for_its_problem_mark(cx: &mut gpui::TestAppCon
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
