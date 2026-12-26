@@ -220,7 +220,6 @@ pub(crate) struct PlayerLaunch {
     pub(crate) preferences: crate::settings::Player,
     pub(crate) storage: shared_objects::PlayerStorage,
     pub(crate) network: Arc<net::PlayerNetwork>,
-    pub(crate) exited: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
     pub(crate) outputs: async_channel::Sender<Output>,
     pub(crate) captured: PacketOutbox,
     pub(crate) stats: tokio::sync::watch::Sender<Option<stats::Report>>,
@@ -241,7 +240,10 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
-    pub(crate) fn spawn(launch: PlayerLaunch) -> std::io::Result<(Self, crate::worker::Worker)> {
+    pub(crate) fn spawn(
+        launch: PlayerLaunch,
+        exited: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
+    ) -> std::io::Result<(Self, crate::worker::Worker)> {
         let (tx, rx) = mpsc::channel();
         let inbox = Inbox {
             messages: tx,
@@ -252,34 +254,14 @@ impl Runtime {
         let worker_exit = exit.clone();
         let (running, active) = tokio::sync::watch::channel(());
         let writes = launch.storage.writes.clone();
-        let saving = writes.clone();
         let worker = crate::worker::Worker::spawn("mira-player", move || {
-            let _session = launch.span.entered();
-            let result = match futures::executor::block_on(launch.storage.open(active)) {
-                Ok(None) => Ok(Shutdown),
-                Err(error) => Err(error.into()),
-                Ok(Some(storage)) => run(PlayerLoop {
-                    preferences: launch.preferences,
-                    storage: Storage::new(storage, saving),
-                    network: launch.network,
-                    rx: &rx,
-                    exit: &worker_exit,
-                    inbox: outbox,
-                    outputs: launch.outputs,
-                    captured: launch.captured,
-                    stats: launch.stats,
-                    automation: launch.automation,
-                    extras: launch.extras,
-                    profiles: launch.profiles,
-                    armies: launch.armies,
-                    roster: launch.roster,
-                }),
-            };
+            let _session = launch.span.clone().entered();
+            let result = run(launch, active, &rx, &worker_exit, outbox);
             if let Err(error) = &result {
                 worker_exit.fail(error);
                 tracing::error!(%error, "player failed");
             }
-            let _ = launch.exited.send(result);
+            let _ = exited.send(result);
         })?;
         Ok((
             Self {
@@ -344,9 +326,7 @@ impl Runtime {
     }
 
     pub(crate) fn command(&self, command: Command) {
-        if !self.closing() {
-            self.inbox.post(Msg::Command(command));
-        }
+        self.inbox.post(Msg::Command(command));
     }
 
     pub(crate) fn set_full_screen(&self, full: bool) {
@@ -413,31 +393,17 @@ impl Drop for Runtime {
     }
 }
 
-struct PlayerLoop<'a> {
-    preferences: crate::settings::Player,
-    storage: Storage,
-    network: Arc<net::PlayerNetwork>,
-    rx: &'a mpsc::Receiver<Msg>,
-    exit: &'a PlayerExit,
+fn run(
+    launch: PlayerLaunch,
+    active: tokio::sync::watch::Receiver<()>,
+    rx: &mpsc::Receiver<Msg>,
+    exit: &PlayerExit,
     inbox: Inbox,
-    outputs: async_channel::Sender<Output>,
-    captured: PacketOutbox,
-    stats: tokio::sync::watch::Sender<Option<stats::Report>>,
-    automation: Automation,
-    extras: tokio::sync::watch::Receiver<extras::Presentation>,
-    profiles: tokio::sync::watch::Receiver<Arc<ProfileLibrary>>,
-    armies: Armies,
-    roster: Viewer,
-}
-
-fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
-    let PlayerLoop {
+) -> anyhow::Result<Shutdown> {
+    let PlayerLaunch {
         preferences,
         storage,
         network,
-        rx,
-        exit,
-        inbox,
         outputs,
         captured,
         stats,
@@ -446,20 +412,21 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
         profiles,
         armies,
         roster,
-    } = player_loop;
+        span: _,
+    } = launch;
+    let writes = storage.writes.clone();
+    let Some(folder) = futures::executor::block_on(storage.open(active))? else {
+        return Ok(Shutdown);
+    };
+    let storage = Storage::new(folder, writes);
     let mut pacing = pacing::Pacing::new(Instant::now());
-    let mut early = Vec::new();
     let mut full_screen = false;
     let (mut viewport, mut frames) = loop {
         match rx.recv()? {
             Msg::Resize(viewport, presented) => break (viewport, presented),
             Msg::View(ViewEvent::Visible(visible)) => pacing.visible = visible,
-            Msg::View(ViewEvent::Throttle(throttle)) => {
-                pacing.set_throttle(throttle, Instant::now())
-            }
             Msg::Stop => return Ok(Shutdown),
             Msg::FullScreen(full) => full_screen = full,
-            message @ Msg::SignIn { .. } => early.push(message),
             _ => {}
         }
     };
@@ -599,9 +566,6 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
     let mut retrying = false;
     let mut wait = Duration::ZERO;
     let mut effects = Vec::new();
-    for message in early {
-        inbox.post(message);
-    }
     let result = 'running: loop {
         let mut frame_shown_at = None;
         let mut resize = None;
@@ -896,7 +860,7 @@ fn install_background_tasks(
         },
     ));
     let world = game_settings::World::new(bridge.clone());
-    executor.spawn_local(game_settings::run(
+    let settings = game_settings::run(
         world.clone(),
         automation.watch_game_settings(),
         {
@@ -914,7 +878,12 @@ fn install_background_tasks(
             let automation = automation.clone();
             move |fps| automation.settle_frame_rate(fps)
         },
-    ));
+    );
+    let settings_ready = bridge.clone();
+    executor.spawn_local(async move {
+        settings_ready.ready().await;
+        settings.await
+    });
     let spammer_reports = automation.clone();
     let spammer_stops = automation.clone();
     executor.spawn_local(spammer::run(

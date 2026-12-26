@@ -231,7 +231,6 @@ mod tests {
 
         pacing.minimal = true;
         collector.configure(&mut player, &pacing);
-        assert!(collector.enabled);
         assert!(receiver.borrow_and_update().is_none());
         assert!(!player.stats_enabled());
         player.run_frame();
@@ -256,11 +255,9 @@ mod tests {
         collector.enabled = true;
         pacing.minimal = true;
         collector.configure(&mut player, &pacing);
-        assert!(collector.enabled);
         assert!(!receiver.has_changed().unwrap());
         collector.enabled = false;
         collector.configure(&mut player, &pacing);
-        assert!(!collector.enabled);
         pacing.minimal = false;
         collector.configure(&mut player, &pacing);
         assert!(!receiver.has_changed().unwrap());

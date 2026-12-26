@@ -219,11 +219,10 @@ impl PlayerView {
         let span = tracing::error_span!("session", id = SESSIONS.fetch_add(1, Ordering::Relaxed));
         let preferences = crate::settings::player(cx);
         let folder = storage.folder.clone();
-        let (session, worker) = Runtime::spawn(PlayerLaunch {
+        let launch = PlayerLaunch {
             preferences,
             storage,
             network,
-            exited: exit,
             outputs: outputs_tx,
             captured: captured_tx,
             stats: stats_tx,
@@ -233,7 +232,8 @@ impl PlayerView {
             armies,
             roster: seat.viewer(),
             span: span.clone(),
-        })?;
+        };
+        let (session, worker) = Runtime::spawn(launch, exit)?;
         TabRegistry::track(
             worker,
             (),
