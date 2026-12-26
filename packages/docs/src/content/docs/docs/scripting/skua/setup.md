@@ -19,12 +19,42 @@ This installs the [Skua branch of auqw/Scripts](https://github.com/auqw/Scripts/
 [UltrasLW](https://github.com/l0newolf12/UltrasLW) is a separate collection of army scripts for ultra bosses and dungeons. Its scripts use CoreBots from the Skua package, so install Skua first.
 
 1. In **Scripts**, click **Install package**.
-2. Under **Recommended**, click **Install** beside **UltrasLW**, or paste `github.com/l0newolf12/UltrasLW` into **GitHub link**.
+2. Under **Recommended**, click **Install** beside **UltrasLW**.
 
 Mira installs it into `~/Mira/skua/UltrasLW` and updates it separately from Skua. If you uninstall Skua, the UltrasLW scripts stay hidden until you install Skua again.
 
-## Run your own scripts
+## Write your own scripts
 
-Save `.cs` files containing `ScriptMain(` in `~/Mira/scripts` or add their folder in **Scripts**. Relative includes resolve from the nearest parent folder containing `CoreBots.cs`, falling back to `~/Mira/skua/Scripts`.
+Save scripts in `~/Mira/scripts`, or add another folder in **Scripts**. Mira lists any `.cs` file that contains `ScriptMain(`.
 
-Scripts that use `~/Mira/skua/Scripts` can include UltrasLW files with paths like `Scripts/UltrasLW/CoreLoneWolf.cs`. These paths use the installed package before a copy in `~/Mira/skua/Scripts/UltrasLW`. A script that you run from the copy uses the files beside it.
+Add a `//cs_include` line for each Skua file you use:
+
+```csharp
+//cs_include Scripts/CoreBots.cs
+//cs_include Scripts/CoreAdvanced.cs
+//cs_include Scripts/Nation/CoreNation.cs
+//cs_include UltrasLW/CoreLoneWolf.cs
+//cs_include /Users/you/Mira/scripts/MyHelpers.cs
+
+public class FarmEssences
+{
+    private CoreBots Core => CoreBots.Instance;
+    private CoreAdvanced Adv = new();
+    private CoreNation Nation = new();
+    private CoreLoneWolf LoneWolf = new();
+
+    public void ScriptMain(IScriptInterface bot)
+    {
+        Core.SetOptions();
+        LoneWolf.SetAntiLag();
+
+        Adv.GearStore();
+        Nation.EssenceofNulgath(20);
+        Adv.GearStore(true);
+
+        Core.SetOptions(false);
+    }
+}
+```
+
+`Scripts/` and `UltrasLW/` are folders in `~/Mira/skua`. For your own files, use an absolute path. If your script is inside another folder with its own `CoreBots.cs`, Mira looks for both in that folder instead.
