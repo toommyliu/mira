@@ -63,13 +63,15 @@ pub(crate) fn recommended(resources: &Path, store: &PackageStore) -> Vec<Recomme
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::packages::{
-        Kind,
-        archive::tests::scratch,
-        store::{
-            Receipt,
-            tests::{Bin, receipt, stage_files},
+    use crate::{
+        packages::{
+            Kind,
+            store::{
+                Receipt,
+                tests::{Bin, receipt, stage_files},
+            },
         },
+        test_support::scratch,
     };
 
     fn bundle(root: &Path) -> PathBuf {
@@ -83,9 +85,7 @@ mod tests {
             ("weekly/package.json", r#"{"name":"Weekly","mira":{}}"#),
             ("weekly/scripts/boss.ts", "boss"),
         ] {
-            let path = resources.join(FOLDER).join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
+            crate::test_support::write(&resources.join(FOLDER).join(file), text);
         }
         resources
     }

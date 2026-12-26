@@ -19,7 +19,6 @@ const DRAG: Pixels = px(6.0);
 pub struct Switch {
     id: ElementId,
     on: bool,
-    small: bool,
     label: SharedString,
     description: Option<SharedString>,
     show_label: bool,
@@ -35,7 +34,6 @@ impl Switch {
         Self {
             id: id.into(),
             on,
-            small: false,
             label: label.into(),
             description: None,
             show_label: true,
@@ -49,11 +47,6 @@ impl Switch {
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
-        self
-    }
-
-    pub fn small(mut self) -> Self {
-        self.small = true;
         self
     }
 
@@ -113,9 +106,9 @@ impl RenderOnce for Switch {
             })
             .read(cx)
             .clone();
-        let control = track(self.small, t, &theme)
+        let control = track(false, t, &theme)
             .id("track")
-            .mt(px((20.0 - if self.small { 14.0 } else { TRACK_H }) / 2.0))
+            .mt(px((20.0 - TRACK_H) / 2.0))
             .when(ring, |control| {
                 control.border_color(theme.ring).child(theme.ring_around(
                     theme.ring,

@@ -139,7 +139,6 @@ public class World
       return at;
     }
 
-    /** Reports whether AQW has finished initializing the requested cell. */
     [BridgeExport]
     public static function isCellReady(cell:String, pad:String = null):Boolean
     {
@@ -205,7 +204,6 @@ public class World
     }
 
     [BridgeExport]
-    [BridgeTsReturnType("number[]")]
     public static function getAvailableMonsterMapIds():Array
     {
       var game:Object = Main.Game;
@@ -418,7 +416,6 @@ public class World
     }
 
 
-    [BridgeTsParamType("selector: FlashTypes.MonsterSelector")]
     [BridgeExport]
     public static function getMonster(selector:Object):Object
     {

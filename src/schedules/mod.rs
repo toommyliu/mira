@@ -70,8 +70,10 @@ pub(crate) enum ScheduleError {
         "Mira can't read schedules.json, so it can't change schedules. Check the file's permissions, then try again."
     )]
     Unread,
-    #[error("Couldn't back up unreadable schedules: {0}")]
-    Backup(io::Error),
+    #[error(
+        "Mira couldn't back up the schedules it can't read, so nothing was saved. Check disk space and permissions."
+    )]
+    Backup(#[source] io::Error),
     #[error("{0}")]
     Write(#[from] io::Error),
 }
@@ -320,7 +322,9 @@ impl ScheduleStore {
                 return Ok(SaveOutcome::ChangedOutside);
             }
             if self.left_out {
-                let backup = data_file::copy_aside(&self.path).map_err(ScheduleError::Backup)?;
+                let backup = data_file::copy_aside(&self.path)
+                    .inspect_err(|error| tracing::error!(%error, "couldn't back up the schedules"))
+                    .map_err(ScheduleError::Backup)?;
                 tracing::warn!(backup = %backup.display(), "kept a copy of the schedules that couldn't be read");
                 self.left_out = false;
             }
@@ -431,13 +435,16 @@ fn ready(cx: &mut App) -> Result<bool, ScheduleError> {
     if store.read_error.is_none() && !changed {
         return Ok(false);
     }
-    let store = reopened(store.path.clone(), (scheduler.now)());
-    let scheduler = cx.global_mut::<ScheduleDriver>();
-    scheduler.store = store;
+    reload(cx.global_mut::<ScheduleDriver>())?;
+    Ok(true)
+}
+
+fn reload(scheduler: &mut ScheduleDriver) -> Result<(), ScheduleError> {
+    scheduler.store = reopened(scheduler.store.path.clone(), (scheduler.now)());
     scheduler.retry = None;
     scheduler.store.ensure_readable()?;
     let _ = scheduler.wake.try_send(());
-    Ok(true)
+    Ok(())
 }
 
 fn reopened(path: PathBuf, now: DateTime<Utc>) -> ScheduleStore {
@@ -454,8 +461,9 @@ fn persist_once(cx: &mut App) -> Result<SaveOutcome, ScheduleError> {
     let scheduler = cx.global_mut::<ScheduleDriver>();
     let error = match scheduler.store.save() {
         Ok(outcome) => {
-            if outcome == SaveOutcome::Saved {
-                scheduler.retry = None;
+            match outcome {
+                SaveOutcome::Saved => scheduler.retry = None,
+                SaveOutcome::ChangedOutside => reload(scheduler)?,
             }
             return Ok(outcome);
         }
@@ -503,7 +511,7 @@ impl ScheduleDriver {
     }
 
     fn retry_save(&mut self, error: &ScheduleError, cx: &App) {
-        let warning = format!("Schedule changes are active but unsaved. {error}. Mira will retry. Quitting now will discard the changes.").into();
+        let warning = "Mira couldn't save the schedules. Check disk space and permissions. Your changes are lost if you quit before Mira saves them.".into();
         if let Some(retry) = &mut self.retry {
             retry.warning = warning;
             return;
@@ -669,7 +677,8 @@ pub(crate) struct Planned {
     pub(crate) next: Option<NextRun>,
 }
 
-pub(crate) const RECOVERY_WARNING: &str = "Overdue runs may immediately replace active work.";
+const MISSED_RUNS: &str =
+    "Once it's fixed, missed runs start right away and stop whatever their accounts are running.";
 
 pub(crate) fn paused_by(cx: &App) -> Option<&script_inputs::RecoveryProblem> {
     let problem = cx
@@ -680,6 +689,16 @@ pub(crate) fn paused_by(cx: &App) -> Option<&script_inputs::RecoveryProblem> {
         .schedules
         .is_empty())
     .then_some(problem)
+}
+
+pub(crate) fn missed_runs(cx: &App) -> Option<&'static str> {
+    paused_by(cx)?;
+    let schedules = &cx.global::<ScheduleDriver>().store.schedules;
+    schedules
+        .keys()
+        .filter_map(|setup| planned(*setup, cx)?.next)
+        .any(|next| next == NextRun::Overdue)
+        .then_some(MISSED_RUNS)
 }
 
 pub(crate) fn planned(setup: SetupId, cx: &App) -> Option<Planned> {
@@ -730,7 +749,7 @@ pub(crate) fn try_save_checked(
         .schedules
         .get(&setup)
         .and_then(|schedule| schedule.last);
-    let previous = scheduler.store.schedules.insert(
+    scheduler.store.schedules.insert(
         setup,
         Schedule {
             trigger,
@@ -739,20 +758,7 @@ pub(crate) fn try_save_checked(
         },
     );
     let _ = scheduler.wake.try_send(());
-    if persist_once(cx)? == SaveOutcome::Saved {
-        return Ok(true);
-    }
-    let schedules = &mut cx.global_mut::<ScheduleDriver>().store.schedules;
-    match previous {
-        Some(schedule) => {
-            schedules.insert(setup, schedule);
-        }
-        None => {
-            schedules.remove(&setup);
-        }
-    }
-    let _ = ready(cx);
-    Ok(false)
+    Ok(persist_once(cx)? == SaveOutcome::Saved)
 }
 
 #[cfg(test)]
@@ -806,8 +812,24 @@ pub(crate) fn default_start(cx: &App) -> NaiveTime {
     start_after_refresh(refresh_time(cx))
 }
 
+pub(crate) fn until_next_refresh(cx: &App) -> Option<Duration> {
+    let now = now(cx);
+    let next = next_ny_midnight_after(now)?;
+    Some(
+        (next - now)
+            .to_std()
+            .unwrap_or_default()
+            .max(Duration::from_secs(1))
+            .min(LONGEST_WAIT),
+    )
+}
+
 fn start_after_refresh(refresh: NaiveTime) -> NaiveTime {
     refresh + TimeDelta::minutes(5)
+}
+
+pub(crate) fn zone() -> Option<&'static str> {
+    system_zone().map(|zone| zone.name())
 }
 
 pub(crate) fn now(cx: &App) -> DateTime<Utc> {
@@ -837,14 +859,7 @@ const LONGEST_WAIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 fn persist_converted(cx: &mut App) {
     NSTimeZone::resetSystemTimeZone();
-    if ready(cx).is_err() {
-        return;
-    }
-    if cx.global::<ScheduleDriver>().store.converted
-        && matches!(persist_once(cx), Ok(SaveOutcome::ChangedOutside))
-    {
-        persist_converted(cx);
-    }
+    let _ = edit(cx, |cx| Ok(cx.global::<ScheduleDriver>().store.converted));
 }
 
 fn evaluate(
@@ -866,26 +881,30 @@ struct Evaluated {
 fn take_due(cx: &mut App) -> Option<Evaluated> {
     NSTimeZone::resetSystemTimeZone();
     ready(cx).ok()?;
-    let scheduler = cx.global_mut::<ScheduleDriver>();
-    let now = (scheduler.now)();
-    let incomplete = scheduler.store.incomplete;
-    let schedules = &mut scheduler.store.schedules;
-    let step = match system_zone() {
-        Some(zone) => schedule::step(schedules, now, &zone),
-        None => schedule::step(schedules, now, &Local),
-    };
-    if (step.changed || scheduler.store.converted)
-        && matches!(persist_once(cx), Ok(SaveOutcome::ChangedOutside))
-    {
-        return take_due(cx);
+    loop {
+        let scheduler = cx.global_mut::<ScheduleDriver>();
+        let now = (scheduler.now)();
+        let incomplete = scheduler.store.incomplete;
+        let schedules = &mut scheduler.store.schedules;
+        let step = match system_zone() {
+            Some(zone) => schedule::step(schedules, now, &zone),
+            None => schedule::step(schedules, now, &Local),
+        };
+        if step.changed || scheduler.store.converted {
+            match persist_once(cx) {
+                Ok(SaveOutcome::ChangedOutside) => continue,
+                Err(error) if !error.retries() => return None,
+                _ => {}
+            }
+        }
+        return Some(Evaluated {
+            due: step.due,
+            incomplete,
+            wait: step
+                .wake
+                .map(|at| (at - now).to_std().unwrap_or_default().min(LONGEST_WAIT)),
+        });
     }
-    Some(Evaluated {
-        due: step.due,
-        incomplete,
-        wait: step
-            .wake
-            .map(|at| (at - now).to_std().unwrap_or_default().min(LONGEST_WAIT)),
-    })
 }
 
 impl Evaluated {

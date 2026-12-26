@@ -131,7 +131,7 @@ impl BusyMembers {
 }
 
 pub(crate) fn at_step(step: Option<String>, message: &str) -> String {
-    step.map_or_else(|| message.to_owned(), |step| format!("{step} — {message}"))
+    step.map_or_else(|| message.to_owned(), |step| format!("{step}: {message}"))
 }
 
 pub(crate) enum Check {
@@ -188,24 +188,8 @@ impl Definitions {
             .iter()
             .enumerate()
             .map(|(index, step)| {
-                let place = || {
-                    let name = script_catalog::name(&step.script, cx);
-                    if setup.queue.len() > 1 {
-                        format!("Step {} · {name}", index + 1)
-                    } else {
-                        name.to_string()
-                    }
-                };
-                self.resolve_step(step, &check, &mut inputs, place, cx)
-                    .map_err(|unstarted| match unstarted {
-                        Unstarted::DotnetUnavailable { failure, .. } => {
-                            Unstarted::DotnetUnavailable {
-                                failure,
-                                step: (setup.queue.len() > 1).then(place),
-                            }
-                        }
-                        other => other,
-                    })
+                let number = (setup.queue.len() > 1).then_some(index + 1);
+                self.resolve_step(step, &check, &mut inputs, number, cx)
             })
             .collect()
     }
@@ -215,21 +199,25 @@ impl Definitions {
         step: &'a Step,
         check: &Check,
         read: &mut HashMap<&'a Path, Option<&'a ScriptInputs>>,
-        place: impl Fn() -> String,
+        number: Option<usize>,
         cx: &'a App,
     ) -> Result<ResolvedStep, Unstarted> {
+        let numbered =
+            || number.map(|n| format!("Step {n} · {}", script_catalog::name(&step.script, cx)));
+        let place =
+            || numbered().unwrap_or_else(|| script_catalog::name(&step.script, cx).to_string());
         let detail = |message: &str| at_step(Some(place()), message);
         let definition = match self.0.get(&step.script) {
             Some(Ok(definition)) => definition,
             Some(Err(InputError::DotnetUnavailable(failure))) => {
                 return Err(Unstarted::DotnetUnavailable {
                     failure: failure.clone(),
-                    step: None,
+                    step: numbered(),
                 });
             }
             Some(Err(InputError::Script(..))) | None => {
                 return Err(Unstarted::ScriptBroken(detail(
-                    "Check the script for errors in Scripts.",
+                    "Mira couldn't read the script. Check it in Scripts.",
                 )));
             }
         };
@@ -238,29 +226,33 @@ impl Definitions {
             .or_insert_with(|| script_inputs::for_launch(&step.script, cx))
             .ok_or_else(|| {
                 Unstarted::InputsUnreadable(detail(
-                    "Saved inputs couldn’t be read. Open Scripts to recover them.",
+                    "Mira can't open your saved script inputs. Open Scripts to fix this.",
                 ))
             })?;
-        let (label, values) = match step.preset {
+        let (preset, values) = match step.preset {
             Some(id) => {
                 let preset = inputs.preset(id).ok_or_else(|| {
-                    Unstarted::NeedsInputs(detail("Preset missing. Choose another preset."))
+                    Unstarted::NeedsInputs(detail("Missing preset. Choose another."))
                 })?;
-                (preset.name.as_str(), &preset.values)
+                (Some(preset.name.as_str()), &preset.values)
             }
-            None => ("Current inputs", &inputs.current),
+            None => (None, &inputs.current),
         };
         let unread_options = matches!(check, Check::Schedule) && is_skua_script(&step.script);
-        let values = match definition {
-            Some(definition) => definition.resolve(values).map_err(|problems| {
-                Unstarted::NeedsInputs(detail(&script_inputs::describe(label, &problems)))
+        let values = match (definition, preset) {
+            (Some(definition), _) => definition.resolve(values).map_err(|problems| {
+                let place = match preset {
+                    Some(preset) => format!("{} · {preset}", place()),
+                    None => place(),
+                };
+                Unstarted::NeedsInputs(script_inputs::describe(&place, &problems))
             })?,
-            None if step.preset.is_some() && !unread_options => {
+            (None, Some(preset)) if !unread_options => {
                 return Err(Unstarted::NeedsInputs(detail(&format!(
-                    "“{label}” needs a script with inputs."
+                    "This script has no inputs, so it can't use {preset}. Choose \"No preset\"."
                 ))));
             }
-            None => values.clone(),
+            (None, _) => values.clone(),
         };
         Ok(ResolvedStep {
             script: step.script.clone(),

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{
     runtime::{Builder, Handle, Runtime},
-    sync::Semaphore,
+    sync::Mutex,
 };
 
 use super::reply::Answer;
@@ -62,13 +62,8 @@ pub(crate) enum Request {
     Remove { path: String },
 }
 
-pub(crate) struct Queue(Arc<Semaphore>);
-
-impl Default for Queue {
-    fn default() -> Self {
-        Self(Arc::new(Semaphore::new(1)))
-    }
-}
+#[derive(Default)]
+pub(crate) struct Queue(Arc<Mutex<()>>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -168,7 +163,7 @@ pub(super) async fn serve(queue: &Queue, request: Request) -> Value {
 }
 
 async fn serve_in(workers: &Handle, root: PathBuf, queue: &Queue, request: Request) -> Value {
-    let turn = queue.0.clone().acquire_owned().await;
+    let turn = queue.0.clone().lock_owned().await;
     workers
         .spawn_blocking(move || {
             let _turn = turn;
@@ -442,20 +437,15 @@ mod tests {
 
     use super::*;
 
-    struct Folder(PathBuf);
+    struct Folder(tempfile::TempDir);
 
     impl Folder {
         fn new() -> Self {
-            let mut random = [0; 8];
-            getrandom::getrandom(&mut random).unwrap();
-            let root =
-                std::env::temp_dir().join(format!("mira-data-{:x}", u64::from_ne_bytes(random)));
-            fs::create_dir_all(&root).unwrap();
-            Self(fs::canonicalize(root).unwrap())
+            Self(tempfile::tempdir().unwrap())
         }
 
         fn data(&self) -> PathBuf {
-            self.0.join("data")
+            self.0.path().join("data")
         }
 
         fn pipe(&self) -> PathBuf {
@@ -495,12 +485,6 @@ mod tests {
             let reply = self.run(request);
             assert_eq!(reply["ok"], false, "{reply}");
             reply["reason"].clone()
-        }
-    }
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -648,7 +632,7 @@ mod tests {
     #[test]
     fn paths_that_leave_the_data_folder_are_refused() {
         let folder = Folder::new();
-        fs::write(folder.0.join("secret.txt"), "token").unwrap();
+        fs::write(folder.0.path().join("secret.txt"), "token").unwrap();
         let long = "a/".repeat(MAX_PATH_BYTES / 2) + "a";
         let long_name = format!("{}/save.json", "a".repeat(MAX_NAME_BYTES + 1));
         for path in [
@@ -678,7 +662,7 @@ mod tests {
             }
         }
         assert_eq!(
-            fs::read_to_string(folder.0.join("secret.txt")).unwrap(),
+            fs::read_to_string(folder.0.path().join("secret.txt")).unwrap(),
             "token"
         );
         assert!(!folder.data().exists());
@@ -802,7 +786,7 @@ mod tests {
     #[test]
     fn a_link_placed_in_the_data_folder_is_followed() {
         let folder = Folder::new();
-        let outside = folder.0.join("synced");
+        let outside = folder.0.path().join("synced");
         fs::create_dir_all(outside.join("logs")).unwrap();
         fs::write(outside.join("save.json"), "old").unwrap();
         fs::create_dir_all(folder.data()).unwrap();

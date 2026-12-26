@@ -2,10 +2,7 @@ use std::time::Instant;
 
 use gpui::{App, Context, EventEmitter, SharedString};
 
-use super::{
-    Loading, PlayerView,
-    account_card::{self, Glance},
-};
+use super::{Loading, PlayerView, glance::Glance};
 use crate::{
     accounts::{Account, AccountId},
     automation::sign_in::ConnectionStatus,
@@ -14,7 +11,7 @@ use crate::{
         roster::{PlayerPlace, PlayerPresence},
     },
     tabs::{
-        jobs::{Queue, ScriptSummary},
+        jobs::Queue,
         presence::{
             Character, Login, Place, PlayerIdentified, PresenceChanged, ScriptState, Summary,
             TabSummaryChanged,
@@ -73,7 +70,7 @@ impl PlayerView {
     }
 
     fn link(&mut self, account: &Account) {
-        if self.linked_account() != Some(account.id()) {
+        if self.account_id() != Some(account.id()) {
             self.span
                 .in_scope(|| tracing::trace!(account = %account.username, "linked an account"));
         }
@@ -133,10 +130,6 @@ impl PlayerView {
         self.changed(cx);
     }
 
-    pub(super) fn linked_account(&self) -> Option<AccountId> {
-        self.account.as_ref().map(Link::id)
-    }
-
     pub(super) fn login_status(&self) -> Result<Option<&ConnectionStatus>, &str> {
         if let Some(error) = self.session.exit.failure() {
             return Err(error);
@@ -190,25 +183,15 @@ impl PlayerView {
         let left = self.script.status().left.clone()?;
         Some(ScriptState {
             name: script_catalog::name(&left.entry, cx),
-            shown: ScriptSummary {
-                since: left.since.or_else(|| Some(Instant::now())),
-                ..left
-            },
+            shown: left.ended_by(Instant::now()),
         })
     }
 
     pub(super) fn glance(&self, now: Instant, cx: &App) -> Glance {
         let asking = self.dialog_queue().read(cx).active();
         let question = asking.as_ref().map(|dialog| dialog.request.message());
-        account_card::glance(
-            &super::redacted::summary(self.summary(cx), cx),
-            question,
-            now,
-        )
-    }
-
-    pub(super) fn character(&self) -> Option<&str> {
-        self.bar.character()
+        let summary = super::redacted::summary(self.summary(cx), cx);
+        Glance::open(&summary, question, now)
     }
 
     pub(super) fn username(&self) -> Option<&str> {
@@ -292,7 +275,7 @@ impl TabPlayer for PlayerView {
 
     fn title(&self) -> SharedString {
         self.account_name()
-            .or_else(|| self.character())
+            .or_else(|| self.bar.character())
             .map_or_else(|| "New tab".into(), |title| title.to_owned().into())
     }
 

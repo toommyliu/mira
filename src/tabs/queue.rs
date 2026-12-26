@@ -1,13 +1,16 @@
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
 use super::jobs::ScriptPhase;
 use crate::{script_inputs::Values, scripting::Outcome};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 pub(crate) struct QueuedJobId(u64);
 
 impl QueuedJobId {
@@ -21,7 +24,7 @@ impl QueuedJobId {
 pub(crate) struct QueuedJob {
     pub(crate) id: QueuedJobId,
     pub(crate) script: PathBuf,
-    pub(crate) values: Option<Values>,
+    pub(crate) values: Option<Arc<Values>>,
     pub(crate) state: QueueState,
 }
 

@@ -1,24 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Nullable>annotations</Nullable>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-    <NoWarn>$(NoWarn);CS0108;CS0618;CS1998;CS4014</NoWarn>
-    <WeaverConfiguration>
-      <Weavers>
-        <Caseless />
-      </Weavers>
-    </WeaverConfiguration>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Mira.Skua.Bot" />
-    <Compile Include="Flash.cs" />
-    <Compile Include="Option.cs" />
-    <Compile Include="InputDialogViewModel.cs" />
-    <Compile Include="ScriptMessages.cs" />
-    <Compile Include="ItemMessages.cs" />
-    <Compile Include="RotationStep.cs" />
-    <Compile Include="AdvancedSkillProvider.cs" />
-    <PackageReference Include="Caseless.Fody" Version="1.9.1" PrivateAssets="all" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
     <ProjectReference Include="../Interfaces/Skua.Core.Interfaces.csproj" />
   </ItemGroup>

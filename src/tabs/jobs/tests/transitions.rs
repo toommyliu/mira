@@ -148,6 +148,50 @@ fn a_tab_set_to_start_and_stop_safely_retreats_around_a_run() {
 }
 
 #[test]
+fn the_walk_after_a_run_still_counts_from_when_the_run_began() {
+    let mut tab = Scene::online("main");
+    tab.tab.safe = true;
+    tab.run("hunt.ts");
+    tab.arrive();
+    let began = tab.tab.now;
+    assert_eq!(tab.since(), Some(began));
+
+    tab.tab.now += Duration::from_secs(14 * 60);
+    tab.end(Outcome::Completed);
+    let ended = tab.tab.now;
+    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Stopping)));
+    assert_eq!(tab.since(), Some(began));
+
+    tab.arrive();
+    assert_eq!(tab.since(), Some(ended));
+}
+
+#[test]
+fn the_walk_before_closing_a_tab_that_runs_nothing_has_no_run_to_time() {
+    let mut finished = Scene::online("main");
+    finished.tab.safe = true;
+    finished.run("hunt.ts");
+    finished.arrive();
+    finished.end(Outcome::Completed);
+    finished.arrive();
+    finished.tab.now += Duration::from_secs(2 * 3600);
+
+    let mut relogging = Scene::online("main");
+    relogging.tab.safe = true;
+    relogging.run("hunt.ts");
+    relogging.arrive();
+    relogging.watchdog(WatchdogAction::Relogin);
+    relogging.end(Outcome::Stopped);
+    assert_eq!(relogging.shows(), Some(("hunt.ts", ScriptPhase::Held)));
+
+    for mut tab in [finished, relogging] {
+        tab.send(JobEvent::Close);
+        assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Stopping)));
+        assert_eq!(tab.since(), None);
+    }
+}
+
+#[test]
 fn closing_a_queue_waits_for_the_run_then_for_one_retreat() {
     let mut tab = Scene::online("main");
     tab.tab.safe = true;
@@ -367,6 +411,7 @@ fn a_run_that_ended_has_settled_before_the_walk_after_it_arrives() {
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Stopping)));
     let completed = tab.jobs.status.shown.clone().map(|walking| ScriptSummary {
         phase: ScriptPhase::Finished,
+        since: Some(tab.tab.now),
         ..walking
     });
     assert_eq!(tab.jobs.status.left, completed);
@@ -666,4 +711,19 @@ fn replacement_keeps_its_inputs_while_the_previous_run_stops() {
     tab.end(Outcome::Stopped);
     assert_eq!(tab.launches[1].entry, Path::new("next.ts"));
     assert_eq!(tab.launches[1].inputs, Supplied::Values(kills(17)));
+}
+
+#[test]
+fn the_queue_plays_on_after_a_replacement_answers_the_question() {
+    for (replacement, then) in [("hunt.ts", "running"), ("boss.ts", "waiting")] {
+        let mut tab = Scene::online("main");
+        tab.send(load("hunt.ts", true));
+        tab.answer_check(None);
+        tab.queue(&["later.ts"]);
+        tab.send(JobEvent::Replace(launch(replacement)));
+        assert!(tab.done.contains(&Effect::Unask));
+        assert_eq!(tab.shows(), Some((replacement, ScriptPhase::Running)));
+        tab.end(Outcome::Completed);
+        assert_eq!(tab.rows(), [format!("later.ts {then}")], "{replacement}");
+    }
 }

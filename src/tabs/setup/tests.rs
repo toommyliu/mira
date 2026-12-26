@@ -126,11 +126,11 @@ fn a_refused_start_names_the_step_that_failed(cx: &mut TestAppContext) {
         };
         assert_eq!(
             resolve(vec![missing.clone()], cx),
-            "boss.ts — Preset missing. Choose another preset."
+            "boss.ts: Missing preset. Choose another."
         );
         assert_eq!(
             resolve(vec![Step::of("/s/hunt.ts"), missing], cx),
-            "Step 2 · boss.ts — Preset missing. Choose another preset."
+            "Step 2 · boss.ts: Missing preset. Choose another."
         );
         let unset = resolve(
             vec![
@@ -140,7 +140,7 @@ fn a_refused_start_names_the_step_that_failed(cx: &mut TestAppContext) {
             ],
             cx,
         );
-        assert!(unset.starts_with("Step 3 · farm.ts — "), "{unset}");
+        assert!(unset.starts_with("Step 3 · farm.ts"), "{unset}");
         assert!(unset.contains("Kills"), "{unset}");
 
         let broken = setup(&["main"], vec![Step::of("/s/hunt.ts")]);
@@ -151,7 +151,7 @@ fn a_refused_start_names_the_step_that_failed(cx: &mut TestAppContext) {
         );
         assert_eq!(
             refusal(definitions.resolve(&broken, Check::Start, cx)),
-            "hunt.ts — Check the script for errors in Scripts."
+            "hunt.ts: Mira couldn't read the script. Check it in Scripts."
         );
         let empty = setup(&["main"], Vec::new());
         assert!(matches!(
@@ -192,14 +192,7 @@ fn send(
 
 fn install(cx: &mut App) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let accounts = ["main", "alt1", "alt2", "other"].map(|username| {
-        serde_json::json!({ "name": username, "username": username, "password": "saved" })
-    });
-    std::fs::write(
-        dir.path().join("accounts.json"),
-        serde_json::json!({ "accounts": accounts }).to_string(),
-    )
-    .unwrap();
+    crate::accounts::write_accounts(dir.path(), &["main", "alt1", "alt2", "other"]);
     crate::accounts::install_from(dir.path(), cx);
     cx.set_global(Sent::default());
     TabRegistry::bind_commands(
