@@ -139,7 +139,7 @@ impl Client {
         let client = cx.weak_entity();
         let owner = window.window_handle().window_id();
         self.resizing = Some(Resize::Dragging {
-            before: self.sidebar,
+            before: self.wanted().sidebar,
             grab: event.position.x - self.sidebar.shown_width(window, cx.theme()),
             _escape: cx.intercept_keystrokes(move |event, window, cx| {
                 if window.window_handle().window_id() != owner || event.keystroke.key != "escape" {
@@ -177,9 +177,16 @@ impl Client {
             before.resized(to, window, cx.theme())
         };
         if next != self.sidebar {
-            self.sidebar = next;
-            cx.notify();
+            self.preview_sidebar(next, cx);
         }
+    }
+
+    fn preview_sidebar(&mut self, sidebar: Sidebar, cx: &mut Context<Self>) {
+        self.sidebar = sidebar;
+        if let Some(change) = &mut self.transition {
+            change.to.sidebar = sidebar;
+        }
+        cx.notify();
     }
 
     fn drop_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -198,9 +205,8 @@ impl Client {
         let Some(Resize::Dragging { before, .. }) = self.resizing else {
             return false;
         };
-        self.sidebar = before;
         self.resizing = Some(Resize::Settled);
-        cx.notify();
+        self.preview_sidebar(before, cx);
         true
     }
 

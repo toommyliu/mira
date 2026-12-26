@@ -230,6 +230,44 @@ fn a_sidebar_drag_resizes_the_players_once_and_never_reaches_the_game(
 }
 
 #[gpui::test]
+fn a_tab_switch_finishing_during_a_drag_keeps_the_sidebar_under_the_pointer(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ruffle::{Msg, Surface};
+    for stalled in [false, true] {
+        let (client, cx) = with_sidebar(cx);
+        let [(_, first), (_, second)] = super::grid::players(&client, Layout::Single, 0, cx);
+        let (slot, initial) = next_frame_request(&first);
+        initial.try_send(Surface::new(slot)).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| client.update(cx, |client, cx| client.select(1, window, cx)));
+        let (slot, incoming) = next_frame_request(&second);
+
+        press(208., 1, cx);
+        assert_eq!(drag(&client, [260., 300.], cx), [260., 300.]);
+        if stalled {
+            cx.executor().advance_clock(FRAME_TIMEOUT);
+        } else {
+            incoming.try_send(Surface::new(slot)).unwrap();
+        }
+        cx.run_until_parked();
+        assert_eq!(client.read_with(cx, |client, _| client.active), 1);
+        assert_eq!(shown(&client, cx), 300.);
+        assert_eq!(saved(cx), (true, 208.));
+        assert!(!second.try_iter().any(|msg| matches!(msg, Msg::Resize(..))));
+
+        release(300., cx);
+        assert_eq!(saved(cx), (true, 300.));
+        let (resized, _) = next_frame_request(&second);
+        assert_eq!(
+            f64::from(resized.width()) / resized.scale(),
+            f64::from(LARGE.width) - 300.
+        );
+        assert!(!second.try_iter().any(|msg| matches!(msg, Msg::Resize(..))));
+    }
+}
+
+#[gpui::test]
 fn releasing_the_sidebar_edge_before_the_next_frame_still_drops_it(cx: &mut gpui::TestAppContext) {
     use crate::ruffle::Msg;
     let (client, cx) = with_sidebar(cx);

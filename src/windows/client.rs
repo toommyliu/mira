@@ -1285,7 +1285,12 @@ impl Client {
         }));
     }
 
-    fn prepare_change(&self, to: Arrangement, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn prepare_change(&self, mut to: Arrangement, window: &Window, cx: &mut Context<Self>) -> bool {
+        // The sidebar follows the pointer, but a pending switch can finish
+        // at its original size. Resize the games once on release.
+        if let Some(Resize::Dragging { before, .. }) = self.resizing {
+            to.sidebar = before;
+        }
         let mut ready = true;
         for (index, area) in self.slots(to, window, cx) {
             let request = FrameRequest::Pending {
