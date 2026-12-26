@@ -654,16 +654,6 @@ pub(crate) async fn jump(
     pad: Option<&str>,
     auto_correct: bool,
 ) -> Result<bool, BridgeError> {
-    jump_to_cell(loader, cell, pad, auto_correct, false).await
-}
-
-pub(crate) async fn jump_to_cell(
-    loader: &impl Loader,
-    cell: &str,
-    pad: Option<&str>,
-    auto_correct: bool,
-    client_only: bool,
-) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -671,6 +661,37 @@ pub(crate) async fn jump_to_cell(
     let Some(cell) = known_cell(&cells, cell, auto_correct) else {
         return Ok(false);
     };
+    move_and_correct(loader, cell, pad, auto_correct, false).await
+}
+
+/// Skua moves to cells the map doesn't list too. The game reaches labels in other scenes, which
+/// `world.getCells` leaves out, and records any other cell as the player's own.
+pub(crate) async fn jump_to_cell(
+    loader: &impl Loader,
+    cell: &str,
+    pad: Option<&str>,
+    auto_correct: bool,
+    client_only: bool,
+) -> Result<bool, BridgeError> {
+    if cell.trim().is_empty() || !wait_until_ready(loader).await? {
+        return Ok(false);
+    }
+    let cells = if auto_correct {
+        world::cells(loader)?
+    } else {
+        Vec::new()
+    };
+    let cell = known_cell(&cells, cell, true).unwrap_or(cell);
+    move_and_correct(loader, cell, pad, auto_correct, client_only).await
+}
+
+async fn move_and_correct(
+    loader: &impl Loader,
+    cell: &str,
+    pad: Option<&str>,
+    auto_correct: bool,
+    client_only: bool,
+) -> Result<bool, BridgeError> {
     let pad = pad.unwrap_or(DEFAULT_PAD);
     let _moving = loader.moves().begin();
     if !move_to(loader, cell, pad, client_only).await? {

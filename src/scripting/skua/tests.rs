@@ -913,28 +913,83 @@ async fn client_only_jumps_guard_the_landing_even_without_a_move_packet() {
     });
     let feeds = Tab::default().feeds();
     let attacks = CounterAttacks::default();
-    let jump = |correct: bool| {
+    let jump = || {
         let calls::ScriptRequest::Skua(request) = asked(json!({
             "domain": "skua", "op": "jump", "cell": "den", "pad": "Left",
-            "autoCorrect": correct, "clientOnly": true
+            "autoCorrect": true, "clientOnly": true
         }))
         .unwrap() else {
             panic!("expected Skua jump");
         };
         serve(&loader, true, |_| unreachable!(), &attacks, &feeds, request)
     };
-    assert_eq!(jump(false).await, Ok(json!(false)));
-    assert_eq!(loader.total_calls(), 2);
-
-    let before = loader.total_calls();
-    let mut landing = std::pin::pin!(jump(true));
+    let mut landing = std::pin::pin!(jump());
     assert!(futures::poll!(&mut landing).is_pending());
     assert!(loader.moves().guarded());
     assert!(!loader.moves().departing());
-    assert_eq!(loader.total_calls() - before, 5);
+    assert_eq!(loader.total_calls(), 5);
     assert_eq!(landing.await, Ok(json!(true)));
-    assert_eq!(loader.total_calls() - before, 8);
+    assert_eq!(loader.total_calls(), 8);
     assert!(!loader.moves().moving());
+}
+
+#[tokio::test(start_paused = true)]
+async fn skua_jumps_to_cells_the_map_does_not_list() {
+    let frame = Rc::new(RefCell::new(String::from("Enter")));
+    let loader = FakeLoader::new({
+        let frame = frame.clone();
+        move |callback, args| {
+            Ok(match (callback, args) {
+                ("player.getReadiness", _) => Flash::Number(3.0),
+                ("world.getCells", _) => Flash::List(vec!["Enter".into(), "Den".into()]),
+                ("player.jump", [Flash::String(cell), _]) => {
+                    *frame.borrow_mut() = cell.clone();
+                    Flash::Undefined
+                }
+                ("world.isCellReady", [Flash::String(cell), ..]) => {
+                    Flash::Bool(*cell == *frame.borrow())
+                }
+                ("flash.isNull", _) => Flash::Bool(false),
+                (other, args) => panic!("unexpected call {other} {args:?}"),
+            })
+        }
+    });
+    let feeds = Tab::default().feeds();
+    let attacks = CounterAttacks::default();
+    let jump = |cell: &str, correct: bool| {
+        let calls::ScriptRequest::Skua(request) = asked(json!({
+            "domain": "skua", "op": "jump", "cell": cell, "pad": "Left",
+            "autoCorrect": correct, "clientOnly": false
+        }))
+        .unwrap() else {
+            panic!("expected Skua jump");
+        };
+        serve(&loader, true, |_| unreachable!(), &attacks, &feeds, request)
+    };
+    for (cell, correct, landed) in [
+        ("Boss", true, "Boss"),
+        ("Boss", false, "Boss"),
+        ("den", true, "Den"),
+        ("den", false, "den"),
+    ] {
+        *frame.borrow_mut() = "Enter".into();
+        let before = loader.total_calls();
+        assert_eq!(
+            jump(cell, correct).await,
+            Ok(json!(true)),
+            "{cell} {correct}"
+        );
+        assert_eq!(*frame.borrow(), landed, "{cell} {correct}");
+        assert_eq!(
+            loader.total_calls() - before,
+            if correct { 6 } else { 4 },
+            "{cell} {correct}"
+        );
+    }
+
+    let before = loader.total_calls();
+    assert_eq!(jump(" ", true).await, Ok(json!(false)));
+    assert_eq!(loader.total_calls(), before);
 }
 
 #[derive(Default)]
