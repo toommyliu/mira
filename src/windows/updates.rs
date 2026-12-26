@@ -375,9 +375,7 @@ impl RenderOnce for Restart {
                     },
                 )
                 .alert()
-                .description(
-                    "Any running scripts will be interrupted. Make sure you're ready before continuing.",
-                )
+                .description(crate::updates::dialog_warning(cx))
                 .action(
                     Button::new("restart-cancel", "Cancel").on_click(move |_, _, cx| cancel(cx)),
                 )
