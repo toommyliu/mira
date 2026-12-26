@@ -3154,13 +3154,12 @@ export default function* () {
                 }),
                 Request::Inventory(I::Equip { .. }) => json!(true),
                 Request::Inventory(I::Item { query }) if *query == item("Potion") => {
-                    json!({ "itemId": 1, "name": "Potion", "quantity": 3, "link": "" })
+                    json!({ "itemId": 1, "name": "Potion", "category": "Item", "link": "" })
                 }
                 Request::Inventory(I::Item { query }) if *query == item("Elixir") => {
-                    json!({ "itemId": 2, "name": "Elixir", "quantity": 1, "link": "Elixir" })
+                    json!({ "itemId": 2, "name": "Elixir", "category": "Item", "link": "Elixir" })
                 }
                 Request::Combat(C::UseSkill { .. }) => json!(true),
-                Request::Inventory(I::Quantity { .. }) => json!(2),
                 Request::Inventory(I::Use { .. }) => json!(true),
                 Request::Army(AY::Gather { .. }) => json!([true, true]),
                 other => panic!("unexpected {other:?}"),
@@ -3209,9 +3208,6 @@ export default function* () {
                 target: None,
                 force: Some(true),
                 wait_until_ready: Some(true),
-            }),
-            Request::Inventory(I::Quantity {
-                query: item("Potion")
             }),
             Request::Inventory(I::Item {
                 query: item("Elixir")
