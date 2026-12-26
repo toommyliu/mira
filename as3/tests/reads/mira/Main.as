@@ -4,6 +4,7 @@ package mira {
 
 	import mira.game.Bank;
 	import mira.game.Inventory;
+	import mira.game.Items;
 	import mira.game.Player;
 	import mira.game.World;
 
@@ -37,6 +38,7 @@ package mira {
 			ExternalInterface.addCallback("world.isActionAvailable", World.isActionAvailable);
 			ExternalInterface.addCallback("player.getPosition", Player.getPosition);
 			ExternalInterface.addCallback("inventory.getBoostCandidates", Inventory.getBoostCandidates);
+			ExternalInterface.addCallback("items.holdings", Items.holdings);
 			ExternalInterface.addCallback("bank.getBoostCandidates", Bank.getBoostCandidates);
 		}
 	}

@@ -14,7 +14,7 @@ use super::{
     world::{self, Drop, MonMapId, Monster, MonsterDropsPacket, MonsterQuery},
 };
 use crate::bridge::{
-    self, BridgeError, Event, Loader, Packets, Subscription,
+    self, BridgeError, Event, Loader, Packets, Subscription, Value,
     packets::{Format, wire},
 };
 
@@ -311,16 +311,9 @@ impl GrabAction {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Holding {
-    pub(crate) inventory: i32,
-    pub(crate) temp: i32,
+    pub(crate) total: i32,
     pub(crate) bank: i32,
     pub(crate) rank: Option<i32>,
-}
-
-impl Holding {
-    pub(crate) fn total(self) -> i32 {
-        self.inventory + self.temp + self.bank
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -351,7 +344,6 @@ pub(crate) struct Entry {
     pub(crate) facts: Vec<(&'static str, String)>,
     pub(crate) groups: Vec<GrabGroup>,
     pub(crate) acts: Vec<Offer>,
-    pub(crate) here: bool,
     pub(crate) drops_from: Option<MonMapId>,
     pub(crate) json: String,
 }
@@ -493,7 +485,11 @@ async fn read(
     Ok(Some(match source {
         GrabSource::Shop => {
             let shop = shops::current(loader)?;
-            let held = holdings(loader).await?;
+            let ids = shop.iter().flat_map(|shop| &shop.items).flat_map(|item| {
+                std::iter::once(item.item_id)
+                    .chain(item.requirements.iter().map(|need| need.item_id))
+            });
+            let held = holdings(loader, ids)?;
             GrabSnapshot {
                 heading: shop.as_ref().map(shop_heading),
                 map: None,
@@ -507,7 +503,14 @@ async fn read(
         GrabSource::Quests => {
             let mut loaded = quests::loaded_quests(loader)?;
             loaded.sort_by_key(|quest| quest.id);
-            let held = holdings(loader).await?;
+            let ids = loaded.iter().flat_map(|quest| {
+                quest
+                    .requirements
+                    .iter()
+                    .map(|need| need.item_id)
+                    .chain(quest.rewards.iter().map(|reward| reward.item.item_id))
+            });
+            let held = holdings(loader, ids)?;
             listing(loaded.iter().map(|quest| quest_entry(quest, &held)))
         }
         GrabSource::Inventory => {
@@ -521,12 +524,12 @@ async fn read(
         GrabSource::TempInventory => listing(inventory::temp_items(loader)?.iter().map(temp_entry)),
         GrabSource::Bank => {
             let patterns = Patterns::read(loader)?;
-            listing(
-                bank::items(loader)
-                    .await?
-                    .iter()
-                    .map(|item| bank_entry(item, &patterns)),
-            )
+            listing(bank::items(loader).await?.iter().map(|item| {
+                let withdraw = Act::Game(GrabAction::Withdraw {
+                    item_id: item.item_id,
+                });
+                item_entry(item, &patterns, vec![withdraw.into()])
+            }))
         }
         GrabSource::Monsters => {
             let map = bridge::player::get_map(loader)?;
@@ -567,7 +570,7 @@ async fn drops(
     else {
         return Ok(None);
     };
-    let held = holdings(loader).await?;
+    let held = holdings(loader, drops.iter().map(|drop| drop.item_id))?;
     Ok(Some(GrabGroup {
         title: "Drops",
         lines: drops
@@ -671,8 +674,8 @@ fn drop_line(drop: &Drop, held: Holding) -> GrabLine {
         facts.push(("With boost", percent(boosted)));
     }
     let have = match drop.max_stack {
-        Some(stack) => format!("{}/{}", grouped(held.total()), grouped(stack)),
-        None => grouped(held.total()),
+        Some(stack) => format!("{}/{}", grouped(held.total), grouped(stack)),
+        None => grouped(held.total),
     };
     facts.push((
         "Owned",
@@ -751,30 +754,26 @@ impl Holdings {
     fn of(&self, item_id: i32) -> Holding {
         self.0.get(&item_id).copied().unwrap_or_default()
     }
-
-    fn add(&mut self, item_id: i32, quantity: i32, slot: fn(&mut Holding) -> &mut i32) {
-        *slot(self.0.entry(item_id).or_default()) += quantity;
-    }
-
-    fn add_item(&mut self, item: &Item, slot: fn(&mut Holding) -> &mut i32) {
-        self.add(item.item_id, item.quantity, slot);
-        if let Some(rank) = item.class_rank {
-            self.0.entry(item.item_id).or_default().rank = Some(rank);
-        }
-    }
 }
 
-async fn holdings(loader: &impl Loader) -> Result<Holdings, BridgeError> {
+fn holdings(loader: &impl Loader, ids: impl Iterator<Item = i32>) -> Result<Holdings, BridgeError> {
     let mut held = Holdings::default();
-    for item in inventory::items(loader)? {
-        held.add_item(&item, |holding| &mut holding.inventory);
+    let ids: Vec<_> = ids.map(|id| Value::Number(f64::from(id))).collect();
+    if ids.is_empty() {
+        return Ok(held);
     }
-    for item in inventory::temp_items(loader)? {
-        held.add(item.item_id, item.quantity, |holding| &mut holding.temp);
-    }
-    if bridge::bank::is_loaded(loader)? {
-        for item in bank::items(loader).await? {
-            held.add_item(&item, |holding| &mut holding.bank);
+    if let Value::List(rows) = bridge::items::holdings(loader, Value::List(ids))? {
+        for row in rows.into_iter().filter_map(inventory::row) {
+            let Some(id) = row.positive("itemId") else {
+                continue;
+            };
+            let entry = held.0.entry(id).or_default();
+            let quantity: i32 = row.integer("quantity").unwrap_or_default();
+            entry.total = entry.total.saturating_add(quantity);
+            if row.flag("bank") {
+                entry.bank = entry.bank.saturating_add(quantity);
+            }
+            entry.rank = row.integer("rank").or(entry.rank);
         }
     }
     Ok(held)
@@ -880,7 +879,7 @@ fn shop_entry(item: &ShopItem, held: &Holdings) -> Entry {
     let owned = held.of(item.item_id);
     match owned.rank {
         Some(rank) => facts.push(("Owned", format!("Rank {rank}"))),
-        None if owned.total() > 0 => facts.push(("Owned", grouped(owned.total()))),
+        None if owned.total > 0 => facts.push(("Owned", grouped(owned.total))),
         None => {}
     }
     let groups = if item.requirements.is_empty() {
@@ -905,7 +904,6 @@ fn shop_entry(item: &ShopItem, held: &Holdings) -> Entry {
             })
             .into(),
         ],
-        here: false,
         drops_from: None,
         json: json(item),
     }
@@ -990,7 +988,6 @@ fn quest_entry(quest: &Quest, held: &Holdings) -> Entry {
         ],
         groups,
         acts,
-        here: false,
         drops_from: None,
         json: json(quest),
     }
@@ -1065,42 +1062,23 @@ fn count(quantity: i32) -> String {
 }
 
 fn inventory_entry(item: &Item, patterns: &Patterns) -> Entry {
-    let mut badges = Vec::new();
+    let item_id = item.item_id;
+    let acts = if item.equipped {
+        Vec::new()
+    } else {
+        vec![
+            Act::Game(GrabAction::Equip { item_id }).into(),
+            Act::Game(GrabAction::Deposit { item_id }).into(),
+        ]
+    };
+    let mut entry = item_entry(item, patterns, acts);
     if item.equipped {
-        badges.push("Equipped");
+        entry.badges.insert(0, "Equipped");
     }
-    badges.extend(flags(item.coins(), item.member()));
-    let mut acts = Vec::new();
-    if !item.equipped {
-        acts.push(
-            Act::Game(GrabAction::Equip {
-                item_id: item.item_id,
-            })
-            .into(),
-        );
-        acts.push(
-            Act::Game(GrabAction::Deposit {
-                item_id: item.item_id,
-            })
-            .into(),
-        );
-    }
-    Entry {
-        key: i64::from(item.item_id),
-        name: item.name().to_owned(),
-        id: item.item_id.to_string(),
-        meta: count(item.quantity),
-        badges,
-        facts: item_facts(item, patterns),
-        groups: Vec::new(),
-        acts,
-        here: false,
-        drops_from: None,
-        json: json(item),
-    }
+    entry
 }
 
-fn bank_entry(item: &Item, patterns: &Patterns) -> Entry {
+fn item_entry(item: &Item, patterns: &Patterns, acts: Vec<Offer>) -> Entry {
     Entry {
         key: i64::from(item.item_id),
         name: item.name().to_owned(),
@@ -1109,13 +1087,7 @@ fn bank_entry(item: &Item, patterns: &Patterns) -> Entry {
         badges: flags(item.coins(), item.member()),
         facts: item_facts(item, patterns),
         groups: Vec::new(),
-        acts: vec![
-            Act::Game(GrabAction::Withdraw {
-                item_id: item.item_id,
-            })
-            .into(),
-        ],
-        here: false,
+        acts,
         drops_from: None,
         json: json(item),
     }
@@ -1137,7 +1109,6 @@ fn temp_entry(item: &TempItem) -> Entry {
         ],
         groups: Vec::new(),
         acts: Vec::new(),
-        here: false,
         drops_from: None,
         json: json(item),
     }
@@ -1194,7 +1165,6 @@ fn monster_entry(monster: &Monster, here: &str) -> Entry {
             }),
             enabled: !in_cell,
         }],
-        here: in_cell,
         drops_from: in_cell.then_some(mon_map_id),
         json: json(monster),
     }
@@ -1205,10 +1175,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{
-        bridge::Value,
-        domain::testing::{FakeLoader, readiness, value},
-    };
+    use crate::domain::testing::{FakeLoader, readiness, value};
 
     fn game(quests: serde_json::Value) -> FakeLoader {
         FakeLoader::new(move |callback, args| {
@@ -1216,6 +1183,10 @@ mod tests {
                 "player.getReadiness" => readiness(true, true, true),
                 "bank.isLoaded" => Value::Bool(true),
                 "quests.getLoaded" => value(quests.clone()),
+                "items.holdings" => value(json!([
+                   {"itemId":1,"quantity":3}, {"itemId":1,"quantity":4,"bank":true},
+                   {"itemId":2,"quantity":5}
+                ])),
                 "inventory.getItems" => value(json!([
                     { "itemId": 1, "name": "Bone Dust", "quantity": 3, "maxStack": 99 },
                     { "itemId": 10, "name": "Echo", "quantity": 1, "maxStack": 1,
@@ -1331,6 +1302,43 @@ mod tests {
             .await;
     }
 
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn holdings_include_house_items_and_only_count_a_loaded_bank() {
+        let (_player, bridge) =
+            bridge::tests::as3_fixture("as3/tests/reads", "target/holdings.swf");
+        let mut world = json!({
+            "myAvatar": {
+                "items": [{"ItemID": 10, "iQty": 1}],
+                "tempitems": [{"ItemID": 11, "iQty": 2}],
+                "houseitems": [{"ItemID": 12, "sType": "Floor Item", "iQty": 3}, {"ItemID": 42, "iQty": 4}]
+            },
+            "bankinfo": {"BankArray": [{"ItemID": 12, "iQty": 5}]}
+        });
+        let current = |world| {
+            bridge
+                .call("setWorld", vec![bridge::from_json(world)])
+                .unwrap();
+            holdings(&bridge, [10, 11, 12, 12].into_iter()).unwrap()
+        };
+        let held = current(world.clone());
+        assert_eq!(held.of(10).total, 1);
+        assert_eq!(held.of(11).total, 2);
+        assert_eq!(held.of(12).total, 3);
+        assert_eq!(held.of(42).total, 0);
+        world["myAvatar"]["bank"] = json!([]);
+        let held = current(world);
+        assert_eq!((held.of(12).total, held.of(12).bank), (8, 5));
+    }
+
+    #[tokio::test]
+    async fn empty_quest_lists_skip_the_holdings_lookup() {
+        let loader = game(json!([]));
+        let snapshot = read(&loader, GrabSource::Quests).await.unwrap().unwrap();
+        assert!(snapshot.entries.is_empty());
+        assert_eq!(loader.calls(), ["player.getReadiness", "quests.getLoaded"]);
+    }
+
     #[tokio::test]
     async fn loaded_quests_list_in_id_order_with_what_you_hold() {
         let loader = game(json!([quest(30, "done"), quest(12, "available")]));
@@ -1341,11 +1349,16 @@ mod tests {
         assert_eq!(
             needs
                 .iter()
-                .map(|line| (line.name.as_str(), line.held.total(), line.quantity))
+                .map(|line| (line.name.as_str(), line.held.total, line.quantity))
                 .collect::<Vec<_>>(),
             [("Bone Dust", 7, 10), ("Slime Sample", 5, 5)]
         );
         assert_eq!(needs[0].held.bank, 4);
+        assert_eq!(
+            loader.total_calls(),
+            3,
+            "readiness, quests and their holdings"
+        );
     }
 
     #[tokio::test]
@@ -1379,9 +1392,13 @@ mod tests {
             .map(|entry| (entry.key, entry.acts[0].act.label(), entry.acts[0].enabled))
             .collect();
         assert_eq!(offers, [(3, "Jump to", false), (4, "Jump to", true)]);
-        assert_eq!(snapshot.entries[0].drops_from, Some(MonMapId(3)));
-        let here: Vec<_> = snapshot.entries.iter().map(|entry| entry.here).collect();
-        assert_eq!((snapshot.heading, here), (None, vec![true, false]));
+        let drops_from: Vec<_> = snapshot
+            .entries
+            .iter()
+            .map(|entry| entry.drops_from)
+            .collect();
+        assert_eq!(drops_from, [Some(MonMapId(3)), None]);
+        assert_eq!(snapshot.heading, None);
         let health = |index: usize| {
             snapshot.entries[index]
                 .facts
@@ -1461,12 +1478,7 @@ mod tests {
         FakeLoader::new(|callback, _| {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "bank.isLoaded" => Value::Bool(false),
-                "inventory.getItems" => value(json!([
-                    { "itemId": 10, "name": "Echo", "quantity": 1, "maxStack": 1,
-                      "category": "Class", "classRank": 10, "classPoints": 302500 }
-                ])),
-                "tempInventory.getItems" => value(json!([])),
+                "items.holdings" => value(json!([{"itemId":10, "quantity":1, "rank":10}])),
                 "shops.getShop" => value(json!({
                     "id": 1234, "name": "Blacksmith", "items": [
                         { "shopItemId": 7, "itemId": 70, "name": "Iron Helm", "cost": 10 },
@@ -1567,8 +1579,7 @@ mod tests {
                 objective_of: vec!["Bounty Hunter".into()],
             },
             Holding {
-                inventory: 3,
-                temp: 0,
+                total: 4,
                 bank: 1,
                 ..Default::default()
             },
