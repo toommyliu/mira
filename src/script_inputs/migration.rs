@@ -132,17 +132,24 @@ impl Receipt {
 
     // Resolve canonical owners first. A second legacy path can keep its own
     // file when the canonical target belongs to another path, including a link.
-    fn refresh_owners(&mut self, packages: &Packages) -> io::Result<HashSet<Identity>> {
+    fn refresh_owners(
+        &mut self,
+        packages: &Packages,
+    ) -> Result<HashSet<Identity>, RecoveryProblem> {
         let mut owners = HashSet::new();
         let mut aliases = Vec::new();
         for (path, source) in &mut self.paths {
             let Some(owner) = &source.owner else { continue };
-            let resolved = packages.identify(path);
+            let resolved = packages.identify(path).map_err(RecoveryProblem::Package)?;
             let active = match (owner, &resolved) {
                 (Identity::Package { .. }, _) => owner == &resolved && path.try_exists()?,
                 // A loose file can be adopted right after replay.
                 (Identity::Loose { path: original }, Identity::Package { .. }) => {
-                    !original.is_symlink() && packages.identify(original) == resolved
+                    !original.is_symlink()
+                        && packages
+                            .identify(original)
+                            .map_err(RecoveryProblem::Package)?
+                            == resolved
                 }
                 (Identity::Loose { path: original }, _)
                     if original == path && owner != &resolved =>
@@ -529,7 +536,10 @@ impl ScriptInputStore {
                 continue;
             }
             source.seen.extend(values.clone());
-            let mut script = self.packages.identify(&path);
+            let mut script = self
+                .packages
+                .identify(&path)
+                .map_err(RecoveryProblem::Package)?;
             if let Identity::Loose { path: target } = &script
                 && source.owner.as_ref() != Some(&script)
                 && (paths.contains_key(target) || owners.contains(&script))
