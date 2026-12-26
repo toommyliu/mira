@@ -133,8 +133,14 @@ mod tests {
                 }
                 "combat.getSnapshot" => {
                     assert_eq!(args[0], Value::Bool(false));
+                    let Value::Number(mask) = args[3] else {
+                        panic!("getSnapshot needs a skill mask: {args:?}");
+                    };
                     let skills: Vec<_> = (0..6)
                         .map(|slot| {
+                            if mask as i32 & (1 << slot) == 0 {
+                                return json!(null);
+                            }
                             json!({
                                 "cooldown": fight.cooling.get(&slot).copied().unwrap_or(0),
                                 "castable": fight.target.is_some(),

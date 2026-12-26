@@ -1303,6 +1303,7 @@ mod tests {
                         Value::Bool(player),
                         Value::Bool(target),
                         Value::Bool(allies),
+                        Value::Number(skill_mask),
                     ] = args
                     else {
                         panic!("unexpected fight request: {args:?}");
@@ -1324,7 +1325,10 @@ mod tests {
                     } else {
                         json!([])
                     };
-                    value(json!({ "skills": vec![skill; 6], "auras": auras }))
+                    let skills: Vec<_> = (0..6)
+                        .map(|slot| ((*skill_mask as i32) & (1 << slot) != 0).then_some(&skill))
+                        .collect();
+                    value(json!({ "skills": skills, "auras": auras }))
                 }
                 "player.hasAura" => {
                     assert_eq!(args, [Value::String("Sun's Heat".into())]);

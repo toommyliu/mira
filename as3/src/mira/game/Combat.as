@@ -273,7 +273,7 @@ package mira.game {
     }
 
     [BridgeExport]
-    public static function engageMonster(cell:String, monsterMapId:Number, firstAttack:Boolean, playerAuras:Boolean, targetAuras:Boolean, allies:Boolean):Object {
+    public static function engageMonster(cell:String, monsterMapId:Number, firstAttack:Boolean, playerAuras:Boolean, targetAuras:Boolean, allies:Boolean, skillMask:int):Object {
       if (!Player.isInGameAt(cell)) {
         return { interrupted: true };
       }
@@ -285,14 +285,15 @@ package mira.game {
         }
       }
 
-      return getSnapshot(playerAuras, targetAuras, allies);
+      return getSnapshot(playerAuras, targetAuras, allies, skillMask);
     }
 
     [BridgeExport]
-    public static function getSnapshot(playerAuras:Boolean = true, targetAuras:Boolean = true, includeAllies:Boolean = true):Object {
+    public static function getSnapshot(playerAuras:Boolean, targetAuras:Boolean, includeAllies:Boolean, skillMask:int):Object {
       var world:Object = Main.Game.world;
       var self:Object = world.myAvatar;
-      if (!self || !self.dataLeaf || !world.actions || !world.actions.active) {
+      var active:Object = world.actions ? world.actions.active : null;
+      if (!self || !self.dataLeaf || !active) {
         return null;
       }
 
@@ -300,7 +301,7 @@ package mira.game {
       var disabled:Boolean = isDisabled(world, leaf);
       var skills:Array = [];
       for (var index:int = 0; index <= CONSUMABLE_SKILL_INDEX; index++) {
-        var skill:Object = world.actions.active[index];
+        var skill:Object = (skillMask & (1 << index)) ? active[index] : null;
         skills.push(skill ? { cooldown: cooldown(skill), castable: isCastable(world, skill, disabled) } : null);
       }
 

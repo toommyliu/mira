@@ -113,6 +113,7 @@ pub(crate) struct Cast {
 
 #[derive(Default)]
 struct SnapshotNeeds {
+    skill_mask: i32,
     player_auras: bool,
     target_auras: bool,
     allies: bool,
@@ -121,6 +122,15 @@ struct SnapshotNeeds {
 impl SnapshotNeeds {
     fn for_profile(profile: &Profile) -> Self {
         let mut needs = Self::default();
+        let skills = profile
+            .steps
+            .iter()
+            .map(|step| step.skill)
+            .chain(profile.priority.iter().map(|step| step.skill))
+            .chain(profile.triggers.iter().map(|trigger| trigger.skill));
+        for skill in skills {
+            needs.skill_mask |= 1 << skill.index();
+        }
         let priority = profile.priority.iter().flat_map(|step| &step.when);
         let steps = profile.steps.iter().flat_map(|step| &step.when);
         for condition in priority.chain(steps) {
@@ -413,6 +423,7 @@ impl Fighter {
             needs.player_auras || counters.enabled(),
             needs.target_auras,
             needs.allies,
+            needs.skill_mask,
         )?;
         if let Value::Object(fields) = &value
             && fields.get("interrupted") == Some(&Value::Bool(true))
@@ -439,13 +450,14 @@ impl Fighter {
         let needs = &self.rotation.needs;
         #[expect(
             clippy::disallowed_methods,
-            reason = "the rotation samples all skills and only the requested conditions together"
+            reason = "the rotation samples the profile's skills and conditions together"
         )]
         let value = bridge::combat::get_snapshot(
             loader,
-            Some(needs.player_auras && player_auras.is_none()),
-            Some(needs.target_auras),
-            Some(needs.allies),
+            needs.player_auras && player_auras.is_none(),
+            needs.target_auras,
+            needs.allies,
+            needs.skill_mask,
         )?;
         if let Some(mut snapshot) = CombatSnapshot::from_value(value) {
             if let Some(auras) = player_auras {
