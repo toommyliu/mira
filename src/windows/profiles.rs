@@ -292,6 +292,11 @@ enum Leave {
     Close,
 }
 
+enum Confirmation {
+    Delete,
+    Save(Leave),
+}
+
 struct Editor {
     focus: FocusHandle,
     library: Arc<ProfileLibrary>,
@@ -302,11 +307,7 @@ struct Editor {
     inspector_scroll: ScrollHandle,
     texts: Option<Texts>,
     problem: Option<String>,
-    deleting: bool,
-    delete_title: SharedString,
-    leaving: Option<Leave>,
-    save_title: SharedString,
-    save_description: SharedString,
+    confirmation: Option<Confirmation>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -343,11 +344,7 @@ impl Editor {
             inspector_scroll: ScrollHandle::new(),
             texts: None,
             problem: None,
-            deleting: false,
-            delete_title: SharedString::default(),
-            leaving: None,
-            save_title: SharedString::default(),
-            save_description: SharedString::default(),
+            confirmation: None,
             _subscriptions: subscriptions,
         }
     }
@@ -370,10 +367,6 @@ impl Editor {
 
     fn changed_draft(&self) -> Option<&Draft> {
         self.draft().filter(|draft| draft.changed(&self.library))
-    }
-
-    fn confirming(&self) -> bool {
-        self.deleting || self.leaving.is_some()
     }
 
     fn show(&mut self, draft: Option<Draft>, window: &mut Window, cx: &mut Context<Self>) {
@@ -399,30 +392,20 @@ impl Editor {
     }
 
     fn ask_delete(&mut self, cx: &mut Context<Self>) {
-        let Some(name) = self.draft().and_then(Draft::saved) else {
-            return;
-        };
-        self.delete_title = format!("Delete \u{201c}{name}\u{201d}?").into();
-        self.deleting = true;
-        cx.notify();
+        if self.confirmation.is_none() && self.draft().and_then(Draft::saved).is_some() {
+            self.confirmation = Some(Confirmation::Delete);
+            cx.notify();
+        }
     }
 
     fn may_leave(&mut self, leave: Leave, cx: &mut Context<Self>) -> Option<Leave> {
-        if self.confirming() {
+        if self.confirmation.is_some() {
             return None;
         }
-        let Some(draft) = self.changed_draft() else {
+        if self.changed_draft().is_none() {
             return Some(leave);
-        };
-        let undo = if draft.saved().is_some() {
-            "Revert"
-        } else {
-            "Discard"
-        };
-        self.save_title = format!("Save changes to \u{201c}{}\u{201d}?", draft.label()).into();
-        self.save_description =
-            format!("To leave without saving, cancel and choose {undo}.").into();
-        self.leaving = Some(leave);
+        }
+        self.confirmation = Some(Confirmation::Save(leave));
         cx.notify();
         None
     }
@@ -444,14 +427,60 @@ impl Editor {
         }
     }
 
-    fn leave_after_saving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(leave) = self.leaving.take() else {
-            return;
-        };
-        match self.save_draft(cx) {
-            Ok(()) => self.go(leave, window, cx),
-            Err(blocked) => self.show_blocked(blocked, window, cx),
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.confirmation.take() {
+            Some(Confirmation::Delete) => self.delete(window, cx),
+            Some(Confirmation::Save(leave)) => match self.save_draft(cx) {
+                Ok(()) => self.go(leave, window, cx),
+                Err(blocked) => self.show_blocked(blocked, window, cx),
+            },
+            None => {}
         }
+    }
+
+    fn confirmation(&self, cx: &mut Context<Self>) -> Dialog {
+        let id = "profile-confirmation";
+        let (Some(confirmation), Some(draft)) = (&self.confirmation, self.draft()) else {
+            return Dialog::new(id, false, "");
+        };
+        let this = cx.weak_entity();
+        let cancel = move |_: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                this.confirmation = None;
+                cx.notify();
+            });
+        };
+        let keep = cancel.clone();
+        let accept = cx.listener(|this, _, window, cx| this.confirm(window, cx));
+        let dialog = match confirmation {
+            Confirmation::Delete => {
+                let name = draft.saved().unwrap_or_default();
+                Dialog::new(id, true, format!("Delete “{name}”?"))
+                    .description("Tabs whose auto attack uses it switch to Generic. Scripts that name it will stop with an error.")
+                    .action(Button::new("keep-profile", "Keep").on_click(move |_, w, cx| keep(w, cx)))
+                    .action(Button::new("confirm-delete", "Delete").variant(Variant::Danger).on_click(accept))
+            }
+            Confirmation::Save(_) => {
+                let undo = if draft.saved().is_some() {
+                    "Revert"
+                } else {
+                    "Discard"
+                };
+                Dialog::new(id, true, format!("Save changes to “{}”?", draft.label()))
+                    .description(format!(
+                        "To leave without saving, cancel and choose {undo}."
+                    ))
+                    .action(
+                        Button::new("keep-editing", "Cancel").on_click(move |_, w, cx| keep(w, cx)),
+                    )
+                    .default_action(
+                        Button::new("save-and-leave", "Save")
+                            .variant(Variant::Primary)
+                            .on_click(accept),
+                    )
+            }
+        };
+        dialog.alert().on_close(cancel)
     }
 
     fn select_item(&mut self, item: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
@@ -822,7 +851,6 @@ impl Editor {
     }
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.deleting = false;
         let Some(saved) = self.draft().and_then(Draft::saved).map(str::to_owned) else {
             return;
         };
@@ -1649,7 +1677,7 @@ impl Render for Editor {
             .id("combat-profiles")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SaveProfile, window, cx| {
-                if !this.confirming() {
+                if this.confirmation.is_none() {
                     this.save(window, cx);
                 }
             }))
@@ -1665,60 +1693,7 @@ impl Render for Editor {
             .children(super::settings::save_warning(cx))
             .child(body)
             .children(footer)
-            .child(
-                Dialog::new("delete-profile", self.deleting, self.delete_title.clone())
-                .alert()
-                .description(
-                    "Tabs whose auto attack uses it switch to Generic. Scripts that name it will stop with an error.",
-                )
-                .action(Button::new("keep-profile", "Keep").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.deleting = false;
-                        cx.notify();
-                    },
-                )))
-                .action(
-                    Button::new("confirm-delete", "Delete")
-                        .variant(Variant::Danger)
-                        .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
-                )
-                .on_close({
-                    let this = cx.weak_entity();
-                    move |_, cx| {
-                        let _ = this.update(cx, |this, cx| {
-                            this.deleting = false;
-                            cx.notify();
-                        });
-                    }
-                }),
-            )
-            .child(
-                Dialog::new("unsaved-profile", self.leaving.is_some(), self.save_title.clone())
-                .alert()
-                .description(self.save_description.clone())
-                .action(Button::new("keep-editing", "Cancel").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.leaving = None;
-                        cx.notify();
-                    },
-                )))
-                .default_action(
-                    Button::new("save-and-leave", "Save")
-                        .variant(Variant::Primary)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.leave_after_saving(window, cx)),
-                        ),
-                )
-                .on_close({
-                    let this = cx.weak_entity();
-                    move |_, cx| {
-                        let _ = this.update(cx, |this, cx| {
-                            this.leaving = None;
-                            cx.notify();
-                        });
-                    }
-                }),
-            )
+            .child(self.confirmation(cx))
     }
 }
 
@@ -1983,7 +1958,9 @@ mod tests {
         show(&editor, "Farming", cx);
         add_step(cx);
         let asking = |cx: &mut gpui::VisualTestContext| {
-            editor.read_with(cx, |editor, _| editor.leaving.is_some())
+            editor.read_with(cx, |editor, _| {
+                matches!(editor.confirmation, Some(Confirmation::Save(_)))
+            })
         };
         show(&editor, "Ultra speaker", cx);
         assert!(asking(cx));
@@ -1999,12 +1976,13 @@ mod tests {
         assert!(asking(cx));
         assert!(!editor.update(cx, |editor, cx| editor.may_close(cx)));
         assert_eq!(steps("Farming", cx), 3);
+        let saving = dialog(cx);
+        assert!(saving.contains("Save changes to “Farming”?"));
+        assert!(saving.contains("cancel and choose Revert"));
         press(cx, "enter");
         assert_eq!(shown(&editor, cx).as_deref(), Some("Ultra speaker"));
         assert_eq!(steps("Farming", cx), 4);
-        let fading = dialog(cx);
-        assert!(fading.contains("Save changes to “Farming”?"));
-        assert!(fading.contains("cancel and choose Revert"));
+        assert!(!dialog(cx).contains("Save changes to"));
 
         press(cx, "cmd-n");
         show(&editor, "Farming", cx);
@@ -2017,9 +1995,10 @@ mod tests {
         assert_eq!(shown(&editor, cx).as_deref(), Some("Farming"));
         assert!(!editor.update(cx, |editor, cx| editor.may_close(cx)));
         assert!(!asking(cx));
+        assert!(dialog(cx).contains("Delete “Farming”?"));
         press(cx, "tab enter");
         assert_eq!(shown(&editor, cx).as_deref(), Some("Ultra speaker"));
-        assert!(dialog(cx).contains("Delete “Farming”?"));
+        assert!(!dialog(cx).contains("Delete “"));
     }
 
     #[gpui::test]
