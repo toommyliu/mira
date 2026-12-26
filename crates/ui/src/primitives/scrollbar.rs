@@ -11,7 +11,7 @@ use gpui::{
     point, prelude::FluentBuilder as _, px,
 };
 
-use crate::{ActiveTheme as _, motion};
+use crate::{ActiveTheme as _, motion, style::probe};
 
 const INSET: Pixels = px(1.0);
 const MIN_THUMB: Pixels = px(24.0);
@@ -234,21 +234,14 @@ impl RenderOnce for Scrollbar {
             .bottom_0()
             .right_0()
             .w(Self::GUTTER)
-            .child(
-                canvas(
-                    move |_, window, cx| {
-                        let now = watched.extent(&wheel).map(|extent| extent.scrolled);
-                        let was = wheel.scrolled_to.replace(now);
-                        if was.is_some() && was != now && !watched.following() {
-                            wheel.scrolled.set(Some(cx.background_executor().now()));
-                            window.request_animation_frame();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(probe(move |_, window, cx| {
+                let now = watched.extent(&wheel).map(|extent| extent.scrolled);
+                let was = wheel.scrolled_to.replace(now);
+                if was.is_some() && was != now && !watched.following() {
+                    wheel.scrolled.set(Some(cx.background_executor().now()));
+                    window.request_animation_frame();
+                }
+            }))
             .when(dragging, |strip| {
                 let follow = state.clone();
                 let release = state.clone();

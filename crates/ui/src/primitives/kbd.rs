@@ -4,7 +4,7 @@ use gpui::{
 };
 
 use super::{Icon, icon::small_icon};
-use crate::ActiveTheme as _;
+use crate::{ActiveTheme as _, StyledExt as _};
 
 #[derive(IntoElement)]
 pub struct Kbd {
@@ -63,8 +63,7 @@ impl RenderOnce for Kbd {
                 .flex()
                 .flex_none()
                 .gap(px(GLYPH_GAP))
-                .text_size(typography.secondary)
-                .line_height(typography.secondary_line)
+                .text_caption(typography)
                 .font_weight(FontWeight::MEDIUM)
                 .opacity(0.6)
                 .children(glyphs(&self.keys).into_iter().map(|glyph| glyph.to_owned()));
@@ -90,8 +89,7 @@ impl RenderOnce for Kbd {
                     } else {
                         theme.muted
                     })
-                    .text_size(typography.secondary)
-                    .line_height(typography.secondary_line)
+                    .text_caption(typography)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
                     .map(|cap| match symbol {

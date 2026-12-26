@@ -3,13 +3,14 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    anchored, deferred, div, point, prelude::FluentBuilder as _, px,
+    anchored, div, point, prelude::FluentBuilder as _, px,
 };
 
 use super::menu::{
-    ItemsBuilder, MENU_MAX_HEIGHT, MenuItem, MenuState, WINDOW_MARGIN, dismiss, dismiss_probe,
-    first_navigable, open, popup, state,
+    ItemsBuilder, MENU_MAX_HEIGHT, MenuItem, MenuState, WINDOW_MARGIN, dismiss, first_navigable,
+    open, popup, popup_layer, state,
 };
+use crate::style::probe;
 
 #[derive(IntoElement)]
 pub struct ContextMenu {
@@ -97,36 +98,26 @@ impl RenderOnce for ContextMenu {
             })
             .relative()
             .when(self.fill, |area| area.size_full())
-            .child(
-                gpui::canvas(move |bounds, _, _| area.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0(),
-            )
+            .child(probe(move |bounds, _, _| area.set(bounds)))
             .children(self.children)
             .when(shown, |area| {
                 let items = (self.items)(window, cx);
-                area.child(
-                    deferred(
-                        anchored()
-                            .position(position + gpui::point(gpui::px(0.0), gpui::px(4.0)))
-                            .snap_to_window_with_margin(WINDOW_MARGIN)
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(dismiss_probe(&state, dismiss(&state)))
-                                    .child(popup(
-                                        &self.id,
-                                        self.label.clone(),
-                                        items,
-                                        MENU_MAX_HEIGHT,
-                                        &state,
-                                        window,
-                                        cx,
-                                    )),
-                            ),
-                    )
-                    .with_priority(super::layer::POPUP),
-                )
+                area.child(popup_layer(
+                    anchored()
+                        .position(position + gpui::point(gpui::px(0.0), gpui::px(4.0)))
+                        .snap_to_window_with_margin(WINDOW_MARGIN),
+                    &state,
+                    dismiss(&state),
+                    [popup(
+                        &self.id,
+                        self.label.clone(),
+                        items,
+                        MENU_MAX_HEIGHT,
+                        &state,
+                        window,
+                        cx,
+                    )],
+                ))
             })
     }
 }

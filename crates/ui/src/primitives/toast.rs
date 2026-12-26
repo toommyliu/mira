@@ -8,11 +8,11 @@ use std::{
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, TextRun, Window, canvas, deferred, div, prelude::FluentBuilder as _, px,
+    Styled as _, Task, TextRun, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
 
 use super::{Button, Icon, Spinner, button::Size, icon};
-use crate::{ActiveTheme as _, Tone, motion, nav};
+use crate::{ActiveTheme as _, StyledExt as _, Tone, motion, nav, style::probe};
 
 const LINGER: Duration = Duration::from_secs(5);
 const LIMIT: usize = 3;
@@ -576,22 +576,15 @@ impl Toaster {
                     .right(inset)
                     .when(tucked > 0.0, |slot| slot.h(height))
                     .opacity(opacity)
-                    .child(
-                        canvas(
-                            move |area, window, _| {
-                                if tucked > 0.0 {
-                                    return;
-                                }
-                                let previous = measured.borrow_mut().insert(id, area.size.height);
-                                if previous != Some(area.size.height) {
-                                    window.request_animation_frame();
-                                }
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
+                    .child(probe(move |area, window, _| {
+                        if tucked > 0.0 {
+                            return;
+                        }
+                        let previous = measured.borrow_mut().insert(id, area.size.height);
+                        if previous != Some(area.size.height) {
+                            window.request_animation_frame();
+                        }
+                    }))
                     .child(card(
                         stack,
                         entry,
@@ -738,12 +731,8 @@ fn card(
         .border_color(theme.border)
         .shadow(theme.large_shadow())
         .when(focused, |card| {
-            card.border_color(theme.ring).child(theme.halo(
-                theme.ring.opacity(0.5),
-                theme.radius.control,
-                px(1.0),
-                px(3.0),
-            ))
+            card.border_color(theme.ring)
+                .child(theme.focus_halo(theme.radius.control, px(1.0)))
         })
         .when(content > 0.0, |card| {
             card.child(
@@ -790,9 +779,7 @@ fn card(
                                     .gap(theme.space(1.0))
                                     .child(
                                         div()
-                                            .text_size(typography.body)
-                                            .line_height(typography.body_line)
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_title(typography)
                                             .text_color(if toast.tone == Tone::Neutral {
                                                 theme.foreground
                                             } else {
@@ -803,8 +790,7 @@ fn card(
                                     .when_some(toast.body.clone(), |column, body| {
                                         column.child(
                                             div()
-                                                .text_size(typography.body)
-                                                .line_height(typography.body_line)
+                                                .text_body(typography)
                                                 .text_color(theme.muted_foreground)
                                                 .child(body),
                                         )

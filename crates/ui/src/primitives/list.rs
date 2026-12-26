@@ -12,13 +12,13 @@ use super::{
     menu::{self, ItemsBuilder, MenuState},
 };
 use crate::{
-    ActiveTheme as _, IndexHandler, PointerCursor as _, StyledExt as _, Theme, h_flex,
+    ActiveTheme as _, IndexHandler, PointerCursor as _, ReorderHandler, StyledExt as _, Theme,
+    h_flex,
     nav::{self, ActiveDescendant as _, Axis, Step, Typeahead},
     theme::tabular,
     v_flex,
 };
 
-type ReorderHandler = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
 type RowBuilder = Rc<dyn Fn(usize) -> ListItem>;
 type RangeHandler = Rc<dyn Fn(Range<usize>, &mut Window, &mut App)>;
 
@@ -298,12 +298,7 @@ impl Options {
             .when(disabled, |row| row.opacity(crate::theme::DISABLED_OPACITY))
             .when(current, |row| row.bg(theme.muted))
             .when(current && self.ring, |row| {
-                row.child(theme.halo(
-                    theme.ring.opacity(0.5),
-                    theme.radius.control,
-                    Pixels::ZERO,
-                    px(3.0),
-                ))
+                row.child(theme.focus_halo(theme.radius.control, Pixels::ZERO))
             })
             .when(!current && !disabled && pose == Pose::Rest, |row| {
                 row.hover(|style| style.bg(theme.muted.opacity(0.5)))

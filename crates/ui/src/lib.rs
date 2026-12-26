@@ -24,6 +24,7 @@ use std::rc::Rc;
 use gpui::{App, KeyBinding, Window, actions};
 
 pub(crate) type IndexHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub(crate) type ReorderHandler = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
 
 pub const FOCUS_SCOPE: &str = "FocusScope";
 

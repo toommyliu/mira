@@ -7,31 +7,30 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use crate::{ActiveTheme as _, PointerCursor as _, h_flex, nav};
-
-fn pressed(keystroke: &Keystroke) -> (bool, String) {
-    let pressed = crate::keyboard::pressed(keystroke);
-    (pressed.modifiers.shift, pressed.key)
-}
+use crate::{ActiveTheme as _, PointerCursor as _, StyledExt as _, h_flex, nav};
 
 pub fn format_keystroke(keystroke: &Keystroke) -> SharedString {
     keys(keystroke).concat().into()
 }
 
-fn keys(keystroke: &Keystroke) -> Vec<String> {
-    let modifiers = keystroke.modifiers;
-    let (shift, key) = pressed(keystroke);
-    let mut keys: Vec<String> = [
-        (modifiers.control, "⌃"),
-        (modifiers.alt, "⌥"),
-        (shift, "⇧"),
-        (modifiers.platform, "⌘"),
+fn held(modifiers: Modifiers, names: [&str; 4]) -> Vec<String> {
+    [
+        modifiers.control,
+        modifiers.alt,
+        modifiers.shift,
+        modifiers.platform,
     ]
     .into_iter()
+    .zip(names)
     .filter(|&(held, _)| held)
-    .map(|(_, glyph)| glyph.to_string())
-    .collect();
-    keys.push(match key.as_str() {
+    .map(|(_, name)| name.to_string())
+    .collect()
+}
+
+fn keys(keystroke: &Keystroke) -> Vec<String> {
+    let pressed = crate::keyboard::pressed(keystroke);
+    let mut keys = held(pressed.modifiers, ["⌃", "⌥", "⇧", "⌘"]);
+    keys.push(match pressed.key.as_str() {
         "space" => "Space".to_string(),
         "enter" => "↩".to_string(),
         "backspace" => "⌫".to_string(),
@@ -40,7 +39,6 @@ fn keys(keystroke: &Keystroke) -> Vec<String> {
         "down" => "↓".to_string(),
         "left" => "←".to_string(),
         "right" => "→".to_string(),
-        key if key.len() == 1 => key.to_uppercase(),
         key => {
             let mut chars = key.chars();
             chars.next().map_or_else(String::new, |first| {
@@ -52,22 +50,9 @@ fn keys(keystroke: &Keystroke) -> Vec<String> {
 }
 
 fn spoken(keystroke: &Keystroke) -> String {
-    let modifiers = keystroke.modifiers;
-    let (shift, key) = pressed(keystroke);
-    let mut words = Vec::new();
-    if modifiers.control {
-        words.push("Control".to_string());
-    }
-    if modifiers.alt {
-        words.push("Option".to_string());
-    }
-    if shift {
-        words.push("Shift".to_string());
-    }
-    if modifiers.platform {
-        words.push("Command".to_string());
-    }
-    words.push(key.to_uppercase());
+    let pressed = crate::keyboard::pressed(keystroke);
+    let mut words = held(pressed.modifiers, ["Control", "Option", "Shift", "Command"]);
+    words.push(pressed.key.to_uppercase());
     words.join(" ")
 }
 
@@ -288,16 +273,13 @@ impl RenderOnce for ShortcutField {
                     recorder.pointer = true;
                 });
             })
-            .on_click({
-                let focus = focus.clone();
-                move |_, window, cx| {
-                    recorder.update(cx, |recorder, _| {
-                        recorder.done = false;
-                        recorder.pointer = true;
-                    });
-                    window.focus(&focus, cx);
-                    window.refresh();
-                }
+            .on_click(move |_, window, cx| {
+                recorder.update(cx, |recorder, _| {
+                    recorder.done = false;
+                    recorder.pointer = true;
+                });
+                window.focus(&focus, cx);
+                window.refresh();
             })
             .relative()
             .flex()
@@ -338,8 +320,7 @@ impl RenderOnce for ShortcutField {
                 )
             })
             .pointer_cursor(&theme)
-            .text_size(typography.secondary)
-            .line_height(typography.secondary_line)
+            .text_caption(typography)
             .text_color(theme.foreground)
             .children(shown);
         h_flex()
@@ -349,8 +330,7 @@ impl RenderOnce for ShortcutField {
                 row.child(
                     div()
                         .debug_selector(|| "shortcut-error".into())
-                        .text_size(typography.secondary)
-                        .line_height(typography.secondary_line)
+                        .text_caption(typography)
                         .text_color(theme.destructive)
                         .child(error),
                 )

@@ -1,11 +1,11 @@
 use gpui::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 
 use super::{Icon, icon};
-use crate::{ActiveTheme as _, Tone};
+use crate::{ActiveTheme as _, StyledExt as _, Tone};
 
 #[derive(IntoElement)]
 pub struct Alert {
@@ -93,9 +93,7 @@ impl RenderOnce for Alert {
                             .gap(layout.space(0.5))
                             .child(
                                 div()
-                                    .text_size(typography.body)
-                                    .line_height(typography.body_line)
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_title(typography)
                                     .text_color(if self.tone == Tone::Neutral {
                                         theme.foreground
                                     } else {
@@ -106,8 +104,7 @@ impl RenderOnce for Alert {
                             .when_some(self.body, |column, body| {
                                 column.child(
                                     div()
-                                        .text_size(typography.secondary)
-                                        .line_height(typography.secondary_line)
+                                        .text_caption(typography)
                                         .text_color(theme.muted_foreground)
                                         .child(body),
                                 )

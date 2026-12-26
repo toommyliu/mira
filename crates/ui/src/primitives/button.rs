@@ -498,11 +498,7 @@ impl RenderOnce for Button {
             .when_some(self.value.clone(), |button, value| button.aria_value(value))
             .when_some(describe, |button, tip| button.aria_description(tip))
             .when_some(self.selected, |button, pressed| {
-                button.aria_toggled(if pressed {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
+                button.aria_toggled(pressed.into())
             })
             .when_some(self.expanded, |button, expanded| {
                 button.aria_expanded(expanded)

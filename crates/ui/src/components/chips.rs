@@ -1,21 +1,20 @@
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, CursorStyle, ElementId, Entity, FocusHandle,
+    AnyElement, App, AppContext as _, ClickEvent, CursorStyle, Div, ElementId, Entity, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Toggled, WeakEntity, Window, div,
+    ParentElement as _, Pixels, RenderOnce, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
 use crate::{
-    ActiveTheme as _, IndexHandler, PointerCursor as _, StyledExt as _, h_flex,
+    ActiveTheme as _, IndexHandler, PointerCursor as _, ReorderHandler, StyledExt as _, h_flex,
     nav::{self, ActiveDescendant as _, Axis, Step},
     primitives::{Flow, Icon, Input, InputEvent, Scrollbar, Sortable, icon, small_icon},
     theme::{DISABLED_OPACITY, RING_ROOM},
 };
 
-type ReorderHandler = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
 type MarkHandler = Rc<dyn Fn(usize, bool, &mut Window, &mut App)>;
 type EditHandler = Rc<dyn Fn(usize, String, &mut Window, &mut App)>;
 
@@ -133,7 +132,6 @@ impl Chips {
     }
 }
 
-#[derive(Clone)]
 struct Chip {
     items: Rc<[SharedString]>,
     current: Option<usize>,
@@ -221,21 +219,8 @@ impl Chip {
             .when_some(self.marks.clone(), |chip, marks| {
                 let toggle = self.on_mark.clone();
                 chip.child(
-                    div()
-                        .id("mark")
-                        .role(Role::Button)
-                        .aria_label(marks.label.clone())
-                        .aria_toggled(if marked {
-                            Toggled::True
-                        } else {
-                            Toggled::False
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_none()
-                        .size(SLOT)
-                        .rounded_full()
+                    slot("mark", marks.label.clone())
+                        .aria_toggled(marked.into())
                         .child(
                             if marked {
                                 icon(marks.on, text)
@@ -281,16 +266,7 @@ impl Chip {
             })
             .when(self.removable, |chip| {
                 chip.child(
-                    div()
-                        .id("remove")
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(format!("Remove {label}")))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_none()
-                        .size(SLOT)
-                        .rounded_full()
+                    slot("remove", format!("Remove {label}"))
                         .child(small_icon(Icon::X, text))
                         .when_some(self.on_remove.clone(), |button, remove| {
                             button
@@ -308,6 +284,17 @@ impl Chip {
             })
             .into_any_element()
     }
+}
+
+fn slot(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .justify_center()
+        .flex_none()
+        .size(SLOT)
+        .rounded_full()
 }
 
 fn select(selection: &Entity<usize>, index: usize, cx: &mut App) {
@@ -482,10 +469,7 @@ impl RenderOnce for Chips {
                 .child(Sortable::new(
                     list,
                     Flow::Wrap,
-                    self.items
-                        .iter()
-                        .map(|item| ElementId::Name(item.clone()))
-                        .collect::<Vec<_>>(),
+                    self.items.iter().map(|item| ElementId::Name(item.clone())),
                     move |(index, _), window, cx| chip.render(index, window, cx),
                     move |rows, to, window, cx| {
                         reorder(rows[0], to, window, cx);
@@ -494,12 +478,10 @@ impl RenderOnce for Chips {
                 ))
                 .children(self.end)
                 .into_any_element(),
-            None => {
-                let chips: Vec<AnyElement> = (0..count)
-                    .map(|index| chip.render(index, window, cx))
-                    .collect();
-                list.children(chips).children(self.end).into_any_element()
-            }
+            None => list
+                .children((0..count).map(|index| chip.render(index, window, cx)))
+                .children(self.end)
+                .into_any_element(),
         };
         if !self.scrollable {
             return body;
@@ -508,17 +490,10 @@ impl RenderOnce for Chips {
             .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ScrollHandle::new())
             .read(cx)
             .clone();
-        let shown = window
-            .use_keyed_state((self.id.clone(), "shown"), cx, |_, _| {
-                Rc::new(RefCell::new(self.items.clone()))
-            })
-            .read(cx)
-            .clone();
-        let appended = {
-            let before = shown.replace(self.items.clone());
-            self.items.len() > before.len() && self.items.starts_with(&before)
-        };
-        if appended {
+        let shown =
+            window.use_keyed_state((self.id.clone(), "shown"), cx, |_, _| self.items.clone());
+        let before = shown.update(cx, |shown, _| std::mem::replace(shown, self.items.clone()));
+        if self.items.len() > before.len() && self.items.starts_with(&before) {
             scroll.scroll_to_bottom();
         }
         div()
