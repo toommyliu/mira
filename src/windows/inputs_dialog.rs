@@ -14,7 +14,11 @@ use mira_ui::{
 use super::inputs_form::{self, InputsForm, Submitted, reveal_item};
 use crate::{
     script_inputs::{self, Values},
-    tabs::{inspector, script::Purpose, script_catalog},
+    tabs::{
+        inspector,
+        script::{Purpose, Script},
+        script_catalog,
+    },
 };
 
 pub(super) enum InputsEvent {
@@ -27,6 +31,7 @@ impl EventEmitter<InputsEvent> for InputsDialog {}
 pub(super) struct InputsDialog {
     script: PathBuf,
     purpose: Purpose,
+    path_changed: bool,
     running: bool,
     pub(super) running_preset: Option<String>,
     form: Entity<InputsForm>,
@@ -45,7 +50,6 @@ impl InputsDialog {
         script: PathBuf,
         (read, unread): inspector::Inspected,
         purpose: Purpose,
-        running: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let form = cx.new(|cx| {
@@ -63,7 +67,8 @@ impl InputsDialog {
         let mut dialog = Self {
             script,
             purpose,
-            running,
+            path_changed: false,
+            running: false,
             running_preset: None,
             form,
             open: true,
@@ -89,7 +94,26 @@ impl InputsDialog {
 
     pub(super) fn ask_to_start(&mut self, cx: &mut Context<Self>) {
         self.purpose = Purpose::Start;
+        self.running = false;
+        self.running_preset = None;
         cx.notify();
+    }
+
+    pub(super) fn run_changed(&mut self, script: &Script, cx: &mut Context<Self>) {
+        if self.purpose != Purpose::Edit {
+            return;
+        }
+        let running = script.status().live && script.entry() == Some(&self.script);
+        let preset = script.jobs.preset().filter(|_| running).and_then(|id| {
+            script_inputs::inputs(&self.script, cx)?
+                .preset(id)
+                .map(|p| &p.name)
+        });
+        if running != self.running || preset != self.running_preset.as_ref() {
+            self.running = running;
+            self.running_preset = preset.cloned();
+            cx.notify();
+        }
     }
 
     fn focus_first(&mut self, cx: &mut Context<Self>) {
@@ -110,7 +134,13 @@ impl InputsDialog {
         match self.purpose {
             Purpose::Start if script_inputs::unreadable(&self.script, cx) => {}
             Purpose::Start => {
-                let Some(values) = self.form.read(cx).current_values(cx) else {
+                let form = self.form.read(cx);
+                if !form.current() {
+                    self.path_changed = true;
+                    cx.notify();
+                    return;
+                }
+                let Some(values) = form.ready_values(cx) else {
                     return;
                 };
                 cx.emit(InputsEvent::Start(values));
@@ -154,6 +184,9 @@ impl InputsDialog {
     }
 
     fn description(&self) -> Option<&'static str> {
+        if self.path_changed {
+            return Some("This script points to a different file. Close and reopen its inputs.");
+        }
         match self.purpose {
             Purpose::Fill => Some("Fill in its inputs before it starts."),
             Purpose::Start => Some("Fill in its inputs to start it."),
@@ -261,7 +294,7 @@ impl Render for InputsDialog {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, fs, path::Path, rc::Rc};
+    use std::{fs, path::Path};
 
     use gpui::{
         Focusable as _, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, px,
@@ -283,8 +316,8 @@ mod tests {
     struct Host {
         focus: FocusHandle,
         dialog: Entity<InputsDialog>,
-        events: Rc<RefCell<Vec<&'static str>>>,
-        started: Rc<RefCell<Option<Values>>>,
+        events: Vec<&'static str>,
+        started: Option<Values>,
         _events: Subscription,
     }
 
@@ -335,31 +368,15 @@ mod tests {
         let inputs = folder.join("inputs.json");
         let window = cx.open_window(gpui::size(px(960.0), px(588.0)), |window, cx| {
             script_inputs::init(inputs, cx);
-            let focus = cx.focus_handle();
             window.activate_window();
-            window.focus(&focus, cx);
-            let read = read(&script);
-            let dialog =
-                cx.new(|cx| InputsDialog::new(script.clone(), (read, None), purpose, false, cx));
-            let events = Rc::new(RefCell::new(Vec::new()));
-            let started = Rc::new(RefCell::new(None));
-            let (seen, ran) = (events.clone(), started.clone());
-            let subscription = cx.subscribe(&dialog, move |_, _, event: &InputsEvent, _| {
-                seen.borrow_mut().push(match event {
-                    InputsEvent::Start(values) => {
-                        *ran.borrow_mut() = Some(values.clone());
-                        "start"
-                    }
-                    InputsEvent::Closed => "closed",
-                })
-            });
-            Host {
-                focus,
-                dialog,
-                events,
-                started,
-                _events: subscription,
-            }
+            shown(
+                (read(&script), None),
+                script.clone(),
+                purpose,
+                false,
+                window,
+                cx,
+            )
         });
         let host = window.root(cx).unwrap();
         let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
@@ -393,7 +410,7 @@ mod tests {
 
     fn state(host: &Entity<Host>, cx: &mut VisualTestContext) -> (bool, Vec<&'static str>) {
         host.read_with(cx, |host, cx| {
-            (host.dialog.read(cx).open(), host.events.borrow().clone())
+            (host.dialog.read(cx).open(), host.events.clone())
         })
     }
 
@@ -727,9 +744,32 @@ mod tests {
         press(cx, "enter");
         assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
         assert_eq!(
-            host.read_with(cx, |host, _| host.started.borrow().clone()),
+            host.read_with(cx, |host, _| host.started.clone()),
             Some(values(json!({ "maps": ["lair", "battleon", "yulgar"] })))
         );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn start_explains_when_the_script_points_to_another_file(cx: &mut TestAppContext) {
+        use std::os::unix::fs::symlink;
+
+        let folder = scratch("retargeted");
+        let entry = folder.join("hunt.ts");
+        let other = folder.join("other.ts");
+        symlink(folder.join("original.ts"), &entry).unwrap();
+        let (cx, host, _) = host(cx, &folder, HUNT, Purpose::Start);
+        cx.simulate_accessibility_activation();
+        fs::write(&other, HUNT).unwrap();
+        fs::remove_file(&entry).unwrap();
+        symlink(&other, entry).unwrap();
+        cx.simulate_input("Frogzard");
+        press(cx, "enter");
+
+        assert_eq!(state(&host, cx), (true, vec![]));
+        let dialog = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(dialog.contains("points to a different file"));
+        assert!(cx.update(|_, cx| script_inputs::values(&other, cx).unwrap().is_empty()));
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -788,7 +828,7 @@ mod tests {
 
         assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
         assert_eq!(
-            host.read_with(cx, |host, _| host.started.borrow().clone()),
+            host.read_with(cx, |host, _| host.started.clone()),
             Some(values(json!({ "kills": 5, "monster": "Frogzard" })))
         );
         assert!(cx.update(|_, cx| script_inputs::unsaved(&script, cx)));
@@ -867,13 +907,25 @@ mod tests {
     ) -> Host {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let dialog = cx.new(|cx| InputsDialog::new(script, inspected, purpose, running, cx));
-        let subscription = cx.subscribe(&dialog, |_, _, _: &InputsEvent, _| {});
+        let dialog = cx.new(|cx| {
+            let mut dialog = InputsDialog::new(script, inspected, purpose, cx);
+            dialog.running = running;
+            dialog
+        });
+        let subscription = cx.subscribe(&dialog, |host, _, event: &InputsEvent, _| {
+            host.events.push(match event {
+                InputsEvent::Start(values) => {
+                    host.started = Some(values.clone());
+                    "start"
+                }
+                InputsEvent::Closed => "closed",
+            })
+        });
         Host {
             focus,
             dialog,
-            events: Rc::default(),
-            started: Rc::default(),
+            events: Vec::new(),
+            started: None,
             _events: subscription,
         }
     }
