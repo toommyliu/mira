@@ -202,55 +202,14 @@ pub fn step(
     wrap: bool,
     enabled: impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    if len == 0 {
-        return None;
-    }
     let current = current.filter(|&at| at < len);
-    let forward = |from: usize, by: usize| {
-        let mut index = from;
-        let mut moved = 0;
-        let mut last = None;
-        for _ in 0..len {
-            index = if index + 1 >= len {
-                if !wrap {
-                    break;
-                }
-                0
-            } else {
-                index + 1
-            };
-            if enabled(index) {
-                last = Some(index);
-                moved += 1;
-                if moved >= by {
-                    break;
-                }
-            }
-        }
-        last
+    let forward = |at: usize| {
+        let around = if wrap { 0..at } else { 0..0 };
+        (at + 1..len).chain(around).find(|&i| enabled(i))
     };
-    let backward = |from: usize, by: usize| {
-        let mut index = from;
-        let mut moved = 0;
-        let mut last = None;
-        for _ in 0..len {
-            index = if index == 0 {
-                if !wrap {
-                    break;
-                }
-                len - 1
-            } else {
-                index - 1
-            };
-            if enabled(index) {
-                last = Some(index);
-                moved += 1;
-                if moved >= by {
-                    break;
-                }
-            }
-        }
-        last
+    let backward = |at: usize| {
+        let around = if wrap { at + 1..len } else { 0..0 };
+        (0..at).rev().chain(around.rev()).find(|&i| enabled(i))
     };
     let first = || (0..len).find(|&i| enabled(i));
     let last = || (0..len).rev().find(|&i| enabled(i));
@@ -259,8 +218,8 @@ pub fn step(
         (Step::Last, _) => last(),
         (Step::Next, None) | (Step::PageDown, None) => first(),
         (Step::Prev, None) | (Step::PageUp, None) => last(),
-        (Step::Next, Some(at)) => forward(at, 1).or(current),
-        (Step::Prev, Some(at)) => backward(at, 1).or(current),
+        (Step::Next, Some(at)) => forward(at).or(current),
+        (Step::Prev, Some(at)) => backward(at).or(current),
         (Step::PageDown, Some(at)) => forward_page(at, len, &enabled).or(current),
         (Step::PageUp, Some(at)) => backward_page(at, &enabled).or(current),
     }
@@ -388,13 +347,21 @@ pub fn focus_first(container: &FocusHandle, window: &mut Window, cx: &mut App) {
 
 pub fn trap_tab(container: &FocusHandle, backwards: bool, window: &mut Window, cx: &mut App) {
     request_reveal(cx);
-    for _ in 0..64 {
+    let mut visited = HashSet::new();
+    loop {
         if backwards {
             window.focus_prev(cx);
         } else {
             window.focus_next(cx);
         }
         if container.contains_focused(window, cx) {
+            return;
+        }
+        if window
+            .focused(cx)
+            .is_none_or(|focus| !visited.insert(gpui::ElementId::from(&focus)))
+        {
+            window.focus(container, cx);
             return;
         }
     }
