@@ -457,8 +457,9 @@ fn persist_once(cx: &mut App) -> Result<SaveOutcome, ScheduleError> {
     let scheduler = cx.global_mut::<ScheduleDriver>();
     let error = match scheduler.store.save() {
         Ok(outcome) => {
-            if outcome == SaveOutcome::Saved {
-                scheduler.retry = None;
+            match outcome {
+                SaveOutcome::Saved => scheduler.retry = None,
+                SaveOutcome::ChangedOutside => reload(scheduler)?,
             }
             return Ok(outcome);
         }
@@ -742,11 +743,7 @@ pub(crate) fn try_save_checked(
         },
     );
     let _ = scheduler.wake.try_send(());
-    if persist_once(cx)? == SaveOutcome::Saved {
-        return Ok(true);
-    }
-    reload(cx.global_mut::<ScheduleDriver>())?;
-    Ok(false)
+    Ok(persist_once(cx)? == SaveOutcome::Saved)
 }
 
 #[cfg(test)]
@@ -831,14 +828,7 @@ const LONGEST_WAIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 fn persist_converted(cx: &mut App) {
     NSTimeZone::resetSystemTimeZone();
-    if ready(cx).is_err() {
-        return;
-    }
-    if cx.global::<ScheduleDriver>().store.converted
-        && matches!(persist_once(cx), Ok(SaveOutcome::ChangedOutside))
-    {
-        persist_converted(cx);
-    }
+    let _ = edit(cx, |cx| Ok(cx.global::<ScheduleDriver>().store.converted));
 }
 
 fn evaluate(
@@ -860,26 +850,30 @@ struct Evaluated {
 fn take_due(cx: &mut App) -> Option<Evaluated> {
     NSTimeZone::resetSystemTimeZone();
     ready(cx).ok()?;
-    let scheduler = cx.global_mut::<ScheduleDriver>();
-    let now = (scheduler.now)();
-    let incomplete = scheduler.store.incomplete;
-    let schedules = &mut scheduler.store.schedules;
-    let step = match system_zone() {
-        Some(zone) => schedule::step(schedules, now, &zone),
-        None => schedule::step(schedules, now, &Local),
-    };
-    if (step.changed || scheduler.store.converted)
-        && matches!(persist_once(cx), Ok(SaveOutcome::ChangedOutside))
-    {
-        return take_due(cx);
+    loop {
+        let scheduler = cx.global_mut::<ScheduleDriver>();
+        let now = (scheduler.now)();
+        let incomplete = scheduler.store.incomplete;
+        let schedules = &mut scheduler.store.schedules;
+        let step = match system_zone() {
+            Some(zone) => schedule::step(schedules, now, &zone),
+            None => schedule::step(schedules, now, &Local),
+        };
+        if step.changed || scheduler.store.converted {
+            match persist_once(cx) {
+                Ok(SaveOutcome::ChangedOutside) => continue,
+                Err(error) if !error.retries() => return None,
+                _ => {}
+            }
+        }
+        return Some(Evaluated {
+            due: step.due,
+            incomplete,
+            wait: step
+                .wake
+                .map(|at| (at - now).to_std().unwrap_or_default().min(LONGEST_WAIT)),
+        });
     }
-    Some(Evaluated {
-        due: step.due,
-        incomplete,
-        wait: step
-            .wake
-            .map(|at| (at - now).to_std().unwrap_or_default().min(LONGEST_WAIT)),
-    })
 }
 
 impl Evaluated {

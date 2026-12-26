@@ -1684,6 +1684,25 @@ fn a_run_that_comes_due_as_old_schedules_are_moved_starts_from_the_moved_ones(
 }
 
 #[gpui::test]
+fn a_due_run_waits_if_the_schedule_replacing_it_cannot_be_read(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("schedules.json");
+    fs::write(&path, daily_schedule().to_string()).unwrap();
+    let store = open(dir.path());
+    let replaced = Cell::new(false);
+    let now = move || {
+        if !replaced.replace(true) {
+            fs::write(&path, r#"{"version":1,"setups":{}}"#).unwrap();
+        }
+        "2026-12-10T05:03:00Z".parse().unwrap()
+    };
+    cx.update(|cx| {
+        cx.set_global(ScheduleDriver::new(store, now));
+        assert!(super::take_due(cx).is_none());
+    });
+}
+
+#[gpui::test]
 fn retries_that_keep_failing_leave_one_copy_of_the_schedules_mira_left_out(
     cx: &mut gpui::TestAppContext,
 ) {
