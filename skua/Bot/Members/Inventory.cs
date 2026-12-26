@@ -45,17 +45,17 @@ public sealed class Inventory(Game game, Paths paths, Func<IScriptInterface> bot
     public bool ToBank(InventoryItem item) =>
         CanBank(item) && game.Send(Request.BankDeposit(ItemQuery.ItemId(item.ID)))?.GetValue<bool>() == true;
 
-    public bool EnsureToBank(string name) => Self.TryGetItem(name, out InventoryItem? item) && Ensure(item!, () => !Self.Contains(name));
+    public bool EnsureToBank(string name) => Self.TryGetItem(name, out InventoryItem? item) && EnsureDeposit(bot(), this, item!, () => !Self.Contains(name));
 
-    public bool EnsureToBank(int id) => Self.TryGetItem(id, out InventoryItem? item) && Ensure(item!, () => !Self.Contains(id));
+    public bool EnsureToBank(int id) => Self.TryGetItem(id, out InventoryItem? item) && EnsureDeposit(bot(), this, item!, () => !Self.Contains(id));
 
-    private bool Ensure(InventoryItem item, Func<bool> done)
+    internal static bool EnsureDeposit(IScriptInterface bot, ICanBank from, InventoryItem item, Func<bool> done)
     {
-        if (!CanBank(item))
+        if (!bot.Inventory.CanBank(item))
             return false;
-        var options = bot().Options;
-        for (var attempt = 0; !ToBank(item) && !bot().ShouldExit && bot().Player.Playing && ++attempt < options.MaximumTries;)
-            bot().Sleep(options.ActionDelay);
+        var options = bot.Options;
+        for (var attempt = 0; !from.ToBank(item) && !bot.ShouldExit && bot.Player.Playing && ++attempt < options.MaximumTries;)
+            bot.Sleep(options.ActionDelay);
         return done();
     }
 }

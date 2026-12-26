@@ -20,18 +20,8 @@ internal sealed class House(Game game, Paths paths, IScriptInterface bot)
         return !bot.House.Contains(item.Name);
     }
 
-    public bool EnsureToBank(string name) => Ensure(bot.House.GetItem(name), () => bot.House.Contains(name));
+    public bool EnsureToBank(string name) =>
+        bot.House.GetItem(name) is { } item && Inventory.EnsureDeposit(bot, this, item, () => !bot.House.Contains(name));
 
-    public bool EnsureToBank(int id) => Ensure(GetItem(id), () => Contains(id));
-
-    private bool Ensure(InventoryItem? item, Func<bool> present)
-    {
-        if (item is null || !bot.Inventory.CanBank(item))
-            return false;
-
-        var options = bot.Options;
-        for (var attempt = 1; !ToBank(item) && !bot.ShouldExit && bot.Player.Playing && attempt < options.MaximumTries; attempt++)
-            bot.Sleep(options.ActionDelay);
-        return !present();
-    }
+    public bool EnsureToBank(int id) => GetItem(id) is { } item && Inventory.EnsureDeposit(bot, this, item, () => !Contains(id));
 }

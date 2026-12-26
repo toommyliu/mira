@@ -111,25 +111,11 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
 
     public bool Accept(int id) => game.Send(Request.QuestsAccept(id))?.GetValue<bool>() == true || IsInProgress(id);
 
-    public void Accept(params int[] ids)
-    {
-        foreach (var id in ids)
-        {
-            Accept(id);
-            Bot.Sleep(Bot.Options.ActionDelay);
-        }
-    }
+    public void Accept(params int[] ids) => Each(ids, static (quests, id) => quests.Accept(id));
 
     public bool EnsureAccept(int id) => Retry(() => Accept(id), () => IsInProgress(id));
 
-    public void EnsureAccept(params int[] ids)
-    {
-        foreach (var id in ids)
-        {
-            EnsureAccept(id);
-            Bot.Sleep(Bot.Options.ActionDelay);
-        }
-    }
+    public void EnsureAccept(params int[] ids) => Each(ids, static (quests, id) => quests.EnsureAccept(id));
 
     public bool CanComplete(int id) => game.Send(Request.QuestsCanComplete(id))?.GetValue<bool>() == true;
 
@@ -139,26 +125,12 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
         game.Send(Request.QuestsComplete(id, turnIns: 1, rewardItemId: itemId > 0 ? itemId : null))?.GetValue<bool>() == true
         || !IsInProgress(id);
 
-    public void Complete(params int[] ids)
-    {
-        foreach (var id in ids)
-        {
-            Complete(id);
-            Bot.Sleep(Bot.Options.ActionDelay);
-        }
-    }
+    public void Complete(params int[] ids) => Each(ids, static (quests, id) => quests.Complete(id));
 
     public bool EnsureComplete(int id, int itemId = -1, bool special = false) =>
         id != 0 && Retry(() => Complete(id, itemId, special), () => !IsInProgress(id));
 
-    public void EnsureComplete(params int[] ids)
-    {
-        foreach (var id in ids)
-        {
-            EnsureComplete(id);
-            Bot.Sleep(Bot.Options.ActionDelay);
-        }
-    }
+    public void EnsureComplete(params int[] ids) => Each(ids, static (quests, id) => quests.EnsureComplete(id));
 
     public bool IsInProgress(int id) => game.Send(Request.QuestsInProgress(id))?.GetValue<bool>() == true;
 
@@ -186,6 +158,15 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
 
     public void UpdateQuest(int value, int slot) =>
         Bot.Send.ClientPacket("{\"t\":\"xt\",\"b\":{\"r\":-1,\"o\":{\"cmd\":\"updateQuest\",\"iValue\":" + value + ",\"iIndex\":" + slot + "}}}", "json");
+
+    private void Each(int[] ids, Action<Quests, int> act)
+    {
+        foreach (var id in ids)
+        {
+            act(this, id);
+            Bot.Sleep(Bot.Options.ActionDelay);
+        }
+    }
 
     private bool Retry(Action attempt, Func<bool> done)
     {
