@@ -214,7 +214,7 @@ mod tests {
                 }
                 .into(),
             )),
-            ("player.getData", _) => Ok(Value::Object(
+            ("player.getIdentity", _) => Ok(Value::Object(
                 [("strUsername".to_owned(), Value::String("Artix".into()))].into(),
             )),
             _ => loader.call(callback, args.to_vec()),

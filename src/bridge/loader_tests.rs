@@ -527,6 +527,23 @@ impl Callbacks<'_> {
         assert_eq!(self.call("bank.getAvailableSlots", json!([])), 11.0);
         self.set("world.myAvatar.objData.iHouseSlots", json!(6));
         assert_eq!(self.call("house.getAvailableSlots", json!([])), 5.0);
+
+        self.set("world.myAvatar.objData.strUsername", json!("Hero"));
+        self.set("world.myAvatar.objData.intLevel", json!("86"));
+        self.set("world.myAvatar.objData.strClassName", json!("Mage"));
+        self.set(
+            "world.myAvatar.objData.guild",
+            json!({"Name":"Team", "MOTD":"Hello"}),
+        );
+        assert_eq!(
+            self.call("player.getIdentity", json!([])),
+            json!({"strUsername":"Hero", "intLevel":"86", "strClassName":"Mage", "guildName":"Team"})
+        );
+        self.set("world.myAvatar.objData.guild", json!("none"));
+        assert_eq!(
+            self.call("player.getIdentity", json!([]))["guildName"],
+            Json::Null
+        );
     }
 
     fn check_aura_lookups(&self) {

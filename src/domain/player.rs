@@ -173,7 +173,7 @@ pub(crate) struct Identity {
 }
 
 pub(crate) fn identity(loader: &impl Loader) -> Result<Option<Identity>, BridgeError> {
-    Ok(identity_of(&bridge::player::get_data(loader)?))
+    Ok(identity_of(&bridge::player::get_identity(loader)?))
 }
 
 pub(super) fn identity_of(data: &Value) -> Option<Identity> {
@@ -183,11 +183,8 @@ pub(super) fn identity_of(data: &Value) -> Option<Identity> {
     let Some(Value::String(name)) = data.get("strUsername") else {
         return None;
     };
-    let guild = match data.get("guild") {
-        Some(Value::Object(guild)) => match guild.get("Name") {
-            Some(Value::String(guild)) if !guild.is_empty() => Some(guild.clone()),
-            _ => None,
-        },
+    let guild = match data.get("guildName") {
+        Some(Value::String(guild)) if !guild.is_empty() => Some(guild.clone()),
         _ => None,
     };
     let level = match data.get("intLevel") {
@@ -2128,7 +2125,7 @@ mod tests {
             Value::Object(
                 [
                     ("strUsername".to_owned(), Value::String("player1".into())),
-                    ("guild".to_owned(), guild),
+                    ("guildName".to_owned(), guild),
                     ("intLevel".to_owned(), Value::Number(86.0)),
                     (
                         "strClassName".to_owned(),
@@ -2138,7 +2135,7 @@ mod tests {
                 .into(),
             )
         };
-        let guild = Value::Object([("Name".to_owned(), Value::String("Guild One".into()))].into());
+        let guild = Value::String("Guild One".into());
         assert_eq!(
             identity_of(&data(guild)),
             Some(Identity {
