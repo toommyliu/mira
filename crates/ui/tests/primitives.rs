@@ -2291,11 +2291,12 @@ fn clicking_dismiss_on_a_toast_keeps_focus_in_the_editor(cx: &mut TestAppContext
     use gpui::{Modifiers, point, px};
     use mira_ui::primitives::{Toast, Toaster};
     let (host, cx) = toast_host(cx);
-    cx.update(|_, cx| {
-        cx.set_reduce_motion(true);
-        Toaster::push(&host.read(cx).stack.clone(), Toast::new("Saved"), cx);
-    });
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.run_until_parked();
+    cx.update(|_, cx| Toaster::push(&host.read(cx).stack.clone(), Toast::new("Saved"), cx));
+    cx.run_until_parked();
+    // The first frame measures the card offscreen.
+    assert!(cx.debug_bounds("toast: Saved").is_some());
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let card = cx.debug_bounds("toast: Saved").unwrap();
     cx.simulate_click(
@@ -2470,7 +2471,7 @@ fn an_entering_toast_leaves_controls_outside_its_pane_clickable(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_toast_with_line_breaks_renders(cx: &mut TestAppContext) {
+fn pushing_a_multiline_toast_redraws_the_window(cx: &mut TestAppContext) {
     use mira_ui::primitives::{Toast, Toaster};
     let (host, cx) = toast_host(cx);
     let stack = host.read_with(cx, |host, _| host.stack.clone());
