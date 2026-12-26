@@ -636,13 +636,24 @@ mod tests {
     #[gpui::test]
     async fn package_checks_follow_the_automatic_update_setting(cx: &mut gpui::TestAppContext) {
         let (fixture, root) = installed(cx).await;
+        let requests = fixture.requests();
         cx.update(|cx| {
             crate::settings::init(fixture.root.join("settings.json"), cx);
+            crate::settings::set_check_updates(false, cx);
             let prepared = crate::packages::prepare(cx);
             UpdateController::preview(UpdateState::Unavailable(None)).start(prepared, cx);
         });
         cx.run_until_parked();
+        cx.executor().advance_clock(EVERY);
+        cx.run_until_parked();
+        assert_eq!(fixture.requests(), requests);
+        assert_eq!(status(&root, cx), None);
+
+        cx.update(|cx| crate::settings::set_check_updates(true, cx));
+        cx.executor().advance_clock(EVERY);
+        cx.run_until_parked();
         assert_eq!(status(&root, cx), Some(PackageStatus::Current));
+
         fixture.newer_scripts();
         cx.update(|cx| crate::settings::set_check_updates(false, cx));
         let requests = fixture.requests();
