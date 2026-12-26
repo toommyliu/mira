@@ -247,10 +247,7 @@ impl CoreBotsPage {
         self.options = options;
         for (field, input) in &self.inputs {
             let text = self.options.get(field.key).unwrap_or_default().to_owned();
-            input.update(cx, |input, cx| {
-                input.set_text(text, cx);
-                input.set_invalid(false, cx);
-            });
+            input.update(cx, |input, cx| input.set_text(text, cx));
         }
         cx.notify();
     }
