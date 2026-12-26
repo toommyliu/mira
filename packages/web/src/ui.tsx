@@ -177,6 +177,8 @@ export function Act(props: {
     reason() !== null ||
     (props.offline !== true && remote.blocked() !== null);
   const tip = () => reason() ?? props.tip ?? props.label ?? null;
+  const tipDescribes = () =>
+    reason() !== null || (props.label === undefined && (props.tip ?? null) !== null);
   const recover = recoverFocus(() => props.next?.());
   const hover = createHoverTip();
   return (
@@ -194,7 +196,7 @@ export function Act(props: {
             {...trigger}
             ref={[trigger.ref, recover, props.ref]}
             type={props.submit === true ? "submit" : "button"}
-            aria-describedby={reason() === null ? props.describedBy : trigger["aria-describedby"]}
+            aria-describedby={tipDescribes() ? trigger["aria-describedby"] : props.describedBy}
             class={`btn ${props.class ?? ""}`}
             data-variant={props.variant ?? "secondary"}
             aria-label={props.label}

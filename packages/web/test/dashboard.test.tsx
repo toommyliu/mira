@@ -2120,6 +2120,7 @@ test("a refused script refresh keeps the setup picker's list and draft until Try
   await vi.waitFor(() =>
     expect(find(".steps .load-note").textContent).toContain("Couldn't load scripts"),
   );
+  expect(described(find("button", "Try again"))).toEqual([BUSY]);
   await press("Add script");
   expect(offered()).toEqual(["Hunt Ultra", "Farm gold"]);
   await press("Add script");
