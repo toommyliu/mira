@@ -157,8 +157,14 @@ impl File {
     }
 }
 
+#[derive(Clone)]
+enum Package {
+    Installed(u64, String),
+    Unreadable(Arc<Path>),
+}
+
 #[derive(Clone, Default)]
-struct Packages(HashMap<PathBuf, (u64, String)>);
+struct Packages(HashMap<PathBuf, Package>);
 
 impl Packages {
     fn read(home: &Path) -> Self {
@@ -168,30 +174,42 @@ impl Packages {
                 continue;
             };
             for entry in entries.flatten() {
-                let root = entry.path();
-                if let Ok(Some(receipt)) = packages::Receipt::read(&root) {
-                    packages.0.insert(
-                        canonical(&root),
-                        (receipt.repository, receipt.path.as_str().to_owned()),
-                    );
-                }
+                let root = canonical(&entry.path());
+                let package = match packages::Receipt::read(&root) {
+                    Ok(Some(receipt)) => {
+                        Package::Installed(receipt.repository, receipt.path.as_str().to_owned())
+                    }
+                    Ok(None) => continue,
+                    Err(_) if root.is_file() => continue,
+                    Err(error) => {
+                        tracing::error!(%error, path = %root.display(), "couldn't read package inputs");
+                        Package::Unreadable(Arc::from(root.as_path()))
+                    }
+                };
+                packages.0.insert(root, package);
             }
         }
         packages
     }
 
-    fn identify(&self, script: &Path) -> Identity {
+    fn identify(&self, script: &Path) -> Result<Identity, Arc<Path>> {
         let path = canonical(script);
         for root in path.ancestors().skip(1) {
-            if let Some((repository, package)) = self.0.get(root) {
-                return Identity::Package {
-                    repository: *repository,
-                    package: package.clone(),
-                    path: path.strip_prefix(root).unwrap().to_owned(),
-                };
+            match self.0.get(root) {
+                Some(Package::Installed(repository, package)) => {
+                    return Ok(Identity::Package {
+                        repository: *repository,
+                        package: package.clone(),
+                        path: path.strip_prefix(root).unwrap().to_owned(),
+                    });
+                }
+                Some(Package::Unreadable(root)) => {
+                    return Err(root.clone());
+                }
+                None => continue,
             }
         }
-        Identity::Loose { path }
+        Ok(Identity::Loose { path })
     }
 }
 
@@ -334,6 +352,9 @@ impl Adoption {
     }
 }
 
+// Remember a blocked package too. Rendering its warning must not resolve the path again.
+type CachedKey = Result<Arc<Key>, Arc<Path>>;
+
 struct Key {
     filename: PathBuf,
     script: Identity,
@@ -350,7 +371,7 @@ pub(crate) struct ScriptInputStore {
     legacy: PathBuf,
     folder: PathBuf,
     packages: Packages,
-    keys: RefCell<HashMap<PathBuf, Arc<Key>>>,
+    keys: RefCell<HashMap<PathBuf, CachedKey>>,
     files: HashMap<PathBuf, Arc<File>>,
     damaged: HashMap<PathBuf, Arc<RecoveryProblem>>,
     conflicts: HashMap<PathBuf, PathBuf>,
@@ -501,7 +522,7 @@ impl ScriptInputStore {
                             .to_owned(),
                     },
                     None => {
-                        let identity = self.packages.identify(path);
+                        let identity = self.packages.identify(path).ok()?;
                         // Loose identities are canonical. A link at that path
                         // now points elsewhere and must not inherit this file.
                         if matches!(identity, Identity::Loose { .. }) || path.is_symlink() {
@@ -593,18 +614,23 @@ impl ScriptInputStore {
     }
 
     fn key(&self, script: &Path) -> Option<Arc<Key>> {
+        self.resolve_key(script)?.ok()
+    }
+
+    fn resolve_key(&self, script: &Path) -> Option<CachedKey> {
         if self.open_error().is_some() {
             return None;
         }
         if let Some(key) = self.keys.borrow().get(script) {
             return Some(key.clone());
         }
-        let identity = self.packages.identify(script);
-        let filename = identity.filename().ok()?;
-        let key = Arc::new(Key {
-            filename,
-            script: identity,
-        });
+        let key = match self.packages.identify(script) {
+            Ok(script) => Ok(Arc::new(Key {
+                filename: script.filename().ok()?,
+                script,
+            })),
+            Err(root) => Err(root),
+        };
         self.keys
             .borrow_mut()
             .insert(script.to_owned(), key.clone());
@@ -677,8 +703,10 @@ pub(crate) fn preset_lookup(
         if presets.is_empty() {
             return Default::default();
         }
-        presets
-            .get(&packages.identify(path))
+        packages
+            .identify(path)
+            .ok()
+            .and_then(|script| presets.get(&script))
             .cloned()
             .unwrap_or_default()
     }
@@ -695,7 +723,10 @@ pub(crate) fn changed_paths(cx: &App) -> Task<Vec<PathBuf>> {
     let packages = store.packages.clone();
     cx.background_spawn(async move {
         keys.into_iter()
-            .filter_map(|(path, key)| (packages.identify(&path) != key.script).then_some(path))
+            .filter_map(|(path, key)| {
+                let previous = key.as_ref().map(|key| &key.script);
+                (packages.identify(&path).as_ref() != previous).then_some(path)
+            })
             .collect()
     })
 }
@@ -723,11 +754,12 @@ fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task
     }
     store.packages.0.insert(
         root.clone(),
-        (package.repository, package.path.as_str().to_owned()),
+        Package::Installed(package.repository, package.path.as_str().to_owned()),
     );
-    store.keys.get_mut().retain(
-        |_, key| !matches!(&key.script, Identity::Loose { path } if path.starts_with(&root) || path.starts_with(&package.root)),
-    );
+    store.keys.get_mut().retain(|_, key| match key {
+        Err(blocked) => blocked.as_ref() != root,
+        Ok(key) => !matches!(&key.script, Identity::Loose { path } if path.starts_with(&root) || path.starts_with(&package.root)),
+    });
     let restored = store.package_presets(package.repository, package.path.as_str());
     let mut moves = store.adoptions(Some((package, &root)));
     if moves.is_empty() {
@@ -834,13 +866,20 @@ fn uninstalled(root: &Path, cx: &mut App) {
         store.retry = RetryState::PackagesChanged;
         return;
     }
-    if let Some((repo, directory)) = store.packages.0.remove(root) {
-        store.presets_changed(store.package_presets(repo, &directory));
-        store.keys.get_mut().retain(|_, key| {
-            !matches!(&key.script, Identity::Package { repository, package, .. }
-                if *repository == repo && *package == directory)
-        });
+    let Some(package) = store.packages.0.remove(root) else {
+        return;
+    };
+    if let Package::Installed(repo, directory) = &package {
+        store.presets_changed(store.package_presets(*repo, directory));
     }
+    store.keys.get_mut().retain(|_, key| match (&package, key) {
+        (Package::Installed(repo, directory), Ok(key)) => {
+            !matches!(&key.script, Identity::Package { repository, package, .. }
+                if repository == repo && package == directory)
+        }
+        (_, Err(blocked)) => blocked.as_ref() != root,
+        _ => true,
+    });
 }
 
 pub(crate) fn install(store: ScriptInputStore, cx: &mut App) {
@@ -915,7 +954,7 @@ pub(crate) fn disk_change(script: &Path, cx: &App) -> Option<DiskChange> {
 
 pub(crate) fn reload(script: &Path, cx: &mut App) {
     let store = cx.global::<ScriptInputStore>();
-    let Some(key) = store.keys.borrow().get(script).cloned() else {
+    let Some(Ok(key)) = store.keys.borrow().get(script).cloned() else {
         return;
     };
     let name = key.filename.clone();

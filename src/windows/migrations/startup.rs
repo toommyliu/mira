@@ -138,6 +138,7 @@ fn problem_state(problem: &RecoveryProblem) -> State {
         RecoveryProblem::Corrupt(_) => "Damaged saved script inputs",
         RecoveryProblem::Unsupported => "Newer script input format",
         RecoveryProblem::Record(_) => "Damaged migration record",
+        RecoveryProblem::Package(_) => "Couldn't read a package's install file",
         RecoveryProblem::Io(_) | RecoveryProblem::Adoption(_, _) => {
             "Saved script inputs unavailable"
         }
@@ -538,6 +539,13 @@ mod tests {
 
     #[test]
     fn snapshot_startup_migration_failure() {
+        mira_ui::snapshot("startup-package-unavailable", window_size(), |_, cx| {
+            let root = PathBuf::from(
+                "/Users/long-account-name/Library/Application Support/Mira/packages/dailies",
+            );
+            let state = cx.new(|_| problem_state(&RecoveryProblem::Package(root.into())));
+            cx.new(|cx| MigrationWindow::new(state, cx))
+        });
         mira_ui::snapshot("startup-inputs-unavailable", window_size(), |_, cx| {
             let record = PathBuf::from(
                 "/Users/long-account-name/Library/Application Support/Mira/script-inputs.migration.json",
