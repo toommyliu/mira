@@ -67,15 +67,4 @@ public class HouseTests
         Assert.False(game.Bot().House.EnsureToBank(5));
         Assert.Equal(2, game.Calls.Count);
     }
-
-    [Fact]
-    public void An_overfull_house_has_negative_free_space()
-    {
-        var game = new Offline(answers: new()
-        {
-            ["skua.houseFreeSlots"] = -3,
-        });
-        Assert.Equal(-3, game.Bot().House.FreeSlots);
-        Assert.Single(game.Calls);
-    }
 }

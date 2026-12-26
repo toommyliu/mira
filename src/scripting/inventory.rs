@@ -269,6 +269,10 @@ mod tests {
                     assert_eq!(args, [Value::String("misc".to_owned())]);
                     Value::Number(0.0)
                 }
+                "inventory.getUsedSlots" => {
+                    assert_eq!(args, [Value::String("misc".to_owned())]);
+                    Value::Number(4.0)
+                }
                 other => panic!("unexpected call {other}"),
             })
         });
@@ -315,5 +319,13 @@ mod tests {
             Ok(json!(0))
         );
         assert_eq!(loader.total_calls(), 8);
+        assert_eq!(
+            ask(Request::UsedSlots {
+                pool: Some(Pool::Misc)
+            })
+            .await,
+            Ok(json!(4))
+        );
+        assert_eq!(loader.total_calls(), 9);
     }
 }

@@ -366,7 +366,10 @@ mod tests {
         automation::packet_bench::FIGHT,
         bridge::{Events, Value as Flash},
         domain::{
-            CombatCooldown, counter_attack, events::own_state, testing::FakeLoader, world::MonMapId,
+            CombatCooldown, counter_attack,
+            events::own_state,
+            testing::{FakeLoader, packet},
+            world::MonMapId,
         },
         scripting::feeds::{self, Tab},
     };
@@ -636,13 +639,10 @@ mod tests {
             let players: serde_json::Map<_, _> = (0..12)
                 .map(|id| (format!("player{id}"), json!({ "intState": 2 })))
                 .collect();
-            let packet =
-                json!({ "type": "json", "dataObj": { "cmd": "ct", "p": players } }).to_string();
+            let fight = packet(json!({ "cmd": "ct", "p": players }));
             ROWS.set(0);
             CONVERSIONS.set(0);
-            events.publish(&Event::ExtensionResponse {
-                packet: packet.into(),
-            });
+            events.publish(&fight);
             tab.turn();
             assert_eq!(events.subscribers(), 1);
             assert_eq!(ROWS.get(), 12);
@@ -722,11 +722,7 @@ mod tests {
                 json!({"bBank": 1, "sType": "Class", "sName": "Mage", "bTemp": 0}),
             ),
         ] {
-            events.publish(&Event::ExtensionResponse {
-                packet: json!({"type":"json","dataObj":{"cmd":"addItems", "items":{id:row}}})
-                    .to_string()
-                    .into(),
-            });
+            events.publish(&packet(json!({"cmd":"addItems", "items":{id:row}})));
         }
         tab.turn();
         let tooth = |quantity| json!({"type":"itemAdded", "itemId":7, "name":"Frog Tooth", "quantity":quantity, "temp":true});
@@ -812,10 +808,7 @@ mod tests {
             assert_eq!(loader.count("flash.getGameObjectS"), 1);
             assert_eq!(loader.count("player.getUserId"), usize::from(pairs > 0));
 
-            events.publish(&Event::ExtensionResponse {
-                packet: r#"{"type":"json","dataObj":{"cmd":"ct","p":{"player1":{"intState":0}}}}"#
-                    .into(),
-            });
+            events.publish(&packet(json!({"cmd":"ct","p":{"player1":{"intState":0}}})));
             tab.turn();
             for pair in 0..pairs {
                 assert_eq!(
@@ -855,18 +848,14 @@ mod tests {
                 ["duration", { "number": "3.9999999999999996" }], ["icon", null]]),
         );
         tab.turn();
-        events.publish(&Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": { "cmd": "ct", "a": [{
-                "cmd": "aura+", "tInf": "m:4", "auras": [
-                    { "nam": "First", "dur": "3.9999999999999996" },
-                    { "nam": "Wrong duration", "dur": 4 },
-                    { "nam": "Wrong icon", "dur": "3.9999999999999996", "icon": "buff" },
-                    { "nam": "Last", "dur": "3.9999999999999996" },
-                ]
-            }] } })
-            .to_string()
-            .into(),
-        });
+        events.publish(&packet(json!({ "cmd": "ct", "a": [{
+            "cmd": "aura+", "tInf": "m:4", "auras": [
+                { "nam": "First", "dur": "3.9999999999999996" },
+                { "nam": "Wrong duration", "dur": 4 },
+                { "nam": "Wrong icon", "dur": "3.9999999999999996", "icon": "buff" },
+                { "nam": "Last", "dur": "3.9999999999999996" },
+            ]
+        }] })));
         tab.turn();
         let aura = |name| {
             json!({
@@ -881,11 +870,7 @@ mod tests {
     }
 
     fn ct(monsters: Value) -> Event {
-        Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": { "cmd": "ct", "m": monsters } })
-                .to_string()
-                .into(),
-        }
+        packet(json!({ "cmd": "ct", "m": monsters }))
     }
 
     #[tokio::test]

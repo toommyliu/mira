@@ -46,16 +46,12 @@ impl Look {
     }
 
     fn row(&self, number: usize, view: EntityId) -> TabRow {
-        let glance = account_card::glance(&self.summary, self.question, Instant::now());
+        let presence = self.summary.clone().into_presence(self.waits_to_log_in);
         TabRow {
             number,
             view,
             title: self.title.into(),
-            glance: if self.waits_to_log_in {
-                glance.waiting_to_log_in()
-            } else {
-                glance
-            },
+            glance: Glance::of(&presence, self.question, Instant::now()),
             unseen: self.unseen,
             hint: None,
         }
@@ -102,6 +98,14 @@ fn needs_you() -> Vec<Look> {
         Look {
             question: None,
             ..Look::new("missing-input", "Vordred", in_game(NeedsInput, RAN))
+        },
+        Look {
+            question: None,
+            ..Look::new(
+                "missing-input-logged-out",
+                "Vordred",
+                at_login(Login::LoggedOut, Some(NeedsInput)),
+            )
         },
         Look::new("script-failed", "Nulgath", in_game(bank_is_full(), RAN)),
         Look::new(
@@ -212,7 +216,7 @@ fn idle() -> Vec<Look> {
         ),
         Look::new("stopped", "Cysero", in_game(Stopped, RAN)),
         Look::new("online", "Warlic", in_game(Loaded, RAN)),
-        Look::new("online-no-script", "Reens", at_login(Login::Online, None)),
+        Look::new("online-no-script", "reens", at_login(Login::Online, None)),
         Look::new(
             "logged-out-script",
             "Tomix",
@@ -293,7 +297,11 @@ fn the_sheets_hold_every_way_a_tab_can_read(cx: &mut gpui::TestAppContext) {
             .map(|look| {
                 let TabRow { glance, unseen, .. } = look.row(1, view);
                 let news = unseen && glance.standing == Standing::Done;
-                let words = [Some(glance.label()), glance.script.clone(), glance.detail];
+                let words = [
+                    Some(glance.label()),
+                    glance.script.clone(),
+                    glance.line_detail(),
+                ];
                 (words, glance.says, news)
             })
             .collect()
@@ -441,7 +449,7 @@ fn pressed(x: f32, y: f32, button: MouseButton) -> PlatformInput {
     })
 }
 
-fn hover(x: f32, y: f32) -> impl Fn(&mut HeadlessAppContext, AnyWindowHandle) {
+pub(super) fn hover(x: f32, y: f32) -> impl Fn(&mut HeadlessAppContext, AnyWindowHandle) {
     move |cx, owner| {
         for nudge in [0.0, 1.0] {
             send(cx, owner, moved(x + nudge, y, None));
@@ -624,10 +632,11 @@ fn snapshot_sidebar_interactions() {
     shoot("sidebar-hover-current", Box::new(hover(60.0, FIRST_ROW)));
     shoot("sidebar-hover-other", Box::new(hover(60.0, second)));
     shoot("sidebar-hover-close", Box::new(hover(188.0, second - 8.0)));
-    shoot("sidebar-hover-new-tab", Box::new(hover(188.0, 19.0)));
+    shoot("sidebar-hover-new-tab", Box::new(hover(162.0, 19.0)));
+    shoot("sidebar-hover-grid", Box::new(hover(188.0, 19.0)));
     shoot("sidebar-hover-toggle", Box::new(hover(90.0, 19.0)));
     shoot("sidebar-focus-button", Box::new(focus(1)));
-    shoot("sidebar-focus-tabs", Box::new(focus(2)));
+    shoot("sidebar-focus-tabs", Box::new(focus(3)));
     shoot(
         "sidebar-tab-menu",
         Box::new(move |cx, owner| {
@@ -688,6 +697,13 @@ fn snapshot_hidden_sidebar() {
         None,
         |_| {},
         Box::new(hover(90.0, 19.0)),
+    );
+    shoot(
+        "sidebar-hidden-hover-tabs",
+        90.0,
+        None,
+        |_| {},
+        Box::new(hover(116.0, 19.0)),
     );
     shoot(
         "sidebar-hidden-hover-toggle-update",
@@ -768,6 +784,12 @@ fn snapshot_sidebar_in_a_window() {
     };
     let still = || -> Box<Act> { Box::new(|_, _| {}) };
     shoot("sidebar-window", true, false, still());
+    shoot(
+        "sidebar-window-grid",
+        true,
+        false,
+        Box::new(click(188.0, 19.0)),
+    );
     shoot("sidebar-window-full-screen", true, true, still());
     shoot("sidebar-window-hidden", false, false, still());
     shoot("sidebar-window-hidden-full-screen", false, true, still());

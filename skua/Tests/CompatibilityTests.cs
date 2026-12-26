@@ -37,49 +37,42 @@ public class CompatibilityTests(ITestOutputHelper output)
     [Fact]
     public void A_broken_core_is_compiled_once_per_snapshot_and_fails_every_dependent_entry()
     {
-        var cache = Directory.CreateTempSubdirectory();
-        try
-        {
-            const string core = """
-                public class CoreBots
-                {
-                    void AprilFools() { }
-                    void UserSpecificMessages() { }
-                    void CollectData() { }
-                    void SkuaVersionCheckerAsync() { }
-                    void AutoReport() { }
-                }
-                """;
-            var snapshot = new Dictionary<string, string>
+        using var home = new ScriptHome();
+        const string core = """
+            public class CoreBots
             {
-                ["CoreBots.cs"] = core + "public class Fixture { public void Broken() => UnknownMethod(); }",
-            };
-            string[] entries = ["A.cs", "B.cs", "C.cs"];
-            foreach (var entry in entries)
-                snapshot[entry] = "//cs_include CoreBots.cs\npublic class Probe { public void ScriptMain(IScriptInterface bot) { } }";
-
-            var builds = 0;
-            var compiler = new Compiler(cache.FullName, cache.FullName, snapshot, compilation =>
-            {
-                if (compilation.AssemblyName == RunContext.Core)
-                    builds++;
-            });
-            foreach (var entry in entries)
-            {
-                var failure = Assert.Throws<Compiler.Failure>(() => compiler.CompileOnly(entry));
-                Assert.Equal("Couldn't compile the Skua core scripts.", failure.Message);
-                Assert.Equal("CS0103", Assert.Single(failure.Diagnostics).Id);
+                void AprilFools() { }
+                void UserSpecificMessages() { }
+                void CollectData() { }
+                void SkuaVersionCheckerAsync() { }
+                void AutoReport() { }
             }
-            Assert.Equal(1, builds);
-
-            var repaired = new Dictionary<string, string>(snapshot) { ["CoreBots.cs"] = core };
-            var fresh = new Compiler(cache.FullName, cache.FullName, repaired);
-            Assert.Equal("Probe", fresh.CompileOnly(entries[0]).Entry.Class);
-        }
-        finally
+            """;
+        var snapshot = new Dictionary<string, string>
         {
-            cache.Delete(recursive: true);
+            ["CoreBots.cs"] = core + "public class Fixture { public void Broken() => UnknownMethod(); }",
+        };
+        string[] entries = ["A.cs", "B.cs", "C.cs"];
+        foreach (var entry in entries)
+            snapshot[entry] = "//cs_include CoreBots.cs\npublic class Probe { public void ScriptMain(IScriptInterface bot) { } }";
+
+        var builds = 0;
+        var compiler = new Compiler(home.Scripts, home.Cache, snapshot, compilation =>
+        {
+            if (compilation.AssemblyName == RunContext.Core)
+                builds++;
+        });
+        foreach (var entry in entries)
+        {
+            var failure = Assert.Throws<Compiler.Failure>(() => compiler.CompileOnly(entry));
+            Assert.Equal("Couldn't compile the Skua core scripts.", failure.Message);
+            Assert.Equal("CS0103", Assert.Single(failure.Diagnostics).Id);
         }
+        Assert.Equal(1, builds);
+
+        var repaired = new Dictionary<string, string>(snapshot) { ["CoreBots.cs"] = core };
+        var fresh = new Compiler(home.Scripts, home.Cache, repaired);
+        Assert.Equal("Probe", fresh.CompileOnly(entries[0]).Entry.Class);
     }
 
     [Theory]
@@ -236,47 +229,39 @@ public class CompatibilityTests(ITestOutputHelper output)
     [InlineData(false)]
     public void Gained_calls_only_fail_in_helpers_used_by_successful_entries(bool knownMember)
     {
-        var root = Directory.CreateTempSubdirectory();
-        try
-        {
-            void Write(string path, string text) => File.WriteAllText(Path.Combine(root.FullName, path), text);
-            Write("scripts.json", """
-                [{"path":"Good.cs","name":"Good"}, {"path":"Bad.cs","name":"Bad"}, {"path":"Listed.cs","name":"Listed"}]
-                """);
-            Write("Good.cs", """
-                //cs_include Listed.cs
-                //cs_include CoreFarms.cs
-                public class Good { public void ScriptMain(IScriptInterface bot) { } }
-                """);
-            Write("CoreFarms.cs", "//cs_include Shared.cs");
-            Write("Bad.cs", """
-                //cs_include Unlisted.cs
-                public class Bad { public void ScriptMain(IScriptInterface bot) { Missing(); } }
-                """);
-            foreach (var name in new[] { "Listed", "Shared", "Unlisted" })
-                Write(name + ".cs", $$"""public class {{name}} { void Run(IScriptWait wait) => wait.ForDrop("item"); }""");
+        using var home = new ScriptHome();
+        home.Write("scripts.json", """
+            [{"path":"Good.cs","name":"Good"}, {"path":"Bad.cs","name":"Bad"}, {"path":"Listed.cs","name":"Listed"}]
+            """);
+        home.Write("Good.cs", """
+            //cs_include Listed.cs
+            //cs_include CoreFarms.cs
+            public class Good { public void ScriptMain(IScriptInterface bot) { } }
+            """);
+        home.Write("CoreFarms.cs", "//cs_include Shared.cs");
+        home.Write("Bad.cs", """
+            //cs_include Unlisted.cs
+            public class Bad { public void ScriptMain(IScriptInterface bot) { Missing(); } }
+            """);
+        foreach (var name in new[] { "Listed", "Shared", "Unlisted" })
+            home.Write(name + ".cs", $$"""public class {{name}} { void Run(IScriptWait wait) => wait.ForDrop("item"); }""");
 
-            var current = Compatibility.Check(root.FullName, output);
-            Assert.Equal(1, current.Compiled);
-            Assert.Contains("ScriptMain", current.Entries["Listed.cs"].Error);
-            var previous = JsonSerializer.Deserialize<Compatibility>(JsonSerializer.Serialize(current))!;
-            Assert.Equal(["CoreFarms.cs", "Good.cs", "Listed.cs", "Shared.cs"], previous.CompiledSources!.Order());
-            var wait = Assert.Single(previous.Usage.Members, pair => pair.Key.Contains(".ForDrop("));
-            if (knownMember)
-                wait.Value.Bindings!.Clear();
-            else
-                previous.Usage.Members.Remove(wait.Key);
+        var current = Compatibility.Check(home.Scripts, output);
+        Assert.Equal(1, current.Compiled);
+        Assert.Contains("ScriptMain", current.Entries["Listed.cs"].Error);
+        var previous = JsonSerializer.Deserialize<Compatibility>(JsonSerializer.Serialize(current))!;
+        Assert.Equal(["CoreFarms.cs", "Good.cs", "Listed.cs", "Shared.cs"], previous.CompiledSources!.Order());
+        var wait = Assert.Single(previous.Usage.Members, pair => pair.Key.Contains(".ForDrop("));
+        if (knownMember)
+            wait.Value.Bindings!.Clear();
+        else
+            previous.Usage.Members.Remove(wait.Key);
 
-            var (regressions, notes) = current.Compare(previous);
-            Assert.Contains(regressions, change => change.StartsWith("Listed.cs:"));
-            Assert.Contains(regressions, change => change.StartsWith("Shared.cs:"));
-            Assert.StartsWith("Unlisted.cs:", Assert.Single(notes));
-            Assert.Equal(2, regressions.Count);
-        }
-        finally
-        {
-            root.Delete(recursive: true);
-        }
+        var (regressions, notes) = current.Compare(previous);
+        Assert.Contains(regressions, change => change.StartsWith("Listed.cs:"));
+        Assert.Contains(regressions, change => change.StartsWith("Shared.cs:"));
+        Assert.StartsWith("Unlisted.cs:", Assert.Single(notes));
+        Assert.Equal(2, regressions.Count);
     }
 
     [Fact]
@@ -686,168 +671,136 @@ public class CompatibilityTests(ITestOutputHelper output)
 
     private static ApiUsage Inspect(string body)
     {
-        var cache = Directory.CreateTempSubdirectory();
-        try
+        using var home = new ScriptHome();
+        var usage = new ApiUsage();
+        var snapshot = new Dictionary<string, string>
         {
-            var usage = new ApiUsage();
-            var snapshot = new Dictionary<string, string>
-            {
-                ["Probe.cs"] = $$"""
-                    public class Probe
+            ["Probe.cs"] = $$"""
+                public class Probe
+                {
+                    public void ScriptMain(IScriptInterface bot)
                     {
-                        public void ScriptMain(IScriptInterface bot)
-                        {
-                            {{body}}
-                        }
+                        {{body}}
                     }
-                    """,
-            };
-            new Compiler(cache.FullName, cache.FullName, snapshot, usage.Inspect).CompileOnly("Probe.cs");
-            return usage;
-        }
-        finally
-        {
-            cache.Delete(recursive: true);
-        }
+                }
+                """,
+        };
+        new Compiler(home.Scripts, home.Cache, snapshot, usage.Inspect).CompileOnly("Probe.cs");
+        return usage;
     }
 
     [Fact]
     public void Absolute_includes_must_resolve_inside_the_snapshot()
     {
-        var root = Directory.CreateTempSubdirectory();
-        try
-        {
-            var scripts = root.CreateSubdirectory("Scripts").FullName;
-            var outside = Path.Combine(root.FullName, "Other.cs");
-            var inside = Path.Combine(scripts, "Helper.cs");
-            File.WriteAllText(outside, "public class Other { }");
-            File.WriteAllText(inside, "public class Helper { }");
-            File.WriteAllText(Path.Combine(scripts, "scripts.json"), """
-                [{"path":"Inside.cs","name":"Inside"}, {"path":"Outside.cs","name":"Outside"}]
-                """);
-            File.WriteAllText(Path.Combine(scripts, "Inside.cs"), $$"""
-                //cs_include {{inside}}
-                public class Inside : Helper { public void ScriptMain(IScriptInterface bot) { } }
-                """);
-            File.WriteAllText(Path.Combine(scripts, "Outside.cs"), $$"""
-                //cs_include {{outside}}
-                public class Outside : Other { public void ScriptMain(IScriptInterface bot) { } }
-                """);
+        using var home = new ScriptHome();
+        var outside = Path.Combine(home.Root.FullName, "Other.cs");
+        var inside = Path.Combine(home.Scripts, "Helper.cs");
+        File.WriteAllText(outside, "public class Other { }");
+        File.WriteAllText(inside, "public class Helper { }");
+        home.Write("scripts.json", """
+            [{"path":"Inside.cs","name":"Inside"}, {"path":"Outside.cs","name":"Outside"}]
+            """);
+        home.Write("Inside.cs", $$"""
+            //cs_include {{inside}}
+            public class Inside : Helper { public void ScriptMain(IScriptInterface bot) { } }
+            """);
+        home.Write("Outside.cs", $$"""
+            //cs_include {{outside}}
+            public class Outside : Other { public void ScriptMain(IScriptInterface bot) { } }
+            """);
 
-            var report = Compatibility.Check(scripts, output);
+        var report = Compatibility.Check(home.Scripts, output);
 
-            Assert.Equal("Inside", report.Entries["Inside.cs"].Class);
-            Assert.Contains("outside the snapshot", report.Entries["Outside.cs"].Error);
-            Assert.DoesNotContain(outside, report.Usage.Sources);
-        }
-        finally
-        {
-            root.Delete(recursive: true);
-        }
+        Assert.Equal("Inside", report.Entries["Inside.cs"].Class);
+        Assert.Contains("outside the snapshot", report.Entries["Outside.cs"].Error);
+        Assert.DoesNotContain(outside, report.Usage.Sources);
     }
 
     [Fact]
     public void A_nested_scripts_root_cannot_compile_against_the_outer_helpers()
     {
-        var root = Directory.CreateTempSubdirectory();
-        try
-        {
-            root.CreateSubdirectory("Nested/Sub");
-            void Write(string path, string text) => File.WriteAllText(Path.Combine(root.FullName, path), text);
-            Write("scripts.json", """
-                [{"path":"Outer.cs","name":"Outer"}, {"path":"Nested/Sub/Inner.cs","name":"Inner"}]
-                """);
-            Write("CoreBots.cs", "");
-            Write("Nested/CoreBots.cs", "");
-            Write("Helper.cs", "public class Helper { }");
-            const string script = """
-                //cs_include Scripts/Helper.cs
-                public class Probe : Helper { public void ScriptMain(IScriptInterface bot) { } }
-                """;
-            Write("Outer.cs", script);
-            Write("Nested/Sub/Inner.cs", script);
+        using var home = new ScriptHome();
+        Directory.CreateDirectory(Path.Combine(home.Scripts, "Nested", "Sub"));
+        home.Write("scripts.json", """
+            [{"path":"Outer.cs","name":"Outer"}, {"path":"Nested/Sub/Inner.cs","name":"Inner"}]
+            """);
+        home.Write("CoreBots.cs", "");
+        home.Write("Nested/CoreBots.cs", "");
+        home.Write("Helper.cs", "public class Helper { }");
+        const string script = """
+            //cs_include Scripts/Helper.cs
+            public class Probe : Helper { public void ScriptMain(IScriptInterface bot) { } }
+            """;
+        home.Write("Outer.cs", script);
+        home.Write("Nested/Sub/Inner.cs", script);
 
-            var report = Compatibility.Check(root.FullName, output);
+        var report = Compatibility.Check(home.Scripts, output);
 
-            Assert.Equal("Probe", report.Entries["Outer.cs"].Class);
-            Assert.Contains("Nested/CoreBots.cs", report.Entries["Nested/Sub/Inner.cs"].Error);
-            Assert.DoesNotContain("Nested/Sub/Inner.cs", report.Usage.Sources);
-        }
-        finally
-        {
-            root.Delete(recursive: true);
-        }
+        Assert.Equal("Probe", report.Entries["Outer.cs"].Class);
+        Assert.Contains("Nested/CoreBots.cs", report.Entries["Nested/Sub/Inner.cs"].Error);
+        Assert.DoesNotContain("Nested/Sub/Inner.cs", report.Usage.Sources);
     }
 
     [Fact]
     public void Checking_a_collection_compiles_the_helpers_and_never_runs_script_code()
     {
-        var root = Directory.CreateTempSubdirectory();
-        try
-        {
-            var marker = Path.Combine(root.FullName, "executed");
-            void Write(string path, string text) => File.WriteAllText(Path.Combine(root.FullName, path), text);
-            Write("scripts.json", """
-                [{"path":"Guard.cs","name":"Check"}, {"path":"CoreFarms.cs","name":" null "},
-                 {"path":"Bad.cs","name":"Bad"}, {"path":"Missing.cs","name":"Missing"},
-                 {"path":"Shared.cs","name":"Shared"}]
-                """);
-            Write("CoreFarms.cs", """
-                public class Farm
+        using var home = new ScriptHome();
+        var marker = Path.Combine(home.Root.FullName, "executed");
+        home.Write("scripts.json", """
+            [{"path":"Guard.cs","name":"Check"}, {"path":"CoreFarms.cs","name":" null "},
+             {"path":"Bad.cs","name":"Bad"}, {"path":"Missing.cs","name":"Missing"},
+             {"path":"Shared.cs","name":"Shared"}]
+            """);
+        home.Write("CoreFarms.cs", """
+            public class Farm
+            {
+                public static void Jump(IScriptInterface bot) => bot.Map.Jump("Gate", "Left", clientOnly: true);
+            }
+            """);
+        home.Write("Shared.cs", """
+            //cs_include Scripts/CoreFarms.cs
+            //cs_include Guard.cs
+            public class Shared : Farm { }
+            """);
+        home.Write("Guard.cs", $$"""
+            //cs_include Scripts/shared.cs
+            public class Guard
+            {
+                [ModuleInitializer]
+                public static void Initialize() => Touch();
+                public Guard() => Touch();
+                public void ScriptMain(IScriptInterface bot)
                 {
-                    public static void Jump(IScriptInterface bot) => bot.Map.Jump("Gate", "Left", clientOnly: true);
+                    Touch();
+                    Shared.Jump(bot);
+                    bot.Flash.Call("probe");
+                    dynamic value = bot;
+                    value.Foo();
                 }
-                """);
-            Write("Shared.cs", """
-                //cs_include Scripts/CoreFarms.cs
-                //cs_include Guard.cs
-                public class Shared : Farm { }
-                """);
-            Write("Guard.cs", $$"""
-                //cs_include Scripts/shared.cs
-                public class Guard
-                {
-                    [ModuleInitializer]
-                    public static void Initialize() => Touch();
-                    public Guard() => Touch();
-                    public void ScriptMain(IScriptInterface bot)
-                    {
-                        Touch();
-                        Shared.Jump(bot);
-                        bot.Flash.Call("probe");
-                        dynamic value = bot;
-                        value.Foo();
-                    }
-                    private static void Touch() => File.AppendAllText(@"{{marker}}", "called");
-                }
-                """);
-            Write("Bad.cs", "public class Broken { public void ScriptMain(IScriptInterface bot) { Unknown(); } }");
-            Write("Missing.cs", "//cs_include Scripts/Absent.cs");
+                private static void Touch() => File.AppendAllText(@"{{marker}}", "called");
+            }
+            """);
+        home.Write("Bad.cs", "public class Broken { public void ScriptMain(IScriptInterface bot) { Unknown(); } }");
+        home.Write("Missing.cs", "//cs_include Scripts/Absent.cs");
 
-            var check = Compatibility.Check(root.FullName, output);
+        var check = Compatibility.Check(home.Scripts, output);
 
-            Assert.False(File.Exists(marker));
-            Assert.Equal(1, check.Compiled);
-            Assert.Equal(3, check.Failed);
-            Assert.Equal("Guard", check.Entries["Guard.cs"].Class);
-            Assert.Contains("CS0103", Assert.Single(check.Entries["Bad.cs"].Diagnostics));
-            Assert.Contains("Absent.cs", check.Entries["Missing.cs"].Error);
-            Assert.Contains("ScriptMain", check.Entries["Shared.cs"].Error);
-            var jump = Assert.Single(check.Usage.Members, item => item.Key.Contains(".Jump(")).Value;
-            Assert.Contains("clientOnly", jump.Named);
-            Assert.Contains("autoCorrect=true", jump.Defaults);
-            Assert.Contains(check.Usage.Dynamic, item => item.StartsWith("Foo("));
-            Assert.Contains(check.Usage.Flash, item => item.StartsWith("Call probe"));
+        Assert.False(File.Exists(marker));
+        Assert.Equal(1, check.Compiled);
+        Assert.Equal(3, check.Failed);
+        Assert.Equal("Guard", check.Entries["Guard.cs"].Class);
+        Assert.Contains("CS0103", Assert.Single(check.Entries["Bad.cs"].Diagnostics));
+        Assert.Contains("Absent.cs", check.Entries["Missing.cs"].Error);
+        Assert.Contains("ScriptMain", check.Entries["Shared.cs"].Error);
+        var jump = Assert.Single(check.Usage.Members, item => item.Key.Contains(".Jump(")).Value;
+        Assert.Contains("clientOnly", jump.Named);
+        Assert.Contains("autoCorrect=true", jump.Defaults);
+        Assert.Contains(check.Usage.Dynamic, item => item.StartsWith("Foo("));
+        Assert.Contains(check.Usage.Flash, item => item.StartsWith("Call probe"));
 
-            var cache = Path.Combine(root.FullName, "cache");
-            Compiler.Compile(root.FullName, cache, "Guard.cs");
-            Assert.True(File.Exists(marker));
-            var cached = new Compiler(root.FullName, cache).CompileOnly("Guard.cs");
-            Assert.Equal(["CoreFarms.cs", "Guard.cs", "Shared.cs"], cached.Sources.Order());
-        }
-        finally
-        {
-            root.Delete(recursive: true);
-        }
+        home.Compile("Guard.cs");
+        Assert.True(File.Exists(marker));
+        var cached = new Compiler(home.Scripts, home.Cache).CompileOnly("Guard.cs");
+        Assert.Equal(["CoreFarms.cs", "Guard.cs", "Shared.cs"], cached.Sources.Order());
     }
 }

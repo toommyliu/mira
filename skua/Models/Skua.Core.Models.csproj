@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Nullable>annotations</Nullable>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <WeaverConfiguration>
       <Weavers>
         <Caseless />
@@ -9,13 +8,8 @@
     </WeaverConfiguration>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="ScriptInfo.cs" />
     <PackageReference Include="Caseless.Fody" Version="1.9.1" PrivateAssets="all" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <ProjectReference Include="../Api/Mira.Skua.Api.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <Compile Include="ScriptModels.cs" />
-    <Compile Include="Game/*.cs" />
   </ItemGroup>
 </Project>

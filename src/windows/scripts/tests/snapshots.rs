@@ -26,10 +26,7 @@ impl Render for SkuaInputs {
 
 #[test]
 fn snapshot_skua_inputs() {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp =
-        std::env::temp_dir().join(format!("mira-skua-inputs-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("skua-inputs");
     let field =
         |key: &str, group: Option<&str>, label: &str, kind: InputKind| script_inputs::InputField {
             key: key.into(),
@@ -87,28 +84,10 @@ fn snapshot_skua_inputs() {
         ),
     ];
     for (name, described) in scenes {
-        for written in mira_ui::snapshot(name, size, |window, cx| {
-            crate::settings::init(temp.join("settings.json"), cx);
-            crate::script_inputs::init(temp.join("script-inputs.json"), cx);
-            crate::packages::init(
-                temp.join("packages"),
-                temp.join("skua"),
-                temp.join("github-token"),
-                crate::script_inputs::PACKAGE_HOOKS,
-                cx,
-            );
+        mira_ui::snapshot(name, size, |window, cx| {
+            init_stores(&temp, cx);
             let script = temp.join("skua/Scripts/Dailies/FreeDailyBoost.cs");
-            let scripts = cx.new(|cx| {
-                let client = scripts_client(&temp, cx);
-                ScriptsWindow::new(
-                    client,
-                    temp.join("scripts"),
-                    temp.join("types"),
-                    ToolTarget::Selected,
-                    window,
-                    cx,
-                )
-            });
+            let scripts = cx.new(|cx| scripts_window(&temp, window, cx));
             let shown = FormKey::Script(script.clone());
             let (read, unread) = inspector::skua_read(described.clone());
             scripts.update(cx, |scripts, cx| {
@@ -122,9 +101,7 @@ fn snapshot_skua_inputs() {
                 )
             });
             cx.new(|_| SkuaInputs(scripts, script))
-        }) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        });
     }
 }
 
@@ -186,30 +163,11 @@ impl Render for OptionsPanels {
 
 #[test]
 fn snapshot_options() {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-options-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("options");
     let size = gpui::size(px(2008.0), px(540.0));
-    for written in mira_ui::snapshot("scripts-options", size, move |window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
-            cx,
-        );
-        let scripts = cx.new(|cx| {
-            let client = scripts_client(&temp, cx);
-            ScriptsWindow::new(
-                client,
-                temp.join("scripts"),
-                temp.join("types"),
-                ToolTarget::Selected,
-                window,
-                cx,
-            )
-        });
+    mira_ui::snapshot("scripts-options", size, move |window, cx| {
+        init_stores(&temp, cx);
+        let scripts = cx.new(|cx| scripts_window(&temp, window, cx));
         let pinned = ScriptOptions {
             rooms: Rooms::Private {
                 room: PrivateRoom::parse("4242"),
@@ -259,9 +217,7 @@ fn snapshot_options() {
             minutes,
             options,
         })
-    }) {
-        assert!(written.exists(), "{} was not written", written.display());
-    }
+    });
 }
 
 fn snapshot_window(
@@ -709,7 +665,10 @@ fn snapshot_core_bots() {
             |cx, window| {
                 cx.update_window(window, |root, _, cx| {
                     let scripts = root.downcast::<ScriptsWindow>().unwrap();
-                    let page = scripts.read(cx).core_bots.clone();
+                    let page = scripts.update(cx, |scripts, _| {
+                        scripts.shown = Some(ShownTab::fake("Alt 1", Default::default()));
+                        scripts.core_bots.clone()
+                    });
                     page.update(cx, |page, cx| {
                         page.fake(
                             "hero",
@@ -781,28 +740,13 @@ fn snapshot_options_open_from_the_sidebar() {
 }
 
 fn open_options(cx: &mut gpui::HeadlessAppContext, window: gpui::AnyWindowHandle) {
-    let position = gpui::point(px(100.0), px(MIN_HEIGHT - 50.0));
-    for event in [
-        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-            position,
-            button: gpui::MouseButton::Left,
-            click_count: 1,
-            first_mouse: false,
-            modifiers: Default::default(),
-        }),
-        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-            position,
-            button: gpui::MouseButton::Left,
-            click_count: 1,
-            modifiers: Default::default(),
-        }),
-    ] {
-        cx.update_window(window, |_, window, cx| {
-            window.dispatch_event(event, cx);
-        })
-        .expect("click Options");
-        cx.run_until_parked();
-    }
+    mira_ui::click(
+        cx,
+        window,
+        gpui::MouseButton::Left,
+        100.0,
+        MIN_HEIGHT - 50.0,
+    );
 }
 
 fn fill_log(log: &mut ScriptLog, cx: &mut Context<ScriptLog>) {
@@ -1037,8 +981,8 @@ const LONG_ERROR: &str = "Couldn't find Ultra Avatar Tyndarius in r4 of ultratyn
 Cells visited: Enter, r1, r2, r3, r4.";
 
 struct Headers {
-    client: Entity<Client>,
-    shown: ShownTab,
+    client: Followed,
+    shown: Option<ShownTab>,
     statuses: Vec<(String, Activity, bool)>,
 }
 
@@ -1056,9 +1000,11 @@ impl Render for Headers {
                 });
                 shown_tab::header(
                     "Scripts",
-                    &self.client,
-                    Some(&self.shown),
-                    ToolTarget::Selected,
+                    TabBinding {
+                        client: &mut self.client,
+                        target: &mut ToolTarget::Selected,
+                        shown: &mut self.shown,
+                    },
                     |_, _, _| {},
                     window,
                     cx,
@@ -1086,21 +1032,17 @@ fn snapshot_headers(
     statuses: Vec<(String, Activity, bool)>,
     interact: impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle),
 ) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-headers-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("headers");
     let size = gpui::size(px(MIN_WIDTH), px(height));
     let build = |_: &mut Window, cx: &mut App| {
         crate::settings::init(temp.join("settings.json"), cx);
         cx.new(|cx| Headers {
-            client: scripts_client(&temp, cx),
-            shown: ShownTab::fake("Alt 1", crate::automation::settings::Automation::default()),
+            client: Followed::fake(scripts_client(&temp, cx)),
+            shown: Some(ShownTab::fake("Alt 1", Default::default())),
             statuses: statuses.clone(),
         })
     };
-    for written in mira_ui::snapshot_with(name, size, build, interact) {
-        assert!(written.exists(), "{} was not written", written.display());
-    }
+    mira_ui::snapshot_with(name, size, build, interact);
 }
 
 #[test]
@@ -1150,9 +1092,7 @@ fn snapshot_run_status_in_the_header() {
 
 #[test]
 fn snapshot_queue() {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-queue-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("queue");
     let scripts = [
         (
             "scripts/hunt.ts",
@@ -1182,7 +1122,7 @@ fn snapshot_queue() {
         entries.push(QueuedJob {
             id: QueuedJobId::next(),
             script: path,
-            values: Some(Values::new()),
+            values: Some(Values::new().into()),
             state,
         });
     }
@@ -1209,39 +1149,25 @@ fn snapshot_queue() {
         if skua {
             entries[selected].script = temp.join("skua/Scripts/Dailies/FreeDailyBoost.cs");
             entries[selected].values = Some(
-                serde_json::from_value(serde_json::json!({
+                serde_json::from_value::<Values>(serde_json::json!({
                     "Count": 7, "BoostReward": "Gold", "Collect": true
                 }))
-                .unwrap(),
+                .unwrap()
+                .into(),
             );
         }
         if held {
             entries[1].state = QueueState::Underway(ScriptPhase::Held);
         }
         if name.ends_with("-defaults") {
-            entries[selected].values = Some(Values::new());
+            entries[selected].values = Some(Values::new().into());
         }
         let size = gpui::size(px(width), px(height));
-        for written in mira_ui::snapshot(name, size, |window, cx| {
-            crate::settings::init(temp.join("settings.json"), cx);
-            crate::packages::init(
-                temp.join("packages"),
-                temp.join("skua"),
-                temp.join("github-token"),
-                crate::script_inputs::PACKAGE_HOOKS,
-                cx,
-            );
-            crate::script_inputs::init(temp.join("inputs.json"), cx);
+        mira_ui::snapshot(name, size, |window, cx| {
+            init_stores(&temp, cx);
             let scripts = cx.new(|cx| {
                 let client = snapshot_client(&temp, skua.then_some("Alt 1"), window, cx);
-                ScriptsWindow::new(
-                    client,
-                    temp.join("scripts"),
-                    temp.join("types"),
-                    ToolTarget::Selected,
-                    window,
-                    cx,
-                )
+                scripts_for_client(client, &temp, window, cx)
             });
             if skua && !entries[selected].waiting() {
                 scripts.update(cx, |scripts, _| {
@@ -1260,8 +1186,6 @@ fn snapshot_queue() {
                 entries,
                 navigation,
             })
-        }) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        });
     }
 }

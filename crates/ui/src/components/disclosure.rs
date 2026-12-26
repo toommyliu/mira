@@ -8,10 +8,8 @@ use gpui::{
 
 use crate::{
     ActiveTheme as _, PointerCursor as _, StyledExt as _, h_flex, nav,
-    primitives::{Icon, icon},
+    primitives::{Icon, icon, label::ToggleHandler},
 };
-
-type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct Disclosure {
@@ -89,12 +87,7 @@ impl RenderOnce for Disclosure {
             .child(self.label)
             .child(icon(glyph, ink).size(chevron))
             .when(ring, |row| {
-                row.child(theme.halo(
-                    theme.ring.opacity(0.5),
-                    theme.radius.small,
-                    px(0.0),
-                    px(3.0),
-                ))
+                row.child(theme.focus_halo(theme.radius.small, px(0.0)))
             })
             .when_some(toggle, |row, toggle| {
                 row.on_click(move |_, window, cx| toggle(!open, window, cx))

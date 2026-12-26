@@ -52,6 +52,7 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
     assert_eq!(Settings::default().quit_shortcut, QuitShortcut::Hold);
     assert!(!Settings::default().skip_close_confirmation);
     assert!(!Settings::default().hide_sidebar);
+    assert!(!Settings::default().hide_manager_sidebar);
     assert!(!Settings::default().skip_update_checks);
     assert!(!Settings::default().separate_aqw_settings);
     assert!(!Settings::default().remote_access);
@@ -64,6 +65,7 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
         skip_close_confirmation: true,
         hide_sidebar: true,
         sidebar_width: SidebarWidth::new(px(264.0)),
+        hide_manager_sidebar: true,
         appearance: Appearance::Dark,
         pointer_cursors: true,
         font_smoothing: true,
@@ -80,7 +82,6 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
         skip_update_checks: true,
         update_channel: Some(Channel::Nightly),
         separate_aqw_settings: true,
-        hidden_recent_scripts: vec![PathBuf::from("/Volumes/USB/bots/old.ts")],
         start_replacements: true,
         collapsed_sources: CollapsedSources {
             folders: true,

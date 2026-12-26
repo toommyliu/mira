@@ -24,9 +24,9 @@ pub struct Checkbox {
     id: ElementId,
     state: CheckedState,
     label: SharedString,
-    description: Option<SharedString>,
-    show_label: bool,
     disabled: bool,
+    muted: bool,
+    small: bool,
     focus: Option<FocusHandle>,
     on_toggle: Option<ToggleHandler>,
 }
@@ -41,17 +41,12 @@ impl Checkbox {
             id: id.into(),
             state,
             label: label.into(),
-            description: None,
-            show_label: true,
             disabled: false,
+            muted: false,
+            small: false,
             focus: None,
             on_toggle: None,
         }
-    }
-
-    pub fn hide_label(mut self) -> Self {
-        self.show_label = false;
-        self
     }
 
     pub fn indicator(value: CheckedState, theme: &crate::Theme) -> gpui::Div {
@@ -92,13 +87,18 @@ impl Checkbox {
             })
     }
 
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    pub fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
+        self
+    }
+
+    pub fn small(mut self) -> Self {
+        self.small = true;
         self
     }
 
@@ -122,7 +122,7 @@ impl RenderOnce for Checkbox {
         let (row, ring) = labelled(
             self.id.clone(),
             self.label.clone(),
-            self.description.clone(),
+            None,
             self.disabled,
             self.focus,
             window,
@@ -130,6 +130,8 @@ impl RenderOnce for Checkbox {
         );
         row.role(Role::CheckBox)
             .group("checkbox")
+            .when(self.muted, |row| row.text_color(theme.muted_foreground))
+            .when(self.small, |row| row.text_size(theme.typography.secondary))
             .aria_toggled(match self.state {
                 CheckedState::Unchecked => Toggled::False,
                 CheckedState::Checked => Toggled::True,
@@ -150,9 +152,7 @@ impl RenderOnce for Checkbox {
                         ))
                     }),
             )
-            .when(self.show_label, |row| {
-                row.child(caption(self.label, self.description, cx))
-            })
+            .child(caption(self.label, None, cx))
             .when_some(
                 self.on_toggle.filter(|_| !self.disabled),
                 |row, on_toggle| row.on_click(move |_, window, cx| on_toggle(next, window, cx)),

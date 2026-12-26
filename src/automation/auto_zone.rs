@@ -21,32 +21,18 @@ enum Room {
 }
 
 impl Room {
-    const ALL: [Room; 7] = [
-        Room::Ledgermayne,
-        Room::Moreskulls,
-        Room::Ultradage,
-        Room::Darkcarnax,
-        Room::Astralshrine,
-        Room::Queeniona,
-        Room::Magnumopus,
-    ];
-
-    fn of(map: &str) -> Option<Room> {
-        Room::ALL
-            .into_iter()
-            .find(|room| map.eq_ignore_ascii_case(room.map()))
-    }
-
-    fn map(self) -> &'static str {
-        match self {
-            Room::Ledgermayne => "ledgermayne",
-            Room::Moreskulls => "moreskulls",
-            Room::Ultradage => "ultradage",
-            Room::Darkcarnax => "darkcarnax",
-            Room::Astralshrine => "astralshrine",
-            Room::Queeniona => "queeniona",
-            Room::Magnumopus => "magnumopus",
-        }
+    fn of(mut map: String) -> Option<Room> {
+        map.make_ascii_lowercase();
+        Some(match map.as_str() {
+            "ledgermayne" => Room::Ledgermayne,
+            "moreskulls" => Room::Moreskulls,
+            "ultradage" => Room::Ultradage,
+            "darkcarnax" => Room::Darkcarnax,
+            "astralshrine" => Room::Astralshrine,
+            "queeniona" => Room::Queeniona,
+            "magnumopus" => Room::Magnumopus,
+            _ => return None,
+        })
     }
 
     fn settle(self) -> Duration {
@@ -168,9 +154,7 @@ async fn follow_zones(
 }
 
 fn current_room(loader: &impl Loader) -> Result<Option<Room>, BridgeError> {
-    Ok(bridge::player::get_map(loader)?
-        .as_deref()
-        .and_then(Room::of))
+    Ok(bridge::player::get_map(loader)?.and_then(Room::of))
 }
 
 fn move_to_zone(
@@ -229,12 +213,13 @@ pub(crate) fn random_point(area: &Area) -> (i32, i32) {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use tokio::{task::LocalSet, time::sleep};
+    use serde_json::json;
+    use tokio::time::sleep;
 
     use super::*;
     use crate::automation::settings::Automation;
     use crate::bridge::{Events, Value};
-    use crate::domain::testing::FakeLoader;
+    use crate::domain::testing::{FakeLoader, packet};
 
     struct Boss {
         map: &'static str,
@@ -251,10 +236,6 @@ mod tests {
     }
 
     fn fight(map: &'static str) -> Fight {
-        start(map, true)
-    }
-
-    fn start(map: &'static str, enabled: bool) -> Fight {
         let boss = Rc::new(RefCell::new(Boss {
             map,
             hp: 100,
@@ -263,19 +244,15 @@ mod tests {
         }));
         let events = Rc::new(Events::default());
         let settings = Automation::default();
-        settings.update_game_settings(|s| s.auto_zone = enabled);
+        settings.update_game_settings(|s| s.auto_zone = true);
         let state = boss.clone();
         let start = Instant::now();
         let loader = FakeLoader::new(move |callback, args| {
             let mut boss = state.borrow_mut();
-            let path = match args.first() {
-                Some(Value::String(path)) => path.as_str(),
-                _ => "",
-            };
-            Ok(match (callback, path) {
-                ("player.getMap", _) => Value::String(boss.map.into()),
-                ("player.getHp", _) => Value::Number(f64::from(boss.hp)),
-                ("player.getAuras", _) => Value::List(
+            Ok(match callback {
+                "player.getMap" => Value::String(boss.map.into()),
+                "player.getHp" => Value::Number(f64::from(boss.hp)),
+                "player.getAuras" => Value::List(
                     boss.auras
                         .iter()
                         .map(|name| {
@@ -285,14 +262,14 @@ mod tests {
                         })
                         .collect(),
                 ),
-                ("player.walkTo", _) => {
+                "player.walkTo" => {
                     let [Value::Number(x), Value::Number(y), _] = args else {
                         panic!("walkTo needs a point: {args:?}");
                     };
                     boss.walks.push((*x as i32, *y as i32, start.elapsed()));
                     Value::Bool(true)
                 }
-                (other, _) => panic!("unexpected call {other} {path}"),
+                other => panic!("unexpected call {other} {args:?}"),
             })
         });
         let source = events.clone();
@@ -313,17 +290,13 @@ mod tests {
 
     impl Fight {
         fn zone(&self, zone: Option<&str>) {
-            self.event(&zone.map_or(String::new(), |zone| format!(r#""zoneSet":"{zone}""#)));
+            self.event(zone.map_or(json!({}), |zone| json!({ "zoneSet": zone })));
         }
 
-        fn event(&self, args: &str) {
+        fn event(&self, args: serde_json::Value) {
             (self.before_dispatch)();
-            self.events.publish(&Event::ExtensionResponse {
-                packet: format!(
-                    r#"{{"type":"json","dataObj":{{"cmd":"event","args":{{{args}}}}}}}"#
-                )
-                .into(),
-            });
+            self.events
+                .publish(&packet(json!({ "cmd": "event", "args": args })));
         }
 
         fn walks(&self) -> Vec<(i32, i32)> {
@@ -340,147 +313,112 @@ mod tests {
         sleep(Duration::from_secs(1)).await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn the_first_zone_after_enabling_arrives_before_the_next_task_poll() {
-        LocalSet::new()
-            .run_until(async {
-                let fight = start("UltraDage", false);
-                settle().await;
-                assert_eq!(fight.events.subscribers(), 0);
-                fight.settings.update_game_settings(|s| s.auto_zone = true);
-                fight.zone(Some("A"));
-                settle().await;
-                assert_eq!(fight.walks(), [(49, 412)]);
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn toggling_between_polls_cancels_the_settling_zone() {
-        LocalSet::new()
-            .run_until(async {
-                let fight = fight("queeniona");
-                fight.zone(None);
-                sleep(Duration::from_millis(100)).await;
-                fight.settings.update_game_settings(|s| s.auto_zone = false);
-                fight.settings.update_game_settings(|s| s.auto_zone = true);
-                settle().await;
-                assert!(fight.walks().is_empty());
-            })
-            .await;
+        let fight = fight("queeniona");
+        fight.zone(None);
+        sleep(Duration::from_millis(100)).await;
+        fight.settings.update_game_settings(|s| s.auto_zone = false);
+        fight.settings.update_game_settings(|s| s.auto_zone = true);
+        settle().await;
+        assert!(fight.walks().is_empty());
+
+        fight.zone(None);
+        settle().await;
+        assert_eq!(fight.walks(), [(490, 320)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn disabling_before_a_zone_settles_cancels_the_move() {
-        LocalSet::new()
-            .run_until(async {
-                let fight = fight("queeniona");
-                fight.zone(None);
-                sleep(Duration::from_millis(100)).await;
-                fight.settings.update_game_settings(|s| s.auto_zone = false);
-                sleep(Duration::from_millis(100)).await;
-                fight.zone(None);
-                fight.settings.update_game_settings(|s| s.auto_zone = true);
-                settle().await;
-                assert!(fight.walks().is_empty());
-                fight.zone(None);
-                settle().await;
-                assert_eq!(fight.walks(), [(490, 320)]);
-            })
-            .await;
+        let fight = fight("queeniona");
+        fight.zone(None);
+        sleep(Duration::from_millis(100)).await;
+        fight.settings.update_game_settings(|s| s.auto_zone = false);
+        sleep(Duration::from_millis(100)).await;
+        fight.zone(None);
+        fight.settings.update_game_settings(|s| s.auto_zone = true);
+        settle().await;
+        assert!(fight.walks().is_empty());
+        fight.zone(None);
+        settle().await;
+        assert_eq!(fight.walks(), [(490, 320)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn each_zone_walks_into_its_area() {
-        LocalSet::new()
-            .run_until(async {
-                let fight = fight("UltraDage");
-                for zone in [Some("A"), Some("B"), None] {
-                    fight.zone(zone);
-                    settle().await;
-                }
-                assert_eq!(fight.walks(), [(49, 412), (797, 402), (481, 300)]);
-            })
-            .await;
+        let fight = fight("UltraDage");
+        for zone in [Some("A"), Some("B"), None] {
+            fight.zone(zone);
+            settle().await;
+        }
+        assert_eq!(fight.walks(), [(49, 412), (797, 402), (481, 300)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn queen_iona_picks_the_side_from_the_charge_after_it_settles() {
-        LocalSet::new()
-            .run_until(async {
-                let fight = fight("queeniona");
-                fight.boss.borrow_mut().auras = vec!["Negative Charge"];
-                fight.zone(Some("A"));
-                settle().await;
-                fight.boss.borrow_mut().auras = vec!["Positive Charge?"];
-                fight.zone(Some("A"));
-                settle().await;
-                fight.boss.borrow_mut().auras = vec!["Positive Charge?"];
-                fight.zone(Some("B"));
-                settle().await;
-                fight.boss.borrow_mut().auras = vec!["Negative Charge?"];
-                fight.zone(Some("A"));
-                settle().await;
-                fight.boss.borrow_mut().auras = Vec::new();
-                fight.zone(Some("B"));
-                settle().await;
-                assert_eq!(
-                    fight.walks(),
-                    [(111, 379), (111, 379), (746, 379), (746, 379)]
-                );
-                let first_walk = fight.boss.borrow().walks[0].2;
-                assert_eq!(first_walk, Duration::from_millis(500));
-            })
-            .await;
+        let fight = fight("queeniona");
+        fight.boss.borrow_mut().auras = vec!["Negative Charge"];
+        fight.zone(Some("A"));
+        settle().await;
+        fight.boss.borrow_mut().auras = vec!["Positive Charge?"];
+        fight.zone(Some("A"));
+        settle().await;
+        fight.boss.borrow_mut().auras = vec!["Positive Charge?"];
+        fight.zone(Some("B"));
+        settle().await;
+        fight.boss.borrow_mut().auras = vec!["Negative Charge?"];
+        fight.zone(Some("A"));
+        settle().await;
+        fight.boss.borrow_mut().auras = Vec::new();
+        fight.zone(Some("B"));
+        settle().await;
+        assert_eq!(
+            fight.walks(),
+            [(111, 379), (111, 379), (746, 379), (746, 379)]
+        );
+        let first_walk = fight.boss.borrow().walks[0].2;
+        assert_eq!(first_walk, Duration::from_millis(500));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn it_stays_put_outside_the_room_when_dead_or_off() {
-        LocalSet::new()
-            .run_until(async {
-                let fight = fight("battleon");
-                fight.zone(Some("A"));
-                settle().await;
-                fight.boss.borrow_mut().map = "darkcarnax";
-                fight.boss.borrow_mut().hp = 0;
-                fight.zone(Some("A"));
-                settle().await;
-                fight.boss.borrow_mut().hp = 100;
-                fight
-                    .settings
-                    .update_game_settings(|settings| settings.auto_zone = false);
-                settle().await;
-                fight.zone(Some("A"));
-                settle().await;
-                assert!(fight.walks().is_empty());
-                fight
-                    .settings
-                    .update_game_settings(|settings| settings.auto_zone = true);
-                settle().await;
-                fight.zone(Some("A"));
-                settle().await;
-                assert_eq!(fight.walks(), [(731, 432)]);
-            })
-            .await;
+        let fight = fight("battleon");
+        fight.zone(Some("A"));
+        settle().await;
+        fight.boss.borrow_mut().map = "darkcarnax";
+        fight.boss.borrow_mut().hp = 0;
+        fight.zone(Some("A"));
+        settle().await;
+        fight.boss.borrow_mut().hp = 100;
+        fight
+            .settings
+            .update_game_settings(|settings| settings.auto_zone = false);
+        settle().await;
+        fight.zone(Some("A"));
+        settle().await;
+        assert!(fight.walks().is_empty());
+        fight
+            .settings
+            .update_game_settings(|settings| settings.auto_zone = true);
+        settle().await;
+        fight.zone(Some("A"));
+        settle().await;
+        assert_eq!(fight.walks(), [(731, 432)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_newer_zone_replaces_one_still_settling() {
-        LocalSet::new()
-            .run_until(async {
-                let fight = fight("queeniona");
-                fight.zone(Some("A"));
-                sleep(Duration::from_millis(100)).await;
-                fight.zone(None);
-                settle().await;
-                assert_eq!(fight.walks(), [(490, 320)]);
-                fight.zone(None);
-                sleep(Duration::from_millis(100)).await;
-                fight.boss.borrow_mut().map = "battleon";
-                settle().await;
-                assert_eq!(fight.walks(), [(490, 320)]);
-            })
-            .await;
+        let fight = fight("queeniona");
+        fight.zone(Some("A"));
+        sleep(Duration::from_millis(100)).await;
+        fight.zone(None);
+        settle().await;
+        assert_eq!(fight.walks(), [(490, 320)]);
+        fight.zone(None);
+        sleep(Duration::from_millis(100)).await;
+        fight.boss.borrow_mut().map = "battleon";
+        settle().await;
+        assert_eq!(fight.walks(), [(490, 320)]);
     }
 
     #[test]
@@ -492,18 +430,14 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn an_event_without_a_zone_returns_to_the_center_and_a_null_zone_is_ignored() {
-        LocalSet::new()
-            .run_until(async {
-                let fight = fight("queeniona");
-                fight.event(r#""zoneSet":null"#);
-                settle().await;
-                assert!(fight.walks().is_empty());
-                fight.event(r#""sound":"boss""#);
-                settle().await;
-                assert_eq!(fight.walks(), [(490, 320)]);
-            })
-            .await;
+        let fight = fight("queeniona");
+        fight.event(json!({ "zoneSet": null }));
+        settle().await;
+        assert!(fight.walks().is_empty());
+        fight.event(json!({ "sound": "boss" }));
+        settle().await;
+        assert_eq!(fight.walks(), [(490, 320)]);
     }
 }

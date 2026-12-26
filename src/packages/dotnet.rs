@@ -191,7 +191,7 @@ impl DotnetProgress {
             return;
         }
         sweep(&self.root, None);
-        let scripts = home.join(super::SKUA_FOLDER);
+        let scripts = home.join(super::SKUA.folder);
         if !scripts.is_symlink()
             && scripts
                 .join(super::RECEIPT)
@@ -268,7 +268,7 @@ impl DotnetProgress {
         let state = match &result {
             Ok(_) => RuntimeState::Ready,
             Err(message) => {
-                tracing::warn!(%message, "couldn’t set up .NET for C# scripts");
+                tracing::warn!(%message, "couldn't set up .NET for C# scripts");
                 RuntimeState::Failed(message.clone())
             }
         };
@@ -315,7 +315,7 @@ impl DotnetProgress {
 }
 
 fn setup_error(reason: &str) -> String {
-    format!("Couldn’t set up .NET for C# scripts. {reason}. Try again.")
+    format!("Couldn't set up .NET for C# scripts. {reason}. Try again.")
 }
 
 fn libraries(version: &Version) -> [PathBuf; 6] {
@@ -401,14 +401,14 @@ async fn install(
                 }
             })
             .await
-            .context("Couldn’t download .NET from GitHub. Check your connection")?;
+            .context("Couldn't download .NET from GitHub. Check your connection")?;
     }
     progress(RuntimeState::Verifying);
     let mut hash = Sha512::new();
     let size = io::copy(&mut File::open(&archive)?, &mut hash)?;
     ensure!(
         size == pin.size && hex::encode(hash.finalize()) == pin.sha512,
-        "The runtime download didn’t match Mira’s checksum"
+        "The runtime download didn't match Mira's checksum"
     );
     progress(RuntimeState::Extracting);
     let status = Command::new("/usr/bin/tar")
@@ -419,7 +419,7 @@ async fn install(
         .status()?;
     ensure!(
         status.success() && complete(work.path(), &pin.version),
-        "Couldn’t unpack the runtime"
+        "Couldn't unpack the runtime"
     );
     fs::write(work.path().join(RUNTIME_RECEIPT), &pin.sha512)?;
     fs::remove_file(archive)?;
@@ -498,7 +498,7 @@ fn sweep(root: &Path, installed: Option<&Version>) {
             && lock.try_lock().is_ok()
             && let Err(error) = fs::remove_dir_all(&path)
         {
-            tracing::warn!(%error, "couldn’t remove unused .NET files");
+            tracing::warn!(%error, "couldn't remove unused .NET files");
         }
     }
 }
@@ -512,9 +512,7 @@ pub(crate) fn install_fake_runtime(dir: &Path) {
 #[cfg(test)]
 fn fake_libraries(dir: &Path, version: &Version) {
     for file in libraries(version) {
-        let path = dir.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "fixture").unwrap();
+        crate::test_support::write(&dir.join(file), "fixture");
     }
 }
 

@@ -969,7 +969,7 @@ mod tests {
                 default_branch: "trunk".into(),
             }
         );
-        let folder = tempfile();
+        let folder = crate::test_support::scratch("github");
         let to = folder.join("download.zip");
         github
             .download("o", "r", &Sha::parse(COMMIT).unwrap(), &to, 1_000)
@@ -1038,14 +1038,5 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read(target).unwrap(), [b'.'; 17]);
-    }
-
-    fn tempfile() -> std::path::PathBuf {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let folder =
-            std::env::temp_dir().join(format!("mira-github-{:x}", u64::from_ne_bytes(random)));
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
     }
 }

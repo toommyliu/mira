@@ -234,7 +234,7 @@ fn review_player_failure(cx: &mut gpui::TestAppContext) {
         assert!(tab.seat.viewer().get("main").is_some());
         assert_eq!(
             crate::remote::sent(tab, cx)["actions"],
-            serde_json::json!(["run"])
+            serde_json::json!(["close", "run", "enqueue"])
         );
         tab.control_revision()
     });
@@ -255,7 +255,7 @@ fn review_player_failure(cx: &mut gpui::TestAppContext) {
         assert!(tab.seat.viewer().get("alt").is_none());
         let row = crate::remote::sent(tab, cx);
         assert_eq!(row["login"], "broken");
-        assert!(row.get("actions").is_none());
+        assert_eq!(row["actions"], serde_json::json!(["close"]));
         assert!(tab.control_revision() > revision);
     });
     assert!(send.is_closed());
@@ -398,7 +398,10 @@ fn player_failure_during_a_paced_login_cancels_the_retry(cx: &mut gpui::TestAppC
             crate::tabs::presence::Login::Broken(_)
         ));
         assert!(!tab.script.status().playing);
-        assert!(crate::remote::sent(tab, cx).get("actions").is_none());
+        assert_eq!(
+            crate::remote::sent(tab, cx)["actions"],
+            serde_json::json!(["close"])
+        );
     });
     std::fs::remove_dir_all(folder).unwrap();
 }
@@ -432,36 +435,18 @@ fn player_failure_distinguishes_panics_from_shutdown(cx: &mut gpui::TestAppConte
 fn closing_a_tab_before_its_start_began_leaves_what_the_manager_showed(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::{domain::player::Identity, scripting};
+    use crate::scripting;
 
-    let (client, cx) = client_window(cx);
-    let folder = std::env::temp_dir().join(format!("mira-unbegun-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let (client, cx, folder) = launching("unbegun", cx);
     let hunt = folder.join("hunt.ts");
     let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
     std::fs::write(&hunt, kills).unwrap();
-    cx.update(|_, cx| {
-        account_settings::init(folder.join("characters"), cx);
-        script_inputs::init(folder.join("inputs.json"), cx);
-    });
-    let main = Account {
-        name: "main".into(),
-        username: "main".into(),
-        password: "hunter2".into(),
-        server: None,
-    };
+    let main = account("main");
     let open = |cx: &mut gpui::VisualTestContext| {
         let tab = cx.update(|window, cx| cx.new(|cx| PlayerView::detached(window, cx)));
-        let player = Identity {
-            name: "main".into(),
-            guild: None,
-            level: Some(100),
-            class: None,
-        };
         tab.update(cx, |tab, cx| {
             tab.adopt(&main, Queue::default(), cx);
-            let server = None;
-            tab.signed_in(ConnectionStatus::Online { server, player }, cx);
+            tab.signed_in(online_as("main"), cx);
         });
         tab
     };
@@ -512,40 +497,23 @@ fn closing_a_tab_before_its_start_began_leaves_what_the_manager_showed(
 
 #[gpui::test]
 fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppContext) {
-    use crate::{domain::player::Identity, scripting};
+    use crate::scripting;
 
     cx.executor().allow_parking();
-    let (client, cx) = client_window(cx);
-    let folder = std::env::temp_dir().join(format!("mira-close-asks-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let (client, cx, folder) = launching("close-asks", cx);
     let (kills, forever) = (folder.join("kills.ts"), folder.join("forever.ts"));
     let inputs = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
     std::fs::write(&kills, inputs).unwrap();
     let never = "import { Effect } from \"effect\";\nexport default function* () {\n  yield* Effect.never;\n}\n";
     std::fs::write(&forever, never).unwrap();
     cx.update(|_, cx| {
-        account_settings::init(folder.join("characters"), cx);
-        script_inputs::init(folder.join("inputs.json"), cx);
-        crate::packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
+        crate::packages::init_against(String::new(), folder.clone(), folder.clone(), cx)
     });
     let open = |name: &str, cx: &mut gpui::VisualTestContext| {
         let tab = cx.update(|window, cx| cx.new(|cx| PlayerView::detached(window, cx)));
-        let account = Account {
-            name: name.into(),
-            username: name.into(),
-            password: "hunter2".into(),
-            server: None,
-        };
-        let player = Identity {
-            name: name.into(),
-            guild: None,
-            level: Some(100),
-            class: None,
-        };
         tab.update(cx, |tab, cx| {
-            tab.adopt(&account, Queue::default(), cx);
-            let server = None;
-            tab.signed_in(ConnectionStatus::Online { server, player }, cx);
+            tab.adopt(&account(name), Queue::default(), cx);
+            tab.signed_in(online_as(name), cx);
             tab.automation.update_scripts(|scripts| {
                 scripts.safe_start_stop = false;
                 scripts.restart_after_reconnect = true;
@@ -554,14 +522,7 @@ fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppCo
         tab
     };
     let settle = |cx: &mut gpui::VisualTestContext, done: &dyn Fn(&App) -> bool| {
-        for _ in 0..1000 {
-            cx.run_until_parked();
-            if cx.update(|_, cx| done(cx)) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        panic!("the tab never settled");
+        crate::test_support::until(cx, |cx| cx.update(|cx| done(cx)));
     };
     let asks = |tab: &Entity<PlayerView>, cx: &mut gpui::VisualTestContext| {
         let tab = tab.clone();
@@ -631,10 +592,7 @@ fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppCo
                 panic!("closing several tabs didn't ask");
             };
             assert_eq!(client.close_title(views, cx), "Close 3 tabs?");
-            assert_eq!(
-                description,
-                "This stops 2 running scripts and logs out all accounts in these tabs."
-            );
+            assert_eq!(description, "The games close and 2 running scripts stop.");
             client.confirm_close(window, cx);
         })
     });
@@ -650,19 +608,8 @@ fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppCo
 
 #[gpui::test]
 async fn cmd_w_closes_an_empty_client(cx: &mut gpui::TestAppContext) {
-    let folder = std::env::temp_dir().join(format!("mira-finished-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    cx.update(|cx| {
-        mira_ui::init(cx);
-        bind_keys(cx);
-        crate::settings::init(folder.join("settings.json"), cx);
-        init(
-            folder.clone(),
-            reqwest::header::HeaderValue::from_static("test"),
-            Armies::new(folder.join("armies")),
-            cx,
-        );
-    });
+    let folder = app_folder("finished", cx);
+    cx.update(bind_keys);
     let window = cx
         .update(|cx| Client::open(daily(), false, Attention::Front, cx))
         .await

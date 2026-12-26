@@ -1210,7 +1210,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::testing::{FakeLoader, readiness, value};
+    use crate::domain::testing::{FakeLoader, packet, readiness, value};
 
     fn matching(args: &[Value], items: serde_json::Value) -> Value {
         let [Value::List(ids)] = args else {
@@ -1299,12 +1299,6 @@ mod tests {
     #[tokio::test(flavor = "local")]
     async fn a_watched_source_hears_only_the_packets_that_change_it() {
         let events = std::rc::Rc::new(crate::bridge::Events::default());
-        let packet = |cmd: &str| Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": { "cmd": cmd } })
-                .to_string()
-                .into(),
-        };
-
         let watching = |source| {
             let (changed, changes) = async_channel::bounded(1);
             let events = events.clone();
@@ -1342,7 +1336,7 @@ mod tests {
             ("bankToInv", [true, true, true, true]),
             ("ct", [false, false, false, false]),
         ] {
-            events.publish(&packet(cmd));
+            events.publish(&packet(json!({ "cmd": cmd })));
             settle().await;
             assert_eq!(
                 heard(&[&shop, &quests, &bank, &monsters]),

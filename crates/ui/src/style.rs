@@ -1,5 +1,8 @@
 use crate::Theme;
-use gpui::{Div, FontWeight, IntoElement, ParentElement as _, Pixels, Styled, div, px};
+use gpui::{
+    App, Bounds, Canvas, Div, Font, FontWeight, Hsla, IntoElement, ParentElement as _, Pixels,
+    Styled, TextRun, Window, canvas, div, px,
+};
 
 pub fn h_flex() -> Div {
     div().flex().flex_row().items_center()
@@ -7,6 +10,12 @@ pub fn h_flex() -> Div {
 
 pub fn v_flex() -> Div {
     div().flex().flex_col()
+}
+
+pub(crate) fn probe(
+    prepaint: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static,
+) -> Canvas<()> {
+    canvas(prepaint, |_, _, _, _| {}).absolute().inset_0()
 }
 
 pub trait StyledExt: Styled + Sized {
@@ -44,6 +53,30 @@ pub trait StyledExt: Styled + Sized {
 }
 
 impl<T: Styled> StyledExt for T {}
+
+pub fn text_width(
+    text: &str,
+    size: Pixels,
+    weight: FontWeight,
+    window: &Window,
+    theme: &Theme,
+) -> Pixels {
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            weight,
+            ..gpui::font(theme.font_family.clone())
+        },
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .layout_line(text, size, &[run], None)
+        .width
+}
 
 impl Theme {
     pub fn toolbar(&self) -> Div {
@@ -144,13 +177,5 @@ impl Theme {
             .w(px(1.0))
             .my(self.space(4.0))
             .bg(self.border)
-    }
-
-    pub fn account_columns(&self, pane: Pixels) -> usize {
-        let gap = self.space(2.0);
-        let inner = pane - self.space(3.0) * 2.0;
-        (f32::from(inner + gap) / f32::from(self.layout.card_min + gap))
-            .floor()
-            .clamp(1.0, 6.0) as usize
     }
 }

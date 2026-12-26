@@ -6,7 +6,7 @@ use super::{
     State,
     combat::{self, CombatTarget, CtPacket},
     events::{self, TargetType},
-    inventory, player,
+    inventory,
     world::{self, MonMapId, MonsterQuery},
 };
 use crate::bridge::{self, BridgeError, Loader, Packets, packets::wire};
@@ -51,7 +51,7 @@ pub(crate) enum Readiness {
 }
 
 pub(crate) fn readiness(loader: &impl Loader) -> Result<Readiness, BridgeError> {
-    if loader.moves().moving() || !player::alive(loader)? {
+    if loader.moves().moving() || !bridge::player::is_alive(loader)? {
         return Ok(Readiness::Unable);
     }
     let Some(slot) = inventory::row(bridge::combat::get_consumable_skill_item(loader)?) else {
@@ -175,8 +175,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        bridge::{Event, Events, Response, Value},
-        domain::testing::{FakeLoader, value},
+        bridge::{Events, Response, Value},
+        domain::testing::{FakeLoader, packet, value},
     };
 
     fn landed(packet: serde_json::Value, action: i64) -> Option<bool> {
@@ -273,13 +273,9 @@ mod tests {
             if finishes {
                 moving.take();
             }
-            events.publish(&Event::ExtensionResponse {
-                packet: json!({ "type": "json", "dataObj": { "cmd": "ct", "sara": [
-                    { "actionResult": { "actID": 9, "cInf": "p:28552", "tInf": "m:7" }, "iRes": 1 },
-                ] } })
-                .to_string()
-                .into(),
-            });
+            events.publish(&packet(json!({ "cmd": "ct", "sara": [
+                { "actionResult": { "actID": 9, "cInf": "p:28552", "tInf": "m:7" }, "iRes": 1 },
+            ] })));
             assert_eq!(cast.await, Ok(true));
             assert_eq!(
                 loader.count("combat.attackMonster"),

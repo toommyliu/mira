@@ -176,7 +176,7 @@ mod tests {
     use crate::{
         automation::register_items,
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness, selects, value},
+        domain::testing::{FakeLoader, packet, readiness, selects, value},
     };
 
     const ITEMS: [(f64, &str, &str, &str); 4] = [
@@ -246,13 +246,9 @@ mod tests {
                     tokio::task::spawn_local(async move {
                         sleep(delay).await;
                         state.borrow_mut().active.push(kind.into());
-                        publisher.publish(&Event::ExtensionResponse {
-                            packet: json!({ "type": "json", "dataObj": {
-                                "cmd": "turnIn", "sItems": format!("{id}:1")
-                            } })
-                            .to_string()
-                            .into(),
-                        });
+                        publisher.publish(&packet(json!({
+                            "cmd": "turnIn", "sItems": format!("{id}:1")
+                        })));
                     });
                     Value::Bool(true)
                 }
@@ -480,13 +476,9 @@ mod tests {
                 "bank.withdraw" => {
                     let (id, name) = find().expect("only banked boosts are withdrawn");
                     if *name == "Long XP Boost" {
-                        publisher.publish(&Event::ExtensionResponse {
-                            packet: json!({ "type": "json", "dataObj": {
-                                "cmd": "bankToInv", "ItemID": id.to_string()
-                            } })
-                            .to_string()
-                            .into(),
-                        });
+                        publisher.publish(&packet(json!({
+                            "cmd": "bankToInv", "ItemID": id.to_string()
+                        })));
                     }
                     Value::Bool(true)
                 }

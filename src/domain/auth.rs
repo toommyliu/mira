@@ -9,7 +9,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use super::{Readiness, poll, same_name};
+use super::{Readiness, inventory, poll, same_name};
 use crate::bridge::{self, BridgeError, Loader, Value};
 
 const POLL: Duration = Duration::from_millis(500);
@@ -168,10 +168,8 @@ pub(crate) fn servers(loader: &impl Loader) -> Result<Vec<Server>, BridgeError> 
         clippy::disallowed_methods,
         reason = "server selection needs the full roster"
     )]
-    let Value::List(rows) = bridge::auth::get_servers(loader)? else {
-        return Ok(Vec::new());
-    };
-    Ok(rows.into_iter().filter_map(Server::parse).collect())
+    let servers = bridge::auth::get_servers(loader)?;
+    Ok(inventory::rows(servers, Server::parse))
 }
 
 pub(crate) fn connection_dialog(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
@@ -296,14 +294,18 @@ pub(crate) struct LastLogin {
     pub(crate) server: String,
 }
 
-pub(crate) fn jitter_up_to(max: Duration) -> Duration {
+pub(crate) fn random_below(limit: u64) -> u64 {
     let mut bytes = [0; 8];
     let random = match getrandom::getrandom(&mut bytes) {
         Ok(()) => u64::from_le_bytes(bytes),
         Err(_) => 0,
     };
+    random % limit
+}
+
+pub(crate) fn jitter_up_to(max: Duration) -> Duration {
     let max = u64::try_from(max.as_millis()).unwrap_or(u64::MAX).max(1);
-    Duration::from_millis(random % max)
+    Duration::from_millis(random_below(max))
 }
 
 const LOGIN_GAP: Duration = Duration::from_secs(1);
