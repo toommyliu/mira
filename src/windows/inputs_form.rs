@@ -297,23 +297,22 @@ impl InputsForm {
         }
     }
 
-    pub(super) fn step(
-        &self,
-        cursor: Option<usize>,
-        by: isize,
-        cx: &App,
-    ) -> Option<(usize, usize)> {
-        let errored = self.errored(cx);
-        let count = errored.len() as isize;
-        if count == 0 {
-            return None;
+    pub(super) fn step(&self, cursor: Option<usize>, by: isize, cx: &App) -> Option<usize> {
+        let errors = self.errored(cx);
+        if by > 0 {
+            errors
+                .iter()
+                .copied()
+                .find(|&field| cursor.is_none_or(|at| field > at))
+                .or_else(|| errors.first().copied())
+        } else {
+            errors
+                .iter()
+                .rev()
+                .copied()
+                .find(|&field| cursor.is_none_or(|at| field < at))
+                .or_else(|| errors.last().copied())
         }
-        let next = match cursor {
-            Some(at) => (at as isize + by).rem_euclid(count),
-            None if by > 0 => 0,
-            None => count - 1,
-        } as usize;
-        Some((next, errored[next]))
     }
 
     pub(super) fn item_of(&self, field: usize, cx: &App) -> usize {
