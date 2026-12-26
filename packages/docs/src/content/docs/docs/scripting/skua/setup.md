@@ -57,4 +57,4 @@ public class FarmEssences
 }
 ```
 
-`Scripts/` and `UltrasLW/` are folders in `~/Mira/skua`. For your own files, use an absolute path. If your script is inside another folder with its own `CoreBots.cs`, Mira looks for both in that folder instead.
+`Scripts/` and `UltrasLW/` are folders in `~/Mira/skua`. You can also use an absolute path to any file. If your script is inside another folder with its own `CoreBots.cs`, Mira looks for both in that folder instead.
