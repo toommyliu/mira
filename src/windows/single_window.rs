@@ -91,6 +91,7 @@ pub(crate) fn open<V: 'static + Render>(
                 ..Default::default()
             };
             let window = cx.open_window(options, move |window, cx| {
+                super::native::anchor_content_during_resize(window, cx);
                 let view = build(window, cx);
                 let root = root(view.read(cx)).clone();
                 if window.focused(cx).is_none() {
