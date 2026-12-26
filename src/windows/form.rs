@@ -56,7 +56,7 @@ pub(super) fn section(
                 .when_some(status, |row, (text, color)| {
                     row.child(
                         div()
-                            .id("status")
+                            .id(title)
                             .role(Role::Status)
                             .aria_label(text.clone())
                             .min_w_0()
@@ -115,4 +115,40 @@ pub(super) fn choices_row(
                 .child(row_label(label, enabled)),
         )
         .child(div().flex_none().child(choices))
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn each_section_has_its_own_status(cx: &mut gpui::TestAppContext) {
+    struct Column;
+
+    impl gpui::Render for Column {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let theme = Theme::light();
+            let row = |name, status: &'static str| {
+                section(
+                    name,
+                    "",
+                    Some((status.into(), theme.muted_foreground)),
+                    div(),
+                    &theme,
+                )
+            };
+            v_flex()
+                .child(row("Drops", "Checking drops…"))
+                .child(row("Boosts", "No boosts found"))
+        }
+    }
+
+    cx.update(mira_ui::init);
+    let (_, cx) = cx.add_window_view(|_, _| Column);
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Checking drops…"));
+    assert!(tree.contains("No boosts found"));
 }
