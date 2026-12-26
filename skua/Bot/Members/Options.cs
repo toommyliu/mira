@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using Skua.Core.Interfaces;
 using Skua.Core.Models;
@@ -11,6 +12,7 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
 {
     private static readonly Dictionary<string, string> GamePaths = new()
     {
+        [nameof(ShowFPS)] = "ui.mcFPS.visible",
         [nameof(NameColor)] = "world.myAvatar.pMC.pname.ti.textColor",
         [nameof(GuildColor)] = "world.myAvatar.pMC.pname.tg.textColor",
     };
@@ -152,8 +154,8 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
     }
     public bool ShowFPS
     {
-        get => paths.Get<bool>("ui.mcFPS.visible");
-        set => paths.Set("ui.mcFPS.visible", value);
+        get => paths.Get<bool>(GamePaths[nameof(ShowFPS)]);
+        set => Set(value);
     }
     public bool SkipCutscenes
     {
@@ -171,9 +173,27 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
     public int ReloginTries { get => Get<int>(); set => Set(value); }
     public HuntPriorities HuntPriority { get => Get<HuntPriorities>(); set => Set(value); }
 
-    public void Reset() => values.Clear();
+    public void Reset() => ResetToDefault();
 
-    public void ResetToDefault() => values.Clear();
+    public void ResetToDefault()
+    {
+        // The regular drop setters also start pickup, which the script may have stopped.
+        if (values.ContainsKey(nameof(AcceptACDrops)) || values.ContainsKey(nameof(AcceptAllDrops)))
+        {
+            drops().ResetAcceptance();
+            values.Remove(nameof(AcceptACDrops));
+            values.Remove(nameof(AcceptAllDrops));
+        }
+        if (values.ContainsKey(nameof(RejectAllDrops)))
+        {
+            drops().ResetRejection();
+            values.Remove(nameof(RejectAllDrops));
+        }
+        foreach (var name in values.Keys.ToArray())
+            typeof(IScriptOption).GetProperty(name)!.SetValue(this, Defaults.GetValueOrDefault(name),
+                BindingFlags.DoNotWrapExceptions, null, null, null);
+        values.Clear();
+    }
 
     public void Save() { }
 

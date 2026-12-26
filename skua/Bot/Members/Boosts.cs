@@ -21,8 +21,7 @@ public sealed class Boosts(Game game, Func<IScriptInterface> bot) : IScriptBoost
     private readonly HashSet<int> kept = [];
     private readonly HashSet<int> owned = [];
     private bool started;
-    private JsonNode? configBefore;
-    private bool enabledChanged;
+    private bool? enabledBefore;
 
     public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
 
@@ -70,17 +69,26 @@ public sealed class Boosts(Game game, Func<IScriptInterface> bot) : IScriptBoost
     {
         lock (gate)
         {
-            enabledChanged = true;
-            game.Send(Request.BoostRegistryConfigure(enabled: true));
+            if (!started)
+            {
+                kept.Clear();
+                foreach (var item in game.Send(Request.BoostRegistryRegistered())?.AsArray() ?? [])
+                    if (item is JsonObject entry && entry["itemId"] is JsonValue id)
+                        kept.Add(id.GetValue<int>());
+                enabledBefore ??= game.Send(Request.BoostRegistryConfig())?["enabled"]?.GetValue<bool>();
+                if (enabledBefore != true)
+                    game.Send(Request.BoostRegistryConfigure(enabled: true));
+                started = true;
+            }
+            Sync();
         }
-        Run(true);
     }
 
-    public void Stop() => Run(false);
+    public void Stop() => Restore(game.Calls);
 
     public ValueTask StopAsync()
     {
-        Run(false);
+        Stop();
         return ValueTask.CompletedTask;
     }
 
@@ -95,54 +103,40 @@ public sealed class Boosts(Game game, Func<IScriptInterface> bot) : IScriptBoost
         {
             var (oldUse, oldId) = chosen[type];
             chosen[type] = (use ?? oldUse, id ?? oldId);
-            Sync();
-        }
-    }
-
-    private void Run(bool start)
-    {
-        lock (gate)
-        {
-            started = start;
-            Sync();
+            if (started)
+                Sync();
         }
     }
 
     private void Sync()
     {
-        var wanted = started ? chosen.Values.Where(boost => boost.Use && boost.Id > 0 && !kept.Contains(boost.Id)).Select(boost => boost.Id).ToHashSet() : [];
+        var wanted = chosen.Values.Where(boost => boost.Use && boost.Id > 0 && !kept.Contains(boost.Id)).Select(boost => boost.Id).ToHashSet();
         owned.UnionWith(wanted);
-        var dropped = registered.Except(wanted).Select(ItemQuery.ItemId).ToArray();
+        var dropped = registered.Except(wanted).ToArray();
         var added = wanted.Except(registered).Select(ItemQuery.ItemId).ToArray();
         if (dropped.Length > 0)
-            game.Send(Request.BoostRegistryUnregister(dropped));
+        {
+            game.Send(Request.BoostRegistryUnregister(dropped.Select(ItemQuery.ItemId)));
+            owned.ExceptWith(dropped);
+        }
         if (added.Length > 0)
             game.Send(Request.BoostRegistryRegister(added));
         registered.Clear();
         registered.UnionWith(wanted);
     }
 
-    internal void Remember()
-    {
-        lock (gate)
-        {
-            foreach (var item in game.Send(Request.BoostRegistryRegistered())?.AsArray() ?? [])
-                if (item is JsonObject entry && entry["itemId"] is JsonValue id)
-                    kept.Add(id.GetValue<int>());
-            configBefore = game.Send(Request.BoostRegistryConfig());
-        }
-    }
-
     internal void Restore(CancellationToken token)
     {
         lock (gate)
         {
+            started = false;
             if (owned.Count > 0)
                 game.Send(Request.BoostRegistryUnregister(owned.Select(ItemQuery.ItemId)), token);
             owned.Clear();
             registered.Clear();
-            if (enabledChanged && configBefore?["enabled"] is JsonValue enabled)
-                game.Send(Request.BoostRegistryConfigure(enabled: enabled.GetValue<bool>()), token);
+            if (enabledBefore == false)
+                game.Send(Request.BoostRegistryConfigure(enabled: false), token);
+            enabledBefore = null;
         }
     }
 }

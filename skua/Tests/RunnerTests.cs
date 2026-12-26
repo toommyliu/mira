@@ -97,6 +97,68 @@ public class RunnerTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stopping_boosts_restores_the_players_switch_while_the_script_keeps_running(bool enabled)
+    {
+        var registry = new Registry();
+        registry.BoostConfig["enabled"] = enabled;
+        var boosts = (Bot.Members.Boosts)new Offline(registry.Answer).Bot().Boosts;
+        boosts.UseGoldBoost = true;
+        boosts.GoldBoostID = 901;
+        boosts.Start();
+        Assert.True((bool)registry.BoostConfig["enabled"]!);
+        boosts.Stop();
+        Assert.Equal(enabled, (bool)registry.BoostConfig["enabled"]!);
+        Assert.DoesNotContain(registry.Boosts, boost => boost is JsonObject item && (int)item["itemId"]! == 901);
+
+        registry.BoostConfig["enabled"] = !enabled;
+        registry.Boosts.Add(new JsonObject { ["itemId"] = 901 });
+        boosts.Start();
+        await boosts.StopAsync();
+        Assert.Equal(!enabled, (bool)registry.BoostConfig["enabled"]!);
+        Assert.Contains(registry.Boosts, boost => boost is JsonObject item && (int)item["itemId"]! == 901);
+        registry.BoostConfig["enabled"] = enabled;
+        boosts.Restore(TestContext.Current.CancellationToken);
+        Assert.Equal(enabled, (bool)registry.BoostConfig["enabled"]!);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Resetting_options_applies_defaults_until_the_run_restores_the_players_settings(bool toDefault)
+    {
+        var registry = new Registry();
+        var bot = new Offline(registry.Answer).Bot();
+        var options = (Bot.Members.Options)bot.Options;
+        options.InfiniteRange = true;
+        options.CustomName = "Farmer";
+        options.AcceptAllDrops = true;
+        options.AcceptACDrops = true;
+        options.RejectAllDrops = true;
+        bot.Drops.Stop();
+        options.AutoRelogin = true;
+        options.ActionDelay = 75;
+        if (toDefault)
+            options.ResetToDefault();
+        else
+            options.Reset();
+
+        Assert.False(options.InfiniteRange);
+        Assert.Equal(800, options.ActionDelay);
+        Assert.False((bool)registry.Settings["infiniteRange"]!);
+        Assert.Null(registry.Settings["customName"]);
+        Assert.False((bool)registry.DropConfig["acceptAc"]!);
+        Assert.False((bool)registry.DropConfig["acceptNonAc"]!);
+        Assert.False((bool)registry.DropConfig["rejectOthers"]!);
+        Assert.False((bool)registry.DropConfig["enabled"]!);
+        Assert.False((bool)registry.Relogin["enabled"]!);
+
+        options.Restore(TestContext.Current.CancellationToken);
+        Assert.Equal("Hero", (string?)registry.Settings["customName"]);
+    }
+
     [Fact]
     public void A_run_takes_back_the_drops_quests_and_settings_it_changed_and_leaves_the_players_own()
     {

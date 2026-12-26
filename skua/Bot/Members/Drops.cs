@@ -115,6 +115,20 @@ public sealed class Drops(Game game) : IScriptDrop
         Configure(new() { Enabled = true, RejectOthers = rejectElse || rejectAll });
     }
 
+    internal void ResetAcceptance() => Configure(new()
+    {
+        AcceptAc = false,
+        AcceptAcMemberOnly = false,
+        AcceptNonAc = false,
+        AcceptNonAcMemberOnly = false,
+    });
+
+    internal void ResetRejection()
+    {
+        rejectAll = false;
+        Configure(new() { RejectOthers = rejectElse });
+    }
+
     private void Configure(Request.Patch.DropRegistryConfigure changes)
     {
         if (configBefore is not null)
