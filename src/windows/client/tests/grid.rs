@@ -706,17 +706,9 @@ fn grid_is_as_square_as_the_session_count_allows() {
 
 #[gpui::test]
 fn redact_shows_only_frames_drawn_after_the_game_hid_the_account(cx: &mut gpui::TestAppContext) {
-    use crate::ruffle::{Runtime, Surface};
+    use crate::ruffle::Surface;
     let (client, cx) = client_window(cx);
-    let (runtime, messages) = Runtime::observed();
-    let active = cx.update(|window, cx| {
-        client.update(cx, |client, cx| {
-            let active = hold_player(client, runtime, window, cx);
-            client.show(window, cx);
-            active
-        })
-    });
-    cx.run_until_parked();
+    let [(active, messages)] = players(&client, Layout::Single, 0, cx);
     let (viewport, frames) = next_frame_request(&messages);
     frames.try_send(Surface::new(viewport)).unwrap();
     cx.run_until_parked();
