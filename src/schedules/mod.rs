@@ -44,6 +44,7 @@ struct ScheduleStore {
     revision: Option<FileRevision>,
     converted: bool,
     left_out: bool,
+    incomplete: bool,
     read_error: Option<io::ErrorKind>,
 }
 
@@ -257,6 +258,7 @@ impl ScheduleStore {
             revision: None,
             converted: false,
             left_out: false,
+            incomplete: false,
             read_error: Some(io::ErrorKind::Other),
         }
     }
@@ -281,6 +283,7 @@ impl ScheduleStore {
                         Err(error) => {
                             tracing::warn!(%error, key, "left out a schedule that couldn't be read");
                             store.left_out = true;
+                            store.incomplete = true;
                         }
                     }
                 }
@@ -289,6 +292,7 @@ impl ScheduleStore {
             Err(error) if data_file::is_damaged(&error) => {
                 if data_file::set_aside(&store.path, &error) {
                     store.revision = None;
+                    store.incomplete = true;
                 } else {
                     store.read_error = Some(error.kind());
                 }
@@ -528,63 +532,104 @@ impl ScheduleDriver {
         launch: impl AsyncFn(&Due, &mut AsyncApp) -> Option<RunResult> + Copy + 'static,
         cx: &mut App,
     ) {
-        let woken = self.woken.clone();
-        let mut unread_on_open = self.store.read_error.is_some();
+        let unread = self.store.read_error.is_some();
         cx.set_global(self);
-        cx.observe_global::<AccountsStore>(|cx| {
-            let _ = ready(cx);
-            if !migrating(cx) {
-                let _ = cx.global::<ScheduleDriver>().wake.try_send(());
-            }
-        })
-        .detach();
-        cx.spawn(async move |cx| {
-            while let Some(_recovery) = cx.update(|cx| {
-                cx.try_global::<script_inputs::ScriptInputStore>()?
-                    .open_error()?;
-                if !unread_on_open {
-                    persist_converted(cx);
-                }
-                Some(cx.observe_global::<script_inputs::ScriptInputStore>(|cx| {
-                    if cx
-                        .global::<script_inputs::ScriptInputStore>()
-                        .open_error()
-                        .is_none()
-                    {
-                        let _ = cx.global::<ScheduleDriver>().wake.try_send(());
-                    }
-                }))
-            }) {
-                if woken.recv().await.is_err() {
-                    return;
-                }
-                unread_on_open = false;
-            }
-            loop {
-                let wait = if unread_on_open {
-                    unread_on_open = false;
-                    cx.update(|cx| retry_after_unread(cx))
-                } else {
-                    cx.update(|cx| evaluate(launch, cx))
-                };
-                let timer = async {
-                    match wait {
-                        Some(wait) => cx.background_executor().timer(wait).await,
-                        None => future::pending().await,
-                    }
-                };
-                tokio::select! {
-                    () = timer => {}
-                    woke = woken.recv() => {
-                        if woke.is_err() {
-                            return;
-                        }
-                    }
-                }
-            }
-        })
-        .detach();
+        run(launch, FirstWait::Evaluate { unread }, cx);
     }
+
+    pub(crate) fn start_reporting(
+        self,
+        launch: impl AsyncFn(&Due, &mut AsyncApp) -> Option<RunResult> + Copy + 'static,
+        on_initial_due: impl FnOnce(Option<&[Due]>, &mut App),
+        cx: &mut App,
+    ) {
+        let unread = self.store.read_error.is_some();
+        cx.set_global(self);
+        let unreliable = unread
+            || AccountsStore::read(cx).open_error().is_some()
+            || cx
+                .try_global::<script_inputs::ScriptInputStore>()
+                .is_some_and(|inputs| inputs.open_error().is_some());
+        let Some(evaluated) = (!unreliable).then(|| take_due(cx)).flatten() else {
+            on_initial_due(None, cx);
+            return run(launch, FirstWait::Evaluate { unread }, cx);
+        };
+        on_initial_due((!evaluated.incomplete).then_some(&*evaluated.due), cx);
+        let wait = evaluated.dispatch(launch, cx);
+        run(launch, FirstWait::Evaluated(wait), cx);
+    }
+}
+
+enum FirstWait {
+    Evaluate { unread: bool },
+    Evaluated(Option<Duration>),
+}
+
+fn run(
+    launch: impl AsyncFn(&Due, &mut AsyncApp) -> Option<RunResult> + Copy + 'static,
+    first: FirstWait,
+    cx: &mut App,
+) {
+    let woken = cx.global::<ScheduleDriver>().woken.clone();
+    let (mut unread_on_open, mut evaluated) = match first {
+        FirstWait::Evaluate { unread } => (unread, None),
+        FirstWait::Evaluated(wait) => (false, Some(wait)),
+    };
+    cx.observe_global::<AccountsStore>(|cx| {
+        let _ = ready(cx);
+        if !migrating(cx) {
+            let _ = cx.global::<ScheduleDriver>().wake.try_send(());
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        while let Some(_recovery) = cx.update(|cx| {
+            cx.try_global::<script_inputs::ScriptInputStore>()?
+                .open_error()?;
+            if !unread_on_open {
+                persist_converted(cx);
+            }
+            Some(cx.observe_global::<script_inputs::ScriptInputStore>(|cx| {
+                if cx
+                    .global::<script_inputs::ScriptInputStore>()
+                    .open_error()
+                    .is_none()
+                {
+                    let _ = cx.global::<ScheduleDriver>().wake.try_send(());
+                }
+            }))
+        }) {
+            if woken.recv().await.is_err() {
+                return;
+            }
+            unread_on_open = false;
+        }
+        loop {
+            let wait = if let Some(wait) = evaluated.take() {
+                wait
+            } else if unread_on_open {
+                unread_on_open = false;
+                cx.update(|cx| retry_after_unread(cx))
+            } else {
+                cx.update(|cx| evaluate(launch, cx))
+            };
+            let timer = async {
+                match wait {
+                    Some(wait) => cx.background_executor().timer(wait).await,
+                    None => future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = timer => {}
+                woke = woken.recv() => {
+                    if woke.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    })
+    .detach();
 }
 
 pub(crate) fn wake_on_system_changes(cx: &App) {
@@ -806,12 +851,24 @@ fn evaluate(
     launch: impl AsyncFn(&Due, &mut AsyncApp) -> Option<RunResult> + Copy + 'static,
     cx: &mut App,
 ) -> Option<Duration> {
-    NSTimeZone::resetSystemTimeZone();
-    if ready(cx).is_err() {
-        return retry_after_unread(cx);
+    match take_due(cx) {
+        Some(evaluated) => evaluated.dispatch(launch, cx),
+        None => retry_after_unread(cx),
     }
+}
+
+struct Evaluated {
+    due: Vec<Due>,
+    incomplete: bool,
+    wait: Option<Duration>,
+}
+
+fn take_due(cx: &mut App) -> Option<Evaluated> {
+    NSTimeZone::resetSystemTimeZone();
+    ready(cx).ok()?;
     let scheduler = cx.global_mut::<ScheduleDriver>();
     let now = (scheduler.now)();
+    let incomplete = scheduler.store.incomplete;
     let schedules = &mut scheduler.store.schedules;
     let step = match system_zone() {
         Some(zone) => schedule::step(schedules, now, &zone),
@@ -820,28 +877,43 @@ fn evaluate(
     if (step.changed || scheduler.store.converted)
         && matches!(persist_once(cx), Ok(SaveOutcome::ChangedOutside))
     {
-        return evaluate(launch, cx);
+        return take_due(cx);
     }
-    for due in step.due {
-        cx.spawn(async move |cx| {
-            let Some(result) = launch(&due, cx).await else {
-                return;
-            };
-            let _ = cx.update(|cx| {
-                edit(cx, |cx| {
-                    let store = &mut cx.global_mut::<ScheduleDriver>().store;
-                    let awaited = store.awaits(&due);
-                    if awaited && let Some(schedule) = store.schedules.get_mut(&due.setup) {
-                        schedule.last = Some(ScheduleOutcome { at: due.at, result });
-                    }
-                    Ok(awaited)
-                })
-            });
-        })
-        .detach();
+    Some(Evaluated {
+        due: step.due,
+        incomplete,
+        wait: step
+            .wake
+            .map(|at| (at - now).to_std().unwrap_or_default().min(LONGEST_WAIT)),
+    })
+}
+
+impl Evaluated {
+    fn dispatch(
+        self,
+        launch: impl AsyncFn(&Due, &mut AsyncApp) -> Option<RunResult> + Copy + 'static,
+        cx: &mut App,
+    ) -> Option<Duration> {
+        for due in self.due {
+            cx.spawn(async move |cx| {
+                let Some(result) = launch(&due, cx).await else {
+                    return;
+                };
+                let _ = cx.update(|cx| {
+                    edit(cx, |cx| {
+                        let store = &mut cx.global_mut::<ScheduleDriver>().store;
+                        let awaited = store.awaits(&due);
+                        if awaited && let Some(schedule) = store.schedules.get_mut(&due.setup) {
+                            schedule.last = Some(ScheduleOutcome { at: due.at, result });
+                        }
+                        Ok(awaited)
+                    })
+                });
+            })
+            .detach();
+        }
+        self.wait
     }
-    step.wake
-        .map(|at| (at - now).to_std().unwrap_or_default().min(LONGEST_WAIT))
 }
 
 fn system_zone() -> Option<Tz> {
