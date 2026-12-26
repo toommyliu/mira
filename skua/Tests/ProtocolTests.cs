@@ -59,11 +59,18 @@ public class ProtocolTests
                         switch (bot.Config.Get<string>("Note"))
                         {
                             case "stop":
+                                var (replied, warned) = ((ManualResetEventSlim, ManualResetEventSlim))
+                                    AppContext.GetData(bot.Manager.CompiledScript);
                                 var token = ((IScriptManager)bot.Manager).ScriptCts!.Token;
-                                var callback = new TaskCompletionSource<int>();
-                                token.Register(() => callback.SetResult(Environment.CurrentManagedThreadId));
+                                token.Register(() =>
+                                {
+                                    bot.Log("stopping");
+                                    if (!replied.Wait(TimeSpan.FromSeconds(5)))
+                                        throw new TimeoutException("The other script never got its reply.");
+                                    throw new InvalidOperationException("Stop callback failed.");
+                                });
                                 bot.Log("ready");
-                                bot.Log(callback.Task.WaitAsync(TimeSpan.FromSeconds(5)).Result.ToString());
+                                warned.Wait(TimeSpan.FromSeconds(10));
                                 return;
                             case "large request": bot.ShowMessageBox(new string('x', 16 << 20), "Trip", true); break;
                             case "large log": bot.Log(new string('x', 16 << 20)); break;
@@ -136,12 +143,7 @@ public class ProtocolTests
         client.Connect(listener.LocalEndPoint!);
         using var peer = listener.Accept();
         using var stream = new NetworkStream(client) { ReadTimeout = 10000, WriteTimeout = 10000 };
-        var reader = 0;
-        var worker = Task.Run(() =>
-        {
-            reader = Environment.CurrentManagedThreadId;
-            Worker.Listen((int)peer.Handle);
-        }, TestContext.Current.CancellationToken);
+        var worker = Task.Run(() => Worker.Listen((int)peer.Handle), TestContext.Current.CancellationToken);
 
         void Send(JsonObject frame)
         {
@@ -170,6 +172,10 @@ public class ProtocolTests
             return id;
         }
 
+        using var replied = new ManualResetEventSlim();
+        using var warned = new ManualResetEventSlim();
+        var assembly = start["assembly"]!.ToString();
+        AppContext.SetData(assembly, (replied, warned));
         try
         {
             Check(Frame("ready"), Read());
@@ -179,24 +185,39 @@ public class ProtocolTests
             // Keep the first run waiting for its subscription while a second run fails or stops.
             var loud = start.DeepClone().AsObject();
             loud["run"] = 8;
+            JsonObject? first = null;
             foreach (var note in new[] { "large request", "large log", "large error", "stop" })
             {
                 loud["options"]!["Note"] = note;
                 Send(loud);
-                int? callback = null;
                 JsonObject frame;
                 while (true)
                 {
                     frame = Read();
+                    if (frame["run"]!.GetValue<long>() == 7)
+                    {
+                        Assert.Equal("stop", note);
+                        Assert.Equal("call", frame["type"]!.ToString());
+                        first = frame;
+                        replied.Set();
+                        continue;
+                    }
                     Assert.Equal(8, frame["run"]!.GetValue<long>());
                     if (frame["type"]!.ToString() == "ended")
                         break;
                     if (frame["type"]!.ToString() == "log")
                     {
-                        if (frame["text"]!.ToString() == "ready")
+                        var text = frame["text"]!.ToString();
+                        if (text == "ready")
                             Send(new JsonObject { ["type"] = "stop", ["run"] = 8 });
+                        else if (text == "stopping")
+                            Send(Frame("subscribed"));
                         else
-                            callback = int.Parse(frame["text"]!.ToString());
+                        {
+                            Assert.Equal("warn", frame["level"]!.ToString());
+                            Assert.Contains("Stop callback failed.", text);
+                            warned.Set();
+                        }
                     }
                     if (frame["type"]!.ToString() == "call" && frame["request"]!["op"]!.ToString() != "next")
                     {
@@ -207,9 +228,8 @@ public class ProtocolTests
                 }
                 if (note == "stop")
                 {
+                    Assert.True(warned.IsSet);
                     Assert.Equal("stopped", frame["outcome"]!["kind"]!.ToString());
-                    Assert.NotNull(callback);
-                    Assert.NotEqual(reader, callback);
                     continue;
                 }
                 Assert.Equal("failed", frame["outcome"]!["kind"]!.ToString());
@@ -219,8 +239,7 @@ public class ProtocolTests
                     Assert.Contains("Missing item", message);
             }
 
-            Send(Frame("subscribed"));
-            var first = Read();
+            Assert.NotNull(first);
             while (first["request"]?["domain"]?.ToString() is "dropRegistry" or "questRegistry" or "boostRegistry")
             {
                 Send(Frame("subscribed", first["id"]!.GetValue<long>()));
@@ -255,6 +274,9 @@ public class ProtocolTests
         }
         finally
         {
+            AppContext.SetData(assembly, null);
+            replied.Set();
+            warned.Set();
             client.Shutdown(SocketShutdown.Both);
             await worker.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         }
