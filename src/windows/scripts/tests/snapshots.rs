@@ -551,33 +551,50 @@ const SKUA: &[(&str, &str)] = &[
 ];
 
 #[test]
-fn snapshot_skua_preset() {
-    snapshot_window_with(
-        "scripts-skua-preset",
-        (MIN_WIDTH, MIN_HEIGHT),
-        "Alt 1",
-        SKUA,
-        |scripts| {
-            scripts.page = Page::Library(Some(scripts.skua.clone()));
-            let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
-            scripts
-                .skua_options
-                .insert(path.clone(), count_options(&path));
-        },
-        |cx, window| {
-            update_scripts(cx, window, |scripts, cx| {
+fn snapshot_skua_preset_and_unfinished_inputs() {
+    for name in ["scripts-skua-preset", "scripts-skua-unfinished"] {
+        snapshot_window_with(
+            name,
+            (MIN_WIDTH, MIN_HEIGHT),
+            "Alt 1",
+            SKUA,
+            |scripts| {
+                scripts.page = Page::Library(Some(scripts.skua.clone()));
                 let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
-                script_inputs::edit(&path, cx, |inputs| {
-                    if inputs.presets.is_empty() {
-                        inputs.create(
-                            "Daily restock",
-                            [("Count".into(), 7.into())].into_iter().collect(),
-                        );
-                    }
+                scripts
+                    .skua_options
+                    .insert(path.clone(), count_options(&path));
+            },
+            move |cx, window| {
+                update_scripts(cx, window, |scripts, cx| {
+                    let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
+                    script_inputs::edit(&path, cx, |inputs| {
+                        if inputs.presets.is_empty() {
+                            inputs.create(
+                                "Daily restock",
+                                [("Count".into(), 7.into())].into_iter().collect(),
+                            );
+                        }
+                    });
                 });
-            });
-        },
-    );
+                if name == "scripts-skua-unfinished" {
+                    update_scripts(cx, window, |scripts, cx| {
+                        assert!(scripts.launch(cx).is_some());
+                        let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
+                        scripts
+                            .inputs_form(&FormKey::Script(path.clone()))
+                            .unwrap()
+                            .update(cx, |form, cx| form.set_draft(0, Draft::Text("".into()), cx));
+                        fs::write(path, "// changed").unwrap();
+                        scripts.rescan(cx);
+                    });
+                    update_scripts(cx, window, |scripts, cx| {
+                        assert!(scripts.launch(cx).is_none());
+                    });
+                }
+            },
+        );
+    }
 }
 
 #[test]
