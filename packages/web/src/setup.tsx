@@ -285,13 +285,14 @@ export function SetupDialog(props: {
               <h3 class="field-label" id="setup-scripts">
                 Scripts
               </h3>
-            </div>
-            <ColumnScroller class="step-list" tabindex={-1}>
               <LoadProblem
                 state={load.problem()}
                 onRetry={load.refresh}
                 loading="Loading scripts…"
+                refused="Couldn't load scripts"
               />
+            </div>
+            <ColumnScroller class="step-list" tabindex={-1}>
               <Sortable
                 aria-labelledby="setup-scripts"
                 value={steps().map((step) => step.key)}
