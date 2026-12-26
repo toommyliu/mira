@@ -600,14 +600,16 @@ struct Closable {
 impl Render for Closable {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (elsewhere, closed) = (self.elsewhere.clone(), self.closed.clone());
+        let removed = self.closed.clone();
         div()
+            .flex()
             .key_context(FOCUS_SCOPE)
             .track_focus(&self.focus)
             .size_full()
             .child(div().track_focus(&self.elsewhere))
             .child(
                 DropdownMenu::new("tabs")
-                    .trigger(Button::new("tabs", "Tabs"))
+                    .trigger(Button::new("tabs", "Tabs").w(gpui::px(96.0)))
                     .items(move |_, _| {
                         (0..3usize)
                             .map(|index| {
@@ -621,6 +623,37 @@ impl Render for Closable {
                                 )
                             })
                             .collect()
+                    }),
+            )
+            .child(
+                DropdownMenu::new("file")
+                    .trigger(Button::new("file", "File").w(gpui::px(96.0)))
+                    .items(move |_, _| {
+                        let mut scripts = Vec::new();
+                        if removed.get() < 2 {
+                            scripts.push(MenuItem::header("Recent"));
+                            for name in ["Daily", "Hunt"].into_iter().skip(removed.get()) {
+                                let removed = removed.clone();
+                                scripts.push(MenuItem::action(name, |_, _| {}).dismiss(
+                                    "Forget",
+                                    move |window, _| {
+                                        removed.set(removed.get() + 1);
+                                        window.refresh();
+                                    },
+                                ));
+                            }
+                            scripts.push(MenuItem::separator());
+                        }
+                        scripts.push(MenuItem::action("Choose a file…", |_, _| {}));
+                        vec![MenuItem::submenu("Run", scripts)]
+                    }),
+            )
+            .child(
+                mira_ui::primitives::Popover::new("options")
+                    .trigger(Button::new("options", "Options").w(gpui::px(96.0)))
+                    .content(|_, _, _| {
+                        mira_ui::primitives::Switch::new("safe", "Safe start", false)
+                            .into_any_element()
                     }),
             )
     }
@@ -670,6 +703,35 @@ fn a_dropdown_closes_when_focus_leaves_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("menu-panel").is_none());
     assert!(cx.update(|window, _| elsewhere.is_focused(window)));
+}
+
+#[gpui::test]
+fn escape_after_switching_popups_returns_focus_to_the_original_control(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    let (view, cx) = closable(cx);
+    let origin = view.read_with(cx, |view, _| view.elsewhere.clone());
+    press(cx, "escape");
+    cx.update(|window, cx| window.focus(&origin, cx));
+    for (x, panel) in [(48., "menu-panel"), (240., "popover-panel")] {
+        cx.simulate_click(point(px(x), px(12.)), Modifiers::none());
+        assert!(cx.debug_bounds(panel).is_some());
+        cx.simulate_click(point(px(144.), px(12.)), Modifiers::none());
+        assert!(cx.debug_bounds("menu-panel").is_some());
+        press(cx, "escape");
+        assert!(cx.update(|window, _| origin.is_focused(window)), "{panel}");
+    }
+}
+
+#[gpui::test]
+fn delete_and_backspace_dismiss_the_highlighted_submenu_row(cx: &mut TestAppContext) {
+    let (view, cx) = closable(cx);
+    for key in ["escape", "tab", "enter", "right", "delete", "backspace"] {
+        press(cx, key);
+    }
+    assert_eq!(view.read_with(cx, |view, _| view.closed.get()), 2);
+    assert!(cx.debug_bounds("menu-panel").is_some());
+    press(cx, "enter");
+    assert!(cx.debug_bounds("menu-panel").is_none());
 }
 
 struct ClosableRow {
@@ -3539,6 +3601,10 @@ impl Render for GameBar {
                     .w(px(80.0))
                     .on_click(move |_, window, cx| run(window, cx)),
             )
+            .menu(
+                Button::new("jump", "Jump").w(px(80.0)).disabled(true),
+                |_, _| vec![],
+            )
             .on_dismiss(move |_, _, cx| {
                 dismissed.set(dismissed.get() + 1);
                 cx.stop_propagation();
@@ -3742,6 +3808,15 @@ fn menubar_hands_the_dismissing_press_to_on_dismiss(cx: &mut TestAppContext) {
     assert_eq!(bar.counts(), (1, 1));
     bar.keys("down enter");
     assert!(bar.chosen().is_empty());
+}
+
+#[gpui::test]
+fn a_disabled_menubar_trigger_dismisses_the_open_panel(cx: &mut TestAppContext) {
+    let mut bar = game_bar(cx);
+    bar.click(Bar::FILE);
+    bar.click((280., 13.));
+    assert_eq!(bar.counts(), (1, 0));
+    assert!(bar.cx.debug_bounds("menu-panel").is_none());
 }
 
 struct AttackBar {
