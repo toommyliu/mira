@@ -160,22 +160,15 @@ fn snapshot_sidebar_update_card() {
         },
         |cx, owner| {
             let closed = cx.capture_screenshot(owner).unwrap();
-            for nudge in [0.0, 1.0] {
-                cx.update_window(owner, |_, window, cx| {
-                    let right = Sidebar::saved(cx).full_width(window, cx.theme());
-                    let bottom = window.viewport_size().height;
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: gpui::point(right - px(20.0 - nudge), bottom - px(20.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
+            let (right, bottom) = cx
+                .update_window(owner, |_, window, cx| {
+                    (
+                        Sidebar::saved(cx).full_width(window, cx.theme()).as_f32(),
+                        window.viewport_size().height.as_f32(),
+                    )
                 })
                 .unwrap();
-                cx.run_until_parked();
-            }
+            sidebar::hover(right - 20.0, bottom - 20.0)(cx, owner);
             cx.advance_clock(std::time::Duration::from_secs(1));
             cx.update_window(owner, |_, window, _| window.refresh())
                 .unwrap();
@@ -186,6 +179,7 @@ fn snapshot_sidebar_update_card() {
                 (0..open.height()).any(|y| open.get_pixel(x, y) != closed.get_pixel(x, y)),
                 "the update card did not open"
             );
+            sidebar::hover(right + 37.0, bottom - 22.0)(cx, owner);
         },
     );
 }

@@ -2,6 +2,18 @@
 
 # Changelog
 
+## 0.7.1
+
+December 26, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.7.1)
+
+### Bugfixes and improvements
+
+- Settings → Remote access asks whether to pair on this Mac or another device when Tailscale is connected.
+- Settings → Shortcuts groups display and navigation shortcuts under View.
+- Settings has sidebar icons and a rounded content frame.
+- Windows drag only from their top row.
+- The dashboard's Edit setup dialog keeps its scripts in place while the script list loads.
+
 ## 0.7.0
 
 December 26, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.7.0)

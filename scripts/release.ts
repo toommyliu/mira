@@ -1,5 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { hash } from "node:crypto";
+import {
+  appendFile,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -152,8 +162,9 @@ A Ruffle update is always the note "${ruffleUpdate}"`;
 
 const afterPublish = `
 The Release workflow has started on the default branch. Follow it with gh run watch.
-If it fails, fix the cause and rerun the same publish. It resumes from the release commit while
-that commit is the branch tip. If something merged after it, release the next patch version.`;
+If only attestation verification fails, rerun that job. The release is already published.
+If publication fails, fix the cause and rerun the same publish. It can resume from the release
+commit while that commit is the branch tip. If something merged after it, release the next patch version.`;
 
 export function withoutReverts(changes: readonly Change[]) {
   const paired = new Set<Change>();
@@ -270,7 +281,7 @@ export function rootChangelog(docs: string): string {
 
 export type Plan = "bump" | "resume";
 
-export const releaseCommit = /^chore: release \d+\.\d+\.\d+$/;
+export const releaseCommit = /^chore: release (\d+\.\d+\.\d+)(?: \(#\d+\))?$/;
 
 export function releaseSubject(version: Version): string {
   return `chore: release ${formatVersion(version)}`;
@@ -283,10 +294,9 @@ export function plan(
   latest: string | null,
 ): Plan {
   const name = formatVersion(version);
-  const resumable = name === formatVersion(current) && head === releaseSubject(version);
+  const resumable = name === formatVersion(current) && releaseCommit.exec(head)?.[1] === name;
   if (latest === `v${name}`) {
-    if (resumable) return "resume";
-    throw new Error(`${name} is already published`);
+    throw new Error(`${name} is already published. Rerun the original verification job if needed`);
   }
   if (latest !== null && !isNewer(version, parseVersion(latest.slice(1)))) {
     throw new Error(`${name} isn't newer than the published ${latest}`);
@@ -332,6 +342,8 @@ function latestTag(repository: Repository): string | null {
 }
 
 type Published = {
+  readonly id: number;
+  readonly author: string;
   readonly draft: boolean;
   readonly prerelease: boolean;
   readonly target: string;
@@ -349,22 +361,25 @@ export function published(slug: string, name: string): Published | null {
         "--repo",
         slug,
         "--json",
-        "isDraft,isPrerelease,targetCommitish,assets",
+        "databaseId,author,isDraft,isPrerelease,targetCommitish,assets",
       ],
       { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     );
-    const release = JSON.parse(view) as {
+    const release: {
+      databaseId: number;
+      author: { login: string };
       isDraft: boolean;
       isPrerelease: boolean;
       targetCommitish: string;
-      assets: readonly { name: string; state: string }[];
-    };
-    const uploaded = release.assets.filter((asset) => asset.state === "uploaded");
+      assets: readonly { name: string }[];
+    } = JSON.parse(view);
     return {
+      id: release.databaseId,
+      author: release.author.login,
       draft: release.isDraft,
       prerelease: release.isPrerelease,
       target: release.targetCommitish,
-      assets: uploaded.map((asset) => asset.name),
+      assets: release.assets.map((asset) => asset.name),
     };
   } catch (error) {
     const stderr = String((error as { stderr?: unknown }).stderr ?? "");
@@ -439,17 +454,16 @@ async function prepare(versionText: string, notesPath: string) {
   const name = `v${formatVersion(version)}`;
   const step = plan(version, manifestVersion(manifest), head, tag);
   const existing = published(slug, name);
-  if (existing && step === "bump") {
-    throw new Error(
-      `${name} already has a release. Resume from its release commit or delete it first`,
-    );
+  if (existing && !existing.draft) throw new Error(`${name} is already published`);
+  if (existing && step === "bump" && !stagedByWorkflow(existing, tip)) {
+    throw new Error(`${name} already has a draft. Resolve it or choose a new version`);
   }
   const notes = checkNotes(await readFile(notesPath, "utf8"));
   const body = [notes, "", changelog(current.changes)].join("\n");
   const action = step === "resume" ? "Resume" : "Release";
   const at = `${remote}/${branch} at ${tip.slice(0, 8)}`;
   console.log(`${action} ${name} to ${slug} (${at}), previous ${tag ?? "none"}\n`);
-  if (!existing) console.log(body);
+  if (!existing || step === "bump") console.log(body);
   return { ...current, version, name, step, existing, notes, body };
 }
 
@@ -475,6 +489,123 @@ async function publish(versionText: string, notesPath: string, dryRun: boolean):
   console.log(afterPublish);
 }
 
+function githubApi(
+  method: "POST" | "PUT",
+  path: string,
+  fields: Record<string, string>,
+  select: string,
+) {
+  const args = Object.entries(fields).flatMap(([key, value]) => ["-f", `${key}=${value}`]);
+  return execFileSync("gh", ["api", "-X", method, path, ...args, "--jq", select], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: "pipe",
+  }).trim();
+}
+
+// GitHub signs the squash. Build that exact commit before moving the default branch.
+async function squashRelease(slug: string, remote: string, tip: string, version: Version) {
+  const title = releaseSubject(version);
+  const tree = run("git", ["rev-parse", "HEAD^{tree}"]).trim();
+  const base = `mira-release/${formatVersion(version)}-${tip.slice(0, 12)}-${tree.slice(0, 12)}`;
+  const head = `${base}-changes`;
+  const baseRef = `refs/heads/${base}`;
+  const headRef = `refs/heads/${head}`;
+  const pulls = `repos/${slug}/pulls`;
+
+  function findPull() {
+    const matches: { number: number; head: string; sha: string | null }[] = JSON.parse(
+      run("gh", [
+        "api",
+        `${pulls}?base=${base}&state=all`,
+        "--jq",
+        `[.[] | select(.head.ref == "${head}" and .head.repo.full_name == "${slug}" and
+          .user.login == "github-actions[bot]" and (.merged_at or .state == "open")) |
+          {number, head: .head.sha, sha: (if .merged_at then .merge_commit_sha else null end)}]`,
+      ]),
+    );
+    return matches[0];
+  }
+
+  const prior = findPull();
+  let proposal = prior?.head ?? run("git", ["rev-parse", "HEAD"]).trim();
+  let sha = prior?.sha;
+  let number = prior?.number;
+  let cleanupFailed = false;
+  function cleanup() {
+    const refs = run("git", ["ls-remote", remote, headRef, baseRef]);
+    const deletions = [];
+    for (const line of refs.trim().split("\n")) {
+      const [oid, ref] = line.split("\t");
+      if (
+        (ref === headRef && oid === proposal) ||
+        (ref === baseRef && (oid === tip || oid === sha))
+      ) {
+        deletions.push(`--force-with-lease=${ref}:${oid}`, `:${ref}`);
+      }
+    }
+    if (deletions.length) run("git", ["push", "--atomic", remote, ...deletions], true);
+  }
+  try {
+    if (!sha) {
+      const pending = run("git", ["ls-remote", remote, headRef]).split("\t")[0];
+      if (pending) {
+        fetchCommit(remote, pending);
+        if (run("git", ["show", "-s", "--format=%P %T", pending]).trim() !== `${tip} ${tree}`) {
+          throw new Error(`Unexpected release changes on ${head}`);
+        }
+        proposal = pending;
+      }
+      // Empty leases let a retry restore either missing ref without overwriting another commit.
+      const leases = [baseRef, headRef].map((ref) => `--force-with-lease=${ref}:`);
+      const changes = [`${tip}:${baseRef}`, `${proposal}:${headRef}`];
+      run("git", ["push", "--atomic", ...leases, remote, ...changes], true);
+      number ??= Number(githubApi("POST", pulls, { title, head, base }, ".number"));
+      const squash = {
+        sha: proposal,
+        merge_method: "squash",
+        commit_title: `${title} (#${number})`,
+        commit_message: "",
+      };
+      for (let attempt = 0; ; attempt++) {
+        try {
+          sha = githubApi("PUT", `${pulls}/${number}/merge`, squash, ".sha");
+          break;
+        } catch (error) {
+          const merged = findPull();
+          if (merged?.number === number && merged.sha) {
+            sha = merged.sha;
+            break;
+          }
+          // GitHub can return 405 while it computes mergeability for a new PR.
+          if (attempt >= 2 || !(error instanceof Error && error.message.includes("HTTP 405")))
+            throw error;
+          await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+        }
+      }
+    }
+    if (
+      !sha ||
+      !/^[a-f0-9]{40}$/.test(sha) ||
+      fetchCommit(remote, sha) !== sha ||
+      run("git", ["show", "-s", "--format=%P %T %s", sha]).trim() !==
+        `${tip} ${tree} ${title} (#${number})`
+    ) {
+      throw new Error(`Unexpected squash commit for ${title}`);
+    }
+    run("git", ["checkout", "--quiet", "--detach", sha]);
+  } finally {
+    try {
+      cleanup();
+    } catch (error) {
+      console.warn("Could not remove release branches", error);
+      cleanupFailed = true;
+    }
+  }
+  // GitHub may have auto-deleted the head between ls-remote and push.
+  if (cleanupFailed) cleanup();
+}
+
 async function ci(versionText: string, notesPath: string): Promise<void> {
   if (process.env["GITHUB_ACTIONS"] !== "true") {
     throw new Error("Releases run in the Release workflow. Start one with pnpm release publish");
@@ -495,10 +626,31 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
     await writeFile(rootChangelogPath, rootChangelog(await readFile(changelogPath, "utf8")));
     run("cargo", ["update", "--workspace", "--offline", "--quiet"]);
     run("git", ["commit", "--quiet", "-m", releaseSubject(version), "--", ...releaseFiles]);
+    await squashRelease(slug, remote, tip, version);
   }
   const sha = run("git", ["rev-parse", "HEAD"]).trim();
+  const tagName = `v${formatVersion(version)}`;
+  const [target] = run("git", ["ls-remote", remote, `refs/tags/${tagName}`]).split("\t");
+  if (target && target !== sha) throw new Error(`${tagName} points to another commit`);
+  const { owner, name } = manifestRepository(manifest);
+  const query = `query($owner: String!, $name: String!, $sha: GitObjectID!) {
+      repository(owner: $owner, name: $name) {
+        object(oid: $sha) {
+          ... on Commit { signature { ... on GpgSignature { isValid wasSignedByGitHub } } }
+        }
+      }
+    }`;
+  const signed = githubApi(
+    "POST",
+    "graphql",
+    { query, owner, name, sha },
+    ".data.repository.object.signature | .isValid and .wasSignedByGitHub",
+  );
+  if (signed !== "true") throw new Error(`Missing GitHub signature on ${sha}`);
   await publishAssets(slug, sha, formatVersion(version), body, existing, {
     kind: "stable",
+    step,
+    base: step === "bump" ? tip : run("git", ["rev-parse", "HEAD^"]).trim(),
     previous: tag,
     remote,
     branch,
@@ -599,13 +751,43 @@ export function nightlyTitle(version: string): string {
   return `Mira Nightly #${run} · ${date}`;
 }
 
+function stagedByWorkflow(release: Published, base: string) {
+  return release.draft && release.author === "github-actions[bot]" && release.target === base;
+}
+
+function createDraft(
+  slug: string,
+  version: string,
+  target: string,
+  nightly: boolean,
+  body: string,
+) {
+  const input = JSON.stringify({
+    tag_name: `v${version}`,
+    target_commitish: target,
+    draft: true,
+    prerelease: nightly,
+    name: nightly ? nightlyTitle(version) : `Mira ${version}`,
+    body,
+  });
+  const id = execFileSync("gh", ["api", `repos/${slug}/releases`, "--input", "-", "--jq", ".id"], {
+    cwd: root,
+    encoding: "utf8",
+    input,
+  });
+  return Number(id);
+}
+
 export async function publishAssets(
   slug: string,
   sha: string,
   version: string,
   body: string,
   existing: Published | null,
-  channel: ({ kind: "stable"; remote: string; branch: string } | { kind: "nightly" }) & {
+  channel: (
+    | { kind: "stable"; remote: string; branch: string; base: string; step: Plan }
+    | { kind: "nightly" }
+  ) & {
     previous: string | null;
   },
 ): Promise<void> {
@@ -619,6 +801,7 @@ export async function publishAssets(
   }
   const runtime = `dotnet-runtime-${formatVersion(parseVersion(pin.version))}-osx-arm64.tar.gz`;
   const assets = ["Mira.dmg", "Mira.zip", runtime];
+  if (existing && !existing.draft) throw new Error(`${name} is already published`);
   const deltas = existing?.assets.filter((asset) => !assets.includes(asset)) ?? [];
   if (
     (existing && existing.prerelease !== nightly) ||
@@ -626,60 +809,95 @@ export async function publishAssets(
   ) {
     throw new Error(`${name} has an unexpected channel or release assets`);
   }
-  if (existing?.draft && existing.target !== sha) throw new Error(`${name} targets another commit`);
-  const published = existing && !existing.draft;
-  if (published && deltas.length && !existing.assets.includes("Mira.zip")) {
-    throw new Error(`Cannot rebuild Mira.zip for ${name} while a published delta exists`);
+  if (
+    existing &&
+    existing.target !== sha &&
+    (nightly || !stagedByWorkflow(existing, channel.base))
+  ) {
+    throw new Error(`${name} targets another commit`);
   }
-  const delta = await packageApp(version, sha, slug, published ? null : channel.previous, runtime);
+  function checkTag() {
+    const remote = nightly ? "origin" : channel.remote;
+    const ref = run("git", ["ls-remote", remote, `refs/tags/${name}`]).trim();
+    if (ref && ref.split("\t")[0] !== sha) throw new Error(`${name} points to another commit`);
+  }
+  checkTag();
+
+  const delta = await packageApp(version, sha, slug, channel.previous, runtime);
   if (delta) assets.push(delta);
-  if (!nightly) {
-    run("git", ["push", "--quiet", channel.remote, `HEAD:refs/heads/${channel.branch}`], true);
-  }
-  const flags = nightly ? ["--prerelease", "--latest=false"] : ["--latest"];
-  if (nightly || !existing) {
-    flags.push("--title", nightly ? nightlyTitle(version) : `Mira ${version}`);
-  }
   const out = join(root, "target", "releases", version);
-  if (existing) {
-    const upload = existing.draft
-      ? assets
-      : assets.filter((asset) => !existing.assets.includes(asset));
-    if (upload.length > 0) {
-      const files = upload.map((asset) => join(out, asset));
-      run("gh", ["release", "upload", name, "--repo", slug, "--clobber", ...files], true);
-    }
-    if (existing.draft) {
-      for (const stale of deltas.filter((asset) => asset !== delta)) {
-        run("gh", ["release", "delete-asset", name, stale, "--repo", slug, "--yes"], true);
-      }
-      run("gh", ["release", "edit", name, "--repo", slug, "--draft=false", ...flags], true);
-    }
-    return;
+  const digests: Record<string, string> = {};
+  for (const asset of assets) {
+    digests[asset] = `sha256:${hash("sha256", await readFile(join(out, asset)))}`;
   }
-  const scratch = await mkdtemp(join(tmpdir(), "mira-release-"));
+
+  // GitHub requires an existing commit for the draft. Push the version bump only after all uploads pass.
+  const target = existing?.target ?? (nightly ? sha : channel.base);
+  const id = existing?.id ?? createDraft(slug, version, target, nightly, body);
+  const endpoint = `repos/${slug}/releases/${id}`;
+  function readRelease(): {
+    id: number;
+    tag_name: string;
+    target_commitish: string;
+    draft: boolean;
+    prerelease: boolean;
+    assets: { name: string; state: string; digest: string | null }[];
+  } {
+    return JSON.parse(run("gh", ["api", endpoint]));
+  }
+  function matches(release: ReturnType<typeof readRelease>, draft: boolean) {
+    return (
+      release.id === id &&
+      release.tag_name === name &&
+      release.draft === draft &&
+      release.target_commitish === (draft ? target : sha) &&
+      release.prerelease === nightly &&
+      release.assets.length === assets.length &&
+      release.assets.every(
+        (asset) => asset.state === "uploaded" && asset.digest === digests[asset.name],
+      )
+    );
+  }
   try {
-    const notes = join(scratch, "notes.md");
-    await writeFile(notes, body);
+    const files = assets.map((asset) => join(out, asset));
+    run("gh", ["release", "upload", name, "--repo", slug, "--clobber", ...files], true);
+    for (const stale of deltas.filter((asset) => asset !== delta)) {
+      run("gh", ["release", "delete-asset", name, stale, "--repo", slug, "--yes"], true);
+    }
+    // A retry after the push keeps the draft's notes, so save revisions before pushing.
+    if (!nightly && existing && channel.step === "bump") {
+      execFileSync("gh", ["api", endpoint, "-X", "PATCH", "--input", "-", "--silent"], {
+        cwd: root,
+        input: JSON.stringify({ tag_name: name, body }),
+      });
+    }
+    if (!matches(readRelease(), true))
+      throw new Error(`${name} draft does not match the packaged release`);
+    checkTag();
+    const flags = nightly ? ["--prerelease", "--latest=false"] : ["--latest"];
+    if (!nightly) {
+      run("git", ["push", "--quiet", channel.remote, `HEAD:refs/heads/${channel.branch}`], true);
+    }
+    // Publication can succeed even if both the response and the recovery read are lost.
+    const release = JSON.stringify({ tag: name, sha, assets: digests });
+    await appendFile(process.env["GITHUB_OUTPUT"]!, `release=${release}\n`);
     run(
       "gh",
-      [
-        "release",
-        "create",
-        name,
-        "--repo",
-        slug,
-        "--target",
-        sha,
-        "--notes-file",
-        notes,
-        ...flags,
-        ...assets.map((asset) => join(out, asset)),
-      ],
+      ["release", "edit", name, "--repo", slug, "--target", sha, "--draft=false", ...flags],
       true,
     );
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
+  } catch (error) {
+    let confirmed = false;
+    try {
+      const release = readRelease();
+      confirmed = matches(release, false);
+      if (!existing && release.id === id && release.draft) {
+        run("gh", ["api", "-X", "DELETE", endpoint], true);
+      }
+    } catch (recoveryError) {
+      console.warn(`Couldn't recover ${name}`, recoveryError);
+    }
+    if (!confirmed) throw error;
   }
 }
 

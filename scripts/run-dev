@@ -15,16 +15,19 @@ ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$resources/script-packages
     if [ ../../../.. -ef "$target" ]; then
         target=../../../..
     fi
-    manifest="$scripts/../skua/runtime.json"
-    runner="$target/Resources/skua"
-    if [ -s "$runner/Mira.Skua.dll" ] && ! cmp -s "$manifest" "$runner/runtime.json"; then
-        runner=
-    fi
-    if [ -z "$runner" ] || [ ! -s "$runner/Mira.Skua.dll" ]; then
+    compatible_runner() {
+        [ -s "$1/Mira.Skua.dll" ] &&
+            cmp -s "$scripts/../skua/runtime.json" "$1/runtime.json" &&
+            grep -Fqs "\"Mira.Skua/$CARGO_PKG_VERSION\"" "$1/Mira.Skua.deps.json"
+    }
+    local_runner="$target/Resources/skua"
+    runner=
+    if compatible_runner "$local_runner"; then
+        runner=$local_runner
+    else
         for bundle in "$target/Mira.app" "${HOME:-}/Applications/Mira.app" /Applications/Mira.app; do
             candidate="$bundle/Contents/Resources/skua"
-            [ -s "$candidate/Mira.Skua.dll" ] || continue
-            cmp -s "$manifest" "$candidate/runtime.json" || continue
+            compatible_runner "$candidate" || continue
             plist="$bundle/Contents/Info.plist"
             id=$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null) || continue
             [ "$id" = com.mira.app ] || continue
@@ -33,6 +36,24 @@ ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$resources/script-packages
             runner=$candidate
             break
         done
+    fi
+    if [ -z "$runner" ]; then
+        installed="${HOME:-}/Mira/skua/Scripts"
+        receipt="$installed/.mira-install.json"
+        if [ -f "$receipt" ] && [ ! -L "$installed" ] && [ ! -L "$receipt" ]; then
+            if command -v dotnet >/dev/null; then
+                trap 'exit 130' INT
+                echo "Building the Skua runner for this worktree..." >&2
+                (cd "$scripts/.." && python3 scripts/package_mira.py "$CARGO_PKG_VERSION" target/Resources/skua --dev) ||
+                    echo "Couldn't build the Skua runner. Starting Mira without C# support." >&2
+                trap - INT
+            else
+                echo "Install the .NET SDK to build the Skua runner for this worktree." >&2
+            fi
+        fi
+        if [ ! -s "$local_runner/Mira.Skua.dll" ] || compatible_runner "$local_runner"; then
+            runner=$local_runner
+        fi
     fi
     rm -rf "$resources/skua"
     if [ -n "$runner" ]; then

@@ -78,7 +78,7 @@ class PackageAppTest(unittest.TestCase):
             mkdir -p "$runner/notices" "$build/obj/Mira.Skua"
             echo "${LABEL:-local}" > "$runner/Mira.Skua.dll"
             echo '{}' > "$build/obj/Mira.Skua/project.assets.json"
-            echo '{"libraries":{}}' > "$runner/Mira.Skua.deps.json"
+            printf '{"libraries":{"Mira.Skua/%s":{"type":"project"}}}' "$CARGO_PKG_VERSION" > "$runner/Mira.Skua.deps.json"
         ''')
         self.command("scripts/smoke-skua", r'''
             test -f "$1/Mira.Skua.dll"
@@ -91,6 +91,11 @@ class PackageAppTest(unittest.TestCase):
         path = Path(path)
         path.write_text("#!/bin/sh\nset -eu\n" + script + "\n")
         path.chmod(0o755)
+
+    def install_skua(self):
+        scripts = Path("Mira/skua/Scripts")
+        scripts.mkdir(parents=True)
+        (scripts / ".mira-install.json").touch()
 
     def test_development_works_without_a_runner_and_picks_up_a_local_build(self):
         dev = ["scripts/run-dev", "target/debug/mira", "arg"]
@@ -113,6 +118,7 @@ class PackageAppTest(unittest.TestCase):
         self.assertEqual(len(Path("dotnet.log").read_text().splitlines()), 1)
 
     def test_dev_prefers_the_local_runner_then_the_built_app_then_installed_mira(self):
+        self.install_skua()
         dev = ["scripts/run-dev", "target/debug/mira", "arg"]
         host = Path("target/debug/Mira (Dev).app/Contents/Resources/skua/Mira.Skua.dll")
         Path("Applications").mkdir()
@@ -129,6 +135,59 @@ class PackageAppTest(unittest.TestCase):
         subprocess.run(dev, env=self.env, check=True)
         self.assertEqual(host.read_text(), "local\n")
         self.assertEqual(len(Path("dotnet.log").read_text().splitlines()), 3)
+
+    def test_dev_builds_once_for_installed_skua_when_mira_versions_differ(self):
+        self.install_skua()
+        Path("Applications").mkdir()
+        installed = dict(self.env, CARGO_PKG_VERSION="0.7.0", LABEL="installed")
+        subprocess.run(["scripts/build-app", "--release"], env=installed, check=True)
+        Path("target/Mira.app").rename("Applications/Mira.app")
+        (Path("target") / self.runtime).unlink()
+        self.command("bin/curl", "exit 1")
+        Path("target").rename("cached target")
+        Path("target").symlink_to("cached target")
+
+        dev = ["scripts/run-dev", "target/debug/mira", "arg"]
+        host = Path("target/debug/Mira (Dev).app/Contents/Resources/skua/Mira.Skua.dll")
+        subprocess.run(dev, env=self.env, check=True)
+        self.assertEqual(host.read_text(), "local\n")
+        subprocess.run(dev, env=self.env, check=True)
+        self.assertEqual(host.read_text(), "local\n")
+        subprocess.run(dev, env=installed, check=True)
+        self.assertEqual(host.read_text(), "installed\n")
+        self.assertEqual(len(Path("dotnet.log").read_text().splitlines()), 2)
+
+    def test_dev_still_starts_if_the_skua_build_fails_and_retries_next_launch(self):
+        self.install_skua()
+        dev = ["scripts/run-dev", "target/debug/mira", "arg"]
+        host = Path("target/debug/Mira (Dev).app/Contents/Resources/skua/Mira.Skua.dll")
+        local = Path("target/Resources/skua")
+        local.mkdir(parents=True)
+        (local / "Mira.Skua.dll").write_text("stale")
+        (local / "runtime.json").write_text("{}")
+        self.command("target/debug/mira", "touch started")
+        sdk = Path("bin/dotnet")
+        sdk.rename("bin/sdk")
+        self.command(sdk, "kill -TERM $$")
+        subprocess.run(dev, env=self.env, check=True)
+        self.assertTrue(Path("started").exists())
+        self.assertFalse(host.exists())
+        Path("bin/sdk").replace(sdk)
+        subprocess.run(dev, env=self.env, check=True)
+        self.assertEqual(host.read_text(), "local\n")
+
+    def test_interrupting_the_skua_build_cancels_the_dev_launch(self):
+        self.install_skua()
+        self.command("bin/dotnet", "echo ready; exec sleep 10")
+        self.command("target/debug/mira", "touch started")
+        dev = ["scripts/run-dev", "target/debug/mira", "arg"]
+        with subprocess.Popen(dev, env=self.env, start_new_session=True, stdout=subprocess.PIPE) as launcher:
+            self.assertTrue(select.select([launcher.stdout], [], [], 5)[0])
+            self.assertEqual(launcher.stdout.readline(), b"ready\n")
+            os.killpg(launcher.pid, signal.SIGINT)
+            launcher.communicate(timeout=3)
+            self.assertFalse(Path("started").exists())
+            self.assertNotEqual(launcher.returncode, 0)
 
     def test_dev_skips_apps_for_a_different_mira_or_runtime(self):
         dev = ["scripts/run-dev", "target/debug/mira", "arg"]

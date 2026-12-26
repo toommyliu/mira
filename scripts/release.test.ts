@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { hash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,6 +68,7 @@ test("the full changelog lists each change in a disclosure", () => {
     [
       "a1b2c3d4e5\x1ffeat: show updates in the sidebar\x1fLonger body\x1e",
       "f6e5d4c3b2\x1fchore: release 0.1.2\x1f\x1e",
+      "e4a5d4c3b2\x1fchore: release 0.1.3 (#42)\x1f\x1e",
       "0011223344\x1ffix: stop the spinner outgrowing its icon\x1f\x1e",
     ].join("\n"),
   );
@@ -250,9 +252,14 @@ test("the root changelog is the docs changelog under a heading instead of frontm
 
 test("a publish bumps a newer version, resumes its own release commit, and refuses the rest", () => {
   const v = parseVersion;
+  assert.equal(plan(v("0.1.8"), v("0.1.8"), "chore: release 0.1.8 (#42)", "v0.1.7"), "resume");
+  assert.throws(() => plan(v("0.1.8"), v("0.1.8"), "chore: release 0.1.9 (#42)", "v0.1.7"));
   assert.equal(plan(v("0.1.8"), v("0.1.7"), "fix: something", "v0.1.7"), "bump");
   assert.equal(plan(v("0.1.8"), v("0.1.8"), "chore: release 0.1.8", "v0.1.7"), "resume");
-  assert.equal(plan(v("0.1.8"), v("0.1.8"), "chore: release 0.1.8", "v0.1.8"), "resume");
+  assert.throws(
+    () => plan(v("0.1.8"), v("0.1.8"), "chore: release 0.1.8", "v0.1.8"),
+    /already published/,
+  );
   assert.equal(plan(v("0.1.0"), v("0.0.9"), "fix: something", null), "bump");
   assert.throws(() => plan(v("0.1.8"), v("0.1.8"), "fix: something", "v0.1.7"));
   assert.throws(() => plan(v("0.1.7"), v("0.1.7"), "chore: release 0.1.7", "v0.1.9"));
@@ -451,6 +458,114 @@ esac
   assert.match(readFileSync(summary, "utf8"), /No push CI run/);
 });
 
+test("a stable release reuses its squash after a failed build and rejects a different tree", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "mira-squash-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const env = { HOME: repo, PATH: `${repo}:/usr/bin:/bin`, GIT_ALLOW_PROTOCOL: "file" };
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
+  const command = (name: string, body: string) =>
+    writeFileSync(join(repo, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
+  mkdirSync(join(repo, "scripts"));
+  copyFileSync(new URL("release.ts", import.meta.url), join(repo, "scripts/release.ts"));
+  mkdirSync(join(repo, "packages/docs/src/content/docs"), { recursive: true });
+  writeFileSync(join(repo, "packages/docs/src/content/docs/changelog.md"), "## 0.1.2\n");
+  writeFileSync(join(repo, "Cargo.toml"), manifest);
+  writeFileSync(join(repo, "Cargo.lock"), "");
+  writeFileSync(join(repo, "CHANGELOG.md"), "");
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "CI");
+  git("config", "user.email", "ci@example.org");
+  git("remote", "add", "origin", ".");
+  git("add", ".");
+  git("commit", "-qm", "feat: add updates");
+  const tip = git("rev-parse", "HEAD");
+
+  mkdirSync(join(repo, "skua"));
+  writeFileSync(join(repo, "skua/runtime.json"), JSON.stringify({ version: "10.0.16" }));
+  writeFileSync(join(repo, "notes"), "### New\n- Updates are available.\n");
+  // Keep the formatted changelog identical if a retry crosses midnight UTC.
+  command("pnpm", 'echo "## 0.1.3" > "$3"');
+  command("cargo", "exit 0");
+  command("scripts/package-app", 'git log -1 --format="build %H" >> actions; exit 1');
+  command(
+    "git",
+    `
+    if [ "$*" = "remote -v" ]; then echo 'origin https://github.com/toommyliu/mira.git'
+    else exec /usr/bin/git "$@"; fi
+  `,
+  );
+  command(
+    "gh",
+    `
+    for field do
+      case "$field" in
+        base=*) base=\${field#base=} ;;
+        head=*) head=\${field#head=} ;;
+        sha=*) sha=\${field#sha=} ;;
+        commit_title=*) title=\${field#commit_title=} ;;
+      esac
+    done
+    case "$*" in
+      "api repos/toommyliu/mira --jq .default_branch") echo main ;;
+      "api repos/toommyliu/mira/releases/latest "*) exit 0 ;;
+      "release view "*) echo 'release not found' >&2; exit 1 ;;
+      "api repos/toommyliu/mira/pulls?base="*) if [ -f pull ]; then cat pull; else echo '[]'; fi ;;
+      "api -X POST repos/toommyliu/mira/pulls "*)
+        echo create >> actions
+        test "$(git rev-parse "refs/heads/$base")" = "$TIP"
+        test "$(git rev-parse "refs/heads/$head")" = "$(git rev-parse HEAD)"
+        echo "$base" > base
+        echo 42 ;;
+      "api -X PUT repos/toommyliu/mira/pulls/42/merge "*"merge_method=squash "*)
+        echo squash >> actions
+        test "$sha" = "$(git rev-parse HEAD)"
+        tree=$(git rev-parse "$sha^{tree}")
+        if [ "$WRONG_TREE" = true ]; then tree=$(git rev-parse main^{tree}); fi
+        merged=$(git commit-tree "$tree" -p "$TIP" -m "$title")
+        git update-ref "refs/heads/$(cat base)" "$merged" "$TIP"
+        printf '[{"number":42,"head":"%s","sha":"%s"}]' "$sha" "$merged" > pull
+        echo "$merged" ;;
+      "api -X POST graphql "*) echo "verify $sha" >> actions; echo true ;;
+      *) exit 1 ;;
+    esac
+  `,
+  );
+
+  const actions = join(repo, "actions");
+  function release(tree: "proposed" | "wrong" = "proposed") {
+    writeFileSync(actions, "");
+    git("checkout", "-q", "--detach", "main");
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/release.ts", "ci", "0.1.3", "--notes", "notes"],
+      {
+        cwd: repo,
+        encoding: "utf8",
+        env: { ...env, GITHUB_ACTIONS: "true", TIP: tip, WRONG_TREE: String(tree === "wrong") },
+      },
+    );
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(
+      git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"),
+      `${tip} refs/heads/main`,
+    );
+    return result.stderr;
+  }
+
+  release();
+  const sha = git("rev-parse", "HEAD");
+  assert.equal(git("show", "-s", "--format=%P %s", sha), `${tip} chore: release 0.1.3 (#42)`);
+  assert.equal(readFileSync(actions, "utf8"), `create\nsquash\nverify ${sha}\nbuild ${sha}\n`);
+
+  release();
+  assert.equal(readFileSync(actions, "utf8"), `verify ${sha}\nbuild ${sha}\n`);
+
+  rmSync(join(repo, "pull"));
+  assert.match(release("wrong"), /Unexpected squash commit/);
+  assert.equal(readFileSync(actions, "utf8"), "create\nsquash\n");
+});
+
 test("stable and nightly releases ship the pinned runtime, matching runners and verified deltas", (t) => {
   const repo = mkdtempSync(join(tmpdir(), "mira-assets-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
@@ -491,16 +606,70 @@ test("stable and nightly releases ship the pinned runtime, matching runners and 
     `test "$2" = "$PWD/target/releases/$VERSION/dotnet-runtime-10.0.16-osx-arm64.tar.gz"
 case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"}' "$VERSION" "$sha"`,
   );
-  command("git", 'echo "$*" >> actions');
-  command("gh", 'echo "$*" >> actions');
+  command("git", 'case "$1" in ls-remote) echo "$TAG_SHA" ;; *) echo "$*" >> actions ;; esac');
+  command(
+    "gh",
+    `
+    if [ "$*" = "api repos/owner/mira/releases/42" ]; then
+      if [ -f published ]; then
+        test "$STALE" != unreachable
+        echo "$PUBLISHED"
+      else
+        echo "$DRAFT"
+      fi
+      exit 0
+    fi
+    echo "$*" >> actions
+    case "$*" in
+      "api repos/owner/mira/releases "*) /bin/cat > request; echo 42 ;;
+      "api repos/owner/mira/releases/42 -X PATCH "*) /bin/cat > update ;;
+      "release upload "*) test "$STALE" != interrupted ;;
+      "release edit "*)
+        test -s "$GITHUB_OUTPUT"
+        echo done > published
+        case "$STALE" in lost|unreachable) exit 1 ;; esac ;;
+    esac
+  `,
+  );
   const actions = join(repo, "actions");
   for (const kind of ["stable", "nightly"]) {
     const version = kind === "stable" ? "0.6.0" : "0.6.0-nightly.20261211.1";
     const base = kind === "stable" ? "0.5.5" : "0.5.6-nightly.20261210.99";
     const out = join(repo, "target/releases", version);
     mkdirSync(out, { recursive: true });
-    writeFileSync(join(out, "Mira.zip"), "full archive");
+    const runtime = "dotnet-runtime-10.0.16-osx-arm64.tar.gz";
+    const delta = `Mira-from-${base}.delta`;
+    const files = { "Mira.dmg": "disk image", "Mira.zip": "full archive", [runtime]: "runtime" };
+    for (const [name, bytes] of Object.entries(files)) writeFileSync(join(out, name), bytes);
+    const output = join(repo, "output");
     function publish(stale: string, existing: { draft: boolean; assets: string[] } | null = null) {
+      const nightly = kind === "nightly";
+      const target = nightly || (existing && !existing.draft) ? "abc" : "parent";
+      const uploaded: Record<string, string> = { ...files };
+      if (!["missing", "different", "patch"].includes(stale)) uploaded[delta] = "patch\n";
+      if (stale === "corrupt") uploaded["Mira.dmg"] = "wrong bytes";
+      const draft = {
+        id: 42,
+        tag_name: `v${version}`,
+        draft: true,
+        prerelease: nightly,
+        target_commitish: target,
+        assets: Object.entries(uploaded).map(([name, bytes]) => ({
+          name,
+          state: "uploaded",
+          digest: "sha256:" + hash("sha256", bytes),
+        })),
+      };
+      const current = existing && {
+        id: draft.id,
+        author: "github-actions[bot]",
+        draft: existing.draft,
+        target,
+        prerelease: nightly,
+        assets: existing.assets,
+      };
+      rmSync(join(repo, "published"), { force: true });
+      writeFileSync(output, "");
       writeFileSync(actions, "");
       return spawnSync(
         process.execPath,
@@ -510,17 +679,31 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
           `
         import { publishAssets } from "./scripts/release.ts";
         await publishAssets("owner/mira", "abc", process.env.VERSION, "notes",
-          ${JSON.stringify(existing && { ...existing, target: "abc", prerelease: kind === "nightly" })},
-          { kind: "${kind}", remote: "origin", branch: "main", previous: "v" + process.env.BASE });
+          ${JSON.stringify(current)},
+          { kind: "${kind}", remote: "origin", branch: "main", base: "parent", step: "bump", previous: "v" + process.env.BASE });
       `,
         ],
         {
           cwd: repo,
           encoding: "utf8",
-          env: { PATH: repo, VERSION: version, BASE: base, STALE: stale },
+          env: {
+            PATH: repo,
+            VERSION: version,
+            BASE: base,
+            STALE: stale,
+            DRAFT: JSON.stringify(draft),
+            PUBLISHED: JSON.stringify({ ...draft, draft: false, target_commitish: "abc" }),
+            GITHUB_OUTPUT: output,
+            TAG_SHA: stale === "taken" ? "other" : "",
+          },
         },
       );
     }
+    const collision = publish("taken");
+    assert.equal(collision.status, 1);
+    assert.match(collision.stderr, /points to another commit/);
+    assert.equal(readFileSync(actions, "utf8"), "");
+
     for (const asset of ["mira-zip-", "mira-dmg-"]) {
       const result = publish(asset);
       assert.equal(result.status, 1);
@@ -532,7 +715,7 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
       assert.equal(fallback.status, 0, fallback.stderr);
       assert.match(
         readFileSync(actions, "utf8"),
-        /release create .*Mira\.dmg .*Mira\.zip .*dotnet-runtime-10\.0\.16-osx-arm64\.tar\.gz\n$/,
+        /release upload .*Mira\.dmg .*Mira\.zip .*dotnet-runtime-10\.0\.16-osx-arm64\.tar\.gz\n(?:push .*\n)?release edit .*--target abc --draft=false/,
       );
     }
     const result = publish("no stale runner");
@@ -540,8 +723,29 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
     const log = readFileSync(actions, "utf8");
     assert.ok(log.startsWith(`release download v${base} `));
     assert.equal(log.includes("\npush "), kind === "stable");
-    const delta = `Mira-from-${base}.delta`;
-    assert.ok(log.endsWith(`/${delta}\n`));
+    const request = JSON.parse(readFileSync(join(repo, "request"), "utf8"));
+    assert.equal(request.draft, true);
+    assert.equal(request.prerelease, kind === "nightly");
+    assert.equal(request.target_commitish, kind === "nightly" ? "abc" : "parent");
+    assert.ok(log.includes(`/${delta}\n`));
+    assert.match(log, /release edit .*--target abc --draft=false/);
+    const verification = readFileSync(output, "utf8");
+    const released = JSON.parse(verification.trim().slice("release=".length));
+    assert.equal(released.tag, `v${version}`);
+    assert.equal(released.sha, "abc");
+    assert.deepEqual(
+      Object.keys(released.assets).sort(),
+      ["Mira.dmg", "Mira.zip", runtime, delta].sort(),
+    );
+
+    for (const problem of ["interrupted", "corrupt"]) {
+      const failed = publish(problem);
+      assert.equal(failed.status, 1);
+      const failedLog = readFileSync(actions, "utf8");
+      assert.doesNotMatch(failedLog, /release edit|push /);
+      assert.match(failedLog, /DELETE .*releases\/42/);
+      assert.equal(readFileSync(output, "utf8"), "");
+    }
 
     const retry = publish("patch", { draft: true, assets: ["Mira.zip", delta] });
     assert.equal(retry.status, 0, retry.stderr);
@@ -551,11 +755,61 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
       /release upload .*Mira\.dmg .*Mira\.zip .*dotnet-runtime-10\.0\.16-osx-arm64\.tar\.gz\n/,
     );
     assert.ok(actionsAfterRetry.includes(`release delete-asset v${version} ${delta} `));
-    assert.match(actionsAfterRetry, /delete-asset .*\nrelease edit .*--draft=false/);
+    if (kind === "stable") {
+      assert.match(actionsAfterRetry, /PATCH .*\npush .*\nrelease edit .*--draft=false/);
+      assert.deepEqual(JSON.parse(readFileSync(join(repo, "update"), "utf8")), {
+        tag_name: `v${version}`,
+        body: "notes",
+      });
+    } else {
+      assert.match(actionsAfterRetry, /delete-asset .*\nrelease edit .*--draft=false/);
+    }
 
-    const repair = publish("none", { draft: false, assets: ["Mira.dmg", delta] });
-    assert.equal(repair.status, 1);
-    assert.match(repair.stderr, /Cannot rebuild Mira.zip/);
+    for (const failure of ["lost", "unreachable"]) {
+      const result = publish(failure);
+      assert.equal(result.status, failure === "lost" ? 0 : 1, result.stderr);
+      assert.doesNotMatch(readFileSync(actions, "utf8"), /DELETE/);
+      assert.equal(readFileSync(output, "utf8"), verification);
+    }
+
+    const complete = publish("none", { draft: false, assets: Object.keys(files) });
+    assert.equal(complete.status, 1);
+    assert.match(complete.stderr, /already published/);
+    assert.equal(readFileSync(output, "utf8"), "");
     assert.equal(readFileSync(actions, "utf8"), "");
   }
+});
+
+test("the release attestation must cover the packaged commit and exactly its assets", () => {
+  const sha = "a".repeat(40);
+  const dmg = { name: "Mira.dmg", digest: { sha256: "b".repeat(64) } };
+  const zip = { name: "Mira.zip", digest: { sha256: "c".repeat(64) } };
+  const commit = { uri: "pkg:github/owner/mira@v0.6.0", digest: { sha1: sha } };
+  const release = {
+    tag: "v0.6.0",
+    sha,
+    assets: {
+      "Mira.dmg": `sha256:${dmg.digest.sha256}`,
+      "Mira.zip": `sha256:${zip.digest.sha256}`,
+    },
+  };
+  function verify(...subject: (typeof commit | typeof dmg)[]) {
+    const result = spawnSync(
+      "jq",
+      ["-e", "--argjson", "release", JSON.stringify(release), "-f", "scripts/verify-release.jq"],
+      {
+        cwd: new URL("../", import.meta.url),
+        input: JSON.stringify({ verificationResult: { statement: { subject } } }),
+        encoding: "utf8",
+      },
+    );
+    assert.ok(result.status === 0 || result.status === 1, result.stderr);
+    return result.status === 0;
+  }
+
+  assert.ok(verify(commit, zip, dmg));
+  assert.ok(!verify({ ...commit, digest: { sha1: "d".repeat(40) } }, zip, dmg));
+  assert.ok(!verify(commit, zip, { ...dmg, digest: zip.digest }));
+  assert.ok(!verify(commit, dmg));
+  assert.ok(!verify(commit, zip, dmg, { ...zip, name: "extra.zip" }));
 });
