@@ -37,6 +37,21 @@ fn client_window(cx: &mut gpui::TestAppContext) -> (Entity<Client>, &mut gpui::V
     (client, cx)
 }
 
+fn app_folder(name: &str, cx: &mut gpui::TestAppContext) -> PathBuf {
+    let folder = crate::test_support::scratch(name);
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        crate::settings::init(folder.join("settings.json"), cx);
+        init(
+            folder.clone(),
+            reqwest::header::HeaderValue::from_static("test"),
+            Armies::new(folder.join("armies")),
+            cx,
+        );
+    });
+    folder
+}
+
 fn daily() -> Home {
     Home::Setup {
         id: SetupId::numbered(1),
