@@ -76,7 +76,8 @@ actions!(
         NextSession,
         PreviousSession,
         ToggleSidebar,
-        ToggleGrid
+        ToggleGrid,
+        ToggleTabMenu
     ]
 );
 
@@ -90,7 +91,7 @@ const SHORTCUT_HINT_DELAY: Duration = Duration::from_millis(400);
 const EXPANSION_TIMEOUT: Duration = Duration::from_millis(80);
 const STATUS_LINGER: Duration = Duration::from_millis(1500);
 const STATUS_PADDING: Pixels = px(16.0);
-const TAB_MENU_WIDTH: Pixels = px(304.0);
+pub(super) const TAB_MENU_WIDTH: Pixels = px(304.0);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     super::script_dialog::bind_keys(cx);
@@ -135,6 +136,7 @@ pub struct Client {
     numbered: usize,
     focus: FocusHandle,
     tab_scroll: ScrollHandle,
+    toggle_tab_menu: bool,
     shortcut_hints: bool,
     shortcut_hint_delay: Option<Task<()>>,
     status: Option<Status>,
@@ -574,6 +576,7 @@ impl Client {
                 numbered: 0,
                 focus: cx.focus_handle(),
                 tab_scroll: ScrollHandle::new(),
+                toggle_tab_menu: false,
                 shortcut_hints: false,
                 shortcut_hint_delay: None,
                 status: None,
@@ -652,6 +655,7 @@ impl Client {
                 numbered: 0,
                 focus: cx.focus_handle(),
                 tab_scroll: ScrollHandle::new(),
+                toggle_tab_menu: false,
                 shortcut_hints: false,
                 shortcut_hint_delay: None,
                 status: None,
@@ -830,6 +834,15 @@ impl Client {
                 (session.view.clone(), title)
             })
             .collect()
+    }
+
+    pub(super) fn tab_choices(
+        &self,
+        target: ToolTarget,
+        choose: impl Fn(ToolTarget, &mut App) + Clone + 'static,
+        cx: &App,
+    ) -> Vec<MenuItem> {
+        tab_choices(&self.rows(cx), self.active, target, choose, cx.theme())
     }
 
     pub(super) fn views(&self) -> Vec<Entity<PlayerView>> {
@@ -1535,6 +1548,7 @@ impl Client {
                     .child(drag_area().flex_1())
                     .child(
                         bar_icon_button("new-session", Icon::Plus, "New tab")
+                            .when_some(keys_for(&NewSession, cx), Button::shortcut)
                             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
                     ),
             )
@@ -1554,7 +1568,7 @@ impl Client {
     }
 
     fn bar_start(
-        &self,
+        &mut self,
         tally: Option<Tally>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1573,11 +1587,10 @@ impl Client {
                     .right(px(-1.0))
                     .opacity(crate::windows::updates::arrival(window, cx))
             });
-        let mut toggle = bar_icon_button("sidebar-toggle", glyph, label)
+        let toggle = bar_icon_button("sidebar-toggle", glyph, label)
+            .when_some(keys_for(&ToggleSidebar, cx), Button::shortcut)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
-        if dot.is_some() {
-            toggle = toggle.tooltip("Show sidebar · an update is available");
-        }
+        let toggle_menu = std::mem::take(&mut self.toggle_tab_menu);
         h_flex()
             .absolute()
             .left(traffic_lights_inset(window))
@@ -1586,7 +1599,7 @@ impl Client {
             .occlude()
             .child(div().relative().child(toggle).children(dot))
             .when(!self.sidebar.open, |row| {
-                let menu = self.tab_menu(tally, cx);
+                let menu = self.tab_menu(tally, cx).toggle(toggle_menu);
                 row.child(with_tally_dot(menu, tally, cx.theme()))
             })
     }
@@ -1594,9 +1607,10 @@ impl Client {
     fn tab_menu(&self, tally: Option<Tally>, cx: &mut Context<Self>) -> DropdownMenu {
         let client = cx.weak_entity();
         DropdownMenu::new("tab-menu")
-            .trigger(tab_menu_button(tally))
+            .trigger(tab_menu_button(tally, cx))
             .disabled(self.asking())
             .width(TAB_MENU_WIDTH)
+            .refreshes_every(clock::TICK)
             .items(move |_, cx| {
                 let Some(this) = client.upgrade() else {
                     return Vec::new();
@@ -1692,12 +1706,13 @@ fn with_tally_dot(menu: DropdownMenu, tally: Option<Tally>, theme: &Theme) -> gp
         .children(tally.map(|tally| tally.dot(theme).absolute().top(px(2.0)).right(px(2.0))))
 }
 
-fn tab_menu_button(tally: Option<Tally>) -> Button {
+fn tab_menu_button(tally: Option<Tally>, cx: &App) -> Button {
     let label = match tally {
         Some(tally) => format!("Tabs · {}", tally.says()).into(),
         None => SharedString::from("Tabs"),
     };
     bar_icon_button("tab-menu", Icon::GalleryVerticalEnd, label)
+        .when_some(keys_for(&ToggleTabMenu, cx), Button::shortcut)
 }
 
 fn tab_items(
@@ -1714,11 +1729,18 @@ fn tab_items(
             let select = on_client(client, move |client, window, cx| {
                 client.select(index, window, cx)
             });
-            let view = row.view;
-            let close = on_client(client, move |client, window, cx| {
-                client.request_close(vec![view], window, cx)
-            });
-            let item = row.item(theme, index == active, select, close);
+            let item = row.item(theme, index == active, select);
+            let item = if row.hint.is_some() {
+                item
+            } else {
+                let view = row.view;
+                item.dismiss(
+                    "Close tab",
+                    on_client(client, move |client, window, cx| {
+                        client.request_close(vec![view], window, cx)
+                    }),
+                )
+            };
             match keys_for(&SelectSession(index), cx) {
                 Some(keys) => item.key(keys),
                 None => item,
@@ -1735,6 +1757,46 @@ fn tab_items(
         cx,
     ));
     items
+}
+
+fn tab_choices(
+    rows: &[TabRow],
+    active: usize,
+    target: ToolTarget,
+    choose: impl Fn(ToolTarget, &mut App) + Clone + 'static,
+    theme: &Theme,
+) -> Vec<MenuItem> {
+    let choice = |target| {
+        let choose = choose.clone();
+        move |_: &mut Window, cx: &mut App| choose(target, cx)
+    };
+    let following = target == ToolTarget::Selected;
+    let mut follow = MenuItem::radio(
+        "Follow selected tab",
+        following,
+        choice(ToolTarget::Selected),
+    )
+    .pinned();
+    if following {
+        follow = follow.lead_slot(Icon::Check);
+    }
+    if let Some(selected) = rows.get(active) {
+        let now = SharedString::from(format!("Now on {}", selected.title));
+        follow = follow.description(now.clone()).detail(
+            div()
+                .truncate()
+                .text_caption(theme.typography)
+                .text_color(theme.muted_foreground)
+                .child(now),
+        );
+    }
+    [follow, MenuItem::separator().pinned()]
+        .into_iter()
+        .chain(rows.iter().map(|row| {
+            let tab = ToolTarget::Pinned(row.view);
+            row.item(theme, target == tab, choice(tab))
+        }))
+        .collect()
 }
 
 fn on_client(
@@ -2023,6 +2085,14 @@ impl Client {
                     }
                 }
             }))
+            .when(!self.sidebar.open, |root| {
+                root.on_action(cx.listener(|this, _: &ToggleTabMenu, window, cx| {
+                    if !mira_ui::nav::in_modal(window) {
+                        this.toggle_tab_menu = true;
+                        cx.notify();
+                    }
+                }))
+            })
             .when(self.can_move_out(), |root| {
                 root.on_action(cx.listener(|this, _: &MoveToNewWindow, _, cx| this.move_out(cx)))
             })

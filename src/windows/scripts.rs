@@ -3264,6 +3264,7 @@ impl Render for ScriptsWindow {
             .id("scripts")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &CloseSession, window, _| window.remove_window()))
+            .on_action(cx.listener(Self::toggle_tab_menu))
             .on_action(cx.listener(|this, _: &AddToQueue, _, cx| {
                 if matches!(this.shown_page(cx), Page::Library(_)) {
                     this.add_to_queue(cx);
