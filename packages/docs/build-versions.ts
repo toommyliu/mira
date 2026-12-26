@@ -96,7 +96,7 @@ async function releases(): Promise<Release[]> {
   const tag = `v${formatVersion(current)}`;
   if (!found.some((release) => release.tag === tag)) {
     const subject = releaseSubject(current).replaceAll(".", "\\.");
-    const ref = await git("log", "-1", "--format=%H", `--grep=^${subject}$`);
+    const ref = await git("log", "-1", "-E", "--format=%H", `--grep=^${subject}( \\(#[0-9]+\\))?$`);
     if (ref !== "") found.push({ tag, ref });
   }
   if (found.length === 0) throw new Error("No release tags found to build docs for");
