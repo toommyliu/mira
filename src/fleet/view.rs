@@ -83,15 +83,10 @@ pub(crate) struct FleetSnapshot {
 impl FleetSnapshot {
     fn build(state: TabState, cx: &App) -> Self {
         let accounts = state.presences;
-        let timed = accounts.values().any(|presence| {
-            match presence {
-                Presence::Closed(last) => last.as_ref().map(|last| &last.shown),
-                other => other
-                    .live()
-                    .and_then(|summary| summary.script.shown.as_ref()),
-            }
-            .is_some_and(|script| script.time().is_some())
-        });
+        let timed = accounts
+            .values()
+            .filter_map(Presence::script_fact)
+            .any(|script| script.time.is_some());
         let store = AccountsStore::read(cx);
         let setups = store
             .setups()

@@ -46,16 +46,12 @@ impl Look {
     }
 
     fn row(&self, number: usize, view: EntityId) -> TabRow {
-        let glance = Glance::open(&self.summary, self.question, Instant::now());
+        let presence = self.summary.clone().into_presence(self.waits_to_log_in);
         TabRow {
             number,
             view,
             title: self.title.into(),
-            glance: if self.waits_to_log_in {
-                glance.waiting_to_log_in()
-            } else {
-                glance
-            },
+            glance: Glance::of(&presence, self.question, Instant::now()),
             unseen: self.unseen,
             hint: None,
         }
@@ -301,7 +297,11 @@ fn the_sheets_hold_every_way_a_tab_can_read(cx: &mut gpui::TestAppContext) {
             .map(|look| {
                 let TabRow { glance, unseen, .. } = look.row(1, view);
                 let news = unseen && glance.standing == Standing::Done;
-                let words = [Some(glance.label()), glance.script.clone(), glance.detail];
+                let words = [
+                    Some(glance.label()),
+                    glance.script.clone(),
+                    glance.line_detail(),
+                ];
                 (words, glance.says, news)
             })
             .collect()
