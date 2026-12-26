@@ -354,6 +354,9 @@ fn inputs_and_long_choices_cover_the_grid_when_a_tile_only_holds_a_question(
         cx.run_until_parked();
         let covered = cx.debug_bounds("dialog-backdrop").unwrap();
         assert_eq!(covered.size.height < grid.size.height, in_tile);
+        press(cx, "escape");
+        assert!(!asking(&tab, cx));
+        assert_eq!(cx.debug_bounds("dialog-backdrop"), Some(covered));
     }
     std::fs::remove_dir_all(folder).unwrap();
 }

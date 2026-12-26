@@ -392,7 +392,7 @@ impl Editor {
     }
 
     fn ask_delete(&mut self, cx: &mut Context<Self>) {
-        if self.confirmation.is_none() && self.draft().and_then(Draft::saved).is_some() {
+        if self.draft().and_then(Draft::saved).is_some() {
             self.confirmation = Some(Confirmation::Delete);
             cx.notify();
         }

@@ -265,8 +265,10 @@ impl PlayerView {
                 inputs.view.clone().into_any_element()
             }),
             prompt.map(|prompt| {
-                let over = over(prompt.view.read(cx).room());
-                prompt.view.update(cx, |view, _| view.over = over);
+                if front == Some(TabDialog::Prompt) {
+                    let over = over(prompt.view.read(cx).room());
+                    prompt.view.update(cx, |view, _| view.over = over);
+                }
                 prompt.view.clone().into_any_element()
             }),
             self.replace_dialog(over(QUESTION_ROOM), cx)
