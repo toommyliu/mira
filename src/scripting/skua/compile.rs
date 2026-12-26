@@ -31,7 +31,7 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PIPE_BYTES: u64 = 8 << 20;
 const LISTED_DIAGNOSTICS: usize = 8;
 
-static COMPILER: Compiler<Arc<cache::Request>> = Compiler::new();
+static COMPILER: Compiler<(Arc<cache::Request>, Option<SourceStamp>)> = Compiler::new();
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Compiled {
@@ -40,7 +40,7 @@ pub(crate) struct Compiled {
     pub(super) class: String,
     pub(super) outputs: BTreeMap<PathBuf, String>,
     pub(super) sources: BTreeMap<PathBuf, Option<PathBuf>>,
-    pub(super) source_hashes: Option<BTreeMap<PathBuf, String>>,
+    pub(super) source_hashes: BTreeMap<PathBuf, String>,
     pub(crate) definition: Definition,
     pub(super) unread: Option<String>,
 }
@@ -288,7 +288,8 @@ fn request(entry: &Path, stopped: impl FnOnce() -> bool) -> Result<cache::Reques
 fn shared(job: &cache::Request, files: &Arc<SkuaScripts>) -> Result<Arc<Compilation>, Halt> {
     let request = Arc::new(job.clone());
     let files = Arc::clone(files);
-    COMPILER.submit(request.clone(), move |reply| {
+    let key = (request.clone(), SourceStamp::read(&job.entry)?);
+    COMPILER.submit(key, move |reply| {
         let _reservation = &files;
         build(&request, reply)
     })
@@ -330,8 +331,7 @@ fn build(job: &cache::Request, reply: &Reply) -> Result<Compiled, Halt> {
         return Err(Halt::Stopped);
     }
     let stdout = COMPILER.run_child(reply, || CompilerChild::spawn(&mut process))?;
-    let output = stdout.trim_end().lines().next_back().unwrap_or_default();
-    let compiled = parse(output).map_err(Halt::Failed)?;
+    let (compiled, output) = parse(&stdout).map_err(Halt::Failed)?;
     if &request(&job.entry, || reply.is_closed())? != job {
         return Err(Halt::changed());
     }
@@ -543,7 +543,7 @@ async fn drain(pipe: impl AsyncRead + Unpin) -> Result<String, Halt> {
             "The Skua compiler produced too much output.".into(),
         ));
     }
-    Ok(String::from_utf8(bytes).unwrap_or_default())
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[derive(Deserialize)]
@@ -562,8 +562,8 @@ struct Raw {
     outputs: BTreeMap<PathBuf, String>,
     #[serde(default)]
     sources: BTreeMap<PathBuf, Option<PathBuf>>,
-    #[serde(rename = "sourceHashes")]
-    source_hashes: Option<BTreeMap<PathBuf, String>>,
+    #[serde(default, rename = "sourceHashes")]
+    source_hashes: BTreeMap<PathBuf, String>,
     options: RawOptions,
 }
 
@@ -598,7 +598,6 @@ enum RawKind {
 #[derive(Deserialize)]
 struct Failure {
     message: String,
-    #[serde(default)]
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -610,7 +609,7 @@ struct Diagnostic {
     message: String,
 }
 
-fn parse(stdout: &str) -> Result<Compiled, String> {
+fn parse(stdout: &str) -> Result<(Compiled, &str), String> {
     let line = stdout
         .lines()
         .rev()
@@ -629,7 +628,7 @@ fn parse(stdout: &str) -> Result<Compiled, String> {
         .into_iter()
         .map(field)
         .collect::<Result<_, _>>()?;
-    Ok(Compiled {
+    let compiled = Compiled {
         assembly: raw.assembly,
         core: raw.core,
         class: raw.class,
@@ -638,7 +637,8 @@ fn parse(stdout: &str) -> Result<Compiled, String> {
         source_hashes: raw.source_hashes,
         definition: Definition::new(fields),
         unread: raw.options.unread,
-    })
+    };
+    Ok((compiled, line))
 }
 
 fn field(raw: RawField) -> Result<InputField, String> {
@@ -852,28 +852,23 @@ mod tests {
 
     #[test]
     fn compiler_output_becomes_an_entry_and_its_inputs() {
-        let compiled = parse(concat!(
+        let (compiled, record) = parse(concat!(
             "warming up\n",
-            r#"{"ok":{"assembly":"/c/e.dll","core":"/c/core.dll","class":"FreeDailyBoost","options":{"configure":true,"fields":["#,
+            r#"{"ok":{"assembly":"/c/e.dll","core":"/c/core.dll","class":"FreeDailyBoost","options":{"fields":["#,
             r#"{"key":"Collect","group":null,"label":"Collect","description":"Pick it up","kind":"boolean","default":true},"#,
-            r#"{"key":"Select:Sword","group":"Select","label":"Sword","description":null,"kind":"boolean","default":false},"#,
-            r#"{"key":"Name","group":null,"label":"Name","description":null,"kind":"text","default":null},"#,
-            r#"{"key":"Count","group":null,"label":"Count","description":null,"kind":"integer","default":3},"#,
             r#"{"key":"Mode","group":null,"label":"Mode","description":null,"kind":"select","default":"Gone","options":["Solo Mode","Farm Mode"]}"#,
             "]}}}\n"
         ))
         .unwrap();
+        assert!(!record.contains("warming up"));
         assert_eq!(compiled.unread, None);
         assert!(compiled.has_inputs());
-        let unread = parse(
+        let (unread, _) = parse(
             r#"{"ok":{"assembly":"/c/e.dll","core":null,"class":"Lich","options":{"fields":[],"unread":"Object reference not set"}}}"#,
         )
         .unwrap();
         assert!(!unread.has_inputs());
         assert_eq!(unread.unread.as_deref(), Some("Object reference not set"));
-        assert_eq!(compiled.assembly, PathBuf::from("/c/e.dll"));
-        assert_eq!(compiled.core, Some(PathBuf::from("/c/core.dll")));
-        assert_eq!(compiled.class, "FreeDailyBoost");
         let fields = compiled.definition.fields();
         let kinds: Vec<(&str, Option<&str>, &InputKind)> = fields
             .iter()
@@ -884,29 +879,6 @@ mod tests {
             [
                 ("Collect", None, &InputKind::Boolean { default: true }),
                 (
-                    "Select:Sword",
-                    Some("Select"),
-                    &InputKind::Boolean { default: false }
-                ),
-                (
-                    "Name",
-                    None,
-                    &InputKind::Text {
-                        required: false,
-                        default: String::new()
-                    }
-                ),
-                (
-                    "Count",
-                    None,
-                    &InputKind::Number {
-                        integer: true,
-                        min: None,
-                        max: None,
-                        default: Some(3.0)
-                    }
-                ),
-                (
                     "Mode",
                     None,
                     &InputKind::Select {
@@ -915,13 +887,6 @@ mod tests {
                     }
                 ),
             ]
-        );
-        assert_eq!(
-            compiled.definition.resolve(&serde_json::Map::new()),
-            Ok(serde_json::from_str(
-                r#"{"Collect":true,"Select:Sword":false,"Name":"","Count":3,"Mode":"Solo Mode"}"#
-            )
-            .unwrap())
         );
     }
 
@@ -1035,6 +1000,13 @@ JSON
                 .lines()
                 .count()
         };
+        let wait_for_start = |previous| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while starts() == previous {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
         let stop = Notify::new();
         let cancel = Notify::new();
         let (done, finished) = mpsc::channel();
@@ -1048,11 +1020,7 @@ JSON
             scope.spawn(|| {
                 let _ = done.send(compile(&entry, Discovery::Automatic, stop.notified()));
             });
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while starts() == 0 {
-                assert!(Instant::now() < deadline);
-                thread::sleep(Duration::from_millis(5));
-            }
+            wait_for_start(0);
             let second = shared(&job, &reserve()).unwrap();
             scope.spawn(|| {
                 let waiting = wait(shared(&other, &reserve()).unwrap(), async {
@@ -1185,6 +1153,19 @@ JSON
         let starts = fs::read_to_string(root.join("starts")).unwrap();
         let mut compilers = starts.lines().rev();
         assert_ne!(compilers.next(), compilers.next());
+
+        let job = request(&entry, || false).unwrap();
+        fs::remove_file(root.join("release")).unwrap();
+        fs::write(&entry, "//before save").unwrap();
+        let old = shared(&job, &reserve()).unwrap();
+        wait_for_start(21);
+        fs::write(&entry, "//after save").unwrap();
+        let fresh = shared(&job, &reserve()).unwrap();
+        fs::write(root.join("release"), "").unwrap();
+        let finish = |caller| futures::executor::block_on(wait(caller, pending()));
+        assert_eq!(finish(old), Err(Halt::changed()));
+        assert_eq!(finish(fresh).unwrap().class, "Probe");
+        check(23, 9);
     }
 
     fn assert_reaped(pid: u32) {

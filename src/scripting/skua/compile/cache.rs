@@ -127,9 +127,9 @@ impl Request {
     pub(super) fn load(&self) -> Option<Compiled> {
         let record = fs::read_to_string(&self.record).ok()?;
         let (expected, output) = record.split_once('\n')?;
-        let compiled = parse(output).ok()?;
+        let (compiled, _) = parse(output).ok()?;
         if compiled.outputs.is_empty()
-            || compiled.source_hashes.is_none()
+            || compiled.source_hashes.is_empty()
             || compiled.unread.is_some()
             || !compiled.sources.contains_key(&self.entry)
             || self
@@ -177,10 +177,7 @@ impl Request {
             verified.push(Stamp::from(verified_file(path, expected)?));
         }
         let signature = self.signature(compiled, output, started, Some(&verified))?;
-        if compiled.source_hashes.is_none()
-            || compiled.unread.is_some()
-            || !compiled.sources.contains_key(&self.entry)
-        {
+        if compiled.unread.is_some() || !compiled.sources.contains_key(&self.entry) {
             return Ok(());
         }
         let _ = data_file::write(&self.record, format!("{signature}\n{output}").as_bytes());
@@ -200,9 +197,9 @@ impl Request {
         hash.update([0]);
         hash.update(output);
         for (path, target) in &compiled.sources {
-            let proof = match (verified, &compiled.source_hashes, target) {
-                (Some(_), Some(hashes), Some(target)) => {
-                    let digest = hashes.get(path).ok_or_else(Halt::changed)?;
+            let proof = match (verified, target) {
+                (Some(_), Some(target)) => {
+                    let digest = compiled.source_hashes.get(path).ok_or_else(Halt::changed)?;
                     Some(SourceStamp::new(
                         target.clone(),
                         verified_file(path, digest)?,
@@ -237,12 +234,12 @@ fn protocol_v1_compiler_output_resolves_the_start_options() {
     use crate::script_inputs::{InputKind, Values};
     use serde_json::json;
     let v1 = crate::scripting::skua::tests::protocol();
-    let compiled = parse(&v1["compiled"].to_string()).unwrap();
+    let (compiled, _) = parse(&v1["compiled"].to_string()).unwrap();
     let start = &v1["start"];
     assert_eq!(json!(compiled.assembly), start["assembly"]);
     assert_eq!(json!(compiled.core), start["core"]);
     assert_eq!(compiled.class, start["class"]);
-    let hashes = compiled.source_hashes.unwrap();
+    let hashes = compiled.source_hashes;
     for source in [
         Path::new("/Scripts/Trip.cs"),
         Path::new("/Scripts/CoreFarms.cs"),
@@ -259,7 +256,12 @@ fn protocol_v1_compiler_output_resolves_the_start_options() {
     assert_eq!(fields[0].description.as_deref(), Some("Number of visits"));
     assert!(matches!(
         fields[0].kind,
-        InputKind::Number { integer: true, .. }
+        InputKind::Number {
+            integer: true,
+            min: None,
+            max: None,
+            ..
+        }
     ));
     assert!(matches!(
         fields[3].kind,
