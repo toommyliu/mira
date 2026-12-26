@@ -10,7 +10,7 @@ use crate::{
     accounts::Account,
     automation::auto_relogin::Relogin,
     tabs::{
-        jobs::{ScriptPhase, ScriptSummary},
+        jobs::{ScriptPhase, ScriptSummary, ScriptTime},
         presence::{Login, Presence, Standing, Summary, Waits},
     },
 };
@@ -352,13 +352,10 @@ fn actions(summary: &Summary, names_held: bool) -> Vec<CardAction> {
 }
 
 fn time(summary: &Summary, now: Instant) -> Option<String> {
-    let script = summary.leading_script()?;
-    let elapsed = now.saturating_duration_since(script.since?);
-    match script.phase {
-        ScriptPhase::Running => Some(span(elapsed)),
-        ScriptPhase::Finished | ScriptPhase::Stopped | ScriptPhase::Failed(_) => Some(ago(elapsed)),
-        _ => None,
-    }
+    Some(match summary.leading_script()?.time()? {
+        ScriptTime::Running(since) => span(now.saturating_duration_since(since)),
+        ScriptTime::Ended(at) => ago(now.saturating_duration_since(at)),
+    })
 }
 
 fn says(summary: &Summary, time: Option<&str>) -> String {
@@ -499,9 +496,9 @@ fn ended(name: &SharedString, script: &ScriptSummary, now: Instant) -> CardLine 
         ScriptPhase::Finished => format!("{name} finished"),
         _ => format!("{name} stopped"),
     };
-    let text = match script.since {
-        Some(since) => format!("{text} {}", ago(now - since)),
-        None => text,
+    let text = match script.time() {
+        Some(ScriptTime::Ended(at)) => format!("{text} {}", ago(now - at)),
+        _ => text,
     };
     CardLine::new(text, Mood::Quiet).path(&script.entry)
 }
@@ -1138,6 +1135,25 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_tab_that_reads_running_or_done_always_says_for_how_long() {
+        let now = Instant::now();
+        let since = Some(now - Duration::from_secs(14 * 60));
+        for login in [Login::Online, Login::LoggedOut] {
+            for phase in phases() {
+                let script = ScriptState::test("/s/daily.ts", phase.clone(), since);
+                let summary = Summary::test(login.clone(), Some(script));
+                let label = glance(&summary, None, now).label();
+                let expected = match summary.standing() {
+                    Standing::Running => "Running 14m",
+                    Standing::Done => "Done 14m ago",
+                    standing => standing.label(),
+                };
+                assert_eq!(label, expected, "{login:?} {phase:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_tab_glance_names_its_script_and_says_what_it_waits_for_or_does() {
         let now = Instant::now();
         let minutes = |minutes: u64| Some(now - Duration::from_secs(minutes * 60));
@@ -1212,7 +1228,7 @@ pub(super) mod tests {
             ),
             (
                 online(ScriptPhase::Stopping, minutes(14)),
-                "Running",
+                "Running 14m",
                 "Stopping",
                 script,
                 None,
