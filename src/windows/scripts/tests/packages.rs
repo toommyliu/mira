@@ -1,6 +1,47 @@
 use super::*;
 
 #[gpui::test]
+fn uninstalling_skua_from_core_bots_returns_to_the_library(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let skua = temp.path().join("skua/Scripts");
+    fs::create_dir_all(&skua).unwrap();
+    fs::write(skua.join(crate::packages::RECEIPT), SKUA_RECEIPT).unwrap();
+    fs::write(skua.join("scripts.json"), "[]").unwrap();
+    let (window, cx) = open_skua(temp.path(), &skua.join("CoreBots.cs"), cx);
+    assert!(enabled("Check for updates", cx));
+    window.update(cx, |window, cx| window.set_page(Page::CoreBots, cx));
+    cx.run_until_parked();
+    let dialogs = window.read_with(cx, |window, _| {
+        assert_eq!(window.page, Page::CoreBots);
+        window.package_dialogs.clone()
+    });
+    fs::remove_dir_all(skua).unwrap();
+    dialogs.update(cx, |_, cx| cx.emit(PackageEvent::Changed));
+    cx.run_until_parked();
+    assert_eq!(
+        window.read_with(cx, |window, _| window.page.clone()),
+        Page::Library(None)
+    );
+    assert!(!tree(cx).to_string().contains("Check for updates"));
+}
+
+#[gpui::test]
+fn an_empty_package_keeps_the_library_actions_and_its_own_message(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("packages/dailies");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("package.json"), r#"{"name":"Dailies","mira":{}}"#).unwrap();
+    let (window, cx) = open_skua(temp.path(), &root.join("missing.ts"), cx);
+    assert!(tree(cx).to_string().contains("No scripts yet"));
+    assert!(enabled("Show in Finder", cx));
+    window.update(cx, |window, cx| {
+        window.set_page(Page::Library(Some(root)), cx)
+    });
+    cx.run_until_parked();
+    assert!(tree(cx).to_string().contains("No scripts here"));
+}
+
+#[gpui::test]
 fn a_package_appearing_above_the_selection_keeps_it(cx: &mut gpui::TestAppContext) {
     let mut random = [0; 8];
     getrandom::getrandom(&mut random).unwrap();
