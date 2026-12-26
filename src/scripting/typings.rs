@@ -110,9 +110,7 @@ fn map_packages(
         .and_then(Value::as_object_mut)
         .expect("the script types' tsconfig.json maps paths");
     for (name, main) in importable {
-        paths
-            .entry(name.clone())
-            .or_insert_with(|| serde_json::json!([main]));
+        paths.insert(name.clone(), serde_json::json!([main]));
     }
     let text = format!("{}\n", serde_json::to_string_pretty(&config)?);
     let target = types.join(CONFIG);

@@ -260,18 +260,10 @@ async fn serve(
     let automation = &state.automation;
     let run = state.run;
     let feeds = &state.feeds;
+    let subscribe = |wants| bridge.subscribe(wants);
     match request {
         ScriptRequest::Army(request) => {
-            army::serve(
-                armies,
-                bridge,
-                |wants| bridge.subscribe(wants),
-                run,
-                &state.army,
-                id,
-                request,
-            )
-            .await
+            army::serve(armies, bridge, subscribe, run, &state.army, id, request).await
         }
         ScriptRequest::Auth(request) => auth::serve(bridge, logins, request).await,
         ScriptRequest::AutoRelogin(request) => automation::serve_relogin(automation, request),
@@ -319,7 +311,7 @@ async fn serve(
         ScriptRequest::Player(request) => {
             player::serve(
                 bridge,
-                |wants| bridge.subscribe(wants),
+                subscribe,
                 automation.scripts().rooms,
                 roster,
                 request,
@@ -329,7 +321,7 @@ async fn serve(
         ScriptRequest::Follow(request) => {
             follow::serve(
                 bridge,
-                |wants| bridge.subscribe(wants),
+                subscribe,
                 roster,
                 logins,
                 &state.following,
@@ -339,13 +331,11 @@ async fn serve(
             .await
         }
         ScriptRequest::Players(request) => players::serve(bridge, request),
-        ScriptRequest::World(request) => {
-            world::serve(bridge, |wants| bridge.subscribe(wants), request).await
-        }
+        ScriptRequest::World(request) => world::serve(bridge, subscribe, request).await,
         ScriptRequest::Combat(request) => {
             combat::serve(
                 bridge,
-                |wants| bridge.subscribe(wants),
+                subscribe,
                 crate::domain::combat::AttackGuard {
                     counters: counter_attacks,
                     pause_on_counter: &|| feeds.protects_combat(),
@@ -356,30 +346,16 @@ async fn serve(
             .await
         }
         ScriptRequest::Inventory(request) => {
-            inventory::serve(bridge, |wants| bridge.subscribe(wants), cooldown, request).await
+            inventory::serve(bridge, subscribe, cooldown, request).await
         }
         ScriptRequest::TempInventory(request) => inventory::serve_temp(bridge, request),
-        ScriptRequest::Bank(request) => {
-            bank::serve(bridge, |wants| bridge.subscribe(wants), request).await
-        }
+        ScriptRequest::Bank(request) => bank::serve(bridge, subscribe, request).await,
         ScriptRequest::House(request) => house::serve(bridge, request),
-        ScriptRequest::Items(request) => {
-            items::serve(bridge, |wants| bridge.subscribe(wants), request).await
-        }
-        ScriptRequest::Quests(request) => {
-            quests::serve(bridge, |wants| bridge.subscribe(wants), request).await
-        }
-        ScriptRequest::Drops(request) => {
-            drops::serve(bridge, |wants| bridge.subscribe(wants), request).await
-        }
+        ScriptRequest::Items(request) => items::serve(bridge, subscribe, request).await,
+        ScriptRequest::Quests(request) => quests::serve(bridge, subscribe, request).await,
+        ScriptRequest::Drops(request) => drops::serve(bridge, subscribe, request).await,
         ScriptRequest::Shops(request) => {
-            shops::serve(
-                bridge,
-                |wants| bridge.subscribe(wants),
-                automation.scripts().rooms,
-                request,
-            )
-            .await
+            shops::serve(bridge, subscribe, automation.scripts().rooms, request).await
         }
     }
 }

@@ -85,14 +85,13 @@ fn wants(from: Option<Sender>, cmds: Option<Vec<String>>) -> impl Fn(&Event) -> 
 
 fn read(event: Event) -> Option<Value> {
     match event {
-        Event::SmartFoxDebug { .. } => raw(&event)
-            .filter(|packet| packet.from == Sender::Client)
-            .map(|packet| json!({ "from": "client", "packet": packet.text })),
+        Event::SmartFoxDebug { .. } => {
+            raw(&event).map(|packet| json!({ "from": "client", "packet": packet.text }))
+        }
         Event::ExtensionResponse { packet } => {
             Some(json!({ "from": "server", "packet": packet.text() }))
         }
-        event if disconnected(&event) => Some(json!({ "lost": true })),
-        _ => None,
+        _ => Some(json!({ "lost": true })),
     }
 }
 
