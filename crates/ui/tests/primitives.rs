@@ -116,14 +116,6 @@ struct LongSelect {
 
 impl Render for LongSelect {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let options = (0..40usize).map(|index| {
-            let option = mira_ui::primitives::SelectOption::new(format!("Profile {index}"));
-            if index == 39 {
-                option.start_slot(div().debug_selector(|| "last".into()).child("•"))
-            } else {
-                option
-            }
-        });
         div()
             .key_context(FOCUS_SCOPE)
             .track_focus(&self.focus)
@@ -131,7 +123,7 @@ impl Render for LongSelect {
             .child(Select::new(
                 "profile",
                 "Profile",
-                options.collect::<Vec<_>>(),
+                (0..40).map(|index| format!("Profile {index}")),
                 Some(self.selected),
             ))
     }
@@ -157,7 +149,7 @@ fn last_option_after(
     }
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    cx.debug_bounds("last").unwrap()
+    cx.debug_bounds("menu-item-39").unwrap()
 }
 
 #[gpui::test]
@@ -5797,7 +5789,6 @@ impl Render for Composites {
             components::Chips,
             primitives::{
                 Column, List, ListItem, MenuList, Radio, RadioGroup, Table, Tabs, ToggleGroup,
-                Tree, TreeNode,
             },
         };
         let towns = ["Yulgar", "Battleon", "Swordhaven"];
@@ -5819,7 +5810,6 @@ impl Render for Composites {
                 Some(0),
             ))
             .child(ToggleGroup::new("toggles", "Toggles", towns, 1))
-            .child(Tree::new("tree", "Tree", towns.map(TreeNode::new).into()))
             .child(
                 Table::new(
                     "table",
@@ -5876,7 +5866,6 @@ fn a_composite_announces_its_current_item_only_while_it_holds_focus(cx: &mut Tes
         ("tab", "ListBoxOption Swordhaven"),
         ("tab", "RadioButton Yulgar"),
         ("tab", "RadioButton Battleon"),
-        ("tab down", "TreeItem Yulgar"),
         ("tab", "Row Battleon"),
         ("tab", "ListBoxOption Yulgar"),
         ("tab down", "MenuItem Yulgar"),

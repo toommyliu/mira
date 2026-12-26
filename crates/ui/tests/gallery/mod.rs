@@ -7,8 +7,8 @@ use mira_ui::{
     components::StatusLabel,
     primitives::{
         Activity, Alert, Badge, Button, Checkbox, CheckedState, Dialog, Dot, DropdownMenu, Icon,
-        List, ListItem, MenuItem, Menubar, Popover, Select, SelectOption, Switch, Tab, Tabs,
-        ToggleGroup, ToggleItem,
+        List, ListItem, MenuItem, Menubar, Popover, Select, Switch, Tab, Tabs, ToggleGroup,
+        ToggleItem,
         button::{Joined, Size, Variant},
     },
     snapshot,
@@ -338,9 +338,7 @@ fn snapshot_select_short_window() {
             Select::new(
                 "profile",
                 "Profile",
-                (1..=20)
-                    .map(|index| SelectOption::new(format!("Ultra boss {index}")))
-                    .collect::<Vec<_>>(),
+                (1..=20).map(|index| format!("Ultra boss {index}")),
                 Some(16),
             )
             .width(px(200.0))

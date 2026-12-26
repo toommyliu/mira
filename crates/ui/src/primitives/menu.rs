@@ -1274,6 +1274,7 @@ fn row(
     let click_metas = metas.clone();
     h_flex()
         .id(id.unwrap_or_else(|| ("item", index).into()))
+        .debug_selector(move || format!("menu-item-{index}"))
         .aria_disabled(!metas[index].navigable)
         .flex_none()
         .gap(layout.space(2.0))

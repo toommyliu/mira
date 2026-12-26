@@ -36,7 +36,6 @@ mod tabs;
 mod toast;
 mod toggle_group;
 mod tooltip;
-mod tree;
 
 pub(crate) mod layer {
     pub const TOASTS: usize = 2;
@@ -70,7 +69,7 @@ pub use progress::SegmentedProgress;
 pub use qr_code::QrCode;
 pub use radio_group::{Radio, RadioGroup};
 pub use scrollbar::Scrollbar;
-pub use select::{Select, SelectOption};
+pub use select::Select;
 pub use signal::Signal;
 pub use slider::Slider;
 pub use sortable::{Carried, Carry, Flow, Guests, LEAVES_AFTER, Pose, Sortable};
@@ -81,4 +80,3 @@ pub use tabs::{Pick, Tab, Tabs};
 pub use toast::{Toast, ToastId, Toaster};
 pub use toggle_group::{ToggleGroup, ToggleItem};
 pub use tooltip::Tooltip;
-pub use tree::{Tree, TreeNode};
