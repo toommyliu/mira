@@ -2457,7 +2457,7 @@ impl ScriptsWindow {
             return;
         };
         let form = form.read(cx);
-        let Some((next, field)) = form.step(navigation.error_cursor.get(), by, cx) else {
+        let Some(field) = form.step(navigation.error_cursor.get(), by, cx) else {
             return;
         };
         let item = form.item_of(field, cx);
@@ -2469,7 +2469,7 @@ impl ScriptsWindow {
             theme.space(6.0),
             error_bar_clearance(theme),
         );
-        navigation.error_cursor.set(Some(next));
+        navigation.error_cursor.set(Some(field));
         if let Some(focus) = focus {
             window.focus(&focus, cx);
         }

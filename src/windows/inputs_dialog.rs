@@ -104,11 +104,8 @@ impl InputsDialog {
     }
 
     fn accept(&mut self, cx: &mut Context<Self>) {
-        if !self.open {
+        if !self.open || self.step(1, cx) {
             return;
-        }
-        if self.form.read(cx).step(self.cursor, 1, cx).is_some() {
-            return self.step(1, cx);
         }
         match self.purpose {
             Purpose::Start if script_inputs::unreadable(&self.script, cx) => {}
@@ -141,18 +138,19 @@ impl InputsDialog {
         usize::from(recovery) + self.form.read(cx).item_of(field, cx)
     }
 
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
         let form = self.form.read(cx);
-        let Some((cursor, field)) = form.step(self.cursor, by, cx) else {
-            return;
+        let Some(field) = form.step(self.cursor, by, cx) else {
+            return false;
         };
         let item = self.field_row(field, cx);
         let focus = form.focus_handle(field, cx);
         let margin = cx.theme().space(1.0);
         reveal_item(&self.scroll, item, margin, margin);
-        self.cursor = Some(cursor);
+        self.cursor = Some(field);
         self.focus = focus;
         cx.notify();
+        true
     }
 
     fn description(&self) -> Option<&'static str> {
@@ -199,7 +197,9 @@ impl Render for InputsDialog {
         let start = self.purpose == Purpose::Start;
         let blocked = start && script_inputs::unreadable(&self.script, cx);
         let steps = (errors > 0).then(|| {
-            let step = cx.listener(|this, by: &isize, _, cx| this.step(*by, cx));
+            let step = cx.listener(|this, by: &isize, _, cx| {
+                this.step(*by, cx);
+            });
             h_flex()
                 .id("script-inputs-errors")
                 .role(gpui::Role::Toolbar)
@@ -456,6 +456,38 @@ mod tests {
         let saved = cx.update(|_, cx| script_inputs::values(&script, cx).unwrap());
         assert_eq!(saved["offset"], json!(3));
         assert_eq!(saved["room"], json!("Private"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn fixing_an_input_moves_return_to_the_next_invalid_field(cx: &mut TestAppContext) {
+        let folder = scratch("next-error");
+        let source = r#"export const inputs = {
+            map: { type: "string", label: "Map", required: true },
+            cell: { type: "string", label: "Cell", required: true },
+            pad: { type: "string", label: "Pad", required: true },
+            monster: { type: "string", label: "Monster", required: true },
+        };"#;
+        let (cx, host, _) = host(cx, &folder, source, Purpose::Start);
+        cx.simulate_input("battleon");
+        press(cx, "enter");
+        assert!(focused(&text(&host, 1, cx), cx));
+        for field in [3, 2, 1] {
+            host.update(cx, |host, cx| {
+                host.dialog.update(cx, |dialog, cx| dialog.step(-1, cx))
+            });
+            cx.run_until_parked();
+            assert!(focused(&text(&host, field, cx), cx));
+        }
+        for (field, value) in [(1, "Enter"), (2, "Spawn"), (3, "Frogzard")] {
+            assert!(
+                focused(&text(&host, field, cx), cx),
+                "expected field {field}"
+            );
+            cx.simulate_input(value);
+            press(cx, "enter");
+        }
+        assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
         fs::remove_dir_all(folder).unwrap();
     }
 
