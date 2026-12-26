@@ -184,6 +184,13 @@ pub(crate) fn username(loader: &impl Loader) -> Result<Option<String>, BridgeErr
         .filter(|username| !username.is_empty()))
 }
 
+pub(crate) fn connected_username(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+    if !bridge::auth::is_logged_in(loader)? {
+        return Ok(None);
+    }
+    username(loader)
+}
+
 pub(crate) fn credentials(loader: &impl Loader) -> Result<Option<Credentials>, BridgeError> {
     let username = username(loader)?;
     let password =
