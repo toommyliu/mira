@@ -1,8 +1,8 @@
 use std::num::NonZeroU32;
-use std::ops::Range;
 use std::time::Duration;
 
-use ruffle_core::events::{ImeEvent, MouseWheelDelta, TextControlCode};
+pub use ruffle_core::events::{ImeEvent, MouseButton, NamedKey};
+use ruffle_core::events::{MouseWheelDelta, TextControlCode};
 use ruffle_core::{PlayerEvent, StageAlign, ViewportDimensions};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,7 +23,7 @@ pub enum ViewEvent {
     KeyUp(Key),
     Edit(Edit),
     Text(String),
-    Ime(Ime),
+    Ime(ImeEvent),
     Focus(bool),
     Visible(bool),
     Throttle(Option<Duration>),
@@ -91,14 +91,6 @@ pub struct StagePoint {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MouseButton {
-    Left,
-    Right,
-    Middle,
-    Other,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Key {
     pub code: KeyCode,
     pub modifiers: Modifiers,
@@ -110,68 +102,12 @@ pub enum KeyCode {
     Named(NamedKey),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NamedKey {
-    Enter,
-    Tab,
-    Backspace,
-    Delete,
-    Escape,
-    Insert,
-    Home,
-    End,
-    PageUp,
-    PageDown,
-    ArrowLeft,
-    ArrowRight,
-    ArrowUp,
-    ArrowDown,
-    Shift,
-    Control,
-    Alt,
-    Command,
-    CapsLock,
-    F1,
-    F2,
-    F3,
-    F4,
-    F5,
-    F6,
-    F7,
-    F8,
-    F9,
-    F10,
-    F11,
-    F12,
-    F13,
-    F14,
-    F15,
-    F16,
-    F17,
-    F18,
-    F19,
-    F20,
-    F21,
-    F22,
-    F23,
-    F24,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
     pub shift: bool,
     pub control: bool,
     pub alt: bool,
     pub command: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Ime {
-    Preedit {
-        text: String,
-        cursor: Option<Range<usize>>,
-    },
-    Commit(String),
 }
 
 #[derive(Debug)]
@@ -192,13 +128,8 @@ pub enum Edit {
 
 impl Edit {
     pub(crate) fn of(key: Key) -> Option<Edit> {
-        let shortcut = if cfg!(target_os = "macos") {
-            key.modifiers.command
-        } else {
-            key.modifiers.control
-        };
         match key.code {
-            KeyCode::Char(c) if shortcut => Some(match c.to_ascii_lowercase() {
+            KeyCode::Char(c) if key.modifiers.command => Some(match c.to_ascii_lowercase() {
                 'a' => Edit::SelectAll,
                 'c' => Edit::Copy,
                 'v' => Edit::Paste,
@@ -223,12 +154,6 @@ pub(crate) fn translate(event: ViewEvent, viewport: Viewport, out: &mut Vec<Effe
     use PlayerEvent as Event;
     let x = |at: StagePoint| at.x * f64::from(viewport.width());
     let y = |at: StagePoint| at.y * f64::from(viewport.height());
-    let button = |button| match button {
-        MouseButton::Left => ruffle_core::events::MouseButton::Left,
-        MouseButton::Right => ruffle_core::events::MouseButton::Right,
-        MouseButton::Middle => ruffle_core::events::MouseButton::Middle,
-        MouseButton::Other => ruffle_core::events::MouseButton::Unknown,
-    };
     let event = match event {
         ViewEvent::Visible(visible) => {
             out.push(Effect::Visible(visible));
@@ -242,26 +167,19 @@ pub(crate) fn translate(event: ViewEvent, viewport: Viewport, out: &mut Vec<Effe
             out.push(Effect::MouseInStage(true));
             Event::MouseMove { x: x(at), y: y(at) }
         }
-        ViewEvent::MouseDown {
-            at,
-            button: pressed,
-            clicks,
-        } => {
+        ViewEvent::MouseDown { at, button, clicks } => {
             out.push(Effect::MouseInStage(true));
             Event::MouseDown {
                 x: x(at),
                 y: y(at),
-                button: button(pressed),
+                button,
                 index: Some(clicks.saturating_sub(1)),
             }
         }
-        ViewEvent::MouseUp {
-            at,
-            button: released,
-        } => Event::MouseUp {
+        ViewEvent::MouseUp { at, button } => Event::MouseUp {
             x: x(at),
             y: y(at),
-            button: button(released),
+            button,
         },
         ViewEvent::MouseLeave => {
             out.push(Effect::MouseInStage(false));
@@ -289,11 +207,7 @@ pub(crate) fn translate(event: ViewEvent, viewport: Viewport, out: &mut Vec<Effe
             );
             return;
         }
-        ViewEvent::Ime(Ime::Preedit { text, cursor }) => Event::Ime(ImeEvent::Preedit(
-            text,
-            cursor.map(|range| (range.start, range.end)),
-        )),
-        ViewEvent::Ime(Ime::Commit(text)) => Event::Ime(ImeEvent::Commit(text)),
+        ViewEvent::Ime(event) => Event::Ime(event),
         ViewEvent::Focus(true) => Event::FocusGained,
         ViewEvent::Focus(false) => Event::FocusLost,
     };
@@ -301,58 +215,56 @@ pub(crate) fn translate(event: ViewEvent, viewport: Viewport, out: &mut Vec<Effe
 }
 
 fn descriptor(key: Key) -> ruffle_core::events::KeyDescriptor {
-    use ruffle_core::events::{
-        KeyDescriptor, KeyLocation, LogicalKey, NamedKey as RuffleKey, PhysicalKey,
-    };
+    use ruffle_core::events::{KeyDescriptor, KeyLocation, LogicalKey, PhysicalKey};
     let (logical_key, physical_key) = match key.code {
         KeyCode::Char(c) => (LogicalKey::Character(c), physical_character(c)),
         KeyCode::Named(named) => {
-            let (logical, physical) = match named {
-                NamedKey::Enter => (RuffleKey::Enter, PhysicalKey::Enter),
-                NamedKey::Tab => (RuffleKey::Tab, PhysicalKey::Tab),
-                NamedKey::Backspace => (RuffleKey::Backspace, PhysicalKey::Backspace),
-                NamedKey::Delete => (RuffleKey::Delete, PhysicalKey::Delete),
-                NamedKey::Escape => (RuffleKey::Escape, PhysicalKey::Escape),
-                NamedKey::Insert => (RuffleKey::Insert, PhysicalKey::Insert),
-                NamedKey::Home => (RuffleKey::Home, PhysicalKey::Home),
-                NamedKey::End => (RuffleKey::End, PhysicalKey::End),
-                NamedKey::PageUp => (RuffleKey::PageUp, PhysicalKey::PageUp),
-                NamedKey::PageDown => (RuffleKey::PageDown, PhysicalKey::PageDown),
-                NamedKey::ArrowLeft => (RuffleKey::ArrowLeft, PhysicalKey::ArrowLeft),
-                NamedKey::ArrowRight => (RuffleKey::ArrowRight, PhysicalKey::ArrowRight),
-                NamedKey::ArrowUp => (RuffleKey::ArrowUp, PhysicalKey::ArrowUp),
-                NamedKey::ArrowDown => (RuffleKey::ArrowDown, PhysicalKey::ArrowDown),
-                NamedKey::Shift => (RuffleKey::Shift, PhysicalKey::ShiftLeft),
-                NamedKey::Control => (RuffleKey::Control, PhysicalKey::ControlLeft),
-                NamedKey::Alt => (RuffleKey::Alt, PhysicalKey::AltLeft),
-                NamedKey::Command => (RuffleKey::Super, PhysicalKey::SuperLeft),
-                NamedKey::CapsLock => (RuffleKey::CapsLock, PhysicalKey::CapsLock),
-                NamedKey::F1 => (RuffleKey::F1, PhysicalKey::F1),
-                NamedKey::F2 => (RuffleKey::F2, PhysicalKey::F2),
-                NamedKey::F3 => (RuffleKey::F3, PhysicalKey::F3),
-                NamedKey::F4 => (RuffleKey::F4, PhysicalKey::F4),
-                NamedKey::F5 => (RuffleKey::F5, PhysicalKey::F5),
-                NamedKey::F6 => (RuffleKey::F6, PhysicalKey::F6),
-                NamedKey::F7 => (RuffleKey::F7, PhysicalKey::F7),
-                NamedKey::F8 => (RuffleKey::F8, PhysicalKey::F8),
-                NamedKey::F9 => (RuffleKey::F9, PhysicalKey::F9),
-                NamedKey::F10 => (RuffleKey::F10, PhysicalKey::F10),
-                NamedKey::F11 => (RuffleKey::F11, PhysicalKey::F11),
-                NamedKey::F12 => (RuffleKey::F12, PhysicalKey::F12),
-                NamedKey::F13 => (RuffleKey::F13, PhysicalKey::F13),
-                NamedKey::F14 => (RuffleKey::F14, PhysicalKey::F14),
-                NamedKey::F15 => (RuffleKey::F15, PhysicalKey::F15),
-                NamedKey::F16 => (RuffleKey::F16, PhysicalKey::F16),
-                NamedKey::F17 => (RuffleKey::F17, PhysicalKey::F17),
-                NamedKey::F18 => (RuffleKey::F18, PhysicalKey::F18),
-                NamedKey::F19 => (RuffleKey::F19, PhysicalKey::F19),
-                NamedKey::F20 => (RuffleKey::F20, PhysicalKey::F20),
-                NamedKey::F21 => (RuffleKey::F21, PhysicalKey::F21),
-                NamedKey::F22 => (RuffleKey::F22, PhysicalKey::F22),
-                NamedKey::F23 => (RuffleKey::F23, PhysicalKey::F23),
-                NamedKey::F24 => (RuffleKey::F24, PhysicalKey::F24),
+            let physical = match named {
+                NamedKey::Enter => PhysicalKey::Enter,
+                NamedKey::Tab => PhysicalKey::Tab,
+                NamedKey::Backspace => PhysicalKey::Backspace,
+                NamedKey::Delete => PhysicalKey::Delete,
+                NamedKey::Escape => PhysicalKey::Escape,
+                NamedKey::Insert => PhysicalKey::Insert,
+                NamedKey::Home => PhysicalKey::Home,
+                NamedKey::End => PhysicalKey::End,
+                NamedKey::PageUp => PhysicalKey::PageUp,
+                NamedKey::PageDown => PhysicalKey::PageDown,
+                NamedKey::ArrowLeft => PhysicalKey::ArrowLeft,
+                NamedKey::ArrowRight => PhysicalKey::ArrowRight,
+                NamedKey::ArrowUp => PhysicalKey::ArrowUp,
+                NamedKey::ArrowDown => PhysicalKey::ArrowDown,
+                NamedKey::Shift => PhysicalKey::ShiftLeft,
+                NamedKey::Control => PhysicalKey::ControlLeft,
+                NamedKey::Alt => PhysicalKey::AltLeft,
+                NamedKey::Super => PhysicalKey::SuperLeft,
+                NamedKey::F1 => PhysicalKey::F1,
+                NamedKey::F2 => PhysicalKey::F2,
+                NamedKey::F3 => PhysicalKey::F3,
+                NamedKey::F4 => PhysicalKey::F4,
+                NamedKey::F5 => PhysicalKey::F5,
+                NamedKey::F6 => PhysicalKey::F6,
+                NamedKey::F7 => PhysicalKey::F7,
+                NamedKey::F8 => PhysicalKey::F8,
+                NamedKey::F9 => PhysicalKey::F9,
+                NamedKey::F10 => PhysicalKey::F10,
+                NamedKey::F11 => PhysicalKey::F11,
+                NamedKey::F12 => PhysicalKey::F12,
+                NamedKey::F13 => PhysicalKey::F13,
+                NamedKey::F14 => PhysicalKey::F14,
+                NamedKey::F15 => PhysicalKey::F15,
+                NamedKey::F16 => PhysicalKey::F16,
+                NamedKey::F17 => PhysicalKey::F17,
+                NamedKey::F18 => PhysicalKey::F18,
+                NamedKey::F19 => PhysicalKey::F19,
+                NamedKey::F20 => PhysicalKey::F20,
+                NamedKey::F21 => PhysicalKey::F21,
+                NamedKey::F22 => PhysicalKey::F22,
+                NamedKey::F23 => PhysicalKey::F23,
+                NamedKey::F24 => PhysicalKey::F24,
+                _ => PhysicalKey::Unknown,
             };
-            (LogicalKey::Named(logical), physical)
+            (LogicalKey::Named(named), physical)
         }
     };
     KeyDescriptor {
@@ -421,52 +333,38 @@ fn text_control(key: Key) -> Option<TextControlCode> {
     use NamedKey as N;
     use TextControlCode as T;
     let m = key.modifiers;
-    let shortcut = if cfg!(target_os = "macos") {
-        m.command
-    } else {
-        m.control
-    };
-    let word = if cfg!(target_os = "macos") {
-        m.alt
-    } else {
-        m.control
-    };
     if let Some(edit) = Edit::of(key) {
         return Some(edit.code());
     }
     Some(match key.code {
         KeyCode::Named(N::Enter) => T::Enter,
-        KeyCode::Named(N::Backspace) if word => T::BackspaceWord,
+        KeyCode::Named(N::Backspace) if m.alt => T::BackspaceWord,
         KeyCode::Named(N::Backspace) => T::Backspace,
-        KeyCode::Named(N::Delete) if word => T::DeleteWord,
+        KeyCode::Named(N::Delete) if m.alt => T::DeleteWord,
         KeyCode::Named(N::Delete) => T::Delete,
-        KeyCode::Named(N::ArrowLeft) => {
-            match (m.shift, word, m.command && cfg!(target_os = "macos")) {
-                (true, _, true) => T::SelectLeftLine,
-                (false, _, true) => T::MoveLeftLine,
-                (true, true, _) => T::SelectLeftWord,
-                (false, true, _) => T::MoveLeftWord,
-                (true, false, _) => T::SelectLeft,
-                (false, false, _) => T::MoveLeft,
-            }
-        }
-        KeyCode::Named(N::ArrowRight) => {
-            match (m.shift, word, m.command && cfg!(target_os = "macos")) {
-                (true, _, true) => T::SelectRightLine,
-                (false, _, true) => T::MoveRightLine,
-                (true, true, _) => T::SelectRightWord,
-                (false, true, _) => T::MoveRightWord,
-                (true, false, _) => T::SelectRight,
-                (false, false, _) => T::MoveRight,
-            }
-        }
-        KeyCode::Named(N::Home) => match (m.shift, shortcut) {
+        KeyCode::Named(N::ArrowLeft) => match (m.shift, m.alt, m.command) {
+            (true, _, true) => T::SelectLeftLine,
+            (false, _, true) => T::MoveLeftLine,
+            (true, true, _) => T::SelectLeftWord,
+            (false, true, _) => T::MoveLeftWord,
+            (true, false, _) => T::SelectLeft,
+            (false, false, _) => T::MoveLeft,
+        },
+        KeyCode::Named(N::ArrowRight) => match (m.shift, m.alt, m.command) {
+            (true, _, true) => T::SelectRightLine,
+            (false, _, true) => T::MoveRightLine,
+            (true, true, _) => T::SelectRightWord,
+            (false, true, _) => T::MoveRightWord,
+            (true, false, _) => T::SelectRight,
+            (false, false, _) => T::MoveRight,
+        },
+        KeyCode::Named(N::Home) => match (m.shift, m.command) {
             (true, true) => T::SelectLeftDocument,
             (false, true) => T::MoveLeftDocument,
             (true, false) => T::SelectLeftLine,
             (false, false) => T::MoveLeftLine,
         },
-        KeyCode::Named(N::End) => match (m.shift, shortcut) {
+        KeyCode::Named(N::End) => match (m.shift, m.command) {
             (true, true) => T::SelectRightDocument,
             (false, true) => T::MoveRightDocument,
             (true, false) => T::SelectRightLine,
@@ -480,6 +378,20 @@ fn text_control(key: Key) -> Option<TextControlCode> {
 mod tests {
     use super::*;
 
+    fn send(player: &mut ruffle_core::Player, event: ViewEvent) {
+        let mut effects = Vec::new();
+        translate(
+            event,
+            Viewport::new(100.0, 100.0, 1.0).unwrap(),
+            &mut effects,
+        );
+        for effect in effects {
+            if let Effect::Event(event) = effect {
+                player.handle_event(event);
+            }
+        }
+    }
+
     #[test]
     fn releasing_a_movement_shortcut_does_not_leave_modifiers_held() {
         use ruffle_core::events::KeyCode as FlashKey;
@@ -487,7 +399,6 @@ mod tests {
         for modifier in [NamedKey::Control, NamedKey::Alt] {
             let player = ruffle_core::PlayerBuilder::new().build();
             let mut player = player.lock().unwrap();
-            let mut effects = Vec::new();
             let key = |code| Key {
                 code,
                 modifiers: Modifiers::default(),
@@ -499,16 +410,7 @@ mod tests {
                 ViewEvent::KeyUp(key(KeyCode::Named(modifier))),
                 ViewEvent::KeyDown(key(KeyCode::Char('w'))),
             ] {
-                translate(
-                    event,
-                    Viewport::new(100.0, 100.0, 1.0).unwrap(),
-                    &mut effects,
-                );
-                for effect in effects.drain(..) {
-                    if let Effect::Event(event) = effect {
-                        player.handle_event(event);
-                    }
-                }
+                send(&mut player, event);
             }
             assert_eq!(
                 player.mutate_with_update_context(|context| (
@@ -528,7 +430,6 @@ mod tests {
 
         let player = ruffle_core::PlayerBuilder::new().build();
         let mut player = player.lock().unwrap();
-        let mut effects = Vec::new();
         let key = |c| Key {
             code: KeyCode::Char(c),
             modifiers: Modifiers::default(),
@@ -541,16 +442,7 @@ mod tests {
             (ViewEvent::KeyDown(key('W')), (true, false)),
             (ViewEvent::KeyUp(key('w')), (false, false)),
         ] {
-            translate(
-                event,
-                Viewport::new(100.0, 100.0, 1.0).unwrap(),
-                &mut effects,
-            );
-            for effect in effects.drain(..) {
-                if let Effect::Event(event) = effect {
-                    player.handle_event(event);
-                }
-            }
+            send(&mut player, event);
             assert_eq!(
                 player.mutate_with_update_context(|context| (
                     context.input.is_key_down(FlashKey::W),
@@ -605,7 +497,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn command_c_is_a_key_and_copy() {
         let mut effects = Vec::new();

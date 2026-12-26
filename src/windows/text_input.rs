@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use gpui::{App, Bounds, Entity, InputHandler, Pixels, UTF16Selection, Window};
 
-use crate::ruffle::view::{Ime, ViewEvent};
+use crate::ruffle::view::{ImeEvent, ViewEvent};
 
 use super::{PlayerView, input};
 
@@ -62,10 +62,8 @@ impl InputHandler for TextInput {
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut App) {
         self.view.update(cx, |view, _| {
             view.marked = None;
-            view.session.send(ViewEvent::Ime(Ime::Preedit {
-                text: String::new(),
-                cursor: None,
-            }));
+            view.session
+                .send(ViewEvent::Ime(ImeEvent::Preedit(String::new(), None)));
         });
     }
 
@@ -78,7 +76,7 @@ impl InputHandler for TextInput {
     ) {
         self.view.update(cx, |view, _| {
             let event = match view.marked.take() {
-                Some(_) => ViewEvent::Ime(Ime::Commit(text.to_owned())),
+                Some(_) => ViewEvent::Ime(ImeEvent::Commit(text.to_owned())),
                 None => ViewEvent::Text(text.to_owned()),
             };
             view.session.send(event);
@@ -95,13 +93,15 @@ impl InputHandler for TextInput {
     ) {
         self.view.update(cx, |view, _| {
             view.marked = (!new_text.is_empty()).then(|| 0..new_text.encode_utf16().count());
-            view.session.send(ViewEvent::Ime(Ime::Preedit {
-                text: new_text.to_owned(),
-                cursor: new_selected_range.map(|range| {
-                    input::utf16_to_byte(new_text, range.start)
-                        ..input::utf16_to_byte(new_text, range.end)
+            view.session.send(ViewEvent::Ime(ImeEvent::Preedit(
+                new_text.to_owned(),
+                new_selected_range.map(|range| {
+                    (
+                        input::utf16_to_byte(new_text, range.start),
+                        input::utf16_to_byte(new_text, range.end),
+                    )
                 }),
-            }));
+            )));
         });
     }
 

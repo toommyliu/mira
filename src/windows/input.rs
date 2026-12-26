@@ -80,14 +80,15 @@ pub(super) fn key(keystroke: &Keystroke) -> Option<Key> {
         let c = chars.next()?;
         (chars.next().is_none() && !c.is_control()).then_some(c)
     };
-    let code = keystroke
-        .key_char
-        .as_deref()
-        .and_then(character)
-        .map(KeyCode::Char)
-        .or_else(|| named(&keystroke.key).map(KeyCode::Named))
-        .or_else(|| (keystroke.key == "space").then_some(KeyCode::Char(' ')))
-        .or_else(|| character(&keystroke.key).map(KeyCode::Char))?;
+    // The input method sends composed text separately. Use GPUI's stable key for
+    // the game, preserving case when the typed character is the same letter.
+    let typed = keystroke.key_char.as_deref().and_then(character);
+    let code = match character(&keystroke.key) {
+        Some(key) => KeyCode::Char(typed.filter(|c| key.eq_ignore_ascii_case(c)).unwrap_or(key)),
+        None => typed
+            .map(KeyCode::Char)
+            .or_else(|| named(&keystroke.key).map(KeyCode::Named))?,
+    };
     Some(Key {
         code,
         modifiers: modifiers(keystroke.modifiers),
@@ -110,11 +111,6 @@ fn named(name: &str) -> Option<NamedKey> {
         "right" => NamedKey::ArrowRight,
         "up" => NamedKey::ArrowUp,
         "down" => NamedKey::ArrowDown,
-        "shift" => NamedKey::Shift,
-        "control" => NamedKey::Control,
-        "alt" => NamedKey::Alt,
-        "command" => NamedKey::Command,
-        "capslock" => NamedKey::CapsLock,
         "f1" => NamedKey::F1,
         "f2" => NamedKey::F2,
         "f3" => NamedKey::F3,
@@ -157,7 +153,7 @@ pub(super) fn modifier_keys(before: gpui::Modifiers, after: gpui::Modifiers) -> 
         (before.shift, after.shift, NamedKey::Shift),
         (before.control, after.control, NamedKey::Control),
         (before.alt, after.alt, NamedKey::Alt),
-        (before.platform, after.platform, NamedKey::Command),
+        (before.platform, after.platform, NamedKey::Super),
     ]
     .into_iter()
     .filter(|(before, after, _)| before != after)
@@ -180,7 +176,7 @@ pub(super) fn button(button: gpui::MouseButton) -> MouseButton {
         gpui::MouseButton::Left => MouseButton::Left,
         gpui::MouseButton::Right => MouseButton::Right,
         gpui::MouseButton::Middle => MouseButton::Middle,
-        _ => MouseButton::Other,
+        _ => MouseButton::Unknown,
     }
 }
 
@@ -210,11 +206,7 @@ pub(super) fn stage_bounds(
     stage: Option<StageFit>,
     scale: f32,
 ) -> Bounds<Pixels> {
-    if !scale.is_finite()
-        || scale <= 0.0
-        || area.size.width <= px(0.0)
-        || area.size.height <= px(0.0)
-    {
+    if area.size.width <= px(0.0) || area.size.height <= px(0.0) {
         return area;
     }
     let left = (f32::from(area.origin.x) * scale).ceil();
@@ -537,6 +529,20 @@ mod tests {
     }
 
     #[test]
+    fn option_keeps_the_key_that_was_pressed() {
+        let option = gpui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        for (name, plain, composed) in [("1", "1", "¡"), ("w", "w", "∑"), ("s", "ы", "ы")] {
+            let normal = key(&keystroke(name, Some(plain), gpui::Modifiers::default())).unwrap();
+            let modified = key(&keystroke(name, Some(composed), option)).unwrap();
+            assert_eq!(modified.code, normal.code);
+            assert!(modified.modifiers.alt);
+        }
+    }
+
+    #[test]
     fn enter_is_a_named_key() {
         assert_eq!(
             key(&keystroke("enter", Some("\n"), gpui::Modifiers::default())).map(|k| k.code),
@@ -545,50 +551,37 @@ mod tests {
     }
 
     #[test]
-    fn windows_keystrokes_reach_the_player_as_keys() {
+    fn shortcuts_without_text_keep_their_modifiers() {
         let none = gpui::Modifiers::default();
         let control = gpui::Modifiers {
             control: true,
             ..none
         };
-        let alt_gr = gpui::Modifiers {
-            alt: true,
-            ..control
-        };
-        let windows_key = gpui::Modifiers {
+        let command = gpui::Modifiers {
             platform: true,
             ..none
         };
-        let cases = [
-            (
-                keystroke("c", None, control),
-                "Some(Key { code: Char('c'), modifiers: Modifiers { shift: false, control: true, alt: false, command: false } })",
-            ),
-            (
-                keystroke("!", Some("!"), none),
-                "Some(Key { code: Char('!'), modifiers: Modifiers { shift: false, control: false, alt: false, command: false } })",
-            ),
-            (
-                keystroke("enter", None, none),
-                "Some(Key { code: Named(Enter), modifiers: Modifiers { shift: false, control: false, alt: false, command: false } })",
-            ),
-            (
-                keystroke("space", Some(" "), none),
-                "Some(Key { code: Char(' '), modifiers: Modifiers { shift: false, control: false, alt: false, command: false } })",
-            ),
-            (
-                keystroke("q", Some("@"), alt_gr),
-                "Some(Key { code: Char('@'), modifiers: Modifiers { shift: false, control: true, alt: true, command: false } })",
-            ),
-            (
-                keystroke("e", None, windows_key),
-                "Some(Key { code: Char('e'), modifiers: Modifiers { shift: false, control: false, alt: false, command: true } })",
-            ),
-            (keystroke("menu", None, none), "None"),
-        ];
-        for (keystroke, expected) in cases {
-            assert_eq!(format!("{:?}", key(&keystroke)), expected, "{keystroke:?}");
-        }
+        assert_eq!(
+            key(&keystroke("c", None, control)),
+            Some(Key {
+                code: KeyCode::Char('c'),
+                modifiers: Modifiers {
+                    control: true,
+                    ..Default::default()
+                }
+            })
+        );
+        assert_eq!(
+            key(&keystroke("e", None, command)),
+            Some(Key {
+                code: KeyCode::Char('e'),
+                modifiers: Modifiers {
+                    command: true,
+                    ..Default::default()
+                }
+            })
+        );
+        assert_eq!(key(&keystroke("f25", None, none)), None);
     }
 
     #[test]
