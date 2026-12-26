@@ -193,12 +193,14 @@ def handle_interrupts():
 
 if __name__ == "__main__":
     handle_interrupts()
-    output = Path(sys.argv[2])
+    version, destination, *options = sys.argv[1:]
+    output = Path(destination)
     if output.is_symlink() or (
         output.is_dir() and any(output.iterdir()) and not (output / "Mira.Skua.dll").is_file()
     ):
         sys.exit(f"Refusing to replace {output}. Choose an empty directory or an existing runner.")
     with workspace(output.parent) as work:
-        runner = build_runner(work, sys.argv[1])
-        smoke(runner, sys.argv[1], runtime_archive())
+        runner = build_runner(work, version)
+        if options != ["--dev"]:
+            smoke(runner, version, runtime_archive())
         publish(runner, output)
