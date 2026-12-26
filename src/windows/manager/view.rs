@@ -24,6 +24,7 @@ use super::{
     AddAccount, Ask, Confirming, Form, Manager, NewSetup, OpenSearch, PickServer, Problem, Scope,
     ServerCheckStatus, ServerDirectory, join_names,
     overview::{need_you, small},
+    plural,
     schedule::problem,
     server_note,
 };
@@ -852,13 +853,24 @@ impl Manager {
                 ],
             ),
             Ask::Remove { account } => {
-                let name = redacted::account(account, cx);
+                let id = account.id();
+                let name = shown(&id, &account.name);
+                let setups = AccountsStore::read(cx)
+                    .setups()
+                    .iter()
+                    .filter(|setup| setup.has(&id))
+                    .count();
+                let login = "This deletes the saved login and settings.";
+                let description = match setups {
+                    0 => login.into(),
+                    count => format!(
+                        "{login} The account will also be removed from {}.",
+                        plural(count, "setup")
+                    ),
+                };
                 (
                     format!("Remove {name}?"),
-                    format!(
-                        "This deletes the saved login and settings for {name} and takes it out \
-                         of any setups."
-                    ),
+                    description,
                     vec![
                         cancel(),
                         confirmed("confirm-remove", "Remove account", Variant::Danger),
