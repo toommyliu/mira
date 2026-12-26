@@ -112,7 +112,6 @@ package mira.game
     }
 
     [BridgeExport]
-    [BridgeTsReturnType("unknown[] | null")]
     public static function getServers():Array
     {
       var game:Object = Main.Game;
@@ -229,7 +228,7 @@ package mira.game
         return connectResult("blocked", "account is not authorized for member-only servers", serverName, "member-only");
       }
 
-      // Intentional check.
+      // An odd iMax marks a server that requires the test client.
       if (selected.iMax % 2 > 0)
       {
         return connectResult("blocked", "server requires the testing game client", serverName, "test-client-required");
@@ -244,7 +243,6 @@ package mira.game
     }
 
     [BridgeExport]
-    [BridgeTsReturnType("FlashTypes.ConnectToSelectionResult | null")]
     public static function connectTo(server:String):Object
     {
       var result:Object;

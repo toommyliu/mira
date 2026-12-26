@@ -27,6 +27,7 @@ pub(crate) enum Shortcut {
     InterfaceOnlyRendering,
     Sidebar,
     GridView,
+    TabMenu,
     Redact,
     Manager,
     Scripts,
@@ -39,7 +40,7 @@ pub(crate) enum Shortcut {
 pub(crate) type Overrides = BTreeMap<Shortcut, Option<String>>;
 
 impl Shortcut {
-    pub(crate) const ALL: [Shortcut; 28] = [
+    pub(crate) const ALL: [Shortcut; 29] = [
         Shortcut::LoadScript,
         Shortcut::StartStopScript,
         Shortcut::AutoAttack,
@@ -61,6 +62,7 @@ impl Shortcut {
         Shortcut::InterfaceOnlyRendering,
         Shortcut::Sidebar,
         Shortcut::GridView,
+        Shortcut::TabMenu,
         Shortcut::Redact,
         Shortcut::Manager,
         Shortcut::Scripts,
@@ -80,6 +82,7 @@ impl Shortcut {
             Shortcut::MinimalRendering => "cmd-l",
             Shortcut::Sidebar => "ctrl-cmd-s",
             Shortcut::GridView => "ctrl-cmd-g",
+            Shortcut::TabMenu => "cmd-k",
             _ => return None,
         })
     }
@@ -136,13 +139,24 @@ pub(super) fn serialize<S: Serializer>(overrides: &Overrides, to: S) -> Result<S
 
 pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Overrides, D::Error> {
     let saved = BTreeMap::<String, Option<String>>::deserialize(from)?;
-    Ok(saved
+    let mut chosen: Overrides = saved
         .into_iter()
         .filter_map(|(name, keys)| {
             let shortcut = Shortcut::deserialize(StringDeserializer::<D::Error>::new(name)).ok()?;
-            (keys.as_deref() != shortcut.default_keys()).then_some((shortcut, keys))
+            Some((shortcut, keys))
         })
-        .collect())
+        .collect();
+    let crowded_out: Vec<_> = Shortcut::ALL
+        .into_iter()
+        .filter(|shortcut| !chosen.contains_key(shortcut))
+        .filter(|shortcut| {
+            let default = shortcut.default_keys();
+            default.is_some() && chosen.values().any(|keys| keys.as_deref() == default)
+        })
+        .collect();
+    chosen.extend(crowded_out.into_iter().map(|shortcut| (shortcut, None)));
+    chosen.retain(|shortcut, keys| keys.as_deref() != shortcut.default_keys());
+    Ok(chosen)
 }
 
 fn set(overrides: &mut Overrides, shortcut: Shortcut, keys: Option<String>) {
@@ -220,5 +234,16 @@ mod tests {
         assert_eq!(saved["interfaceOnlyRendering"], serde_json::Value::Null);
         let loaded = deserialize(serde_json::Value::Object(saved.clone())).unwrap();
         assert_eq!(loaded, overrides);
+    }
+
+    #[test]
+    fn a_shortcut_missing_from_the_file_leaves_its_default_keys_to_whoever_saved_them() {
+        let load = |saved| deserialize::<serde_json::Value>(saved).unwrap();
+        let taken = load(serde_json::json!({ "autoAttack": "cmd-k" }));
+        assert_eq!(Shortcut::AutoAttack.keys(&taken), Some("cmd-k"));
+        assert_eq!(Shortcut::TabMenu.keys(&taken), None);
+
+        let free = load(serde_json::json!({ "autoAttack": "cmd-j" }));
+        assert_eq!(Shortcut::TabMenu.keys(&free), Some("cmd-k"));
     }
 }

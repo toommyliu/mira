@@ -6,7 +6,7 @@ use super::{
     POLL, Readiness,
     combat::selector,
     enhancements::{self, EnhancementKind, Slot},
-    inventory::{ItemCount, ItemQuery, Row, by_id, item_count, list, ready_item, reply, row},
+    inventory::{ItemCount, ItemQuery, by_id, item_count, list, ready_item, reply, row},
     player,
     rooms::{self, Rooms},
     wait::{self, Waited},
@@ -79,21 +79,18 @@ pub(crate) struct Shop {
 }
 
 fn item_from(value: Value) -> Option<ShopItem> {
-    let Value::Object(mut fields) = value else {
-        return None;
-    };
-    let requirements = list(&mut fields, "requirements")
+    let mut item = row(value)?;
+    let requirements = list(&mut item.0, "requirements")
         .into_iter()
         .filter_map(|value| item_count(&row(value)?))
         .collect();
-    let faction = fields.remove("faction").and_then(row).and_then(|faction| {
+    let faction = item.0.remove("faction").and_then(row).and_then(|faction| {
         Some(FactionRequirement {
             id: faction.positive("id")?,
             name: faction.text("name"),
             rep: faction.integer("rep").unwrap_or(0),
         })
     });
-    let item = Row(fields);
     let category = item.text("category");
     let enhancement = if category.eq_ignore_ascii_case("enhancement") {
         Slot::of(&item.text("slot")).map(|slot| {
@@ -127,14 +124,11 @@ fn item_from(value: Value) -> Option<ShopItem> {
 }
 
 fn shop_from(value: Value) -> Option<Shop> {
-    let Value::Object(mut fields) = value else {
-        return None;
-    };
-    let items = list(&mut fields, "items")
+    let mut shop = row(value)?;
+    let items = list(&mut shop.0, "items")
         .into_iter()
         .filter_map(item_from)
         .collect();
-    let shop = Row(fields);
     Some(Shop {
         id: shop.positive("id")?,
         name: shop.text("name"),
@@ -447,24 +441,15 @@ pub(crate) async fn enhance_item(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+    use std::{cell::RefCell, rc::Rc};
 
     use serde_json::json;
 
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness},
+        domain::testing::{FakeLoader, readiness, value},
     };
-
-    fn object(fields: &[(&str, Value)]) -> Value {
-        Value::Object(
-            fields
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), value.clone()))
-                .collect::<BTreeMap<_, _>>(),
-        )
-    }
 
     fn packet(data: serde_json::Value) -> Event {
         Event::ExtensionResponse {
@@ -524,19 +509,15 @@ mod tests {
                         panic!("getItem needs a selector: {args:?}");
                     };
                     match selector.get("shopItemId") {
-                        Some(Value::Number(id)) if *id == 9740.0 => object(&[
-                            ("shopItemId", Value::Number(9740.0)),
-                            ("itemId", Value::Number(11482.0)),
-                        ]),
+                        Some(Value::Number(id)) if *id == 9740.0 => {
+                            value(json!({ "shopItemId": 9740, "itemId": 11482 }))
+                        }
                         _ => Value::Null,
                     }
                 }
-                "inventory.getItem" => object(&[
-                    ("itemId", Value::Number(5.0)),
-                    ("charItemId", Value::Number(50.0)),
-                    ("name", Value::String("Gem".into())),
-                    ("quantity", Value::Number(3.0)),
-                ]),
+                "inventory.getItem" => {
+                    value(json!({ "itemId": 5, "charItemId": 50, "name": "Gem", "quantity": 3 }))
+                }
                 "shops.buy" | "shops.sell" => {
                     for reply in std::mem::take(&mut game.replies) {
                         publisher.publish(&packet(reply));
@@ -752,7 +733,7 @@ mod tests {
 
     fn enhancer(
         level: f64,
-        listings: Vec<Value>,
+        listings: Vec<serde_json::Value>,
         replies: Vec<serde_json::Value>,
     ) -> (FakeLoader, Rc<Events>, Rc<RefCell<Vec<Value>>>) {
         let events = Rc::new(Events::default());
@@ -763,13 +744,9 @@ mod tests {
                 "player.getReadiness" => readiness(true, true, true),
                 "world.isActionAvailable" => Value::Bool(true),
                 "shops.isOpen" => Value::Bool(shop_id(args) == 763),
-                "inventory.getItem" => object(&[
-                    ("itemId", Value::Number(5.0)),
-                    ("slot", Value::String("Weapon".into())),
-                    ("enhId", Value::Number(1.0)),
-                    ("enhLevel", Value::Number(level)),
-                    ("enhPatternId", Value::Number(9.0)),
-                ]),
+                "inventory.getItem" => value(json!({
+                    "itemId": 5, "slot": "Weapon", "enhId": 1, "enhLevel": level, "enhPatternId": 9
+                })),
                 "player.getLevel" => Value::Number(100.0),
                 "player.isMember" => Value::Bool(false),
                 "shops.canEnhance" => {
@@ -778,10 +755,7 @@ mod tests {
                     };
                     Value::Bool(selector.get("shopItemId") != Some(&Value::Number(2.0)))
                 }
-                "shops.getShop" => object(&[
-                    ("id", Value::Number(763.0)),
-                    ("items", Value::List(listings.clone())),
-                ]),
+                "shops.getShop" => value(json!({ "id": 763, "items": listings })),
                 "shops.enhance" => {
                     assert_eq!(args[1], Value::Number(5.0));
                     sent.borrow_mut().push(args[0].clone());
@@ -802,16 +776,11 @@ mod tests {
         pattern_id: i32,
         level: i32,
         member: bool,
-    ) -> Value {
-        object(&[
-            ("shopItemId", Value::Number(f64::from(shop_item_id))),
-            ("itemId", Value::Number(f64::from(shop_item_id + 1000))),
-            ("category", Value::String("Enhancement".into())),
-            ("slot", Value::String(slot.into())),
-            ("patternId", Value::Number(f64::from(pattern_id))),
-            ("level", Value::Number(f64::from(level))),
-            ("member", Value::Bool(member)),
-        ])
+    ) -> serde_json::Value {
+        json!({
+            "shopItemId": shop_item_id, "itemId": shop_item_id + 1000, "category": "Enhancement",
+            "slot": slot, "patternId": pattern_id, "level": level, "member": member
+        })
     }
 
     #[tokio::test(start_paused = true)]
@@ -873,50 +842,17 @@ mod tests {
 
     #[test]
     fn merge_requirements_and_listing_ids_reach_scripts() {
-        let shop = object(&[
-            ("id", Value::Number(2114.0)),
-            ("name", Value::String("Alchemy Merge".into())),
-            ("merge", Value::Bool(true)),
-            ("limited", Value::Bool(false)),
-            ("house", Value::Bool(false)),
-            (
-                "items",
-                Value::List(vec![
-                    object(&[
-                        ("shopItemId", Value::Number(9740.0)),
-                        ("itemId", Value::Number(11482.0)),
-                        ("name", Value::String("Dragon Scale".into())),
-                        ("quantity", Value::Number(2.0)),
-                        ("maxStack", Value::Number(1000.0)),
-                        ("cost", Value::Number(0.0)),
-                        ("coins", Value::Bool(false)),
-                        ("level", Value::Number(0.0)),
-                        ("faction", Value::Null),
-                        (
-                            "requirements",
-                            Value::List(vec![object(&[
-                                ("itemId", Value::Number(11475.0)),
-                                ("name", Value::String("Dragon Scape".into())),
-                                ("quantity", Value::Number(1.0)),
-                            ])]),
-                        ),
-                    ]),
-                    object(&[
-                        ("shopItemId", Value::Number(4721.0)),
-                        ("itemId", Value::Number(5588.0)),
-                        (
-                            "faction",
-                            object(&[
-                                ("id", Value::Number(20.0)),
-                                ("name", Value::String("Arcangrove".into())),
-                                ("rep", Value::Number(302500.0)),
-                            ]),
-                        ),
-                    ]),
-                    object(&[("itemId", Value::Number(1.0))]),
-                ]),
-            ),
-        ]);
+        let shop = value(json!({
+            "id": 2114, "name": "Alchemy Merge", "merge": true, "limited": false, "house": false,
+            "items": [
+                { "shopItemId": 9740, "itemId": 11482, "name": "Dragon Scale", "quantity": 2,
+                  "maxStack": 1000, "cost": 0, "coins": false, "level": 0, "faction": null,
+                  "requirements": [{ "itemId": 11475, "name": "Dragon Scape", "quantity": 1 }] },
+                { "shopItemId": 4721, "itemId": 5588,
+                  "faction": { "id": 20, "name": "Arcangrove", "rep": 302500 } },
+                { "itemId": 1 }
+            ]
+        }));
         assert_eq!(
             serde_json::to_value(shop_from(shop).unwrap()).unwrap(),
             json!({ "id": 2114, "name": "Alchemy Merge", "merge": true, "limited": false,

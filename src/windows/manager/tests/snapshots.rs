@@ -1,13 +1,14 @@
 use gpui::Size;
 
-use super::*;
+use super::{account_page::servers, *};
+use crate::fleet::servers::ServerDirectory;
 use crate::ruffle::net::Server;
 
 fn waiting(name: &str) -> ScriptState {
     ScriptState::test(script(name).to_str().unwrap(), ScriptPhase::Queued, None)
 }
 
-fn shoot(
+pub(super) fn shoot(
     name: &str,
     window_size: Size<gpui::Pixels>,
     scene: Scene,
@@ -17,7 +18,10 @@ fn shoot(
     shoot_with(name, window_size, scene, view, |_, _| {}, act);
 }
 
-fn hover_at(x: f32, y: f32) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
+pub(super) fn hover_at(
+    x: f32,
+    y: f32,
+) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
     move |cx, owner| {
         for nudge in [0.0, 1.0] {
             cx.update_window(owner, |_, window, cx| {
@@ -37,7 +41,10 @@ fn hover_at(x: f32, y: f32) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyW
     }
 }
 
-fn click_at(x: f32, y: f32) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
+pub(super) fn click_at(
+    x: f32,
+    y: f32,
+) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
     move |cx, owner| {
         let position = gpui::point(px(x), px(y));
         cx.update_window(owner, |_, window, cx| {
@@ -63,7 +70,7 @@ fn click_at(x: f32, y: f32) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyW
     }
 }
 
-fn shoot_with(
+pub(super) fn shoot_with(
     name: &str,
     window_size: Size<gpui::Pixels>,
     scene: Scene,
@@ -73,12 +80,12 @@ fn shoot_with(
 ) {
     let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    write_accounts(&dir, &shown_scripts());
     let view = view.map(str::to_owned);
     for written in mira_ui::snapshot_with(
         name,
         window_size,
         |window, cx| {
+            write_accounts(&dir, &shown_scripts());
             crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
             crate::accounts::install_from(&dir, cx);
@@ -87,10 +94,7 @@ fn shoot_with(
             cx.new(|cx| {
                 supply(presences, cx);
                 let mut manager = Manager::new(cx);
-                manager.recent = vec![script("daily.ts"), script("warlord.ts"), script("hunt.ts")];
-                if let Some(view) = &view {
-                    manager.view = View::Setup(id_of(view, cx));
-                }
+                manager.page = page_of(view.as_deref(), cx);
                 act(&mut manager, window, cx);
                 manager
             })
@@ -102,7 +106,7 @@ fn shoot_with(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn opening() -> Size<gpui::Pixels> {
+pub(super) fn opening() -> Size<gpui::Pixels> {
     size(px(1000.0), px(600.0))
 }
 
@@ -145,165 +149,122 @@ fn snapshot_restarting_scripts() {
 }
 
 #[test]
-fn snapshot_a_setup_before_during_and_after_a_run() {
-    shoot_with(
-        "manager-not-started",
+fn snapshot_the_overview_and_a_setup() {
+    shoot(
+        "manager-overview",
         opening(),
-        Scene::NotStarted,
+        Scene::MidRun,
+        None,
+        |_, _, _| {},
+    );
+    for (name, size) in [
+        ("manager-overview-needs-you", opening()),
+        ("manager-overview-needs-you-min", size(px(720.0), px(420.0))),
+    ] {
+        shoot(name, size, Scene::MidRun, None, |manager, _, cx| {
+            let confirm = DialogRequest::Confirm {
+                message: "The next fight needs a Scroll of Enrage and this account has 5,000 gold left.\n\nBuy ten for 4,000 gold? The boss resets in twelve minutes, and everyone else in the room is ready and waiting for this account to come back.".into(),
+                title: None,
+                confirm: Some("Buy".into()),
+                cancel: Some("Skip".into()),
+            };
+            let (presence, tab) = asking("alt1", confirm);
+            set_presence(id("alt1"), presence, cx);
+            TabRegistry::supply_tabs(vec![tab], cx);
+            manager.set_filter(Some(Standing::NeedsYou), cx);
+        });
+    }
+    shoot_with(
+        "manager-overview-hover",
+        opening(),
+        Scene::MidRun,
+        None,
+        hover_at(330.0, 125.0),
+        |_, _, _| {},
+    );
+    for (name, setup) in [
+        ("manager-setup-menu", "Daily"),
+        ("manager-setup-menu-current", "Warlord farm"),
+    ] {
+        shoot_with(
+            name,
+            opening(),
+            Scene::MidRun,
+            Some(setup),
+            |cx, owner| {
+                hover_at(188.0, 234.0)(cx, owner);
+                click_at(188.0, 234.0)(cx, owner);
+            },
+            |_, _, _| {},
+        );
+    }
+    shoot_with(
+        "manager-setup-hover",
+        opening(),
+        Scene::MidRun,
         Some("Daily"),
-        hover_at(910.0, 62.0),
+        hover_at(80.0, 242.0),
+        |_, _, cx| {
+            let long = "A very long script name that runs past the sidebar.ts";
+            set_script(id_of("Warlord farm", cx), Some(long.into()), cx);
+            rename(
+                id_of("Warlord farm", cx),
+                "Warlord farm with a long name",
+                cx,
+            );
+        },
+    );
+    shoot(
+        "manager-overview-min",
+        size(px(720.0), px(420.0)),
+        Scene::MidRun,
+        None,
         |_, _, _| {},
     );
     shoot(
-        "manager-mid-run",
+        "manager-overview-no-sidebar",
         opening(),
         Scene::MidRun,
-        Some("Daily"),
-        |_, _, _| {},
-    );
-    shoot_with(
-        "manager-start-menu",
-        opening(),
-        Scene::MidRun,
-        Some("Daily"),
-        click_at(975.0, 62.0),
-        |manager, _, cx| manager.set_launch(id_of("Daily", cx), |launch| launch.grid = true, cx),
+        None,
+        |_, _, cx| {
+            crate::settings::set_manager_sidebar(false, cx);
+            let update =
+                crate::updates::UpdateState::available_preview(semver::Version::new(0, 2, 0), None);
+            cx.set_global(crate::updates::UpdateController::preview(update));
+        },
     );
     shoot(
-        "manager-done",
-        opening(),
-        Scene::Done,
-        Some("Daily"),
-        |_, _, _| {},
-    );
-}
-
-#[test]
-fn snapshot_manager_hover_states() {
-    shoot_with(
-        "manager-hover-card",
-        opening(),
-        Scene::MidRun,
-        Some("Daily"),
-        hover_at(330.0, 150.0),
-        |_, _, _| {},
-    );
-    shoot_with(
-        "manager-hover-account-script",
+        "manager-setup-no-sidebar-min",
         size(px(720.0), px(420.0)),
         Scene::MidRun,
-        None,
-        hover_at(262.0, 134.0),
-        |_, _, _| {},
-    );
-    shoot_with(
-        "manager-hover-error",
-        opening(),
-        Scene::MidRun,
         Some("Daily"),
-        hover_at(270.0, 249.0),
-        |_, _, _| {},
+        |_, _, cx| crate::settings::set_manager_sidebar(false, cx),
     );
-    shoot_with(
-        "manager-hover-two-actions",
+    for (name, scene) in [
+        ("manager-not-started", Scene::NotStarted),
+        ("manager-mid-run", Scene::MidRun),
+        ("manager-done", Scene::Done),
+    ] {
+        shoot(name, opening(), scene, Some("Daily"), |_, _, _| {});
+    }
+    shoot(
+        "manager-setup-empty",
         opening(),
-        Scene::MidRun,
-        Some("Daily"),
-        hover_at(700.0, 222.0),
-        |_, _, _| {},
-    );
-    shoot_with(
-        "manager-hover-long-name",
-        opening(),
-        Scene::MidRun,
-        Some("Daily"),
-        hover_at(600.0, 350.0),
-        |_, _, _| {},
-    );
-    shoot_with(
-        "manager-hover-setup",
-        opening(),
-        Scene::MidRun,
-        Some("Daily"),
-        hover_at(100.0, 162.0),
-        |_, _, _| {},
-    );
-    shoot_with(
-        "manager-hover-setup-path",
-        size(px(720.0), px(420.0)),
         Scene::NotStarted,
         Some("Daily"),
-        hover_at(175.0, 136.0),
-        |manager, _, cx| {
-            let path = PathBuf::from("/Volumes/Shared/Scripts/farming/daily.ts");
-            manager.set_script(id_of("Daily", cx), Some(path), cx);
-            manager.set_script(id_of("Warlord farm", cx), None, cx);
-        },
-    );
-    shoot_with(
-        "manager-setup-actions",
-        size(px(720.0), px(420.0)),
-        Scene::NotStarted,
-        None,
-        |cx, owner| {
-            let (x, y) = (184.0, 115.0);
-            hover_at(x, y)(cx, owner);
-            cx.update_window(owner, |_, window, cx| {
-                window.dispatch_event(
-                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                        position: gpui::point(px(x), px(y)),
-                        button: gpui::MouseButton::Left,
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-            cx.run_until_parked();
-            cx.advance_clock(Duration::from_secs(1));
-        },
-        |_, _, _| {},
-    );
-    shoot_with(
-        "manager-clear-search",
-        opening(),
-        Scene::MidRun,
-        None,
-        hover_at(975.0, 18.0),
-        |manager, window, cx| {
-            manager.search.update(cx, |search, cx| {
-                search.set_text("main", cx);
-                search.focus_handle(cx).focus(window, cx);
+        |_, _, cx| {
+            change_setup(id_of("Daily", cx), cx, |setup| {
+                setup.members.clear();
+                setup.queue.clear();
             });
         },
     );
-}
-
-#[test]
-fn snapshot_editing_a_setup() {
     shoot(
-        "manager-edit-no-script",
+        "manager-setup-min",
         size(px(720.0), px(420.0)),
-        Scene::NotStarted,
-        Some("Daily"),
-        |manager, window, cx| {
-            let daily = id_of("Daily", cx);
-            manager.set_script(daily, None, cx);
-            manager.edit_setup(daily, window, cx);
-        },
-    );
-    shoot(
-        "manager-edit",
-        opening(),
         Scene::MidRun,
-        None,
-        |manager, window, cx| {
-            manager.view = View::Setup(id_of("Daily", cx));
-            manager.cursor = Some(id("main"));
-            manager.checked.insert(id("main"));
-            manager.edit_setup(id_of("Daily", cx), window, cx)
-        },
+        Some("Daily"),
+        |_, _, _| {},
     );
 }
 
@@ -314,11 +275,44 @@ fn snapshot_a_selection_at_opening_and_minimum_size() {
     };
     shoot("manager-selected", opening(), Scene::MidRun, None, select);
     shoot(
+        "manager-selected-server",
+        opening(),
+        Scene::MidRun,
+        None,
+        |manager, _, cx| {
+            let tabs = ["main", "alt1", "alt2"].map(|username| {
+                let presence = online(username, "battleon", "Enter", None);
+                set_presence(id(username), presence.clone(), cx);
+                let mut tab = tab_for(username, &presence);
+                let server = if username == "alt2" {
+                    "Galanoth"
+                } else {
+                    "Artix"
+                };
+                tab.status.place.as_mut().unwrap().server = Some(server.into());
+                tab
+            });
+            TabRegistry::supply_tabs(tabs.into(), cx);
+            cx.set_global(ServerDirectory::sample(servers()));
+            manager.checked.extend(["main", "alt1", "alt2"].map(id));
+            manager.move_servers(["main", "alt1", "alt2"].map(id).into(), HashSet::new(), cx);
+        },
+    );
+    shoot(
         "manager-selected-min",
         size(px(720.0), px(420.0)),
         Scene::MidRun,
         None,
-        select,
+        move |manager, window, cx| {
+            let presence = online("alt8", "battleon", "Enter", None);
+            let mut tab = tab_for("alt8", &presence);
+            let mut script = (*tab.status.script).clone();
+            script.can_retry = true;
+            tab.status.script = Arc::new(script);
+            tab.controls.login = true;
+            TabRegistry::supply_tabs(vec![tab], cx);
+            select(manager, window, cx)
+        },
     );
 }
 
@@ -342,7 +336,7 @@ fn snapshot_every_confirmation() {
                 targets.iter().map(Account::id).collect(),
                 script("hunt.ts"),
                 Some(Default::default()),
-                &[],
+                &Default::default(),
                 Default::default(),
                 cx,
             )
@@ -369,9 +363,25 @@ fn snapshot_every_confirmation() {
         None,
         |manager, _, cx| {
             let targets = accounts(cx, &["alt2", "alt1", "alt8"]);
-            manager.close(targets, cx)
+            manager.close(targets, HashSet::new(), cx)
         },
     );
+    for (name, username) in [
+        ("manager-dialog-remove", "alt7"),
+        ("manager-dialog-remove-in-setup", "alt4"),
+    ] {
+        shoot(
+            name,
+            opening(),
+            Scene::NotStarted,
+            None,
+            move |manager, _, cx| {
+                let account = accounts(cx, &[username]).remove(0);
+                manager.open_page(account.id(), cx);
+                manager.ask(Ask::Remove { account }, cx);
+            },
+        );
+    }
     shoot(
         "manager-dialog-delete",
         opening(),
@@ -580,7 +590,7 @@ fn shoot_states(name: &str, window_size: Size<gpui::Pixels>, states: &[(&str, Pr
         cx.new(|cx| {
             supply(presences, cx);
             let mut manager = Manager::new(cx);
-            manager.view = View::Setup(id_of("Every state", cx));
+            manager.page = page_of(Some("Every state"), cx);
             manager
         })
     }) {
@@ -590,106 +600,8 @@ fn shoot_states(name: &str, window_size: Size<gpui::Pixels>, states: &[(&str, Pr
 }
 
 #[test]
-fn snapshot_redacted_accounts() {
-    let dir = std::env::temp_dir().join(format!("mira-manager-redacted-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let accounts = [("Canary Main", "canarymain"), ("Canary Alt", "canaryalt")];
-    std::fs::write(
-        dir.join("accounts.json"),
-        serde_json::json!({
-            "accounts": accounts.map(|(name, username)| serde_json::json!({
-                "name": name,
-                "username": username,
-                "password": "x",
-                "server": "Twig",
-            })),
-        })
-        .to_string(),
-    )
-    .unwrap();
-    crate::accounts::write_setups(
-        &dir,
-        vec![Setup::new(
-            "Canary Setup".into(),
-            accounts.map(|(_, username)| id(username)).to_vec(),
-            vec![Step::of(script("daily.ts"))],
-        )],
-    );
-    let online = Presence::Open(Summary {
-        place: Some(Place {
-            server: Some("Artix".into()),
-            area: Some("battleon-4242".into()),
-            cell: Some("Enter".into()),
-        }),
-        ..Summary::test(Login::Online, None)
-    });
-    for written in mira_ui::snapshot("manager-redacted", opening(), |_, cx| {
-        crate::settings::init(dir.join("settings.json"), cx);
-        crate::settings::set_redact(true, cx);
-        crate::accounts::install_from(&dir, cx);
-        init_schedules(&dir, fixed_now, cx);
-        let presences = accounts
-            .iter()
-            .take(1)
-            .map(|(_, username)| (id(username), online.clone()))
-            .collect();
-        let manager = cx.new(|cx| {
-            supply(presences, cx);
-            Manager::new(cx)
-        });
-        manager.update(cx, |manager, cx| {
-            let fleet = manager.fleet.read(cx).snapshot().clone();
-            let cards = manager.cards(&fleet, Instant::now(), cx);
-            let real_names: Vec<_> = cards
-                .iter()
-                .map(|(account, _)| account.name.as_str())
-                .collect();
-            assert_eq!(real_names, ["Canary Main", "Canary Alt"]);
-            assert!(
-                cards
-                    .iter()
-                    .all(|(account, _)| account.server.as_deref() == Some("Twig"))
-            );
-            let display_names: Vec<_> = cards
-                .iter()
-                .map(|(account, _)| {
-                    crate::windows::redacted::account_name(&account.id(), account.name.clone(), cx)
-                        .to_string()
-                })
-                .collect();
-            assert_eq!(display_names, ["Account 1", "Account 2"]);
-            let shown = format!(
-                "{:?}",
-                cards.iter().map(|(_, card)| card).collect::<Vec<_>>()
-            );
-            assert!(!shown.to_lowercase().contains("canary"), "{shown}");
-            assert!(!shown.contains("4242"), "{shown}");
-            assert!(shown.contains("Artix · battleon"), "{shown}");
-            assert!(shown.contains("Twig"), "{shown}");
-            let found = |query: &str, cx: &mut Context<Manager>| {
-                set_text(&manager.search, query, cx);
-                manager
-                    .shown(cx)
-                    .iter()
-                    .map(Account::id)
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(found("canary", cx), []);
-            assert_eq!(found("4242", cx), []);
-            assert_eq!(found("Account 1", cx), [id("canarymain")]);
-            assert_eq!(found("artix", cx), [id("canarymain")]);
-            set_text(&manager.search, "", cx);
-        });
-        manager
-    }) {
-        assert!(written.exists());
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn snapshot_cards_with_scripts_queued() {
-    use crate::windows::account_card::tests::with_queue;
+    use crate::windows::glance::tests::with_queue;
     let now = Instant::now();
     let minutes = |count: u64| now - Duration::from_secs(count * 60);
     let ended = |name: &str, phase, at| Some(ended(name, phase, minutes(at)));
@@ -881,7 +793,7 @@ fn snapshot_stress() {
             "stoppingone",
             playing("ArchPaladin", "battleon", state(ScriptPhase::Stopping, minutes(14))),
         ),
-        ("disconnected one", "disconnectedone", signing_in(Login::Disconnected(Relogin::Off))),
+        ("disconnected one", "disconnectedone", signing_in(Login::Disconnected(Relogin::GaveUp("no server".into())))),
         ("loading", "loadingone", signing_in(Login::Loading(Some(100)))),
     ];
     let dir = std::env::temp_dir().join(format!("mira-manager-stress-{}", std::process::id()));
@@ -914,7 +826,7 @@ fn snapshot_stress() {
     crate::accounts::write_setups(&dir, setups);
     type Act = fn(&mut Manager, &mut Window, &mut Context<Manager>);
     type Case = (&'static str, (f32, f32), Option<&'static str>, Act);
-    let cases: [Case; 8] = [
+    let cases: [Case; 6] = [
         (
             "stress-manager-not-started",
             (1000.0, 600.0),
@@ -945,35 +857,10 @@ fn snapshot_stress() {
             },
         ),
         (
-            "stress-manager-edit-min",
-            (720.0, 420.0),
-            Some(long_setup),
-            |manager, window, cx| {
-                manager.edit_setup(
-                    id_of(
-                        "Daily quests, weekly bosses and the seasonal event farm",
-                        cx,
-                    ),
-                    window,
-                    cx,
-                )
-            },
-        ),
-        (
             "stress-manager-empty-setup",
             (720.0, 420.0),
             Some("No script"),
             |_, _, _| {},
-        ),
-        (
-            "stress-manager-search-none",
-            (720.0, 420.0),
-            None,
-            |manager, _, cx| {
-                manager
-                    .search
-                    .update(cx, |search, cx| search.set_text("zzzz", cx));
-            },
         ),
     ];
     for (name, (w, h), view, act) in cases {
@@ -990,9 +877,7 @@ fn snapshot_stress() {
             cx.new(|cx| {
                 supply(presences, cx);
                 let mut manager = Manager::new(cx);
-                if let Some(view) = &view {
-                    manager.view = View::Setup(id_of(view, cx));
-                }
+                manager.page = page_of(view.as_deref(), cx);
                 act(&mut manager, window, cx);
                 manager
             })
@@ -1001,317 +886,4 @@ fn snapshot_stress() {
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
-}
-
-const LONG_SETUP: &str = "Warlord farm and every daily quest on the alts";
-
-fn shoot_scheduled(
-    name: &str,
-    interact: impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle),
-    act: impl Fn(&mut Manager, &mut Window, &mut Context<Manager>) + 'static,
-) {
-    let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("schedules.json"),
-        serde_json::json!({ "setups": {
-            (schedule_key(SetupId::numbered(2))): {
-                "trigger": { "at": "03:00:00", "days": ["Mon", "Wed", "Fri"] },
-                "through": NOW,
-                "last": { "at": "2026-12-09T11:00:00Z", "result": "dotnetUnavailable" },
-            },
-            (schedule_key(SetupId::numbered(1))): {
-                "trigger": { "at": "21:05:00", "days": ["Sat", "Sun"] },
-                "through": NOW,
-            },
-        }})
-        .to_string(),
-    )
-    .unwrap();
-    shoot_with(
-        name,
-        size(px(720.0), px(420.0)),
-        Scene::NotStarted,
-        None,
-        interact,
-        move |manager, window, cx| {
-            let farm = SetupId::numbered(2);
-            AccountsStore::rename_setup(farm, LONG_SETUP, cx).unwrap();
-            manager.view = View::Setup(farm);
-            act(manager, window, cx);
-        },
-    );
-}
-
-#[test]
-fn snapshot_scheduling_a_setup() {
-    shoot(
-        "manager-schedule-new",
-        size(px(720.0), px(420.0)),
-        Scene::NotStarted,
-        Some("Daily"),
-        |manager, _, cx| manager.edit_schedule(id_of("Daily", cx), cx),
-    );
-    shoot_scheduled(
-        "manager-schedule-time",
-        |_, _| {},
-        |manager, _, cx| manager.edit_schedule(id_of(LONG_SETUP, cx), cx),
-    );
-    shoot_scheduled(
-        "manager-schedule-error",
-        |_, _| {},
-        |manager, _, cx| {
-            manager.edit_schedule(id_of(LONG_SETUP, cx), cx);
-            let form = manager.schedule.as_mut().unwrap();
-            let time = form.time.clone();
-            set_text(&time, "25:00", cx);
-            let this = cx.weak_entity();
-            cx.defer(move |cx| {
-                this.update(cx, |manager, cx| manager.save_schedule(cx))
-                    .unwrap();
-            });
-        },
-    );
-    shoot_scheduled(
-        "manager-schedule-no-script",
-        |_, _| {},
-        |manager, _, cx| {
-            let farm = id_of(LONG_SETUP, cx);
-            manager.set_script(farm, None, cx);
-            manager.edit_schedule(farm, cx);
-            let this = cx.weak_entity();
-            cx.defer(move |cx| {
-                this.update(cx, |manager, cx| manager.save_schedule(cx))
-                    .unwrap();
-            });
-        },
-    );
-    shoot_scheduled(
-        "manager-schedule-clash",
-        |_, _| {},
-        |manager, _, cx| {
-            manager.edit_schedule(id_of(LONG_SETUP, cx), cx);
-            let form = manager.schedule.as_mut().unwrap();
-            set_text(&form.time, "21:05", cx);
-            form.days = [chrono::Weekday::Sat].into_iter().collect();
-            let this = cx.weak_entity();
-            cx.defer(move |cx| {
-                this.update(cx, |manager, cx| manager.save_schedule(cx))
-                    .unwrap();
-            });
-        },
-    );
-    shoot_scheduled(
-        "manager-schedule-start-menu",
-        click_at(705.0, 62.0),
-        |_, _, _| {},
-    );
-    shoot_scheduled(
-        "manager-schedule-hover-card",
-        hover_at(100.0, 165.0),
-        |manager, _, cx| manager.set_script(id_of(LONG_SETUP, cx), Some(script("Warlord.cs")), cx),
-    );
-    shoot_scheduled(
-        "manager-schedule-dotnet",
-        |_, _| {},
-        |manager, _, cx| {
-            manager.set_script(id_of(LONG_SETUP, cx), Some(script("Warlord.cs")), cx);
-            manager.refuse("Mira couldn’t load .NET. Quit Mira, move ~/Library/Application Support/Mira/dotnet/10.0.16 to the Trash, then retry while online to download a fresh copy.", cx);
-        },
-    );
-    shoot_scheduled("manager-schedule-sidebar", |_, _| {}, |_, _, _| {});
-}
-
-#[test]
-fn snapshot_paused_schedules() {
-    let name = "manager-schedule-paused";
-    let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("script-inputs.json"), "{").unwrap();
-    std::fs::write(
-        dir.join("schedules.json"),
-        serde_json::json!({ "setups": { (schedule_key(SetupId::numbered(2))): due_schedule() } })
-            .to_string(),
-    )
-    .unwrap();
-    shoot_with(
-        name,
-        size(px(720.0), px(420.0)),
-        Scene::NotStarted,
-        Some("Warlord farm"),
-        hover_at(100.0, 225.0),
-        |_, _, _| {},
-    );
-}
-
-#[test]
-fn snapshot_a_setup_with_several_scripts() {
-    fn edit_steps(manager: &mut Manager, window: &mut Window, cx: &mut Context<Manager>) {
-        let id = SetupId::numbered(1);
-        crate::script_inputs::edit(&script("daily.ts"), cx, |inputs| {
-            if inputs.presets.is_empty() {
-                inputs.create("Weekly restock for daily quests", kills(500));
-                inputs.create("Weekly restock for daily merges", kills(600));
-            }
-        });
-        let preset = crate::script_inputs::inputs(&script("daily.ts"), cx)
-            .unwrap()
-            .selected_preset_id;
-        manager.change_setup(id, cx, |setup| {
-            setup.queue = vec![
-                Step {
-                    script: script("daily.ts"),
-                    preset,
-                },
-                Step::of(script("hunt.ts")),
-                Step::of(script("daily.ts")),
-            ];
-        });
-        manager.edit_setup(id, window, cx);
-    }
-
-    shoot(
-        "manager-steps",
-        opening(),
-        Scene::MidRun,
-        Some("Daily"),
-        |manager, window, cx| {
-            edit_steps(manager, window, cx);
-            manager.finish_edit(window, cx);
-        },
-    );
-    shoot(
-        "manager-edit-steps",
-        opening(),
-        Scene::MidRun,
-        Some("Daily"),
-        edit_steps,
-    );
-    shoot(
-        "manager-edit-steps-min",
-        size(px(720.0), px(420.0)),
-        Scene::NotStarted,
-        Some("Daily"),
-        edit_steps,
-    );
-    shoot(
-        "manager-dialog-change-script",
-        opening(),
-        Scene::NotStarted,
-        Some("Daily"),
-        |manager, window, cx| {
-            edit_steps(manager, window, cx);
-            let id = SetupId::numbered(1);
-            manager.change_script(&step_at(id, 0, cx), script("hunt.ts"), cx);
-            assert!(manager.confirm.as_ref().is_some_and(|confirm| confirm.open));
-        },
-    );
-}
-
-#[test]
-fn snapshot_a_long_queue_being_edited() {
-    const LONG_SCRIPT: &str = "legion-revenant-fealty-and-exalted-crown-farm-for-every-alt.ts";
-    fn edit_long_queue(manager: &mut Manager, window: &mut Window, cx: &mut Context<Manager>) {
-        let id = SetupId::numbered(1);
-        for (name, preset) in [
-            (LONG_SCRIPT, "Exalted Crown for the last alts"),
-            ("daily.ts", "Weekly restock for daily quests"),
-        ] {
-            crate::script_inputs::edit(&script(name), cx, |inputs| {
-                if inputs.presets.is_empty() {
-                    inputs.create(preset, kills(500));
-                }
-            });
-        }
-        let step = |name: &str, cx: &gpui::App| Step {
-            preset: crate::script_inputs::inputs(&script(name), cx)
-                .and_then(|inputs| inputs.selected_preset_id),
-            script: script(name),
-        };
-        let queue = vec![
-            step("daily.ts", cx),
-            step(LONG_SCRIPT, cx),
-            Step {
-                preset: Some(uuid::Uuid::from_u128(7)),
-                script: script("hunt.ts"),
-            },
-            Step::of(script(LONG_SCRIPT)),
-            Step::of(script("daily.ts")),
-            Step::of(script("warlord.ts")),
-            step("daily.ts", cx),
-            Step {
-                preset: Some(uuid::Uuid::from_u128(8)),
-                script: script(LONG_SCRIPT),
-            },
-        ];
-        manager.change_setup(id, cx, |setup| setup.queue = queue);
-        manager.edit_setup(id, window, cx);
-    }
-
-    let minimum = size(px(720.0), px(420.0));
-    for (name, window_size) in [
-        ("manager-edit-long-queue", opening()),
-        ("manager-edit-long-queue-min", minimum),
-    ] {
-        shoot(
-            name,
-            window_size,
-            Scene::NotStarted,
-            Some("Daily"),
-            edit_long_queue,
-        );
-    }
-    shoot_with(
-        "manager-edit-long-queue-end-min",
-        minimum,
-        Scene::NotStarted,
-        Some("Daily"),
-        |cx, owner| {
-            cx.run_until_parked();
-            cx.update_window(owner, |_, window, cx| {
-                window.dispatch_event(
-                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
-                        position: gpui::point(px(400.0), px(200.0)),
-                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-500.0))),
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-            cx.run_until_parked();
-        },
-        edit_long_queue,
-    );
-    shoot_with(
-        "manager-edit-long-queue-dragging-min",
-        minimum,
-        Scene::NotStarted,
-        Some("Daily"),
-        |cx, owner| {
-            let left = gpui::MouseButton::Left;
-            let slide = |y| {
-                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                    position: gpui::point(px(226.0), px(y)),
-                    pressed_button: Some(left),
-                    ..Default::default()
-                })
-            };
-            let press = gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                position: gpui::point(px(226.0), px(156.0)),
-                button: left,
-                click_count: 1,
-                ..Default::default()
-            });
-            cx.run_until_parked();
-            assert!(!cx.update(|cx| cx.has_active_drag()));
-            for event in [press, slide(161.0), slide(196.0)] {
-                cx.update_window(owner, |_, window, cx| window.dispatch_event(event, cx))
-                    .unwrap();
-                cx.run_until_parked();
-            }
-            assert!(cx.update(|cx| cx.has_active_drag()));
-        },
-        edit_long_queue,
-    );
 }

@@ -88,7 +88,7 @@ pub(super) async fn serve(
         Request::IsOpen => reply!(bool, bridge::bank::is_open(loader)?),
         Request::Slots => reply!(i32, bridge::bank::get_slots(loader)?),
         Request::UsedSlots => reply!(i32, bridge::bank::get_used_slots(loader)?),
-        Request::AvailableSlots => reply!(i32, bank::available_slots(loader)?),
+        Request::AvailableSlots => reply!(i32, bridge::bank::get_available_slots(loader)?),
     })
 }
 

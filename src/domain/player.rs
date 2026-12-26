@@ -9,7 +9,7 @@ use super::{
     arrive, bank, combat,
     events::{LoaderIdentity, own_change, updates_players},
     inventory::{self, ItemQuery, Row},
-    players, poll,
+    players, poll, quests,
     rooms::{self, Rooms},
     same_name,
     wait::{self, Waited},
@@ -98,10 +98,6 @@ pub(crate) async fn wait_for_combat_exit(
     )
     .await?;
     Ok(waited != Waited::TimedOut)
-}
-
-pub(crate) fn alive(loader: &impl Loader) -> Result<bool, BridgeError> {
-    bridge::player::is_alive(loader)
 }
 
 pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, BridgeError> {
@@ -633,7 +629,7 @@ pub(crate) async fn respawned(
             })
             .is_some()
         },
-        || Ok(alive(loader)?.then_some(())),
+        || Ok(bridge::player::is_alive(loader)?.then_some(())),
     )
     .await?;
     Ok(revived == Waited::Ready(()))
@@ -654,16 +650,6 @@ pub(crate) async fn jump(
     pad: Option<&str>,
     auto_correct: bool,
 ) -> Result<bool, BridgeError> {
-    jump_to_cell(loader, cell, pad, auto_correct, false).await
-}
-
-pub(crate) async fn jump_to_cell(
-    loader: &impl Loader,
-    cell: &str,
-    pad: Option<&str>,
-    auto_correct: bool,
-    client_only: bool,
-) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -671,6 +657,37 @@ pub(crate) async fn jump_to_cell(
     let Some(cell) = known_cell(&cells, cell, auto_correct) else {
         return Ok(false);
     };
+    move_and_correct(loader, cell, pad, auto_correct, false).await
+}
+
+/// Skua moves to cells the map doesn't list too. The game reaches labels in other scenes, which
+/// `world.getCells` leaves out, and records any other cell as the player's own.
+pub(crate) async fn jump_to_cell(
+    loader: &impl Loader,
+    cell: &str,
+    pad: Option<&str>,
+    auto_correct: bool,
+    client_only: bool,
+) -> Result<bool, BridgeError> {
+    if cell.trim().is_empty() || !wait_until_ready(loader).await? {
+        return Ok(false);
+    }
+    let cells = if auto_correct {
+        world::cells(loader)?
+    } else {
+        Vec::new()
+    };
+    let cell = known_cell(&cells, cell, true).unwrap_or(cell);
+    move_and_correct(loader, cell, pad, auto_correct, client_only).await
+}
+
+async fn move_and_correct(
+    loader: &impl Loader,
+    cell: &str,
+    pad: Option<&str>,
+    auto_correct: bool,
+    client_only: bool,
+) -> Result<bool, BridgeError> {
     let pad = pad.unwrap_or(DEFAULT_PAD);
     let _moving = loader.moves().begin();
     if !move_to(loader, cell, pad, client_only).await? {
@@ -856,12 +873,7 @@ pub(crate) async fn equip_outfit(
     if !bridge::outfits::equip(loader, name, keep_colors)? {
         return Ok(false);
     }
-    let ids = Value::List(
-        items
-            .into_iter()
-            .map(|id| Value::Number(f64::from(id)))
-            .collect(),
-    );
+    let ids = quests::id_list(&items);
     let equipped = wait::until(
         changes,
         Some(OUTFIT_TIMEOUT),
@@ -924,7 +936,7 @@ mod tests {
         Event, Events, Value, from_json,
         tests::{as3_fixture, fixture},
     };
-    use crate::domain::testing::{FakeLoader, debug_logs, readiness};
+    use crate::domain::testing::{FakeLoader, debug_logs, readiness, text};
 
     fn player(hp: i32) -> (FakeLoader, Rc<RefCell<Vec<(f64, f64)>>>) {
         let walks = Rc::new(RefCell::new(Vec::new()));
@@ -999,10 +1011,6 @@ mod tests {
     fn traveller(place: Place) -> (FakeLoader, Rc<RefCell<Place>>) {
         let place = Rc::new(RefCell::new(place));
         let state = place.clone();
-        let text = |value: &Value| match value {
-            Value::String(text) => text.clone(),
-            other => panic!("expected text, got {other:?}"),
-        };
         let loader = FakeLoader::new(move |callback, args| {
             let mut place = state.borrow_mut();
             Ok(match callback {

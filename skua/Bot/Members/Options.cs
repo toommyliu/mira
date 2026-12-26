@@ -28,6 +28,8 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
 
     private readonly Dictionary<string, object?> values = [];
     private readonly ConcurrentDictionary<string, Patch> before = new();
+    private readonly Lock renderingChange = new();
+    private bool scriptSetMinimal;
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
 
@@ -129,7 +131,21 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
     public bool LagKiller
     {
         get => Get<bool>();
-        set => Set(value, new Patch.SettingsUpdate { Rendering = value ? RenderingMode.InterfaceOnly : RenderingMode.Full });
+        set
+        {
+            lock (renderingChange)
+            {
+                Set(value);
+                var current = Json.Text(game.Send(Request.SettingsGet())?["rendering"]);
+                if (current == "minimal" && !scriptSetMinimal)
+                    return;
+                var rendering = !value ? RenderingMode.Full
+                    : CoreBotOptions.AntiLagRendersMinimal(paths.Static<string>("loginInfo.strUsername")) ? RenderingMode.Minimal
+                    : RenderingMode.InterfaceOnly;
+                game.Send(new Patch.SettingsUpdate { Rendering = rendering, Temporary = true });
+                scriptSetMinimal = rendering == RenderingMode.Minimal;
+            }
+        }
     }
     public int LoadTimeout { get => Get<int>(); set => Set(value); }
     public string? ReloginServer
@@ -147,11 +163,7 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
     public bool RestPackets { get => Get<bool>(); set => Set(value); }
     public bool SafeRelogin { get => Get<bool>(); set => Set(value); }
     public bool SafeTimings { get => Get<bool>(); set => Set(value); }
-    public int SetFPS
-    {
-        get => Get<int>();
-        set => Set(value, new Patch.SettingsUpdate { FrameRate = value });
-    }
+    public int SetFPS { get => Get<int>(); set => Set(value); }
     public bool ShowFPS
     {
         get => paths.Get<bool>(GamePaths[nameof(ShowFPS)]);
@@ -217,8 +229,6 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
             if (!before.ContainsKey(name))
             {
                 var original = game.Send(patch is Patch.AutoReloginUpdate ? Request.AutoReloginGet() : Request.SettingsGet());
-                if (name == nameof(LagKiller) && Json.Text(original?["rendering"]) == "minimal")
-                    return;
                 before.TryAdd(name, patch.Before(original));
             }
             game.Send(patch);

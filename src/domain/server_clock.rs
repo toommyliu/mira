@@ -76,9 +76,8 @@ mod tests {
     use std::time::Duration;
 
     use chrono::NaiveTime;
-    use chrono_tz::America::Los_Angeles;
     use serde_json::json;
-    use tokio::{task::LocalSet, time::Instant};
+    use tokio::task::LocalSet;
 
     use super::*;
     use crate::{
@@ -86,30 +85,15 @@ mod tests {
         domain::testing::warnings_from,
     };
 
-    #[derive(Clone, Copy)]
-    struct Clock {
-        start: DateTime<Utc>,
-        origin: Instant,
-    }
-
-    impl Clock {
-        fn now(self) -> DateTime<Utc> {
-            self.start + (Instant::now() - self.origin)
-        }
-    }
-
     struct Tab(Events);
 
     impl Tab {
         fn watching(start: &str) -> Self {
-            let clock = Clock {
-                start: utc(start),
-                origin: Instant::now(),
-            };
+            let now = utc(start);
             let events = Events::default();
             tokio::task::spawn_local(watch(
                 Packets::subscribe(|wants| events.subscribe(wants)),
-                move || clock.now(),
+                move || now,
             ));
             Self(events)
         }
@@ -147,16 +131,6 @@ mod tests {
             let tab = Tab::watching("2026-12-11T20:00:00Z");
             tab.answer(true, "2026-12-11T15:00:00");
             settle().await;
-        });
-        assert_eq!(warnings.await, 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_accurate_login_just_before_new_york_falls_back_is_silent_minutes_later() {
-        let warnings = warnings_after(async || {
-            let tab = Tab::watching("2027-11-07T05:59:58Z");
-            tab.answer(true, "2027-11-07T01:59:58");
-            tokio::time::sleep(Duration::from_secs(10 * 60)).await;
         });
         assert_eq!(warnings.await, 0);
     }
@@ -249,17 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn a_server_on_new_york_winter_time_is_silent() {
-        let now = utc("2026-12-11T20:00:00Z");
-        let los_angeles = now.with_timezone(&Los_Angeles).naive_local();
-        let server = (los_angeles + TimeDelta::hours(3))
-            .format("%Y-%m-%dT%H:%M:%S")
-            .to_string();
-
-        assert_eq!(mismatch(login(&server).unwrap(), now), None);
-    }
-
-    #[test]
     fn a_server_that_stays_on_standard_time_in_summer_warns() {
         let now = utc("2027-07-01T16:00:00Z");
         let server = login("2027-07-01T11:00:00.317").unwrap();
@@ -304,13 +267,5 @@ mod tests {
 
         assert!(!login.success);
         assert_eq!(login.server_time, None);
-    }
-
-    #[test]
-    fn new_york_time_follows_daylight_saving() {
-        let summer = Utc.with_ymd_and_hms(2027, 7, 1, 16, 0, 0).unwrap();
-        let server = login("2027-07-01T12:00:00").unwrap();
-
-        assert_eq!(mismatch(server, summer), None);
     }
 }

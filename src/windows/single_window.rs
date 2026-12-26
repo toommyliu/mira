@@ -45,6 +45,14 @@ pub(crate) fn when_open<V: 'static>(
     }
 }
 
+pub(super) fn keep_focus<V: 'static>(root: FocusHandle, window: &mut Window, cx: &mut Context<V>) {
+    cx.on_focus_lost(window, move |_, window, cx| {
+        let survivor = window.focus_lost_restore_target(cx);
+        window.focus(survivor.as_ref().unwrap_or(&root), cx);
+    })
+    .detach();
+}
+
 pub(crate) fn open<V: 'static + Render>(
     spec: Spec<V>,
     reuse: impl FnOnce(&mut V, &mut Window, &mut Context<V>),
@@ -86,15 +94,13 @@ pub(crate) fn open<V: 'static + Render>(
                 ..Default::default()
             };
             let window = cx.open_window(options, move |window, cx| {
+                super::native::anchor_content_during_resize(window, cx);
                 let view = build(window, cx);
                 let root = root(view.read(cx)).clone();
                 if window.focused(cx).is_none() {
                     window.focus(&root, cx);
                 }
-                view.update(cx, |_, cx| {
-                    cx.on_focus_lost(window, move |_, window, cx| window.focus(&root, cx))
-                        .detach();
-                });
+                view.update(cx, |_, cx| keep_focus(root, window, cx));
                 window.activate_window();
                 view
             });

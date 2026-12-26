@@ -27,6 +27,7 @@ use super::{
     client::CloseSession,
     file_panel,
     form::LABEL_WIDTH,
+    inputs_form::status_text,
     shown_tab::{self, Followed, ShownTab, TabBinding, TabTool, ToolTarget, watch_changes},
     single_window::Spec,
 };
@@ -851,8 +852,7 @@ impl LoaderGrabber {
             ) => (Some(name.clone()), Some(facts.clone())),
             (GrabSource::Quests, Some(snapshot)) => match snapshot.entries.len() {
                 0 => (None, None),
-                1 => (Some("1 quest".to_owned()), None),
-                count => (Some(format!("{count} quests")), None),
+                count => (Some(super::manager::plural(count, "quest")), None),
             },
             _ => (None, None),
         };
@@ -1694,17 +1694,13 @@ impl Render for LoaderGrabber {
         let header = self
             .header("Loader/grabber", window, cx)
             .children(self.status.as_ref().map(|outcome| {
-                div()
-                    .id("grab-status")
-                    .role(gpui::Role::Status)
-                    .aria_label(outcome.text.clone())
+                status_text("grab-status", outcome.text.clone())
                     .min_w_0()
                     .max_w(px(360.0))
                     .pr(layout.space(4.0))
                     .truncate()
                     .text_body(typography)
                     .text_color(outcome.color(&theme))
-                    .child(outcome.text.clone())
             }));
         let has_tab = self.shown.as_ref().is_some_and(ShownTab::available);
         let body = if has_tab {
@@ -1739,6 +1735,7 @@ impl Render for LoaderGrabber {
             .id("loader-grabber")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &CloseSession, window, _| window.remove_window()))
+            .on_action(cx.listener(Self::toggle_tab_menu))
             .when(has_tab, |root| {
                 root.on_action(Find::in_search(&self.search))
             })

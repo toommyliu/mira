@@ -83,11 +83,7 @@ fn skua_unread_queue_options_keep_the_draft_until_defaults_are_accepted(
         } else {
             count_options(&path)
         };
-        scripts.update(cx, |scripts, cx| {
-            scripts.skua_options.insert(path.clone(), options);
-            cx.notify();
-        });
-        cx.run_until_parked();
+        insert_options(&scripts, &path, options, cx);
     };
     let count = |cx: &mut gpui::VisualTestContext| {
         scripts.read_with(cx, |scripts, cx| {
@@ -148,25 +144,12 @@ fn reopening_the_queue_requires_accepting_defaults_for_an_incomplete_entry(
     cx.update(|window, cx| {
         scripts.update(cx, |scripts, cx| {
             assert!(scripts.queue(cx)[0].values.is_none());
-            *scripts = ScriptsWindow::new(
-                scripts.client.clone(),
-                temp.join("scripts"),
-                temp.join("types"),
-                ToolTarget::Selected,
-                window,
-                cx,
-            );
+            *scripts = scripts_for_client(scripts.client.clone(), &temp, window, cx);
             scripts.set_page(Page::Queue, cx);
         })
     });
     cx.run_until_parked();
-    scripts.update(cx, |scripts, cx| {
-        scripts
-            .skua_options
-            .insert(path.clone(), count_options(&path));
-        cx.notify();
-    });
-    cx.run_until_parked();
+    insert_options(&scripts, &path, count_options(&path), cx);
     assert!(!enabled("Start queue", cx));
     tab_to(&scripts, "Use defaults", cx);
     press_enter(cx);
@@ -201,7 +184,7 @@ fn empty_queue_values_distinguish_skua_defaults_from_scripts_with_no_inputs(
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
     let shown = tree(cx).to_string();
-    assert!(shown.contains("Loading options") && shown.contains("\"Defaults\""));
+    assert!(shown.contains("Loading inputs") && shown.contains("\"Defaults\""));
     for state in [
         QueueState::Underway(ScriptPhase::Running),
         QueueState::Ended {
@@ -216,7 +199,7 @@ fn empty_queue_values_distinguish_skua_defaults_from_scripts_with_no_inputs(
         });
         cx.run_until_parked();
         let shown = tree(cx).to_string();
-        assert!(shown.contains("No inputs") && !shown.contains("\"Defaults\""));
+        assert!(shown.contains("This script has no inputs") && !shown.contains("\"Defaults\""));
     }
     fs::remove_dir_all(temp).unwrap();
 }
@@ -252,7 +235,7 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
         assert!(!labels.clone().any(|row| row["label"] == "Items"));
         assert!(labels.any(|row| row["label"] == "Count" && row["value"] == "7"));
     };
-    assert!(tree(cx).to_string().contains("Loading options"));
+    assert!(tree(cx).to_string().contains("Loading inputs"));
     shows_count(cx);
     scripts.update(cx, |scripts, _| {
         scripts.skua_options.insert(
@@ -272,7 +255,7 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(!tree(cx).to_string().contains("Loading options"));
+        assert!(!tree(cx).to_string().contains("Loading inputs"));
         shows_count(cx);
     }
     page.update(cx, |page, cx| {

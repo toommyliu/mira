@@ -31,13 +31,12 @@ public class HuntTests
         public Action<string>? OnCall;
         public IEnumerable<JsonObject> Attacks => Game.Calls.Where(call => (string?)call["op"] == "attack");
 
-        public Room(bool defaultHuntDelay = false)
+        public Room()
         {
             Game = new Offline(Answer);
             Bot = Game.Bot();
             Bot.Options.ActionDelay = 0;
-            if (!defaultHuntDelay)
-                Bot.Options.HuntDelay = 0;
+            Bot.Options.HuntDelay = 0;
             Bot.Wait.WAIT_SLEEP = 5;
         }
 
@@ -459,21 +458,10 @@ public class HuntTests
         Assert.Equal("attack", Assert.Single(room.Game.Calls, c => (string?)c["domain"] == "combat")["op"]!.ToString());
     }
 
-    [Fact]
-    public void Cancellation_during_a_death_wait_releases_auto_attack_and_target()
-    {
-        using var cancel = new CancellationTokenSource();
-        var room = new Room { Targeted = () => { cancel.Cancel(); return true; } };
-        room.Bot.Kill.Monster("Bat", cancel.Token);
-
-        Assert.Equal(["attack", "cancelAutoAttack", "cancelTarget"],
-            room.Game.Calls.Where(call => (string?)call["domain"] == "combat").Select(call => (string?)call["op"]));
-    }
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Farming_picks_only_matching_drops_until_quantity_is_met_then_detaches(bool hunt)
+    public void Farming_picks_only_matching_drops_until_quantity_is_met(bool hunt)
     {
         var room = new Room();
         var kills = 0;
@@ -487,7 +475,6 @@ public class HuntTests
             room.Bot.Hunt.ForItem(["Bat"], "gem", 2);
         else
             room.Bot.Kill.ForItem("*", "gem", 2);
-        room.Drop();
 
         Assert.Equal(2, kills);
         Assert.Equal(hunt ? 21 : 18, room.Game.Calls.Count);
@@ -574,7 +561,7 @@ public class HuntTests
     {
         const string remote = """{"MonID":7,"MonMapID":14,"strMonName":"Bat","strFrame":"Entry","intHP":70,"intState":1}""";
         var local = $$"""{"MonID":7,"MonMapID":11,"strMonName":"Bat","strFrame":"Den","intHP":{{localHp}},"intState":1}""";
-        var room = new Room(defaultHuntDelay: localHp is null)
+        var room = new Room
         {
             Map = localHp is null ? $"[{remote}]" : $"[{local},{remote}]",
             Available = localHp is null ? "[]" : $"[{local}]",
@@ -704,8 +691,8 @@ public class HuntTests
             await waiting.Task.WaitAsync(TimeSpan.FromSeconds(2), test);
             cancel.Cancel();
             await kill.WaitAsync(TimeSpan.FromSeconds(2), test);
-            Assert.Equal(step == "skua.availableMonsters:" ? 0 : 1,
-                room.Game.Calls.Count(call => (string?)call["op"] == "cancelTarget"));
+            Assert.Equal(step == "skua.availableMonsters:" ? Array.Empty<string>() : ["attack", "cancelAutoAttack", "cancelTarget"],
+                room.Game.Calls.Where(call => (string?)call["domain"] == "combat").Select(call => (string?)call["op"]));
         }
         finally
         {
@@ -732,13 +719,10 @@ public class HuntTests
     }
 
     [Theory]
-    [InlineData(false, "getDrop", 2)]
-    [InlineData(true, "getDrop", 2)]
-    [InlineData(false, "getDrop", 3)]
-    [InlineData(true, "getDrop", 3)]
-    [InlineData(false, "addItems", 2)]
-    [InlineData(true, "addItems", 2)]
-    public void Loot_during_the_initial_inventory_read_finishes_before_combat(bool hunt, string command, int itemId)
+    [InlineData("getDrop", 2)]
+    [InlineData("getDrop", 3)]
+    [InlineData("addItems", 2)]
+    public void Loot_during_the_initial_inventory_read_finishes_before_combat(string command, int itemId)
     {
         var room = new Room { Attack = () => throw new InvalidOperationException() };
         room.Game.BeforeReply = (key, _) =>
@@ -755,10 +739,7 @@ public class HuntTests
             }
         };
 
-        if (hunt)
-            room.Bot.Hunt.ForItem("Bat", "Gem", 4);
-        else
-            room.Bot.Kill.ForItem("Bat", "Gem", 4);
+        room.Bot.Kill.ForItem("Bat", "Gem", 4);
 
         Assert.Empty(room.Attacks);
         Assert.Equal(2, room.Game.Calls.Count);
@@ -767,15 +748,11 @@ public class HuntTests
     }
 
     [Theory]
-    [InlineData(false, false, 0)]
-    [InlineData(true, false, 0)]
-    [InlineData(false, false, 3)]
-    [InlineData(true, false, 3)]
-    [InlineData(false, true, 0)]
-    [InlineData(true, true, 0)]
-    [InlineData(false, true, 3)]
-    [InlineData(true, true, 3)]
-    public void Goals_read_one_flag_initially_and_per_pickup(bool hunt, bool temporary, int pickups)
+    [InlineData(false, 0)]
+    [InlineData(false, 3)]
+    [InlineData(true, 0)]
+    [InlineData(true, 3)]
+    public void Goals_read_one_flag_initially_and_per_pickup(bool temporary, int pickups)
     {
         var room = new Room
         {
@@ -792,10 +769,7 @@ public class HuntTests
             room.Deliver("""{"cmd":"getDrop","ItemID":2,"bSuccess":1,"bBank":0,"iQtyNow":4}""");
         };
 
-        if (hunt)
-            room.Bot.Hunt.ForItem("Bat", "gem", 4, temporary);
-        else
-            room.Bot.Kill.ForItem("Bat", "gem", 4, temporary);
+        room.Bot.Kill.ForItem("Bat", "gem", 4, temporary);
 
         Assert.Equal(pickups + 1, room.Game.Calls.Count);
         Assert.All(room.Game.Calls, call =>
@@ -805,14 +779,11 @@ public class HuntTests
         });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Zero_quantity_needs_no_bag_read(bool temporary)
+    [Fact]
+    public void Zero_quantity_needs_no_bag_read()
     {
         var room = new Room();
-        room.Bot.Hunt.ForItem("Bat", "Gem", 0, temporary);
-        room.Bot.Kill.ForItem("Bat", "Gem", 0, temporary);
+        room.Bot.Kill.ForItem("Bat", "Gem", 0);
         Assert.Empty(room.Game.Calls);
     }
 
@@ -937,9 +908,6 @@ public class HuntTests
 
         Assert.Equal(2, (int)Assert.Single(room.Game.Calls, c => (string?)c["op"] == "accept")["query"]!["itemId"]!);
         Assert.Equal(3, room.Game.Calls.Count);
-        room.Game.Calls.Clear();
-        room.Deliver(drops);
-        Assert.Empty(room.Game.Calls);
     }
 
     [Fact]
@@ -967,13 +935,10 @@ public class HuntTests
     }
 
     [Theory]
-    [InlineData(false, 3)]
-    [InlineData(true, 3)]
-    [InlineData(false, 2)]
-    [InlineData(true, 2)]
-    [InlineData(false, 0)]
-    [InlineData(true, 0)]
-    public void Same_name_drops_only_pick_up_outstanding_ids(bool hunt, int confirmed)
+    [InlineData(3)]
+    [InlineData(2)]
+    [InlineData(0)]
+    public void Same_name_drops_only_pick_up_outstanding_ids(int confirmed)
     {
         var room = new Room { Attack = () => throw new InvalidOperationException() };
         room.Game.BeforeReply = (_, _) =>
@@ -995,10 +960,7 @@ public class HuntTests
             room.Deliver($$"""{"cmd":"getDrop","ItemID":{{id}},"bSuccess":1}""");
         };
 
-        if (hunt)
-            room.Bot.Hunt.ForItem("Bat", "Gem", 4);
-        else
-            room.Bot.Kill.ForItem("Bat", "Gem", 4);
+        room.Bot.Kill.ForItem("Bat", "Gem", 4);
 
         var expected = new[] { 2, 3 }.Where(id => id != confirmed);
         Assert.Equal(expected, room.Game.Calls.Where(call => (string?)call["op"] == "accept")

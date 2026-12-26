@@ -254,7 +254,7 @@ mod tests {
 
     use super::*;
     use crate::bridge::{Events, Value};
-    use testing::{FakeLoader, readiness};
+    use testing::FakeLoader;
 
     #[test]
     fn names_ignore_outer_whitespace_and_case_but_preserve_accents_and_spacing() {
@@ -400,73 +400,36 @@ mod tests {
             .await;
     }
 
-    #[derive(Clone, Copy)]
-    struct Facts {
-        logged_in: bool,
-        world_loaded: bool,
-        avatar_loaded: bool,
-    }
+    const LOGGED_OUT: f64 = 0.0;
+    const LOADING_AVATAR: f64 = 2.0;
+    const READY: f64 = 3.0;
 
-    const LOGGED_OUT: Facts = Facts {
-        logged_in: false,
-        world_loaded: true,
-        avatar_loaded: true,
-    };
-    const LOADING_AVATAR: Facts = Facts {
-        logged_in: true,
-        world_loaded: true,
-        avatar_loaded: false,
-    };
-    const READY: Facts = Facts {
-        logged_in: true,
-        world_loaded: true,
-        avatar_loaded: true,
-    };
-
-    fn game(facts: Rc<Cell<Facts>>) -> FakeLoader {
+    fn game(readiness: Rc<Cell<f64>>) -> FakeLoader {
         FakeLoader::new(move |callback, _| {
-            let facts = facts.get();
-            match callback {
-                "player.getReadiness" => Ok(readiness(
-                    facts.logged_in,
-                    facts.world_loaded,
-                    facts.avatar_loaded,
-                )),
-                other => panic!("unexpected call {other}"),
-            }
+            assert_eq!(callback, "player.getReadiness");
+            Ok(Value::Number(readiness.get()))
         })
     }
 
-    fn change_at(facts: &Rc<Cell<Facts>>, at: Duration, to: Facts) -> impl Future<Output = ()> {
-        let facts = facts.clone();
+    fn change_at(readiness: &Rc<Cell<f64>>, at: Duration, to: f64) -> impl Future<Output = ()> {
+        let readiness = readiness.clone();
         async move {
             sleep(at).await;
-            facts.set(to);
+            readiness.set(to);
         }
     }
 
     #[test]
     fn in_game_needs_a_login_and_a_world_and_ready_also_needs_the_avatar() {
-        for logged_in in [false, true] {
-            for world_loaded in [false, true] {
-                for avatar_loaded in [false, true] {
-                    let loader = game(Rc::new(Cell::new(Facts {
-                        logged_in,
-                        world_loaded,
-                        avatar_loaded,
-                    })));
-                    assert_eq!(
-                        auth::in_game(&loader),
-                        Ok(logged_in && world_loaded),
-                        "{logged_in} {world_loaded} {avatar_loaded}"
-                    );
-                    assert_eq!(
-                        ready(&loader),
-                        Ok(logged_in && world_loaded && avatar_loaded),
-                        "{logged_in} {world_loaded} {avatar_loaded}"
-                    );
-                }
-            }
+        for (readiness, in_game, avatar_ready) in [
+            (LOGGED_OUT, false, false),
+            (1.0, false, false),
+            (LOADING_AVATAR, true, false),
+            (READY, true, true),
+        ] {
+            let loader = game(Rc::new(Cell::new(readiness)));
+            assert_eq!(auth::in_game(&loader), Ok(in_game), "{readiness}");
+            assert_eq!(ready(&loader), Ok(avatar_ready), "{readiness}");
         }
     }
 

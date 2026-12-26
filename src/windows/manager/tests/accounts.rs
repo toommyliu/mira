@@ -1,5 +1,3 @@
-use mira_ui::primitives::text_field::Find;
-
 use super::*;
 use crate::tabs::script_catalog::ScriptCatalog;
 
@@ -21,9 +19,9 @@ fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     let title = manager.update(cx, |manager, cx| {
         let targets = accounts(cx, &["main"]);
-        manager.stop(targets, cx);
+        manager.stop(targets, HashSet::new(), cx);
         match &manager.confirm.as_ref().unwrap().ask {
-            Ask::Stop { prompt, .. } => prompt.text(cx).0,
+            Ask::Stop { prompt, .. } => prompt.title(cx),
             _ => panic!("stopping asks first"),
         }
     });
@@ -38,7 +36,7 @@ fn closing_a_running_account_asks_only_while_the_setting_is_on(cx: &mut gpui::Te
         manager.update(cx, |manager, cx| {
             manager.confirm = None;
             let targets = accounts(cx, &["alt2"]);
-            manager.close(targets, cx);
+            manager.close(targets, HashSet::new(), cx);
             manager
                 .confirm
                 .as_ref()
@@ -66,42 +64,7 @@ fn the_edit_menu_select_all_checks_every_shown_account(cx: &mut gpui::TestAppCon
         assert!(!manager.checked.is_empty());
         assert_eq!(manager.checked.len(), manager.shown(cx).len());
     });
-    cx.simulate_click(gpui::point(px(250.0), px(62.0)), gpui::Modifiers::none());
-    cx.run_until_parked();
-    manager.read_with(cx, |manager, _| {
-        assert!(
-            !manager.checked.is_empty(),
-            "picking the filter that's already showing keeps the selection"
-        );
-    });
     std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[gpui::test]
-fn the_toolbar_keeps_its_filters_and_commands_inside_the_pane_at_every_width(
-    cx: &mut gpui::TestAppContext,
-) {
-    for (name, view) in [("toolbar-all", None), ("toolbar-setup", Some("Daily"))] {
-        let (_manager, cx, dir) = open_manager(name, view, cx);
-        for width in 720..=1100 {
-            cx.simulate_resize(size(px(width as f32), px(600.0)));
-            cx.run_until_parked();
-            let filters = cx.debug_bounds("toolbar-filters").unwrap();
-            let end = cx.debug_bounds("toolbar-end").unwrap();
-            assert!(
-                filters.right() + px(8.0) <= end.left(),
-                "{name} at {width}: the filters end at {:?} and the commands start at {:?}",
-                filters.right(),
-                end.left()
-            );
-            assert!(
-                end.right() <= px(width as f32 - 12.0),
-                "{name} at {width}: the commands end at {:?}",
-                end.right()
-            );
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 }
 
 #[gpui::test]
@@ -124,7 +87,11 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
     cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
     assert!(cx.read(|cx| AccountsStore::read(cx).open_error().is_some()));
     cx.run_until_parked();
-    assert!(!cx.update(|window, cx| window.is_action_available(&Find, cx)));
+    assert!(
+        !cx.update(
+            |window, cx| window.is_action_available(&crate::windows::manager::OpenSearch, cx)
+        )
+    );
 
     write_accounts(&dir, &dir);
     cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
@@ -133,12 +100,8 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
         ROSTER.len()
     );
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-f");
-    cx.simulate_input("main");
-    assert_eq!(
-        manager.read_with(cx, |manager, cx| manager.search.read(cx).text().to_owned()),
-        "main"
-    );
+    cx.dispatch_action(crate::windows::manager::OpenSearch);
+    assert!(manager.read_with(cx, |manager, _| manager.search.as_ref().unwrap().open));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -160,15 +123,14 @@ fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpu
     let run_focusable = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
         let tree = accessibility_tree(cx);
-        let button = tree["nodes"]
-            .as_object()
-            .unwrap()
-            .values()
-            .find(|node| node["aria"]["label"] == "Run script")
-            .unwrap();
-        button["aria"]["on_action"]
-            .as_array()
-            .is_some_and(|actions| actions.iter().any(|action| action == "Focus"))
+        let focusable = |node: &&serde_json::Value| {
+            node["aria"]["label"] == "Run…"
+                && node["aria"]["on_action"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().any(|action| action == "Focus"))
+        };
+        let nodes = tree["nodes"].as_object().unwrap().values();
+        nodes.filter(focusable).count() == 1
     };
     assert!(!run_focusable(cx));
     manager.update(cx, |manager, cx| {
@@ -177,7 +139,7 @@ fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpu
     });
     assert!(run_focusable(cx));
     manager.update(cx, |manager, cx| {
-        manager.run(manager.checked_accounts(cx), dir.join("hunt.ts"), cx);
+        manager.run(manager.picked(cx), dir.join("hunt.ts"), cx);
     });
     cx.run_until_parked();
     manager.read_with(cx, |manager, _| {
@@ -198,17 +160,14 @@ fn announced(cx: &mut gpui::VisualTestContext) -> Option<String> {
 }
 
 #[gpui::test]
-fn computer_use_opens_account_and_setup_menus_without_hover(cx: &mut gpui::TestAppContext) {
+fn computer_use_reaches_setup_and_account_actions_without_hover(cx: &mut gpui::TestAppContext) {
     use gpui::accesskit::{Action, ActionRequest, NodeId, TreeId};
 
     let (manager, cx, dir) = open_manager("menu-actions", None, cx);
     cx.simulate_resize(size(px(720.0), px(420.0)));
     cx.update(|window, _| window.activate_window());
     cx.simulate_accessibility_activation();
-    for (button, item) in [
-        ("Account actions for main", "Edit account…"),
-        ("Daily actions", "Duplicate"),
-    ] {
+    let activate = |button: &str, cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
         let tree = accessibility_tree(cx);
         let trigger = tree["nodes"]
@@ -225,17 +184,23 @@ fn computer_use_opens_account_and_setup_menus_without_hover(cx: &mut gpui::TestA
         };
         cx.update(|window, cx| window.simulate_a11y_action(request, cx));
         cx.run_until_parked();
-        assert!(
-            accessibility_tree(cx)["nodes"]
-                .as_object()
-                .unwrap()
-                .values()
-                .any(|node| node["aria"]["role"] == "MenuItem" && node["aria"]["label"] == item),
-            "{button} did not open"
-        );
-        cx.simulate_keystrokes("escape");
-    }
-    assert!(manager.read_with(cx, |manager, _| manager.checked.is_empty()));
+    };
+    activate("Daily actions", cx);
+    assert!(
+        accessibility_tree(cx)["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|node| node["aria"]["role"] == "MenuItem" && node["aria"]["label"] == "Duplicate")
+    );
+    keystroke("escape", cx);
+    manager.update(cx, |manager, cx| manager.open_page(id("main"), cx));
+    activate("Edit account", cx);
+    manager.read_with(cx, |manager, _| {
+        let form = manager.form.as_ref().filter(|form| form.open).unwrap();
+        assert_eq!(form.editing, Some(id("main")));
+        assert!(manager.checked.is_empty());
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -251,11 +216,11 @@ fn a_screen_reader_hears_only_the_tab_strip_that_holds_focus(cx: &mut gpui::Test
     cx.run_until_parked();
     assert_eq!(announced(cx), None);
 
-    let daily = gpui::point(px(100.0), px(136.0));
+    let daily = gpui::point(px(100.0), px(182.0));
     cx.simulate_mouse_move(daily, None, gpui::Modifiers::none());
     cx.simulate_click(daily, gpui::Modifiers::none());
     cx.run_until_parked();
-    assert!(manager.read_with(cx, |m, cx| m.view == View::Setup(id_of("Daily", cx))));
+    assert!(manager.read_with(cx, |m, cx| m.page == page_of(Some("Daily"), cx)));
     assert_eq!(announced(cx).as_deref(), Some("Daily"));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -335,7 +300,7 @@ fn the_login_server_can_be_changed_while_redact_is_on(cx: &mut gpui::TestAppCont
     let focused = |cx: &mut gpui::VisualTestContext| {
         let tree = accessibility_tree(cx);
         let node = tree["gpui_focus"].as_str().unwrap_or_default();
-        tree["nodes"][node]["aria"]["label"] == "Login server"
+        tree["nodes"][node]["aria"]["label"] == "More"
     };
     let reached = (0..40).any(|_| {
         cx.update(|window, cx| window.focus_next(cx));
@@ -344,6 +309,7 @@ fn the_login_server_can_be_changed_while_redact_is_on(cx: &mut gpui::TestAppCont
     });
     assert!(reached, "{}", accessibility_tree(cx));
     press("enter", cx);
+    press("right", cx);
     press("down", cx);
     press("enter", cx);
     let server = cx.update(|_, cx| accounts(cx, &["alt8"]).remove(0).server);

@@ -187,7 +187,7 @@ impl Queue {
         self.waiting.iter().map(|job| (job.id, &*job.script))
     }
 
-    pub(super) fn requested(request: JobRequest) -> Self {
+    pub(crate) fn requested(request: JobRequest) -> Self {
         let mut queue = Self::default();
         queue.enqueue_request(request);
         queue
@@ -390,6 +390,7 @@ impl<R> JobState<R> {
 struct Ending {
     job: Job,
     outcome: Outcome,
+    took: Duration,
     at: Instant,
 }
 
@@ -612,7 +613,47 @@ impl ScriptPhase {
 pub(crate) struct ScriptSummary {
     pub(crate) entry: PathBuf,
     pub(crate) phase: ScriptPhase,
-    pub(crate) since: Option<Instant>,
+    since: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq)]
+pub(crate) enum ScriptTime {
+    Running(Instant),
+    Ended(Instant),
+}
+
+impl ScriptSummary {
+    pub(crate) fn new(
+        entry: impl Into<PathBuf>,
+        phase: ScriptPhase,
+        since: Option<Instant>,
+    ) -> Self {
+        Self {
+            entry: entry.into(),
+            phase,
+            since,
+        }
+    }
+
+    pub(crate) fn ended_by(self, now: Instant) -> Self {
+        Self {
+            since: self.since.or(Some(now)),
+            ..self
+        }
+    }
+
+    pub(crate) fn time(&self) -> Option<ScriptTime> {
+        match self.phase {
+            ScriptPhase::Running | ScriptPhase::Stopping => self.since.map(ScriptTime::Running),
+            ScriptPhase::Finished | ScriptPhase::Stopped | ScriptPhase::Failed(_) => {
+                self.since.map(ScriptTime::Ended)
+            }
+            ScriptPhase::Loaded
+            | ScriptPhase::Queued
+            | ScriptPhase::Held
+            | ScriptPhase::NeedsInput => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -665,24 +706,25 @@ impl ScriptStatus {
         phase: ScriptPhase,
         since: Option<Instant>,
     ) -> Self {
+        Self::of(ScriptSummary::new(entry, phase, since))
+    }
+
+    pub(crate) fn of(shown: ScriptSummary) -> Self {
+        let phase = &shown.phase;
         let run = matches!(phase, ScriptPhase::Running | ScriptPhase::NeedsInput);
-        let stopping = phase == ScriptPhase::Stopping;
+        let stopping = *phase == ScriptPhase::Stopping;
         let waits = matches!(phase, ScriptPhase::Queued | ScriptPhase::Held);
-        let busy = run || stopping || phase == ScriptPhase::Held;
+        let busy = run || stopping || *phase == ScriptPhase::Held;
         Self {
             running: run || stopping,
             engaged: run,
-            keeps: run || phase == ScriptPhase::Held,
+            keeps: run || *phase == ScriptPhase::Held,
             live: run || stopping,
-            asks: phase == ScriptPhase::NeedsInput,
+            asks: *phase == ScriptPhase::NeedsInput,
             can_run: !busy,
             can_retry: phase.failure().is_some(),
             can_stop: run || waits,
-            shown: Some(ScriptSummary {
-                entry: entry.into(),
-                phase,
-                since,
-            }),
+            shown: Some(shown),
             ..Self::default()
         }
     }
@@ -784,6 +826,10 @@ impl<R> Jobs<R> {
                 tab,
                 &mut effects,
             ),
+            JobEvent::Replace(launch) if self.asks_for(&launch.entry) => {
+                effects.push(Effect::Unask);
+                self.run_with(launch, tab, &mut effects);
+            }
             JobEvent::Replace(launch) => {
                 self.load(launch.entry, OnLoad::Run(launch.inputs), tab, &mut effects)
             }
@@ -1130,11 +1176,15 @@ impl<R> Jobs<R> {
             ),
             Some(JobState::Ended(ending)) => {
                 let ended = ending.shown();
-                let walking = self.leaving.is_some().then(|| ScriptSummary {
-                    phase: ScriptPhase::Stopping,
-                    ..ended.clone()
-                });
-                (Some(walking.unwrap_or_else(|| ended.clone())), Some(ended))
+                let shown = match &self.leaving {
+                    Some(leaving) => ScriptSummary {
+                        phase: ScriptPhase::Stopping,
+                        since: leaving.script.as_ref().map(|_| ending.at - ending.took),
+                        ..ended.clone()
+                    },
+                    None => ended.clone(),
+                };
+                (Some(shown), Some(ended))
             }
         };
         let busy = self.busy();
@@ -1400,6 +1450,17 @@ impl<R> Jobs<R> {
         self.start(job, character, None, tab, effects);
     }
 
+    fn asks_for(&self, script: &Path) -> bool {
+        matches!(
+            &self.current,
+            Some(JobState::Starting {
+                job,
+                step: StartStep::Asking { .. },
+                ..
+            }) if job.script == script
+        )
+    }
+
     fn unasked(&mut self, script: &Path) {
         match self.current.take() {
             Some(JobState::Starting {
@@ -1628,7 +1689,8 @@ impl<R> Jobs<R> {
             script: job.script.clone(),
             outcome: outcome.clone(),
         });
-        self.queue.finish(&job, &outcome, took.unwrap_or_default());
+        let took = took.unwrap_or_default();
+        self.queue.finish(&job, &outcome, took);
         if let Outcome::Exited { logout, close_tab } = outcome
             && (logout || close_tab)
         {
@@ -1637,6 +1699,7 @@ impl<R> Jobs<R> {
         self.current = Some(JobState::Ended(Ending {
             job,
             outcome,
+            took,
             at: tab.now,
         }));
     }
@@ -1827,11 +1890,15 @@ impl<R> Jobs<R> {
         }
     }
 
-    pub(crate) fn asking(&self, id: QueuedJobId) -> bool {
-        matches!(
-            &self.current,
-            Some(JobState::Starting { job, step: StartStep::Asking { .. }, .. }) if job.id == id
-        )
+    pub(crate) fn input_job(&self) -> Option<QueuedJobId> {
+        match &self.current {
+            Some(JobState::Starting {
+                job,
+                step: StartStep::Asking { .. },
+                ..
+            }) => Some(job.id),
+            _ => None,
+        }
     }
 
     pub(crate) fn entries(&self) -> Vec<QueuedJob> {

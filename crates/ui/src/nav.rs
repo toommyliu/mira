@@ -26,7 +26,7 @@ pub fn set_scroll_root(handle: &ScrollHandle, window: &Window, cx: &mut App) {
         .insert(window.window_handle().window_id(), handle.clone());
 }
 
-pub(crate) fn request_reveal(cx: &mut App) {
+pub fn request_reveal(cx: &mut App) {
     cx.default_global::<Reveal>().pending = true;
 }
 
@@ -76,7 +76,7 @@ pub fn keyboard_input(window: &Window, cx: &App) -> bool {
         .is_some_and(|windows| windows.0.contains(&window.window_handle().window_id()))
 }
 
-pub(crate) fn in_modal(window: &Window) -> bool {
+pub fn in_modal(window: &Window) -> bool {
     window
         .context_stack()
         .iter()

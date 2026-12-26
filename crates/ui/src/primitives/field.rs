@@ -3,7 +3,7 @@ use gpui::{
     Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 
-use crate::{ActiveTheme as _, h_flex};
+use crate::{ActiveTheme as _, StyledExt as _, h_flex};
 
 #[derive(IntoElement)]
 pub struct Field {
@@ -70,10 +70,16 @@ impl RenderOnce for Field {
         let label = h_flex()
             .justify_between()
             .gap(layout.space(2.0))
-            .text_size(typography.body)
-            .line_height(typography.body_line)
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.foreground)
+            .map(|label| {
+                if self.inline {
+                    label.text_body(typography).text_color(theme.foreground)
+                } else {
+                    label
+                        .text_caption(typography)
+                        .text_color(theme.muted_foreground)
+                }
+            })
             .child(
                 div()
                     .flex_1()
@@ -88,7 +94,7 @@ impl RenderOnce for Field {
             .flex()
             .flex_col()
             .gap(layout.space(0.5))
-            .child(div().flex().flex_col().gap(layout.space(2.0)).map(|field| {
+            .child(div().flex().flex_col().gap(layout.space(1.0)).map(|field| {
                 if self.inline {
                     field.child(
                         h_flex()

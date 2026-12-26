@@ -1,6 +1,6 @@
 use mira_ui::StyledExt as _;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -23,7 +23,6 @@ mod edge_pills;
 mod sidebar;
 mod tab_row;
 
-pub(super) use self::tab_row::state as tab_state;
 use self::{
     carry::{Carrying, Peek, Visit, held_tabs},
     edge_pills::EdgePills,
@@ -33,6 +32,7 @@ use self::{
 use super::{
     PlayerView, TabRequest, Tool, ToolTarget, clock,
     file_panel::{self, Pick},
+    glance::Glance,
     script::DialogArea,
     shortcuts::keys_for,
 };
@@ -57,7 +57,7 @@ use crate::{
         access::PendingRuns,
         jobs::Queue,
         launches::{self, Attention},
-        presence::{Home, PlayerIdentified, Standing, TabSummaryChanged},
+        presence::{Home, PlayerIdentified, Presence, Standing, TabSummaryChanged},
         registry::{
             GameTab, TabPlayer, TabRegistry, TabResources, TabWindow, TabsChanged, WindowEffect,
             WindowTabs,
@@ -79,7 +79,8 @@ actions!(
         NextSession,
         PreviousSession,
         ToggleSidebar,
-        ToggleGrid
+        ToggleGrid,
+        ToggleTabMenu
     ]
 );
 
@@ -93,7 +94,7 @@ const SHORTCUT_HINT_DELAY: Duration = Duration::from_millis(400);
 const EXPANSION_TIMEOUT: Duration = Duration::from_millis(80);
 const STATUS_LINGER: Duration = Duration::from_millis(1500);
 const STATUS_PADDING: Pixels = px(16.0);
-const TAB_MENU_WIDTH: Pixels = px(304.0);
+pub(super) const TAB_MENU_WIDTH: Pixels = px(304.0);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     super::script_dialog::bind_keys(cx);
@@ -140,6 +141,7 @@ pub struct Client {
     numbered: usize,
     focus: FocusHandle,
     tab_scroll: ScrollHandle,
+    toggle_tab_menu: bool,
     shortcut_hints: bool,
     shortcut_hint_delay: Option<Task<()>>,
     status: Option<Status>,
@@ -167,26 +169,30 @@ enum CloseTarget {
     },
 }
 
+pub(super) fn games_close(tabs: usize, running: usize) -> SharedString {
+    match (tabs, running) {
+        (1, _) => "The game closes and its script stops.".into(),
+        (_, 1) => "The games close and 1 running script stops.".into(),
+        _ => format!("The games close and {running} running scripts stop.").into(),
+    }
+}
+
 impl Closing {
     fn tab(view: EntityId) -> Self {
         Self {
             open: true,
             target: CloseTarget::Tabs {
                 views: vec![view],
-                description: "A script is still running. Closing this tab will stop it and log out of the game.".into(),
+                description: games_close(1, 1),
             },
         }
     }
 
     fn tabs(views: Vec<EntityId>, running: usize) -> Self {
-        let scripts = if running == 1 { "script" } else { "scripts" };
         Self {
             open: true,
             target: CloseTarget::Tabs {
-                description: format!(
-                    "This stops {running} running {scripts} and logs out all accounts in these tabs."
-                )
-                .into(),
+                description: games_close(views.len(), running),
                 views,
             },
         }
@@ -457,6 +463,13 @@ impl TabWindow for Client {
         }
     }
 
+    fn show_account(&mut self, account: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.session_of(account, cx) {
+            self.select(index, window, cx);
+            window.activate_window();
+        }
+    }
+
     fn show_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_layout(Layout::Grid, window, cx);
     }
@@ -478,6 +491,7 @@ impl TabWindow for Client {
             .update(cx, |_, window, cx| match effect {
                 WindowEffect::Title(home) => {
                     window.set_window_title(&super::redacted::home(&home, cx));
+                    cx.notify();
                 }
                 WindowEffect::Activate => window.activate_window(),
                 WindowEffect::Close => window.remove_window(),
@@ -541,6 +555,7 @@ impl Client {
     ) -> Task<anyhow::Result<WindowHandle<Self>>> {
         cx.open_window(options, move |window, cx| {
             settings::follow_system(window);
+            super::native::anchor_content_during_resize(window, cx);
             let view =
                 Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
             let weak = view.downgrade();
@@ -600,6 +615,7 @@ impl Client {
                 numbered: 0,
                 focus: cx.focus_handle(),
                 tab_scroll: ScrollHandle::new(),
+                toggle_tab_menu: false,
                 shortcut_hints: false,
                 shortcut_hint_delay: None,
                 status: None,
@@ -705,6 +721,7 @@ impl Client {
                 numbered: 0,
                 focus: cx.focus_handle(),
                 tab_scroll: ScrollHandle::new(),
+                toggle_tab_menu: false,
                 shortcut_hints: false,
                 shortcut_hint_delay: None,
                 status: None,
@@ -876,23 +893,20 @@ impl Client {
             .collect()
     }
 
+    pub(super) fn tab_choices(
+        &self,
+        target: ToolTarget,
+        choose: impl Fn(ToolTarget, &mut App) + Clone + 'static,
+        cx: &App,
+    ) -> Vec<MenuItem> {
+        tab_choices(&self.rows(cx), self.active, target, choose, cx.theme())
+    }
+
     pub(super) fn views(&self) -> Vec<Entity<PlayerView>> {
         self.sessions
             .iter()
             .map(|session| session.view.clone())
             .collect()
-    }
-
-    pub(crate) fn show_account(
-        &mut self,
-        account: &AccountId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(index) = self.session_of(account, cx) {
-            self.select(index, window, cx);
-            window.activate_window();
-        }
     }
 
     fn asking(&self) -> bool {
@@ -1083,6 +1097,7 @@ impl Client {
                 .description(description)
                 .action(
                     Button::new("close-session-cancel", "Cancel")
+                        .variant(Variant::Ghost)
                         .on_click(cx.listener(|this, _, _, cx| this.dismiss_close(cx))),
                 )
                 .action(
@@ -1414,21 +1429,17 @@ impl Client {
         }
     }
 
-    fn waits_to_log_in(&self, session: &GameTab<PlayerView>, cx: &App) -> bool {
+    fn tab_presence(&self, session: &GameTab<PlayerView>, cx: &App) -> Presence {
         let queue = &self.group.launches.queue;
-        !queue.is_empty()
+        let queued = !queue.is_empty()
             && session
                 .account(cx)
-                .is_some_and(|account| queue.position(&account).is_some())
-            && !session.view.read(cx).summary(cx).asking()
+                .is_some_and(|account| queue.position(&account).is_some());
+        session.view.read(cx).summary(cx).into_presence(queued)
     }
 
     fn standing(&self, session: &GameTab<PlayerView>, cx: &App) -> Standing {
-        if self.waits_to_log_in(session, cx) {
-            Standing::Starting
-        } else {
-            session.view.read(cx).summary(cx).standing()
-        }
+        self.tab_presence(session, cx).standing()
     }
 
     fn rows(&self, cx: &App) -> Rc<[TabRow]> {
@@ -1440,16 +1451,15 @@ impl Client {
 
     fn row(&self, index: usize, now: Instant, cx: &App) -> TabRow {
         let session = &self.sessions[index];
-        let glance = session.view.read(cx).glance(now, cx);
+        let view = session.view.read(cx);
+        let dialog = view.dialog_queue().read(cx).active();
+        let question = dialog.as_ref().map(|dialog| dialog.request.message());
+        let presence = super::redacted::presence(self.tab_presence(session, cx), cx);
         TabRow {
             number: session.number,
             view: session.view.entity_id(),
-            title: super::redacted::tab(session.view.read(cx), cx),
-            glance: if self.waits_to_log_in(session, cx) {
-                glance.waiting_to_log_in()
-            } else {
-                glance
-            },
+            title: super::redacted::tab(view, cx),
+            glance: Glance::of(&presence, question, now),
             unseen: session.unseen,
             hint: self
                 .shortcut_hints
@@ -1579,8 +1589,10 @@ impl Client {
                     .child(drag_area().flex_1())
                     .child(
                         bar_icon_button("new-session", Icon::Plus, "New tab")
+                            .when_some(keys_for(&NewSession, cx), Button::shortcut)
                             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
-                    ),
+                    )
+                    .when(self.sidebar.open, |row| row.child(self.grid_toggle(cx))),
             )
             .child(list)
             .child(drag_area().flex_1())
@@ -1598,7 +1610,7 @@ impl Client {
     }
 
     fn bar_start(
-        &self,
+        &mut self,
         tally: Option<Tally>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1617,11 +1629,10 @@ impl Client {
                     .right(px(-1.0))
                     .opacity(crate::windows::updates::arrival(window, cx))
             });
-        let mut toggle = bar_icon_button("sidebar-toggle", glyph, label)
+        let toggle = bar_icon_button("sidebar-toggle", glyph, label)
+            .when_some(keys_for(&ToggleSidebar, cx), Button::shortcut)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
-        if dot.is_some() {
-            toggle = toggle.tooltip("Show sidebar · an update is available");
-        }
+        let toggle_menu = std::mem::take(&mut self.toggle_tab_menu);
         h_flex()
             .absolute()
             .left(traffic_lights_inset(window))
@@ -1630,7 +1641,7 @@ impl Client {
             .occlude()
             .child(div().relative().child(toggle).children(dot))
             .when(!self.sidebar.open, |row| {
-                let menu = self.tab_menu(tally, cx);
+                let menu = self.tab_menu(tally, cx).toggle(toggle_menu);
                 row.child(with_tally_dot(menu, tally, cx.theme()))
             })
     }
@@ -1638,9 +1649,10 @@ impl Client {
     fn tab_menu(&self, tally: Option<Tally>, cx: &mut Context<Self>) -> DropdownMenu {
         let client = cx.weak_entity();
         DropdownMenu::new("tab-menu")
-            .trigger(tab_menu_button(tally))
+            .trigger(tab_menu_button(tally, cx))
             .disabled(self.asking())
             .width(TAB_MENU_WIDTH)
+            .refreshes_every(clock::TICK)
             .items(move |_, cx| {
                 let Some(this) = client.upgrade() else {
                     return Vec::new();
@@ -1650,13 +1662,26 @@ impl Client {
             })
     }
 
-    fn toggle_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = match self.layout {
+    fn toggled_layout(&self) -> Layout {
+        match self.layout {
             Layout::Single => Layout::Grid,
             Layout::Grid if self.expanding.is_some() => Layout::Grid,
             Layout::Grid => Layout::Single,
+        }
+    }
+
+    fn toggle_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_layout(self.toggled_layout(), window, cx);
+    }
+
+    fn grid_toggle(&self, cx: &mut Context<Self>) -> Button {
+        let (label, glyph) = match self.toggled_layout() {
+            Layout::Grid => ("Grid view", Icon::LayoutGrid),
+            Layout::Single => ("Single view", Icon::Square),
         };
-        self.set_layout(next, window, cx);
+        bar_icon_button("grid", glyph, label)
+            .when_some(keys_for(&ToggleGrid, cx), Button::shortcut)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_grid(window, cx)))
     }
 
     fn grid(
@@ -1736,12 +1761,13 @@ fn with_tally_dot(menu: DropdownMenu, tally: Option<Tally>, theme: &Theme) -> gp
         .children(tally.map(|tally| tally.dot(theme).absolute().top(px(2.0)).right(px(2.0))))
 }
 
-fn tab_menu_button(tally: Option<Tally>) -> Button {
+fn tab_menu_button(tally: Option<Tally>, cx: &App) -> Button {
     let label = match tally {
         Some(tally) => format!("Tabs · {}", tally.says()).into(),
         None => SharedString::from("Tabs"),
     };
     bar_icon_button("tab-menu", Icon::GalleryVerticalEnd, label)
+        .when_some(keys_for(&ToggleTabMenu, cx), Button::shortcut)
 }
 
 fn tab_items(
@@ -1758,11 +1784,18 @@ fn tab_items(
             let select = on_client(client, move |client, window, cx| {
                 client.select(index, window, cx)
             });
-            let view = row.view;
-            let close = on_client(client, move |client, window, cx| {
-                client.request_close(vec![view], window, cx)
-            });
-            let item = row.item(theme, index == active, select, close);
+            let item = row.item(theme, index == active, select);
+            let item = if row.hint.is_some() {
+                item
+            } else {
+                let view = row.view;
+                item.dismiss(
+                    "Close tab",
+                    on_client(client, move |client, window, cx| {
+                        client.request_close(vec![view], window, cx)
+                    }),
+                )
+            };
             match keys_for(&SelectSession(index), cx) {
                 Some(keys) => item.key(keys),
                 None => item,
@@ -1779,6 +1812,68 @@ fn tab_items(
         cx,
     ));
     items
+}
+
+pub(super) fn numbered_title(title: &SharedString, index: usize) -> SharedString {
+    format!("{title} ({})", index + 1).into()
+}
+
+fn tab_choices(
+    rows: &[TabRow],
+    active: usize,
+    target: ToolTarget,
+    choose: impl Fn(ToolTarget, &mut App) + Clone + 'static,
+    theme: &Theme,
+) -> Vec<MenuItem> {
+    let choice = |target| {
+        let choose = choose.clone();
+        move |_: &mut Window, cx: &mut App| choose(target, cx)
+    };
+    let mut counts = HashMap::new();
+    for row in rows {
+        *counts.entry(&row.title).or_insert(0) += 1;
+    }
+    let numbered =
+        |index, row: &TabRow| (counts[&row.title] > 1).then(|| numbered_title(&row.title, index));
+    let following = target == ToolTarget::Selected;
+    let mut follow = MenuItem::radio(
+        "Follow selected tab",
+        following,
+        choice(ToolTarget::Selected),
+    )
+    .pinned();
+    if following {
+        follow = follow.lead_slot(Icon::Check);
+    }
+    if let Some(selected) = rows.get(active) {
+        let title = numbered(active, selected).unwrap_or_else(|| selected.title.clone());
+        let now = SharedString::from(format!("Now on {title}"));
+        follow = follow.description(now.clone()).detail(
+            div()
+                .truncate()
+                .text_caption(theme.typography)
+                .text_color(theme.muted_foreground)
+                .child(now),
+        );
+    }
+    [follow, MenuItem::separator().pinned()]
+        .into_iter()
+        .chain(rows.iter().enumerate().map(|(index, row)| {
+            let tab = ToolTarget::Pinned(row.view);
+            let item = if let Some(title) = numbered(index, row) {
+                TabRow {
+                    title,
+                    glance: row.glance.clone(),
+                    hint: row.hint.clone(),
+                    ..*row
+                }
+                .item(theme, target == tab, choice(tab))
+            } else {
+                row.item(theme, target == tab, choice(tab))
+            };
+            item.id(("tab", row.view))
+        }))
+        .collect()
 }
 
 fn on_client(
@@ -1801,13 +1896,15 @@ pub(super) fn reveal_tab(scroll: &ScrollHandle, index: usize, count: usize) {
     }
 }
 
-fn bar_icon_button(id: &'static str, glyph: Icon, label: impl Into<SharedString>) -> Button {
-    Button::icon(id, glyph, label)
-        .size(Size::Small)
-        .icon_size(px(14.0))
+pub(super) fn bar_icon_button(
+    id: &'static str,
+    glyph: Icon,
+    label: impl Into<SharedString>,
+) -> Button {
+    Button::icon(id, glyph, label).size(Size::Small)
 }
 
-fn traffic_lights_inset(window: &Window) -> Pixels {
+pub(super) fn traffic_lights_inset(window: &Window) -> Pixels {
     if window.is_fullscreen() {
         BAR_PADDING
     } else {
@@ -2065,6 +2162,14 @@ impl Client {
                     }
                 }
             }))
+            .when(!self.sidebar.open, |root| {
+                root.on_action(cx.listener(|this, _: &ToggleTabMenu, window, cx| {
+                    if !mira_ui::nav::in_modal(window) {
+                        this.toggle_tab_menu = true;
+                        cx.notify();
+                    }
+                }))
+            })
             .when(self.can_move_out(), |root| {
                 root.on_action(cx.listener(|this, _: &MoveToNewWindow, _, cx| this.move_out(cx)))
             })

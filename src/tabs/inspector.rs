@@ -48,6 +48,23 @@ pub(crate) fn read_for_tab(
     discovery: scripting::SkuaDiscovery,
     cx: &mut App,
 ) -> impl Future<Output = Option<Inspected>> + use<> {
+    read_until(async move { exit.wait().await }, script, discovery, cx)
+}
+
+pub(crate) fn read_for_remote(
+    script: PathBuf,
+    cx: &mut App,
+) -> impl Future<Output = Option<Inspected>> + use<> {
+    let discovery = scripting::SkuaDiscovery::Explicit;
+    read_until(stopping(cx), script, discovery, cx)
+}
+
+fn read_until<S: Future<Output = ()> + Send + 'static>(
+    stopped: S,
+    script: PathBuf,
+    discovery: scripting::SkuaDiscovery,
+    cx: &mut App,
+) -> impl Future<Output = Option<Inspected>> + use<S> {
     if !crate::packages::is_skua_script(&script) {
         return read_static(script, cx)
             .map(|read| Some((read, None)))
@@ -57,7 +74,7 @@ pub(crate) fn read_for_tab(
     let started = crate::worker::Worker::spawn("mira-skua-inputs", move || {
         let read = read_skua(&script, discovery, async {
             tokio::select! {
-                () = exit.wait() => (),
+                () = stopped => (),
                 () = send.closed() => (),
             }
         });
@@ -88,23 +105,28 @@ impl ScriptInspector {
     }
 }
 
+fn stopping(cx: &App) -> impl Future<Output = ()> + Send + use<> {
+    let stop = cx
+        .try_global::<TabRegistry>()
+        .map(|tabs| tabs.inspector.stopped.subscribe());
+    async move {
+        if let Some(mut stop) = stop {
+            let _ = stop.wait_for(|stopped| *stopped).await;
+        } else {
+            std::future::pending().await
+        }
+    }
+}
+
 pub(crate) fn read_for_start(script: PathBuf, cx: &App) -> Task<InputRead> {
     if !crate::packages::is_skua_script(&script) {
         return read_static(script, cx);
     }
-    let stop = cx
-        .try_global::<TabRegistry>()
-        .map(|tabs| tabs.inspector.stopped.subscribe());
+    let stopped = stopping(cx);
     cx.background_spawn(async move {
-        read_skua(&script, scripting::SkuaDiscovery::Explicit, async {
-            if let Some(mut stop) = stop {
-                let _ = stop.wait_for(|stopped| *stopped).await;
-            } else {
-                std::future::pending().await
-            }
-        })
-        .unwrap_or_else(|| skua_read(Err("The input check stopped unexpectedly.".into())))
-        .0
+        read_skua(&script, scripting::SkuaDiscovery::Explicit, stopped)
+            .unwrap_or_else(|| skua_read(Err("The input check stopped unexpectedly.".into())))
+            .0
     })
 }
 

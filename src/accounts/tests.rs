@@ -152,8 +152,9 @@ fn renaming_or_removing_an_account_updates_its_setups(cx: &mut gpui::TestAppCont
         install(&path, cx);
         let main = AccountsStore::save_account(None, draft("main"), cx).unwrap();
         let alt = AccountsStore::save_account(None, draft("alt1"), cx).unwrap();
-        AccountsStore::create_setup(vec![main.clone(), alt.clone()], Vec::new(), cx).unwrap();
-        AccountsStore::create_setup(vec![alt.clone()], Vec::new(), cx).unwrap();
+        let both = vec![main.clone(), alt.clone()];
+        AccountsStore::save_setup(None, "Daily", |setup| setup.members = both, cx).unwrap();
+        AccountsStore::save_setup(None, "Bosses", |setup| setup.add([alt.clone()]), cx).unwrap();
         AccountsStore::save_account(Some(&alt), draft("Alt-One"), cx).unwrap();
         AccountsStore::remove_account(&main, cx).unwrap();
     });
@@ -172,7 +173,7 @@ fn quitting_right_after_a_rename_still_saves_it_in_the_setups(cx: &mut gpui::Tes
     cx.update(|cx| {
         install(&path, cx);
         let alt = AccountsStore::save_account(None, draft("alt1"), cx).unwrap();
-        AccountsStore::create_setup(vec![alt.clone()], Vec::new(), cx).unwrap();
+        AccountsStore::save_setup(None, "Daily", |setup| setup.add([alt.clone()]), cx).unwrap();
         AccountsStore::save_account(Some(&alt), draft("alt2"), cx).unwrap();
     });
     cx.quit();
@@ -242,14 +243,14 @@ fn a_file_is_read_only_in_a_format_this_mira_knows() {
     };
     assert_eq!(parse(with_setups(bosses)).unwrap().setups().list().len(), 2);
     assert_eq!(
-        parse(with_setups(farm)).err().unwrap(),
-        "Bosses has the same id as another setup"
+        parse(with_setups(farm)).err(),
+        Some(Unparsed::Damaged(
+            "Bosses has the same id as another setup".into()
+        ))
     );
     assert_eq!(
-        parse(serde_json::json!({ "version": 3, "people": [] }))
-            .err()
-            .unwrap(),
-        "its version is 3, and this Mira reads version 2"
+        parse(serde_json::json!({ "version": 3, "people": [] })).err(),
+        Some(Unparsed::OtherVersion(3))
     );
     for plain in [
         serde_json::json!({ "accounts": [] }),
@@ -266,4 +267,71 @@ fn a_file_is_read_only_in_a_format_this_mira_knows() {
     ] {
         assert!(parse(refused.clone()).is_err(), "{refused}");
     }
+}
+
+#[gpui::test]
+fn setup_members_follow_the_account_list(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    let account = |name| serde_json::json!({ "name": name, "username": name, "password": "p" });
+    let ids = |names: &[&str]| -> Vec<_> { names.iter().map(|name| AccountId::of(name)).collect() };
+    let dailies = SetupId::numbered(1);
+    fs::write(
+        &path,
+        serde_json::json!({
+            "version": 2,
+            "accounts": (["main", "alt1", "alt2"].map(account)),
+            "setups": [{
+                "id": dailies,
+                "name": "Dailies",
+                "members": ["removed", "alt2", "Main"],
+                "queue": [],
+            }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let bosses = cx.update(|cx| {
+        install(&path, cx);
+        let members = |id, cx: &App| AccountsStore::read(cx).setup(id).unwrap().members.clone();
+        assert_eq!(members(dailies, cx), ids(&["main", "alt2", "removed"]));
+        AccountsStore::edit_setup(dailies, |setup| setup.add(ids(&["alt1"])), cx).unwrap();
+        assert_eq!(
+            members(dailies, cx),
+            ids(&["main", "alt1", "alt2", "removed"])
+        );
+        let both = ids(&["alt2", "main"]);
+        let (bosses, _) =
+            AccountsStore::save_setup(None, "Bosses", |setup| setup.members = both, cx).unwrap();
+        assert_eq!(members(bosses, cx), ids(&["main", "alt2"]));
+        bosses
+    });
+    cx.run_until_parked();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved["setups"][0]["members"],
+        serde_json::json!(["main", "alt1", "alt2", "removed"])
+    );
+    assert_eq!(saved["setups"][1]["id"], serde_json::json!(bosses));
+    assert_eq!(
+        saved["setups"][1]["members"],
+        serde_json::json!(["main", "alt2"])
+    );
+}
+
+#[test]
+fn a_file_that_cant_be_read_is_reported_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    fs::write(&path, "{ not json").unwrap();
+    assert_eq!(
+        Accounts::open(&path).err().unwrap(),
+        "accounts.json is damaged. Restore it from a backup, then try again."
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+    fs::write(&path, r#"{ "version": 3, "accounts": [] }"#).unwrap();
+    assert_eq!(
+        Accounts::open(&path).err().unwrap(),
+        "A newer Mira saved accounts.json. Update Mira to open your accounts."
+    );
 }

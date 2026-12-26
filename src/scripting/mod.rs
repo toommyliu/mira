@@ -60,9 +60,10 @@ pub(crate) use runtime::{Launch, Level, Limit, Outcome, Run, RunTerminal, Script
 #[cfg(test)]
 pub(crate) use skua::fake_runner as fake_skua_runner;
 pub(crate) use skua::{
-    Described as SkuaDescribed, Discovery as SkuaDiscovery, Halt as SkuaHalt, RuntimeFailure,
-    SourceScan as SkuaSourceScan, Sources as SkuaSources, describe as describe_skua,
-    drain_compiler, init as init_skua_runner, locate as locate_skua,
+    COMPILE_TIMEOUT as SKUA_COMPILE_TIMEOUT, Described as SkuaDescribed,
+    Discovery as SkuaDiscovery, Halt as SkuaHalt, RuntimeFailure, SourceScan as SkuaSourceScan,
+    Sources as SkuaSources, describe as describe_skua, drain_compiler, init as init_skua_runner,
+    locate as locate_skua,
 };
 pub(crate) use typings::{
     begin_package_link, install_types, link_importable, link_packages, link_types,

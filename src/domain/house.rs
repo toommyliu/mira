@@ -16,7 +16,3 @@ pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Ite
 pub(crate) fn quantity(loader: &impl Loader, query: &ItemQuery) -> Result<i32, BridgeError> {
     bridge::house::get_quantity(loader, query.selector())
 }
-
-pub(crate) fn available_slots(loader: &impl Loader) -> Result<i32, BridgeError> {
-    bridge::house::get_available_slots(loader)
-}

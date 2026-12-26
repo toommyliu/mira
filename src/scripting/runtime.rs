@@ -52,7 +52,8 @@ pub(crate) enum Limit {
     Memory,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Level {
     Debug,
     Info,
@@ -807,7 +808,7 @@ pub(super) fn finalize(outcome: Outcome, stopping: bool, log: &dyn Fn(Level, &st
     }
 }
 
-fn failed(message: String) -> Outcome {
+pub(super) fn failed(message: String) -> Outcome {
     Outcome::Failed {
         message,
         stack: None,

@@ -40,6 +40,20 @@ impl Fight {
         }
     }
 
+    async fn between_listeners() -> Self {
+        let fight = Self::new();
+        fight.listen(1, "counterAttackStart");
+        fight.warn();
+        fight.tab.turn();
+        fight.close(1).await;
+        fight
+    }
+
+    fn anti_counter(&self, on: bool) {
+        self.settings
+            .send_modify(|settings| settings.anti_counter = on);
+    }
+
     fn listen(&self, id: u64, kind: &str) {
         let request = serde_json::from_value(json!({
             "op": "subscribe", "id": id, "filter": {
@@ -107,15 +121,11 @@ async fn only_active_counters_share_a_subscription() {
     fight.listen(2, "counterAttackStop");
     fight.close(1).await;
     assert_eq!(fight.events.subscribers(), 1);
-    fight
-        .settings
-        .send_modify(|settings| settings.anti_counter = true);
+    fight.anti_counter(true);
     fight.tab.turn();
     fight.close(2).await;
     assert_eq!(fight.events.subscribers(), 1);
-    fight
-        .settings
-        .send_modify(|settings| settings.anti_counter = false);
+    fight.anti_counter(false);
     fight.tab.turn();
     assert_eq!(fight.events.subscribers(), 0);
 }
@@ -201,11 +211,7 @@ async fn a_queued_disconnect_precedes_expiry_and_neither_reaches_a_late_listener
 
 #[tokio::test(start_paused = true)]
 async fn death_ends_a_counter_between_script_listeners() {
-    let fight = Fight::new();
-    fight.listen(1, "counterAttackStart");
-    fight.warn();
-    fight.tab.turn();
-    fight.close(1).await;
+    let fight = Fight::between_listeners().await;
     fight.publish(json!({ "cmd": "ct", "m": { "2": { "intState": 0 } } }));
     fight.tab.turn();
     assert_eq!(fight.events.subscribers(), 0);
@@ -221,11 +227,7 @@ async fn death_ends_a_counter_between_script_listeners() {
 
 #[tokio::test(start_paused = true)]
 async fn warnings_queued_between_listeners_do_not_hide_the_next_start() {
-    let fight = Fight::new();
-    fight.listen(1, "counterAttackStart");
-    fight.warn();
-    fight.tab.turn();
-    fight.close(1).await;
+    let fight = Fight::between_listeners().await;
     fight.publish(json!({ "cmd": "ct", "m": { "2": { "intState": 0 } } }));
     fight.warn();
     fight.listen(2, "counterAttackStart");
@@ -239,19 +241,13 @@ async fn warnings_queued_between_listeners_do_not_hide_the_next_start() {
 
 #[tokio::test(start_paused = true)]
 async fn a_longer_aura_between_listeners_extends_only_the_live_counter() {
-    let fight = Fight::new();
-    fight.listen(1, "counterAttackStart");
-    fight.warn();
-    fight.tab.turn();
-    fight.close(1).await;
+    let fight = Fight::between_listeners().await;
     fight.counter_aura();
     fight.tab.turn();
     advance(Duration::from_secs(8)).await;
     fight.tab.turn();
     fight.listen(2, "counterAttackStop");
-    fight
-        .settings
-        .send_modify(|settings| settings.anti_counter = true);
+    fight.anti_counter(true);
     fight.tab.turn();
     assert!(fight.attacks.countering(MonMapId(2)));
     assert!(!fight.attacks.countering(MonMapId(3)));
@@ -265,20 +261,14 @@ async fn a_longer_aura_between_listeners_extends_only_the_live_counter() {
 
 #[tokio::test(start_paused = true)]
 async fn a_queued_aura_extends_only_the_live_counter_when_a_listener_returns() {
-    let fight = Fight::new();
-    fight.listen(1, "counterAttackStart");
-    fight.warn();
-    fight.tab.turn();
-    fight.close(1).await;
+    let fight = Fight::between_listeners().await;
     fight.counter_aura();
     fight.listen(2, "counterAttackStop");
     fight.tab.turn();
     advance(Duration::from_secs(8)).await;
     fight.tab.turn();
     assert!(futures::poll!(std::pin::pin!(next(&fight.feeds, 2))).is_pending());
-    fight
-        .settings
-        .send_modify(|settings| settings.anti_counter = true);
+    fight.anti_counter(true);
     fight.tab.turn();
     assert!(fight.attacks.countering(MonMapId(2)));
     assert!(!fight.attacks.countering(MonMapId(3)));
@@ -297,14 +287,10 @@ async fn a_counter_survives_the_gap_between_start_and_stop_waits() {
     fight.close(1).await;
     fight.publish(json!({ "cmd": "ct", "m": { "3": { "intState": 0 } } }));
     fight.tab.turn();
-    fight
-        .settings
-        .send_modify(|settings| settings.anti_counter = true);
+    fight.anti_counter(true);
     fight.tab.turn();
     assert!(fight.attacks.countering(MonMapId(2)));
-    fight
-        .settings
-        .send_modify(|settings| settings.anti_counter = false);
+    fight.anti_counter(false);
     fight.tab.turn();
     assert!(!fight.attacks.countering(MonMapId(2)));
     fight.listen(2, "counterAttackStop");

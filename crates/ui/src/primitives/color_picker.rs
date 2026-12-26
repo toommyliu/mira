@@ -260,9 +260,8 @@ impl RenderOnce for ColorPicker {
             (self.id.clone(), "swatch"),
             format!("{} picker", self.label),
         )
-        .variant(super::button::Variant::Ghost)
+        .variant(super::button::Variant::Bare)
         .size(Size::XSmall)
-        .swatch()
         .rounded_full()
         .w(SWATCH)
         .h(SWATCH)

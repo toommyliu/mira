@@ -95,7 +95,7 @@ pub(crate) async fn accept(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::rc::Rc;
 
     use serde_json::json;
 
@@ -113,34 +113,19 @@ mod tests {
         }
     }
 
-    fn drop_list(
-        requestable: Vec<(f64, &'static str)>,
-        replies: Vec<serde_json::Value>,
-    ) -> (FakeLoader, Rc<Events>) {
+    fn drop_list(requested: f64, mut replies: Vec<serde_json::Value>) -> (FakeLoader, Rc<Events>) {
         let events = Rc::new(Events::default());
-        let replies = Rc::new(RefCell::new(replies));
         let publisher = events.clone();
         let loader = FakeLoader::new(move |callback, args| {
-            let find = || {
-                let Value::Object(selector) = &args[0] else {
-                    panic!("{callback} needs a selector: {args:?}");
-                };
-                requestable.iter().find(|(id, name)| match selector.get("itemId") {
-                    Some(Value::Number(wanted)) => id == wanted,
-                    _ => matches!(selector.get("name"), Some(Value::String(wanted)) if wanted.eq_ignore_ascii_case(name)),
-                })
-            };
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "drops.accept" => match find() {
-                    Some((id, _)) => {
-                        for reply in replies.borrow_mut().drain(..) {
-                            publisher.publish(&packet(reply));
-                        }
-                        Value::Number(*id)
+                "drops.accept" => {
+                    assert_eq!(args, [by_name("Templar").selector()]);
+                    for reply in replies.drain(..) {
+                        publisher.publish(&packet(reply));
                     }
-                    None => Value::Number(0.0),
-                },
+                    Value::Number(requested)
+                }
                 other => panic!("unexpected call {other} {args:?}"),
             })
         });
@@ -156,23 +141,23 @@ mod tests {
         let other = json!({ "cmd": "getDrop", "ItemID": 9, "bSuccess": 1 });
         for (answer, expected) in [(1, true), (0, false)] {
             let ours = json!({ "cmd": "getDrop", "ItemID": "45230", "bSuccess": answer });
-            let (loader, events) = drop_list(vec![(45230.0, "Templar")], vec![other.clone(), ours]);
+            let (loader, events) = drop_list(45230.0, vec![other.clone(), ours]);
             let subscribe = |wants| events.subscribe(wants);
             assert_eq!(
-                accept(&loader, subscribe, &by_name("templar")).await,
+                accept(&loader, subscribe, &by_name("Templar")).await,
                 Ok(expected),
                 "bSuccess {answer}"
             );
         }
 
-        let (loader, events) = drop_list(vec![(45230.0, "Templar")], vec![other]);
+        let (loader, events) = drop_list(45230.0, vec![other]);
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
             accept(&loader, subscribe, &by_name("Templar")).await,
             Ok(false)
         );
 
-        let (loader, events) = drop_list(Vec::new(), Vec::new());
+        let (loader, events) = drop_list(0.0, Vec::new());
         let subscribe = |wants| events.subscribe(wants);
         let started = tokio::time::Instant::now();
         assert_eq!(
