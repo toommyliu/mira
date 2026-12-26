@@ -23,7 +23,7 @@ public sealed class MiraBot : IScriptInterface
         EventSource = new Events(game, () => this);
         Services = new Services(this, game, dialogs);
         Options = new Members.Options(game, paths, () => (Members.Drops)Drops!);
-        var combat = new Members.Combat(game, paths, () => Monsters!, EventSource);
+        var combat = new Members.Combat(game, paths, () => Monsters!);
         Combat = combat;
         Player = new Members.Player(game, paths);
         Map = new Members.Map(game, paths, flash, () => this);

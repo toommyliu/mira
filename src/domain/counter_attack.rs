@@ -315,26 +315,25 @@ impl CounterAttacks {
 
     /// Skua pauses on the first counter and resumes when the last one ends.
     pub(crate) fn observe_active(&self, changed: impl Fn(bool) + 'static) -> Rc<Observer> {
-        let count = {
-            let mut state = self.state.borrow_mut();
-            let packet = state.processed;
-            let now = Instant::now();
-            state.end_where(packet, |hold| hold.until <= now);
-            Cell::new(state.countering.len())
-        };
-        changed(count.get() != 0);
-        self.observe(move |_, change| {
-            let before = count.get();
-            let after = match change {
-                CounterAttackChange::Start(_) => before + 1,
-                CounterAttackChange::Stop(_) => before - 1,
-                // The reset that follows closes each outstanding counter.
-                CounterAttackChange::Disconnected => return,
-            };
-            count.set(after);
-            if before == 0 || after == 0 {
-                changed(after != 0);
+        // Expired holds still have a Stop pending. Only `next` can drain
+        // them in order with queued packets, including disconnects.
+        let count = Cell::new(self.state.borrow().countering.len());
+        let active = Cell::new(self.active());
+        changed(active.get());
+        self.observe(move |_, change| match change {
+            CounterAttackChange::Start(_) => {
+                count.set(count.get() + 1);
+                if !active.replace(true) {
+                    changed(true);
+                }
             }
+            CounterAttackChange::Stop(_) => {
+                count.set(count.get() - 1);
+                if count.get() == 0 && active.replace(false) {
+                    changed(false);
+                }
+            }
+            CounterAttackChange::Disconnected => {}
         })
     }
 

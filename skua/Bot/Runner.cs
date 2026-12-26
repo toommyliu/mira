@@ -140,7 +140,7 @@ public sealed class Runner : IRunner
             if (next?["lagged"]?.GetValue<bool>() == true)
             {
                 game.Warn("Mira fell behind on game packets and dropped some, so this script may miss one it's waiting for.");
-                bot.EventSource.Counters.Resync();
+                game.Counters.Resync();
             }
             foreach (var item in next?["items"]?.AsArray() ?? [])
                 Deliver(bot, flash, item!.AsObject());

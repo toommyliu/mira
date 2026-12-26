@@ -190,6 +190,7 @@ async fn a_queued_disconnect_precedes_expiry_and_neither_reaches_a_late_listener
     fight.disconnect();
     fight.listen(2, "counterAttackStop");
     advance(Duration::from_secs(8)).await;
+    let _skua = fight.attacks.observe_active(|_| {});
     fight.tab.turn();
     assert_eq!(
         next(&fight.feeds, 1).await,

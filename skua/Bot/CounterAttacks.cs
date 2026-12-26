@@ -65,7 +65,7 @@ internal sealed class CounterAttacks(Game game)
         lock (gate)
         {
             bool started = !faded;
-            if (!Watching || version != subscription || active == started)
+            if (version != subscription || active == started)
                 return;
             active = started;
             ApplyPause();

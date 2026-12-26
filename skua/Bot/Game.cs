@@ -16,10 +16,12 @@ public sealed class Game
     public Game(IConnection connection, CancellationToken stopping)
     {
         this.connection = connection;
+        Counters = new CounterAttacks(this);
         Stopping = stopping;
         Calls = stopping;
     }
 
+    internal CounterAttacks Counters { get; }
     public CancellationToken Stopping { get; }
 
     public CancellationToken Calls

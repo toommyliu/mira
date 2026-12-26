@@ -34,7 +34,7 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
     public event ScriptStoppingHandler? ScriptStopping { add => Add(nameof(ScriptStopping), value); remove => Remove(nameof(ScriptStopping), value); }
     public event RunToAreaHandler? RunToArea { add => Add(nameof(RunToArea), value); remove => Remove(nameof(RunToArea), value); }
 
-    internal CounterAttacks Counters { get; } = new(game);
+    internal CounterAttacks Counters => game.Counters;
 
     private static IMessenger Messenger => StrongReferenceMessenger.Default;
 
