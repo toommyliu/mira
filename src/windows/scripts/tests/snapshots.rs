@@ -728,7 +728,10 @@ fn snapshot_core_bots() {
             |cx, window| {
                 cx.update_window(window, |root, _, cx| {
                     let scripts = root.downcast::<ScriptsWindow>().unwrap();
-                    let page = scripts.read(cx).core_bots.clone();
+                    let page = scripts.update(cx, |scripts, _| {
+                        scripts.shown = Some(ShownTab::fake("Alt 1", Default::default()));
+                        scripts.core_bots.clone()
+                    });
                     page.update(cx, |page, cx| {
                         page.fake(
                             "hero",
