@@ -1646,13 +1646,7 @@ mod tests {
     fn squad(dir: &Path, cx: &mut TestAppContext) -> SetupId {
         let id = library(dir, cx);
         let names = ["main", "alt"];
-        let accounts = names
-            .map(|name| serde_json::json!({ "name": name, "username": name, "password": "saved" }));
-        fs::write(
-            dir.join("accounts.json"),
-            serde_json::json!({ "accounts": accounts }).to_string(),
-        )
-        .unwrap();
+        accounts::write_accounts(dir, &names);
         let members = names.map(AccountId::of).to_vec();
         let queue = vec![Step::of(dir.join("daily.ts"))];
         let setup = Setup::new("Daily".into(), members, queue).with_id(id);

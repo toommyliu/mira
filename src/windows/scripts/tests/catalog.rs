@@ -114,9 +114,7 @@ fn sources_fixture() -> PathBuf {
         ),
         ("skua/Scripts/Dailies/FreeDailyBoost.cs", ""),
     ] {
-        let path = temp.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
+        crate::test_support::write(&temp.join(file), contents);
     }
     temp
 }
@@ -357,11 +355,7 @@ fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext
     let mut random = [0; 8];
     getrandom::getrandom(&mut random).unwrap();
     let temp = std::env::temp_dir().join(format!("mira-refocus-{:x}", u64::from_ne_bytes(random)));
-    let write = |file: &str, contents: &str| {
-        let path = temp.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
-    };
+    let write = |file: &str, contents: &str| crate::test_support::write(&temp.join(file), contents);
     let hunt = temp.join("scripts/hunt.ts");
     let source = include_str!("../../../../examples/hunt.ts");
     write("first.ts", source);
@@ -529,11 +523,7 @@ fn search_covers_every_source_until_a_source_is_chosen(cx: &mut gpui::TestAppCon
     let mut random = [0; 8];
     getrandom::getrandom(&mut random).unwrap();
     let temp = std::env::temp_dir().join(format!("mira-search-{:x}", u64::from_ne_bytes(random)));
-    let write = |file: &str, contents: &str| {
-        let path = temp.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
-    };
+    let write = |file: &str, contents: &str| crate::test_support::write(&temp.join(file), contents);
     write("scripts/hunt.ts", "");
     write(
         "packages/dailies/package.json",

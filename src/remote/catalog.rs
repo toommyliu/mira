@@ -311,9 +311,7 @@ mod tests {
             ("skua/Scripts/Dailies/Boost.cs", ""),
             ("skua/Scripts/CoreBots.cs", ""),
         ] {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
+            crate::test_support::write(&root.join(path), text);
         }
         std::os::unix::fs::symlink(root.join("outside.ts"), added.join("linked.ts")).unwrap();
         std::os::unix::fs::symlink(root.join("elsewhere"), packages.join("linked/scripts"))

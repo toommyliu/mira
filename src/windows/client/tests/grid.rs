@@ -662,14 +662,7 @@ async fn a_background_start_leaves_the_layout_of_a_window_the_user_has_seen(
 ) {
     let folder = std::env::temp_dir().join(format!("mira-background-grid-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(
-        folder.join("accounts.json"),
-        serde_json::json!({
-            "accounts": [{ "name": "main", "username": "main", "password": "saved" }],
-        })
-        .to_string(),
-    )
-    .unwrap();
+    crate::accounts::write_accounts(&folder, &["main"]);
     let script = folder.join("farm.ts");
     let mut setup = Setup::new(
         "Farm".into(),

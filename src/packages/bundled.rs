@@ -83,9 +83,7 @@ mod tests {
             ("weekly/package.json", r#"{"name":"Weekly","mira":{}}"#),
             ("weekly/scripts/boss.ts", "boss"),
         ] {
-            let path = resources.join(FOLDER).join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
+            crate::test_support::write(&resources.join(FOLDER).join(file), text);
         }
         resources
     }

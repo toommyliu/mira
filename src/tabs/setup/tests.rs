@@ -192,14 +192,7 @@ fn send(
 
 fn install(cx: &mut App) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let accounts = ["main", "alt1", "alt2", "other"].map(|username| {
-        serde_json::json!({ "name": username, "username": username, "password": "saved" })
-    });
-    std::fs::write(
-        dir.path().join("accounts.json"),
-        serde_json::json!({ "accounts": accounts }).to_string(),
-    )
-    .unwrap();
+    crate::accounts::write_accounts(dir.path(), &["main", "alt1", "alt2", "other"]);
     crate::accounts::install_from(dir.path(), cx);
     cx.set_global(Sent::default());
     TabRegistry::bind_commands(

@@ -303,14 +303,7 @@ mod tests {
 
     fn write_setup(folder: &std::path::Path, usernames: &[&str], queue: Vec<Step>) -> SetupId {
         let id = SetupId::numbered(1);
-        let accounts = usernames.iter().map(|username| {
-            serde_json::json!({ "name": username, "username": username, "password": "secret" })
-        });
-        std::fs::write(
-            folder.join("accounts.json"),
-            serde_json::json!({ "accounts": accounts.collect::<Vec<_>>() }).to_string(),
-        )
-        .unwrap();
+        crate::accounts::write_accounts(folder, usernames);
         let members = usernames
             .iter()
             .chain(&["removed"])

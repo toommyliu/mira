@@ -128,9 +128,7 @@ fn snapshot_window_with(
     let tab = tab.into();
     let temp = crate::test_support::scratch("scripts");
     for (file, contents) in files {
-        let path = temp.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
+        crate::test_support::write(&temp.join(file), contents);
     }
     let size = gpui::size(px(size.0), px(size.1));
     let build = |window: &mut Window, cx: &mut App| {

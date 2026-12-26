@@ -46,11 +46,7 @@ fn a_package_appearing_above_the_selection_keeps_it(cx: &mut gpui::TestAppContex
     let mut random = [0; 8];
     getrandom::getrandom(&mut random).unwrap();
     let temp = std::env::temp_dir().join(format!("mira-rescan-{:x}", u64::from_ne_bytes(random)));
-    let write = |file: &str, contents: &str| {
-        let path = temp.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
-    };
+    let write = |file: &str, contents: &str| crate::test_support::write(&temp.join(file), contents);
     write("scripts/hunt.ts", "");
     write("packages/zeta/package.json", r#"{"name":"Zeta","mira":{}}"#);
     write(
@@ -183,11 +179,7 @@ fn installing_a_package_selects_its_first_script_in_the_library(cx: &mut gpui::T
     let mut random = [0; 8];
     getrandom::getrandom(&mut random).unwrap();
     let temp = std::env::temp_dir().join(format!("mira-install-{:x}", u64::from_ne_bytes(random)));
-    let write = |file: &str, contents: &str| {
-        let path = temp.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
-    };
+    let write = |file: &str, contents: &str| crate::test_support::write(&temp.join(file), contents);
     write("scripts/hunt.ts", "");
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {

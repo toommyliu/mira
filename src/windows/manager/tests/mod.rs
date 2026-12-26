@@ -549,14 +549,7 @@ fn open_with_schedules(
     std::fs::create_dir_all(&dir).unwrap();
     let warlord = dir.join("warlord.ts");
     std::fs::write(&warlord, "export default function* () {}").unwrap();
-    let accounts = ["main", "alt2", "alt3"].map(
-        |username| serde_json::json!({ "name": username, "username": username, "password": "saved" }),
-    );
-    std::fs::write(
-        dir.join("accounts.json"),
-        serde_json::json!({ "accounts": accounts }).to_string(),
-    )
-    .unwrap();
+    crate::accounts::write_accounts(&dir, &["main", "alt2", "alt3"]);
     let scheduled = Scheduled {
         schedules: dir.join("schedules.json"),
         dir: dir.clone(),

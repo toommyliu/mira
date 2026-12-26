@@ -341,6 +341,16 @@ pub(crate) fn install_from(folder: &Path, cx: &mut App) {
 }
 
 #[cfg(test)]
+pub(crate) fn write_accounts(folder: &Path, usernames: &[&str]) {
+    let accounts: Vec<_> = usernames
+        .iter()
+        .map(|name| serde_json::json!({ "name": name, "username": name, "password": "hunter2" }))
+        .collect();
+    let saved = serde_json::json!({ "accounts": accounts });
+    std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
+}
+
+#[cfg(test)]
 pub(crate) fn write_setups(folder: &Path, setups: Vec<Setup>) {
     let path = folder.join("accounts.json");
     let mut accounts = Accounts::open(&path).unwrap();
