@@ -38,6 +38,13 @@ impl Placement {
         }
     }
 
+    pub(super) fn submenu() -> Self {
+        Self {
+            side_offset: Pixels::ZERO,
+            ..Self::new(Side::Right, Align::Start)
+        }
+    }
+
     pub(super) fn menubar() -> Self {
         Self {
             side_offset: px(8.0),
