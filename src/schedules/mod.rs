@@ -431,13 +431,16 @@ fn ready(cx: &mut App) -> Result<bool, ScheduleError> {
     if store.read_error.is_none() && !changed {
         return Ok(false);
     }
-    let store = reopened(store.path.clone(), (scheduler.now)());
-    let scheduler = cx.global_mut::<ScheduleDriver>();
-    scheduler.store = store;
+    reload(cx.global_mut::<ScheduleDriver>())?;
+    Ok(true)
+}
+
+fn reload(scheduler: &mut ScheduleDriver) -> Result<(), ScheduleError> {
+    scheduler.store = reopened(scheduler.store.path.clone(), (scheduler.now)());
     scheduler.retry = None;
     scheduler.store.ensure_readable()?;
     let _ = scheduler.wake.try_send(());
-    Ok(true)
+    Ok(())
 }
 
 fn reopened(path: PathBuf, now: DateTime<Utc>) -> ScheduleStore {
@@ -730,7 +733,7 @@ pub(crate) fn try_save_checked(
         .schedules
         .get(&setup)
         .and_then(|schedule| schedule.last);
-    let previous = scheduler.store.schedules.insert(
+    scheduler.store.schedules.insert(
         setup,
         Schedule {
             trigger,
@@ -742,16 +745,7 @@ pub(crate) fn try_save_checked(
     if persist_once(cx)? == SaveOutcome::Saved {
         return Ok(true);
     }
-    let schedules = &mut cx.global_mut::<ScheduleDriver>().store.schedules;
-    match previous {
-        Some(schedule) => {
-            schedules.insert(setup, schedule);
-        }
-        None => {
-            schedules.remove(&setup);
-        }
-    }
-    let _ = ready(cx);
+    reload(cx.global_mut::<ScheduleDriver>())?;
     Ok(false)
 }
 
