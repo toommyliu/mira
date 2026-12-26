@@ -264,7 +264,7 @@ pub(crate) enum GrabAction {
 pub(crate) enum Act {
     Game(GrabAction),
     Register { quest_id: i32 },
-    RegisterDrop { name: String },
+    RegisterDrop { item_id: i32, name: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -345,7 +345,6 @@ pub(crate) struct GrabGroup {
 pub(crate) struct Entry {
     pub(crate) key: i64,
     pub(crate) name: String,
-    pub(crate) id_label: &'static str,
     pub(crate) id: String,
     pub(crate) meta: String,
     pub(crate) badges: Vec<&'static str>,
@@ -895,7 +894,6 @@ fn shop_entry(item: &ShopItem, held: &Holdings) -> Entry {
     Entry {
         key: i64::from(item.shop_item_id),
         name: item.name.clone(),
-        id_label: "Item ID",
         id: item.item_id.to_string(),
         meta: price(item),
         badges: item.member.then_some("Member").into_iter().collect(),
@@ -980,7 +978,6 @@ fn quest_entry(quest: &Quest, held: &Holdings) -> Entry {
     Entry {
         key: i64::from(quest.id),
         name: quest.name.clone(),
-        id_label: "Quest ID",
         id: quest.id.to_string(),
         meta: match status {
             QuestStatus::Available => String::new(),
@@ -1091,7 +1088,6 @@ fn inventory_entry(item: &Item, patterns: &Patterns) -> Entry {
     Entry {
         key: i64::from(item.item_id),
         name: item.name().to_owned(),
-        id_label: "Item ID",
         id: item.item_id.to_string(),
         meta: count(item.quantity),
         badges,
@@ -1108,7 +1104,6 @@ fn bank_entry(item: &Item, patterns: &Patterns) -> Entry {
     Entry {
         key: i64::from(item.item_id),
         name: item.name().to_owned(),
-        id_label: "Item ID",
         id: item.item_id.to_string(),
         meta: count(item.quantity),
         badges: flags(item.coins(), item.member()),
@@ -1130,7 +1125,6 @@ fn temp_entry(item: &TempItem) -> Entry {
     Entry {
         key: i64::from(item.item_id),
         name: item.name.clone(),
-        id_label: "Item ID",
         id: item.item_id.to_string(),
         meta: format!("{}/{}", grouped(item.quantity), grouped(item.max_stack)),
         badges: Vec::new(),
@@ -1189,7 +1183,6 @@ fn monster_entry(monster: &Monster, here: &str) -> Entry {
     Entry {
         key: i64::from(mon_map_id.0),
         name: monster.name.clone(),
-        id_label: "MonMapID",
         id: mon_map_id.to_string(),
         meta: monster.cell.clone(),
         badges,
