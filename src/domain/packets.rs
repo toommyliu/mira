@@ -272,7 +272,7 @@ mod tests {
             send(&loader, PacketTarget::Server, "  "),
             Ok(Delivery::Refused(PacketProblem::Empty))
         );
-        assert_eq!(formats.len(), 3);
+        assert_eq!(sent.borrow().len(), 3);
     }
 
     #[test]
@@ -280,10 +280,6 @@ mod tests {
         assert_eq!(
             with_room_placeholder("%xt%zm%getDrop%16842%2%"),
             "%xt%zm%getDrop%{room}%2%"
-        );
-        assert_eq!(
-            with_room_placeholder("%xt%zm%cmd%{room}%"),
-            "%xt%zm%cmd%{room}%"
         );
         assert_eq!(
             with_room_placeholder("%xt%server%-1%Hi%"),

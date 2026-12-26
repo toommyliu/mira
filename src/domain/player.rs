@@ -9,7 +9,7 @@ use super::{
     arrive, bank, combat,
     events::{LoaderIdentity, own_change, updates_players},
     inventory::{self, ItemQuery, Row},
-    players, poll,
+    players, poll, quests,
     rooms::{self, Rooms},
     same_name,
     wait::{self, Waited},
@@ -98,10 +98,6 @@ pub(crate) async fn wait_for_combat_exit(
     )
     .await?;
     Ok(waited != Waited::TimedOut)
-}
-
-pub(crate) fn alive(loader: &impl Loader) -> Result<bool, BridgeError> {
-    bridge::player::is_alive(loader)
 }
 
 pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, BridgeError> {
@@ -633,7 +629,7 @@ pub(crate) async fn respawned(
             })
             .is_some()
         },
-        || Ok(alive(loader)?.then_some(())),
+        || Ok(bridge::player::is_alive(loader)?.then_some(())),
     )
     .await?;
     Ok(revived == Waited::Ready(()))
@@ -877,12 +873,7 @@ pub(crate) async fn equip_outfit(
     if !bridge::outfits::equip(loader, name, keep_colors)? {
         return Ok(false);
     }
-    let ids = Value::List(
-        items
-            .into_iter()
-            .map(|id| Value::Number(f64::from(id)))
-            .collect(),
-    );
+    let ids = quests::id_list(&items);
     let equipped = wait::until(
         changes,
         Some(OUTFIT_TIMEOUT),
@@ -945,7 +936,7 @@ mod tests {
         Event, Events, Value, from_json,
         tests::{as3_fixture, fixture},
     };
-    use crate::domain::testing::{FakeLoader, debug_logs, readiness};
+    use crate::domain::testing::{FakeLoader, debug_logs, readiness, text};
 
     fn player(hp: i32) -> (FakeLoader, Rc<RefCell<Vec<(f64, f64)>>>) {
         let walks = Rc::new(RefCell::new(Vec::new()));
@@ -1020,10 +1011,6 @@ mod tests {
     fn traveller(place: Place) -> (FakeLoader, Rc<RefCell<Place>>) {
         let place = Rc::new(RefCell::new(place));
         let state = place.clone();
-        let text = |value: &Value| match value {
-            Value::String(text) => text.clone(),
-            other => panic!("expected text, got {other:?}"),
-        };
         let loader = FakeLoader::new(move |callback, args| {
             let mut place = state.borrow_mut();
             Ok(match callback {

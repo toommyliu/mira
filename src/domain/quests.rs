@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     arrive, has_avatar,
-    inventory::{ItemCount, Row, item_count, list, reply, row, rows},
+    inventory::{ItemCount, Row, item_count, list, reply, row, rows, texts},
     wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
@@ -153,10 +153,7 @@ pub(crate) fn drop_names(
         include_rewards,
         include_requirements,
     )?;
-    Ok(rows(names, |value| match value {
-        Value::String(name) => Some(name),
-        _ => None,
-    }))
+    Ok(texts(names))
 }
 
 #[expect(clippy::disallowed_methods, reason = "lists every accepted quest")]
@@ -218,7 +215,7 @@ async fn read_or_load<T>(
     read()
 }
 
-fn id_list(quest_ids: &[i32]) -> Value {
+pub(super) fn id_list(quest_ids: &[i32]) -> Value {
     Value::List(
         quest_ids
             .iter()

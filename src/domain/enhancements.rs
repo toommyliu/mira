@@ -247,8 +247,6 @@ const WEAPON_SPECIALS: &[WeaponSpecial] = &[
     },
 ];
 
-const FORGE_WEAPON_PATTERNS: &[(&str, i32)] = &[("forge", FORGE), ("depths", DEPTHS)];
-
 const CAPES: &[(&str, i32)] = &[
     ("forge", FORGE),
     ("absolution", 11),
@@ -299,12 +297,7 @@ const HELMS: &[Helm] = &[
 ];
 
 fn normalize(label: &str) -> String {
-    label
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
-        .replace(['\u{2018}', '\u{2019}'], "'")
+    super::rotation::normalized(label).replace(['\u{2018}', '\u{2019}'], "'")
 }
 
 pub(super) fn special_name(proc_id: i32) -> Option<&'static str> {
@@ -318,13 +311,6 @@ fn weapon_special(label: &str) -> Option<&'static WeaponSpecial> {
     WEAPON_SPECIALS
         .iter()
         .find(|special| special.name.eq_ignore_ascii_case(label))
-}
-
-fn forge_weapon_pattern(label: &str) -> Option<i32> {
-    FORGE_WEAPON_PATTERNS
-        .iter()
-        .find(|(name, _)| *name == label)
-        .map(|(_, pattern_id)| *pattern_id)
 }
 
 fn cape_pattern(label: &str) -> Option<i32> {
@@ -343,11 +329,14 @@ pub(super) fn resolve(slot: Slot, enhancement: &str, special: Option<&str>) -> O
     let special = special.map(normalize).filter(|special| !special.is_empty());
     let special = special.as_deref();
     let basic = BASICS.iter().find(|basic| basic.name == enhancement);
+    if let (None, Some(basic)) = (special, basic) {
+        return Some(Strategy::basic(basic));
+    }
     match slot {
-        Slot::Class => basic.filter(|_| special.is_none()).map(Strategy::basic),
+        Slot::Class => None,
         Slot::Weapon => weapon(&enhancement, special, basic),
-        Slot::Helm => helm(&enhancement, special, basic),
-        Slot::Cape => cape(&enhancement, special, basic),
+        Slot::Helm => helm(&enhancement, special),
+        Slot::Cape => cape(&enhancement, special),
     }
 }
 
@@ -362,9 +351,6 @@ fn weapon(enhancement: &str, special: Option<&str>, basic: Option<&Basic>) -> Op
         )
     };
     let Some(special) = special else {
-        if let Some(basic) = basic {
-            return Some(Strategy::basic(basic));
-        }
         return match weapon_special(enhancement) {
             Some(WeaponSpecial {
                 proc_id,
@@ -388,21 +374,16 @@ fn weapon(enhancement: &str, special: Option<&str>, basic: Option<&Basic>) -> Op
         }
         Family::Forge { pattern_id } => {
             let labelled = enhancement == "forge"
-                || basic
-                    .map(|basic| basic.pattern_id)
-                    .or_else(|| forge_weapon_pattern(enhancement))
-                    == Some(pattern_id);
+                || (enhancement == "depths" && pattern_id == DEPTHS)
+                || basic.is_some_and(|basic| basic.pattern_id == pattern_id);
             labelled.then(|| forge(pattern_id, special.proc_id))
         }
     }
 }
 
-fn helm(enhancement: &str, special: Option<&str>, basic: Option<&Basic>) -> Option<Strategy> {
+fn helm(enhancement: &str, special: Option<&str>) -> Option<Strategy> {
     let helm = match special {
         None => {
-            if let Some(basic) = basic {
-                return Some(Strategy::basic(basic));
-            }
             if enhancement == "forge" {
                 return Some(Strategy::forge(
                     FORGE_HELM_SHOP,
@@ -422,14 +403,9 @@ fn helm(enhancement: &str, special: Option<&str>, basic: Option<&Basic>) -> Opti
     ))
 }
 
-fn cape(enhancement: &str, special: Option<&str>, basic: Option<&Basic>) -> Option<Strategy> {
+fn cape(enhancement: &str, special: Option<&str>) -> Option<Strategy> {
     let pattern_id = match special {
-        None => {
-            if let Some(basic) = basic {
-                return Some(Strategy::basic(basic));
-            }
-            cape_pattern(enhancement)?
-        }
+        None => cape_pattern(enhancement)?,
         Some(special) if enhancement == "forge" => cape_pattern(special)?,
         Some(_) => return None,
     };
