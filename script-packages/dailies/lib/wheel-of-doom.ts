@@ -1,4 +1,4 @@
-import { Bank, Inventory, Player, Quests, Wait, type Work } from "mira";
+import { Bank, Inventory, Items, Player, Quests, Wait, type Work } from "mira";
 import * as S from "mira/schema";
 
 export type Spin =
@@ -63,13 +63,7 @@ export function* wheelOfDoom({
     ? yield* spin(DAILY, bankRewards)
     : { status: "members-only" };
 
-  if (
-    !(yield* Inventory.contains(GEAR_OF_DOOM, GEARS_PER_SPIN)) &&
-    (yield* Bank.contains(GEAR_OF_DOOM))
-  ) {
-    yield* Bank.withdraw(GEAR_OF_DOOM);
-  }
-  const weekly: Spin = (yield* Inventory.contains(GEAR_OF_DOOM, GEARS_PER_SPIN))
+  const weekly: Spin = (yield* Items.ensure(GEAR_OF_DOOM, GEARS_PER_SPIN))
     ? yield* spin(WEEKLY, bankRewards)
     : { status: "needs-gear", gears: yield* Inventory.getQuantity(GEAR_OF_DOOM) };
 

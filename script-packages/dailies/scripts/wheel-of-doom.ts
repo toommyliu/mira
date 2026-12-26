@@ -26,7 +26,7 @@ const describe = (spin: Spin): string => {
     case "members-only":
       return "members only";
     case "needs-gear":
-      return `needs 3 Gear of Doom, you have ${spin.gears}`;
+      return `needs 3 Gear of Doom, you have ${spin.gears} in your bag`;
     default: {
       const _exhaustive: never = spin;
       return _exhaustive;
