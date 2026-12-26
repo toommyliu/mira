@@ -660,3 +660,37 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
     assert.equal(readFileSync(actions, "utf8"), "");
   }
 });
+
+test("the release attestation must cover the packaged commit and exactly its assets", () => {
+  const sha = "a".repeat(40);
+  const dmg = { name: "Mira.dmg", digest: { sha256: "b".repeat(64) } };
+  const zip = { name: "Mira.zip", digest: { sha256: "c".repeat(64) } };
+  const commit = { uri: "pkg:github/owner/mira@v0.6.0", digest: { sha1: sha } };
+  const release = {
+    tag: "v0.6.0",
+    sha,
+    assets: {
+      "Mira.dmg": `sha256:${dmg.digest.sha256}`,
+      "Mira.zip": `sha256:${zip.digest.sha256}`,
+    },
+  };
+  function verify(...subject: (typeof commit | typeof dmg)[]) {
+    const result = spawnSync(
+      "jq",
+      ["-e", "--argjson", "release", JSON.stringify(release), "-f", "scripts/verify-release.jq"],
+      {
+        cwd: new URL("../", import.meta.url),
+        input: JSON.stringify({ verificationResult: { statement: { subject } } }),
+        encoding: "utf8",
+      },
+    );
+    assert.ok(result.status === 0 || result.status === 1, result.stderr);
+    return result.status === 0;
+  }
+
+  assert.ok(verify(commit, zip, dmg));
+  assert.ok(!verify({ ...commit, digest: { sha1: "d".repeat(40) } }, zip, dmg));
+  assert.ok(!verify(commit, zip, { ...dmg, digest: zip.digest }));
+  assert.ok(!verify(commit, dmg));
+  assert.ok(!verify(commit, zip, dmg, { ...zip, name: "extra.zip" }));
+});

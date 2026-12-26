@@ -154,6 +154,11 @@ jobs:
       contents: read
       attestations: read
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/verify-release.jq
+          sparse-checkout-cone-mode: false
       - name: Match GitHub's signed release to the packaged files
         env:
           GH_TOKEN: ${{ github.token }}
@@ -170,11 +175,7 @@ jobs:
           for delay in 0 2 4 8 16 30; do
             sleep "$delay"
             if gh release verify "$tag" --format json > verified.json; then
-              jq -e --argjson release "$RELEASE" '
-                .verificationResult.statement.subject |
-                (map(select(.name) | {key: .name, value: ("sha256:" + .digest.sha256)}) | from_entries) as $assets |
-                any(.digest.sha1 == $release.sha) and $assets == $release.assets
-              ' verified.json || {
+              jq -e --argjson release "$RELEASE" -f scripts/verify-release.jq verified.json || {
                 echo "::error::The signed commit or asset digests for $tag differ from the build."
                 exit 1
               }
