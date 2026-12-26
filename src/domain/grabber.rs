@@ -47,6 +47,10 @@ pub(crate) enum GrabJob {
         mon_map_id: MonMapId,
         reply: GrabReply<Option<GrabGroup>>,
     },
+    Holdings {
+        ids: Vec<i32>,
+        reply: GrabReply<Holdings>,
+    },
     Load {
         load: Load,
         reply: GrabReply<bool>,
@@ -110,8 +114,8 @@ impl GrabSource {
         }
     }
 
-    fn changed_by(self) -> Option<fn(&Event) -> bool> {
-        Some(match self {
+    fn changed_by(self) -> fn(&Event) -> bool {
+        match self {
             GrabSource::Shop => |event| changes(event, &["loadShop"]),
             GrabSource::Quests => |event| {
                 changes(
@@ -141,8 +145,8 @@ impl GrabSource {
             },
             GrabSource::TempInventory => |event| changes(event, &["ccqr"]),
             GrabSource::Bank => |event| changes(event, &[]),
-            GrabSource::Monsters => return None,
-        })
+            GrabSource::Monsters => |event| changes(event, &["ccqr"]),
+        }
     }
 
     pub(crate) fn name(self) -> &'static str {
@@ -324,6 +328,7 @@ pub(crate) struct GrabLine {
     pub(crate) chance: Option<f64>,
     pub(crate) needed: bool,
     pub(crate) held: Holding,
+    pub(crate) max_stack: Option<i32>,
     pub(crate) varies: bool,
     pub(crate) facts: Vec<(&'static str, String)>,
 }
@@ -374,6 +379,9 @@ pub(crate) async fn run(
         GrabJob::Drops { mon_map_id, reply } => {
             let _ = reply.try_send(drops(loader, &subscribe, mon_map_id).await);
         }
+        GrabJob::Holdings { ids, reply } => {
+            let _ = reply.try_send(holdings(loader, ids.into_iter()));
+        }
         GrabJob::Load { load, reply } => {
             let _ = reply.try_send(run_load(loader, subscribe, load).await);
         }
@@ -405,10 +413,7 @@ async fn watch(
     source: GrabSource,
     changed: &async_channel::Sender<()>,
 ) {
-    let Some(wants) = source.changed_by() else {
-        return;
-    };
-    let events = subscribe(wants);
+    let events = subscribe(source.changed_by());
     loop {
         tokio::select! {
             biased;
@@ -601,6 +606,7 @@ fn aura_line(aura: &Aura) -> GrabLine {
         chance: None,
         needed: false,
         held: Holding::default(),
+        max_stack: None,
         varies: false,
         facts,
     }
@@ -659,6 +665,38 @@ fn rarity(rarity: i32) -> Option<&'static str> {
     })
 }
 
+const OWNED: &str = "Owned";
+
+fn owned(held: Holding, max_stack: Option<i32>) -> String {
+    let have = match max_stack {
+        Some(stack) => format!("{}/{}", grouped(held.total), grouped(stack)),
+        None => grouped(held.total),
+    };
+    match held.bank {
+        0 => have,
+        bank => format!("{have}, {} in bank", grouped(bank)),
+    }
+}
+
+impl GrabGroup {
+    pub(crate) fn refresh_drops(&mut self, held: &Holdings) -> bool {
+        let mut changed = false;
+        for line in &mut self.lines {
+            let Some(id) = line.item_id else { continue };
+            let next = held.of(id);
+            if line.held == next {
+                continue;
+            }
+            line.held = next;
+            if let Some((_, value)) = line.facts.iter_mut().find(|(label, _)| *label == OWNED) {
+                *value = owned(next, line.max_stack);
+            }
+            changed = true;
+        }
+        changed
+    }
+}
+
 fn drop_line(drop: &Drop, held: Holding) -> GrabLine {
     let mut facts = Vec::new();
     if !drop.category.is_empty() {
@@ -673,17 +711,7 @@ fn drop_line(drop: &Drop, held: Holding) -> GrabLine {
     {
         facts.push(("With boost", percent(boosted)));
     }
-    let have = match drop.max_stack {
-        Some(stack) => format!("{}/{}", grouped(held.total), grouped(stack)),
-        None => grouped(held.total),
-    };
-    facts.push((
-        "Owned",
-        match held.bank {
-            0 => have,
-            bank => format!("{have}, {} in bank", grouped(bank)),
-        },
-    ));
+    facts.push((OWNED, owned(held, drop.max_stack)));
     let tags: Vec<&str> = [
         (drop.member, "Member"),
         (drop.coins, "AC"),
@@ -717,6 +745,7 @@ fn drop_line(drop: &Drop, held: Holding) -> GrabLine {
         chance: drop.rate,
         needed: false,
         held,
+        max_stack: drop.max_stack,
         varies: drop.varies && drop.quantity > 1,
         facts,
     }
@@ -748,7 +777,7 @@ fn raw(loader: &impl Loader, source: GrabSource) -> Result<Option<String>, Bridg
 }
 
 #[derive(Default)]
-struct Holdings(HashMap<i32, Holding>);
+pub(crate) struct Holdings(pub(crate) HashMap<i32, Holding>);
 
 impl Holdings {
     fn of(&self, item_id: i32) -> Holding {
@@ -828,6 +857,7 @@ fn needs(requirements: &[ItemCount], held: &Holdings) -> Vec<GrabLine> {
             chance: None,
             needed: true,
             held: held.of(need.item_id),
+            max_stack: None,
             varies: false,
             facts: Vec::new(),
         })
@@ -963,6 +993,7 @@ fn quest_entry(quest: &Quest, held: &Holdings) -> Entry {
                         .then_some(reward.drop_chance),
                     needed: false,
                     held: held.of(reward.item.item_id),
+                    max_stack: None,
                     varies: false,
                     facts: Vec::new(),
                 })
@@ -1265,7 +1296,7 @@ mod tests {
         })
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "local")]
     async fn a_watched_source_hears_only_the_packets_that_change_it() {
         let events = std::rc::Rc::new(crate::bridge::Events::default());
         let packet = |cmd: &str| Event::ExtensionResponse {
@@ -1273,51 +1304,52 @@ mod tests {
                 .to_string()
                 .into(),
         };
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let watching = |source| {
-                    let (changed, changes) = async_channel::bounded(1);
-                    let events = events.clone();
-                    tokio::task::spawn_local(async move {
-                        let loader = FakeLoader::new(|callback, _| panic!("unexpected {callback}"));
-                        let job = GrabJob::Watch { source, changed };
-                        let subscribe = |wants| events.subscribe(wants);
-                        run(&loader, subscribe, &CombatCooldown::default(), job).await;
-                    });
-                    changes
-                };
-                let settle = || async {
-                    for _ in 0..4 {
-                        tokio::task::yield_now().await;
-                    }
-                };
-                let (shop, quests, bank, monsters) = (
-                    watching(GrabSource::Shop),
-                    watching(GrabSource::Quests),
-                    watching(GrabSource::Bank),
-                    watching(GrabSource::Monsters),
-                );
-                settle().await;
-                let heard = |events: &[&async_channel::Receiver<()>]| {
-                    events
-                        .iter()
-                        .map(|changes| changes.try_recv().is_ok())
-                        .collect::<Vec<_>>()
-                };
 
-                for (cmd, expected) in [
-                    ("loadShop", [true, false, false]),
-                    ("getQuests2", [false, true, false]),
-                    ("bankToInv", [true, true, true]),
-                    ("ct", [false, false, false]),
-                ] {
-                    events.publish(&packet(cmd));
-                    settle().await;
-                    assert_eq!(heard(&[&shop, &quests, &bank]), expected, "{cmd}");
-                }
-                assert!(monsters.recv().await.is_err());
-            })
-            .await;
+        let watching = |source| {
+            let (changed, changes) = async_channel::bounded(1);
+            let events = events.clone();
+            tokio::task::spawn_local(async move {
+                let loader = FakeLoader::new(|callback, _| panic!("unexpected {callback}"));
+                let job = GrabJob::Watch { source, changed };
+                let subscribe = |wants| events.subscribe(wants);
+                run(&loader, subscribe, &CombatCooldown::default(), job).await;
+            });
+            changes
+        };
+        let settle = || async {
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+        };
+        let (shop, quests, bank, monsters) = (
+            watching(GrabSource::Shop),
+            watching(GrabSource::Quests),
+            watching(GrabSource::Bank),
+            watching(GrabSource::Monsters),
+        );
+        settle().await;
+        let heard = |events: &[&async_channel::Receiver<()>]| {
+            events
+                .iter()
+                .map(|changes| changes.try_recv().is_ok())
+                .collect::<Vec<_>>()
+        };
+
+        for (cmd, expected) in [
+            ("loadShop", [true, false, false, false]),
+            ("getQuests2", [false, true, false, false]),
+            ("getDrop", [true, true, true, true]),
+            ("bankToInv", [true, true, true, true]),
+            ("ct", [false, false, false, false]),
+        ] {
+            events.publish(&packet(cmd));
+            settle().await;
+            assert_eq!(
+                heard(&[&shop, &quests, &bank, &monsters]),
+                expected,
+                "{cmd}"
+            );
+        }
     }
 
     #[test]
@@ -1619,6 +1651,15 @@ mod tests {
                 ("Objective for", "Bounty Hunter".to_owned()),
             ]
         );
+        let mut drops = GrabGroup {
+            title: "Drops",
+            lines: vec![line],
+        };
+        let empty = Holdings::default();
+        assert!(drops.refresh_drops(&empty));
+        assert_eq!(drops.lines[0].held.total, 0);
+        assert_eq!(drops.lines[0].facts[3].1, "0/100");
+        assert!(!drops.refresh_drops(&empty));
     }
 
     #[test]

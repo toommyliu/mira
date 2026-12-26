@@ -79,7 +79,7 @@ enum Problem {
 }
 
 enum Drops {
-    Reading,
+    Reading { _task: Task<()> },
     Ready(GrabGroup),
     Unavailable,
 }
@@ -200,7 +200,7 @@ pub(super) struct LoaderGrabber {
     reading: Option<Task<()>>,
     watching: Option<Task<()>>,
     acting: Option<(Act, Task<()>)>,
-    reading_drops: HashMap<i64, Task<()>>,
+    refreshing: Option<Task<()>>,
     opened: HashSet<i32>,
     located: Option<Location>,
     status: Option<Outcome>,
@@ -254,7 +254,6 @@ impl TabTool for LoaderGrabber {
         self.located = location;
         self.shelved.clear();
         self.drops.clear();
-        self.reading_drops.clear();
         self.shop.reset(cx);
         self.quests.reset(cx);
         self.refusal = None;
@@ -309,7 +308,7 @@ impl LoaderGrabber {
             reading: None,
             watching: None,
             acting: None,
-            reading_drops: HashMap::new(),
+            refreshing: None,
             opened: HashSet::new(),
             located: None,
             status: None,
@@ -332,7 +331,6 @@ impl LoaderGrabber {
         if new_map {
             self.shelved.remove(&GrabSource::Monsters);
             self.drops.clear();
-            self.reading_drops.clear();
         }
         if entered_or_left {
             self.shelved.clear();
@@ -375,6 +373,7 @@ impl LoaderGrabber {
             self.snapshot = self.shelved.remove(&source);
         }
         self.source = source;
+        self.refreshing = None;
         self.problem = None;
         self.refusal = None;
         self.status = None;
@@ -397,7 +396,18 @@ impl LoaderGrabber {
             while changes.recv().await.is_ok() {
                 cx.background_executor().timer(SETTLE).await;
                 let _ = changes.try_recv();
-                if this.update(cx, |this, cx| this.read(cx)).is_err() {
+                if this
+                    .update(cx, |this, cx| {
+                        if source == GrabSource::Monsters {
+                            if let Some(key) = this.selected() {
+                                this.refresh_counts(key, cx);
+                            }
+                        } else {
+                            this.read(cx);
+                        }
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -438,8 +448,8 @@ impl LoaderGrabber {
         let selected = self
             .selection_key()
             .and_then(|scope| self.sources.entry(scope).or_default().selected);
-        if let Some(entry) = selected.and_then(|key| self.entry(key)).cloned() {
-            self.follow_drops(&entry, cx);
+        if let Some(key) = selected {
+            self.follow_drops(key, cx);
         }
     }
 
@@ -484,28 +494,28 @@ impl LoaderGrabber {
             self.refusal = None;
             self.opened.clear();
         }
-        if let Some(entry) = self.entry(key).cloned() {
-            self.follow_drops(&entry, cx);
-        }
+        self.follow_drops(key, cx);
         cx.notify();
     }
 
-    fn follow_drops(&mut self, entry: &Entry, cx: &mut Context<Self>) {
-        let key = entry.key;
-        if matches!(self.drops.get(&key), Some(Drops::Ready(_) | Drops::Reading)) {
+    fn follow_drops(&mut self, key: i64, cx: &mut Context<Self>) {
+        if self.source != GrabSource::Monsters {
             return;
         }
-        let Some(mon_map_id) = entry.drops_from else {
+        match self.drops.get(&key) {
+            Some(Drops::Reading { .. }) => return,
+            Some(Drops::Ready(_)) => return self.refresh_counts(key, cx),
+            _ => {}
+        }
+        let Some(mon_map_id) = self.entry(key).and_then(|entry| entry.drops_from) else {
             return;
         };
         let Some(answer) = self.send(|reply| GrabJob::Drops { mon_map_id, reply }, cx) else {
             return;
         };
-        self.drops.insert(key, Drops::Reading);
         let task = cx.spawn(async move |this, cx| {
             let result = answer.recv().await;
             let _ = this.update(cx, |this, cx| {
-                this.reading_drops.remove(&key);
                 let drops = match result {
                     Ok(Ok(Some(group))) => Drops::Ready(group),
                     _ => Drops::Unavailable,
@@ -514,7 +524,32 @@ impl LoaderGrabber {
                 cx.notify();
             });
         });
-        self.reading_drops.insert(key, task);
+        self.drops.insert(key, Drops::Reading { _task: task });
+    }
+
+    fn refresh_counts(&mut self, key: i64, cx: &mut Context<Self>) {
+        let Some(Drops::Ready(group)) = self.drops.get(&key) else {
+            return;
+        };
+        if group.lines.is_empty() || self.entry(key).is_none() {
+            return;
+        }
+        let ids = group.lines.iter().filter_map(|line| line.item_id).collect();
+        let Some(answer) = self.send(|reply| GrabJob::Holdings { ids, reply }, cx) else {
+            return;
+        };
+        self.refreshing = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(held)) = answer.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(Drops::Ready(group)) = this.drops.get_mut(&key)
+                    && group.refresh_drops(&held)
+                {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn load(&mut self, source: GrabSource, kind: LoadKind, cx: &mut Context<Self>) {
@@ -1203,7 +1238,7 @@ impl LoaderGrabber {
                     Drops::Ready(group) => {
                         self.group(theme, entry.groups.len(), group, &listed, cx)
                     }
-                    Drops::Reading => caption(theme, "Drops")
+                    Drops::Reading { .. } => caption(theme, "Drops")
                         .child(
                             Spinner::new(SharedString::from(format!("grab-drops-{}", entry.key)))
                                 .size(px(14.0))
@@ -1724,7 +1759,10 @@ mod tests {
     use gpui::{Focusable as _, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::automation::settings::Automation;
+    use crate::{
+        automation::settings::Automation,
+        ruffle::{Msg, Runtime},
+    };
 
     fn open(cx: &mut TestAppContext) -> (Entity<LoaderGrabber>, &mut VisualTestContext) {
         let folder = std::env::temp_dir().join(format!("mira-grabber-{}", std::process::id()));
@@ -1747,10 +1785,13 @@ mod tests {
         (grabber, cx)
     }
 
-    #[gpui::test]
-    fn player_failure_discards_a_buffered_copy_reply(cx: &mut TestAppContext) {
-        use crate::ruffle::{Msg, Runtime};
-        let (grabber, cx) = open(cx);
+    fn observed(
+        grabber: &Entity<LoaderGrabber>,
+        cx: &mut VisualTestContext,
+    ) -> (
+        Entity<super::super::PlayerView>,
+        std::sync::mpsc::Receiver<Msg>,
+    ) {
         let (session, player) = Runtime::observed();
         let tab = cx.update(|window, cx| {
             let tab = cx.new(|cx| super::super::PlayerView::detached(window, cx));
@@ -1760,9 +1801,18 @@ mod tests {
                     .client
                     .update(cx, |client, cx| client.hold(tab.clone(), window, cx));
                 grabber.show(cx);
-                grabber.take_all(false, window, cx);
             });
             tab
+        });
+        (tab, player)
+    }
+
+    #[gpui::test]
+    fn player_failure_discards_a_buffered_copy_reply(cx: &mut TestAppContext) {
+        let (grabber, cx) = open(cx);
+        let (tab, player) = observed(&grabber, cx);
+        cx.update(|window, cx| {
+            grabber.update(cx, |grabber, cx| grabber.take_all(false, window, cx))
         });
         let reply = player
             .try_iter()
@@ -1986,16 +2036,29 @@ mod tests {
     #[gpui::test]
     fn logging_in_or_out_reads_the_shown_source_again(cx: &mut TestAppContext) {
         let (grabber, cx) = open(cx);
+        let (_tab, player) = observed(&grabber, cx);
+        let reads = || {
+            player
+                .try_iter()
+                .filter_map(|msg| match msg {
+                    Msg::Command(Command::Grabber(GrabJob::Read { source, .. })) => Some(source),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let _ = reads();
         grabber.update(cx, |grabber, cx| {
             grabber.problem = Some(Problem::NotInGame);
             grabber.follow(Some(located("battleon")), cx);
         });
+        assert_eq!(reads(), [GrabSource::Shop]);
         assert!(grabber.read_with(cx, |grabber, _| grabber.problem.is_none()));
 
         grabber.update(cx, |grabber, cx| {
             grabber.take(blacksmith(), cx);
             grabber.follow(None, cx);
         });
+        assert_eq!(reads(), [GrabSource::Shop]);
         assert!(grabber.read_with(cx, |grabber, _| grabber.snapshot.is_none()));
     }
 
@@ -2201,6 +2264,7 @@ mod tests {
             chance: None,
             needed: false,
             held: Default::default(),
+            max_stack: None,
             varies: false,
             facts: Vec::new(),
         }
@@ -2256,7 +2320,12 @@ mod tests {
             lines: vec![
                 GrabLine {
                     chance: Some(2.5),
-                    facts: vec![("Category", "Helm".into()), ("Rarity", "Rare".into())],
+                    max_stack: Some(1),
+                    facts: vec![
+                        ("Category", "Helm".into()),
+                        ("Rarity", "Rare".into()),
+                        ("Owned", "0/1".into()),
+                    ],
                     ..line(12, "Frog Hat", 1)
                 },
                 GrabLine {
@@ -2267,6 +2336,76 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[gpui::test]
+    fn pickups_refresh_only_the_selected_monsters_cached_counts(cx: &mut TestAppContext) {
+        use crate::domain::grabber::{Holding, Holdings};
+
+        let (grabber, cx) = open(cx);
+        let (_tab, player) = observed(&grabber, cx);
+        grabber.update(cx, |grabber, cx| {
+            grabber.located = Some(located("battleontown"));
+            grabber.open_source(GrabSource::Monsters, cx);
+            grabber.take(
+                GrabSnapshot {
+                    heading: None,
+                    map: Some("battleontown".into()),
+                    entries: vec![frogzard()],
+                },
+                cx,
+            );
+            let other = GrabGroup {
+                title: "Drops",
+                lines: vec![line(74, "Bone Dust", 1)],
+            };
+            grabber.drops.insert(4, Drops::Ready(other));
+            grabber.drops.insert(3, Drops::Ready(frogzard_drops()));
+            grabber.select(3, cx);
+        });
+        let changed = player
+            .try_iter()
+            .find_map(|msg| match msg {
+                Msg::Command(Command::Grabber(GrabJob::Watch {
+                    source: GrabSource::Monsters,
+                    changed,
+                })) => Some(changed),
+                _ => None,
+            })
+            .expect("watching monster drops");
+        let counts = || {
+            let mut jobs = player.try_iter().filter_map(|msg| match msg {
+                Msg::Command(Command::Grabber(job)) => Some(job),
+                _ => None,
+            });
+            let Some(GrabJob::Holdings { ids, reply }) = jobs.next() else {
+                panic!("expected a single read of cached drop counts");
+            };
+            assert_eq!(ids, [12, 13]);
+            assert!(jobs.next().is_none());
+            reply
+        };
+        counts().try_send(Ok(Holdings::default())).unwrap();
+        cx.run_until_parked();
+        changed.try_send(()).unwrap();
+        cx.run_until_parked();
+        changed.try_send(()).unwrap();
+        cx.executor().advance_clock(SETTLE);
+        cx.run_until_parked();
+        let hat = Holding {
+            total: 1,
+            ..Default::default()
+        };
+        counts().try_send(Ok(Holdings([(12, hat)].into()))).unwrap();
+        cx.run_until_parked();
+        grabber.read_with(cx, |grabber, _| {
+            let Drops::Ready(group) = &grabber.drops[&3] else {
+                panic!("lost cached drops")
+            };
+            let line = &group.lines[0];
+            assert_eq!(line.held, hat);
+            assert!(line.facts.contains(&("Owned", "1/1".into())));
+        });
     }
 
     #[gpui::test]
