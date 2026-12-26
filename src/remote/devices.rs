@@ -137,13 +137,13 @@ impl Devices {
         grant
     }
 
-    pub(crate) fn awaits(&self, grant: &str) -> bool {
+    pub(crate) fn awaits(&self, grant: &str, now: u64) -> bool {
         self.state
             .lock()
             .unwrap()
             .grant
             .as_ref()
-            .is_some_and(|pending| pending.digest == digest(grant))
+            .is_some_and(|pending| pending.expires > now && pending.digest == digest(grant))
     }
 
     pub(crate) fn cancel_grant_except(&self, kept: &str) {

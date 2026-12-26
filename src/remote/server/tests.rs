@@ -312,7 +312,12 @@ fn command_fixture() -> Value {
 
 #[test]
 fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
-    let harness = harness();
+    let (paired, notices) = std::sync::mpsc::channel();
+    let harness = harness_with(move |request, devices| match request {
+        Request::Paired => paired.send(devices.list(now()).len()).unwrap(),
+        request => answer(request),
+    });
+    let notified = || notices.recv_timeout(Duration::from_secs(2));
     let grant = harness.devices.grant(LOOPBACK, now());
     let body = format!(r#"{{"grant":"{grant}"}}"#);
     let fixture = command_fixture();
@@ -340,6 +345,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
         &body,
     );
     assert_eq!(paired.status, 200);
+    assert_eq!(notified(), Ok(1));
     let replayed = send(
         harness.port,
         "POST",
@@ -358,6 +364,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
         &[("Origin", LOOPBACK), json],
         &json!({ "grant": expired }).to_string(),
     );
+    assert_eq!(notified(), Ok(1), "the expired link was consumed");
 
     let token: serde_json::Value = serde_json::from_slice(&paired.body).unwrap();
     let bearer = format!("Bearer {}", token["token"].as_str().unwrap());
@@ -408,6 +415,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
         tabs.status, 200,
         "a pairing that can't be saved keeps the old token"
     );
+    assert_eq!(notified(), Ok(1), "the failed pairing was rolled back");
     drop(blocked);
 
     assert_eq!(repair().status, 200);

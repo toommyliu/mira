@@ -377,6 +377,7 @@ async fn pair(
     let (device, token) = match devices.redeem(&pairing.grant, origin, label, now()) {
         Ok(paired) => paired,
         Err(Refused::Expired) => {
+            let _ = state.shared.requests.try_send(Request::Paired);
             return json(StatusCode::GONE, &Problem { error: "expired" }, accepted);
         }
         Err(Refused::Unknown | Refused::WrongOrigin) => {
@@ -395,13 +396,12 @@ async fn pair(
             None => devices.persist(),
         })
         .await
+        .map_err(io::Error::from)
+        .flatten()
     };
-    match saved {
-        Ok(Ok(())) => {
-            let _ = state.shared.requests.try_send(Request::Paired);
-            json(StatusCode::OK, &Paired { token }, accepted)
-        }
-        Ok(Err(error)) => {
+    let response = match saved {
+        Ok(()) => json(StatusCode::OK, &Paired { token }, accepted),
+        Err(error) => {
             tracing::error!(%error, "couldn't save a paired device");
             devices.revoke(&device.id);
             json(
@@ -410,16 +410,9 @@ async fn pair(
                 accepted,
             )
         }
-        Err(error) => {
-            tracing::error!(%error, "saving a paired device stopped");
-            devices.revoke(&device.id);
-            json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &Problem { error: "storage" },
-                accepted,
-            )
-        }
-    }
+    };
+    let _ = state.shared.requests.try_send(Request::Paired);
+    response
 }
 
 async fn read_json<T: DeserializeOwned>(request: HttpRequest<Incoming>) -> Result<T, StatusCode> {

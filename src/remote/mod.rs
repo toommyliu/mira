@@ -497,6 +497,7 @@ pub(crate) struct Invite {
     origin: SharedString,
     grant: String,
     expires: Instant,
+    _wake: gpui::Subscription,
 }
 
 impl Invite {
@@ -510,27 +511,41 @@ pub(crate) fn invite(cx: &App) -> Option<Invite> {
         Reach::Connected(origin) => origin.clone(),
         Reach::Off | Reach::Checking | Reach::Failed(_) => LOOPBACK.into(),
     };
-    invite_on(origin, cx)
+    invite_on(origin, now(), cx)
 }
 
 pub(crate) fn invite_here(cx: &App) -> Option<Invite> {
     cx.try_global::<RemoteService>()?.running.as_ref()?;
-    invite_on(LOOPBACK.into(), cx)
+    invite_on(LOOPBACK.into(), now(), cx)
 }
 
-fn invite_on(origin: SharedString, cx: &App) -> Option<Invite> {
-    let grant = devices(cx)?.grant(&origin, now());
+fn invite_on(origin: SharedString, issued: u64, cx: &App) -> Option<Invite> {
+    let grant = devices(cx)?.grant(&origin, issued);
     let lifetime = Duration::from_secs(devices::GRANT_LIFETIME);
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(lifetime).await;
-        cx.update(changed);
-    })
-    .detach();
+    let expires = cx.background_executor().now() + lifetime;
+    // The executor clock stops while the Mac sleeps. Re-arm the timer for
+    // the time left on the link when the Mac wakes.
+    let schedule = move |cx: &App| {
+        let left = (issued + devices::GRANT_LIFETIME).saturating_sub(now());
+        let delay = Duration::from_secs(left)
+            .min(expires.saturating_duration_since(cx.background_executor().now()));
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(delay).await;
+            cx.update(changed);
+        })
+    };
+    let mut timer = schedule(cx);
+    let wake = cx.on_system_wake(move |cx| {
+        if !timer.is_ready() {
+            timer = schedule(cx);
+        }
+    });
     Some(Invite {
         link: format!("{origin}/pair#{grant}").into(),
         origin,
         grant,
-        expires: cx.background_executor().now() + lifetime,
+        expires,
+        _wake: wake,
     })
 }
 
@@ -545,7 +560,7 @@ pub(crate) fn waiting(invite: &Invite, cx: &App) -> bool {
         || matches!(&running.reach, Reach::Connected(origin) if *origin == invite.origin);
     served
         && cx.background_executor().now() < invite.expires
-        && devices(cx).is_some_and(|devices| devices.awaits(&invite.grant))
+        && devices(cx).is_some_and(|devices| devices.awaits(&invite.grant, now()))
 }
 
 pub(crate) fn unsaved(cx: &App) -> Option<SharedString> {
@@ -757,6 +772,14 @@ mod tests {
         let folder = crate::test_support::scratch("remote-link-expires");
         cx.update(|cx| fake(&folder, &[], Some(Reach::Off), None, cx));
         let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+
+        let slept = cx
+            .update(|cx| invite_on(LOOPBACK.into(), now() - devices::GRANT_LIFETIME, cx))
+            .unwrap();
+        assert!(
+            !cx.update(|cx| waiting(&slept, cx)),
+            "the grant expired while the executor clock stood still"
+        );
 
         cx.update(|cx| invite(cx)).unwrap();
         cx.executor().advance_clock(minutes(4));
