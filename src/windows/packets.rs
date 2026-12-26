@@ -7,7 +7,7 @@ use std::{
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle,
     Focusable as _, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px, relative, size,
 };
 use mira_ui::{
@@ -28,6 +28,7 @@ use super::{
     Client,
     client::CloseSession,
     clock, file_panel,
+    inputs_form::status_text,
     notices::Notices,
     packet_lines::{LinesState, PacketLines, Pick, Row},
     packet_log::{Filter, Line, Packet, PacketLog, Visible},
@@ -1158,16 +1159,12 @@ impl Packets {
                 status,
                 |slot, (status, color)| {
                     slot.child(
-                        div()
-                            .id("queue-status")
-                            .role(Role::Status)
-                            .aria_label(status.clone())
+                        status_text("queue-status", status)
                             .min_w_0()
                             .truncate()
                             .text_caption(theme.typography)
                             .font_features(tabular())
-                            .text_color(color)
-                            .child(status),
+                            .text_color(color),
                     )
                 },
             ))
@@ -1365,16 +1362,12 @@ fn composer(
                 .gap(layout.space(2.0))
                 .child(target.small())
                 .child(
-                    div()
-                        .id("packet-status")
-                        .role(Role::Status)
-                        .aria_label(note.clone())
+                    status_text("packet-status", note)
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_caption(theme.typography)
-                        .text_color(color)
-                        .child(note),
+                        .text_color(color),
                 )
                 .child(actions.flex_none()),
         )

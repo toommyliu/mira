@@ -1187,15 +1187,11 @@ impl Editor {
                     .min_w_0()
                     .justify_end()
                     .children(status.map(|(text, color)| {
-                        div()
-                            .id("profile-status")
-                            .role(Role::Status)
-                            .aria_label(text.clone())
+                        super::inputs_form::status_text("profile-status", text)
                             .min_w_0()
                             .truncate()
                             .text_body(typography)
                             .text_color(color)
-                            .child(text)
                     })),
             )
             .children(revert)

@@ -23,6 +23,7 @@ use super::{
     Client,
     client::CloseSession,
     form::{choices_row, note, row, section},
+    manager::plural,
     shown_tab::{self, Followed, ShownTab, TabBinding, TabTool, ToolTarget, watch_changes},
     single_window::Spec,
 };
@@ -443,9 +444,8 @@ impl Environment {
                 this.fetch = match missed {
                     Ok(Ok(missed)) => match missed.len() {
                         0 => Fetch::Idle,
-                        1 => Fetch::Said("Couldn't withdraw 1 boost".into(), Tone::Warning),
                         count => Fetch::Said(
-                            format!("Couldn't withdraw {count} boosts").into(),
+                            format!("Couldn't withdraw {}", plural(count, "boost")).into(),
                             Tone::Warning,
                         ),
                     },
@@ -1144,16 +1144,10 @@ impl Environment {
             })),
         )
         .action(
-            Button::new(
-                "found-add",
-                match count {
-                    1 => "Add 1 boost".to_owned(),
-                    count => format!("Add {count} boosts"),
-                },
-            )
-            .variant(Variant::Primary)
-            .disabled(count == 0)
-            .on_click(cx.listener(|this, _, _, cx| this.add_picked(cx))),
+            Button::new("found-add", format!("Add {}", plural(count, "boost")))
+                .variant(Variant::Primary)
+                .disabled(count == 0)
+                .on_click(cx.listener(|this, _, _, cx| this.add_picked(cx))),
         )
         .on_close(move |_, cx| {
             let _ = closing.update(cx, |this, cx| {
@@ -1185,10 +1179,7 @@ impl Environment {
                 "Turn on",
             ),
             Some(QuestChange::Add(quests)) => (
-                match quests.len() {
-                    1 => "Add 1 quest?".to_owned(),
-                    count => format!("Add {count} quests?"),
-                },
+                format!("Add {}?", plural(quests.len(), "quest")),
                 "The quests you're adding reward or need these",
                 "Add",
             ),
@@ -1250,8 +1241,7 @@ impl Environment {
             Some(Confirm::CopyToAll) => (
                 match targets {
                     0 => "No other tabs are running".to_owned(),
-                    1 => "Copy this environment to 1 other tab?".to_owned(),
-                    count => format!("Copy this environment to {count} other tabs?"),
+                    count => format!("Copy this environment to {}?", plural(count, "other tab")),
                 },
                 "This replaces lists and rules. Each tab keeps its own switches.",
                 "Copy",

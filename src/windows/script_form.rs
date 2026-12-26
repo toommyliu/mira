@@ -186,16 +186,11 @@ fn parse_number(text: &str) -> Option<f64> {
     text.parse().ok().filter(|value: &f64| value.is_finite())
 }
 
-pub(super) fn shown(field: Option<&InputField>, value: &Json) -> SharedString {
+pub(super) fn shown(value: &Json) -> SharedString {
     match value {
         Json::Bool(true) => "On".into(),
         Json::Bool(false) => "Off".into(),
-        Json::String(text)
-            if text.is_empty()
-                && field.is_none_or(|field| matches!(field.kind, InputKind::Text { .. })) =>
-        {
-            "Empty".into()
-        }
+        Json::String(text) if text.is_empty() => "Empty".into(),
         Json::String(text) => text.clone().into(),
         Json::Array(items) if items.is_empty() => "None".into(),
         Json::Array(items) => items
@@ -218,7 +213,7 @@ pub(super) fn rows(
             .iter()
             .filter_map(|field| {
                 let value = values.get(&field.key)?;
-                Some((field.label.clone().into(), shown(Some(field), value)))
+                Some((field.label.clone().into(), shown(value)))
             })
             .collect();
         if labeled.len() == values.len() {
@@ -227,7 +222,7 @@ pub(super) fn rows(
     }
     values
         .iter()
-        .map(|(key, value)| (key.clone().into(), shown(None, value)))
+        .map(|(key, value)| (key.clone().into(), shown(value)))
         .collect()
 }
 
@@ -249,10 +244,16 @@ mod tests {
     use super::*;
     use crate::script_inputs::extract;
 
+    fn defined(source: &str) -> Definition {
+        extract("hunt.ts", Path::new("hunt.ts"), source)
+            .unwrap()
+            .inputs
+            .unwrap()
+            .unwrap()
+    }
+
     fn definition() -> Definition {
-        extract(
-            "hunt.ts",
-            Path::new("hunt.ts"),
+        defined(
             r#"export const inputs = {
               monster: { type: "string", label: "Monster", required: true, default: "Frogzard" },
               kills: { type: "number", label: "Kills", integer: true, min: 1 },
@@ -262,10 +263,6 @@ mod tests {
               buy: { type: "select", label: "Buy", options: ["A", "B", "C"], multiple: true, default: ["C"] },
             };"#,
         )
-        .unwrap()
-        .inputs
-        .unwrap()
-        .unwrap()
     }
 
     fn saved(value: Json) -> Values {
@@ -382,17 +379,11 @@ mod tests {
 
     #[test]
     fn a_list_of_text_counts_what_is_typed_and_drops_blanks_and_repeats() {
-        let definition = extract(
-            "hunt.ts",
-            Path::new("hunt.ts"),
+        let definition = defined(
             r#"export const inputs = {
               maps: { type: "string", label: "Maps", multiple: true, required: true },
             };"#,
-        )
-        .unwrap()
-        .inputs
-        .unwrap()
-        .unwrap();
+        );
         let field = &definition.fields()[0];
         let entries = |entries: &[&str], typing: &str| FieldDraft {
             draft: Draft::Entries {

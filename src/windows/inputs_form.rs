@@ -1011,10 +1011,7 @@ pub(super) fn error_steps(
     theme: &Theme,
     step: impl Fn(&isize, &mut Window, &mut App) + 'static,
 ) -> [AnyElement; 3] {
-    let label: SharedString = match errors {
-        1 => "1 error".into(),
-        count => format!("{count} errors").into(),
-    };
+    let label = SharedString::from(super::manager::plural(errors, "error"));
     let step = Rc::new(step);
     let button = |id: &'static str, glyph: Icon, name: &'static str, by: isize| {
         let step = step.clone();
@@ -1059,7 +1056,10 @@ pub(super) fn reveal_item(
     offset != shown
 }
 
-pub(super) fn status_text(id: &'static str, text: impl Into<SharedString>) -> impl IntoElement {
+pub(super) fn status_text(
+    id: &'static str,
+    text: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
     let text = text.into();
     div()
         .id(id)

@@ -354,7 +354,7 @@ fn preview(form: &WeakEntity<InputsForm>, id: Uuid, cx: &App) -> AnyElement {
                     .or_else(|| field.initial());
                 let text = value
                     .as_ref()
-                    .map_or_else(|| SharedString::from("Missing"), |v| shown(Some(field), v));
+                    .map_or_else(|| SharedString::from("Missing"), shown);
                 panel = panel.child(
                     v_flex()
                         .child(note(field.label.clone(), true, theme))
