@@ -106,7 +106,7 @@ impl ScriptState {
     pub(crate) fn test(entry: &str, phase: ScriptPhase, since: Option<Instant>) -> Self {
         Self {
             name: crate::scripting::catalog::file_name(Path::new(entry)).into(),
-            shown: ScriptSummary::new(entry, phase, since),
+            shown: ScriptSummary::new(entry, phase, since.map(super::jobs::ScriptTimestamp::test)),
         }
     }
 }
