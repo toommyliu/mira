@@ -23,7 +23,7 @@ pub(crate) fn now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-fn secret() -> String {
+pub(super) fn secret() -> String {
     let mut bytes = [0; 32];
     getrandom::getrandom(&mut bytes).expect("the system random source works");
     URL_SAFE_NO_PAD.encode(bytes)
