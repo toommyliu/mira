@@ -544,9 +544,10 @@ fn losing_the_worker_after_a_hard_stop_stops_the_run() {
 }
 
 #[test]
-fn a_run_that_ended_before_a_hard_stop_keeps_its_outcome() {
-    for (reported, expected) in [
+fn a_hard_stop_while_an_earlier_line_is_logged_keeps_the_outcome_the_worker_sent() {
+    let outcomes = [
         (json!({ "kind": "completed" }), Outcome::Completed),
+        (json!({ "kind": "stopped" }), Outcome::Stopped),
         (
             json!({ "kind": "failed", "message": "broken", "stack": null }),
             Outcome::Failed {
@@ -554,30 +555,6 @@ fn a_run_that_ended_before_a_hard_stop_keeps_its_outcome() {
                 stack: None,
             },
         ),
-    ] {
-        let (ours, mut theirs) = UnixStream::pair().unwrap();
-        let harness = harness(Worker::connected(ours), STOP_GRACE);
-        let clock = Clock::new();
-        let outcome = thread::scope(|scope| {
-            scope.spawn(|| {
-                assert_eq!(next(&mut theirs)["type"], "start");
-                clock.stop_now();
-                frame(
-                    &mut theirs,
-                    json!({ "type": "ended", "run": 7, "outcome": reported }),
-                );
-            });
-            run(harness.session, &clock, &harness.commands)
-        });
-        assert_eq!(outcome, expected);
-    }
-}
-
-#[test]
-fn a_hard_stop_while_an_earlier_line_is_logged_keeps_the_outcome_the_worker_sent() {
-    let outcomes = [
-        (json!({ "kind": "completed" }), Outcome::Completed),
-        (json!({ "kind": "stopped" }), Outcome::Stopped),
     ];
     for (reported, expected) in outcomes {
         let (ours, mut theirs) = UnixStream::pair().unwrap();

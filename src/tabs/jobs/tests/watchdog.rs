@@ -41,7 +41,7 @@ fn a_watchdog_fire_for_an_earlier_run_is_ignored() {
     let mut tab = Scene::online("main");
     tab.run("hunt.ts");
     tab.fire(
-        tab.tab.now - Duration::from_secs(60),
+        tab.tab.now.instant - Duration::from_secs(60),
         WatchdogAction::Restart,
     );
 
