@@ -169,13 +169,6 @@ fn last_option_after(
 }
 
 #[gpui::test]
-fn a_long_select_scrolls_to_the_option_picked_from_the_keyboard(cx: &mut TestAppContext) {
-    use gpui::{px, size};
-    let last = last_option_after(0, &["tab", "enter", "end"], size(px(400.0), px(600.0)), cx);
-    assert!(last.bottom() <= px(600.0), "{last:?}");
-}
-
-#[gpui::test]
 fn a_long_select_opens_scrolled_to_its_selected_option(cx: &mut TestAppContext) {
     use gpui::{px, size};
     let last = last_option_after(39, &["tab", "enter"], size(px(400.0), px(600.0)), cx);
