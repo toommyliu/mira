@@ -569,28 +569,19 @@ pub(crate) fn move_auto_attack_profile(from: &str, to: Option<&str>, cx: &App) {
 #[cfg(test)]
 mod tests {
     use serde_json::{from_value, json};
-    use std::path::Path;
 
     use super::*;
     use crate::{
         automation::game_settings::RenderingMode,
         domain::rooms::{PrivateRoom, Rooms},
         ids::RunId,
+        test_support::names,
     };
 
     fn temporary_folder() -> PathBuf {
         let mut random = [0; 8];
         getrandom::getrandom(&mut random).unwrap();
         std::env::temp_dir().join(format!("mira-characters-{:x}", u64::from_ne_bytes(random)))
-    }
-
-    fn files(folder: &Path) -> Vec<String> {
-        let mut names: Vec<_> = fs::read_dir(folder)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
     }
 
     #[test]
@@ -620,12 +611,12 @@ mod tests {
                 settings.options.relogin.delay_seconds = 20;
             })
             .unwrap();
-        assert_eq!(files(&folder), ["alice"]);
+        assert_eq!(names(&folder), ["alice"]);
         store
             .change(&bob, |settings| settings.scripts.safe_start_stop = false)
             .unwrap();
-        assert_eq!(files(&folder), ["alice", "bob"]);
-        assert_eq!(files(&folder.join("alice")), ["settings.json"]);
+        assert_eq!(names(&folder), ["alice", "bob"]);
+        assert_eq!(names(&folder.join("alice")), ["settings.json"]);
         let reopened = AccountSettingsStore::open(folder.clone());
         let saved = reopened.saved.get(&AccountId::of("ALICE"));
         assert!(saved.scripts.restart_after_reconnect);
@@ -819,7 +810,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(retry);
         cx.run_until_parked();
-        assert_eq!(files(dir.path()), ["carol"]);
+        assert_eq!(names(dir.path()), ["carol"]);
         assert_eq!(
             AccountSettingsStore::open(dir.path().into())
                 .saved
@@ -942,7 +933,7 @@ mod tests {
         store.rename(&bob, &robert).unwrap();
         assert_eq!(store.saved.get(&alicia).options.frame_rate, Some(30));
         assert_eq!(store.saved.get(&robert).options.frame_rate, Some(12));
-        assert_eq!(files(&folder), ["alicia", "robert"]);
+        assert_eq!(names(&folder), ["alicia", "robert"]);
         assert_eq!(
             fs::read_to_string(folder.join("alicia/shared-objects/localhost/AQLite_Data.sol"))
                 .unwrap(),
@@ -959,7 +950,7 @@ mod tests {
         store.forget(&alicia).unwrap();
         store.forget(&alicia).unwrap();
         assert_eq!(store.saved.get(&alicia), AccountSettings::default());
-        assert_eq!(files(&folder), ["robert"]);
+        assert_eq!(names(&folder), ["robert"]);
         assert!(store.saved.folder(&AccountId::of("..")).is_err());
         fs::remove_dir_all(folder).unwrap();
     }

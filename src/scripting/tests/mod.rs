@@ -35,9 +35,7 @@ impl Folder {
         let root =
             std::env::temp_dir().join(format!("mira-script-{:x}", u64::from_ne_bytes(random)));
         for (path, text) in files {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
+            crate::test_support::write(&root.join(path), text);
         }
         Self(root)
     }

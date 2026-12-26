@@ -512,9 +512,7 @@ pub(crate) fn install_fake_runtime(dir: &Path) {
 #[cfg(test)]
 fn fake_libraries(dir: &Path, version: &Version) {
     for file in libraries(version) {
-        let path = dir.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "fixture").unwrap();
+        crate::test_support::write(&dir.join(file), "fixture");
     }
 }
 

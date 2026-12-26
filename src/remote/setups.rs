@@ -367,14 +367,7 @@ mod tests {
 export default function* () {}"#;
 
     fn save_setups(folder: &Path, setups: &[(u128, &str, Vec<PathBuf>)]) {
-        std::fs::write(
-            folder.join("accounts.json"),
-            json!({ "accounts": MEMBERS.map(|name| {
-                json!({ "name": name, "username": name, "password": "saved" })
-            }) })
-            .to_string(),
-        )
-        .unwrap();
+        accounts::write_accounts(folder, &MEMBERS);
         let setups = setups.iter().map(|(id, name, scripts)| {
             let queue = scripts.iter().map(Step::of).collect();
             Setup::new((*name).into(), MEMBERS.map(AccountId::of).to_vec(), queue)

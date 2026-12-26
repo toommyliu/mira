@@ -424,9 +424,7 @@ mod tests {
             ),
             ("skua/Free/Spin.cs", ""),
         ] {
-            let path = root.join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
+            crate::test_support::write(&root.join(file), text);
         }
         let ScriptLibrary {
             entries: listed,
@@ -564,9 +562,7 @@ mod tests {
             ("skua/Scripts/Dailies/FreeDailyBoost.cs", ""),
             ("skua/outside.cs", ""),
         ] {
-            let path = temp.join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, contents).unwrap();
+            crate::test_support::write(&temp.join(file), contents);
         }
         let library = scan_all(
             &built_in,
@@ -681,11 +677,7 @@ mod tests {
     fn scan_all_importable_matches_module_discovery_with_conflicts_and_broken_manifests() {
         let dir = tempfile::tempdir().unwrap();
         let packages = dir.path().join("packages");
-        let write = |rel: &str, text: &str| {
-            let path = packages.join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        };
+        let write = |rel: &str, text: &str| crate::test_support::write(&packages.join(rel), text);
         write(
             "a-valid/package.json",
             r#"{"name":"@mira/valid","main":"index.ts","mira":{}}"#,

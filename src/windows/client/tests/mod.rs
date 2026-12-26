@@ -70,10 +70,7 @@ fn launching<'a>(
     let (client, cx) = client_window(cx);
     let folder = std::env::temp_dir().join(format!("mira-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let accounts = ["main", "alt"]
-        .map(|name| serde_json::json!({ "name": name, "username": name, "password": "hunter2" }));
-    let saved = serde_json::json!({ "accounts": accounts });
-    std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
+    crate::accounts::write_accounts(&folder, &["main", "alt"]);
     cx.update(|_, cx| {
         cx.default_global::<TabRegistry>().detached = true;
         crate::accounts::install_from(&folder, cx);
