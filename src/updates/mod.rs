@@ -307,13 +307,7 @@ fn announce(cx: &AsyncApp) {
             ),
             &["OK"],
         ),
-        UpdateState::Idle => (
-            NSAlertStyle::Warning,
-            "Could not check for updates.".into(),
-            Some("Try again in a moment.".into()),
-            &["OK"],
-        ),
-        UpdateState::Checking | UpdateState::Restarting(_) => return,
+        UpdateState::Idle | UpdateState::Checking | UpdateState::Restarting(_) => return,
     };
     if !alert(main, style, &message, detail.as_deref(), buttons) {
         return;
@@ -372,11 +366,8 @@ impl UpdateState {
 
     pub(crate) fn version(&self) -> Option<&Version> {
         match self {
-            Self::Available { update, .. }
-            | Self::Downloading { update, .. }
-            | Self::Ready { update, .. } => Some(&update.version),
             Self::Restarting(version) => Some(version),
-            _ => None,
+            _ => self.update().map(|update| &update.version),
         }
     }
 }
@@ -424,9 +415,7 @@ impl UpdateController {
                             return;
                         }
                         cx.global::<Self>().checking.take();
-                        if matches!(Self::state(cx), Some(UpdateState::Checking)) {
-                            Self::set(cx, UpdateState::Current(at));
-                        }
+                        Self::set(cx, UpdateState::Current(at));
                     });
                 });
             }
