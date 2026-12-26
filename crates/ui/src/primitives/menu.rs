@@ -1684,6 +1684,7 @@ pub struct DropdownMenu {
     default_open: bool,
     beside: bool,
     state: Option<Entity<MenuState>>,
+    toggle: bool,
 }
 
 impl DropdownMenu {
@@ -1698,6 +1699,7 @@ impl DropdownMenu {
             default_open: false,
             beside: false,
             state: None,
+            toggle: false,
         }
     }
 
@@ -1754,6 +1756,11 @@ impl DropdownMenu {
         self
     }
 
+    pub fn toggle(mut self, requested: bool) -> Self {
+        self.toggle = requested;
+        self
+    }
+
     pub fn placement(mut self, placement: Placement) -> Self {
         self.placement = placement;
         self
@@ -1804,8 +1811,12 @@ impl RenderOnce for DropdownMenu {
             .unwrap_or_else(|| Button::new((self.id.clone(), "trigger"), "Menu"));
         let label = trigger.label().clone();
         let disabled = trigger.is_disabled();
-        if disabled && state.read(cx).open {
+        let open_now = state.read(cx).open;
+        if open_now && (disabled || self.toggle) {
             close(&state, true, window, cx);
+        } else if self.toggle && !disabled {
+            let first = first_navigable(&(self.items)(window, cx), false);
+            open(&state, first, None, window, cx);
         }
         let is_open = state.read(cx).open;
         let (press, keys) = trigger_handlers(&state, Some(self.items.clone()), None, self.beside);

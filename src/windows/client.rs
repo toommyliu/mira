@@ -1535,6 +1535,7 @@ impl Client {
                     .child(drag_area().flex_1())
                     .child(
                         bar_icon_button("new-session", Icon::Plus, "New tab")
+                            .when_some(keys_for(&NewSession, cx), Button::shortcut)
                             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
                     ),
             )
@@ -1573,11 +1574,9 @@ impl Client {
                     .right(px(-1.0))
                     .opacity(crate::windows::updates::arrival(window, cx))
             });
-        let mut toggle = bar_icon_button("sidebar-toggle", glyph, label)
+        let toggle = bar_icon_button("sidebar-toggle", glyph, label)
+            .when_some(keys_for(&ToggleSidebar, cx), Button::shortcut)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
-        if dot.is_some() {
-            toggle = toggle.tooltip("Show sidebar · an update is available");
-        }
         h_flex()
             .absolute()
             .left(traffic_lights_inset(window))

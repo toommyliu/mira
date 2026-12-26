@@ -2601,6 +2601,65 @@ fn a_tooltip_fades_as_soon_as_the_pointer_leaves_its_trigger(cx: &mut TestAppCon
     assert!(gone_after_fade(cx), "leaving onto the tooltip itself");
 }
 
+struct HelpfulMenu {
+    toggle: bool,
+}
+
+impl Render for HelpfulMenu {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            div().w(gpui::px(80.0)).child(
+                DropdownMenu::new("tabs")
+                    .trigger(
+                        Button::new("tabs-trigger", "Artix")
+                            .tooltip("Choose tab")
+                            .shortcut("⌘K"),
+                    )
+                    .toggle(std::mem::take(&mut self.toggle))
+                    .items(|_, _| vec![MenuItem::action("Artix", |_, _| {})]),
+            ),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_tooltip_names_its_shortcut_and_makes_way_for_the_menu_it_opens(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, _| {
+        window.activate_window();
+        HelpfulMenu { toggle: false }
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| {
+        (
+            cx.debug_bounds("tabs-trigger-tooltip").is_some(),
+            cx.debug_bounds("menu-panel").is_some(),
+        )
+    };
+    let trigger = gpui::point(gpui::px(20.0), gpui::px(14.0));
+
+    cx.simulate_mouse_move(trigger, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (true, false));
+    let tree = accessibility_tree(cx);
+    let button = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|node| node["aria"]["label"] == "Artix")
+        .unwrap();
+    assert_eq!(button["aria"]["description"], "Choose tab");
+    assert_eq!(button["aria"]["keyboard_shortcut"], "⌘K");
+
+    view.update(cx, |view, cx| {
+        view.toggle = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (false, true));
+}
+
 struct Cards;
 
 impl Render for Cards {
