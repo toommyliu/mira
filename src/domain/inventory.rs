@@ -1230,6 +1230,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn loading_a_shared_action_does_not_confirm_the_wrong_potion() {
+        let other = with(
+            potion(),
+            &[("itemId", Value::Number(7540.0)), ("name", text("Tonic"))],
+        );
+        let (loader, events, state) = bag(vec![potion(), other], vec![]);
+        let (equipped, ()) = tokio::join!(
+            biased;
+            equip_named(&loader, &events, "Potion"),
+            async {
+                let mut bag = state.borrow_mut();
+                assert_eq!(bag.sent, ["inventory.equip"]);
+                bag.items[0].insert("equipped".into(), Value::Bool(false));
+                bag.items[1].insert("equipped".into(), Value::Bool(true));
+                events.publish(&packet(json!({"cmd": "seia", "iRes": 1, "o": {"id": 214}})));
+            }
+        );
+        assert_eq!(equipped, Ok(false));
+        assert_eq!(loader.count("inventory.isEquipped"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn wearing_is_opt_in_and_reports_the_servers_answer() {
         let equipped = json!({ "cmd": "equipItem", "ItemID": 5518, "uid": UID });
         let worn = |success: bool| json!({ "cmd": "wearItem", "ItemID": 5518, "uid": UID, "success": success, "msg": "" });
