@@ -697,6 +697,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn redact_keeps_the_configured_room_editable(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable as _;
+
+        let (file, page, mut cx) = page("core-bots-room", cx);
+        fs::write(&file, "PrivateRoomNr: 12345\n").unwrap();
+        cx.update(|_, cx| crate::settings::set_redact(true, cx));
+        cx.simulate_accessibility_activation();
+        open(&page, &mut cx);
+
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert!(tree.contains("12345"));
+        let room = page.read_with(&cx, |page, _| page.input(&core_bots::GENERAL[1]));
+        cx.update(|window, cx| window.focus(&room.focus_handle(cx), cx));
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("67890");
+        cx.run_until_parked();
+
+        assert_eq!(fs::read_to_string(&file).unwrap(), "PrivateRoomNr: 67890\n");
+    }
+
+    #[gpui::test]
     fn an_edit_keeps_what_is_on_disk(cx: &mut gpui::TestAppContext) {
         let (file, page, mut cx) = page("core-bots-edit", cx);
         fs::write(&file, "ActionDelayNr: 700\n").unwrap();
