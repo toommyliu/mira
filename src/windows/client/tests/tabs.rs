@@ -329,6 +329,90 @@ pub(super) fn init_tool_windows(cx: &mut gpui::TestAppContext) -> PathBuf {
 }
 
 #[gpui::test]
+async fn computer_use_open_scripts_and_filter_duplicates(cx: &mut gpui::TestAppContext) {
+    use crate::windows::{scripts::ScriptsWindow, single_window::shown};
+    let folder = init_tool_windows(cx);
+    for source in ["Farming", "Testing"] {
+        let dir = folder.join("scripts").join(source);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Daily.ts"),
+            "export const meta = { name: 'Daily' };",
+        )
+        .unwrap();
+    }
+    let client = cx
+        .update(|cx| Client::open(daily(), false, Attention::Front, cx))
+        .await
+        .unwrap();
+    cx.simulate_keystrokes(client.into(), "ctrl-alt-s");
+    cx.run_until_parked();
+    let window = cx.update(|cx| shown::<ScriptsWindow>(cx).unwrap());
+    let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_accessibility_activation();
+    let search = |cx: &mut gpui::VisualTestContext, query: &str| {
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input(query);
+        cx.run_until_parked();
+        let dump = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&dump).unwrap();
+        let nodes = &tree["nodes"];
+        let focus = &nodes[tree["gpui_focus"].as_str().unwrap()]["aria"];
+        assert_eq!(focus["label"], "Search scripts");
+        assert_eq!(focus["value"], query);
+        nodes
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(|node| {
+                let aria = &node["aria"];
+                let name = aria["label"].as_str()?;
+                (aria["role"] == "ListBoxOption" && name.contains("Daily")).then(|| {
+                    (
+                        name.to_owned(),
+                        node["accesskit_id"].as_str().unwrap().to_owned(),
+                        aria["selected"] == true,
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let both = search(cx, "Daily");
+    assert_eq!(both.len(), 2);
+    assert_ne!(both[0].1, both[1].1);
+    let qualified = ["Farming", "Testing"].iter().all(|folder| {
+        both.iter()
+            .filter(|(name, ..)| name.contains(folder))
+            .count()
+            == 1
+    });
+    let selected = |rows: Vec<(String, String, bool)>| {
+        assert_eq!(rows.len(), 1);
+        let (_, id, selected) = rows.into_iter().next().unwrap();
+        assert!(selected);
+        id
+    };
+    let farming = selected(search(cx, "Farming"));
+    let testing = selected(search(cx, "Testing"));
+    assert!(qualified);
+    assert_ne!(farming, testing);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let dump = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap();
+    let tree: serde_json::Value = serde_json::from_str(&dump).unwrap();
+    assert_eq!(
+        tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"]["role"],
+        "ListBox"
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
 async fn dotnet_retry_stays_in_the_client_after_scripts_reads_it(cx: &mut gpui::TestAppContext) {
     use crate::packages::dotnet::RuntimeState;
     use crate::windows::{dotnet::test_runtime, scripts::ScriptsWindow};

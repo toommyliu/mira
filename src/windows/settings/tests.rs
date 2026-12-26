@@ -317,6 +317,77 @@ fn resetting_a_page_restores_only_that_pages_settings(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn computer_use_cancel_appearance_reset(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let before = Settings {
+        appearance: Appearance::Dark,
+        ..Settings::default()
+    };
+    before.save(&path).unwrap();
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        init(path.clone(), cx);
+        packages::init(
+            dir.path().join("packages"),
+            dir.path().join("skua"),
+            dir.path().join("token"),
+            crate::script_inputs::PACKAGE_HOOKS,
+            cx,
+        );
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut settings = SettingsWindow::new(cx);
+        settings.pane = Pane::Appearance;
+        window.activate_window();
+        window.focus(&settings.focus, cx);
+        settings
+    });
+    cx.simulate_accessibility_activation();
+    let tree = |cx: &mut gpui::VisualTestContext| {
+        let dump = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&dump).unwrap()
+    };
+    let opener = (0..32)
+        .find_map(|_| {
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+            let dump = tree(cx);
+            let node = &dump["nodes"][dump["gpui_focus"].as_str()?]["aria"];
+            if node["label"] == "Reset to defaults…" {
+                cx.update(|window, cx| window.focused(cx))
+            } else {
+                None
+            }
+        })
+        .expect("Reset to defaults must be reachable by keyboard");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |v, _| v.resetting),
+        Some(Pane::Appearance)
+    );
+    let tree = tree(cx);
+    assert!(tree["nodes"].as_object().unwrap().values().any(|n| {
+        let aria = &n["aria"];
+        aria["role"] == "AlertDialog"
+            && aria["label"] == "Reset appearance?"
+            && aria["description"] == Pane::Appearance.reset_description()
+    }));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.resetting), None);
+    assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(opener));
+    assert_eq!(cx.update(|_, cx| settings::get(cx).clone()), before);
+    assert_eq!(Settings::load(&path).unwrap(), before);
+}
+
+#[gpui::test]
 fn quit_shortcut_select_applies_and_saves_the_chosen_mode(cx: &mut gpui::TestAppContext) {
     let dir = crate::test_support::scratch("quit-shortcut-setting");
     let path = dir.join("settings.json");
@@ -1127,4 +1198,79 @@ fn snapshot_settings_with_large_text_in_another_font() {
     ) {
         assert!(written.exists(), "{} was not written", written.display());
     }
+}
+
+#[gpui::test]
+fn computer_use_redact_hides_the_pairing_link(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        settings::preview(
+            dir.path().join("settings.json"),
+            Settings {
+                remote_access: true,
+                tailscale: true,
+                ..Default::default()
+            },
+            cx,
+        );
+        packages::init(
+            dir.path().join("packages"),
+            dir.path().join("skua"),
+            dir.path().join("token"),
+            crate::script_inputs::PACKAGE_HOOKS,
+            cx,
+        );
+        remote::fake(
+            dir.path(),
+            &[],
+            Some(remote::Reach::Connected(
+                "https://fixture.example.ts.net:8443".into(),
+            )),
+            None,
+            cx,
+        );
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate_window();
+        SettingsWindow::new(cx)
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let dump = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| window.debug_a11y_tree_json())
+            .unwrap()
+    };
+    let tree: serde_json::Value = serde_json::from_str(&dump(cx)).unwrap();
+    let redact = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|node| node["aria"]["label"] == "Redact")
+        .unwrap();
+    cx.update(|window, cx| {
+        window.simulate_a11y_action(
+            gpui::accesskit::ActionRequest {
+                action: gpui::AccessibleAction::Click,
+                target_tree: gpui::accesskit::TreeId::ROOT,
+                target_node: gpui::accesskit::NodeId(
+                    redact["accesskit_id"].as_str().unwrap().parse().unwrap(),
+                ),
+                data: None,
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let link = view.update(cx, |this, cx| {
+        assert!(settings::redact(cx));
+        this.show(Pane::Remote, cx);
+        this.pair(cx);
+        this.pairing.as_ref().unwrap().invite.link.to_string()
+    });
+    cx.run_until_parked();
+    let output = dump(cx);
+    assert!(output.contains("Pair a device"));
+    assert!(!output.contains(&link));
+    assert!(!output.contains("fixture.example.ts.net"));
 }

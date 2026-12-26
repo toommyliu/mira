@@ -110,6 +110,7 @@ fn progress_ring(
 }
 
 pub(crate) type PressHandler = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
+pub(crate) type TriggerHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
@@ -134,7 +135,7 @@ pub struct Button {
     focusable: bool,
     invalid: bool,
     on_click: Option<ClickHandler>,
-    on_press: Option<PressHandler>,
+    on_press: Option<TriggerHandler>,
     on_key_down: Option<KeyHandler>,
     attachments: Vec<AnyElement>,
     role: Role,
@@ -274,7 +275,7 @@ impl Button {
     pub(crate) fn trigger(
         mut self,
         expanded: bool,
-        on_press: PressHandler,
+        on_press: TriggerHandler,
         on_key_down: KeyHandler,
     ) -> Self {
         self.expanded = Some(expanded);
@@ -493,6 +494,7 @@ impl RenderOnce for Button {
             .id(self.id.clone())
             .role(self.role)
             .aria_label(self.label.clone())
+            .aria_disabled(inert)
             .when_some(self.value.clone(), |button, value| button.aria_value(value))
             .when_some(describe, |button, tip| button.aria_description(tip))
             .when_some(self.selected, |button, pressed| {
@@ -587,9 +589,19 @@ impl RenderOnce for Button {
                 })
             })
             .when_some(self.on_press.filter(|_| !inert), |button, on_press| {
-                button.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                    on_press(event, window, cx)
-                })
+                button
+                    .when(window.is_a11y_active(), |button| {
+                        let activate = on_press.clone();
+                        let focus = focus.clone();
+                        button.on_a11y_action(
+                            gpui::AccessibleAction::Click,
+                            move |_, window, cx| {
+                                window.focus(&focus, cx);
+                                activate(window, cx);
+                            },
+                        )
+                    })
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| on_press(window, cx))
             })
             .when_some(
                 self.on_key_down.filter(|_| !inert),

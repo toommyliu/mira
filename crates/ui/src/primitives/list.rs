@@ -33,6 +33,8 @@ enum Kind {
 }
 
 pub struct ListItem {
+    id: Option<ElementId>,
+    accessible_label: Option<SharedString>,
     kind: Kind,
     label: SharedString,
     start: Option<AnyElement>,
@@ -47,6 +49,8 @@ pub struct ListItem {
 impl ListItem {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
+            id: None,
+            accessible_label: None,
             kind: Kind::Row,
             label: label.into(),
             start: None,
@@ -78,6 +82,17 @@ impl ListItem {
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// Keep a record's identity when the visible rows are filtered or reordered.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    pub fn accessible_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessible_label = Some(label.into());
         self
     }
 
@@ -162,7 +177,9 @@ impl Options {
             });
             if event.keystroke.key == "enter" {
                 if let (Some(index), Some(on_activate)) = (selected, on_activate) {
-                    on_activate(*index, window, cx);
+                    if !event.is_held {
+                        on_activate(*index, window, cx);
+                    }
                     cx.stop_propagation();
                 }
                 return;
@@ -255,10 +272,11 @@ impl Options {
         let disabled = item.disabled;
         let quiet = theme.muted_foreground;
         h_flex()
-            .id(index)
+            .id(item.id.unwrap_or_else(|| index.into()))
             .debug_selector(move || format!("row-{index}"))
             .role(Role::ListBoxOption)
-            .aria_label(item.label.clone())
+            .aria_disabled(disabled)
+            .aria_label(item.accessible_label.unwrap_or_else(|| item.label.clone()))
             .when_some(item.description.clone(), |row, description| {
                 row.aria_description(description)
             })
@@ -590,8 +608,15 @@ pub struct VirtualListState {
     selected: Rc<Cell<Option<usize>>>,
 }
 
+impl VirtualListState {
+    pub fn reveal(&self, index: usize) {
+        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+    }
+}
+
 #[derive(IntoElement)]
 pub struct VirtualList {
+    focus: Option<FocusHandle>,
     id: ElementId,
     label: SharedString,
     count: usize,
@@ -618,6 +643,7 @@ impl VirtualList {
             count,
             row: Rc::new(row),
             selected: None,
+            focus: None,
             height: Height::Fixed(px(320.0)),
             on_select: None,
             on_activate: None,
@@ -644,6 +670,11 @@ impl VirtualList {
 
     pub fn flush(mut self) -> Self {
         self.flush = true;
+        self
+    }
+
+    pub fn focus(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
         self
     }
 
@@ -688,7 +719,9 @@ impl gpui::UniformListDecoration for Watch {
 
 impl RenderOnce for VirtualList {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = nav::focus_handle((self.id.clone(), "focus"), window, cx);
+        let focus = self
+            .focus
+            .unwrap_or_else(|| nav::focus_handle((self.id.clone(), "focus"), window, cx));
         let state = self.state.unwrap_or_else(|| {
             window
                 .use_keyed_state((self.id.clone(), "state"), cx, |_, _| {

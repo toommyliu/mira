@@ -264,7 +264,7 @@ pub(super) fn header<W: 'static>(
     window: &Window,
     cx: &mut Context<W>,
 ) -> Div {
-    let (tabs, selected): (Vec<_>, _) = {
+    let (mut tabs, selected): (Vec<_>, _) = {
         let client = client.read(cx);
         (
             client
@@ -275,6 +275,17 @@ pub(super) fn header<W: 'static>(
             client.active_view(cx).map(|(view, _)| view.entity_id()),
         )
     };
+    if tabs.len() > 1 {
+        let mut counts = std::collections::HashMap::new();
+        for (_, title) in &tabs {
+            *counts.entry(title.clone()).or_insert(0) += 1;
+        }
+        for (index, (_, title)) in tabs.iter_mut().enumerate() {
+            if counts[title] > 1 {
+                *title = format!("{title} ({})", index + 1).into();
+            }
+        }
+    }
     let this = cx.weak_entity();
     let menu = shown.map(|shown| {
         let title = tabs
@@ -356,7 +367,8 @@ fn tab_menu(
                     title.clone(),
                     target == ToolTarget::Pinned(*id),
                     choose(ToolTarget::Pinned(*id)),
-                );
+                )
+                .id(("tab", *id));
                 if selected == Some(*id) {
                     item.current("Selected tab")
                 } else {

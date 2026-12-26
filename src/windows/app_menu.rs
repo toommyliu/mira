@@ -22,6 +22,9 @@ actions!(
 );
 
 pub(crate) fn init(cx: &mut App) {
+    cx.set_global(gpui::MenuActionFilter(|action, cx| {
+        !action.as_any().is::<OpenTool>() || super::client::frontmost(cx).is_some()
+    }));
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),

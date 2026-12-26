@@ -2,7 +2,9 @@ use mira_ui::StyledExt as _;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    fs, iter, mem,
+    fs,
+    hash::BuildHasher as _,
+    iter, mem,
     ops::Range,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
@@ -98,6 +100,7 @@ const SKUA_OPTIONS_DELAY: Duration = Duration::from_millis(350);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
+    source: Option<usize>,
     path: PathBuf,
     name: SharedString,
     folder: Option<SharedString>,
@@ -106,6 +109,7 @@ struct Entry {
 impl From<&LibraryEntry> for Entry {
     fn from(entry: &LibraryEntry) -> Self {
         Self {
+            source: entry.source,
             path: entry.path.clone(),
             name: entry.name.clone(),
             folder: entry.folder.clone(),
@@ -362,6 +366,9 @@ pub(super) fn load(cx: &mut App) {
 pub(super) struct ScriptsWindow {
     client: Followed,
     focus: FocusHandle,
+    results_focus: FocusHandle,
+    #[cfg(test)]
+    launches: Option<Vec<(EntityId, PathBuf)>>,
     tab: ToolTarget,
     shown: Option<ShownTab>,
     folder: PathBuf,
@@ -615,13 +622,33 @@ impl ScriptsWindow {
                 }
                 this.rescan(cx);
             }),
-            cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
-                InputEvent::Changed => {
-                    this.search_view = LibraryNavigation::default();
-                    cx.notify();
-                }
-                InputEvent::Submitted => this.run_selected(cx),
-            }),
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Changed => {
+                        this.search_view = LibraryNavigation::default();
+                        cx.notify();
+                    }
+                    InputEvent::Submitted => {
+                        if !matches!(this.shown_page(cx), Page::Library(_))
+                            || this.chosen_file(cx).is_some()
+                        {
+                            return;
+                        }
+                        let rows = this.rows(cx);
+                        if let Some(index) = this.selection(&rows, cx)
+                            && let Row::Script(entry) = &rows[index]
+                            && let Some(navigation) = this.library_navigation(cx)
+                        {
+                            navigation.list.reveal(index);
+                            this.pick(entry.path.clone());
+                            window.focus(&this.results_focus, cx);
+                            cx.notify();
+                        }
+                    }
+                },
+            ),
             cx.subscribe_in(&room, window, |this, room, event, window, cx| {
                 let text = room.read(cx).text().trim().to_owned();
                 let parsed = PrivateRoom::parse(&text);
@@ -677,6 +704,9 @@ impl ScriptsWindow {
         let mut scripts = Self {
             client: Followed::new(client, cx),
             focus: cx.focus_handle(),
+            results_focus: cx.focus_handle(),
+            #[cfg(test)]
+            launches: None,
             tab,
             shown: None,
             skua,
@@ -778,8 +808,18 @@ impl ScriptsWindow {
             .is_none_or(|view| view.read(cx).script.status().can_run)
     }
 
-    fn run_status(&self, cx: &App) -> Option<RunStatus> {
-        status_of(self.view()?.read(cx), cx)
+    fn run_status(&self, next: Option<QueuedJobId>, cx: &App) -> Option<(u64, RunStatus)> {
+        let tab = self.view()?;
+        let view = tab.read(cx);
+        let status = status_of(view, cx)?;
+        let shown = view.script.status().shown.as_ref()?;
+        // The queue may advance to a different job with the same name or path.
+        let queued = next.filter(|_| shown.phase == ScriptPhase::Queued);
+        let id = self
+            .picks
+            .hasher()
+            .hash_one((tab.entity_id(), &shown.entry, shown.since, queued));
+        Some((id, status))
     }
 
     fn set_private_rooms(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -1089,6 +1129,11 @@ impl ScriptsWindow {
         let (Some(view), Some((entry, values))) = (self.view(), self.launch(cx)) else {
             return;
         };
+        #[cfg(test)]
+        if let Some(launches) = &mut self.launches {
+            launches.push((view.entity_id(), entry));
+            return;
+        }
         let launch = Launch {
             entry,
             inputs: Supplied::Values(values),
@@ -1792,6 +1837,7 @@ impl ScriptsWindow {
     fn target_in(&self, rows: &[Row], cx: &App) -> Option<Entry> {
         if let Some(path) = self.chosen_file(cx) {
             return Some(Entry {
+                source: None,
                 path: path.to_owned(),
                 name: file_name(path).into(),
                 folder: None,
@@ -2284,9 +2330,13 @@ impl ScriptsWindow {
 
     fn options_popover(&self, theme: &Theme, skua: bool, cx: &mut Context<Self>) -> Popover {
         let this = cx.entity().downgrade();
-        Popover::new("options")
+        let id = (
+            "options",
+            self.shown.as_ref().map_or(0, |shown| shown.id.as_u64()),
+        );
+        Popover::new(id)
             .trigger(
-                Button::new("options", "Options")
+                Button::new(id, "Options")
                     .variant(Variant::Ghost)
                     .w_full()
                     .child(div().flex_1().child("Options"))
@@ -2730,6 +2780,9 @@ impl ScriptsWindow {
     }
 
     fn library_empty(&self, no_scripts: bool, cx: &mut Context<Self>) -> Option<Empty> {
+        if self.library.is_none() {
+            return Some(Empty::new("Loading scripts…", ""));
+        }
         if self.searching(cx) {
             return Some(Empty::new("No scripts match", "Try a different search."));
         }
@@ -2786,6 +2839,7 @@ impl ScriptsWindow {
         rows: Rc<[Row]>,
         folder_width: Pixels,
         list: &VirtualListState,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (folders, installed) = self.source_rows(cx);
@@ -2815,6 +2869,8 @@ impl ScriptsWindow {
         let this = cx.entity().downgrade();
         let that = this.clone();
         let watcher = this.clone();
+        let accessible = window.is_a11y_active();
+        let keys = self.picks.hasher().clone();
         VirtualList::new("scripts", "Scripts", count, move |index| {
             match &rows[index] {
                 Row::Source(source) => {
@@ -2826,10 +2882,24 @@ impl ScriptsWindow {
                         None => ListItem::header(name.clone()),
                     }
                 }
-                Row::Script(entry) => match &entry.folder {
-                    Some(folder) => ListItem::new(entry.name.clone())
-                        .selection_check()
-                        .end_slot(
+                Row::Script(entry) => {
+                    let mut label = entry.name.clone();
+                    if accessible && let Some(folder) = &entry.folder {
+                        label = format!("{label}, {folder}").into();
+                    }
+                    if accessible && let Some(source) = entry.source {
+                        let (name, qualifier) = &headings[source];
+                        label = match qualifier {
+                            Some(qualifier) => format!("{label}, {name}, {qualifier}").into(),
+                            None => format!("{label}, {name}").into(),
+                        };
+                    }
+                    let row = ListItem::new(entry.name.clone())
+                        .id(("script", keys.hash_one((entry.source, &entry.path))))
+                        .accessible_label(label)
+                        .selection_check();
+                    match &entry.folder {
+                        Some(folder) => row.end_slot(
                             div()
                                 .max_w(folder_width)
                                 .truncate()
@@ -2837,11 +2907,13 @@ impl ScriptsWindow {
                                 .text_right()
                                 .child(folder.clone()),
                         ),
-                    None => ListItem::new(entry.name.clone()).selection_check(),
-                },
+                        None => row,
+                    }
+                }
             }
         })
         .selected(selected)
+        .focus(self.results_focus.clone())
         .state(list)
         .on_visible(move |range, _, cx| {
             let _ = watcher.update(cx, |this, cx| {
@@ -3010,7 +3082,7 @@ impl Render for ScriptsWindow {
             .iter()
             .filter(|entry| !matches!(entry.state, QueueState::Ended { .. }))
             .count();
-        let waiting = queue.iter().any(QueuedJob::waiting);
+        let waiting = queue.iter().find(|entry| entry.waiting());
         let startable = queue.iter().filter(|entry| entry.waiting()).all(|entry| {
             self.ready(
                 &FormKey::Entry(entry.id),
@@ -3021,7 +3093,8 @@ impl Render for ScriptsWindow {
         });
         let finished = queue.len() > unfinished;
         let underway = queue.iter().any(QueuedJob::underway);
-        let status = self.run_status(cx);
+        let tab_id = self.shown.as_ref().map_or(0, |shown| shown.id.as_u64());
+        let status = self.run_status(waiting.map(|entry| entry.id), cx);
         let private = matches!(
             self.options(cx).map(|options| options.rooms),
             Some(Rooms::Private { .. })
@@ -3037,16 +3110,19 @@ impl Render for ScriptsWindow {
         let header = self
             .header("Scripts", window, cx)
             .map(|header| match status {
-                Some(status) => {
+                Some((status_id, status)) => {
                     let this = cx.weak_entity();
-                    header.child(run_status(
-                        status,
-                        cx.listener(|this, _, _, cx| this.stop(cx)),
-                        move |_, cx| {
-                            let _ = this.update(cx, |this, cx| this.set_page(Page::Log, cx));
-                        },
-                        &theme,
-                    ))
+                    header.child(
+                        run_status(
+                            status,
+                            cx.listener(|this, _, _, cx| this.stop(cx)),
+                            move |_, cx| {
+                                let _ = this.update(cx, |this, cx| this.set_page(Page::Log, cx));
+                            },
+                            &theme,
+                        )
+                        .id(("status", status_id)),
+                    )
                 }
                 None if !has_tab => header.child(
                     div()
@@ -3160,7 +3236,14 @@ impl Render for ScriptsWindow {
                         .as_ref()
                         .zip(navigation)
                         .map(|(library, navigation)| {
-                            self.library(library, rows, list_width * 0.45, &navigation.list, cx)
+                            self.library(
+                                library,
+                                rows,
+                                list_width * 0.45,
+                                &navigation.list,
+                                window,
+                                cx,
+                            )
                         })
                 };
                 body.child(v_flex().flex_1().min_w_0().children(list))
@@ -3190,22 +3273,40 @@ impl Render for ScriptsWindow {
             Page::CoreBots => body.child(div().flex_1().min_w_0().child(self.core_bots.clone())),
             Page::Log => body.child(self.log.clone()),
         }
+        .id((
+            "page",
+            if matches!(page, Page::Library(_)) {
+                0
+            } else {
+                tab_id
+            },
+        ))
         .relative()
         .child(Toaster::layer(&self.toasts, window, cx));
-        let footer = theme.footer().flex_wrap();
+        let launch_id = self.picks.hasher().hash_one(&target);
+        let footer = theme.footer().id(("target", tab_id)).flex_wrap();
         let footer = match page {
             Page::Library(_) => Some(
                 footer
                     .child(div().flex_1())
                     .child(
-                        Button::new("queue", "Add to queue")
+                        Button::new(("queue", launch_id), "Add to queue")
+                            .when(!has_tab, |button| {
+                                button.description("Open a tab to queue scripts.")
+                            })
                             .end_slot(mira_ui::primitives::Kbd::hint("⌘⏎"))
                             .disabled(!available || !valid)
                             .on_click(cx.listener(|this, _, _, cx| this.add_to_queue(cx))),
                     )
                     .child(
-                        Button::new("run", "Run")
-                            .end_slot(mira_ui::primitives::Kbd::hint("⏎"))
+                        Button::new(("run", launch_id), "Run")
+                            .when(!has_tab, |button| {
+                                button.description("Open a tab to run scripts.")
+                            })
+                            .when(
+                                !self.search.read(cx).focus_handle(cx).is_focused(window),
+                                |button| button.end_slot(mira_ui::primitives::Kbd::hint("⏎")),
+                            )
                             .variant(Variant::Primary)
                             .disabled(!available || !valid || !can_run)
                             .on_click(cx.listener(|this, _, _, cx| this.run_selected(cx))),
@@ -3246,7 +3347,7 @@ impl Render for ScriptsWindow {
                             } else {
                                 Button::new("queue-start", "Start queue")
                                     .variant(Variant::Primary)
-                                    .disabled(!available || !waiting || !startable)
+                                    .disabled(!available || waiting.is_none() || !startable)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.start_queue(cx);
                                     }))

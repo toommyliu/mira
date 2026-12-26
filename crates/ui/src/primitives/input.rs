@@ -978,10 +978,10 @@ impl Render for Input {
         };
         div()
             .id("field")
-            .role(if self.search {
-                Role::SearchInput
-            } else if self.password {
+            .role(if self.password {
                 Role::PasswordInput
+            } else if self.search {
+                Role::SearchInput
             } else {
                 Role::TextInput
             })
@@ -989,7 +989,27 @@ impl Render for Input {
             .when_some(self.description.clone(), |field, description| {
                 field.aria_description(description)
             })
-            .aria_value(self.display_text())
+            .aria_disabled(self.disabled)
+            .when(!self.password, |field| {
+                field.aria_value(self.content.clone())
+            })
+            .when(
+                window.is_a11y_active() && self.search && !self.password && !self.disabled,
+                |field| {
+                    let input = cx.weak_entity();
+                    field.on_a11y_action(gpui::AccessibleAction::SetValue, move |data, _, cx| {
+                        let Some(gpui::accesskit::ActionData::Value(text)) = data else {
+                            return;
+                        };
+                        let _ = input.update(cx, |input, cx| {
+                            if !input.disabled && !input.password && input.text() != text.as_ref() {
+                                let end = input.text().encode_utf16().count();
+                                input.replace(Some(0..end), text, false, None, cx);
+                            }
+                        });
+                    })
+                },
+            )
             .when(!self.placeholder.is_empty(), |field| {
                 field.aria_placeholder(self.placeholder.clone())
             })

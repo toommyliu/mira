@@ -1,0 +1,352 @@
+--- platform/app_menu.rs
++++ platform/app_menu.rs
+@@ -328,6 +328,11 @@
+     Redo,
+ }
+
++/// Optionally restrict native menu commands with context-dependent availability.
++pub struct MenuActionFilter(pub fn(&dyn Action, &App) -> bool);
++
++impl crate::Global for MenuActionFilter {}
++
+ pub(crate) fn init_app_menus(platform: &dyn Platform, cx: &App) {
+     platform.on_will_open_app_menu(Box::new({
+         let cx = cx.to_async();
+@@ -343,7 +348,13 @@
+         move |action| {
+             cx.app
+                 .upgrade()
+-                .map(|app| app.borrow_mut().update(|cx| cx.is_action_available(action)))
++                .map(|app| {
++                    app.borrow_mut().update(|cx| {
++                        cx.try_global::<MenuActionFilter>()
++                            .is_none_or(|filter| (filter.0)(action, cx))
++                            && cx.is_action_available(action)
++                    })
++                })
+                 .unwrap_or(false)
+         }
+     }));
+--- element.rs
++++ element.rs
+@@ -446,6 +446,7 @@
+                             let node_id = global_id.accesskit_node_id();
+                             let mut node = accesskit::Node::new(role);
+                             let scale = window.scale_factor();
++                            let bounds = bounds.intersect(&window.content_mask().bounds);
+                             node.set_bounds(accesskit::Rect {
+                                 x0: (bounds.origin.x.0 * scale) as f64,
+                                 y0: (bounds.origin.y.0 * scale) as f64,
+@@ -453,7 +454,6 @@
+                                 y1: ((bounds.origin.y.0 + bounds.size.height.0) * scale) as f64,
+                             });
+                             self.element.write_a11y_info(&mut node);
+-                            window.a11y.node_bounds.insert(node_id, bounds);
+                             pushed_a11y_node = window.a11y.nodes.push(node_id, node);
+                             #[cfg(debug_assertions)]
+                             if pushed_a11y_node {
+--- elements/div.rs
++++ elements/div.rs
+@@ -1374,6 +1374,12 @@
+         self
+     }
+
++    /// Expose an unavailable control without accepting accessibility actions.
++    fn aria_disabled(mut self, disabled: bool) -> Self {
++        self.interactivity().aria.disabled = disabled;
++        self
++    }
++
+     /// Set the accessible label for this element.
+     fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+         self.interactivity().aria.label = Some(label.into());
+@@ -2193,6 +2199,7 @@
+
+ #[derive(Default)]
+ pub(crate) struct AriaProperties {
++    pub(crate) disabled: bool,
+     pub(crate) author_id: Option<SharedString>,
+     pub(crate) label: Option<SharedString>,
+     pub(crate) description: Option<SharedString>,
+@@ -2498,9 +2505,16 @@
+
+                             let scroll_offset =
+                                 self.clamp_scroll_position(bounds, &style, window, cx);
++                            let hitbox_id = hitbox.as_ref().map(|h| h.id);
+                             let result = window.with_element_opacity(style.opacity, |window| {
+                                 f(&style, scroll_offset, hitbox, window, cx)
+                             });
++                            if window.a11y.is_active()
++                                && self.override_role.is_some()
++                                && let Some((id, hitbox)) = global_id.zip(hitbox_id)
++                            {
++                                self.register_a11y_target(id, hitbox, window);
++                            }
+                             (result, element_state)
+                         },
+                     )
+@@ -2710,21 +2724,6 @@
+                                         }
+
+                                         self.paint_keyboard_listeners(window, cx);
+-
+-                                        if window.a11y.is_active() {
+-                                            if let Some(global_id) = global_id {
+-                                                if !self.a11y_action_listeners.is_empty() {
+-                                                    let node_id = global_id.accesskit_node_id();
+-                                                    for (action, listener) in
+-                                                        self.a11y_action_listeners.drain(..)
+-                                                    {
+-                                                        window.on_a11y_action(
+-                                                            node_id, action, listener,
+-                                                        );
+-                                                    }
+-                                                }
+-                                            }
+-                                        }
+
+                                         f(&style, window, cx);
+
+@@ -3651,6 +3650,33 @@
+         style
+     }
+
++    fn register_a11y_target(&mut self, id: &GlobalElementId, hitbox: HitboxId, window: &mut Window) {
++        let explicit = self
++            .a11y_action_listeners
++            .iter()
++            .any(|(a, _)| *a == accesskit::Action::Click);
++        if explicit || !self.click_listeners.is_empty() {
++            window.a11y.clickable.insert(hitbox);
++        }
++        if self.aria.disabled {
++            return;
++        }
++        let node = id.accesskit_node_id();
++        // Hover-only controls can be in the accessibility tree without being
++        // painted. Register their actions alongside the hitbox during prepaint.
++        for (action, listener) in self.a11y_action_listeners.drain(..) {
++            window.on_a11y_action(node, action, listener);
++        }
++        window.a11y.targets.insert(
++            node,
++            crate::window::a11y::ActionTarget {
++                hitbox,
++                subtree_end: window.next_hitbox_id,
++                clicks: self.click_listeners.iter().cloned().collect(),
++            },
++        );
++    }
++
+     pub(crate) fn write_a11y_info(&self, node: &mut accesskit::Node) {
+         if let Some(id) = &self.aria.author_id {
+             node.set_author_id(id.to_string());
+@@ -3715,6 +3741,10 @@
+         if let Some(count) = self.aria.column_count {
+             node.set_column_count(count);
+         }
++        if self.aria.disabled {
++            node.set_disabled();
++            return;
++        }
+         if !self.click_listeners.is_empty() {
+             node.add_action(accesskit::Action::Click);
+         }
+--- window.rs
++++ window.rs
+@@ -1550,7 +1550,7 @@
+     pub(crate) image_cache_stack: Vec<AnyImageCache>,
+     pub(crate) rendered_frame: Frame,
+     pub(crate) next_frame: Frame,
+-    next_hitbox_id: HitboxId,
++    pub(crate) next_hitbox_id: HitboxId,
+     native_views: Vec<std::rc::Weak<NativeViewState>>,
+     next_native_view_id: u64,
+     pub(crate) next_tooltip_id: TooltipId,
+@@ -8065,8 +8065,49 @@
+             .push((action, Box::new(listener)));
+     }
+
++    /// Deliver a request through the platform accessibility action path in tests.
++    #[cfg(feature = "test-support")]
++    pub fn simulate_a11y_action(&mut self, request: accesskit::ActionRequest, cx: &mut App) {
++        self.handle_a11y_action(request, cx);
++    }
++
++    fn a11y_bounds(&self, request: &accesskit::ActionRequest) -> Option<Bounds<Pixels>> {
++        let target = self.a11y.targets.get(&request.target_node)?;
++        let id = target.hitbox;
++        let hitbox = self.rendered_frame.hitboxes.iter().find(|h| h.id == id)?;
++        let visible = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
++        if visible.is_empty() {
++            return None;
++        }
++        let hits = self.rendered_frame.hit_test(visible.center());
++        for hit in hits.ids.iter().take(hits.hover_hitbox_count) {
++            if *hit == id {
++                return Some(visible);
++            }
++            // Prepaint assigns contiguous hitbox IDs to each subtree. A row
++            // inside a list can cover its center without blocking list focus.
++            if request.action == accesskit::Action::Focus
++                && (id.0..target.subtree_end.0).contains(&hit.0)
++            {
++                continue;
++            }
++            if self.a11y.clickable.contains(hit) {
++                break;
++            }
++        }
++        None
++    }
++
+     #[cfg(not(target_family = "wasm"))]
+     pub(crate) fn handle_a11y_action(&mut self, request: accesskit::ActionRequest, cx: &mut App) {
++        // A menu, selection or dialog may have changed since the last display tick.
++        if self.invalidator.is_dirty() {
++            self.draw(cx).clear(cx);
++        }
++        let Some(bounds) = self.a11y_bounds(&request) else {
++            return;
++        };
++
+         // Take listeners out temporarily so the closures can borrow Window
+         // mutably, then restore them afterward.
+         if let Some(mut listeners) = self.a11y.action_listeners.remove(&request.target_node) {
+@@ -8089,23 +8130,21 @@
+         // Fall back to built-in action handling.
+         match request.action {
+             accesskit::Action::Click => {
+-                if let Some(bounds) = self.a11y.node_bounds.get(&request.target_node).copied() {
+-                    let center = bounds.center();
+-                    let mouse_down = PlatformInput::MouseDown(crate::MouseDownEvent {
+-                        button: MouseButton::Left,
+-                        position: center,
+-                        modifiers: Modifiers::default(),
+-                        click_count: 1,
+-                        first_mouse: false,
+-                    });
+-                    let mouse_up = PlatformInput::MouseUp(MouseUpEvent {
+-                        button: MouseButton::Left,
+-                        position: center,
+-                        modifiers: Modifiers::default(),
+-                        click_count: 1,
+-                    });
+-                    self.dispatch_event(mouse_down, cx);
+-                    self.dispatch_event(mouse_up, cx);
++                let listeners = self.a11y.targets[&request.target_node].clicks.clone();
++                if listeners.is_empty() {
++                    return;
++                }
++                if let Some(focus_id) = self.a11y.focus_ids.get(&request.target_node).copied()
++                    && let Some(handle) = FocusHandle::for_id(focus_id, &cx.focus_handles)
++                {
++                    self.focus(&handle, cx);
++                }
++                let event = crate::ClickEvent::Keyboard(crate::KeyboardClickEvent {
++                    button: crate::KeyboardButton::Enter,
++                    bounds,
++                });
++                for listener in listeners {
++                    listener(&event, self, cx);
+                 }
+             }
+             accesskit::Action::Focus => {
+--- window/a11y.rs
++++ window/a11y.rs
+@@ -104,7 +104,7 @@
+
+ pub(crate) mod debug;
+
+-use crate::{App, Bounds, FocusId, Pixels, SharedString, Window};
++use crate::{App, FocusId, HitboxId, SharedString, Window};
+ use accesskit::{Action, NodeId, TreeUpdate};
+ use gpui_util::collections::{FxHashMap, FxHashSet};
+ use smallvec::SmallVec;
+@@ -121,6 +121,14 @@
+ pub(crate) type A11yActionListener =
+     Box<dyn FnMut(Option<&accesskit::ActionData>, &mut Window, &mut App) + 'static>;
+
++/// Keep the usual single listener inline. Click dispatch must never fall
++/// through to an unrelated control at the same screen coordinates.
++pub(crate) struct ActionTarget {
++    pub(crate) hitbox: HitboxId,
++    pub(crate) subtree_end: HitboxId,
++    pub(crate) clicks: SmallVec<[crate::ClickListener; 1]>,
++}
++
+ /// Per-window accessibility state.
+ ///
+ /// Manages the AccessKit tree that is built each frame and the mappings
+@@ -149,7 +157,8 @@
+     active_this_frame: bool,
+     pub(crate) nodes: A11yNodeBuilder,
+     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
+-    pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
++    pub(crate) targets: FxHashMap<NodeId, ActionTarget>,
++    pub(crate) clickable: FxHashSet<HitboxId>,
+     pub(crate) action_listeners: FxHashMap<NodeId, Vec<(Action, A11yActionListener)>>,
+     /// The window's title, used to label the root node so assistive
+     /// technology can tell windows apart.
+@@ -177,7 +186,8 @@
+             active_this_frame: false,
+             nodes: A11yNodeBuilder::new(),
+             focus_ids: FxHashMap::default(),
+-            node_bounds: FxHashMap::default(),
++            targets: FxHashMap::default(),
++            clickable: FxHashSet::default(),
+             action_listeners: FxHashMap::default(),
+             window_title,
+             last_focus_without_node: None,
+@@ -276,7 +286,8 @@
+     /// Clear per-frame state and push the root node to start a new frame.
+     pub(crate) fn begin_frame(&mut self) {
+         self.focus_ids.clear();
+-        self.node_bounds.clear();
++        self.targets.clear();
++        self.clickable.clear();
+         self.action_listeners.clear();
+         self.nodes.begin_frame(self.window_title.as_ref());
+     }
+@@ -284,13 +295,15 @@
+     /// Finalize the tree and produce a [`TreeUpdate`] for the platform adapter.
+     pub(crate) fn end_frame(&mut self, frame: debug::FrameDebugInfo) -> TreeUpdate {
+         let update = self.nodes.finalize();
+-        self.debug.capture(
+-            &update,
+-            self.nodes.focus,
+-            self.nodes.active_descendant,
+-            self.window_title.as_ref(),
+-            frame,
+-        );
++        if cfg!(any(debug_assertions, feature = "test-support")) {
++            self.debug.capture(
++                &update,
++                self.nodes.focus,
++                self.nodes.active_descendant,
++                self.window_title.as_ref(),
++                frame,
++            );
++        }
+         #[cfg(debug_assertions)]
+         self.debug.capture_node_info(&self.nodes.node_info);
+         update
+--- window/a11y/debug.rs
++++ window/a11y/debug.rs
+@@ -216,6 +216,16 @@
+     let mut aria = serde_json::Map::new();
+     aria.insert("role".into(), json!(format!("{:?}", node.role())));
+
++    if node.is_disabled() {
++        aria.insert("disabled".into(), json!(true));
++    }
++    if node.is_modal() {
++        aria.insert("modal".into(), json!(true));
++    }
++    if let Some(id) = node.author_id() {
++        aria.insert("identifier".into(), json!(id));
++    }
++
+     // Which action types the node supports. AccessKit keeps these in a private
+     // bitset with no getter or iterator, so we probe each variant. `Action::n`
+     // (from AccessKit's `enumn` feature) maps a discriminant to its variant,

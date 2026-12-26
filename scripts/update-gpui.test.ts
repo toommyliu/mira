@@ -1,7 +1,63 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { parsePlatformTrait, referencedCrates, renderPlatform } from "./update-gpui.ts";
+import {
+  changedGpuiRequirements,
+  parsePlatformTrait,
+  referencedCrates,
+  renderPlatform,
+} from "./update-gpui.ts";
+
+test("a GPUI bump reports inherited dependency requirements and feature changes", () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "mira-gpui-"));
+  function checkout(name: string, version: string, feature: string) {
+    const root = join(dir.path, name);
+    const gpui = join(root, "gpui");
+    mkdirSync(join(gpui, "src"), { recursive: true });
+    writeFileSync(join(gpui, "src/lib.rs"), "");
+    writeFileSync(join(root, "lib.rs"), "");
+    writeFileSync(
+      join(root, "Cargo.toml"),
+      `[package]
+name = "gpui_util"
+version = "0.3.0"
+edition = "2024"
+[lib]
+path = "lib.rs"
+[workspace]
+members = ["gpui"]
+[workspace.dependencies]
+gpui_util = { path = "." }
+taffy = { version = "=${version}", default-features = false, features = ["std"] }
+`,
+    );
+    writeFileSync(
+      join(gpui, "Cargo.toml"),
+      `[package]
+name = "gpui"
+version = "0.3.0"
+edition = "2024"
+[dependencies]
+gpui_util.workspace = true
+taffy = { workspace = true, features = ["flexbox"] }
+[features]
+test-support = ["taffy/${feature}"]
+`,
+    );
+    return gpui;
+  }
+  const before = checkout("before", "0.16.1", "grid");
+  const after = checkout("after", "0.16.2", "block_layout");
+  assert.deepEqual(changedGpuiRequirements(before, after), [
+    '- features.test-support = ["taffy/grid"]',
+    '- dependencies taffy =0.16.1 no-default-features ["flexbox","std"]',
+    '+ features.test-support = ["taffy/block_layout"]',
+    '+ dependencies taffy =0.16.2 no-default-features ["flexbox","std"]',
+  ]);
+});
 
 const platform = (body: string) => `use std::rc::Rc;
 

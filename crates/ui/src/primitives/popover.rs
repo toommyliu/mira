@@ -271,7 +271,7 @@ impl RenderOnce for Popover {
             .focus(trigger_focus)
             .trigger(
                 is_open,
-                Rc::new(move |_, window, cx| {
+                Rc::new(move |window, cx| {
                     toggle(&press_state, &press_close, window, cx);
                     cx.stop_propagation();
                 }),

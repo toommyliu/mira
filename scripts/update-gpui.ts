@@ -25,6 +25,7 @@ type Checkout = { readonly gpui: string; readonly apple: string; readonly repo: 
 const gpuiUrl = "https://github.com/zed-industries/gpui";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifestPath = join(root, "Cargo.toml");
+const manifests = [manifestPath, join(root, "crates", "gpui", "Cargo.toml")];
 const platformDir = join(root, "crates", "platform");
 const forwardingPath = join(platformDir, "src", "platform.rs");
 const copiedSources = ["text_system.rs", "open_type.rs"];
@@ -166,7 +167,7 @@ function isRev(text: string): text is Rev {
 const short = (rev: Rev) => rev.slice(0, 8);
 
 async function pinnedRev(): Promise<Rev> {
-  const manifest = await readFile(manifestPath, "utf8");
+  const manifest = (await Promise.all(manifests.map((path) => readFile(path, "utf8")))).join("\n");
   const pins = /git = "https:\/\/github\.com\/zed-industries\/gpui", rev = "(\w+)"/g;
   const revs = new Set([...manifest.matchAll(pins)].flatMap((match) => match[1] ?? []));
   const [rev, ...others] = revs;
@@ -218,20 +219,85 @@ function parsePackages(json: string): Package[] {
   });
 }
 
-function gpuiCheckout(rev: Rev, cargoFlags: readonly string[]): Checkout {
-  const json = execFileSync("cargo", ["metadata", "--format-version", "1", ...cargoFlags], {
+function cargoMetadata(flags: readonly string[]): string {
+  return execFileSync("cargo", ["metadata", "--format-version", "1", ...flags], {
     cwd: root,
     encoding: "utf8",
     maxBuffer: 1 << 28,
   });
-  const packages = parsePackages(json);
+}
+
+function gpuiCheckout(rev: Rev, cargoFlags: readonly string[]): Checkout {
+  const packages = parsePackages(cargoMetadata(cargoFlags));
   const crateDir = (name: string) => {
     const found = packages.find((pkg) => pkg.name === name && pkg.source?.endsWith(`#${rev}`));
     if (found === undefined) throw new Error(`cargo metadata has no ${name} at ${short(rev)}`);
     return dirname(found.manifestPath);
   };
-  const gpui = crateDir("gpui");
+  const gpui = join(crateDir("gpui_util"), "..", "gpui");
   return { gpui, apple: join(gpui, "..", "gpui_platform_apple"), repo: join(gpui, "..", "..") };
+}
+
+type GpuiPackage = {
+  name: string;
+  version: string;
+  features: Record<string, string[]>;
+  dependencies: {
+    name: string;
+    rename: string | null;
+    kind: string | null;
+    target: string | null;
+    path?: string;
+    source: string | null;
+    req: string;
+    optional: boolean;
+    uses_default_features: boolean;
+    features: string[];
+  }[];
+};
+
+// Cargo expands workspace requirements, including features added by the member.
+// Compare upstream revisions because Mira omits backends it doesn't build.
+function gpuiRequirements(dir: string): Set<string> {
+  const json = cargoMetadata([
+    "--no-deps",
+    "--offline",
+    "--manifest-path",
+    join(dir, "Cargo.toml"),
+  ]);
+  const { packages } = JSON.parse(json) as { packages: GpuiPackage[] };
+  const gpui = packages.find((pkg) => pkg.name === "gpui");
+  if (!gpui) throw new Error(`No gpui package in ${dir}`);
+  const lines = new Set([`package.version = ${gpui.version}`]);
+  for (const [name, features] of Object.entries(gpui.features)) {
+    lines.add(`features.${name} = ${JSON.stringify(features.toSorted())}`);
+  }
+  for (const dep of gpui.dependencies) {
+    if (dep.kind === "dev") continue;
+    const source = dep.path ? relative(dir, dep.path) : dep.source;
+    const parts = [
+      dep.target,
+      dep.kind === "build" ? "build-dependencies" : "dependencies",
+      dep.rename && `${dep.rename} =`,
+      dep.name,
+      dep.req,
+      source === "registry+https://github.com/rust-lang/crates.io-index" ? null : source,
+      dep.optional && "optional",
+      !dep.uses_default_features && "no-default-features",
+      dep.features.length && JSON.stringify(dep.features.toSorted()),
+    ];
+    lines.add(parts.filter(Boolean).join(" "));
+  }
+  return lines;
+}
+
+export function changedGpuiRequirements(before: string, after: string): string[] {
+  const old = gpuiRequirements(before);
+  const current = gpuiRequirements(after);
+  return [
+    ...Array.from(old.difference(current), (line) => `- ${line}`),
+    ...Array.from(current.difference(old), (line) => `+ ${line}`),
+  ];
 }
 
 function rustfmt(source: string): string {
@@ -329,7 +395,7 @@ async function update(target: Rev): Promise<void> {
     return;
   }
   const touched = [
-    manifestPath,
+    ...manifests,
     join(root, "Cargo.lock"),
     join(platformDir, "Cargo.toml"),
     forwardingPath,
@@ -346,6 +412,12 @@ async function update(target: Rev): Promise<void> {
     throw error;
   }
   console.log(`GPUI ${short(pinned)} -> ${short(target)}`);
+  if (left.requirements.length > 0) {
+    console.error(
+      `Review upstream changes and update crates/gpui/Cargo.toml where needed:\n${left.requirements.join("\n")}`,
+    );
+    process.exitCode = 1;
+  }
   if (left.conflicts.length > 0) {
     console.error(`Resolve the conflict markers in:\n${left.conflicts.join("\n")}`);
     process.exitCode = 1;
@@ -359,15 +431,19 @@ async function update(target: Rev): Promise<void> {
 }
 
 type Leftovers = {
+  readonly requirements: readonly string[];
   readonly conflicts: readonly string[];
   readonly dependencies: readonly string[];
 };
 
 async function bump(pinned: Rev, target: Rev): Promise<Leftovers> {
   const before = gpuiCheckout(pinned, ["--locked"]);
-  const manifest = await readFile(manifestPath, "utf8");
-  await writeFile(manifestPath, manifest.replaceAll(pinned, target));
+  for (const path of manifests) {
+    const manifest = await readFile(path, "utf8");
+    await writeFile(path, manifest.replaceAll(pinned, target));
+  }
   const after = gpuiCheckout(target, []);
+  const requirements = changedGpuiRequirements(before.gpui, after.gpui);
   const conflicts: string[] = [];
   for (const file of copiedSources) {
     const ours = join(platformDir, "src", file);
@@ -398,7 +474,7 @@ async function bump(pinned: Rev, target: Rev): Promise<Leftovers> {
   const dependencies = await syncPlatformDependencies(after, methods);
   await writeFile(forwardingPath, rustfmt(renderPlatform(methods)));
   gpuiCheckout(target, []);
-  return { conflicts, dependencies };
+  return { conflicts, dependencies, requirements };
 }
 
 async function main(): Promise<void> {
