@@ -589,7 +589,8 @@ mod tests {
             let (_, duplicate) = acquire(&mut calls, &request);
             assert!(finish(duplicate).is_err(), "{request:?}");
         }
-        assert_eq!(loader.total_calls(), 8);
+        // Two starts each for follow and army (login and name), plus two taunt lookups.
+        assert_eq!(loader.total_calls(), 10);
         assert_eq!(events.subscribers(), 2);
         calls.handle(ToPlayer::Ended(run), |_, _| async { unreachable!() });
         assert_eq!(events.subscribers(), 0);
