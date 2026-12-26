@@ -291,7 +291,9 @@ fn dailies() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
 }
 
 fn package_file(legacy: &Path, script: &Path, current: serde_json::Value) -> PathBuf {
-    let id = Packages::read(legacy.parent().unwrap()).identify(script);
+    let id = Packages::read(legacy.parent().unwrap())
+        .identify(script)
+        .unwrap();
     let file = legacy.with_extension("d").join(id.filename().unwrap());
     let contents = json!({"version":1,"script":id,"current":current});
     data_file::write_json(&file, &contents).unwrap();
@@ -762,6 +764,105 @@ fn interrupted_package_adoption_finishes_or_exposes_the_other_copy() {
             );
         }
     }
+}
+
+#[gpui::test]
+fn a_damaged_install_record_blocks_only_its_package_and_retry_restores_presets(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, legacy, root, script) = dailies();
+    package(&root, 7);
+    let other = dir.path().join("farm.ts");
+    let record = root.join(packages::RECEIPT);
+    let intact = fs::read(&record).unwrap();
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        edit(&script, cx, |i| {
+            i.create("Daily", values(json!({"count": 7})))
+        });
+        edit(&other, cx, |i| i.create("Farm", Default::default()));
+    });
+    cx.run_until_parked();
+
+    fs::write(&record, "{").unwrap();
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        assert_eq!(saved(&script, cx), Supplied::StoreUnreadable);
+        assert!(super::values(&script, cx).is_err());
+        edit(&script, cx, |_| panic!("would write loose inputs"));
+        assert_eq!(inputs(&other, cx).unwrap().selected().unwrap().name, "Farm");
+    });
+    assert_eq!(lookup(&script, cx), (0, vec![]));
+    assert_eq!(lookup(&other, cx).1, ["Farm"]);
+    recover(&script, cx);
+    assert_eq!(fs::read(&record).unwrap(), b"{");
+    fs::write(&record, intact).unwrap();
+    recover(&script, cx);
+    assert_eq!(
+        cx.read(|cx| super::values(&script, cx)).unwrap()["count"],
+        7
+    );
+    assert_eq!(lookup(&script, cx).1, ["Daily"]);
+}
+
+#[gpui::test]
+async fn an_unreadable_skua_receipt_hides_loose_inputs_even_through_an_alias(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let root = dir.path().join("skua/Scripts");
+    fs::create_dir_all(&root).unwrap();
+    let script = root.join("Gold.cs");
+    fs::write(&script, "").unwrap();
+    let alias = dir.path().join("Gold.cs");
+    std::os::unix::fs::symlink(&script, &alias).unwrap();
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        edit(&script, cx, |i| {
+            i.create("Loose", values(json!({"count": 4})))
+        });
+    });
+    cx.run_until_parked();
+    fs::create_dir(root.join(packages::RECEIPT)).unwrap();
+    cx.update(|cx| init(legacy, cx));
+    for entry in [&script, &alias] {
+        assert_eq!(lookup(entry, cx), (0, vec![]));
+        assert_eq!(cx.read(|cx| saved(entry, cx)), Supplied::StoreUnreadable);
+    }
+    fs::remove_file(&alias).unwrap();
+    fs::write(&alias, "").unwrap();
+    let changed = cx.read(changed_paths).await;
+    assert_eq!(changed, std::slice::from_ref(&alias));
+    cx.update(|cx| {
+        refresh_paths(changed, cx);
+        assert!(inputs(&alias, cx).unwrap().presets.is_empty());
+        assert!(unreadable(&script, cx));
+    });
+}
+
+#[gpui::test]
+fn migration_waits_for_a_readable_install_record_before_assigning_inputs(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_dir, legacy, root, script) = dailies();
+    package(&root, 7);
+    legacy_count(&legacy, &script, 8);
+    fs::write(root.join(packages::RECEIPT), "{").unwrap();
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        let store = cx.global::<ScriptInputStore>();
+        assert!(matches!(store.open_error(), Some(RecoveryProblem::Package(folder)) if folder.as_ref() == root));
+        assert_eq!(store.saved(&script), Supplied::StoreUnreadable);
+        assert!(fs::read_dir(&store.folder).unwrap().next().is_none());
+    });
+    package(&root, 7);
+    recover(&legacy, cx);
+    assert_eq!(
+        cx.read(|cx| super::values(&script, cx)).unwrap()["count"],
+        8
+    );
+    assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 8);
 }
 
 #[gpui::test]
@@ -1814,6 +1915,7 @@ fn resetting_a_damaged_package_finishes_the_interrupted_move(cx: &mut gpui::Test
     let installed_package = package(&root, 7);
     let key = Packages::read(dir.path())
         .identify(&script)
+        .unwrap()
         .filename()
         .unwrap();
     let file = legacy.with_extension("d").join(key);

@@ -39,7 +39,7 @@ use mira_ui::{
 
 use super::{
     Client, PlayerView,
-    client::{CloseSession, drag_area},
+    client::CloseSession,
     core_bots::CoreBotsPage,
     file_panel::{self, Pick},
     form::{muted, note, row, row_label, scroll_fade},
@@ -1595,7 +1595,7 @@ impl ScriptsWindow {
                     .child(folders)
                     .child(installed),
             )
-            .child(drag_area().flex_1())
+            .child(div().flex_1())
             .child(
                 v_flex()
                     .flex_none()

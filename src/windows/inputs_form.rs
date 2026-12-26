@@ -757,6 +757,16 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
             },
             Button::new("inputs-retry", "Try again"),
         ),
+        RecoveryProblem::Package(root) => (
+            format!(
+                "Check {} in {} or restore it from a backup.",
+                crate::packages::RECEIPT,
+                root.file_name()
+                    .unwrap_or(root.as_os_str())
+                    .to_string_lossy()
+            ),
+            Button::new("inputs-retry", "Try again"),
+        ),
         RecoveryProblem::Record(path) => (
             format!(
                 "Restore {} from a backup.",
