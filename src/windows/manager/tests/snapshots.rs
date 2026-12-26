@@ -349,6 +349,22 @@ fn snapshot_every_confirmation() {
             manager.close(targets, HashSet::new(), cx)
         },
     );
+    for (name, username) in [
+        ("manager-dialog-remove", "alt7"),
+        ("manager-dialog-remove-in-setup", "alt4"),
+    ] {
+        shoot(
+            name,
+            opening(),
+            Scene::NotStarted,
+            None,
+            move |manager, _, cx| {
+                let account = accounts(cx, &[username]).remove(0);
+                manager.open_page(account.id(), cx);
+                manager.ask(Ask::Remove { account }, cx);
+            },
+        );
+    }
     shoot(
         "manager-dialog-delete",
         opening(),

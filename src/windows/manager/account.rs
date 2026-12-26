@@ -10,7 +10,7 @@ use gpui::{
 use mira_ui::{
     Theme, h_flex, nav,
     primitives::{
-        Align, Button, DropdownMenu, Icon, Input, Popover, Scrollbar,
+        Align, Button, Icon, Input, Popover, Scrollbar,
         button::{Size, Variant},
         icon, small_icon,
     },
@@ -21,7 +21,7 @@ use mira_ui::{
 use super::{
     Ask, Manager, Scope,
     blocker::{Answering, Blocker, MissingInputs, Quick, SERVER_ROW, ServerList, server_of},
-    overview::{can_launch, edit_item, remove_item, small},
+    overview::{can_launch, small},
     run::RunRequest,
     tab_of,
     view::{back_link, title},
@@ -75,6 +75,7 @@ pub(super) struct Detail {
     queue: FocusHandle,
     cursor: Option<QueuedJobId>,
     _export: Subscription,
+    _registry: Subscription,
 }
 
 impl Detail {
@@ -95,6 +96,7 @@ impl Detail {
             queue: cx.focus_handle(),
             cursor: None,
             _export: export,
+            _registry: cx.observe_global::<TabRegistry>(|_, cx| cx.notify()),
         }
     }
 
@@ -567,14 +569,60 @@ impl Manager {
         cx.notify();
     }
 
-    fn crumb(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn account_top(
+        &self,
+        theme: &Theme,
+        account: Option<&Account>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let back = match self.setup(cx) {
             Some(setup) if self.page.scope() != Scope::All => {
                 redacted::setup(setup.id(), setup.name.clone(), cx)
             }
             _ => "Overview".into(),
         };
-        back_link(theme, back, cx.listener(|this, _, _, cx| this.back(cx))).h(theme.layout.control)
+        let crumb = back_link(theme, back, cx.listener(|this, _, _, cx| this.back(cx)))
+            .h(theme.layout.control);
+        let tools = account.map(|account| {
+            let tool = |id: &'static str, glyph, label: &'static str| {
+                Button::new(id, label)
+                    .variant(Variant::Ghost)
+                    .size(Size::Small)
+                    .text_size(small(theme))
+                    .text_color(theme.muted_foreground)
+                    .start_slot(icon(glyph, theme.muted_foreground).size(Size::Small.icon_size()))
+            };
+            let edited = account.clone();
+            let edit = tool("edit-account", Icon::SquarePen, "Edit account")
+                .child("Edit")
+                .on_click(cx.listener(move |this, _, _, cx| this.edit(Some(&edited), cx)));
+            let ask = Ask::Remove {
+                account: account.clone(),
+            };
+            let remove = tool("remove-account", Icon::Trash, "Remove account…")
+                .child("Remove")
+                .when_some(super::busy(&account.id(), cx), |button, reason| {
+                    button.disabled(true).tooltip(reason)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.ask(ask.clone(), cx)));
+            h_flex()
+                .flex_none()
+                .occlude()
+                .h(theme.layout.control)
+                .gap(theme.space(1.0))
+                .child(edit)
+                .child(remove)
+        });
+        if settings::manager_sidebar(cx) {
+            self.pane_top(theme, cx)
+                .justify_between()
+                .pr(theme.space(2.5))
+                .child(crumb)
+                .children(tools)
+        } else {
+            self.search_line(theme, crumb, tools, window, cx)
+        }
     }
 
     fn account_head(
@@ -743,32 +791,13 @@ impl Manager {
                 && action.applies(&id, presence, tab, cx)
                 && !blocker.is_some_and(|blocker| action.offered_by(blocker))
         });
-        let shown: Vec<Action> = shown.collect();
-        let edits = !matches!(
-            blocker.map(Blocker::quick),
-            Some(Quick::LogIn { edit: true })
-        );
-        let (this, more) = (cx.weak_entity(), account.clone());
-        let more = DropdownMenu::new("account-more")
-            .trigger(
-                Button::new("account-more-trigger", "More")
-                    .variant(Variant::Outline)
-                    .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)),
-            )
-            .items(move |_, cx| {
-                edits
-                    .then(|| edit_item(&this, &more))
-                    .into_iter()
-                    .chain([remove_item(&this, &more, cx)])
-                    .collect()
-            });
         h_flex()
             .flex_none()
             .flex_wrap()
             .gap(theme.space(1.5))
             .px(theme.space(4.0))
             .pt(theme.space(3.0))
-            .children(shown.into_iter().map(|action| {
+            .children(shown.map(|action| {
                 let account = account.clone();
                 Button::new(action.label(), action.label())
                     .variant(Variant::Outline)
@@ -779,7 +808,6 @@ impl Manager {
                         }
                     }))
             }))
-            .child(more)
     }
 
     fn queue_section(
@@ -987,14 +1015,10 @@ impl Manager {
     ) -> AnyElement {
         self.keep_typing(window, cx);
         let page = v_flex().relative().flex_1().min_w_0().min_h_0();
-        let crumb = self.crumb(theme, cx);
-        let top = if settings::manager_sidebar(cx) {
-            self.pane_top(theme, cx).child(crumb)
-        } else {
-            self.search_line(theme, crumb, window, cx)
-        };
+        let account = AccountsStore::read(cx).account(id).cloned();
+        let top = self.account_top(theme, account.as_ref(), window, cx);
         let page = page.child(top).children(self.notices(theme, cx));
-        let Some(account) = AccountsStore::read(cx).account(id).cloned() else {
+        let Some(account) = account else {
             return page.into_any_element();
         };
         let closed = Presence::Closed(None);
