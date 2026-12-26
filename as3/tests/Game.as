@@ -9,16 +9,11 @@ package {
   import flash.utils.Dictionary;
   import flash.utils.getQualifiedClassName;
   import it.gotoandplay.smartfoxserver.handlers.ExtHandler;
-  import liteAssets.draw.dEntry;
   import liteAssets.draw.FavStore;
 
   public class Game extends MovieClip {
-    // The loader resolves these classes by name through the game domain.
-    private static const LINKED:Array = [
-      ExtHandler, QFrameMC, LPFElementInvAQRow, LPFElementListItemItem, dEntry, DFrame2MC,
-      MonsterMC, LPFPanelBg, LPFPanelBg2, LPFPanelShopAQ, LPFPanelMergeShop,
-      LPFPanelListShopInvA, FavStore
-    ];
+    // Only the monster copy menu has all its classes in this client.
+    private static const LINKED:Array = [ExtHandler, cProto, MonsterMC, DFrame2MC, FavStore];
 
     public static var objLogin:Object = {iAge: 20, iUpgDays: 1, iEmailStatus: 3};
     public var params:Object = {};
@@ -543,6 +538,7 @@ package {
 
     public function setupExtras():void {
       world = new MovieClip();
+      world.monster = addChild(new MonsterMC());
       world.map = new MovieClip();
       world.CHARS = world.addChild(new MovieClip());
       sfc = new MovieClip();

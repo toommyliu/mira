@@ -75,24 +75,11 @@ fn game_fixture(categorized: bool) -> PathBuf {
     )
     .unwrap();
     let ui = root.join("ui");
-    for class in [
-        "QFrameMC",
-        "LPFElementInvAQRow",
-        "LPFElementListItemItem",
-        "liteAssets.draw.dEntry",
-        "MonsterMC",
-        "LPFPanelBg",
-        "LPFPanelBg2",
-        "LPFPanelShopAQ",
-        "LPFPanelMergeShop",
-        "LPFPanelListShopInvA",
-    ] {
-        let (package, name) = class.rsplit_once('.').unwrap_or(("", class));
-        let file = ui.join(class.replace('.', "/") + ".as");
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::create_dir_all(&ui).unwrap();
+    for name in ["MonsterMC", "cProto"] {
         fs::write(
-            file,
-            format!("package {package} {{ public class {name} {{}} }}"),
+            ui.join(format!("{name}.as")),
+            format!("package {{ import flash.display.MovieClip; public class {name} extends MovieClip {{}} }}"),
         )
         .unwrap();
     }
@@ -343,6 +330,7 @@ impl Callbacks<'_> {
         let player = shared.player.borrow().upgrade().unwrap();
         for enabled in [true, false, true] {
             for setter in [
+                "extras.setCopyMenusEnabled",
                 "extras.setPercentagesEnabled",
                 "extras.setHideMusicButtonEnabled",
                 "extras.setDamageTextEnabled",
@@ -360,6 +348,7 @@ impl Callbacks<'_> {
                 ("stage", "exitFrame"),
                 ("stage", "added"),
                 ("world", "added"),
+                ("world.monster", "rightMouseDown"),
                 ("sfc", "onExtensionResponse"),
             ] {
                 let method = format!("{object}.hasEventListener");
