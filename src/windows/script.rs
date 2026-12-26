@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     ruffle::Runtime,
-    script_inputs::{self, Supplied},
+    script_inputs::Supplied,
     scripting::{Launch, Outcome, ToDialogs},
     tabs::{
         dialogs::{DialogQueue, DialogQueueChanged},
@@ -107,6 +107,13 @@ impl ScriptHost for PlayerView {
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.control_revision += 1;
         self.recheck_replace();
+        if let Some(inputs) = &self.script_ui.inputs
+            && inputs.view.read(cx).open()
+        {
+            inputs
+                .view
+                .update(cx, |dialog, cx| dialog.run_changed(&self.script, cx));
+        }
         self.automation.set_script_run(self.watched_run());
         self.publish_status(cx);
         cx.emit(crate::tabs::presence::TabSummaryChanged::State);
@@ -198,16 +205,9 @@ impl ScriptHost for PlayerView {
                 return;
             }
         }
-        let running = self.script.status().running;
         let view = cx.new(|cx| {
-            let preset = self.script.jobs.preset();
-            let mut dialog = InputsDialog::new(entry, read, purpose, running, cx);
+            let mut dialog = InputsDialog::new(entry, read, purpose, cx);
             dialog.dialog_focus = DialogFocus::new(cx).returning_to(self.focus.clone());
-            if running && let Some(id) = preset {
-                dialog.running_preset = script_inputs::inputs(dialog.script(), cx)
-                    .and_then(|i| i.preset(id))
-                    .map(|p| p.name.clone());
-            }
             dialog
         });
         let events = cx.subscribe(&view, |this, view, event: &InputsEvent, cx| {
@@ -387,7 +387,7 @@ mod tests {
         domain::player::Identity,
         packages,
         ruffle::{Command, Msg},
-        script_inputs::Values,
+        script_inputs::{self, Values},
         scripting::{self, SkuaDiscovery},
         tabs::{
             access::PendingRuns,
@@ -1192,6 +1192,43 @@ export default function* () { yield* Player.getMap(); }"#,
                 Some(("hunt.ts".into(), ScriptPhase::Finished))
             );
         });
+    }
+
+    #[gpui::test]
+    fn open_inputs_stop_showing_the_running_preset_when_a_script_ends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, folder, cx) = running_tab(cx);
+        let entry = folder.join("hunt.ts");
+        std::fs::write(&entry, format!("{KILLS}\n{FOREVER}")).unwrap();
+        tab.update(cx, |tab, cx| {
+            script_inputs::edit(&entry, cx, |inputs| inputs.create("Daily", kills(5)));
+            let preset = script_inputs::inputs(&entry, cx).unwrap().presets[0].id;
+            tab.enqueue_script(
+                JobRequest {
+                    script: entry,
+                    preset: Some(preset),
+                    values: kills(5).into(),
+                    replace: true,
+                },
+                cx,
+            );
+        });
+        settle(&tab, cx, |tab, _| tab.script.status().live);
+        tab.update(cx, |tab, cx| tab.edit_inputs(cx));
+        settle(&tab, cx, |tab, cx| tab.asking_inputs(cx));
+        let dialog = tab.read_with(cx, |tab, _| {
+            tab.script_ui.inputs.as_ref().unwrap().view.clone()
+        });
+        dialog.read_with(cx, |dialog, _| {
+            assert_eq!(dialog.running_preset.as_deref(), Some("Daily"));
+        });
+        end_runs(&tab, cx);
+        dialog.read_with(cx, |dialog, _| {
+            assert!(dialog.open());
+            assert!(dialog.running_preset.is_none());
+        });
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]
