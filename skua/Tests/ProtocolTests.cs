@@ -60,7 +60,7 @@ public class ProtocolTests
                         {
                             case "stop":
                                 var token = ((IScriptManager)bot.Manager).ScriptCts!.Token;
-                                var callback = new System.Threading.Tasks.TaskCompletionSource<int>();
+                                var callback = new TaskCompletionSource<int>();
                                 token.Register(() => callback.SetResult(Environment.CurrentManagedThreadId));
                                 bot.Log("ready");
                                 bot.Log(callback.Task.WaitAsync(TimeSpan.FromSeconds(5)).Result.ToString());
@@ -183,7 +183,7 @@ public class ProtocolTests
             {
                 loud["options"]!["Note"] = note;
                 Send(loud);
-                string? callback = null;
+                int? callback = null;
                 JsonObject frame;
                 while (true)
                 {
@@ -196,7 +196,7 @@ public class ProtocolTests
                         if (frame["text"]!.ToString() == "ready")
                             Send(new JsonObject { ["type"] = "stop", ["run"] = 8 });
                         else
-                            callback = frame["text"]!.ToString();
+                            callback = int.Parse(frame["text"]!.ToString());
                     }
                     if (frame["type"]!.ToString() == "call" && frame["request"]!["op"]!.ToString() != "next")
                     {
@@ -209,7 +209,7 @@ public class ProtocolTests
                 {
                     Assert.Equal("stopped", frame["outcome"]!["kind"]!.ToString());
                     Assert.NotNull(callback);
-                    Assert.NotEqual(reader.ToString(), callback);
+                    Assert.NotEqual(reader, callback);
                     continue;
                 }
                 Assert.Equal("failed", frame["outcome"]!["kind"]!.ToString());

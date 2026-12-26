@@ -214,7 +214,9 @@ static partial class Worker
             }
             catch (AggregateException error)
             {
-                Log("warn", $"The script's cancellation handler failed: {error.GetBaseException().Message}");
+                var cause = error.GetBaseException();
+                if (cause is not OperationCanceledException)
+                    Log("warn", $"The script's cancellation handler failed: {cause.Message}");
             }
         }
 
