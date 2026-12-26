@@ -978,23 +978,28 @@ fn an_account_gets_two_starts_in_the_order_they_were_made_whichever_window_opens
     }
 }
 
-#[gpui::test]
-fn asking_twice_for_the_same_start_queues_it_once(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_manager("twice", None, cx);
-    init_client(&dir, cx);
-    manager.update(cx, |manager, cx| {
-        cx.default_global::<TabRegistry>().detached = true;
-        account_settings::init(dir.join("characters"), cx);
-        let farm = id_of("Warlord farm", cx);
-        for _ in 0..2 {
-            manager.start_setup(farm, Conflicts::Enqueue, cx);
-        }
-    });
-    assert_eq!(listed_first(cx), [dir.join("warlord.ts")]);
-    manager.read_with(cx, |manager, _| {
-        assert!(manager.confirm.is_none() && manager.notice.is_none());
-    });
-    std::fs::remove_dir_all(dir).unwrap();
+#[test]
+fn asking_twice_for_the_same_start_queues_it_once() {
+    for conflicts in [Conflicts::Ask, Conflicts::Enqueue, Conflicts::Replace] {
+        let mut app = gpui::TestAppContext::single();
+        let name = format!("twice-{conflicts:?}");
+        let (manager, cx, dir) = open_manager(&name, None, &mut app);
+        init_client(&dir, cx);
+        manager.update(cx, |manager, cx| {
+            cx.default_global::<TabRegistry>().detached = true;
+            account_settings::init(dir.join("characters"), cx);
+            let farm = id_of("Warlord farm", cx);
+            for _ in 0..2 {
+                manager.start_setup(farm, conflicts.clone(), cx);
+            }
+        });
+        assert_eq!(listed_first(cx), [dir.join("warlord.ts")], "{conflicts:?}");
+        manager.read_with(cx, |manager, _| {
+            assert!(manager.confirm.is_none() && manager.notice.is_none());
+        });
+        app.quit();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 fn asked_to_stop(

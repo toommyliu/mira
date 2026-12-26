@@ -152,12 +152,15 @@ fn a_schedule_saved_as_switched_off_starts_nothing_and_shows_no_schedule() {
 
 fn edited_at_each_moment_before_its_scheduled_start(
     name: &str,
+    arrange: impl Fn(&Scheduled),
     edit: impl Fn(&Scheduled, &mut gpui::App),
     check: impl Fn(&Scheduled, &mut gpui::TestAppContext),
 ) {
     for moment in 0.. {
         let mut cx = gpui::TestAppContext::single();
         let scheduled = open_with_due_schedules(&format!("{name}-{moment}"), &mut cx);
+        arrange(&scheduled);
+        cx.update(crate::accounts::AccountsStore::reload);
         scheduled.tick_until_taken(&mut cx);
         for _ in 0..moment {
             assert!(cx.executor().tick());
@@ -526,6 +529,7 @@ fn reopening_mira_shows_a_window_only_a_scheduled_start_opened(cx: &mut gpui::Te
 fn a_setup_deleted_before_its_scheduled_start_never_starts() {
     edited_at_each_moment_before_its_scheduled_start(
         "deleted",
+        |_| {},
         |scheduled, cx| {
             scheduled.save_setups(&[]);
             crate::schedules::forget(scheduled.farm, cx).unwrap();
@@ -538,6 +542,7 @@ fn a_setup_deleted_before_its_scheduled_start_never_starts() {
 fn a_setup_renamed_before_its_scheduled_start_still_starts() {
     edited_at_each_moment_before_its_scheduled_start(
         "renamed",
+        |_| {},
         |scheduled, _| {
             let members: &[&str] = &["main", "alt2"];
             scheduled.save_setups(&[(scheduled.farm, "Boss farm", &scheduled.warlord, members)]);
@@ -559,9 +564,47 @@ fn a_setup_renamed_before_its_scheduled_start_still_starts() {
 }
 
 #[test]
+fn a_deleted_setup_never_starts_when_a_scheduled_one_takes_its_name() {
+    edited_at_each_moment_before_its_scheduled_start(
+        "swapped",
+        |scheduled| {
+            scheduled.save_setups(&[
+                (
+                    scheduled.farm,
+                    "Warlord farm",
+                    &scheduled.warlord,
+                    &["main", "alt2"],
+                ),
+                (
+                    retired_farm(),
+                    "Retired farm",
+                    &scheduled.script("retired.ts"),
+                    &["alt3"],
+                ),
+            ]);
+        },
+        |scheduled, cx| {
+            scheduled.save_setups(&[(
+                retired_farm(),
+                "Warlord farm",
+                &scheduled.script("retired.ts"),
+                &["alt3"],
+            )]);
+            crate::schedules::forget(scheduled.farm, cx).unwrap();
+        },
+        |scheduled, cx| {
+            assert_warlord_farm_never_starts(scheduled, cx);
+            assert!(scheduled.saved(scheduled.farm, "last").is_null());
+            assert_eq!(scheduled.saved(retired_farm(), "last")["result"], "started");
+        },
+    );
+}
+
+#[test]
 fn a_setup_given_another_script_before_its_scheduled_start_runs_the_new_one() {
     edited_at_each_moment_before_its_scheduled_start(
         "rescripted",
+        |_| {},
         |scheduled, _| {
             scheduled.save_setups(&[(
                 scheduled.farm,
