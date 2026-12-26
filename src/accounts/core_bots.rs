@@ -126,6 +126,8 @@ const fn number(
 
 pub(crate) const PRIVATE_ROOMS: &str = "PrivateRooms";
 pub(crate) const ROOM: &str = "PrivateRoomNr";
+pub(crate) const ANTI_LAG: &str = "AntiLag";
+pub(crate) const MINIMAL_RENDERING: &str = "MinimalRendering";
 
 pub(crate) const GENERAL: &[CoreBotField] = &[
     switch(
@@ -183,10 +185,16 @@ pub(crate) const GENERAL: &[CoreBotField] = &[
         false,
     ),
     switch(
-        "AntiLag",
+        ANTI_LAG,
         "Anti-lag",
-        Some("Turn on lag killer, hide monsters and run at 10 FPS."),
+        Some("Set Rendering to Interface only and hide monsters."),
         true,
+    ),
+    switch(
+        MINIMAL_RENDERING,
+        "Minimal rendering",
+        Some("When Anti-lag is on, set Rendering to Minimal instead of Interface only."),
+        false,
     ),
     switch("DisableBestGear", "Disable best gear", None, false),
     switch("DisableAutoEnhance", "Disable auto enhance", None, false),
