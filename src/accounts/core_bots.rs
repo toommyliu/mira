@@ -85,6 +85,7 @@ impl CoreBotOptions {
 pub(crate) enum CoreBotFieldKind {
     Switch(bool),
     Number(i32),
+    Millis(i32),
     Text(&'static str),
 }
 
@@ -121,6 +122,15 @@ const fn number(
         label,
         description,
         kind: CoreBotFieldKind::Number(default),
+    }
+}
+
+const fn millis(key: &'static str, label: &'static str, default: i32) -> CoreBotField {
+    CoreBotField {
+        key,
+        label,
+        description: None,
+        kind: CoreBotFieldKind::Millis(default),
     }
 }
 
@@ -193,14 +203,9 @@ pub(crate) const GENERAL: &[CoreBotField] = &[
 ];
 
 pub(crate) const TIMING: &[CoreBotField] = &[
-    number("ActionDelayNr", "Action delay", Some("Milliseconds."), 700),
-    number(
-        "ExitCombatNr",
-        "Exit combat delay",
-        Some("Milliseconds."),
-        1600,
-    ),
-    number("HuntDelayNr", "Hunt delay", Some("Milliseconds."), 1000),
+    millis("ActionDelayNr", "Action delay", 700),
+    millis("ExitCombatNr", "Exit combat delay", 1600),
+    millis("HuntDelayNr", "Hunt delay", 1000),
     number("QuestTriesNr", "Accept and complete tries", None, 20),
     number("QuestMaxNr", "Loaded quests limit", None, 150),
 ];

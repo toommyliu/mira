@@ -131,19 +131,26 @@ impl CoreBotsPage {
         let mut subscriptions = Vec::new();
         for (_, fields) in core_bots::SECTIONS {
             for field in fields {
+                let label: SharedString = match field.kind {
+                    CoreBotFieldKind::Millis(_) => {
+                        format!("{}, in milliseconds", field.label).into()
+                    }
+                    _ => field.label.into(),
+                };
                 let input = match field.kind {
                     CoreBotFieldKind::Switch(_) => continue,
-                    CoreBotFieldKind::Number(default) => cx.new(|cx| {
-                        Input::new(field.label, cx)
-                            .placeholder(default.to_string())
-                            .numeric(Numeric {
-                                min: 0,
-                                max: i32::MAX.into(),
-                                step: 1,
-                            })
-                    }),
+                    CoreBotFieldKind::Number(default) | CoreBotFieldKind::Millis(default) => cx
+                        .new(|cx| {
+                            Input::new(label, cx)
+                                .placeholder(default.to_string())
+                                .numeric(Numeric {
+                                    min: 0,
+                                    max: i32::MAX.into(),
+                                    step: 1,
+                                })
+                        }),
                     CoreBotFieldKind::Text(default) => {
-                        cx.new(|cx| Input::new(field.label, cx).placeholder(default))
+                        cx.new(|cx| Input::new(label, cx).placeholder(default))
                     }
                 };
                 subscriptions.push(cx.subscribe_in(
@@ -152,7 +159,7 @@ impl CoreBotsPage {
                     move |this, input, event, window, cx| {
                         let text = input.read(cx).text().trim().to_owned();
                         let valid = match field.kind {
-                            CoreBotFieldKind::Number(_) => {
+                            CoreBotFieldKind::Number(_) | CoreBotFieldKind::Millis(_) => {
                                 text.is_empty() || text.parse::<i32>().is_ok()
                             }
                             _ => true,
@@ -359,6 +366,14 @@ impl CoreBotsPage {
                 let input = self.input(field);
                 input.update(cx, |input, cx| input.set_disabled(!enabled, cx));
                 div().w(NARROW).child(input).into_any_element()
+            }
+            CoreBotFieldKind::Millis(_) => {
+                let theme = cx.theme();
+                h_flex()
+                    .gap(theme.space(1.5))
+                    .child(div().w(NARROW).child(self.input(field)))
+                    .child(div().text_color(theme.muted_foreground).child("ms"))
+                    .into_any_element()
             }
             CoreBotFieldKind::Text(_) => div().w(WIDE).child(self.input(field)).into_any_element(),
         }
