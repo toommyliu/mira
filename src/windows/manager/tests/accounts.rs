@@ -198,6 +198,48 @@ fn announced(cx: &mut gpui::VisualTestContext) -> Option<String> {
 }
 
 #[gpui::test]
+fn computer_use_opens_account_and_setup_menus_without_hover(cx: &mut gpui::TestAppContext) {
+    use gpui::accesskit::{Action, ActionRequest, NodeId, TreeId};
+
+    let (manager, cx, dir) = open_manager("menu-actions", None, cx);
+    cx.simulate_resize(size(px(720.0), px(420.0)));
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_accessibility_activation();
+    for (button, item) in [
+        ("Account actions for main", "Edit account…"),
+        ("Daily actions", "Duplicate"),
+    ] {
+        cx.run_until_parked();
+        let tree = accessibility_tree(cx);
+        let trigger = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["label"] == button && node["aria"]["role"] == "Button")
+            .unwrap();
+        let request = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: NodeId(trigger["accesskit_id"].as_str().unwrap().parse().unwrap()),
+            data: None,
+        };
+        cx.update(|window, cx| window.simulate_a11y_action(request, cx));
+        cx.run_until_parked();
+        assert!(
+            accessibility_tree(cx)["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|node| node["aria"]["role"] == "MenuItem" && node["aria"]["label"] == item),
+            "{button} did not open"
+        );
+        cx.simulate_keystrokes("escape");
+    }
+    assert!(manager.read_with(cx, |manager, _| manager.checked.is_empty()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn a_screen_reader_hears_only_the_tab_strip_that_holds_focus(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("a11y-active-descendant", None, cx);
     cx.simulate_resize(size(px(1100.0), px(600.0)));

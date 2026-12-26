@@ -85,11 +85,33 @@
                              (result, element_state)
                          },
                      )
-@@ -3651,6 +3665,28 @@
+@@ -2710,21 +2724,6 @@
+                                         }
+
+                                         self.paint_keyboard_listeners(window, cx);
+-
+-                                        if window.a11y.is_active() {
+-                                            if let Some(global_id) = global_id {
+-                                                if !self.a11y_action_listeners.is_empty() {
+-                                                    let node_id = global_id.accesskit_node_id();
+-                                                    for (action, listener) in
+-                                                        self.a11y_action_listeners.drain(..)
+-                                                    {
+-                                                        window.on_a11y_action(
+-                                                            node_id, action, listener,
+-                                                        );
+-                                                    }
+-                                                }
+-                                            }
+-                                        }
+
+                                         f(&style, window, cx);
+
+@@ -3651,6 +3650,33 @@
          style
      }
 
-+    fn register_a11y_target(&self, id: &GlobalElementId, hitbox: HitboxId, window: &mut Window) {
++    fn register_a11y_target(&mut self, id: &GlobalElementId, hitbox: HitboxId, window: &mut Window) {
 +        let explicit = self
 +            .a11y_action_listeners
 +            .iter()
@@ -101,6 +123,11 @@
 +            return;
 +        }
 +        let node = id.accesskit_node_id();
++        // Hover-only controls can be in the accessibility tree without being
++        // painted. Register their actions alongside the hitbox during prepaint.
++        for (action, listener) in self.a11y_action_listeners.drain(..) {
++            window.on_a11y_action(node, action, listener);
++        }
 +        window.a11y.targets.insert(
 +            node,
 +            crate::window::a11y::ActionTarget {
@@ -114,7 +141,7 @@
      pub(crate) fn write_a11y_info(&self, node: &mut accesskit::Node) {
          if let Some(id) = &self.aria.author_id {
              node.set_author_id(id.to_string());
-@@ -3715,6 +3751,10 @@
+@@ -3715,6 +3741,10 @@
          if let Some(count) = self.aria.column_count {
              node.set_column_count(count);
          }
