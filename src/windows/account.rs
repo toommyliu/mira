@@ -183,7 +183,7 @@ impl PlayerView {
         let left = self.script.status().left.clone()?;
         Some(ScriptState {
             name: script_catalog::name(&left.entry, cx),
-            shown: left.ended_by(Instant::now()),
+            shown: left.ended_now(),
         })
     }
 

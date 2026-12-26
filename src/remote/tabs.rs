@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use gpui::{App, Entity, SharedString, Subscription, Task, WeakEntity};
@@ -63,7 +63,6 @@ impl Watching {
 struct Projector {
     last: Option<Arc<FleetSnapshot>>,
     catalog: Option<Arc<LibrarySnapshot>>,
-    clock: Clock,
     fleet: FleetViewLease,
     flush: Option<(Instant, Task<()>)>,
     relist: Option<Task<()>>,
@@ -181,32 +180,6 @@ fn with_watching<R>(cx: &mut App, f: impl FnOnce(&mut Watching, &mut App) -> R) 
             .clone()
             .update(cx, |watching, cx| f(watching, cx)),
     )
-}
-
-#[derive(Clone, Copy)]
-struct Clock {
-    instant: Instant,
-    unix_ms: u64,
-}
-
-impl Clock {
-    fn now() -> Self {
-        Self {
-            instant: Instant::now(),
-            unix_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |since| since.as_millis() as u64),
-        }
-    }
-
-    fn unix_ms(&self, at: Instant) -> u64 {
-        match at.checked_duration_since(self.instant) {
-            Some(after) => self.unix_ms + after.as_millis() as u64,
-            None => self
-                .unix_ms
-                .saturating_sub(self.instant.duration_since(at).as_millis() as u64),
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -339,7 +312,6 @@ fn flush(cx: &mut App) {
         }
         watching.revision += 1;
         let projection = Projection {
-            clock: &projector.clock,
             library: library.as_deref(),
         };
         let fleet = projection.fleet(snapshot, &instance, watching.revision, scripts_revision, cx);
@@ -372,7 +344,6 @@ impl Projector {
         Self {
             last: None,
             catalog: None,
-            clock: Clock::now(),
             _changes: cx.observe(&fleet, |fleet, cx| {
                 mark(
                     if fleet.read(cx).activity_only() {
@@ -655,7 +626,6 @@ enum Next {
 }
 
 struct Projection<'a> {
-    clock: &'a Clock,
     library: Option<&'a LibrarySnapshot>,
 }
 
@@ -740,12 +710,8 @@ impl Projection<'_> {
             phase: phase(&fact.shown.phase),
             activity: fact.activity.cloned(),
             time: fact.time.map(|time| match time {
-                ScriptTime::Running(at) => Time::Running {
-                    at: self.clock.unix_ms(at),
-                },
-                ScriptTime::Ended(at) => Time::Ended {
-                    at: self.clock.unix_ms(at),
-                },
+                ScriptTime::Running(at) => Time::Running { at: at.unix_ms },
+                ScriptTime::Ended(at) => Time::Ended { at: at.unix_ms },
             }),
         });
         let (login, percent, attempt) = match live.map(|s| &s.login) {
@@ -970,13 +936,7 @@ fn actions(presence: &Presence, tab: Option<&TabSummary>) -> Vec<TabAction> {
 #[cfg(test)]
 pub(crate) fn sent(view: &impl crate::tabs::registry::TabPlayer, cx: &App) -> Value {
     let tab = TabSummary::read(view, None, cx);
-    json!(
-        Projection {
-            clock: &Clock::now(),
-            library: None,
-        }
-        .manual(&tab)
-    )
+    json!(Projection { library: None }.manual(&tab))
 }
 
 #[cfg(test)]
@@ -1481,29 +1441,51 @@ mod tests {
     #[test]
     fn a_row_shows_the_blocker_and_only_the_scripts_folder_and_file_name() {
         let presence = online("/opt/mira/Bosses/hunt.ts", ScriptPhase::NeedsInput);
-        let projection = Projection {
-            clock: &Clock::now(),
-            library: None,
-        };
+        let projection = Projection { library: None };
         let row: Value =
             serde_json::from_str(include_str!("../../packages/web/test/fixtures/row.json"))
                 .unwrap();
         assert_eq!(json!(projection.row(&presence, None)), row);
     }
 
+    fn timed_script(phase: ScriptPhase, instant: Instant, ms: u64) -> ScriptState {
+        use crate::tabs::jobs::{ScriptSummary, ScriptTimestamp};
+        let at = ScriptTimestamp {
+            instant,
+            unix_ms: ms,
+        };
+        ScriptState {
+            name: "hunt.ts".into(),
+            shown: ScriptSummary::new("/s/hunt.ts", phase, Some(at)),
+        }
+    }
+
+    #[test]
+    fn rows_keep_their_own_wall_times_across_sleep() {
+        let projection = Projection { library: None };
+        let before = Instant::now();
+        let after = before + Duration::from_secs(5);
+        let time = |script| {
+            let presence = Presence::Open(Summary::test(Login::Online, Some(script)));
+            json!(projection.row(&presence, None))["script"]["time"]["at"].clone()
+        };
+        let running = timed_script(ScriptPhase::Running, before, 1_700_000_000_000);
+        let finished = timed_script(ScriptPhase::Finished, before, 1_700_000_000_000);
+        let new = timed_script(ScriptPhase::Running, after, 1_700_003_605_000);
+        assert_eq!(time(new), 1_700_003_605_000_u64);
+        assert_eq!(time(running), 1_700_000_000_000_u64);
+        assert_eq!(time(finished), 1_700_000_000_000_u64);
+    }
+
     #[test]
     fn a_row_keeps_a_closed_run_but_drops_it_while_waiting_for_a_new_login() {
-        let clock = Clock::now();
-        let projection = Projection {
-            clock: &clock,
-            library: None,
-        };
+        let projection = Projection { library: None };
         let row = |presence| json!(projection.row(&presence, None));
-        let last = ScriptState::test("/s/hunt.ts", ScriptPhase::Finished, Some(clock.instant));
+        let last = timed_script(ScriptPhase::Finished, Instant::now(), 1_700_000_000_000);
         let closed = row(Presence::Closed(Some(last.clone())));
         assert_eq!(closed["status"], "offline");
         assert_eq!(closed["script"]["phase"], "finished");
-        assert_eq!(closed["script"]["time"]["at"], clock.unix_ms);
+        assert_eq!(closed["script"]["time"]["at"], 1_700_000_000_000_u64);
 
         let waiting = row(Presence::Waiting(Waits::ToLogIn(Summary::test(
             Login::LoggedOut,
@@ -1515,12 +1497,8 @@ mod tests {
 
     #[test]
     fn a_row_shows_login_progress_in_place_of_an_interrupted_scripts_clock() {
-        let clock = Clock::now();
-        let projection = Projection {
-            clock: &clock,
-            library: None,
-        };
-        let run = ScriptState::test("/s/hunt.ts", ScriptPhase::Running, Some(clock.instant));
+        let projection = Projection { library: None };
+        let run = ScriptState::test("/s/hunt.ts", ScriptPhase::Running, Some(Instant::now()));
         let presence = Presence::Open(Summary {
             activity: Some("Hunting".into()),
             ..Summary::test(Login::LoggingIn { attempt: 2, of: 3 }, Some(run))
@@ -1534,15 +1512,8 @@ mod tests {
 
     #[test]
     fn a_row_says_whether_its_scripts_time_is_its_start_or_its_end() {
-        let clock = Clock {
-            instant: Instant::now(),
-            unix_ms: 1_700_000_090_000,
-        };
-        let projection = Projection {
-            clock: &clock,
-            library: None,
-        };
-        let at = clock.instant - Duration::from_secs(90);
+        let projection = Projection { library: None };
+        let at = Instant::now() - Duration::from_secs(90);
         let running = json!({ "kind": "running", "at": 1_700_000_000_000_u64 });
         let ended = json!({ "kind": "ended", "at": 1_700_000_000_000_u64 });
         for (phase, time) in [
@@ -1552,7 +1523,7 @@ mod tests {
             (ScriptPhase::Stopped, &ended),
             (ScriptPhase::Held, &Value::Null),
         ] {
-            let script = ScriptState::test("/s/hunt.ts", phase.clone(), Some(at));
+            let script = timed_script(phase.clone(), at, 1_700_000_000_000);
             let presence = Presence::Open(Summary::test(Login::Online, Some(script)));
             let row = json!(projection.row(&presence, None));
             assert_eq!(&row["script"]["time"], time, "{phase:?}");
@@ -1636,7 +1607,6 @@ mod tests {
             };
             let library = ScriptCatalog::latest(cx);
             let projection = Projection {
-                clock: &Clock::now(),
                 library: library.as_deref(),
             };
             let mut fleet = json!(projection.fleet(&snapshot, "abc", 1, 1, cx));

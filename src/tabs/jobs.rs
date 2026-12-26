@@ -3,7 +3,7 @@ use std::{
     mem,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use uuid::Uuid;
@@ -345,26 +345,26 @@ enum JobState<R> {
         job: Job,
         character: Option<AccountId>,
         step: StartStep,
-        since: Instant,
+        since: ScriptTimestamp,
     },
     Running {
         job: Job,
         character: Option<AccountId>,
         run: R,
-        since: Instant,
+        since: ScriptTimestamp,
     },
     Stopping {
         job: Job,
         character: Option<AccountId>,
         run: R,
-        since: Instant,
+        since: ScriptTimestamp,
         why: StopReason,
     },
     Held {
         job: Job,
         character: AccountId,
         until: ResumeCondition,
-        since: Instant,
+        since: ScriptTimestamp,
     },
     Ended(Ending),
 }
@@ -390,8 +390,8 @@ impl<R> JobState<R> {
 struct Ending {
     job: Job,
     outcome: Outcome,
-    took: Duration,
-    at: Instant,
+    start: ScriptTimestamp,
+    at: ScriptTimestamp,
 }
 
 impl Ending {
@@ -555,8 +555,37 @@ pub(crate) enum Effect {
     },
 }
 
+// Instant measures active time on macOS. Keep the wall time of each event
+// alongside it so sleeping between events can't shift dashboard timestamps.
+#[derive(Clone, Copy, Debug, Hash, PartialEq)]
+pub(crate) struct ScriptTimestamp {
+    pub(crate) instant: Instant,
+    pub(crate) unix_ms: u64,
+}
+
+impl ScriptTimestamp {
+    #[cfg(test)]
+    pub(crate) fn test(instant: Instant) -> Self {
+        Self {
+            instant,
+            unix_ms: Self::now()
+                .unix_ms
+                .saturating_sub(instant.elapsed().as_millis() as u64),
+        }
+    }
+
+    pub(crate) fn now() -> Self {
+        Self {
+            instant: Instant::now(),
+            unix_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as u64),
+        }
+    }
+}
+
 pub(crate) struct Tab {
-    pub(crate) now: Instant,
+    pub(crate) now: ScriptTimestamp,
     pub(crate) online: bool,
     pub(crate) safe: bool,
 }
@@ -613,20 +642,20 @@ impl ScriptPhase {
 pub(crate) struct ScriptSummary {
     pub(crate) entry: PathBuf,
     pub(crate) phase: ScriptPhase,
-    since: Option<Instant>,
+    since: Option<ScriptTimestamp>,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq)]
 pub(crate) enum ScriptTime {
-    Running(Instant),
-    Ended(Instant),
+    Running(ScriptTimestamp),
+    Ended(ScriptTimestamp),
 }
 
 impl ScriptSummary {
     pub(crate) fn new(
         entry: impl Into<PathBuf>,
         phase: ScriptPhase,
-        since: Option<Instant>,
+        since: Option<ScriptTimestamp>,
     ) -> Self {
         Self {
             entry: entry.into(),
@@ -635,9 +664,9 @@ impl ScriptSummary {
         }
     }
 
-    pub(crate) fn ended_by(self, now: Instant) -> Self {
+    pub(crate) fn ended_now(self) -> Self {
         Self {
-            since: self.since.or(Some(now)),
+            since: Some(self.since.unwrap_or_else(ScriptTimestamp::now)),
             ..self
         }
     }
@@ -706,7 +735,11 @@ impl ScriptStatus {
         phase: ScriptPhase,
         since: Option<Instant>,
     ) -> Self {
-        Self::of(ScriptSummary::new(entry, phase, since))
+        Self::of(ScriptSummary::new(
+            entry,
+            phase,
+            since.map(ScriptTimestamp::test),
+        ))
     }
 
     pub(crate) fn of(shown: ScriptSummary) -> Self {
@@ -774,13 +807,13 @@ impl<R> Jobs<R> {
                 | JobState::Stopping {
                     run, job, since, ..
                 },
-            ) => (Some(run), Some((job, since.elapsed()))),
+            ) => (Some(run), Some((job, since.instant.elapsed()))),
             Some(JobState::Starting {
                 job,
                 since,
                 step: StartStep::Retreating { .. } | StartStep::Launching { .. },
                 ..
-            }) => (None, Some((job, since.elapsed()))),
+            }) => (None, Some((job, since.instant.elapsed()))),
             Some(JobState::Held { job, .. }) => (None, Some((job, Duration::ZERO))),
             _ => (None, None),
         };
@@ -1114,7 +1147,7 @@ impl<R> Jobs<R> {
     }
 
     fn fresh(&self) -> ScriptStatus {
-        let at = |job: &Job, phase, since: &Instant| ScriptSummary {
+        let at = |job: &Job, phase, since: &ScriptTimestamp| ScriptSummary {
             entry: job.script.clone(),
             phase,
             since: Some(*since),
@@ -1179,7 +1212,7 @@ impl<R> Jobs<R> {
                 let shown = match &self.leaving {
                     Some(leaving) => ScriptSummary {
                         phase: ScriptPhase::Stopping,
-                        since: leaving.script.as_ref().map(|_| ending.at - ending.took),
+                        since: leaving.script.as_ref().map(|_| ending.start),
                         ..ended.clone()
                     },
                     None => ended.clone(),
@@ -1197,7 +1230,7 @@ impl<R> Jobs<R> {
             since: None,
         });
         let watched = match &self.current {
-            Some(JobState::Running { since, .. }) if !self.asked => Some(*since),
+            Some(JobState::Running { since, .. }) if !self.asked => Some(since.instant),
             _ => None,
         };
         let listed = self.listed().is_some();
@@ -1548,8 +1581,7 @@ impl<R> Jobs<R> {
                     message,
                     stack: None,
                 };
-                let took = tab.now.saturating_duration_since(since);
-                self.end(job, outcome, Some(took), tab, effects);
+                self.end(job, outcome, Some(since), tab, effects);
                 follows
             }
             (current, _) => {
@@ -1581,7 +1613,6 @@ impl<R> Jobs<R> {
         };
         let left = matches!(outcome, Outcome::Exited { logout, close_tab } if logout || close_tab);
         let ran = (!left).then(|| job.script.clone());
-        let took = Some(tab.now.saturating_duration_since(since));
         let stopped = outcome == Outcome::Stopped;
         match (why, character) {
             (Some(StopReason::Watchdog(action)), Some(character)) if stopped => {
@@ -1609,10 +1640,10 @@ impl<R> Jobs<R> {
                 });
             }
             (Some(StopReason::Replaced { by, start }), _) => {
-                self.end(job, outcome, took, tab, effects);
+                self.end(job, outcome, Some(since), tab, effects);
                 self.open(by, start, tab, effects);
             }
-            _ => self.end(job, outcome, took, tab, effects),
+            _ => self.end(job, outcome, Some(since), tab, effects),
         }
         ran
     }
@@ -1658,12 +1689,11 @@ impl<R> Jobs<R> {
                     self.current = Some(JobState::unstarted(job, after));
                 }
                 StartStep::Retreating { .. } | StartStep::Launching { .. } => {
-                    let took = tab.now.saturating_duration_since(since);
-                    self.end(job, Outcome::Stopped, Some(took), tab, effects);
+                    self.end(job, Outcome::Stopped, Some(since), tab, effects);
                 }
             },
             Some(JobState::Held { job, .. }) => {
-                self.end(job, Outcome::Stopped, Some(Duration::ZERO), tab, effects);
+                self.end(job, Outcome::Stopped, Some(tab.now), tab, effects);
             }
             current => self.current = current,
         }
@@ -1673,10 +1703,11 @@ impl<R> Jobs<R> {
         &mut self,
         job: Job,
         outcome: Outcome,
-        took: Option<Duration>,
+        start: Option<ScriptTimestamp>,
         tab: &Tab,
         effects: &mut Vec<Effect>,
     ) {
+        let took = start.map(|at| tab.now.instant.saturating_duration_since(at.instant));
         if let Some(took) = took {
             let ended = RunEvent::Ended {
                 outcome: outcome.clone(),
@@ -1699,7 +1730,7 @@ impl<R> Jobs<R> {
         self.current = Some(JobState::Ended(Ending {
             job,
             outcome,
-            took,
+            start: start.unwrap_or(tab.now),
             at: tab.now,
         }));
     }
@@ -1720,7 +1751,7 @@ impl<R> Jobs<R> {
                 character,
                 run,
                 since,
-            }) if since == fired.run => {
+            }) if since.instant == fired.run => {
                 let watchdog = RunEvent::Watchdog { fired, action };
                 effects.push(Effect::Log(job.script.clone(), watchdog));
                 effects.push(Effect::Stop);

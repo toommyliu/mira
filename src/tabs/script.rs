@@ -884,7 +884,7 @@ mod tests {
     #[test]
     fn a_file_without_inputs_has_none_to_edit_until_another_loads() {
         let idle = Tab {
-            now: Instant::now(),
+            now: crate::tabs::jobs::ScriptTimestamp::now(),
             online: false,
             safe: false,
         };

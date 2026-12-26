@@ -37,7 +37,7 @@ impl Scene {
         Self {
             jobs: Jobs::default(),
             tab: Tab {
-                now: Instant::now(),
+                now: ScriptTimestamp::now(),
                 online: false,
                 safe: false,
             },
@@ -56,7 +56,8 @@ impl Scene {
     }
 
     fn send(&mut self, event: JobEvent<u32>) {
-        self.tab.now += Duration::from_secs(1);
+        self.tab.now.instant += Duration::from_secs(1);
+        self.tab.now.unix_ms += 1_000;
         let effects = self.jobs.handle(event, &self.tab);
         self.carry_out(effects);
     }
@@ -128,7 +129,7 @@ impl Scene {
     }
 
     fn watchdog(&mut self, action: WatchdogAction) {
-        let run = self.jobs.status.watched.unwrap_or(self.tab.now);
+        let run = self.jobs.status.watched.unwrap_or(self.tab.now.instant);
         self.fire(run, action);
     }
 
@@ -192,7 +193,7 @@ impl Scene {
             .collect()
     }
 
-    fn since(&self) -> Option<Instant> {
+    fn since(&self) -> Option<ScriptTimestamp> {
         self.jobs.status.shown.as_ref()?.since
     }
 
