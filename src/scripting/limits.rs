@@ -53,6 +53,7 @@ const BUSY_AT_STOP: Duration = Duration::from_millis(50);
 pub(super) struct Clock {
     requested: OnceLock<Instant>,
     stop: AtomicBool,
+    finished: AtomicBool,
 }
 
 impl Clock {
@@ -64,8 +65,12 @@ impl Clock {
         self.requested.get_or_init(Instant::now);
     }
 
+    pub(super) fn graceful_stop_requested(&self) -> bool {
+        self.requested.get().is_some()
+    }
+
     pub(super) fn stop_requested(&self) -> bool {
-        self.requested.get().is_some() || self.stopped_now()
+        self.graceful_stop_requested() || self.stopped_now()
     }
 
     pub(super) fn stop_now(&self) {
@@ -75,10 +80,24 @@ impl Clock {
     pub(super) fn stopped_now(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
+
+    pub(super) fn finish(&self) {
+        self.finished.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn cut_short(&self) -> bool {
+        self.stopped_now() && !self.finished.load(Ordering::SeqCst)
+    }
 }
 
 #[derive(Clone, Copy)]
-enum Exit {
+pub(super) struct ExitRequest {
+    pub(super) logout: bool,
+    pub(super) close_tab: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ExitPhase {
     Cleanup(Instant),
     Logout(Instant),
 }
@@ -92,7 +111,7 @@ pub(super) struct Deadlines {
     clock: Arc<Clock>,
     limits: Limits,
     turn_started: Cell<Option<Instant>>,
-    exit: Cell<Option<Exit>>,
+    exit: Cell<Option<(ExitRequest, ExitPhase)>>,
     follow: RefCell<FollowStops>,
     tripped: Cell<Option<Tripped>>,
 }
@@ -120,19 +139,28 @@ impl Deadlines {
         self.exit.get().is_some()
     }
 
-    pub(super) fn begin_exit(&self) -> bool {
+    pub(super) fn exit_request(&self) -> Option<ExitRequest> {
+        self.exit.get().map(|(request, _)| request)
+    }
+
+    pub(super) fn begin_exit(&self, request: ExitRequest) -> bool {
         if self.exiting() || self.clock.stop_requested() {
             return false;
         }
-        self.exit.set(Some(Exit::Cleanup(Instant::now())));
+        let phase = ExitPhase::Cleanup(Instant::now());
+        self.exit.set(Some((request, phase)));
         true
     }
 
     pub(super) fn begin_logout(&self) -> bool {
-        if !matches!(self.exit.get(), Some(Exit::Cleanup(_))) || self.tripped().is_some() {
+        let Some((request, ExitPhase::Cleanup(_))) = self.exit.get() else {
+            return false;
+        };
+        if self.tripped().is_some() {
             return false;
         }
-        self.exit.set(Some(Exit::Logout(Instant::now())));
+        let phase = ExitPhase::Logout(Instant::now());
+        self.exit.set(Some((request, phase)));
         true
     }
 
@@ -156,11 +184,12 @@ impl Deadlines {
     }
 
     fn deadline(&self) -> Option<(Instant, Tripped)> {
-        let (start, reason) = match self.exit.get() {
-            Some(Exit::Logout(start)) => {
+        let phase = self.exit.get().map(|(_, phase)| phase);
+        let (start, reason) = match phase {
+            Some(ExitPhase::Logout(start)) => {
                 return Some((start + self.limits.logout_grace, Tripped::Logout));
             }
-            Some(Exit::Cleanup(start)) => (start, Tripped::Cleanup),
+            Some(ExitPhase::Cleanup(start)) => (start, Tripped::Cleanup),
             None => (*self.clock.requested.get()?, Tripped::Stop),
         };
         // Follow.stop waits for the current move, which can include logging back in.
@@ -177,11 +206,19 @@ impl Deadlines {
             .map(|(end, _)| end.saturating_duration_since(Instant::now()))
     }
 
+    pub(super) fn finish(&self) {
+        self.clock.finish();
+    }
+
+    pub(super) fn ended_before_shutdown(&self) -> bool {
+        self.clock.stopped_now() && self.tripped.get().is_none()
+    }
+
     pub(super) fn tripped(&self) -> Option<Tripped> {
-        if self.clock.stopped_now() {
-            return Some(Tripped::Stop);
-        }
         self.tripped.get().or_else(|| {
+            if self.clock.stopped_now() {
+                return Some(Tripped::Stop);
+            }
             let (end, reason) = self.deadline()?;
             (Instant::now() >= end).then_some(reason)
         })

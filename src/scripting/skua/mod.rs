@@ -494,6 +494,9 @@ impl Session {
         }));
         if let Err(error) = sent {
             self.worker.leave(run);
+            if clock.stopped_now() {
+                return Outcome::Stopped;
+            }
             return failed(format!(
                 "Couldn't start the script in the Skua runner: {error}."
             ));
@@ -502,43 +505,61 @@ impl Session {
         let stop = |stopping: &mut Option<Instant>| {
             if stopping.is_none() {
                 *stopping = Some(Instant::now());
-                let _ = self.worker.send(&json!({ "type": "stop", "run": run.0 }));
+                if !clock.stopped_now() {
+                    let _ = self.worker.send(&json!({ "type": "stop", "run": run.0 }));
+                }
             }
         };
         loop {
-            if clock.stopped_now() {
-                break;
-            }
-            if clock.stop_requested() {
+            if clock.graceful_stop_requested() {
                 stop(&mut stopping);
             }
-            let received = match stopping {
-                Some(since) => match self.grace.checked_sub(since.elapsed()) {
-                    Some(left) if !left.is_zero() => commands.recv_timeout(left),
-                    _ => break,
-                },
-                None => commands
-                    .recv()
-                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            let received = if clock.stopped_now() {
+                commands
+                    .try_recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+            } else {
+                match stopping {
+                    Some(since) => match self.grace.checked_sub(since.elapsed()) {
+                        Some(left) if !left.is_zero() => commands.recv_timeout(left),
+                        _ => break,
+                    },
+                    None => commands
+                        .recv()
+                        .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+                }
             };
             match received {
-                Ok(Command::Stop) if clock.stopped_now() => break,
+                Ok(Command::Shutdown) | Err(_) => break,
+                Ok(Command::Skua(Event::Lost(message))) => {
+                    return self.end(failed(message), stopping.is_some(), clock);
+                }
+                Ok(command)
+                    if clock.stopped_now()
+                        && !matches!(
+                            command,
+                            Command::Stop
+                                | Command::Skua(Event::Frame(
+                                    Inbound::Log { .. } | Inbound::Ended { .. }
+                                ))
+                        ) => {}
                 Ok(Command::Stop) => stop(&mut stopping),
                 Ok(Command::Reply { id, reply }) => self.reply(id, reply),
                 Ok(Command::Skua(Event::Frame(frame))) => {
                     if let Some(outcome) = self.handle(frame) {
-                        self.worker.leave(run);
-                        return finalize(outcome, stopping.is_some(), &*self.log);
+                        return self.end(outcome, stopping.is_some(), clock);
                     }
                 }
-                Ok(Command::Skua(Event::Lost(message))) => {
-                    return finalize(failed(message), stopping.is_some(), &*self.log);
-                }
-                Err(_) => break,
             }
         }
         self.abandon(stopping.unwrap_or_else(Instant::now));
         Outcome::Stopped
+    }
+
+    fn end(&self, outcome: Outcome, stopping: bool, clock: &Clock) -> Outcome {
+        clock.finish();
+        self.worker.leave(self.channels.run);
+        finalize(outcome, stopping, &*self.log)
     }
 
     fn handle(&self, frame: Inbound) -> Option<Outcome> {

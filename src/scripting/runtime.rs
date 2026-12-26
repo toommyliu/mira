@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
@@ -21,7 +21,7 @@ use tokio::sync::{oneshot, watch};
 use super::{
     calls::{self, Call, CallId, CallResult, Replier, ScriptRequest, ToPlayer},
     dialog::{self, Dialog, ToDialogs},
-    limits::{CappedAllocator, Clock, Deadlines, Limits, Tripped},
+    limits::{CappedAllocator, Clock, Deadlines, ExitRequest, Limits, Tripped},
     modules::{BOOTSTRAP, ModuleLoader, ModuleResolver, Modules, PRELUDE},
     skua,
 };
@@ -70,6 +70,7 @@ pub(crate) type Dialogs = Box<dyn Fn(ToDialogs) + Send>;
 
 pub(crate) enum Command {
     Stop,
+    Shutdown,
     Reply { id: CallId, reply: CallResult },
     Skua(skua::Event),
 }
@@ -98,12 +99,28 @@ pub(crate) struct ScriptExecution {
     pub(crate) dialogs: Dialogs,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunTerminal {
+    pub(crate) outcome: Outcome,
+    pub(crate) shutdown: bool,
+}
+
+impl RunTerminal {
+    pub(super) fn new(outcome: Outcome, clock: &Clock) -> Self {
+        Self {
+            outcome,
+            shutdown: clock.cut_short(),
+        }
+    }
+}
+
 pub(crate) struct Run {
     pub(crate) activity: watch::Receiver<Option<String>>,
     commands: mpsc::Sender<Command>,
     clock: Arc<Clock>,
     refusing: Arc<AtomicBool>,
     startup: Option<Arc<skua::Startup>>,
+    terminal: Arc<OnceLock<RunTerminal>>,
 }
 
 impl Run {
@@ -132,6 +149,8 @@ impl Run {
         let replies = commands.clone();
         let clock = Clock::new();
         let shared = clock.clone();
+        let terminal = Arc::<OnceLock<RunTerminal>>::default();
+        let published = terminal.clone();
         let startup = is_skua_script(&launch.entry).then(Arc::<skua::Startup>::default);
         let (skua_run, skua_inputs) = startup
             .as_ref()
@@ -174,6 +193,7 @@ impl Run {
                 )
             }))
             .unwrap_or_else(panicked);
+            let _ = published.set(RunTerminal::new(outcome.clone(), &shared));
             (channels.player)(ToPlayer::Ended(run));
             finish(outcome);
         })?;
@@ -183,20 +203,31 @@ impl Run {
             clock,
             refusing,
             startup,
+            terminal,
         };
         Ok((run, skua_inputs, worker))
     }
 
     pub(crate) fn stop(&self) {
         self.clock.request_stop();
-        self.signal_stop();
+        self.signal(Command::Stop);
     }
 
-    fn signal_stop(&self) {
+    fn signal(&self, command: Command) {
         if let Some(startup) = &self.startup {
             startup.interrupt();
         }
-        let _ = self.commands.send(Command::Stop);
+        let _ = self.commands.send(command);
+    }
+
+    pub(crate) fn shut_down(&self) {
+        self.clock.stop_now();
+        self.refuse_game_calls();
+        self.signal(Command::Shutdown);
+    }
+
+    pub(crate) fn terminal(&self) -> Arc<OnceLock<RunTerminal>> {
+        self.terminal.clone()
     }
 
     pub(crate) fn refuse_game_calls(&self) {
@@ -206,15 +237,32 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        self.refuse_game_calls();
-        self.clock.stop_now();
-        self.signal_stop();
+        self.shut_down();
     }
 }
 
 enum Phase {
     Importing(Persistent<Promise<'static>>),
     Running(Persistent<Function<'static>>),
+}
+
+impl Phase {
+    fn import_failure(&self, context: &Context, modules: &Modules) -> Option<Outcome> {
+        let Phase::Importing(import) = self else {
+            return None;
+        };
+        context.with(|ctx| {
+            let promise = import.clone().restore(&ctx).ok()?;
+            (promise.state() == PromiseState::Rejected).then(|| rejection(&ctx, &promise, modules))
+        })
+    }
+}
+
+fn rejection<'js>(ctx: &Ctx<'js>, promise: &Promise<'js>, modules: &Modules) -> Outcome {
+    describe(
+        promise.result::<()>().unwrap().catch(ctx).unwrap_err(),
+        modules,
+    )
 }
 
 type Settled = Rc<RefCell<Option<Outcome>>>;
@@ -248,14 +296,16 @@ fn execute(
         Ok(text) => text,
         Err(error) => return failed(format!("couldn't read {display}: {error}")),
     };
-    let prepared = script_inputs::prepare(&display, path, &text, &launch.inputs);
     if clock.stop_requested() {
         return Outcome::Stopped;
     }
-    let inputs = match prepared {
+    let inputs = match script_inputs::prepare(&display, path, &text, &launch.inputs) {
         Ok(values) => serde_json::Value::Object(values).to_string(),
         Err(message) => return failed(message),
     };
+    if clock.stop_requested() {
+        return Outcome::Stopped;
+    }
     modules.retain_entry(entry.clone(), text);
     let Ok(runtime) = Runtime::new_with_alloc(CappedAllocator::new(limits.memory)) else {
         return failed("couldn't start the script runtime".into());
@@ -300,14 +350,24 @@ fn run(
     });
     let (hooks, start, import) = match setup {
         Ok(setup) => setup,
-        Err(outcome) => return clock_outcome(clock).unwrap_or(outcome),
+        Err(outcome) => return interrupted(clock, outcome),
     };
     let mut phase = Phase::Importing(import);
     let mut stopping = false;
+    let settle = |stopping| {
+        let outcome = settled.borrow_mut().take()?;
+        clock.finish();
+        Some(finalize(outcome, stopping, &**log))
+    };
     loop {
         let drained = context.with(|ctx| clock.turn(|| ctx.drain_jobs()));
+        if let Some(outcome) = settle(stopping) {
+            return outcome;
+        }
         if let Err(error) = drained {
-            if let Some(outcome) = clock_outcome(clock) {
+            if !clock.ended_before_shutdown()
+                && let Some(outcome) = clock_outcome(clock)
+            {
                 return outcome;
             }
             let outcome = context.with(|ctx| {
@@ -316,6 +376,11 @@ fn run(
                     .map_or_else(|error| error, |value| ctx.throw(value));
                 describe(CaughtError::from_error(&ctx, error), modules)
             });
+            return finalize(outcome, stopping, &**log);
+        }
+        if clock.ended_before_shutdown()
+            && let Some(outcome) = phase.import_failure(context, modules)
+        {
             return finalize(outcome, stopping, &**log);
         }
         if let Some(outcome) = clock_outcome(clock) {
@@ -329,10 +394,7 @@ fn run(
                     .map_err(|_| failed("lost the script module".into()))?;
                 match promise.state() {
                     PromiseState::Pending => Ok(None),
-                    PromiseState::Rejected => Err(describe(
-                        promise.result::<()>().unwrap().catch(&ctx).unwrap_err(),
-                        modules,
-                    )),
+                    PromiseState::Rejected => Err(rejection(&ctx, &promise, modules)),
                     PromiseState::Resolved => {
                         let namespace: Object = promise
                             .result()
@@ -362,11 +424,10 @@ fn run(
                     continue;
                 }
                 Ok(None) => {}
-                Err(outcome) => return clock_outcome(clock).unwrap_or(outcome),
+                Err(outcome) => {
+                    return settle(stopping).unwrap_or_else(|| interrupted(clock, outcome));
+                }
             }
-        }
-        if let Some(outcome) = settled.borrow_mut().take() {
-            return finalize(outcome, stopping, &**log);
         }
         let next_timer = context.with(|ctx| {
             hooks
@@ -413,12 +474,15 @@ fn run(
                 )
             }
             Ok(Command::Stop | Command::Skua(_)) | Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Outcome::Stopped,
+            Ok(Command::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Outcome::Stopped;
+            }
         };
         let fired =
             delivered.and_then(|()| call_hook(&hooks.run_timers, context, clock, modules, ()));
         if let Err(outcome) = fired {
-            return clock_outcome(clock).unwrap_or_else(|| finalize(outcome, stopping, &**log));
+            return settle(stopping)
+                .unwrap_or_else(|| interrupted(clock, finalize(outcome, stopping, &**log)));
         }
     }
 }
@@ -486,7 +550,9 @@ fn setup<'js>(
     let exit = clock.clone();
     host.set(
         "beginExit",
-        Function::new(ctx.clone(), move || exit.begin_exit()),
+        Function::new(ctx.clone(), move |logout: bool, close_tab: bool| {
+            exit.begin_exit(ExitRequest { logout, close_tab })
+        }),
     )
     .catch(ctx)?;
     let logout = clock.clone();
@@ -707,9 +773,19 @@ fn describe(error: CaughtError<'_>, modules: &Modules) -> Outcome {
     }
 }
 
+fn interrupted(clock: &Deadlines, outcome: Outcome) -> Outcome {
+    if clock.ended_before_shutdown() {
+        return outcome;
+    }
+    clock_outcome(clock).unwrap_or(outcome)
+}
+
 fn clock_outcome(clock: &Deadlines) -> Option<Outcome> {
     clock.tripped().map(|tripped| match tripped {
-        Tripped::Stop => Outcome::Stopped,
+        Tripped::Stop => match clock.exit_request() {
+            Some(ExitRequest { logout, close_tab }) => Outcome::Exited { logout, close_tab },
+            None => Outcome::Stopped,
+        },
         Tripped::Turn => Outcome::Killed(Limit::Turn),
         Tripped::Cleanup => failed("Script.exit cleanup timed out".into()),
         Tripped::Logout => failed("Script.exit logout timed out".into()),

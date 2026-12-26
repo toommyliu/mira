@@ -22,6 +22,7 @@ use crate::{
     domain::testing::FakeLoader,
     script_inputs::Definition,
     scripting::{
+        RunTerminal,
         feeds::{self, Tab},
         limits::Clock,
     },
@@ -444,7 +445,7 @@ fn a_hard_stop_still_stops_the_run_and_keeps_the_worker_when_the_run_ends() {
             assert_eq!(next(&mut theirs)["type"], "start");
             assert!(harness.home.in_use());
             clock.stop_now();
-            harness.inbox.send(Command::Stop).unwrap();
+            harness.inbox.send(Command::Shutdown).unwrap();
         });
         harness.session.run(
             &compiled(),
@@ -567,6 +568,295 @@ fn losing_the_worker_fails_the_run() {
             stack: None
         }
     );
+}
+
+#[test]
+fn losing_the_worker_after_a_hard_stop_stops_the_run() {
+    let lost = || Command::Skua(Event::Lost("The Skua runner quit.".into()));
+    let refused = || Command::Reply {
+        id: CallId(3),
+        reply: Err(crate::bridge::BridgeError::Stopped.into()),
+    };
+    for command in [lost(), refused()] {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let harness = harness(Worker::connected(ours), STOP_GRACE);
+        let clock = Clock::new();
+        let outcome = thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(next(&mut theirs)["type"], "start");
+                clock.stop_now();
+                harness.inbox.send(Command::Shutdown).unwrap();
+                harness.inbox.send(command).unwrap();
+            });
+            harness.session.run(
+                &compiled(),
+                Path::new("/x.cs"),
+                Values::new(),
+                &clock,
+                &harness.commands,
+            )
+        });
+        assert_eq!(outcome, Outcome::Stopped);
+        assert_eq!(next(&mut theirs), json!({ "type": "stop", "run": 7 }));
+    }
+}
+
+#[test]
+fn a_run_that_ended_before_a_hard_stop_keeps_its_outcome() {
+    for (reported, expected) in [
+        (json!({ "kind": "completed" }), Outcome::Completed),
+        (
+            json!({ "kind": "failed", "message": "broken", "stack": null }),
+            Outcome::Failed {
+                message: "broken".into(),
+                stack: None,
+            },
+        ),
+    ] {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let harness = harness(Worker::connected(ours), STOP_GRACE);
+        let clock = Clock::new();
+        let outcome = thread::scope(|scope| {
+            scope.spawn(|| {
+                assert_eq!(next(&mut theirs)["type"], "start");
+                clock.stop_now();
+                frame(
+                    &mut theirs,
+                    json!({ "type": "ended", "run": 7, "outcome": reported }),
+                );
+            });
+            harness.session.run(
+                &compiled(),
+                Path::new("/x.cs"),
+                Values::new(),
+                &clock,
+                &harness.commands,
+            )
+        });
+        assert_eq!(outcome, expected);
+    }
+}
+
+#[test]
+fn a_hard_stop_while_an_earlier_line_is_logged_keeps_the_outcome_the_worker_sent() {
+    let outcomes = [
+        (json!({ "kind": "completed" }), Outcome::Completed),
+        (json!({ "kind": "stopped" }), Outcome::Stopped),
+    ];
+    for (reported, expected) in outcomes {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let worker = Worker::connected(ours);
+        let mut harness = harness(worker.clone(), STOP_GRACE);
+        let clock = Clock::new();
+        let (logging, logged) = mpsc::channel();
+        let (resume, stalled) = mpsc::channel::<()>();
+        harness.session.log = Box::new(move |_, text| {
+            logging.send(text.to_owned()).unwrap();
+            if text == "first" {
+                stalled.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+        });
+        let inbox = harness.inbox.clone();
+        let stopper = &clock;
+        let outcome = thread::scope(|scope| {
+            let fake = scope.spawn(move || {
+                assert_eq!(next(&mut theirs)["type"], "start");
+                let line = |text| json!({ "type": "log", "run": 7, "level": "info", "text": text });
+                frame(&mut theirs, line("first"));
+                frame(&mut theirs, line("last"));
+                frame(
+                    &mut theirs,
+                    json!({ "type": "ended", "run": 7, "outcome": reported }),
+                );
+                assert_eq!(logged.recv().unwrap(), "first");
+                let (other, received) = mpsc::channel();
+                assert!(worker.admit(RunId(8), &other));
+                frame(
+                    &mut theirs,
+                    json!({ "type": "log", "run": 8, "level": "info", "text": "read" }),
+                );
+                received.recv_timeout(Duration::from_secs(2)).unwrap();
+                stopper.stop_now();
+                inbox.send(Command::Shutdown).unwrap();
+                resume.send(()).unwrap();
+                assert_eq!(logged.recv().unwrap(), "last");
+            });
+            let outcome = harness.session.run(
+                &compiled(),
+                Path::new("/x.cs"),
+                Values::new(),
+                &clock,
+                &harness.commands,
+            );
+            fake.join().unwrap();
+            outcome
+        });
+        assert_eq!(
+            RunTerminal::new(outcome, &clock),
+            RunTerminal {
+                outcome: expected,
+                shutdown: false
+            }
+        );
+        assert!(!harness.home.in_use());
+    }
+}
+
+fn log_frame(text: &str) -> Command {
+    let line = json!({ "type": "log", "run": 7, "level": "info", "text": text });
+    Command::Skua(Event::Frame(serde_json::from_value(line).unwrap()))
+}
+
+fn shut_down_while_logging(behind: Vec<Command>) -> (RunTerminal, Vec<String>) {
+    const ENDLESS: usize = 1000;
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let mut harness = harness(Worker::connected(ours), STOP_GRACE);
+    harness.inbox.send(log_frame("first")).unwrap();
+    for command in behind {
+        harness.inbox.send(command).unwrap();
+    }
+    let clock = Clock::new();
+    let (logging, logs) = mpsc::channel();
+    let stopper = clock.clone();
+    let inbox = harness.inbox.clone();
+    let lines = std::cell::Cell::new(0);
+    harness.session.log = Box::new(move |_, text| {
+        logging.send(text.to_owned()).unwrap();
+        stopper.stop_now();
+        if lines.replace(lines.get() + 1) == 0 {
+            inbox.send(Command::Shutdown).unwrap();
+        }
+        if lines.get() < ENDLESS {
+            inbox.send(log_frame("after")).unwrap();
+        }
+    });
+    let outcome = harness.session.run(
+        &compiled(),
+        Path::new("/x.cs"),
+        Values::new(),
+        &clock,
+        &harness.commands,
+    );
+    (RunTerminal::new(outcome, &clock), logs.try_iter().collect())
+}
+
+#[test]
+fn a_hard_stop_leaves_the_lines_a_script_keeps_logging() {
+    let (terminal, logs) = shut_down_while_logging(Vec::new());
+    assert_eq!(
+        terminal,
+        RunTerminal {
+            outcome: Outcome::Stopped,
+            shutdown: true
+        }
+    );
+    assert_eq!(logs, ["first"]);
+}
+
+#[test]
+fn a_worker_lost_before_a_hard_stop_fails_the_run() {
+    let lost = Command::Skua(Event::Lost("The Skua runner quit.".into()));
+    let (terminal, _) = shut_down_while_logging(vec![log_frame("before"), lost]);
+    assert_eq!(
+        terminal,
+        RunTerminal {
+            outcome: Outcome::Failed {
+                message: "The Skua runner quit.".into(),
+                stack: None
+            },
+            shutdown: false
+        }
+    );
+}
+
+fn ended_frame(outcome: Json) -> Command {
+    let ended = json!({ "type": "ended", "run": 7, "outcome": outcome });
+    Command::Skua(Event::Frame(serde_json::from_value(ended).unwrap()))
+}
+
+#[test]
+fn a_run_that_fails_between_its_stop_and_a_hard_stop_is_stopped() {
+    let lost = Command::Skua(Event::Lost("cleanup broke".into()));
+    let failed = ended_frame(json!({ "kind": "failed", "message": "cleanup broke" }));
+    for ending in [lost, failed] {
+        let (terminal, logs) = shut_down_while_logging(vec![Command::Stop, ending]);
+        assert_eq!(
+            terminal,
+            RunTerminal {
+                outcome: Outcome::Stopped,
+                shutdown: false
+            }
+        );
+        assert_eq!(logs, ["first", "cleanup broke"]);
+    }
+}
+
+#[test]
+fn a_failure_read_after_a_requested_stop_and_a_hard_stop_is_stopped() {
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let mut harness = harness(Worker::connected(ours), STOP_GRACE);
+    let failed = ended_frame(json!({ "kind": "failed", "message": "cleanup broke" }));
+    for command in [log_frame("first"), failed, Command::Stop, Command::Shutdown] {
+        harness.inbox.send(command).unwrap();
+    }
+    let clock = Clock::new();
+    let stopper = clock.clone();
+    harness.session.log = Box::new(move |_, _| {
+        stopper.request_stop();
+        stopper.stop_now();
+    });
+    let outcome = harness.session.run(
+        &compiled(),
+        Path::new("/x.cs"),
+        Values::new(),
+        &clock,
+        &harness.commands,
+    );
+    assert_eq!(
+        RunTerminal::new(outcome, &clock),
+        RunTerminal {
+            outcome: Outcome::Stopped,
+            shutdown: false
+        }
+    );
+}
+
+#[test]
+fn a_run_that_completes_before_a_hard_stop_logs_its_last_line() {
+    let completed = ended_frame(json!({ "kind": "completed" }));
+    let (terminal, logs) = shut_down_while_logging(vec![log_frame("last"), completed]);
+    assert_eq!(
+        terminal,
+        RunTerminal {
+            outcome: Outcome::Completed,
+            shutdown: false
+        }
+    );
+    assert_eq!(logs, ["first", "last"]);
+}
+
+#[test]
+fn a_start_the_worker_misses_during_a_hard_stop_stops_the_run() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let harness = harness(Worker::connected(ours), STOP_GRACE);
+    let options: Values = serde_json::from_value(json!({ "Note": "x".repeat(15 << 20) })).unwrap();
+    let clock = Clock::new();
+    let outcome = thread::scope(|scope| {
+        let clock = &clock;
+        scope.spawn(move || {
+            let mut theirs = theirs;
+            std::io::Read::read_exact(&mut theirs, &mut [0]).unwrap();
+            clock.stop_now();
+        });
+        harness.session.run(
+            &compiled(),
+            Path::new("/x.cs"),
+            options,
+            clock,
+            &harness.commands,
+        )
+    });
+    assert_eq!(outcome, Outcome::Stopped);
 }
 
 #[tokio::test]

@@ -56,7 +56,7 @@ pub(crate) use calls::{Calls, GameSession, OperationError, ToPlayer, answer};
 pub(crate) use dialog::{Dialog, DialogId, Request as DialogRequest, ToDialogs};
 pub(crate) use fs::init as init_files;
 pub(crate) use limits::Limits;
-pub(crate) use runtime::{Launch, Level, Limit, Outcome, Run, ScriptExecution};
+pub(crate) use runtime::{Launch, Level, Limit, Outcome, Run, RunTerminal, ScriptExecution};
 #[cfg(test)]
 pub(crate) use skua::fake_runner as fake_skua_runner;
 pub(crate) use skua::{
