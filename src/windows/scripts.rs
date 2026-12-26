@@ -2768,6 +2768,7 @@ impl ScriptsWindow {
         )
         .action(
             Button::new("empty-add", "Add folder…")
+                .variant(Variant::Primary)
                 .size(Size::Small)
                 .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
         )
