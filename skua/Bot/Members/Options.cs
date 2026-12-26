@@ -24,7 +24,6 @@ public sealed class Options(Game game, Paths paths, IFlashUtil flash, Func<Drops
         [nameof(CustomName)] = value => ("customName", value is string { Length: > 0 } name ? name : null),
         [nameof(CustomGuild)] = value => ("customGuild", value is string { Length: > 0 } guild ? guild : null),
         [nameof(WalkSpeed)] = value => ("walkSpeed", value),
-        [nameof(SetFPS)] = value => ("frameRate", value),
     };
 
     private static readonly Dictionary<string, string> GamePaths = new()
