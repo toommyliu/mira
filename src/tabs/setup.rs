@@ -188,24 +188,8 @@ impl Definitions {
             .iter()
             .enumerate()
             .map(|(index, step)| {
-                let place = || {
-                    let name = script_catalog::name(&step.script, cx);
-                    if setup.queue.len() > 1 {
-                        format!("Step {} · {name}", index + 1)
-                    } else {
-                        name.to_string()
-                    }
-                };
-                self.resolve_step(step, &check, &mut inputs, place, cx)
-                    .map_err(|unstarted| match unstarted {
-                        Unstarted::DotnetUnavailable { failure, .. } => {
-                            Unstarted::DotnetUnavailable {
-                                failure,
-                                step: (setup.queue.len() > 1).then(place),
-                            }
-                        }
-                        other => other,
-                    })
+                let number = (setup.queue.len() > 1).then_some(index + 1);
+                self.resolve_step(step, &check, &mut inputs, number, cx)
             })
             .collect()
     }
@@ -215,16 +199,22 @@ impl Definitions {
         step: &'a Step,
         check: &Check,
         read: &mut HashMap<&'a Path, Option<&'a ScriptInputs>>,
-        place: impl Fn() -> String,
+        number: Option<usize>,
         cx: &'a App,
     ) -> Result<ResolvedStep, Unstarted> {
-        let detail = |message: &str| at_step(Some(place()), message);
+        let numbered =
+            || number.map(|n| format!("Step {n} · {}", script_catalog::name(&step.script, cx)));
+        let detail = |message: &str| {
+            let place =
+                numbered().unwrap_or_else(|| script_catalog::name(&step.script, cx).to_string());
+            at_step(Some(place), message)
+        };
         let definition = match self.0.get(&step.script) {
             Some(Ok(definition)) => definition,
             Some(Err(InputError::DotnetUnavailable(failure))) => {
                 return Err(Unstarted::DotnetUnavailable {
                     failure: failure.clone(),
-                    step: None,
+                    step: numbered(),
                 });
             }
             Some(Err(InputError::Script(..))) | None => {

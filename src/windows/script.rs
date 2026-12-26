@@ -1912,6 +1912,31 @@ export default function* () {
     }
 
     #[gpui::test]
+    async fn replacing_stopping_or_closing_a_tab_withdraws_older_starts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tabs::access::TabCommand;
+        let (game, folder) = live_client(cx).await;
+        let tab = held_tab(game, "main", ConnectionStatus::LoggedOut, cx);
+        let number = tab.read_with(cx, |tab, _| tab.tab_id().number());
+        for command in [
+            TabCommand::ReplaceWith(with_no_inputs(folder.join("hunt.ts"))),
+            TabCommand::Stop,
+            TabCommand::Close,
+        ] {
+            cx.update(|cx| {
+                let runs = PendingRuns::edit(cx);
+                let accepted = runs.accept();
+                let older = runs.start_accepted(&AccountId::of("main"), accepted);
+                let handle = TabRegistry::find(number, cx).unwrap();
+                assert!(handle.dispatch(command, cx).is_ok());
+                assert!(!older.wanted());
+            });
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     async fn fleet_close_cancels_a_launch_waiting_for_its_window(cx: &mut gpui::TestAppContext) {
         use crate::{fleet::commands, tabs::setup::DispatchOutcome};
         let folder = init_client(cx);
