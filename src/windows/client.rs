@@ -17,6 +17,8 @@ use gpui::{
 };
 
 mod carry;
+#[cfg(test)]
+pub(crate) mod driver;
 mod edge_pills;
 mod sidebar;
 mod tab_row;

@@ -100,6 +100,8 @@ use mira_ui::{
 use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
 
+#[cfg(test)]
+pub(crate) use client::driver;
 use client::{
     Client, CloseSession, MoveToNewWindow, ToggleGrid, ToggleSidebar, bar_title, drag_area,
     open_launch_window, window_bar,

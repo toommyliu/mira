@@ -1,4 +1,5 @@
 mod logging;
+mod restart;
 
 use std::{iter, path::PathBuf, sync::Arc};
 
@@ -8,6 +9,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlertStyle, NSApplication};
 use reqwest::header::HeaderValue;
 
+use self::restart::Restart;
 use crate::{
     accounts::{account_settings::AccountSettingsStore, combat_profiles::CombatProfileStore},
     army::Armies,
@@ -169,9 +171,7 @@ fn start(startup: Startup, stores: migrations::Stores, cx: &mut App) -> Task<boo
     let types = data.join("types");
     let prepared = packages.start(cx);
     link_scripts(scripts.clone(), types.clone(), files.join("packages"), cx);
-    stores
-        .schedules
-        .start(crate::fleet::commands::start_scheduled, cx);
+    let restart = Restart::prepare(&data, stores.schedules, cx);
     schedules::wake_on_system_changes(cx);
     remote.start(cx);
     updates.start(prepared, cx);
@@ -195,7 +195,7 @@ fn start(startup: Startup, stores: migrations::Stores, cx: &mut App) -> Task<boo
         });
     });
     cx.activate(true);
-    windows::open_initial_window(cx)
+    restart.open(cx)
 }
 
 fn link_scripts(scripts: PathBuf, types: PathBuf, installed: PathBuf, cx: &mut App) {
