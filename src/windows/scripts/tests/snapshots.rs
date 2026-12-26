@@ -88,26 +88,9 @@ fn snapshot_skua_inputs() {
     ];
     for (name, described) in scenes {
         for written in mira_ui::snapshot(name, size, |window, cx| {
-            crate::settings::init(temp.join("settings.json"), cx);
-            crate::script_inputs::init(temp.join("script-inputs.json"), cx);
-            crate::packages::init(
-                temp.join("packages"),
-                temp.join("skua"),
-                temp.join("github-token"),
-                cx,
-            );
+            init_stores(&temp, cx);
             let script = temp.join("skua/Scripts/Dailies/FreeDailyBoost.cs");
-            let scripts = cx.new(|cx| {
-                let client = scripts_client(&temp, cx);
-                ScriptsWindow::new(
-                    client,
-                    temp.join("scripts"),
-                    temp.join("types"),
-                    ToolTarget::Selected,
-                    window,
-                    cx,
-                )
-            });
+            let scripts = cx.new(|cx| scripts_window(&temp, window, cx));
             let shown = FormKey::Script(script.clone());
             let (read, unread) = inspector::skua_read(described.clone());
             scripts.update(cx, |scripts, cx| {
@@ -190,24 +173,8 @@ fn snapshot_options() {
     let temp = std::env::temp_dir().join(format!("mira-options-{:x}", u64::from_ne_bytes(random)));
     let size = gpui::size(px(2008.0), px(540.0));
     for written in mira_ui::snapshot("scripts-options", size, move |window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            cx,
-        );
-        let scripts = cx.new(|cx| {
-            let client = scripts_client(&temp, cx);
-            ScriptsWindow::new(
-                client,
-                temp.join("scripts"),
-                temp.join("types"),
-                ToolTarget::Selected,
-                window,
-                cx,
-            )
-        });
+        init_stores(&temp, cx);
+        let scripts = cx.new(|cx| scripts_window(&temp, window, cx));
         let pinned = ScriptOptions {
             rooms: Rooms::Private {
                 room: PrivateRoom::parse("4242"),
@@ -1222,24 +1189,10 @@ fn snapshot_queue() {
         }
         let size = gpui::size(px(width), px(height));
         for written in mira_ui::snapshot(name, size, |window, cx| {
-            crate::settings::init(temp.join("settings.json"), cx);
-            crate::packages::init(
-                temp.join("packages"),
-                temp.join("skua"),
-                temp.join("github-token"),
-                cx,
-            );
-            crate::script_inputs::init(temp.join("inputs.json"), cx);
+            init_stores(&temp, cx);
             let scripts = cx.new(|cx| {
                 let client = snapshot_client(&temp, skua.then_some("Alt 1"), window, cx);
-                ScriptsWindow::new(
-                    client,
-                    temp.join("scripts"),
-                    temp.join("types"),
-                    ToolTarget::Selected,
-                    window,
-                    cx,
-                )
+                scripts_for_client(client, &temp, window, cx)
             });
             if skua && !entries[selected].waiting() {
                 scripts.update(cx, |scripts, _| {

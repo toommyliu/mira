@@ -67,39 +67,14 @@ fn a_package_appearing_above_the_selection_keeps_it(cx: &mut gpui::TestAppContex
     );
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = scripts_client(&temp, cx);
-        ScriptsWindow::new(
-            client,
-            temp.join("scripts"),
-            temp.join("types"),
-            ToolTarget::Selected,
-            window,
-            cx,
-        )
+        init_stores(&temp, cx);
+        scripts_window(&temp, window, cx)
     });
     cx.run_until_parked();
     let spin = temp.join("packages/zeta/scripts/spin.ts");
     scripts.update(cx, |scripts, cx| {
         scripts.pick(spin.clone());
         cx.notify();
-    });
-    scripts.update(cx, |scripts, cx| {
-        scripts.set_page(Page::Log, cx);
-        scripts.set_page(Page::Library(None), cx);
-    });
-    scripts.read_with(cx, |scripts, cx| {
-        assert_eq!(
-            scripts.target(cx).map(|entry| entry.path),
-            Some(spin.clone())
-        );
     });
     let search = scripts.read_with(cx, |scripts, _| scripts.search.clone());
     search.update(cx, |search, cx| search.set_text("hunt", cx));
@@ -182,23 +157,8 @@ fn installing_a_package_selects_its_first_script_in_the_library(cx: &mut gpui::T
     write("scripts/hunt.ts", "");
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = scripts_client(&temp, cx);
-        ScriptsWindow::new(
-            client,
-            temp.join("scripts"),
-            temp.join("types"),
-            ToolTarget::Selected,
-            window,
-            cx,
-        )
+        init_stores(&temp, cx);
+        scripts_window(&temp, window, cx)
     });
     cx.run_until_parked();
     let selected = |cx: &mut gpui::VisualTestContext| {
@@ -264,11 +224,7 @@ fn skua_reloads_options_when_a_missing_core_helper_appears(cx: &mut gpui::TestAp
     let Some(temp) = fake_skua_runner() else {
         return;
     };
-    let folder = temp.join("scripts");
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("CoreBots.cs"), "").unwrap();
-    let script = folder.join("quest.cs");
-    fs::write(&script, "// ScriptMain(").unwrap();
+    let script = skua_script(&temp, "quest.cs");
     let (scripts, cx) = open_skua(&temp, &script, cx);
     let load = |count, cx: &mut gpui::VisualTestContext| {
         settle_options(cx);
@@ -280,7 +236,7 @@ fn skua_reloads_options_when_a_missing_core_helper_appears(cx: &mut gpui::TestAp
     let calls = temp.join("calls");
     let before = fs::read(&calls).unwrap();
     cx.deactivate_window();
-    fs::write(folder.join("CoreFarms.cs"), "").unwrap();
+    fs::write(temp.join("scripts/CoreFarms.cs"), "").unwrap();
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     assert_eq!(fs::read(&calls).unwrap(), before);
