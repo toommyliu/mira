@@ -25,7 +25,6 @@ pub(crate) fn listed(root: &Path) -> io::Result<Vec<Listed>> {
     struct Raw {
         name: Option<String>,
         description: Option<String>,
-        #[serde(default)]
         tags: Option<Vec<String>>,
         path: String,
     }
