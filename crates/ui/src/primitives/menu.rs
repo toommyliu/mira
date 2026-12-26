@@ -782,14 +782,16 @@ impl MenuScroll {
 
 fn current(metas: &[Meta], menu: &MenuState) -> (Option<usize>, Option<(usize, Option<usize>)>) {
     let highlighted = menu.highlighted.filter(|&index| index < metas.len());
-    let submenu = menu
-        .submenu
-        .and_then(|(parent, sub_highlight)| match metas.get(parent) {
-            Some(Meta {
-                submenu: Some(sub), ..
-            }) => Some((parent, sub_highlight.filter(|&index| index < sub.len()))),
-            _ => None,
+    let submenu = menu.submenu.and_then(|(parent, at)| {
+        let sub = metas.get(parent)?.submenu.as_ref()?;
+        let selected = at.and_then(|at| {
+            let start = at.min(sub.len());
+            (start..sub.len())
+                .chain((0..start).rev())
+                .find(|&i| sub[i].navigable)
         });
+        Some((parent, selected))
+    });
     (highlighted, submenu)
 }
 

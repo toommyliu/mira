@@ -629,14 +629,23 @@ impl Render for Closable {
                 DropdownMenu::new("file")
                     .trigger(Button::new("file", "File").w(gpui::px(96.0)))
                     .items(move |_, _| {
-                        let removed = removed.clone();
-                        vec![MenuItem::submenu(
-                            "Recent",
-                            vec![
-                                MenuItem::action("Daily", |_, _| {})
-                                    .dismiss("Forget", move |_, _| removed.set(removed.get() + 1)),
-                            ],
-                        )]
+                        let mut scripts = Vec::new();
+                        if removed.get() < 2 {
+                            scripts.push(MenuItem::header("Recent"));
+                            for name in ["Daily", "Hunt"].into_iter().skip(removed.get()) {
+                                let removed = removed.clone();
+                                scripts.push(MenuItem::action(name, |_, _| {}).dismiss(
+                                    "Forget",
+                                    move |window, _| {
+                                        removed.set(removed.get() + 1);
+                                        window.refresh();
+                                    },
+                                ));
+                            }
+                            scripts.push(MenuItem::separator());
+                        }
+                        scripts.push(MenuItem::action("Choose a file…", |_, _| {}));
+                        vec![MenuItem::submenu("Run", scripts)]
                     }),
             )
             .child(
@@ -720,6 +729,9 @@ fn delete_and_backspace_dismiss_the_highlighted_submenu_row(cx: &mut TestAppCont
         press(cx, key);
     }
     assert_eq!(view.read_with(cx, |view, _| view.closed.get()), 2);
+    assert!(cx.debug_bounds("menu-panel").is_some());
+    press(cx, "enter");
+    assert!(cx.debug_bounds("menu-panel").is_none());
 }
 
 struct ClosableRow {
