@@ -539,6 +539,18 @@ impl Packets {
         });
     }
 
+    fn clear_log(&mut self, cx: &mut Context<Self>) {
+        if let Some(log) = &self.log {
+            log.update(cx, |log, cx| {
+                log.clear();
+                cx.notify();
+            });
+        }
+        self.log_lines = Rc::default();
+        self.selection = None;
+        cx.notify();
+    }
+
     fn set_direction(&mut self, from: Option<Sender>, cx: &mut Context<Self>) {
         if self.filter.from == from {
             return;
@@ -784,17 +796,7 @@ impl Packets {
                 Button::new("clear-lines", "Clear")
                     .variant(Variant::Ghost)
                     .disabled(empty)
-                    .on_click({
-                        let log = log.clone();
-                        cx.listener(move |this, _, _, cx| {
-                            log.update(cx, |log, cx| {
-                                log.clear();
-                                cx.notify();
-                            });
-                            this.log_lines = Rc::default();
-                            this.selection = None;
-                        })
-                    }),
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_log(cx))),
             )
             .child(self.log_menu(!empty, cx));
         let drag = LogDrag::for_log(("packets", log.entity_id()), window, cx);
@@ -1854,6 +1856,64 @@ mod tests {
 
     fn text(input: &Entity<Input>, cx: &mut VisualTestContext) -> String {
         input.read_with(cx, |input, _| input.text().to_owned())
+    }
+
+    #[gpui::test]
+    fn only_arrivals_since_the_last_filter_or_clear_count_as_new(cx: &mut TestAppContext) {
+        use crate::automation::packets::Captured;
+        use gpui::{ScrollDelta, ScrollEvent, point};
+        let (packets, _, cx) = open(cx);
+        cx.simulate_accessibility_activation();
+        let batch = |count| {
+            (0..count)
+                .map(|i| Captured::Packet {
+                    at: SystemTime::UNIX_EPOCH,
+                    from: if i % 2 == 0 {
+                        Sender::Server
+                    } else {
+                        Sender::Client
+                    },
+                    text: format!("packet {i}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let log = packets.update(cx, |packets, cx| {
+            let mut log = PacketLog::default();
+            log.extend(batch(200));
+            let log = cx.new(|_| log);
+            packets.log = Some(log.clone());
+            packets.page = Page::Log;
+            cx.notify();
+            log
+        });
+        cx.run_until_parked();
+        let row = cx.debug_bounds("line-198").unwrap();
+        cx.simulate_event(ScrollEvent {
+            position: row.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(10000.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let tree = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.debug_a11y_tree_json().unwrap())
+        };
+        for from in [Some(Sender::Server), None] {
+            packets.update(cx, |packets, cx| packets.set_direction(from, cx));
+            assert!(tree(cx).contains("Jump to latest"));
+        }
+        packets.update(cx, |_, cx| {
+            log.update(cx, |log, _| log.extend(batch(2)));
+            cx.notify();
+        });
+        assert!(tree(cx).contains("2 new packets"));
+        packets.update(cx, |packets, cx| {
+            packets.clear_log(cx);
+            log.update(cx, |log, _| log.extend(batch(1)));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("line-0").is_some());
+        assert!(cx.debug_bounds("log-jump").is_none());
     }
 
     #[gpui::test]
