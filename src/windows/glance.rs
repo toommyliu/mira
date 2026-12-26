@@ -922,15 +922,12 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_paused_queue_leaves_the_login_step_to_the_account_page() {
+    fn a_paused_queue_takes_the_place_of_the_login_step_on_the_card() {
         let presence = with_queue(signing_in(Login::Reconnecting), 2, false);
         let glance = Glance::of(&presence, None, Instant::now());
         assert_eq!(glance.line_detail(), None);
         assert_eq!(glance.unnamed(), "2 queued · paused");
-        assert_eq!(
-            glance.step.as_deref(),
-            Some("Lost connection, logging back in")
-        );
+        assert_eq!(glance.sentence(), "Lost connection, logging back in");
     }
 
     #[test]

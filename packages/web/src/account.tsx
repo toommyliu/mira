@@ -102,7 +102,6 @@ function Header(props: { member: Member }) {
           {props.member.name}
         </h1>
         <StatusWord row={row()} />
-        <Show when={row().step}>{(step) => <span class="note">{step()}</span>}</Show>
       </div>
       <dl class="facts">
         <Show

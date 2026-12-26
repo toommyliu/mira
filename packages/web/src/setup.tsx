@@ -12,7 +12,9 @@ import {
 } from "solid-js";
 
 import { AccountPicker } from "./account-picker.tsx";
-import { type Entry, type SetupId } from "./api.ts";
+import type { Entry, Fleet, Setup, SetupId } from "./api.ts";
+import type { SetupDraft } from "./commands.ts";
+import { names } from "./facts.ts";
 import { keyText, members, setupOf } from "./fleet.ts";
 import { returnFocus, scrollToRow } from "./focus.ts";
 import { PresetMenu } from "./preset-menu.tsx";
@@ -39,12 +41,54 @@ import {
 } from "./setup-draft.ts";
 import { Sortable, SortableGrip, SortableItem } from "./sortable.ts";
 import type { Keys } from "./targets.ts";
-import { Act, Blocked, Icon, LoadProblem, createLibrary, problem, useRemote } from "./ui.tsx";
+import {
+  Act,
+  Answer,
+  Blocked,
+  Icon,
+  LoadProblem,
+  Question,
+  createLibrary,
+  lastShown,
+  problem,
+  useRemote,
+} from "./ui.tsx";
 
 const LAUNCH = [
   { key: "newWindow", label: "Open in a new window" },
   { key: "grid", label: "Show in grid view" },
 ] as const;
+
+function changesSince(before: Setup, saved: Setup, fleet: Fleet, draft?: SetupDraft) {
+  const changes: string[] = [];
+  if (before.name !== saved.name && draft?.name !== saved.name)
+    changes.push(`The name is now “${saved.name}”.`);
+  const sameSteps =
+    draft?.steps.length === saved.steps.length &&
+    draft.steps.every(
+      ({ scriptId, presetId }, i) =>
+        scriptId === saved.steps[i]?.scriptId && presetId === saved.steps[i]?.presetId,
+    );
+  if (!sameSteps && JSON.stringify(before.steps) !== JSON.stringify(saved.steps)) {
+    const scripts = saved.steps.map(({ name, presetId, presetName }) =>
+      presetId === null ? name : `${name} (${presetName ?? "Missing preset"})`,
+    );
+    changes.push(scripts.length ? `It now runs ${scripts.join(" → ")}.` : "It has no scripts now.");
+  }
+  const members = JSON.stringify(saved.members);
+  if (JSON.stringify(before.members) !== members && JSON.stringify(draft?.members) !== members) {
+    const picked = new Set(saved.members);
+    const accounts = fleet.accounts.filter(({ id }) => picked.has(id)).map(({ name }) => name);
+    changes.push(
+      accounts.length ? `It now runs on ${names(accounts)}.` : "It has no accounts now.",
+    );
+  }
+  for (const { key, label } of LAUNCH) {
+    if (before.launch[key] !== saved.launch[key] && draft?.launch[key] !== saved.launch[key])
+      changes.push(`“${label}” is now ${saved.launch[key] ? "on" : "off"}.`);
+  }
+  return changes.join(" ");
+}
 
 export function SetupDialog(props: {
   id: SetupId | null;
@@ -61,37 +105,45 @@ export function SetupDialog(props: {
     const loaded = lib();
     return loaded === null ? null : shelfOf(loaded);
   });
-  const opened = untrack(() => {
-    const fleet = remote.fleet();
-    const saved = props.id === null ? null : setupOf(remote.unredacted(), props.id);
-    return {
-      draft: { ...draftOf(fleet, props.id), name: saved?.name ?? "" },
-      pool: members(fleet).filter(({ key }) => key.kind === "account"),
-      accountsRevision: fleet.accountsRevision,
-      instance: fleet.instance,
-    };
+  const accounts = createMemo(remote.fleet, {
+    equals: (a, b) => a.instance === b.instance && a.accountsRevision === b.accountsRevision,
   });
-  const [draft, setDraft] = createSignal<Draft>(opened.draft);
+  const instance = untrack(accounts).instance;
+  const existing = createMemo(() => (props.id === null ? null : setupOf(accounts(), props.id)));
+  const pool = createMemo(() => members(accounts()).filter(({ key }) => key.kind === "account"));
+  const initial = untrack(() => draftOf(remote.unredacted(), props.id));
+  const [draft, setDraft] = createSignal<Draft>(initial);
   createEffect(lib, (loaded) => {
     if (loaded !== null) setDraft((current) => pruneMissing(current, loaded.entries));
   });
-  let synced = scriptIds(opened.draft);
+  let baseline = untrack(existing);
+  const changes = (next?: SetupDraft) => {
+    const saved = existing();
+    return baseline && saved && baseline !== saved
+      ? changesSince(baseline, saved, accounts(), next)
+      : "";
+  };
+  const edited = createMemo(() => changes() !== "");
+  let synced = scriptIds(initial);
   createEffect(remote.fleet, (fleet) => {
     const id = props.id;
-    if (
-      id === null ||
-      fleet.instance !== opened.instance ||
-      fleet.accountsRevision !== opened.accountsRevision
-    )
-      return;
+    if (id === null || fleet.instance !== instance || untrack(edited)) return;
+    const saved = setupOf(fleet, id);
+    if (saved === null) return;
+    baseline = saved;
     const fresh = draftOf(fleet, id);
     const before = synced;
     setDraft((current) => hydrated(current, fresh, before));
     synced = new Map([...before, ...scriptIds(fresh)]);
   });
   const [error, setError] = createSignal<string | null>(null);
-  const existing = createMemo(() => (props.id === null ? null : setupOf(remote.fleet(), props.id)));
-  const reason = () => reasonOf(draft());
+  const [review, setReview] = createSignal<{ revision: number; changes: string } | null>(null);
+  const reviewing = lastShown(review);
+  const reason = createMemo(() => {
+    if (accounts().instance !== instance) return "Mira restarted. Reopen the setup to edit it.";
+    if (props.id !== null && existing() === null) return "This setup was deleted";
+    return reasonOf(draft());
+  });
 
   const update = (change: (current: Draft) => Draft) => {
     setError(null);
@@ -100,13 +152,19 @@ export function SetupDialog(props: {
   const steps = () => draft().steps;
   const pick = (key: string, change: (pick: Pick) => Pick) =>
     update((current) => picked(current, key, change));
-  const chosen = createMemo(
-    (): Keys => new Set(draft().members.map((id) => keyText({ kind: "account", id }))),
-  );
+  const pickedAccounts = createMemo(() => draft().members);
+  const chosen = createMemo((): Keys => {
+    const picked = new Set(pickedAccounts());
+    return new Set(
+      pool().flatMap(({ key }) =>
+        key.kind === "account" && picked.has(key.id) ? [keyText(key)] : [],
+      ),
+    );
+  });
   const choose = (keys: Keys) =>
     update((current) => ({
       ...current,
-      members: opened.pool.flatMap(({ key }) =>
+      members: pool().flatMap(({ key }) =>
         key.kind === "account" && keys.has(keyText(key)) ? [key.id] : [],
       ),
     }));
@@ -129,10 +187,29 @@ export function SetupDialog(props: {
   onCleanup(() => {
     shown = false;
   });
-  const save = async () => {
+  const save = async (confirmed?: number) => {
     const setupId = props.id;
-    const { accountsRevision, instance } = opened;
+    const { accountsRevision } = accounts();
+    if (reason() !== null) return;
+    if (confirmed !== undefined && confirmed !== accountsRevision) {
+      setError("The setup changed again. Check the latest changes before saving.");
+      return;
+    }
+    if (chosen().size !== draft().members.length) {
+      choose(chosen());
+      setError("Some accounts were removed. Check the remaining accounts before saving.");
+      return;
+    }
     const setup = wire(draft());
+    if (setupId !== null && remote.redacting())
+      setup.name = setupOf(remote.unredacted(), setupId)?.name ?? setup.name;
+    if (confirmed === undefined && edited()) {
+      const conflict = changes(setup);
+      if (conflict) {
+        setReview({ revision: accountsRevision, changes: conflict });
+        return;
+      }
+    }
     const sent = await remote.send(
       setupId === null
         ? { type: "create_setup", accountsRevision, setup }
@@ -140,7 +217,11 @@ export function SetupDialog(props: {
       instance,
     );
     if (!shown) return;
-    setError(problem(sent));
+    setError(
+      sent.kind === "refused" && sent.status === 412
+        ? "Accounts or setups changed. Try saving again."
+        : problem(sent),
+    );
     if (sent.kind === "refused" && sent.status === 422) load.retry();
     if (sent.kind === "ok") props.onSaved(setupId ?? sent.setupId);
   };
@@ -326,7 +407,7 @@ export function SetupDialog(props: {
             </fieldset>
           </section>
           <AccountPicker
-            pool={opened.pool}
+            pool={pool()}
             picked={chosen()}
             onPick={choose}
             empty="Add accounts in Manager on your Mac."
@@ -356,6 +437,18 @@ export function SetupDialog(props: {
             {props.id === null ? "Create setup" : "Save"}
           </Act>
         </div>
+        <Question
+          open={review() !== null}
+          onOpenChange={(open) => {
+            if (!open) setReview(null);
+          }}
+          title="Replace the saved setup?"
+          body={`${reviewing()?.changes ?? ""} Saving your draft will undo these changes.`}
+        >
+          <Answer variant="danger" onPress={() => save(reviewing()?.revision)}>
+            Replace setup
+          </Answer>
+        </Question>
         <DialogClose class="btn icon dialog-close" data-variant="ghost" aria-label="Close">
           <Icon name="close" />
         </DialogClose>

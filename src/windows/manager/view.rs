@@ -284,9 +284,6 @@ impl Manager {
                 .opacity(updates::arrival(window, cx))
         });
         let toggle = bar_icon_button("sidebar-toggle", glyph, label)
-            .when(update.is_some(), |toggle| {
-                toggle.tooltip("Show sidebar · an update is available")
-            })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)));
         h_flex()
             .absolute()
@@ -309,13 +306,10 @@ impl Manager {
         };
         h_flex()
             .flex_none()
-            .relative()
             .items_start()
-            .gap(layout.space(4.0))
             .px(layout.space(4.0))
             .pt(above)
             .pb(layout.space(2.0))
-            .child(drag_area().absolute().inset_0())
     }
 
     pub(super) fn search_line(
@@ -545,11 +539,11 @@ impl Manager {
                     )
                 }
             })
-            .child(drag_area().flex_1())
             .children(
                 updates::button(Placement::new(Side::Right, Align::End), cx).map(|button| {
                     h_flex()
                         .flex_none()
+                        .mt_auto()
                         .justify_end()
                         .p(layout.space(2.0))
                         .child(button)
@@ -562,6 +556,7 @@ impl Manager {
         v_flex()
             .flex_1()
             .min_w_0()
+            .pb(theme.space(4.0))
             .child(drag_area().flex_none().h(theme.layout.chrome))
             .children(self.notices(theme, cx))
             .child(
@@ -578,7 +573,6 @@ impl Manager {
                         ),
                 ),
             )
-            .child(drag_area().h(theme.space(4.0)))
             .into_any_element()
     }
 
