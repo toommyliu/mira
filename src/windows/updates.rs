@@ -241,7 +241,7 @@ pub(super) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
         .hide_tooltip();
     let dot = dot(cx).or_else(|| ready_badge(cx));
     let button = match state {
-        UpdateState::Ready { .. } => Restart::new("bar-restart", button).into_any_element(),
+        UpdateState::Ready { .. } => Restart(button).into_any_element(),
         _ => button.into_any_element(),
     };
     Some(Arriving(
@@ -271,23 +271,12 @@ impl RenderOnce for Arriving {
 }
 
 #[derive(IntoElement)]
-struct Restart {
-    id: ElementId,
-    button: Button,
-}
-
-impl Restart {
-    fn new(id: impl Into<ElementId>, button: Button) -> Self {
-        Self {
-            id: id.into(),
-            button,
-        }
-    }
-}
+struct Restart(Button);
 
 impl RenderOnce for Restart {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let asking = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+        let id = ElementId::from("bar-restart");
+        let asking = window.use_keyed_state(id.clone(), cx, |_, _| false);
         let open = *asking.read(cx);
         let version = UpdateController::state(cx)
             .and_then(UpdateState::version)
@@ -303,7 +292,7 @@ impl RenderOnce for Restart {
         };
         let (ask, cancel, close, accept) = (set(true), set(false), set(false), set(false));
         div()
-            .child(self.button.on_click(move |_, _, cx| {
+            .child(self.0.on_click(move |_, _, cx| {
                 if crate::tabs::registry::TabRegistry::open_tabs(cx) == 0 {
                     UpdateController::restart(cx);
                 } else {
@@ -312,7 +301,7 @@ impl RenderOnce for Restart {
             }))
             .child(
                 Dialog::new(
-                    (self.id, "dialog"),
+                    (id, "dialog"),
                     open,
                     match version {
                         Some(version) => format!("Install Mira {version} and restart?"),
