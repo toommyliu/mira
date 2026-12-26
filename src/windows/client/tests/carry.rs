@@ -701,6 +701,46 @@ async fn a_tab_closing_as_another_is_dropped_leaves_the_rest_in_order(cx: &mut T
 }
 
 #[gpui::test]
+async fn moving_a_game_keeps_its_picture_but_retires_the_old_windows_input_and_frames(
+    cx: &mut TestAppContext,
+) {
+    use crate::ruffle::{Runtime, Surface};
+    let folder = init_tool_windows(cx);
+    let game = game_at(0., &["main"], cx).await;
+    let (runtime, requests) = Runtime::observed();
+    let tab = game
+        .update(cx, |client, window, cx| {
+            let tab = hold_player(client, runtime, window, cx);
+            client.select(1, window, cx);
+            tab
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (slot, source) = next_frame_request(&requests);
+    let picture = Surface::fitted(slot, Some(movie_stage()));
+    source.try_send(picture.clone()).unwrap();
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |view, _| view.pointer_ready()));
+    Hand::over(game, cx).window.dispatch_action(MoveToNewWindow);
+    cx.run_until_parked();
+    assert_eq!(games(cx).len(), 2);
+    assert!(source.is_closed());
+    assert!(tab.read_with(cx, |view, _| {
+        !view.pointer_ready()
+            && view
+                .picture()
+                .is_some_and(|held| std::ptr::eq(&*held.image, &*picture.image))
+    }));
+    let (slot, destination) = next_frame_request(&requests);
+    destination
+        .try_send(Surface::fitted(slot, Some(movie_stage())))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |view, _| view.pointer_ready()));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
 async fn the_window_menu_moves_the_picked_tabs_until_none_would_stay(cx: &mut TestAppContext) {
     let folder = init_tool_windows(cx);
     let game = game_at(0.0, &["a", "b", "c"], cx).await;

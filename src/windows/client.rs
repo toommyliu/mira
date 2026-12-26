@@ -31,6 +31,7 @@ use self::{
 };
 use super::{
     PlayerView, TabRequest, Tool, ToolTarget, clock,
+    display::FrameRequest,
     file_panel::{self, Pick},
     glance::Glance,
     script::DialogArea,
@@ -91,7 +92,7 @@ struct SelectSession(usize);
 const BAR_PADDING: Pixels = px(6.0);
 pub(super) const TRAFFIC_LIGHTS_WIDTH: Pixels = px(78.0);
 const SHORTCUT_HINT_DELAY: Duration = Duration::from_millis(400);
-const EXPANSION_TIMEOUT: Duration = Duration::from_millis(80);
+const FRAME_TIMEOUT: Duration = Duration::from_millis(80);
 const STATUS_LINGER: Duration = Duration::from_millis(1500);
 const STATUS_PADDING: Pixels = px(16.0);
 pub(super) const TAB_MENU_WIDTH: Pixels = px(304.0);
@@ -135,7 +136,7 @@ pub struct Client {
     visit: Option<Visit>,
     peek: Option<Peek>,
     layout: Layout,
-    expanding: Option<Task<()>>,
+    transition: Option<Transition>,
     sidebar: Sidebar,
     resizing: Option<Resize>,
     numbered: usize,
@@ -279,6 +280,27 @@ pub(crate) enum Layout {
     Grid,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Arrangement {
+    active: usize,
+    layout: Layout,
+    sidebar: Sidebar,
+}
+
+impl Arrangement {
+    fn visible(self, count: usize) -> std::ops::Range<usize> {
+        match self.layout {
+            Layout::Single => self.active..(self.active + 1).min(count),
+            Layout::Grid => 0..count,
+        }
+    }
+}
+
+struct Transition {
+    to: Arrangement,
+    deadline: Option<Task<()>>,
+}
+
 fn game_area(left: Pixels, window: &Window, cx: &App) -> Bounds<Pixels> {
     let window_size = window.viewport_size();
     let top = cx.theme().layout.chrome;
@@ -306,6 +328,9 @@ impl Tile {
         let (columns, rows) = shape;
         let (row, column) = (index / columns, index % columns);
         let edge = |length: Pixels, cells: usize, i: usize| {
+            if i == cells {
+                return length;
+            }
             let value = f32::from(length) * scale * i as f32 / cells as f32;
             px((value - 0.5).ceil() / scale)
         };
@@ -609,7 +634,7 @@ impl Client {
                 visit: None,
                 peek: None,
                 layout: Layout::Single,
-                expanding: None,
+                transition: None,
                 sidebar: Sidebar::saved(cx),
                 resizing: None,
                 numbered: 0,
@@ -623,15 +648,7 @@ impl Client {
                 clock: None,
                 #[cfg(test)]
                 renders: 0,
-                _visibility: cx.observe_window_visibility(
-                    window,
-                    |this: &mut Self, visibility, _, cx| {
-                        if !visibility.is_visible() {
-                            this.clock = None;
-                        }
-                        cx.notify();
-                    },
-                ),
+                _visibility: Self::watch_visibility(window, cx),
                 _activation: cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                     if window.is_window_active() {
                         TabRegistry::activated(window.window_handle().window_id(), cx);
@@ -658,6 +675,20 @@ impl Client {
             })?;
         }
         Ok(client)
+    }
+
+    fn watch_visibility(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        cx.observe_window_visibility(window, |this: &mut Self, visibility, window, cx| {
+            if visibility.is_visible() {
+                this.start_deadline(window, cx);
+            } else {
+                this.clock = None;
+                if let Some(change) = &mut this.transition {
+                    change.deadline = None;
+                }
+            }
+            cx.notify();
+        })
     }
 
     fn watch_notices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -712,7 +743,7 @@ impl Client {
                 visit: None,
                 peek: None,
                 layout: Layout::Single,
-                expanding: None,
+                transition: None,
                 sidebar: Sidebar {
                     open: false,
                     width: Default::default(),
@@ -914,7 +945,7 @@ impl Client {
     }
 
     fn load_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((view, _)) = self.active_view(cx).filter(|_| !self.asking()) else {
+        let Some(view) = self.requested_view().filter(|_| !self.asking()).cloned() else {
             return;
         };
         if !view.read(cx).player_running() || !view.read(cx).can_load(cx) {
@@ -1146,15 +1177,21 @@ impl Client {
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.sessions.len() && !self.asking() {
-            self.active = index;
             self.picked.clear();
-            self.show(window, cx);
+            self.arrange(
+                Arrangement {
+                    active: index,
+                    ..self.wanted()
+                },
+                window,
+                cx,
+            );
         }
     }
 
     fn show_single(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.select(index, window, cx);
-        if self.active == index {
+        if self.wanted().active == index {
             self.set_layout(Layout::Single, window, cx);
         }
     }
@@ -1165,64 +1202,142 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if layout == Layout::Single
-            && self.layout == Layout::Grid
-            && self.needs_full_frame(window, cx)
-        {
-            // Keep the grid and its hitboxes in place until the selected player
-            // delivers a full-size frame. A stalled player gets the loading view.
-            self.expanding = Some(cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(EXPANSION_TIMEOUT).await;
-                let _ = cx.update(|window, cx| {
-                    this.update(cx, |client, cx| {
-                        if client.needs_full_frame(window, cx) {
-                            client.sessions[client.active]
-                                .view
-                                .update(cx, |view, _| view.picture = None);
-                        }
-                        client.layout = Layout::Single;
-                        client.show(window, cx);
-                    })
-                });
-            }));
+        if layout != self.wanted().layout {
+            self.arrange(
+                Arrangement {
+                    layout,
+                    ..self.wanted()
+                },
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn shown(&self) -> Arrangement {
+        Arrangement {
+            active: self.active,
+            layout: self.layout,
+            sidebar: self.sidebar,
+        }
+    }
+
+    fn wanted(&self) -> Arrangement {
+        self.transition
+            .as_ref()
+            .map_or_else(|| self.shown(), |change| change.to)
+    }
+
+    // A second shortcut can arrive before the first one's frame does.
+    fn requested_view(&self) -> Option<&Entity<PlayerView>> {
+        self.sessions.get(self.wanted().active).map(|tab| &tab.view)
+    }
+
+    // Keep the current selection, chrome and games together until the destination
+    // can be painted. Never lend a picture from one account to another.
+    fn arrange(&mut self, to: Arrangement, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.shown();
+        let can_hold = self.sessions.get(from.active).is_some_and(|tab| {
+            let view = tab.view.read(cx);
+            view.picture().is_some() || view.covering_minimal
+        });
+        let focusing_tile =
+            from.layout == Layout::Grid && to.layout == Layout::Grid && from.sidebar == to.sidebar;
+        if from == to || focusing_tile || !can_hold || self.prepare_change(to, window, cx) {
+            self.commit(to, window, cx);
+            return;
+        }
+        if from.active != to.active {
+            window.focus(&self.focus, cx);
+        }
+        if from.layout == Layout::Single && to.layout == Layout::Single {
+            // Stop the outgoing game or any superseded requests once. Keep
+            // the old picture until the selection actually changes.
+            for index in self.wanted().visible(self.sessions.len()) {
+                if index != to.active {
+                    self.sessions[index].view.update(cx, |view, _| view.hide());
+                }
+            }
+        }
+        self.transition = Some(Transition { to, deadline: None });
+        self.start_deadline(window, cx);
+        cx.notify();
+    }
+
+    // Occluded players don't draw. Give them the same chance to supply a
+    // first frame when the window actually becomes visible.
+    fn start_deadline(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(change) = &mut self.transition else {
+            return;
+        };
+        if !window.is_visible() || change.deadline.is_some() {
+            return;
+        }
+        change.deadline = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(FRAME_TIMEOUT).await;
+            let _ = cx.update(|window, cx| {
+                this.update(cx, |client, cx| {
+                    if let Some(change) = client.transition.take() {
+                        client.commit(change.to, window, cx);
+                    }
+                })
+            });
+        }));
+    }
+
+    fn prepare_change(&self, mut to: Arrangement, window: &Window, cx: &mut Context<Self>) -> bool {
+        // The sidebar follows the pointer, but a pending switch can finish
+        // at its original size. Resize the games once on release.
+        if let Some(Resize::Dragging { before, .. }) = self.resizing {
+            to.sidebar = before;
+        }
+        let mut ready = true;
+        for (index, area) in self.slots(to, window, cx) {
+            let request = FrameRequest::Pending {
+                selected: index == to.active,
+            };
+            ready &= self.sessions[index]
+                .view
+                .update(cx, |view, cx| view.prepare(area.tile, request, window, cx));
+        }
+        ready
+    }
+
+    fn commit(&mut self, to: Arrangement, window: &mut Window, cx: &mut Context<Self>) {
+        self.transition = None;
+        let sidebar_only =
+            self.sidebar != to.sidebar && self.layout == to.layout && self.active == to.active;
+        self.sidebar = to.sidebar;
+        if sidebar_only {
             self.prepare_players(window, cx);
-        } else if self.layout != layout || self.expanding.is_some() {
-            self.layout = layout;
+            if self.focus.is_focused(window) {
+                self.focus_active(window, cx);
+            }
+            cx.notify();
+        } else {
+            self.layout = to.layout;
+            self.active = to.active;
             self.show(window, cx);
         }
     }
 
-    fn needs_full_frame(&self, window: &Window, cx: &App) -> bool {
-        let Some(session) = self.sessions.get(self.active) else {
-            return false;
-        };
-        let view = session.view.read(cx);
-        let Some(frame) = &view.picture else {
-            return false;
-        };
-        view.stage.is_some()
-            && !view.automation.minimal_rendering()
-            && super::input::viewport(Self::full_stage(view, window, cx), window.scale_factor())
-                .is_some_and(|full| !frame.covers(full))
-    }
-
-    fn full_stage(view: &PlayerView, window: &Window, cx: &App) -> Bounds<Pixels> {
-        let area = game_area(Pixels::ZERO, window, cx);
-        super::input::stage_bounds(area, view.stage, window.scale_factor())
-    }
-
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.expanding = None;
+        if let Some(change) = self.transition.take() {
+            // Opening, closing or moving a tab chooses its own selection.
+            self.sidebar = change.to.sidebar;
+            self.layout = change.to.layout;
+        }
         self.present(window, cx);
         if !self.sessions.is_empty() {
             reveal_tab(&self.tab_scroll, self.active, self.sessions.len());
         }
-        self.focus_active(window, cx);
+        if !self.asking() {
+            self.focus_active(window, cx);
+        }
     }
 
     fn present(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tiled = self.layout == Layout::Grid;
-
         for (index, session) in self.sessions.iter_mut().enumerate() {
             let active = index == self.active;
             if tiled || active {
@@ -1240,43 +1355,48 @@ impl Client {
         game_area(self.sidebar.shown_width(window, cx.theme()), window, cx)
     }
 
-    fn stage_radius(&self, theme: &Theme) -> Pixels {
-        if self.sidebar.open {
-            theme.radius.control
-        } else {
-            Pixels::ZERO
-        }
-    }
-
-    fn prepare_players(&self, window: &Window, cx: &mut Context<Self>) {
-        let area = self.games_area(window, cx);
-        let bottom_left_radius = self.stage_radius(cx.theme());
+    fn slots(
+        &self,
+        arrangement: Arrangement,
+        window: &Window,
+        cx: &App,
+    ) -> impl Iterator<Item = (usize, DialogArea)> + use<> {
+        let area = game_area(
+            arrangement.sidebar.shown_width(window, cx.theme()),
+            window,
+            cx,
+        );
         let shape = grid_shape(self.sessions.len());
         let scale = window.scale_factor();
-        for (index, session) in self.sessions.iter().enumerate() {
-            let tile = match self.layout {
-                Layout::Single if index != self.active => continue,
+        let bottom_left_radius = arrangement.sidebar.stage_radius(cx.theme());
+        arrangement.visible(self.sessions.len()).map(move |index| {
+            let tile = match arrangement.layout {
                 Layout::Single => area,
                 Layout::Grid => Tile::new(area, shape, index, scale).game_area(),
             };
-            session.view.update(cx, |view, cx| {
-                view.dialog_area = Some(DialogArea {
+            (
+                index,
+                DialogArea {
                     tile,
                     games: area,
                     bottom_left_radius,
-                });
-                let bounds = view.layout(tile, window);
-                if self.resizing.is_some() {
-                    return;
+                },
+            )
+        })
+    }
+
+    fn prepare_players(&self, window: &Window, cx: &mut Context<Self>) {
+        for (index, area) in self.slots(self.shown(), window, cx) {
+            self.sessions[index].view.update(cx, |view, cx| {
+                view.dialog_area = Some(area);
+                if self.transition.is_none() {
+                    if matches!(self.resizing, Some(Resize::Dragging { .. })) {
+                        view.take_frame();
+                    } else {
+                        view.prepare(area.tile, FrameRequest::Current, window, cx);
+                    }
                 }
-                let full = self.layout == Layout::Single
-                    || self.expanding.is_some() && index == self.active;
-                let target = if full && view.stage.is_some() {
-                    Self::full_stage(view, window, cx)
-                } else {
-                    bounds
-                };
-                view.prepare(target, window, cx);
+                view.layout(area.tile, window);
             });
         }
     }
@@ -1290,6 +1410,7 @@ impl Client {
 
     fn move_sessions(&mut self, rows: &[usize], to: usize, cx: &mut Context<Self>) {
         let active = self.sessions[self.active].number;
+        let target = self.sessions[self.wanted().active].number;
         let (moving, mut order): (Vec<_>, Vec<_>) = std::mem::take(&mut self.sessions)
             .into_iter()
             .enumerate()
@@ -1302,6 +1423,13 @@ impl Client {
             .iter()
             .position(|s| s.number == active)
             .unwrap_or(0);
+        if let Some(change) = &mut self.transition {
+            change.to.active = self
+                .sessions
+                .iter()
+                .position(|s| s.number == target)
+                .unwrap();
+        }
         cx.notify();
     }
 
@@ -1329,7 +1457,10 @@ impl Client {
                 cx.notify();
             });
         });
-        let session = self.sessions.get(self.active).map(|session| session.number);
+        let session = self
+            .sessions
+            .get(self.wanted().active)
+            .map(|session| session.number);
         let entered = match &self.status {
             Some(status) if status.left.is_none() && status.session == session => status.entered,
             _ => cx.background_executor().now(),
@@ -1424,7 +1555,7 @@ impl Client {
     fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.sessions.len() as isize;
         if count > 1 {
-            let index = (self.active as isize + by).rem_euclid(count) as usize;
+            let index = (self.wanted().active as isize + by).rem_euclid(count) as usize;
             self.select(index, window, cx);
         }
     }
@@ -1663,9 +1794,8 @@ impl Client {
     }
 
     fn toggled_layout(&self) -> Layout {
-        match self.layout {
+        match self.wanted().layout {
             Layout::Single => Layout::Grid,
-            Layout::Grid if self.expanding.is_some() => Layout::Grid,
             Layout::Grid => Layout::Single,
         }
     }
@@ -2012,9 +2142,10 @@ impl Render for Client {
         {
             self.renders += 1;
         }
-        if self.expanding.is_some() && !self.needs_full_frame(window, cx) {
-            self.layout = Layout::Single;
-            self.show(window, cx);
+        if let Some(to) = self.transition.as_ref().map(|change| change.to)
+            && self.prepare_change(to, window, cx)
+        {
+            self.commit(to, window, cx);
         } else {
             self.prepare_players(window, cx);
         }
@@ -2118,7 +2249,7 @@ impl Client {
             .flatten()
             .flatten();
         let theme = cx.theme();
-        let radius = self.stage_radius(theme);
+        let radius = self.sidebar.stage_radius(theme);
         let stage = div()
             .flex()
             .flex_col()
@@ -2153,15 +2284,15 @@ impl Client {
             .on_action(
                 cx.listener(|this, _: &ReopenSession, window, cx| this.reopen_tab(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
-                match this.sessions.get(this.active) {
+            .on_action(cx.listener(
+                |this, _: &CloseSession, window, cx| match this.requested_view() {
                     None => window.remove_window(),
-                    Some(session) => {
-                        let tabs = this.chosen_with(session.view.entity_id());
+                    Some(view) => {
+                        let tabs = this.chosen_with(view.entity_id());
                         this.request_close(tabs, window, cx);
                     }
-                }
-            }))
+                },
+            ))
             .when(!self.sidebar.open, |root| {
                 root.on_action(cx.listener(|this, _: &ToggleTabMenu, window, cx| {
                     if !mira_ui::nav::in_modal(window) {
@@ -2184,15 +2315,10 @@ impl Client {
                 cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleGrid, window, cx| this.toggle_grid(window, cx)))
-            .when_some(
-                self.sessions
-                    .get(self.active)
-                    .map(|session| session.view.clone()),
-                |root, view| {
-                    let can_edit = view.read(cx).can_edit_inputs(cx);
-                    super::game_bar::on_actions(root, view, can_edit, cx.weak_entity())
-                },
-            )
+            .when_some(self.requested_view().cloned(), |root, view| {
+                let can_edit = view.read(cx).can_edit_inputs(cx);
+                super::game_bar::on_actions(root, view, can_edit, cx.weak_entity())
+            })
             .on_action(cx.listener(|this, action: &SelectSession, window, cx| {
                 this.select(action.0, window, cx)
             }))

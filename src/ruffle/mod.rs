@@ -56,7 +56,7 @@ use backends::{Headless, Navigator, Storage, Ui};
 use context_menu::{ContextMenu, MenuSelection, OpenMenu, PlayerInput};
 use executor::Executor;
 pub(crate) use surface::Surface;
-use view::{Effect, ViewEvent, Viewport};
+use view::{Effect, FrameLayout, ViewEvent, Viewport};
 
 pub(crate) enum Msg {
     Resize(Viewport, Option<surface::Frames>),
@@ -88,7 +88,6 @@ pub(crate) enum Output {
     Loaded,
     Location(Option<world::Arrival>),
     Connection(ConnectionStatus),
-    Stage(Option<view::StageFit>),
     Beep,
     Link(url::Url),
     Watchdog(watchdog::Fired),
@@ -421,7 +420,7 @@ fn run(
     let storage = Storage::new(folder, writes);
     let mut pacing = pacing::Pacing::new(Instant::now());
     let mut full_screen = false;
-    let (mut viewport, mut frames) = loop {
+    let (viewport, mut frames) = loop {
         match rx.recv()? {
             Msg::Resize(viewport, presented) => break (viewport, presented),
             Msg::View(ViewEvent::Visible(visible)) => pacing.visible = visible,
@@ -559,7 +558,7 @@ fn run(
     let mut stats = stats::Collector::new(stats, preferences.performance_stats);
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
-    let mut stage = None;
+    let mut layout = FrameLayout::new(viewport, None);
     let mut was_redacting = false;
     pacing.shown = frames.is_some();
     pacing.resized = pacing.shown;
@@ -619,14 +618,14 @@ fn run(
                         ) => {}
                 Some(Msg::View(event)) => {
                     let mut player = player.lock().unwrap();
-                    view::translate(event, viewport, &mut effects);
+                    view::translate(event, layout.viewport, &mut effects);
                     for effect in effects.drain(..) {
                         match effect {
                             Effect::Event(event) => {
                                 if let Some(menu) = input.handle_event(&mut player, event) {
                                     let context_menu = ContextMenu {
                                         items: menu.items.clone(),
-                                        at: menu.position(viewport),
+                                        at: menu.position(layout.viewport),
                                         smooth_motion: player.frame_interpolation(),
                                         stats: stats.enabled,
                                     };
@@ -673,14 +672,17 @@ fn run(
             pacing.shown = frames.is_some();
             pacing.resized = pacing.shown;
             retrying = false;
-            if viewport != next {
-                let mut player = player.lock().unwrap();
-                player.set_viewport_dimensions(next.dimensions());
-                viewport = next;
+            let next = FrameLayout::new(next, layout.stage);
+            if next.viewport != layout.viewport {
+                player
+                    .lock()
+                    .unwrap()
+                    .set_viewport_dimensions(next.viewport.dimensions());
             }
+            layout = next;
         }
         if minimal != pacing.minimal {
-            let next = match renderer(&output, viewport, minimal) {
+            let next = match renderer(&output, layout.viewport, minimal) {
                 Ok(next) => next,
                 Err(error) => break Err(error),
             };
@@ -725,10 +727,16 @@ fn run(
             )
         {
             let fit = stage_fit(&mut player);
-            if fit != stage && outputs.try_send(Output::Stage(fit)).is_ok() {
-                stage = fit;
+            // The movie can first report its size on the tick that loads it.
+            // Fit before drawing so that frame already has the right pixels.
+            if fit != layout.stage {
+                let next = FrameLayout::new(layout.slot, fit);
+                if next.viewport != layout.viewport {
+                    player.set_viewport_dimensions(next.viewport.dimensions());
+                }
+                layout = next;
             }
-            if output.render(&mut player, stream, force_full_render, redacting) {
+            if output.render(&mut player, stream, layout, force_full_render, redacting) {
                 retrying = false;
             } else if retrying {
                 frames = None;
@@ -738,7 +746,7 @@ fn run(
                 pacing.resized = true;
             }
         }
-        stats.sample(&mut player, viewport.dimensions());
+        stats.sample(&mut player, layout.viewport.dimensions());
         wait = player.time_til_next_frame();
     };
     calls.finish(&result);

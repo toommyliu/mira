@@ -1,5 +1,5 @@
 use crate::ruffle::view::{
-    Key, KeyCode, Modifiers, MouseButton, NamedKey, StageFit, StagePoint, ViewEvent, Viewport,
+    FrameLayout, Key, KeyCode, Modifiers, MouseButton, NamedKey, StagePoint, ViewEvent, Viewport,
 };
 use gpui::{Bounds, Keystroke, Pixels, ScrollDelta, px, size};
 use ruffle_core::{StageAlign, events::MouseWheelDelta};
@@ -197,52 +197,66 @@ pub(super) fn wheel(delta: ScrollDelta, scale: f32) -> MouseWheelDelta {
     }
 }
 
-pub(super) fn viewport(bounds: Bounds<Pixels>, scale: f32) -> Option<Viewport> {
+pub(super) fn viewport(area: Bounds<Pixels>, scale: f32) -> Option<Viewport> {
+    let bounds = snapped(area, scale);
     Viewport::new(bounds.size.width.into(), bounds.size.height.into(), scale)
 }
 
-pub(super) fn stage_bounds(
-    area: Bounds<Pixels>,
-    stage: Option<StageFit>,
-    scale: f32,
-) -> Bounds<Pixels> {
+fn snapped(area: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
     if area.size.width <= px(0.0) || area.size.height <= px(0.0) {
         return area;
     }
-    let left = (f32::from(area.origin.x) * scale).ceil();
-    let top = (f32::from(area.origin.y) * scale).ceil();
-    let right = (f32::from(area.origin.x + area.size.width) * scale)
-        .floor()
-        .max(left + 1.0);
-    let bottom = (f32::from(area.origin.y + area.size.height) * scale)
-        .floor()
-        .max(top + 1.0);
-    let width = right - left;
-    let height = bottom - top;
-    let Some(stage) = stage else {
-        return Bounds::new(
-            gpui::point(px(left / scale), px(top / scale)),
-            size(px(width / scale), px(height / scale)),
-        );
-    };
-    let (stage_width, stage_height) = (stage.width.get() as f32, stage.height.get() as f32);
-    let fit = (width / stage_width).min(height / stage_height);
-    let fit_width = (stage_width * fit).round().clamp(1.0, width);
-    let fit_height = (stage_height * fit).round().clamp(1.0, height);
-    let offset = |free: f32, start: StageAlign, end: StageAlign| {
-        if stage.align.contains(start) {
-            0.0
-        } else if stage.align.contains(end) {
-            free.floor()
+    let left = (f32::from(area.left()) * scale).ceil();
+    let top = (f32::from(area.top()) * scale).ceil();
+    let right = (f32::from(area.right()) * scale).floor().max(left + 1.);
+    let bottom = (f32::from(area.bottom()) * scale).floor().max(top + 1.);
+    Bounds::from_corners(
+        gpui::point(px(left / scale), px(top / scale)),
+        gpui::point(px(right / scale), px(bottom / scale)),
+    )
+}
+
+// Center a completed image at native resolution even while the next size
+// is being drawn. The canvas clips the excess on a shrinking window.
+pub(super) fn frame_bounds(
+    area: Bounds<Pixels>,
+    layout: FrameLayout,
+    scale: f32,
+) -> Bounds<Pixels> {
+    let FrameLayout {
+        viewport, stage, ..
+    } = layout;
+    let area = snapped(area, scale);
+    let align = stage.map_or_else(StageAlign::empty, |stage| stage.align);
+    let offset = |span: Pixels, pixels: u32, start: StageAlign, end: StageAlign| {
+        let free = f32::from(span) * scale - pixels as f32;
+        let n = if align.contains(start) {
+            0.
+        } else if align.contains(end) {
+            free
         } else {
-            (free / 2.0).floor()
-        }
+            (free / 2.).floor()
+        };
+        px(n / scale)
     };
-    let x = offset(width - fit_width, StageAlign::LEFT, StageAlign::RIGHT);
-    let y = offset(height - fit_height, StageAlign::TOP, StageAlign::BOTTOM);
+    let x = offset(
+        area.size.width,
+        viewport.width(),
+        StageAlign::LEFT,
+        StageAlign::RIGHT,
+    );
+    let y = offset(
+        area.size.height,
+        viewport.height(),
+        StageAlign::TOP,
+        StageAlign::BOTTOM,
+    );
     Bounds::new(
-        gpui::point(px((left + x) / scale), px((top + y) / scale)),
-        size(px(fit_width / scale), px(fit_height / scale)),
+        area.origin + gpui::point(x, y),
+        size(
+            px(viewport.width() as f32 / scale),
+            px(viewport.height() as f32 / scale),
+        ),
     )
 }
 
@@ -260,7 +274,13 @@ pub(super) fn utf16_to_byte(text: &str, offset: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ruffle::view::StageFit;
     use std::num::NonZeroU32;
+
+    fn stage_bounds(area: Bounds<Pixels>, stage: Option<StageFit>, scale: f32) -> Bounds<Pixels> {
+        let slot = viewport(area, scale).unwrap();
+        frame_bounds(area, FrameLayout::new(slot, stage), scale)
+    }
 
     fn stage(align: StageAlign) -> Option<StageFit> {
         Some(StageFit {

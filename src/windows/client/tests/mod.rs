@@ -32,7 +32,12 @@ fn client_window(cx: &mut gpui::TestAppContext) -> (Entity<Client>, &mut gpui::V
         crate::settings::init(folder.join("settings.json"), cx);
         Client::empty_for_tests(&folder, cx)
     });
-    let (_, cx) = cx.add_window_view(|_, _| Shown(client.clone()));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        client.update(cx, |client, cx| {
+            client._visibility = Client::watch_visibility(window, cx)
+        });
+        Shown(client.clone())
+    });
     cx.run_until_parked();
     (client, cx)
 }
