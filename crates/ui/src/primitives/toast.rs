@@ -19,7 +19,6 @@ const LIMIT: usize = 3;
 const GAP: Pixels = px(14.0);
 const PEEK: Pixels = px(14.0);
 const SHRINK: f32 = 0.05;
-const UNMOUNT: Duration = motion::GLIDE;
 const FALLBACK_HEIGHT: Pixels = px(42.0);
 const ICON: Pixels = px(14.0);
 
@@ -388,7 +387,7 @@ impl Toaster {
         self.shown.retain(|shown| {
             let keep = shown
                 .left
-                .is_none_or(|left| !reduce && now - left.at < UNMOUNT);
+                .is_none_or(|left| !reduce && now - left.at < motion::GLIDE);
             if !keep {
                 heights.remove(&shown.id);
             }
@@ -482,13 +481,7 @@ impl Toaster {
         let visible = present.len().min(LIMIT);
         let stack_height = match (expanded, visible) {
             (_, 0) => front,
-            (true, count) => {
-                present[..count]
-                    .iter()
-                    .map(|id| height_of(*id))
-                    .sum::<Pixels>()
-                    + GAP * (count - 1) as f32
-            }
+            (true, count) => before + GAP * (count - 1) as f32,
             (false, count) => {
                 let deepest = count - 1;
                 rest(deepest, false, Pixels::ZERO, front) + scaled(front, deepest)
@@ -509,13 +502,13 @@ impl Toaster {
                 (Some(left), _) if left.depth >= LIMIT => continue,
                 (Some(left), _) => {
                     window.request_animation_frame();
-                    let (offset, fade) = if left.behind {
-                        (-(scaled(front, left.depth) * 0.4), UNMOUNT)
+                    let offset = if left.behind {
+                        -(scaled(front, left.depth) * 0.4)
                     } else {
-                        (left.from - own, motion::GLIDE)
+                        left.from - own
                     };
                     let t = (cx.background_executor().now() - left.at).as_secs_f32()
-                        / fade.as_secs_f32();
+                        / motion::GLIDE.as_secs_f32();
                     (left.depth, offset, 1.0 - motion::ease(t), left.behind)
                 }
                 (None, Some(&(depth, offset))) => {
@@ -570,7 +563,6 @@ impl Toaster {
             let depth = at;
             let height = own + (scaled(front, depth) - own) * tucked;
             let content = 1.0 - tucked;
-            let bg = theme.popover;
             let measured = heights.clone();
             cards.push(
                 div()
@@ -600,7 +592,6 @@ impl Toaster {
                         stack,
                         entry,
                         content,
-                        bg,
                         &theme,
                         entry.focus.is_focused(window) && nav::keyboard_input(window, cx),
                     ))
@@ -706,10 +697,9 @@ fn card(
     stack: &Entity<Toaster>,
     shown: &Shown,
     content: f32,
-    bg: gpui::Hsla,
     theme: &crate::Theme,
     focused: bool,
-) -> impl IntoElement + gpui::Styled + 'static {
+) -> impl IntoElement + 'static {
     let layout = theme.layout;
     let typography = theme.typography;
     let id = shown.id;
@@ -725,6 +715,7 @@ fn card(
         .id(("toast", id))
         .debug_selector(|| format!("toast: {}", toast.title))
         .track_focus(&shown.focus)
+        .capture_any_mouse_down(|_, window, _| window.prevent_default())
         .role(if toast.tone == Tone::Danger {
             Role::Alert
         } else {
@@ -738,7 +729,7 @@ fn card(
         .py(theme.space(2.0))
         .px(theme.space(3.0))
         .rounded(theme.radius.control)
-        .bg(bg)
+        .bg(theme.popover)
         .border_1()
         .border_color(theme.border)
         .shadow(theme.large_shadow())

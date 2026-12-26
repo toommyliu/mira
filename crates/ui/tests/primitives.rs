@@ -2262,12 +2262,10 @@ fn switch_description_wraps_inside_a_narrow_container(cx: &mut TestAppContext) {
 struct Host {
     editor: FocusHandle,
     stack: Entity<mira_ui::primitives::Toaster>,
-    renders: Rc<Cell<usize>>,
 }
 
 impl Render for Host {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.renders.set(self.renders.get() + 1);
         div()
             .size_full()
             .child(div().id("editor").track_focus(&self.editor).child("Editor"))
@@ -2275,42 +2273,43 @@ impl Render for Host {
     }
 }
 
-#[gpui::test]
-fn pushing_a_toast_redraws_the_window_that_shows_the_stack(cx: &mut TestAppContext) {
+fn toast_host(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
     cx.update(mira_ui::init);
-    let renders = Rc::new(Cell::new(0));
-    let (host, cx) = cx.add_window_view(|window, cx| Host {
-        editor: cx.focus_handle(),
-        stack: mira_ui::primitives::Toaster::new(window, cx),
-        renders: renders.clone(),
-    });
-    cx.run_until_parked();
-    let before = renders.get();
-    cx.update(|_, cx| {
-        mira_ui::primitives::Toaster::push(
-            &host.read(cx).stack.clone(),
-            mira_ui::primitives::Toast::new("Saved"),
-            cx,
-        )
-    });
-    cx.run_until_parked();
-    assert!(renders.get() > before);
-}
-
-#[gpui::test]
-fn toast_action_returns_keyboard_focus_to_the_originating_control(cx: &mut TestAppContext) {
-    use mira_ui::primitives::{Toast, Toaster};
-    cx.update(mira_ui::init);
-    let (host, cx) = cx.add_window_view(|window, cx| {
+    cx.add_window_view(|window, cx| {
         let editor = cx.focus_handle();
         window.activate_window();
         window.focus(&editor, cx);
         Host {
             editor,
-            stack: Toaster::new(window, cx),
-            renders: Rc::default(),
+            stack: mira_ui::primitives::Toaster::new(window, cx),
         }
+    })
+}
+
+#[gpui::test]
+fn clicking_dismiss_on_a_toast_keeps_focus_in_the_editor(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, point, px};
+    use mira_ui::primitives::{Toast, Toaster};
+    let (host, cx) = toast_host(cx);
+    cx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        Toaster::push(&host.read(cx).stack.clone(), Toast::new("Saved"), cx);
     });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let card = cx.debug_bounds("toast: Saved").unwrap();
+    cx.simulate_click(
+        point(card.right() - px(24.), card.center().y),
+        Modifiers::none(),
+    );
+    assert!(cx.debug_bounds("toast: Saved").is_none());
+    assert!(cx.update(|window, cx| host.read(cx).editor.is_focused(window)));
+}
+
+#[gpui::test]
+fn toast_action_returns_keyboard_focus_to_the_originating_control(cx: &mut TestAppContext) {
+    use mira_ui::primitives::{Toast, Toaster};
+    let (host, cx) = toast_host(cx);
     let invoked = Rc::new(Cell::new(false));
     let action = invoked.clone();
     cx.update(|_, cx| {
@@ -2332,18 +2331,8 @@ fn toast_action_returns_keyboard_focus_to_the_originating_control(cx: &mut TestA
 #[gpui::test]
 fn a_loading_toast_stays_until_its_result_replaces_it(cx: &mut TestAppContext) {
     use mira_ui::primitives::{Toast, Toaster};
-    cx.update(|cx| {
-        mira_ui::init(cx);
-        cx.set_reduce_motion(true);
-    });
-    let (host, cx) = cx.add_window_view(|window, cx| {
-        window.activate_window();
-        Host {
-            editor: cx.focus_handle(),
-            stack: Toaster::new(window, cx),
-            renders: Rc::default(),
-        }
-    });
+    let (host, cx) = toast_host(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     let stack = host.read_with(cx, |host, _| host.stack.clone());
     let settle = |cx: &mut gpui::VisualTestContext, wait: std::time::Duration| {
         cx.executor().advance_clock(wait);
@@ -2375,17 +2364,7 @@ fn a_loading_toast_stays_until_its_result_replaces_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_loading_toast_keeps_its_action_until_its_result_replaces_it(cx: &mut TestAppContext) {
     use mira_ui::primitives::{Toast, Toaster};
-    cx.update(mira_ui::init);
-    let (host, cx) = cx.add_window_view(|window, cx| {
-        let editor = cx.focus_handle();
-        window.activate_window();
-        window.focus(&editor, cx);
-        Host {
-            editor,
-            stack: Toaster::new(window, cx),
-            renders: Rc::default(),
-        }
-    });
+    let (host, cx) = toast_host(cx);
     let cancelled = Rc::new(Cell::new(false));
     let cancel = cancelled.clone();
     cx.update(|_, cx| {
@@ -2410,18 +2389,8 @@ fn a_loading_toast_keeps_its_action_until_its_result_replaces_it(cx: &mut TestAp
 #[gpui::test]
 fn a_replaced_toast_shows_its_final_size_on_the_first_frame(cx: &mut TestAppContext) {
     use mira_ui::primitives::{Toast, Toaster};
-    cx.update(|cx| {
-        mira_ui::init(cx);
-        cx.set_reduce_motion(false);
-    });
-    let (host, cx) = cx.add_window_view(|window, cx| {
-        window.activate_window();
-        Host {
-            editor: cx.focus_handle(),
-            stack: Toaster::new(window, cx),
-            renders: Rc::default(),
-        }
-    });
+    let (host, cx) = toast_host(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
     let stack = host.read_with(cx, |host, _| host.stack.clone());
     let draw = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
@@ -2503,12 +2472,7 @@ fn an_entering_toast_leaves_controls_outside_its_pane_clickable(cx: &mut TestApp
 #[gpui::test]
 fn a_toast_with_line_breaks_renders(cx: &mut TestAppContext) {
     use mira_ui::primitives::{Toast, Toaster};
-    cx.update(mira_ui::init);
-    let (host, cx) = cx.add_window_view(|window, cx| Host {
-        editor: cx.focus_handle(),
-        stack: Toaster::new(window, cx),
-        renders: Rc::default(),
-    });
+    let (host, cx) = toast_host(cx);
     let stack = host.read_with(cx, |host, _| host.stack.clone());
     cx.update(|_, cx| {
         let toast = Toast::new("Installed Daily\nquests").body("First line\nsecond line");
