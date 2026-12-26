@@ -1330,9 +1330,7 @@ impl Render for SettingsWindow {
             "Results"
         };
         let header = h_flex()
-            .flex_none()
-            .pt(layout.space(4.0))
-            .w_full()
+            .size_full()
             .max_w(px(600.0))
             .mx_auto()
             .px(layout.space(7.0))
@@ -1348,19 +1346,20 @@ impl Render for SettingsWindow {
             )
             .when(query.is_empty() && self.pane.resets(), |header| {
                 header.child(
-                    Button::new("reset-page", "Reset to defaults…")
-                        .variant(ButtonVariant::Ghost)
-                        .size(Size::Small)
-                        .mr(-layout.space(2.0))
-                        .disabled(!changed)
-                        .on_click(confirm_reset),
+                    div().occlude().mr(-layout.space(2.0)).child(
+                        Button::new("reset-page", "Reset to defaults…")
+                            .variant(ButtonVariant::Ghost)
+                            .size(Size::Small)
+                            .disabled(!changed)
+                            .on_click(confirm_reset),
+                    ),
                 )
             });
-        div()
-            .flex()
-            .flex_col()
+        h_flex()
+            .items_stretch()
             .size_full()
-            .window_surface(theme)
+            .window_text(theme)
+            .bg(theme.frame)
             .key_context(FOCUS_SCOPE)
             .track_focus(&self.focus)
             .on_action(|_: &CloseSession, window, _| window.remove_window())
@@ -1370,71 +1369,77 @@ impl Render for SettingsWindow {
             .child(reset_dialog)
             .child(pair_dialog)
             .child(
-                window_bar(window, cx)
-                    .child(bar_title("Settings", cx))
-                    .child(drag_area().flex_1().h_full()),
-            )
-            .child(
-                h_flex()
-                    .items_stretch()
-                    .flex_1()
-                    .min_h_0()
+                theme
+                    .sidebar_pane()
+                    .border_r_0()
                     .child(
-                        theme
-                            .sidebar_pane()
-                            .h_full()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .p(layout.space(2.0))
-                                    .child(self.search.clone()),
-                            )
-                            .child(tabs)
-                            .child(div().flex_1())
-                            .child(crate::windows::updates::footer(cx)),
+                        window_bar(window, cx)
+                            .border_b_0()
+                            .child(bar_title("Settings", cx))
+                            .child(drag_area().flex_1()),
                     )
                     .child(
-                        v_flex().flex_1().min_w_0().child(header).child(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_h_0()
-                                .child(
+                        div()
+                            .flex_none()
+                            .p(layout.space(2.0))
+                            .child(self.search.clone()),
+                    )
+                    .child(tabs)
+                    .child(div().flex_1())
+                    .child(crate::windows::updates::footer(cx)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .bg(theme.background)
+                    .rounded_l(theme.radius.control)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .h(layout.chrome + layout.space(3.0))
+                            .pt(layout.space(3.0))
+                            .child(drag_area().absolute().inset_0())
+                            .child(header),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                div()
+                                    .id("settings")
+                                    .size_full()
+                                    .max_w(px(600.0))
+                                    .mx_auto()
+                                    .overflow_y_scroll()
+                                    .track_scroll(scroll)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(layout.space(8.0))
+                                    .px(layout.space(7.0))
+                                    .pt(layout.space(4.0))
+                                    .pb(layout.space(4.0))
+                                    .children(groups),
+                            )
+                            .when(scroll.offset().y < px(0.0), |pane| {
+                                pane.child(
                                     div()
-                                        .id("settings")
-                                        .size_full()
-                                        .max_w(px(600.0))
-                                        .mx_auto()
-                                        .overflow_y_scroll()
-                                        .track_scroll(scroll)
-                                        .flex()
-                                        .flex_col()
-                                        .gap(layout.space(8.0))
-                                        .px(layout.space(7.0))
-                                        .pt(layout.space(4.0))
-                                        .pb(layout.space(4.0))
-                                        .children(groups),
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(layout.space(6.0))
+                                        .bg(linear_gradient(
+                                            180.0,
+                                            linear_color_stop(theme.background, 0.0),
+                                            linear_color_stop(theme.background.opacity(0.0), 1.0),
+                                        )),
                                 )
-                                .when(scroll.offset().y < px(0.0), |pane| {
-                                    pane.child(
-                                        div()
-                                            .absolute()
-                                            .top_0()
-                                            .left_0()
-                                            .right_0()
-                                            .h(layout.space(6.0))
-                                            .bg(linear_gradient(
-                                                180.0,
-                                                linear_color_stop(theme.background, 0.0),
-                                                linear_color_stop(
-                                                    theme.background.opacity(0.0),
-                                                    1.0,
-                                                ),
-                                            )),
-                                    )
-                                })
-                                .child(Scrollbar::new("settings-scrollbar", scroll.clone())),
-                        ),
+                            })
+                            .child(Scrollbar::new("settings-scrollbar", scroll.clone())),
                     ),
             )
     }
