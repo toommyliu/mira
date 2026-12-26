@@ -20,7 +20,23 @@ public static class MessageBox
             case MessageBoxButtons.OK:
                 dialogs.Alert(text, caption);
                 return DialogResult.OK;
-            case MessageBoxButtons.YesNo or MessageBoxButtons.YesNoCancel:
+            case MessageBoxButtons.RetryCancel:
+                return dialogs.Confirm(text, caption, "Retry", "Cancel") ? DialogResult.Retry : DialogResult.Cancel;
+            case MessageBoxButtons.AbortRetryIgnore:
+                return dialogs.Choose(text, caption, ["Abort", "Retry", "Ignore"]).Value switch
+                {
+                    1 => DialogResult.Retry,
+                    2 => DialogResult.Ignore,
+                    _ => DialogResult.Abort,
+                };
+            case MessageBoxButtons.YesNoCancel:
+                return dialogs.Choose(text, caption, ["Yes", "No", "Cancel"]).Value switch
+                {
+                    0 => DialogResult.Yes,
+                    1 => DialogResult.No,
+                    _ => DialogResult.Cancel,
+                };
+            case MessageBoxButtons.YesNo:
                 return dialogs.Confirm(text, caption, "Yes", "No") ? DialogResult.Yes : DialogResult.No;
             default:
                 return dialogs.Confirm(text, caption, "OK", "Cancel") ? DialogResult.OK : DialogResult.Cancel;

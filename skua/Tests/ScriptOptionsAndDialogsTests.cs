@@ -226,6 +226,34 @@ public class ScriptOptionsAndDialogsTests
     }
 
     [Fact]
+    public void Message_boxes_return_the_selected_button_and_distinguish_no_from_cancel()
+    {
+        const string source = """
+            public class Trip
+            {
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    void Ask(MessageBoxButtons buttons, int count)
+                    {
+                        for (var i = 0; i < count; i++)
+                            bot.Log(MessageBox.Show("Join failed.", "Trip", buttons).ToString());
+                    }
+                    Ask(MessageBoxButtons.RetryCancel, 2);
+                    Ask(MessageBoxButtons.AbortRetryIgnore, 4);
+                    Ask(MessageBoxButtons.YesNoCancel, 4);
+                }
+            }
+            """;
+
+        var (game, _) = Run(source, "{}", true, false, 0, 1, 2, null, 0, 1, 2, null);
+
+        Assert.Equal(["Retry", "Cancel", "Abort", "Retry", "Ignore", "Abort", "Yes", "No", "Cancel", "Cancel"], game.Logs.Select(log => log.Text));
+        Assert.Equal("Retry", (string?)game.Asks.First()["confirm"]);
+        Assert.Equal(["Abort", "Retry", "Ignore"], game.Asks.ElementAt(2)["choices"]!.AsArray().Select(choice => (string?)choice));
+        Assert.Equal(["Yes", "No", "Cancel"], game.Asks.Last()["choices"]!.AsArray().Select(choice => (string?)choice));
+    }
+
+    [Fact]
     public void Dialog_overloads_distinguish_omitted_and_explicit_numeric_mode()
     {
         InputDialogViewModel[] inputs = [
@@ -269,7 +297,7 @@ public class ScriptOptionsAndDialogsTests
             game.Logs.Select(log => log.Text));
     }
 
-    private static (Offline Game, JsonArray Fields) Run(string source, string options, params string?[] answers)
+    private static (Offline Game, JsonArray Fields) Run(string source, string options, params JsonNode?[] answers)
     {
         var root = Directory.CreateTempSubdirectory("mira-skua-options-");
         var context = new RunContext("test-options", null);
@@ -280,7 +308,7 @@ public class ScriptOptionsAndDialogsTests
             var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Test.cs");
             var start = new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(),
                 "Test.cs", Encoding.UTF8.GetBytes(options));
-            var replies = new Queue<string?>(answers);
+            var replies = new Queue<JsonNode?>(answers);
             var game = new Offline() { Answer = _ => replies.Dequeue() };
 
             Assert.Equal(Outcome.Completed, context.Runner().Run(start, game));
