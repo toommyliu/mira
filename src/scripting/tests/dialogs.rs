@@ -267,28 +267,30 @@ fn answers_racing_a_timeout_settle_each_dialog_exactly_once() {
 import { Script } from "mira";
 
 export default function* () {
-  let answered = 0;
-  let timedOut = 0;
   for (let i = 0; i < 300; i++) {
-    const result = yield* Script.confirm(String(i)).pipe(Effect.timeoutOption("1 millis"));
-    if (Option.isSome(result)) answered++;
-    else timedOut++;
+    const answer = yield* Script.prompt(String(i)).pipe(Effect.timeoutOption("1 millis"));
+    if (Option.isSome(answer) && answer.value !== String(i)) {
+      throw new Error(`dialog ${i} was answered with ${answer.value}`);
+    }
   }
-  console.log(`${answered + timedOut}`);
 }
 "#,
     )]);
     let (dialogs, shown) = asking(|dialog, _| {
+        let DG::Prompt { message, .. } = &dialog.request else {
+            panic!("expected a prompt, got {:?}", dialog.request);
+        };
+        let message = message.clone();
         std::thread::spawn(move || {
             let mut random = [0; 1];
             getrandom::getrandom(&mut random).unwrap();
             std::thread::sleep(Duration::from_micros(u64::from(random[0]) * 8));
-            dialog.accept("");
+            dialog.accept(&message);
         });
     });
     let finished = run_asking(&folder, "main.ts", Limits::default(), dialogs).finish();
     assert_eq!(finished.outcome, Outcome::Completed);
-    assert_eq!(finished.logs, ["300"]);
+    assert!(finished.logs.is_empty(), "{:?}", finished.logs);
     let opened = shown
         .lock()
         .unwrap()
@@ -353,7 +355,7 @@ fn a_detached_dialog_does_not_keep_the_script_running() {
 import { Script } from "mira";
 
 export default function* () {
-  yield* Effect.forkDetach(Script.alert("Still open after the script ends"));
+  yield* Effect.forkDetach(Script.alert("Still open after the script ends"), { startImmediately: true });
   console.log("done");
 }
 "#,
@@ -363,5 +365,8 @@ export default function* () {
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["done"]);
     assert!(finished.elapsed < Duration::from_secs(3));
-    assert!(shown.lock().unwrap().len() <= 1);
+    assert!(matches!(
+        shown.lock().unwrap()[..],
+        [Shown::Open(DG::Alert { .. }), ..]
+    ));
 }

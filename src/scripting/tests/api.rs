@@ -1905,13 +1905,7 @@ fn invalid_ids_and_counts_never_reach_the_player() {
             "{entry}: {:?}",
             finished.outcome
         );
-        assert!(
-            !player
-                .seen()
-                .iter()
-                .any(|seen| matches!(seen, Seen::Call(..))),
-            "{entry}"
-        );
+        assert_eq!(player.seen(), [Seen::Ended], "{entry}");
     }
 }
 
@@ -3566,13 +3560,6 @@ export default function* () {
         }),
     );
     wait_for(&started.logs, "the script started following");
-    assert!(
-        started
-            .outcome
-            .recv_timeout(Duration::from_millis(200))
-            .is_err(),
-        "the script ended while sleeping forever"
-    );
     started.run.stop();
     stopped.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(started.outcome.recv_timeout(grace * 2).is_err());

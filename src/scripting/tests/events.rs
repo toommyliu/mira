@@ -452,14 +452,12 @@ export default function* () {
 fn an_undefined_event_filter_field_does_not_constrain_the_subscription() {
     let player = FakePlayer::default();
     let finished = play(
-        r#"import { Effect } from "effect";
-import { Events, Packets } from "mira";
+        r#"import { Events, Packets } from "mira";
 
 export default function* () {
   yield* Events.on({ type: "afk", self: true, afk: undefined }, () =>
     Packets.sendToServer("%xt%zm%afk%1%false%"),
   );
-  yield* Effect.sleep("50 millis");
 }
 "#,
         player.answering(|request, _| match request {
