@@ -169,7 +169,7 @@ pub(crate) struct Identity {
 }
 
 pub(crate) fn identity(loader: &impl Loader) -> Result<Option<Identity>, BridgeError> {
-    Ok(identity_of(&bridge::player::get_identity(loader)?))
+    Ok(identity_of(&bridge::player::get_data(loader)?))
 }
 
 pub(super) fn identity_of(data: &Value) -> Option<Identity> {
@@ -179,8 +179,11 @@ pub(super) fn identity_of(data: &Value) -> Option<Identity> {
     let Some(Value::String(name)) = data.get("strUsername") else {
         return None;
     };
-    let guild = match data.get("guildName") {
-        Some(Value::String(guild)) if !guild.is_empty() => Some(guild.clone()),
+    let guild = match data.get("guild") {
+        Some(Value::Object(guild)) => match guild.get("Name") {
+            Some(Value::String(guild)) if !guild.is_empty() => Some(guild.clone()),
+            _ => None,
+        },
         _ => None,
     };
     let level = match data.get("intLevel") {
@@ -202,19 +205,7 @@ pub(super) fn identity_of(data: &Value) -> Option<Identity> {
 
 pub(crate) fn outfit_names(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
     #[expect(clippy::disallowed_methods, reason = "collects every outfit name")]
-    let Value::List(outfits) = bridge::outfits::get_all(loader)? else {
-        return Ok(Vec::new());
-    };
-    Ok(outfits
-        .into_iter()
-        .filter_map(|outfit| match outfit {
-            Value::Object(mut outfit) => match outfit.remove("name") {
-                Some(Value::String(name)) => Some(name),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect())
+    Ok(inventory::texts(bridge::outfits::get_names(loader)?))
 }
 
 #[derive(Deserialize)]
@@ -2124,7 +2115,7 @@ mod tests {
             Value::Object(
                 [
                     ("strUsername".to_owned(), Value::String("player1".into())),
-                    ("guildName".to_owned(), guild),
+                    ("guild".to_owned(), guild),
                     ("intLevel".to_owned(), Value::Number(86.0)),
                     (
                         "strClassName".to_owned(),
@@ -2134,7 +2125,7 @@ mod tests {
                 .into(),
             )
         };
-        let guild = Value::String("Guild One".into());
+        let guild = Value::Object([("Name".to_owned(), Value::String("Guild One".into()))].into());
         assert_eq!(
             identity_of(&data(guild)),
             Some(Identity {

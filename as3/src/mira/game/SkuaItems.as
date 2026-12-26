@@ -206,8 +206,9 @@ package mira.game {
 
     [BridgeExport]
     public static function findItemsByName(path:String, name:String):String {
+      var wanted:String = name.toLowerCase();
       return JSON.stringify(findItems(path, function(item:Object):Boolean {
-        return String(item.sName).indexOf(name) >= 0;
+        return String(item.sName).toLowerCase().indexOf(wanted) >= 0;
       }));
     }
 

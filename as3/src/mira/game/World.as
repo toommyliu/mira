@@ -119,7 +119,11 @@ public class World
       var at:Object = location();
       if (at && at.map != null)
       {
-        Player.addIdentity(at);
+        var data:Object = Main.Game.world.myAvatar.objData;
+        if (data)
+        {
+          Player.addIdentity(at, data);
+        }
       }
       return at;
     }
