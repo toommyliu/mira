@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { hash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -257,7 +258,10 @@ test("a publish bumps a newer version, resumes its own release commit, and refus
   const v = parseVersion;
   assert.equal(plan(v("0.1.8"), v("0.1.7"), "fix: something", "v0.1.7"), "bump");
   assert.equal(plan(v("0.1.8"), v("0.1.8"), "chore: release 0.1.8", "v0.1.7"), "resume");
-  assert.equal(plan(v("0.1.8"), v("0.1.8"), "chore: release 0.1.8", "v0.1.8"), "resume");
+  assert.throws(
+    () => plan(v("0.1.8"), v("0.1.8"), "chore: release 0.1.8", "v0.1.8"),
+    /already published/,
+  );
   assert.equal(plan(v("0.1.0"), v("0.0.9"), "fix: something", null), "bump");
   assert.throws(() => plan(v("0.1.8"), v("0.1.8"), "fix: something", "v0.1.7"));
   assert.throws(() => plan(v("0.1.7"), v("0.1.7"), "chore: release 0.1.7", "v0.1.9"));
@@ -483,16 +487,62 @@ test("stable and nightly releases ship the pinned runtime, matching runners and 
     `test "$2" = "$PWD/target/releases/$VERSION/dotnet-runtime-10.0.16-osx-arm64.tar.gz"
 case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"}' "$VERSION" "$sha"`,
   );
-  command("git", 'echo "$*" >> actions');
-  command("gh", 'echo "$*" >> actions');
+  command("git", 'case "$1" in ls-remote) echo "$TAG_SHA" ;; *) echo "$*" >> actions ;; esac');
+  command(
+    "gh",
+    `
+    if [ "$*" = "api repos/owner/mira/releases/42" ]; then
+      if [ -f published ]; then echo "$PUBLISHED"; else echo "$DRAFT"; fi
+      exit 0
+    fi
+    echo "$*" >> actions
+    case "$*" in
+      "api repos/owner/mira/releases "*) /bin/cat > request; echo 42 ;;
+      "api repos/owner/mira/releases/42 -X PATCH "*) /bin/cat > update ;;
+      "release upload "*) test "$STALE" != interrupted ;;
+      "release edit "*) echo done > published; test "$STALE" != lost ;;
+    esac
+  `,
+  );
   const actions = join(repo, "actions");
   for (const kind of ["stable", "nightly"]) {
     const version = kind === "stable" ? "0.6.0" : "0.6.0-nightly.20261211.1";
     const base = kind === "stable" ? "0.5.5" : "0.5.6-nightly.20261210.99";
     const out = join(repo, "target/releases", version);
     mkdirSync(out, { recursive: true });
-    writeFileSync(join(out, "Mira.zip"), "full archive");
+    const runtime = "dotnet-runtime-10.0.16-osx-arm64.tar.gz";
+    const delta = `Mira-from-${base}.delta`;
+    const files = { "Mira.dmg": "disk image", "Mira.zip": "full archive", [runtime]: "runtime" };
+    for (const [name, bytes] of Object.entries(files)) writeFileSync(join(out, name), bytes);
+    const output = join(repo, "output");
     function publish(stale: string, existing: { draft: boolean; assets: string[] } | null = null) {
+      const nightly = kind === "nightly";
+      const target = nightly || (existing && !existing.draft) ? "abc" : "parent";
+      const uploaded: Record<string, string> = { ...files };
+      if (!["missing", "different", "patch"].includes(stale)) uploaded[delta] = "patch\n";
+      if (stale === "corrupt") uploaded["Mira.dmg"] = "wrong bytes";
+      const draft = {
+        id: 42,
+        tag_name: `v${version}`,
+        draft: true,
+        prerelease: nightly,
+        target_commitish: target,
+        assets: Object.entries(uploaded).map(([name, bytes]) => ({
+          name,
+          state: "uploaded",
+          digest: "sha256:" + hash("sha256", bytes),
+        })),
+      };
+      const current = existing && {
+        id: draft.id,
+        author: "github-actions[bot]",
+        draft: existing.draft,
+        target,
+        prerelease: nightly,
+        assets: existing.assets,
+      };
+      rmSync(join(repo, "published"), { force: true });
+      writeFileSync(output, "");
       writeFileSync(actions, "");
       return spawnSync(
         process.execPath,
@@ -502,17 +552,31 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
           `
         import { publishAssets } from "./scripts/release.ts";
         await publishAssets("owner/mira", "abc", process.env.VERSION, "notes",
-          ${JSON.stringify(existing && { ...existing, target: "abc", prerelease: kind === "nightly" })},
-          { kind: "${kind}", remote: "origin", branch: "main", previous: "v" + process.env.BASE });
+          ${JSON.stringify(current)},
+          { kind: "${kind}", remote: "origin", branch: "main", base: "parent", step: "bump", previous: "v" + process.env.BASE });
       `,
         ],
         {
           cwd: repo,
           encoding: "utf8",
-          env: { PATH: repo, VERSION: version, BASE: base, STALE: stale },
+          env: {
+            PATH: repo,
+            VERSION: version,
+            BASE: base,
+            STALE: stale,
+            DRAFT: JSON.stringify(draft),
+            PUBLISHED: JSON.stringify({ ...draft, draft: false, target_commitish: "abc" }),
+            GITHUB_OUTPUT: output,
+            TAG_SHA: stale === "taken" ? "other" : "",
+          },
         },
       );
     }
+    const collision = publish("taken");
+    assert.equal(collision.status, 1);
+    assert.match(collision.stderr, /points to another commit/);
+    assert.equal(readFileSync(actions, "utf8"), "");
+
     for (const asset of ["mira-zip-", "mira-dmg-"]) {
       const result = publish(asset);
       assert.equal(result.status, 1);
@@ -524,7 +588,7 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
       assert.equal(fallback.status, 0, fallback.stderr);
       assert.match(
         readFileSync(actions, "utf8"),
-        /release create .*Mira\.dmg .*Mira\.zip .*dotnet-runtime-10\.0\.16-osx-arm64\.tar\.gz\n$/,
+        /release upload .*Mira\.dmg .*Mira\.zip .*dotnet-runtime-10\.0\.16-osx-arm64\.tar\.gz\n(?:push .*\n)?release edit .*--target abc --draft=false/,
       );
     }
     const result = publish("no stale runner");
@@ -532,8 +596,28 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
     const log = readFileSync(actions, "utf8");
     assert.ok(log.startsWith(`release download v${base} `));
     assert.equal(log.includes("\npush "), kind === "stable");
-    const delta = `Mira-from-${base}.delta`;
-    assert.ok(log.endsWith(`/${delta}\n`));
+    const request = JSON.parse(readFileSync(join(repo, "request"), "utf8"));
+    assert.equal(request.draft, true);
+    assert.equal(request.prerelease, kind === "nightly");
+    assert.equal(request.target_commitish, kind === "nightly" ? "abc" : "parent");
+    assert.ok(log.includes(`/${delta}\n`));
+    assert.match(log, /release edit .*--target abc --draft=false/);
+    const released = JSON.parse(readFileSync(output, "utf8").trim().slice("release=".length));
+    assert.equal(released.tag, `v${version}`);
+    assert.equal(released.sha, "abc");
+    assert.deepEqual(
+      Object.keys(released.assets).sort(),
+      ["Mira.dmg", "Mira.zip", runtime, delta].sort(),
+    );
+
+    for (const problem of ["interrupted", "corrupt"]) {
+      const failed = publish(problem);
+      assert.equal(failed.status, 1);
+      const failedLog = readFileSync(actions, "utf8");
+      assert.doesNotMatch(failedLog, /release edit|push /);
+      assert.match(failedLog, /DELETE .*releases\/42/);
+      assert.equal(readFileSync(output, "utf8"), "");
+    }
 
     const retry = publish("patch", { draft: true, assets: ["Mira.zip", delta] });
     assert.equal(retry.status, 0, retry.stderr);
@@ -543,11 +627,25 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
       /release upload .*Mira\.dmg .*Mira\.zip .*dotnet-runtime-10\.0\.16-osx-arm64\.tar\.gz\n/,
     );
     assert.ok(actionsAfterRetry.includes(`release delete-asset v${version} ${delta} `));
-    assert.match(actionsAfterRetry, /delete-asset .*\nrelease edit .*--draft=false/);
+    if (kind === "stable") {
+      assert.match(actionsAfterRetry, /PATCH .*\npush .*\nrelease edit .*--draft=false/);
+      assert.deepEqual(JSON.parse(readFileSync(join(repo, "update"), "utf8")), {
+        tag_name: `v${version}`,
+        body: "notes",
+      });
+    } else {
+      assert.match(actionsAfterRetry, /delete-asset .*\nrelease edit .*--draft=false/);
+    }
 
-    const repair = publish("none", { draft: false, assets: ["Mira.dmg", delta] });
-    assert.equal(repair.status, 1);
-    assert.match(repair.stderr, /Cannot rebuild Mira.zip/);
+    const lost = publish("lost");
+    assert.equal(lost.status, 0, lost.stderr);
+    assert.doesNotMatch(readFileSync(actions, "utf8"), /DELETE/);
+    assert.deepEqual(JSON.parse(readFileSync(output, "utf8").slice("release=".length)), released);
+
+    const complete = publish("none", { draft: false, assets: Object.keys(files) });
+    assert.equal(complete.status, 1);
+    assert.match(complete.stderr, /already published/);
+    assert.equal(readFileSync(output, "utf8"), "");
     assert.equal(readFileSync(actions, "utf8"), "");
   }
 });
