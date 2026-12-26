@@ -205,19 +205,7 @@ pub(super) fn identity_of(data: &Value) -> Option<Identity> {
 
 pub(crate) fn outfit_names(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
     #[expect(clippy::disallowed_methods, reason = "collects every outfit name")]
-    let Value::List(outfits) = bridge::outfits::get_all(loader)? else {
-        return Ok(Vec::new());
-    };
-    Ok(outfits
-        .into_iter()
-        .filter_map(|outfit| match outfit {
-            Value::Object(mut outfit) => match outfit.remove("name") {
-                Some(Value::String(name)) => Some(name),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect())
+    Ok(inventory::texts(bridge::outfits::get_names(loader)?))
 }
 
 #[derive(Deserialize)]

@@ -253,12 +253,21 @@ package mira.game {
 
     [BridgeExport]
     public static function getData():Object {
-      var game:Object = Main.Game;
-      if (!game.world.myAvatar) {
+      var me:Object = Main.Game.world.myAvatar;
+      if (!me || !me.objData) {
         return null;
       }
 
-      return game.world.myAvatar.objData;
+      var identity:Object = {};
+      addIdentity(identity, me.objData);
+      return identity;
+    }
+
+    internal static function addIdentity(row:Object, data:Object):void {
+      row.strUsername = data.strUsername;
+      row.guild = data.guild ? {Name: data.guild.Name} : null;
+      row.intLevel = data.intLevel;
+      row.strClassName = data.strClassName;
     }
 
     [BridgeExport]

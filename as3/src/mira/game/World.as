@@ -122,10 +122,7 @@ public class World
         var data:Object = Main.Game.world.myAvatar.objData;
         if (data)
         {
-          at.strUsername = data.strUsername;
-          at.guild = data.guild ? {Name: data.guild.Name} : null;
-          at.intLevel = data.intLevel;
-          at.strClassName = data.strClassName;
+          Player.addIdentity(at, data);
         }
       }
       return at;

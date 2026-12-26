@@ -91,7 +91,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "items.locate",
     "outfits.equip",
     "outfits.get",
-    "outfits.getAll",
+    "outfits.getNames",
     "outfits.isEquipped",
     "outfits.wear",
     "player.getAcs",
@@ -1018,10 +1018,10 @@ pub(crate) mod outfits {
         Ok(decode("outfits.get", reply)?)
     }
 
-    pub(crate) fn get_all(loader: &impl Loader) -> Result<Value, BridgeError> {
+    pub(crate) fn get_names(loader: &impl Loader) -> Result<Value, BridgeError> {
         let call_args = vec![];
-        let reply = loader.call("outfits.getAll", call_args)?;
-        Ok(decode("outfits.getAll", reply)?)
+        let reply = loader.call("outfits.getNames", call_args)?;
+        Ok(decode("outfits.getNames", reply)?)
     }
 
     pub(crate) fn is_equipped(loader: &impl Loader, item_ids: Value) -> Result<bool, BridgeError> {

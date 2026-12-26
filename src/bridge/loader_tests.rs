@@ -184,6 +184,7 @@ fn loader_callbacks() {
     });
     with_game(&root, |game, _| {
         game.check_shop_levels();
+        game.check_identity_and_outfits();
         game.check_pending_skills();
     });
     with_game(&root, |game, _| {
@@ -432,6 +433,28 @@ impl Callbacks<'_> {
         assert_eq!(self.call("shops.canEnhance", blade), true);
     }
 
+    fn check_identity_and_outfits(&self) {
+        self.set(
+            "world.myAvatar.objData",
+            json!({
+                "strUsername":"Hero", "strClassName":"Mage", "intLevel":42, "eqp":{"ba":123},
+                "guild":{"Name":"Guild","Rank":2}
+            }),
+        );
+        assert_eq!(
+            self.call("player.getData", json!([])),
+            json!({
+                "strUsername":"Hero", "strClassName":"Mage", "intLevel":42.0, "guild":{"Name":"Guild"}
+            })
+        );
+        self.set(
+            "world.objInfo.customs",
+            json!({"loadouts":{"Boss":{"Weapon":123}, "Empty":null}}),
+        );
+        assert_eq!(self.call("outfits.getNames", json!([])), json!(["Boss"]));
+        assert_eq!(self.call("outfits.get", json!(["Boss"]))["Weapon"], 123.0);
+    }
+
     fn check_pending_skills(&self) {
         self.set("world.actions", json!({}));
         assert_eq!(
@@ -642,6 +665,7 @@ impl Callbacks<'_> {
             }
             for callback in [
                 "player.getAuras",
+                "outfits.getNames",
                 "inventory.getItems",
                 "house.getItems",
                 "tempInventory.getItems",
