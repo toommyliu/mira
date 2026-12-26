@@ -161,10 +161,7 @@ fn captured(drained: &Drained, at: SystemTime) -> impl Iterator<Item = Captured>
 mod tests {
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
-    use tokio::{
-        task::LocalSet,
-        time::{sleep, timeout},
-    };
+    use tokio::time::{sleep, timeout};
 
     use super::*;
     use crate::{
@@ -214,139 +211,127 @@ mod tests {
         })
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn only_packets_sent_while_capturing_arrive_in_order() {
-        LocalSet::new()
-            .run_until(async {
-                let events = Rc::new(Events::default());
-                let server_lines = Rc::new(RefCell::new(Vec::new()));
-                let toggled = Rc::clone(&server_lines);
-                let loader = FakeLoader::new(move |callback, args| {
-                    assert_eq!(callback, "flash.setServerPacketLines");
-                    toggled.borrow_mut().push(args[0].clone());
-                    Ok(Value::Undefined)
-                });
-                let (capturing, inbox) = capturing(&events, loader);
-                let arrived = Rc::new(RefCell::new(Vec::new()));
-                let sink = Rc::clone(&arrived);
-                tokio::task::spawn_local(async move {
-                    while let Some(captured) = inbox.recv().await {
-                        sink.borrow_mut().extend(captured.captured);
-                    }
-                });
+        let events = Rc::new(Events::default());
+        let server_lines = Rc::new(RefCell::new(Vec::new()));
+        let toggled = Rc::clone(&server_lines);
+        let loader = FakeLoader::new(move |callback, args| {
+            assert_eq!(callback, "flash.setServerPacketLines");
+            toggled.borrow_mut().push(args[0].clone());
+            Ok(Value::Undefined)
+        });
+        let (capturing, inbox) = capturing(&events, loader);
+        let arrived = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&arrived);
+        tokio::task::spawn_local(async move {
+            while let Some(captured) = inbox.recv().await {
+                sink.borrow_mut().extend(captured.captured);
+            }
+        });
 
-                events.publish(&line("[Sending - STR]: %xt%zm%before%1%"));
-                step().await;
-                assert_eq!(*server_lines.borrow(), []);
-                capturing.send_replace(true);
-                step().await;
-                assert_eq!(*server_lines.borrow(), [Value::Bool(true)]);
-                events.publish(&line("[Sending - STR]: %xt%zm%afk%1%true%, (len: 24)"));
-                events.publish(&line("Connection lost"));
-                events.publish(&line("[ RECEIVED ]: %xt%afk%-1%, (len: 11)"));
-                step().await;
-                capturing.send_replace(false);
-                step().await;
-                events.publish(&line("[Sending - STR]: %xt%zm%after%1%"));
-                step().await;
-                assert_eq!(
-                    *server_lines.borrow(),
-                    [Value::Bool(true), Value::Bool(false)]
-                );
+        events.publish(&line("[Sending - STR]: %xt%zm%before%1%"));
+        step().await;
+        assert_eq!(*server_lines.borrow(), []);
+        capturing.send_replace(true);
+        step().await;
+        assert_eq!(*server_lines.borrow(), [Value::Bool(true)]);
+        events.publish(&line("[Sending - STR]: %xt%zm%afk%1%true%, (len: 24)"));
+        events.publish(&line("Connection lost"));
+        events.publish(&line("[ RECEIVED ]: %xt%afk%-1%, (len: 11)"));
+        step().await;
+        capturing.send_replace(false);
+        step().await;
+        events.publish(&line("[Sending - STR]: %xt%zm%after%1%"));
+        step().await;
+        assert_eq!(
+            *server_lines.borrow(),
+            [Value::Bool(true), Value::Bool(false)]
+        );
 
-                assert_eq!(
-                    texts(&*arrived.borrow()),
-                    [
-                        (Sender::Client, "%xt%zm%afk%1%true%".to_owned()),
-                        (Sender::Server, "%xt%afk%-1%".to_owned()),
-                    ]
-                );
-            })
-            .await;
+        assert_eq!(
+            texts(&*arrived.borrow()),
+            [
+                (Sender::Client, "%xt%zm%afk%1%true%".to_owned()),
+                (Sender::Server, "%xt%afk%-1%".to_owned()),
+            ]
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_paused_consumer_is_woken_once_and_finds_only_the_newest_packets_the_log_could_hold()
     {
-        LocalSet::new()
-            .run_until(async {
-                let events = Rc::new(Events::default());
-                let (capturing, inbox) = capturing(&events, quiet_loader());
-                capturing.send_replace(true);
-                step().await;
+        let events = Rc::new(Events::default());
+        let (capturing, inbox) = capturing(&events, quiet_loader());
+        capturing.send_replace(true);
+        step().await;
 
-                let packet = |n: usize| format!("{n:06}{}", "x".repeat(4090));
-                let bursts = 256;
-                for burst in 0..bursts {
-                    for n in burst * 64..(burst + 1) * 64 {
-                        events.publish(&received(&packet(n)));
-                    }
-                    step().await;
-                }
+        let packet = |n: usize| format!("{n:06}{}", "x".repeat(4090));
+        let bursts = 256;
+        for burst in 0..bursts {
+            for n in burst * 64..(burst + 1) * 64 {
+                events.publish(&received(&packet(n)));
+            }
+            step().await;
+        }
 
-                let captured = inbox.recv().await.unwrap().captured;
-                let kept = MAX_BYTES / packet(0).len();
-                let texts = texts(&captured);
-                let numbers: Vec<usize> = texts
-                    .iter()
-                    .map(|(_, text)| text[..6].parse().unwrap())
-                    .collect();
-                assert_eq!(
-                    numbers,
-                    (bursts * 64 - kept..bursts * 64).collect::<Vec<_>>()
-                );
-                assert!(
-                    texts
-                        .iter()
-                        .zip(numbers)
-                        .all(|((from, text), n)| *from == Sender::Server && *text == packet(n))
-                );
-                assert!(timeout(Duration::from_secs(1), inbox.recv()).await.is_err());
-            })
-            .await;
+        let captured = inbox.recv().await.unwrap().captured;
+        let kept = MAX_BYTES / packet(0).len();
+        let texts = texts(&captured);
+        let numbers: Vec<usize> = texts
+            .iter()
+            .map(|(_, text)| text[..6].parse().unwrap())
+            .collect();
+        assert_eq!(
+            numbers,
+            (bursts * 64 - kept..bursts * 64).collect::<Vec<_>>()
+        );
+        assert!(
+            texts
+                .iter()
+                .zip(numbers)
+                .all(|((from, text), n)| *from == Sender::Server && *text == packet(n))
+        );
+        assert!(timeout(Duration::from_secs(1), inbox.recv()).await.is_err());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn pending_packets_stay_within_the_line_limit_and_an_oversized_packet_waits_alone() {
-        LocalSet::new()
-            .run_until(async {
-                let events = Rc::new(Events::default());
-                let (capturing, inbox) = capturing(&events, quiet_loader());
-                capturing.send_replace(true);
-                step().await;
+        let events = Rc::new(Events::default());
+        let (capturing, inbox) = capturing(&events, quiet_loader());
+        capturing.send_replace(true);
+        step().await;
 
-                for burst in 0..MAX_LINES / 200 + 1 {
-                    for n in burst * 200..(burst + 1) * 200 {
-                        events.publish(&received(&format!("%xt%n%-1%{n}%")));
-                    }
-                    step().await;
-                }
-                let captured = inbox.recv().await.unwrap().captured;
-                assert_eq!(captured.len(), MAX_LINES);
-                assert_eq!(
-                    texts(captured.front()),
-                    [(Sender::Server, "%xt%n%-1%200%".to_owned())]
-                );
+        for burst in 0..MAX_LINES / 200 + 1 {
+            for n in burst * 200..(burst + 1) * 200 {
+                events.publish(&received(&format!("%xt%n%-1%{n}%")));
+            }
+            step().await;
+        }
+        let captured = inbox.recv().await.unwrap().captured;
+        assert_eq!(captured.len(), MAX_LINES);
+        assert_eq!(
+            texts(captured.front()),
+            [(Sender::Server, "%xt%n%-1%200%".to_owned())]
+        );
 
-                let oversized = "x".repeat(MAX_BYTES + 1);
-                events.publish(&received("%xt%before%-1%"));
-                events.publish(&received(&oversized));
-                step().await;
-                assert_eq!(
-                    texts(&inbox.recv().await.unwrap().captured),
-                    [(Sender::Server, oversized)]
-                );
+        let oversized = "x".repeat(MAX_BYTES + 1);
+        events.publish(&received("%xt%before%-1%"));
+        events.publish(&received(&oversized));
+        step().await;
+        assert_eq!(
+            texts(&inbox.recv().await.unwrap().captured),
+            [(Sender::Server, oversized)]
+        );
 
-                events.publish(&received(&"x".repeat(MAX_BYTES + 1)));
-                step().await;
-                events.publish(&received("%xt%after%-1%"));
-                step().await;
-                assert_eq!(
-                    texts(&inbox.recv().await.unwrap().captured),
-                    [(Sender::Server, "%xt%after%-1%".to_owned())]
-                );
-            })
-            .await;
+        events.publish(&received(&"x".repeat(MAX_BYTES + 1)));
+        step().await;
+        events.publish(&received("%xt%after%-1%"));
+        step().await;
+        assert_eq!(
+            texts(&inbox.recv().await.unwrap().captured),
+            [(Sender::Server, "%xt%after%-1%".to_owned())]
+        );
     }
 
     #[test]

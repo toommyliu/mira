@@ -1117,47 +1117,43 @@ mod tests {
         })
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn wearing_an_outfit_returns_the_servers_answer() {
         let wear = || Request::WearOutfit {
             name: "Test".into(),
             keep_colors: None,
         };
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                for (stale, replies, expected) in [
-                    (false, vec![(2, false), (1, true)], true),
-                    (false, vec![(1, false)], false),
-                    (false, vec![(2, true)], false),
-                    (true, vec![(1, false)], false),
-                ] {
-                    let events = Rc::new(Events::default());
-                    let loader = tailor(events.clone(), replies.clone());
-                    let subscribe = |wants| {
-                        let replies = events.subscribe(wants);
-                        if stale {
-                            events.publish(&Event::ExtensionResponse {
-                                packet: json!({ "type": "json", "dataObj": {
-                                    "cmd": "wearLoadout", "uid": 1, "success": true
-                                }})
-                                .to_string()
-                                .into(),
-                            });
-                        }
-                        replies
-                    };
-                    let answer = serve(
-                        &loader,
-                        subscribe,
-                        Rooms::Public,
-                        &Roster::default().seat().viewer(),
-                        wear(),
-                    )
-                    .await;
-                    assert_eq!(answer, Ok(json!(expected)), "{stale} {replies:?}");
+        for (stale, replies, expected) in [
+            (false, vec![(2, false), (1, true)], true),
+            (false, vec![(1, false)], false),
+            (false, vec![(2, true)], false),
+            (true, vec![(1, false)], false),
+        ] {
+            let events = Rc::new(Events::default());
+            let loader = tailor(events.clone(), replies.clone());
+            let subscribe = |wants| {
+                let replies = events.subscribe(wants);
+                if stale {
+                    events.publish(&Event::ExtensionResponse {
+                        packet: json!({ "type": "json", "dataObj": {
+                            "cmd": "wearLoadout", "uid": 1, "success": true
+                        }})
+                        .to_string()
+                        .into(),
+                    });
                 }
-            })
+                replies
+            };
+            let answer = serve(
+                &loader,
+                subscribe,
+                Rooms::Public,
+                &Roster::default().seat().viewer(),
+                wear(),
+            )
             .await;
+            assert_eq!(answer, Ok(json!(expected)), "{stale} {replies:?}");
+        }
     }
 
     #[test]

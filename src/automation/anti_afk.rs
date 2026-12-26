@@ -78,7 +78,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use serde_json::json;
-    use tokio::{task::LocalSet, time::sleep};
+    use tokio::time::sleep;
 
     use super::*;
     use crate::{
@@ -147,69 +147,57 @@ mod tests {
         sleep(Duration::from_millis(millis)).await;
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn going_afk_sends_you_back_after_one_to_one_and_a_half_seconds() {
-        LocalSet::new()
-            .run_until(async {
-                let running = start(true);
-                marked(&running, "player2", true).await;
-                marked(&running, "player1", false).await;
-                after(2000).await;
-                assert!(running.sent.borrow().is_empty());
-                marked(&running, "player1", true).await;
-                after(980).await;
-                assert!(running.sent.borrow().is_empty());
-                after(520).await;
-                assert_eq!(*running.sent.borrow(), [BACK]);
-            })
-            .await;
+        let running = start(true);
+        marked(&running, "player2", true).await;
+        marked(&running, "player1", false).await;
+        after(2000).await;
+        assert!(running.sent.borrow().is_empty());
+        marked(&running, "player1", true).await;
+        after(980).await;
+        assert!(running.sent.borrow().is_empty());
+        after(520).await;
+        assert_eq!(*running.sent.borrow(), [BACK]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn coming_back_or_turning_it_off_during_the_delay_sends_nothing() {
-        LocalSet::new()
-            .run_until(async {
-                let running = start(true);
-                marked(&running, "player1", true).await;
-                after(500).await;
-                marked(&running, "player1", false).await;
-                after(2000).await;
-                assert!(running.sent.borrow().is_empty());
-                marked(&running, "player1", true).await;
-                after(500).await;
-                running
-                    .settings
-                    .update_game_settings(|settings| settings.anti_afk = false);
-                after(2000).await;
-                assert!(running.sent.borrow().is_empty());
-            })
-            .await;
+        let running = start(true);
+        marked(&running, "player1", true).await;
+        after(500).await;
+        marked(&running, "player1", false).await;
+        after(2000).await;
+        assert!(running.sent.borrow().is_empty());
+        marked(&running, "player1", true).await;
+        after(500).await;
+        running
+            .settings
+            .update_game_settings(|settings| settings.anti_afk = false);
+        after(2000).await;
+        assert!(running.sent.borrow().is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn each_enable_checks_afk_once_and_starts_a_fresh_delay() {
-        LocalSet::new()
-            .run_until(async {
-                let running = start(false);
-                *running.afk.borrow_mut() = true;
-                after(10).await;
-                assert_eq!(running.loader.total_calls(), 0);
-                running.settings.update_game_settings(|s| s.anti_afk = true);
-                after(800).await;
-                assert_eq!(running.loader.count("player.isAfk"), 1);
-                running
-                    .settings
-                    .update_game_settings(|s| s.anti_afk = false);
-                running.settings.update_game_settings(|s| s.anti_afk = true);
-                after(990).await;
-                assert!(running.sent.borrow().is_empty());
-                running
-                    .settings
-                    .update_game_settings(|s| s.auto_zone = true);
-                after(520).await;
-                assert_eq!(*running.sent.borrow(), [BACK]);
-                assert_eq!(running.loader.count("player.isAfk"), 2);
-            })
-            .await;
+        let running = start(false);
+        *running.afk.borrow_mut() = true;
+        after(10).await;
+        assert_eq!(running.loader.total_calls(), 0);
+        running.settings.update_game_settings(|s| s.anti_afk = true);
+        after(800).await;
+        assert_eq!(running.loader.count("player.isAfk"), 1);
+        running
+            .settings
+            .update_game_settings(|s| s.anti_afk = false);
+        running.settings.update_game_settings(|s| s.anti_afk = true);
+        after(990).await;
+        assert!(running.sent.borrow().is_empty());
+        running
+            .settings
+            .update_game_settings(|s| s.auto_zone = true);
+        after(520).await;
+        assert_eq!(*running.sent.borrow(), [BACK]);
+        assert_eq!(running.loader.count("player.isAfk"), 2);
     }
 }
