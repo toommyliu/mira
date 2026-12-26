@@ -1844,18 +1844,13 @@ export type SessionStatus = {
 
 type Watched = WireReply["session"]["watch"];
 
-const watchSession = (username: string) => {
+const subscribeSession = (username: string): Subscription<SessionStatus | null> => {
   let after: number | null = null;
   const watch = session(() => ["watch", { username, after }]);
   const accept = ({ version, status }: Watched) => {
     after = version;
     return status;
   };
-  return { watch, accept };
-};
-
-const subscribeSession = (username: string): Subscription<SessionStatus | null> => {
-  const { watch, accept } = watchSession(username);
   const closed = Deferred.makeUnsafe<never>();
   const readers = new Set<Deferred.Deferred<void>>();
   const next = Effect.suspend(() =>
@@ -1917,14 +1912,7 @@ export const Session = {
     Effect.sync(() => subscribeSession(username)),
   /** Calls `handler` with the character's current status and again whenever it changes. */
   on: (username: string, handler: Handler<SessionStatus | null>): Effect.Effect<Listener> =>
-    listen(
-      Effect.sync(() => {
-        const { watch, accept } = watchSession(username);
-        const take = Effect.map(watch, accept);
-        return { take: () => take, close: () => Effect.void };
-      }),
-      handler,
-    ),
+    listen(Session.subscribe(username), handler),
 };
 
 /**
