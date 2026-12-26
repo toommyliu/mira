@@ -172,12 +172,9 @@ package mira.game {
       return data;
     }
 
-    internal static function hasMonsterData(monster:Object):Boolean {
-      return monster && monster.objData && monster.objData.strMonName is String;
-    }
-
-    private static function availableHere(monster:Object, cell:String):Boolean {
-      return hasMonsterData(monster) && monster.pMC && monster.dataLeaf && monster.dataLeaf.strFrame == cell;
+    internal static function hasMonsterData(monster:Object, cell:* = undefined):Boolean {
+      return monster && monster.objData && monster.objData.strMonName is String &&
+        (cell === undefined || monster.pMC && monster.dataLeaf && monster.dataLeaf.strFrame == cell);
     }
 
     [BridgeExport]
@@ -186,7 +183,7 @@ package mira.game {
       var cell:String = world.strFrame;
       var rows:Array = [];
       for each (var monster:Object in world.monsters) {
-        if (availableHere(monster, cell)) {
+        if (hasMonsterData(monster, cell)) {
           rows.push(monsterData(monster));
         }
       }
@@ -280,7 +277,7 @@ package mira.game {
       var cell:String = world.strFrame;
       var matched:Boolean = false;
       for each (var monster:Object in world.monsters) {
-        if (!availableHere(monster, cell)) {
+        if (!hasMonsterData(monster, cell)) {
           continue;
         }
         var data:Object = monster.objData;
