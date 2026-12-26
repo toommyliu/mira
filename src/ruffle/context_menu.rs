@@ -137,11 +137,10 @@ impl OpenMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::tests::unloaded_fixture;
     use ruffle_core::{
-        PlayerBuilder,
         events::{KeyCode, KeyDescriptor, KeyLocation, LogicalKey, NamedKey, PhysicalKey},
         external::ExternalInterfaceProvider,
-        tag_utils::SwfMovie,
     };
     use ruffle_render::quality::StageQuality;
 
@@ -161,18 +160,7 @@ mod tests {
 
     #[test]
     fn right_click_menu_runs_ruffle_callbacks_and_toggles_smooth_motion() {
-        let movie = SwfMovie::from_data(
-            include_bytes!("../../assets/loader.swf"),
-            "file:///mira/loader.swf".into(),
-            None,
-            None,
-        )
-        .unwrap();
-        let bridge = Bridge::default();
-        let player = PlayerBuilder::new()
-            .with_movie(movie)
-            .with_external_interface(Box::new(bridge.clone()))
-            .build();
+        let (player, bridge) = unloaded_fixture(include_bytes!("../../assets/loader.swf"));
         let mut player = player.lock().unwrap();
         let mut input = PlayerInput::new(bridge.clone());
         player.mutate_with_update_context(|context| bridge.call_method(context, "onProgress", &[]));

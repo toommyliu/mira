@@ -672,7 +672,7 @@ pub(crate) mod tests {
         (player, bridge)
     }
 
-    fn unloaded_fixture(bytes: &[u8]) -> (Arc<Mutex<Player>>, Bridge) {
+    pub(crate) fn unloaded_fixture(bytes: &[u8]) -> (Arc<Mutex<Player>>, Bridge) {
         let movie =
             SwfMovie::from_data(bytes, "file:///mira/fixture.swf".into(), None, None).unwrap();
         let bridge = Bridge::default();

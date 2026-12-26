@@ -53,11 +53,14 @@ impl StorageBackend for Storage {
     }
 
     fn remove_key(&mut self, name: &str) {
-        if let Some(path) = self.path_of(name) {
-            let _ = self.writes.commit(&path, || match fs::remove_file(&path) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                result => result,
-            });
+        let Some(path) = self.path_of(name) else {
+            return;
+        };
+        if let Err(error) = self.writes.commit(&path, || match fs::remove_file(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }) {
+            tracing::warn!(%error, path = %path.display(), "couldn't remove a shared object");
         }
     }
 }

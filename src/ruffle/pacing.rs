@@ -184,11 +184,12 @@ mod tests {
     }
 
     #[test]
-    fn shown_window_draws_on_its_first_pass() {
+    fn hidden_frames_do_not_spend_the_render_budget() {
         for interpolating in MODES {
             for (cause, hide) in HIDE {
                 let start = Instant::now();
                 let mut pacing = Pacing::new(start);
+                pacing.set_throttle(Some(STAGE_FRAME * 4), start);
                 assert!(pacing.draw(start, true, interpolating, true));
                 hide(&mut pacing, true);
                 for pass in 1..10 {
