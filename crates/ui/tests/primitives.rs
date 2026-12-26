@@ -798,10 +798,31 @@ fn typing_a_name_picks_it_from_a_menu_row(cx: &mut TestAppContext) {
     assert_eq!(picked.get(), Some("Ultra speaker"));
 }
 
+struct RenderingRow {
+    disabled: bool,
+}
+
+impl Render for RenderingRow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().p(gpui::px(40.0)).child(
+            div().w(gpui::px(200.0)).child(
+                DropdownMenu::row("rendering", "Rendering", "Full", cx)
+                    .disabled(self.disabled)
+                    .items(|_, _| {
+                        vec![
+                            MenuItem::radio("Full", true, |_, _| {})
+                                .start_slot(div().debug_selector(|| "full".into())),
+                            MenuItem::radio("Minimal", false, |_, _| {}),
+                        ]
+                    }),
+            ),
+        )
+    }
+}
+
 struct PickedRendering {
     focus: FocusHandle,
     picked: Rc<Cell<Option<&'static str>>>,
-    disabled: bool,
 }
 
 impl Render for PickedRendering {
@@ -812,23 +833,19 @@ impl Render for PickedRendering {
             .track_focus(&self.focus)
             .size_full()
             .p(gpui::px(40.0))
-            .child(
-                div().w(gpui::px(200.0)).child(
-                    DropdownMenu::row("rendering", "Rendering", "Full", cx)
-                        .disabled(self.disabled)
-                        .items(move |_, _| {
-                            ["Full", "Minimal"]
-                                .map(|mode| {
-                                    let picked = picked.clone();
-                                    MenuItem::radio(mode, mode == "Full", move |_, _| {
-                                        picked.set(Some(mode))
-                                    })
-                                    .start_slot(div().debug_selector(move || mode.to_lowercase()))
-                                })
-                                .into()
-                        }),
-                ),
-            )
+            .child(div().w(gpui::px(200.0)).child(
+                DropdownMenu::row("rendering", "Rendering", "Full", cx).items(move |_, _| {
+                    ["Full", "Minimal"]
+                        .map(|mode| {
+                            let picked = picked.clone();
+                            MenuItem::radio(mode, mode == "Full", move |_, _| {
+                                picked.set(Some(mode))
+                            })
+                            .start_slot(div().debug_selector(move || mode.to_lowercase()))
+                        })
+                        .into()
+                }),
+            ))
     }
 }
 
@@ -841,18 +858,13 @@ enum Pointer {
 
 fn rendering_window<'a>(
     picked: Rc<Cell<Option<&'static str>>>,
-    disabled: bool,
     cx: &'a mut TestAppContext,
 ) -> &'a mut VisualTestContext {
     let (_, cx) = cx.add_window_view(|window, cx| {
         let focus = cx.focus_handle();
         window.activate_window();
         window.focus(&focus, cx);
-        PickedRendering {
-            focus,
-            picked,
-            disabled,
-        }
+        PickedRendering { focus, picked }
     });
     cx.run_until_parked();
     cx
@@ -883,7 +895,7 @@ fn pick_rendering(
         cx.set_reduce_motion(true);
     });
     let picked = Rc::new(Cell::new(None));
-    let cx = rendering_window(picked.clone(), false, cx);
+    let cx = rendering_window(picked.clone(), cx);
     if pointer != Pointer::Away {
         hover_rendering_row(cx);
     }
@@ -906,7 +918,7 @@ fn shift_keeps_a_menu_row_open_after_a_pick(cx: &mut TestAppContext) {
         cx.set_reduce_motion(true);
     });
     let picked = Rc::new(Cell::new(None));
-    let cx = rendering_window(picked.clone(), false, cx);
+    let cx = rendering_window(picked.clone(), cx);
     press(cx, "tab");
     press(cx, "enter");
     press(cx, "down");
@@ -941,7 +953,7 @@ fn clicking_a_menu_row_its_hover_opened_keeps_the_menu_open(cx: &mut TestAppCont
 #[gpui::test]
 fn a_menu_row_opens_in_place_from_the_keyboard_as_on_hover(cx: &mut TestAppContext) {
     cx.update(mira_ui::init);
-    let cx = rendering_window(Rc::default(), false, cx);
+    let cx = rendering_window(Rc::default(), cx);
     press(cx, "tab");
     press(cx, "enter");
     let keyed = cx.debug_bounds("full").expect("Return opens the menu");
@@ -994,12 +1006,20 @@ fn a_menu_row_opened_by_hover_takes_the_arrow_keys(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn hovering_a_disabled_menu_row_leaves_its_menu_closed(cx: &mut TestAppContext) {
+    use gpui::{MouseMoveEvent, point, px};
     cx.update(|cx| {
         mira_ui::init(cx);
         cx.set_reduce_motion(true);
     });
-    let cx = rendering_window(Rc::default(), true, cx);
-    hover_rendering_row(cx);
+    let (_, cx) = cx.add_window_view(|_, _| RenderingRow { disabled: true });
+    cx.run_until_parked();
+    for x in [100.0, 101.0] {
+        cx.simulate_event(MouseMoveEvent {
+            position: point(px(x), px(54.0)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
     assert!(cx.debug_bounds("full").is_none());
 }
 
@@ -1010,7 +1030,8 @@ fn a_menu_row_opens_beside_itself_on_hover_and_closes_on_another_row(cx: &mut Te
         mira_ui::init(cx);
         cx.set_reduce_motion(true);
     });
-    let cx = rendering_window(Rc::default(), false, cx);
+    let (_, cx) = cx.add_window_view(|_, _| RenderingRow { disabled: false });
+    cx.run_until_parked();
     let pointer = |cx: &mut VisualTestContext, at: Point<Pixels>| {
         for position in [at, at + point(px(1.0), px(0.0))] {
             cx.simulate_event(MouseMoveEvent {
@@ -5635,15 +5656,8 @@ fn announced(cx: &mut VisualTestContext) -> Option<String> {
 
 #[gpui::test]
 fn a_composite_announces_its_current_item_only_while_it_holds_focus(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let root = cx.focus_handle();
-        window.activate_window();
-        window.focus(&root, cx);
-        Composites { root }
-    });
+    let (_, cx) = focused_view(cx, |root| Composites { root });
     cx.simulate_accessibility_activation();
-    cx.run_until_parked();
     assert_eq!(announced(cx), None);
     for (keys, current) in [
         ("tab", "Tab Battleon"),
