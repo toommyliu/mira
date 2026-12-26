@@ -1170,15 +1170,13 @@ fn snapshot_long_select_scrolls() {
                     Select::new(
                         "font",
                         "Font",
-                        (0..40)
-                            .map(|index| {
-                                gpui::SharedString::from(if index % 3 == 1 {
-                                    format!("Hiragino Kaku Gothic ProN W{index}")
-                                } else {
-                                    format!("Font family {index}")
-                                })
-                            })
-                            .collect::<Vec<_>>(),
+                        (0..40).map(|index| {
+                            if index % 3 == 1 {
+                                format!("Hiragino Kaku Gothic ProN W{index}")
+                            } else {
+                                format!("Font family {index}")
+                            }
+                        }),
                         Some(0),
                     )
                     .width(px(176.0))
