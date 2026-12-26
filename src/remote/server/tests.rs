@@ -62,12 +62,6 @@ fn answer(request: Request) {
     }
 }
 
-fn revoke_everyone(devices: &Devices) {
-    for device in devices.list(now()) {
-        devices.revoke(&device.id);
-    }
-}
-
 fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Harness {
     let folder = scratch();
     let saved = folder.join("remote-devices.json");
@@ -898,7 +892,7 @@ fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked
 fn a_device_revoked_while_its_stream_attaches_receives_nothing() {
     let harness = harness_with(|request, devices| {
         if matches!(request, Request::Attach(_)) {
-            revoke_everyone(devices);
+            devices.revoke_all();
         }
         answer(request);
     });
@@ -919,7 +913,7 @@ fn a_device_revoked_while_a_log_page_is_read_never_receives_it() {
             ticks.push(tick);
         }
         Request::Read { reply, .. } => {
-            revoke_everyone(devices);
+            devices.revoke_all();
             let _ = reply.send(Some(script_log::ScriptLogPage {
                 reset: Some(0),
                 gap: false,

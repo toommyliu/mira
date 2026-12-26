@@ -219,7 +219,7 @@ pub(crate) fn sync(cx: &mut App) {
     if wanted {
         match &remote.owner {
             Owner::Idle => claim(cx),
-            Owner::Ready(_) if remote.running.is_none() => start(cx),
+            Owner::Ready(devices) if remote.running.is_none() => start(devices.clone(), cx),
             Owner::Ready(_) | Owner::Loading | Owner::Elsewhere | Owner::Broken(_) => {}
         }
     } else {
@@ -254,12 +254,8 @@ fn changed(cx: &mut App) {
     cx.update_global::<RemoteService, _>(|_, _| {});
 }
 
-fn start(cx: &mut App) {
+fn start(devices: Arc<Devices>, cx: &mut App) {
     let remote = cx.global_mut::<RemoteService>();
-    let Owner::Ready(devices) = &remote.owner else {
-        return;
-    };
-    let devices = devices.clone();
     let port = if cfg!(test) { 0 } else { PORT };
     let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
@@ -329,10 +325,6 @@ fn keep_serving(find: impl Fn() -> Option<tailscale::Cli> + Clone + Send + 'stat
     let remote = cx.global_mut::<RemoteService>();
     let io = remote.io.clone();
     let instance = remote.instance.clone();
-    let Some(running) = remote.running.as_mut() else {
-        return;
-    };
-    running.reach = Reach::Checking;
     let (stop, stopped) = watch::channel(());
     let task = cx.spawn(async move |cx| {
         loop {
@@ -342,6 +334,7 @@ fn keep_serving(find: impl Fn() -> Option<tailscale::Cli> + Clone + Send + 'stat
         }
     });
     if let Some(running) = cx.global_mut::<RemoteService>().running.as_mut() {
+        running.reach = Reach::Checking;
         running.connecting = Some((stop, task));
     }
 }
@@ -640,45 +633,25 @@ pub(crate) fn fake(
             .redeem(&grant, origin, (*label).to_owned(), used)
             .unwrap();
     }
-    let running = reach.map(|reach| {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let snapshots = watch::Sender::new(Bytes::new());
-        let (requests, _) = async_channel::unbounded();
-        let serve = watch::Sender::new(None);
-        Running {
-            watching: cx.new(|_| tabs::Watching::new(snapshots.clone())),
-            _server: server::spawn(
-                listener,
-                server::Shared {
-                    devices: devices.clone(),
-                    requests,
-                    snapshots: snapshots.subscribe(),
-                    serve: serve.subscribe(),
-                    instance: "test".into(),
-                },
-            )
-            .unwrap(),
-            serve,
-            reach,
-            route: None,
-            connecting: None,
-            catalog: None,
-            _requests: Task::ready(()),
-        }
-    });
     cx.set_global(RemoteService {
         io: Arc::default(),
-        wanted: running.is_some(),
-        owner: Owner::Ready(devices),
+        wanted: reach.is_some(),
+        owner: Owner::Ready(devices.clone()),
         data: folder.to_owned(),
         instance: "test".into(),
-        running,
+        running: None,
         confirmations: Default::default(),
         failure: None,
         saves: 0,
         unsaved: unsaved.map(|problem| problem.to_owned().into()),
     });
+    if let Some(reach) = reach {
+        start(devices, cx);
+        let running = cx.global_mut::<RemoteService>().running.as_mut().unwrap();
+        running.reach = reach;
+        // Cancel the receiver before server shutdown can wake it from outside the GPUI test thread.
+        running._requests = Task::ready(());
+    }
 }
 
 #[cfg(test)]
