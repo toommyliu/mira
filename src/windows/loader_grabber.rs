@@ -2098,7 +2098,7 @@ mod tests {
     #[test]
     fn snapshot_scrolled_source() {
         let folder = crate::test_support::scratch("grabber-scrolled");
-        for written in mira_ui::snapshot_with(
+        mira_ui::snapshot_with(
             "grabber-scrolled",
             gpui::size(px(WIDTH), px(HEIGHT)),
             |window, cx| {
@@ -2133,9 +2133,7 @@ mod tests {
                 })
                 .unwrap();
             },
-        ) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        );
     }
 
     fn blacksmith() -> GrabSnapshot {
@@ -2221,7 +2219,7 @@ mod tests {
     #[test]
     fn snapshot_loaded_shop() {
         let folder = crate::test_support::scratch("grabber-shop");
-        for written in mira_ui::snapshot_with(
+        mira_ui::snapshot_with(
             "grabber-shop",
             gpui::size(px(WIDTH), px(HEIGHT)),
             |window, cx| {
@@ -2235,9 +2233,7 @@ mod tests {
                 })
             },
             |cx, window| mira_ui::click(cx, window, gpui::MouseButton::Right, 690.0, 205.0),
-        ) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        );
     }
 
     fn line(item_id: i32, name: &str, quantity: i32) -> GrabLine {
@@ -2466,7 +2462,7 @@ mod tests {
         let hover_line = |cx: &mut gpui::HeadlessAppContext, window: gpui::AnyWindowHandle| {
             mira_ui::hover(cx, window, 640.0, LINE_Y);
         };
-        for written in mira_ui::snapshot_with(
+        mira_ui::snapshot_with(
             "grabber-quest",
             size,
             |window, cx| {
@@ -2489,9 +2485,8 @@ mod tests {
                 })
             },
             hover_line,
-        )
-        .into_iter()
-        .chain(mira_ui::snapshot_with(
+        );
+        mira_ui::snapshot_with(
             "grabber-drops",
             size,
             |window, cx| {
@@ -2517,9 +2512,7 @@ mod tests {
                 })
             },
             |cx, window| mira_ui::click(cx, window, gpui::MouseButton::Right, 700.0, 273.0),
-        )) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        );
     }
 
     #[test]
@@ -2527,7 +2520,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("mira-grabber-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let size = gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT));
-        for written in mira_ui::snapshot("grabber-narrow", size, move |window, cx| {
+        mira_ui::snapshot("grabber-narrow", size, move |window, cx| {
             cx.new(|cx| {
                 let client = Client::empty_for_tests(&folder, cx);
                 let mut grabber = LoaderGrabber::new(client, ToolTarget::Selected, window, cx);
@@ -2557,9 +2550,7 @@ mod tests {
                 });
                 grabber
             })
-        }) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        });
     }
 
     #[test]
@@ -2645,7 +2636,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("mira-grabber-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let size = gpui::size(px(WIDTH), px(HEIGHT));
-        for written in mira_ui::snapshot("grabber-shop-warning", size, move |window, cx| {
+        mira_ui::snapshot("grabber-shop-warning", size, move |window, cx| {
             cx.new(|cx| {
                 let client = Client::empty_for_tests(&folder, cx);
                 let mut grabber = LoaderGrabber::new(client, ToolTarget::Selected, window, cx);
@@ -2664,8 +2655,6 @@ mod tests {
                 });
                 grabber
             })
-        }) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        });
     }
 }

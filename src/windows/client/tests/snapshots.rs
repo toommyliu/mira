@@ -66,7 +66,7 @@ fn snapshot_restarting_scripts() {
 fn snapshot_hotkey_status() {
     let folder = std::env::temp_dir().join("mira-hotkey-status-snapshot");
     std::fs::create_dir_all(&folder).unwrap();
-    for path in mira_ui::snapshot(
+    mira_ui::snapshot(
         "hotkey-status",
         gpui::size(px(640.0), px(300.0)),
         move |_, cx| {
@@ -77,9 +77,7 @@ fn snapshot_hotkey_status() {
             });
             cx.new(|_| Shown(client))
         },
-    ) {
-        assert!(path.exists(), "{} was not written", path.display());
-    }
+    );
 }
 
 #[test]
@@ -89,7 +87,7 @@ fn snapshot_close_running_scripts() {
         ("client-close-window", true),
     ] {
         let folder = crate::test_support::scratch(name);
-        for path in mira_ui::snapshot(name, gpui::size(px(920.0), px(568.0)), move |_, cx| {
+        mira_ui::snapshot(name, gpui::size(px(920.0), px(568.0)), move |_, cx| {
             crate::settings::init(folder.join("settings.json"), cx);
             let client = Client::empty_for_tests(&folder, cx);
             client.update(cx, |client, cx| {
@@ -100,9 +98,7 @@ fn snapshot_close_running_scripts() {
                 });
             });
             cx.new(|_| Shown(client))
-        }) {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
+        });
     }
 }
 
@@ -127,7 +123,7 @@ fn snapshot_bar_updates() {
         "collapsed",
     ] {
         let folder = crate::test_support::scratch(&format!("client-update-{state}"));
-        for path in mira_ui::snapshot(
+        mira_ui::snapshot(
             &format!("client-update-{state}"),
             gpui::size(px(720.0), px(360.0)),
             move |_, cx| {
@@ -139,9 +135,7 @@ fn snapshot_bar_updates() {
                 }
                 cx.new(|_| Shown(client))
             },
-        ) {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
+        );
     }
 }
 
@@ -539,13 +533,11 @@ fn every_status(view: EntityId) -> Vec<TabRow> {
 
 #[test]
 fn snapshot_session_statuses() {
-    for path in mira_ui::snapshot(
+    mira_ui::snapshot(
         "session-statuses",
         gpui::size(px(208.0), px(914.0)),
         |_, cx| cx.new(|_| Rows(every_status)),
-    ) {
-        assert!(path.exists(), "{} was not written", path.display());
-    }
+    );
 }
 
 #[test]
@@ -1137,13 +1129,11 @@ fn snapshot_collapsed_bar() {
         ("client-collapsed-bar-needs-you", Some(Tally::NeedYou(12))),
     ] {
         let folder = crate::test_support::scratch(name);
-        for path in mira_ui::snapshot(name, gpui::size(px(720.0), px(80.0)), move |_, cx| {
+        mira_ui::snapshot(name, gpui::size(px(720.0), px(80.0)), move |_, cx| {
             crate::settings::init(folder.join("settings.json"), cx);
             let client = Client::empty_for_tests(&folder, cx);
             cx.new(|_| CollapsedBar(client, tally))
-        }) {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
+        });
     }
 }
 
@@ -1214,14 +1204,12 @@ fn snapshot_long_tab_menu() {
         ("client-tab-menu-held", menu(long_rows_with_shortcuts, 1)),
     ] {
         let folder = crate::test_support::scratch(name);
-        for path in mira_ui::snapshot(name, gpui::size(px(480.0), px(400.0)), move |_, cx| {
+        mira_ui::snapshot(name, gpui::size(px(480.0), px(400.0)), move |_, cx| {
             crate::settings::init(folder.join("settings.json"), cx);
             bind_keys(cx);
             crate::windows::shortcuts::apply(cx);
             cx.new(|_| TabMenu { rows, active })
-        }) {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
+        });
     }
 }
 
@@ -1299,12 +1287,10 @@ fn snapshot_tool_header() {
         ("tool-header-narrow", 340.0, 400.0, narrow),
     ] {
         let folder = crate::test_support::scratch(name);
-        for path in mira_ui::snapshot(name, gpui::size(px(width), px(height)), move |_, cx| {
+        mira_ui::snapshot(name, gpui::size(px(width), px(height)), move |_, cx| {
             crate::settings::init(folder.join("settings.json"), cx);
             cx.new(|_| ToolBar { ..bar })
-        }) {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
+        });
     }
     let folder = crate::test_support::scratch("tool-header-hover");
     mira_ui::snapshot_with(

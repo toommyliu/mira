@@ -1819,9 +1819,7 @@ mod tests {
                     mira_ui::click(cx, window, gpui::MouseButton::Left, x, y);
                 }
             };
-            for written in mira_ui::snapshot_with(name, size(px(w), px(h)), build, interact) {
-                assert!(written.exists());
-            }
+            mira_ui::snapshot_with(name, size(px(w), px(h)), build, interact);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

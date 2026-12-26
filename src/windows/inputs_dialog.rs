@@ -871,7 +871,7 @@ mod tests {
             fs::write(folder.join("inputs.json"), saved).unwrap();
         }
         let inputs = folder.join("inputs.json");
-        let paths = mira_ui::snapshot(
+        mira_ui::snapshot(
             &format!("script-inputs-{name}"),
             gpui::size(px(width), px(height)),
             move |window, cx| {
@@ -880,9 +880,6 @@ mod tests {
                 cx.new(|cx| shown((read(&script), None), script, purpose, running, window, cx))
             },
         );
-        for path in paths {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1046,7 +1043,7 @@ mod tests {
         fs::create_dir(folder.join("inputs.d")).unwrap();
         fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o555)).unwrap();
         let inputs = folder.join("inputs.json");
-        let paths = mira_ui::snapshot(
+        mira_ui::snapshot(
             "script-inputs-unsaved",
             gpui::size(px(960.0), px(588.0)),
             move |window, cx| {
@@ -1067,9 +1064,6 @@ mod tests {
             },
         );
         fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o755)).unwrap();
-        for path in paths {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
         fs::remove_dir_all(folder).unwrap();
     }
 

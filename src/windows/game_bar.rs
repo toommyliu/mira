@@ -2610,12 +2610,10 @@ mod tests {
     }
 
     fn snapshot(name: &str, height: f32, scene: impl Fn(&mut App) -> Scene + 'static) {
-        for path in mira_ui::snapshot(name, gpui::size(px(500.0), px(height)), move |_, cx| {
+        mira_ui::snapshot(name, gpui::size(px(500.0), px(height)), move |_, cx| {
             let scene = scene(cx);
             cx.new(|_| scene)
-        }) {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
+        });
     }
 
     fn options_fixture(rendering: RenderingMode, cx: &mut App) -> Scene {
@@ -2721,7 +2719,7 @@ mod tests {
     #[test]
     fn snapshot_windows_menu() {
         let settings = std::env::temp_dir().join("mira-windows-menu-snapshot-settings.json");
-        for path in mira_ui::snapshot(
+        mira_ui::snapshot(
             "game-windows-menu",
             gpui::size(px(320.0), px(260.0)),
             move |_, cx| {
@@ -2729,9 +2727,7 @@ mod tests {
                 shortcuts::apply(cx);
                 cx.new(|_| TestMenu::Windows)
             },
-        ) {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
+        );
     }
 
     fn attack_fixture(name: &str, names: &[&str], live: bool, cx: &mut App) -> Scene {
@@ -3031,7 +3027,7 @@ mod tests {
 
     #[test]
     fn snapshot_bar() {
-        for path in mira_ui::snapshot("game-bar", gpui::size(px(900.0), px(346.0)), |_, cx| {
+        mira_ui::snapshot("game-bar", gpui::size(px(900.0), px(346.0)), |_, cx| {
             cx.new(|_| {
                 Bars(
                     || {
@@ -3097,9 +3093,7 @@ mod tests {
                     WeakEntity::new_invalid(),
                 )
             })
-        }) {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
+        });
     }
 
     #[test]

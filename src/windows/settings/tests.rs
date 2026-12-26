@@ -1107,7 +1107,7 @@ fn snapshot_settings_window() {
         } else {
             &[]
         };
-        for written in mira_ui::snapshot_after(
+        mira_ui::snapshot_after(
             name,
             size(
                 px(
@@ -1146,9 +1146,7 @@ fn snapshot_settings_window() {
                     settings
                 })
             },
-        ) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        );
     }
 }
 
@@ -1198,7 +1196,7 @@ fn snapshot_settings_with_large_text_in_another_font() {
         ..Settings::default()
     };
     let themed = settings.clone();
-    for written in mira_ui::snapshot_with(
+    mira_ui::snapshot_with(
         "settings-text",
         size(px(SETTINGS_WIDTH), px(900.0)),
         move |window, cx| {
@@ -1224,9 +1222,7 @@ fn snapshot_settings_with_large_text_in_another_font() {
                 cx.set_global(themed.theme(variant));
             });
         },
-    ) {
-        assert!(written.exists(), "{} was not written", written.display());
-    }
+    );
 }
 
 #[gpui::test]

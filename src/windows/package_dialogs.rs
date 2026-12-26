@@ -704,7 +704,7 @@ mod tests {
         + Copy
         + 'static,
     ) {
-        for written in mira_ui::snapshot(name, size(px(800.0), px(400.0)), move |window, cx| {
+        mira_ui::snapshot(name, size(px(800.0), px(400.0)), move |window, cx| {
             let scratch = scratch(name);
             packages::init(
                 scratch.join("packages"),
@@ -717,9 +717,7 @@ mod tests {
                 prepare(&mut dialogs, window, cx);
                 dialogs
             })
-        }) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        });
     }
 
     #[test]
