@@ -8,11 +8,10 @@ mod tabs;
 mod tailscale;
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     future::Future,
     io,
     net::{Ipv4Addr, TcpListener},
-    os::fd::AsRawFd as _,
     path::{Path, PathBuf},
     sync::Arc,
     thread,
@@ -194,23 +193,21 @@ fn open(data: &Path, busy: impl FnOnce()) -> io::Result<Devices> {
         .truncate(false)
         .write(true)
         .open(data.join("remote.lock"))?;
-    if !flock(&lock, libc::LOCK_NB)? {
-        busy();
-        flock(&lock, 0)?;
+    match retry_interrupted(|| lock.try_lock().map_err(io::Error::from)) {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            busy();
+            retry_interrupted(|| lock.lock())?;
+        }
+        result => result?,
     }
     Devices::load(data.join("remote-devices.json"), lock, now())
 }
 
-fn flock(lock: &File, mode: libc::c_int) -> io::Result<bool> {
+fn retry_interrupted(lock: impl Fn() -> io::Result<()>) -> io::Result<()> {
     loop {
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | mode) } == 0 {
-            return Ok(true);
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::EWOULDBLOCK) => return Ok(false),
-            Some(libc::EINTR) => {}
-            _ => return Err(error),
+        match lock() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
         }
     }
 }
@@ -634,7 +631,7 @@ pub(crate) fn fake(
     if !cx.has_global::<crate::accounts::AccountsStore>() {
         crate::accounts::install_from(folder, cx);
     }
-    let lock = File::create(folder.join("remote.lock")).unwrap();
+    let lock = std::fs::File::create(folder.join("remote.lock")).unwrap();
     let devices = Arc::new(Devices::load(folder.join("remote-devices.json"), lock, now()).unwrap());
     for (label, origin, days) in paired {
         let used = now() - days * 24 * 60 * 60;
@@ -715,6 +712,22 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn opening_the_device_store_waits_for_the_previous_owner_and_keeps_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = Some(open(dir.path(), || panic!("no previous owner")).unwrap());
+        let next = open(dir.path(), || first = None).unwrap();
+        assert!(first.is_none());
+
+        let probe = std::fs::File::open(dir.path().join("remote.lock")).unwrap();
+        assert!(matches!(
+            probe.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(next);
+        probe.try_lock().unwrap();
+    }
+
     #[gpui::test]
     fn a_revocation_that_cannot_be_saved_says_so_until_it_is_saved(cx: &mut gpui::TestAppContext) {
         let folder = crate::test_support::scratch("remote-unsaved-revocation");
@@ -728,7 +741,7 @@ mod tests {
             .unwrap();
         };
         let saved = || {
-            let lock = File::open(folder.join("remote.lock")).unwrap();
+            let lock = std::fs::File::open(folder.join("remote.lock")).unwrap();
             Devices::load(folder.join("remote-devices.json"), lock, now())
                 .unwrap()
                 .list(now())
