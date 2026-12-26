@@ -34,13 +34,19 @@ impl AssetSource for Assets {
             "icons/eye.svg" => include_str!("../assets/icons/lucide/eye.svg"),
             "icons/eye-off.svg" => include_str!("../assets/icons/lucide/eye-off.svg"),
             "icons/info.svg" => include_str!("../assets/icons/lucide/info.svg"),
+            "icons/keyboard.svg" => include_str!("../assets/icons/lucide/keyboard.svg"),
             "icons/layout-grid.svg" => include_str!("../assets/icons/lucide/layout-grid.svg"),
             "icons/minus.svg" => include_str!("../assets/icons/lucide/minus.svg"),
+            "icons/monitor-smartphone.svg" => {
+                include_str!("../assets/icons/lucide/monitor-smartphone.svg")
+            }
+            "icons/palette.svg" => include_str!("../assets/icons/lucide/palette.svg"),
             "icons/plus.svg" => include_str!("../assets/icons/lucide/plus.svg"),
             "icons/refresh-cw.svg" => include_str!("../assets/icons/lucide/refresh-cw.svg"),
             "icons/rotate-cw.svg" => include_str!("../assets/icons/lucide/rotate-cw.svg"),
             "icons/rotate-ccw.svg" => include_str!("../assets/icons/lucide/rotate-ccw.svg"),
             "icons/search.svg" => include_str!("../assets/icons/lucide/search.svg"),
+            "icons/settings.svg" => include_str!("../assets/icons/lucide/settings.svg"),
             "icons/square-pen.svg" => {
                 include_str!("../assets/icons/lucide/square-pen.svg")
             }

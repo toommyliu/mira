@@ -400,6 +400,15 @@ impl Pane {
         }
     }
 
+    fn icon(self) -> Icon {
+        match self {
+            Pane::General => Icon::Settings,
+            Pane::Appearance => Icon::Palette,
+            Pane::Shortcuts => Icon::Keyboard,
+            Pane::Remote => Icon::MonitorSmartphone,
+        }
+    }
+
     fn resets(self) -> bool {
         matches!(self, Pane::Appearance | Pane::Shortcuts)
     }
@@ -1302,7 +1311,10 @@ impl Render for SettingsWindow {
             "settings-pane",
             "Settings sections",
             Pane::ALL.len(),
-            |index| Tab::new(Pane::ALL[index].label()),
+            |index| {
+                let pane = Pane::ALL[index];
+                Tab::new(pane.label()).start_slot(pane.icon())
+            },
         )
         .page_sidebar()
         .selected(if query.is_empty() {
