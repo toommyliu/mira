@@ -625,7 +625,7 @@ fn sign_in(state: &State, headers: &HeaderMap, origin: &str) -> Result<Signed, S
     if stale {
         let devices = state.shared.devices.clone();
         tokio::task::spawn_blocking(move || {
-            if let Err(error) = devices.persist() {
+            if let Err(error) = devices.persist_last_use() {
                 tracing::warn!(%error, "couldn't save when a device was last used");
             }
         });
