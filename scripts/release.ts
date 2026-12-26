@@ -757,6 +757,9 @@ export async function publishAssets(
     if (!nightly) {
       run("git", ["push", "--quiet", channel.remote, `HEAD:refs/heads/${channel.branch}`], true);
     }
+    // Publication can succeed even if both the response and the recovery read are lost.
+    const release = JSON.stringify({ tag: name, sha, assets: digests });
+    await appendFile(process.env["GITHUB_OUTPUT"]!, `release=${release}\n`);
     run(
       "gh",
       ["release", "edit", name, "--repo", slug, "--target", sha, "--draft=false", ...flags],
@@ -775,8 +778,6 @@ export async function publishAssets(
     }
     if (!confirmed) throw error;
   }
-  const release = JSON.stringify({ tag: name, sha, assets: digests });
-  await appendFile(process.env["GITHUB_OUTPUT"]!, `release=${release}\n`);
 }
 
 async function main(): Promise<void> {

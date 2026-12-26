@@ -492,7 +492,12 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
     "gh",
     `
     if [ "$*" = "api repos/owner/mira/releases/42" ]; then
-      if [ -f published ]; then echo "$PUBLISHED"; else echo "$DRAFT"; fi
+      if [ -f published ]; then
+        test "$STALE" != unreachable
+        echo "$PUBLISHED"
+      else
+        echo "$DRAFT"
+      fi
       exit 0
     fi
     echo "$*" >> actions
@@ -500,7 +505,10 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
       "api repos/owner/mira/releases "*) /bin/cat > request; echo 42 ;;
       "api repos/owner/mira/releases/42 -X PATCH "*) /bin/cat > update ;;
       "release upload "*) test "$STALE" != interrupted ;;
-      "release edit "*) echo done > published; test "$STALE" != lost ;;
+      "release edit "*)
+        test -s "$GITHUB_OUTPUT"
+        echo done > published
+        case "$STALE" in lost|unreachable) exit 1 ;; esac ;;
     esac
   `,
   );
@@ -602,7 +610,8 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
     assert.equal(request.target_commitish, kind === "nightly" ? "abc" : "parent");
     assert.ok(log.includes(`/${delta}\n`));
     assert.match(log, /release edit .*--target abc --draft=false/);
-    const released = JSON.parse(readFileSync(output, "utf8").trim().slice("release=".length));
+    const verification = readFileSync(output, "utf8");
+    const released = JSON.parse(verification.trim().slice("release=".length));
     assert.equal(released.tag, `v${version}`);
     assert.equal(released.sha, "abc");
     assert.deepEqual(
@@ -637,10 +646,12 @@ case "$1" in *"$STALE"*) sha=old ;; *) sha=abc ;; esac\nprintf '{"build":"%s+%s"
       assert.match(actionsAfterRetry, /delete-asset .*\nrelease edit .*--draft=false/);
     }
 
-    const lost = publish("lost");
-    assert.equal(lost.status, 0, lost.stderr);
-    assert.doesNotMatch(readFileSync(actions, "utf8"), /DELETE/);
-    assert.deepEqual(JSON.parse(readFileSync(output, "utf8").slice("release=".length)), released);
+    for (const failure of ["lost", "unreachable"]) {
+      const result = publish(failure);
+      assert.equal(result.status, failure === "lost" ? 0 : 1, result.stderr);
+      assert.doesNotMatch(readFileSync(actions, "utf8"), /DELETE/);
+      assert.equal(readFileSync(output, "utf8"), verification);
+    }
 
     const complete = publish("none", { draft: false, assets: Object.keys(files) });
     assert.equal(complete.status, 1);
