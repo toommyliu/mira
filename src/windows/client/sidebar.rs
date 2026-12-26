@@ -192,7 +192,7 @@ impl Client {
     fn drop_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.resizing {
             None => return,
-            Some(Resize::Dragging { .. }) => self.save_sidebar(self.sidebar, window, cx),
+            Some(Resize::Dragging { .. }) => self.save_sidebar(self.wanted().sidebar, window, cx),
             Some(Resize::Settled) => {
                 self.resizing = None;
                 cx.notify();

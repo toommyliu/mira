@@ -133,6 +133,9 @@ fn double_clicking_the_sidebar_edge_restores_its_default_width(cx: &mut gpui::Te
     let (slot, frames) = next_frame_request(&requests);
     release(edge, cx);
     assert_eq!(saved(cx), (true, 208.));
+    // A third click without a drag must leave the pending reset alone.
+    press(edge, 3, cx);
+    release(edge, cx);
     frames
         .try_send(crate::ruffle::Surface::fitted(slot, Some(movie_stage())))
         .unwrap();
