@@ -313,6 +313,21 @@ mod tests {
         sleep(Duration::from_secs(1)).await;
     }
 
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn toggling_between_polls_cancels_the_settling_zone() {
+        let fight = fight("queeniona");
+        fight.zone(None);
+        sleep(Duration::from_millis(100)).await;
+        fight.settings.update_game_settings(|s| s.auto_zone = false);
+        fight.settings.update_game_settings(|s| s.auto_zone = true);
+        settle().await;
+        assert!(fight.walks().is_empty());
+
+        fight.zone(None);
+        settle().await;
+        assert_eq!(fight.walks(), [(490, 320)]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn disabling_before_a_zone_settles_cancels_the_move() {
         LocalSet::new()
