@@ -416,8 +416,11 @@ mod tests {
     }
 
     #[test]
-    fn temporary_edits_reject_unknown_fields_and_invalid_registrations() {
+    fn script_requests_reject_unknown_fields_and_invalid_registrations() {
         for request in [
+            json!({ "domain": "autoRelogin", "op": "update", "delay": 3 }),
+            json!({ "domain": "scriptOptions", "op": "update", "stalled": { "enabled": true } }),
+            json!({ "domain": "scriptOptions", "op": "update", "stalled": { "action": "reboot" } }),
             json!({ "domain": "settings", "op": "update", "temporary": true, "walk": 14 }),
             json!({ "domain": "dropRegistry", "op": "register", "temporary": true, "items": [1] }),
             json!({ "domain": "questRegistry", "op": "register", "temporary": true, "quests": [7] }),
