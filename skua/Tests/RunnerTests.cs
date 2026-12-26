@@ -865,6 +865,9 @@ public class RunnerTests
                     case "dropRegistry.unregister":
                         Drops.RemoveAll(drop => request["items"]!.AsArray().Any(item => Same(drop, item)));
                         break;
+                    case "dropRegistry.unregisterAll":
+                        Drops.Clear();
+                        break;
                     case "dropRegistry.configure":
                         Configure(DropConfig, request);
                         return DropConfig.DeepClone();
@@ -886,6 +889,9 @@ public class RunnerTests
                         break;
                     case "questRegistry.unregister":
                         Quests.RemoveAll(entry => request["questIds"]!.AsArray().Any(quest => (int)quest! == entry.Id));
+                        break;
+                    case "questRegistry.unregisterAll":
+                        Quests.Clear();
                         break;
                     case "questRegistry.configure":
                         Configure(QuestConfig, request);
