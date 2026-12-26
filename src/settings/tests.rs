@@ -48,6 +48,7 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
     assert!(!Settings::default().pointer_cursors);
     assert!(!Settings::default().font_smoothing);
     assert_eq!(Settings::default().start, Start::Client);
+    assert!(!Settings::default().restart_scripts_at_launch);
     assert_eq!(Settings::default().quit_shortcut, QuitShortcut::Hold);
     assert!(!Settings::default().skip_close_confirmation);
     assert!(!Settings::default().hide_sidebar);
@@ -58,6 +59,7 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
     assert!(!Settings::default().redact);
     let chosen = Settings {
         start: Start::Manager,
+        restart_scripts_at_launch: true,
         quit_shortcut: QuitShortcut::DoublePress,
         skip_close_confirmation: true,
         hide_sidebar: true,

@@ -845,12 +845,27 @@ impl SettingsWindow {
             .position(|&mode| mode == settings.quit_shortcut);
         let channel = crate::updates::channel(cx);
         vec![
-            Section::default().row(Row::new(
-                "Open at launch",
-                None,
-                RadioGroup::new("start", "Open at launch", starts, start)
-                    .on_select(|index, _, cx| settings::set_start(Start::ALL[index], cx)),
-            )),
+            Section::default()
+                .row(Row::new(
+                    "Open at launch",
+                    None,
+                    RadioGroup::new("start", "Open at launch", starts, start)
+                        .on_select(|index, _, cx| settings::set_start(Start::ALL[index], cx)),
+                ))
+                .row(Row::new(
+                    "Restart scripts at launch",
+                    Some(
+                        "Sign back in to saved accounts that had a script or queue running when \
+                         you quit. The current script starts over, then the queue continues.",
+                    ),
+                    Switch::new(
+                        "restart-scripts-at-launch",
+                        "Restart scripts at launch",
+                        settings.restart_scripts_at_launch,
+                    )
+                    .hide_label()
+                    .on_toggle(|on, _, cx| settings::set_restart_scripts_at_launch(on, cx)),
+                )),
             Section::titled("Confirmations")
                 .row(Row::new(
                     "Quit shortcut",

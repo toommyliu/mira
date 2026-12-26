@@ -93,6 +93,7 @@ impl<'de> Deserialize<'de> for SidebarWidth {
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Settings {
     pub(crate) start: Start,
+    pub(crate) restart_scripts_at_launch: bool,
     pub(crate) quit_shortcut: QuitShortcut,
     pub(crate) skip_close_confirmation: bool,
     pub(crate) hide_sidebar: bool,

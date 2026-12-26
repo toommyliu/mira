@@ -228,6 +228,12 @@ pub(crate) fn set_start(value: Start, cx: &mut App) {
     });
 }
 
+pub(crate) fn set_restart_scripts_at_launch(on: bool, cx: &mut App) {
+    change(cx, ChangeImpact::SETTINGS_WINDOW, |s| {
+        replace(&mut s.restart_scripts_at_launch, on)
+    });
+}
+
 pub(crate) fn set_quit_shortcut(value: QuitShortcut, cx: &mut App) {
     change(cx, ChangeImpact::SETTINGS_WINDOW, |s| {
         replace(&mut s.quit_shortcut, value)
@@ -371,6 +377,10 @@ pub(crate) fn reset_appearance(cx: &mut App) {
 
 pub(crate) fn start(cx: &App) -> Start {
     get(cx).start
+}
+
+pub(crate) fn restart_scripts_at_launch(cx: &App) -> bool {
+    get(cx).restart_scripts_at_launch
 }
 
 pub(crate) fn quit_shortcut(cx: &App) -> QuitShortcut {
