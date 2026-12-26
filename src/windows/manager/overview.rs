@@ -37,7 +37,6 @@ use crate::{
         setup::{Conflicts, stoppable},
     },
     windows::{
-        client::drag_area,
         glance::{Glance, Ink, dot},
         redacted,
     },
@@ -264,7 +263,6 @@ impl Manager {
         h_flex()
             .relative()
             .flex_none()
-            .occlude()
             .justify_end()
             .gap(theme.space(1.5))
             .debug_selector(|| "overview-actions".into())
@@ -399,7 +397,6 @@ impl Manager {
                                     })
                                     .track_focus(&focus.tab_stop(true))
                                     .relative()
-                                    .occlude()
                                     .px(hit)
                                     .rounded(theme.radius.tag)
                                     .pointer_cursor(theme)
@@ -767,13 +764,14 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let top = if settings::manager_sidebar(cx) {
-            drag_area().flex_none().h(theme.layout.chrome)
+            div().flex_none().h(theme.layout.chrome)
         } else {
             self.search_line(theme, title(theme, "Overview"), window, cx)
         };
         v_flex()
             .flex_1()
             .min_w_0()
+            .pb(theme.space(4.0))
             .child(top)
             .children(self.notices(theme, cx))
             .child(
@@ -786,7 +784,6 @@ impl Manager {
                     ),
                 ),
             )
-            .child(drag_area().h(theme.space(4.0)))
             .into_any_element()
     }
 }
