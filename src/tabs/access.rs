@@ -474,6 +474,22 @@ impl TabRegistry {
         access.find = find;
     }
 
+    #[cfg(test)]
+    pub(crate) fn supply_account_commands(
+        stop_accounts: fn(&[AccountId], &mut App),
+        account_command: fn(
+            Vec<Target>,
+            AccountCommand,
+            Attention,
+            &mut App,
+        ) -> Task<DispatchOutcome>,
+        cx: &mut App,
+    ) {
+        let access = cx.global_mut::<Self>().access.as_mut().unwrap();
+        access.stop_accounts = stop_accounts;
+        access.account_command = account_command;
+    }
+
     pub(crate) fn presences(
         accounts: impl IntoIterator<Item = AccountId>,
         cx: &App,

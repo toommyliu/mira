@@ -22,6 +22,7 @@ const FARM: &str = r#"export const inputs = {
     class: { type: "select", label: "Class", options: ["Farm", "Solo"], default: "Farm" }
 };
 export default function* () {}"#;
+const EVERYONE: RunRequest = RunRequest::All { shown: Vec::new() };
 const PLAIN: &str = "export default function* () {}";
 
 struct Script {
@@ -142,6 +143,30 @@ fn supply_library(dir: &Path, entries: Vec<CatalogEntry>, cx: &mut gpui::App) {
     ScriptCatalog::supply(vec![skua], entries, cx);
 }
 
+fn install(name: &str, dir: &Path, cx: &mut TestWindow) {
+    let path = dir.join("installed.ts");
+    std::fs::write(&path, PLAIN).unwrap();
+    let mut entries = cataloged(dir);
+    entries.push(CatalogEntry {
+        path,
+        name: name.into(),
+        description: None,
+        tags: Vec::new(),
+        folder: None,
+        source: None,
+    });
+    cx.update(|_, cx| supply_library(dir, entries, cx));
+    cx.run_until_parked();
+}
+
+fn search(text: &str, manager: &gpui::Entity<Manager>, cx: &mut TestWindow) {
+    manager.update(cx, |manager, cx| {
+        let search = manager.run.as_ref().unwrap().picker.search.clone();
+        search.update(cx, |search, cx| search.set_text(text.to_owned(), cx));
+    });
+    cx.run_until_parked();
+}
+
 fn supply_twin(dir: &Path, cx: &mut gpui::App) -> PathBuf {
     let twin = dir.join("twin.ts");
     std::fs::write(&twin, PLAIN).unwrap();
@@ -199,7 +224,7 @@ fn snapshot_a_run_on_several_accounts() {
         ("manager-run-opening", opening()),
         ("manager-run-min", smallest()),
     ] {
-        shoot_run(name, window, || RunRequest::All, "hunt.ts", |_, _| {});
+        shoot_run(name, window, || EVERYONE, "hunt.ts", |_, _| {});
     }
 }
 
@@ -253,7 +278,7 @@ fn snapshot_inputs_for_one_run() {
         shoot_run(
             name,
             window,
-            || RunRequest::All,
+            || EVERYONE,
             "warlord.ts",
             |cx, owner| {
                 let manager = cx
@@ -280,7 +305,7 @@ fn snapshot_a_search_that_finds_nothing() {
     shoot_run(
         "manager-run-no-results",
         opening(),
-        || RunRequest::All,
+        || EVERYONE,
         "warlord.ts",
         typed("z z z"),
     );
@@ -525,7 +550,7 @@ fn is_open(manager: &gpui::Entity<Manager>, cx: &mut TestWindow) -> bool {
 
 #[gpui::test]
 fn the_request_decides_which_accounts_start_picked(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_run("starts", RunRequest::All, "hunt.ts", cx);
+    let (manager, cx, dir) = open_run("starts", EVERYONE, "hunt.ts", cx);
     assert_eq!(picked(cx), ["alt6", "alt8"]);
     assert_eq!(text("all-accounts", cx), "Accounts · 2 of 10");
 
@@ -573,7 +598,7 @@ fn the_dialog_always_opens_on_the_first_script_in_the_list(cx: &mut gpui::TestAp
 
 #[gpui::test]
 fn the_head_of_the_account_list_picks_many_at_once(cx: &mut gpui::TestAppContext) {
-    let (_, cx, dir) = open_run("quick", RunRequest::All, "hunt.ts", cx);
+    let (_, cx, dir) = open_run("quick", EVERYONE, "hunt.ts", cx);
     press("all-accounts", cx);
     assert_eq!(picked(cx).len(), ROSTER.len());
     press("clear-accounts", cx);
@@ -596,11 +621,11 @@ fn the_head_of_the_account_list_picks_many_at_once(cx: &mut gpui::TestAppContext
 
 #[gpui::test]
 fn a_run_for_any_account_offers_all_of_them_from_a_setup(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_run("any", RunRequest::All, "hunt.ts", cx);
+    let (manager, cx, dir) = open_run("any", EVERYONE, "hunt.ts", cx);
     let members = cx.read(|cx| setup_named("Warlord farm", cx).members.len());
     for (request, offered) in [
         (RunRequest::Accounts(Vec::new()), members),
-        (RunRequest::All, ROSTER.len()),
+        (EVERYONE, ROSTER.len()),
     ] {
         cx.update(|window, cx| {
             manager.update(cx, |manager, cx| {
@@ -611,6 +636,28 @@ fn a_run_for_any_account_offers_all_of_them_from_a_setup(cx: &mut gpui::TestAppC
         cx.run_until_parked();
         press("all-accounts", cx);
         assert_eq!(picked(cx).len(), offered);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn running_from_the_header_picks_free_accounts_that_are_shown(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_run("shown", EVERYONE, "hunt.ts", cx);
+    let cases: [(&[&str], &[&str]); 4] = [
+        (&["main", "alt4", "alt8"], &["alt8"]),
+        (&["main", "alt4"], &["alt4"]),
+        (&["main"], &["alt6", "alt8"]),
+        (&[], &["alt6", "alt8"]),
+    ];
+    for (shown, expected) in cases {
+        let shown = shown.iter().map(|name| id(name)).collect();
+        cx.update(|window, cx| {
+            manager.update(cx, |manager, cx| {
+                manager.open_run(RunRequest::All { shown }, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(picked(cx), expected);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -678,7 +725,7 @@ fn the_footer_says_what_the_run_does_to_the_picked_accounts() {
 
 #[gpui::test]
 fn each_picked_account_says_what_the_run_does_to_it(cx: &mut gpui::TestAppContext) {
-    let (_, cx, dir) = open_run("notes", RunRequest::All, "daily.ts", cx);
+    let (_, cx, dir) = open_run("notes", EVERYONE, "daily.ts", cx);
     assert_eq!(row_note("main", cx), "daily.ts");
     assert_eq!(row_note("alt4", cx), "Offline");
     press("all-accounts", cx);
@@ -916,6 +963,136 @@ fn choosing_a_preset_replaces_what_was_typed(cx: &mut gpui::TestAppContext) {
     assert_eq!(sent(cx), Some(farming("Frogzard", 9)));
     pick("home", cx);
     assert_eq!(sent(cx), Some(farming("Frogzard", 5)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn open_preset<'a>(name: &str, cx: &'a mut gpui::TestAppContext) -> Dialog<'a> {
+    let request = RunRequest::Account(id("alt7"));
+    let (manager, cx, dir) = open_run(name, request, "warlord.ts", cx);
+    connect(&dir, cx);
+    let warlord = dir.join("warlord.ts");
+    cx.update(|_, cx| {
+        script_inputs::edit(&warlord, cx, |saved| {
+            saved.create("Big", farming("Tibbles", 9))
+        });
+        script_inputs::save(&warlord, farming("Sneevil", 5), cx);
+    });
+    cx.run_until_parked();
+    press("run-inputs-trigger", cx);
+    keys("end enter", cx);
+    assert_eq!(text("run-inputs-trigger", cx), "Presets: Big");
+    (manager, cx, dir)
+}
+
+fn delete_preset(dir: &Path, cx: &mut TestWindow) {
+    cx.update(|_, cx| {
+        script_inputs::edit(&dir.join("warlord.ts"), cx, |saved| {
+            let preset = saved.presets[0].id;
+            saved.delete(preset);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(text("run-inputs-trigger", cx), "Presets: Missing preset");
+}
+
+#[test]
+fn edits_to_a_deleted_preset_still_run() {
+    for (name, typed, choose_none, kills) in [
+        ("still-missing", &["7"][..], false, 7),
+        ("then-no-preset", &["7"], true, 7),
+        ("undone", &["7", "9"], false, 9),
+        ("undone-then-no-preset", &["7", "9"], true, 9),
+    ] {
+        let mut app = gpui::TestAppContext::single();
+        let (_, cx, dir) = open_preset(name, &mut app);
+        let warlord = dir.join("warlord.ts");
+        for count in typed {
+            type_kills(count, cx);
+        }
+        delete_preset(&dir, cx);
+        rewrite(&warlord, FARM, cx);
+        if choose_none {
+            press("run-inputs-trigger", cx);
+            keys("home enter", cx);
+            assert!(shown("run-inputs-trigger", cx).is_none(), "{name}");
+        }
+        press("run-now", cx);
+        let values = Some(farming("Tibbles", kills));
+        assert_eq!(started(cx), [(warlord, values)], "{name}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[gpui::test]
+fn undoing_an_edit_after_its_preset_is_deleted_keeps_the_inputs(cx: &mut gpui::TestAppContext) {
+    let (_, cx, dir) = open_preset("undone-late", cx);
+    type_kills("7", cx);
+    delete_preset(&dir, cx);
+    type_kills("9", cx);
+    press("run-now", cx);
+    let values = Some(farming("Tibbles", 9));
+    assert_eq!(started(cx), [(dir.join("warlord.ts"), values)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_presets_new_values_fill_in_around_what_was_typed() {
+    for (name, typed, saved) in [
+        ("around", &["7"][..], &[15][..]),
+        ("around-undone", &["9"], &[15]),
+        ("around-matching", &["7"], &[7, 75]),
+    ] {
+        let mut app = gpui::TestAppContext::single();
+        let (_, cx, dir) = open_preset(name, &mut app);
+        let warlord = dir.join("warlord.ts");
+        type_kills("3", cx);
+        for count in typed {
+            type_kills(count, cx);
+        }
+        for count in saved {
+            cx.update(|_, cx| {
+                script_inputs::edit(&warlord, cx, |saved| {
+                    saved.presets[0].values = farming("Zard", *count);
+                });
+            });
+            cx.run_until_parked();
+        }
+        press("run-now", cx);
+        let values = Some(farming("Zard", typed[0].parse().unwrap()));
+        assert_eq!(started(cx), [(warlord, values)], "{name}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_kept_presets_values_stay_when_the_saved_inputs_change(cx: &mut gpui::TestAppContext) {
+    let (_, cx, dir) = open_preset("kept-values", cx);
+    let warlord = dir.join("warlord.ts");
+    type_kills("7", cx);
+    delete_preset(&dir, cx);
+    press("run-inputs-trigger", cx);
+    keys("home enter", cx);
+    for monster in ["Tibbles", "Zard"] {
+        cx.update(|_, cx| script_inputs::save(&warlord, farming(monster, 5), cx));
+        cx.run_until_parked();
+    }
+    press("run-now", cx);
+    assert_eq!(started(cx), [(warlord, Some(farming("Tibbles", 7)))]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_preset_stays_chosen_while_its_script_briefly_takes_no_inputs(cx: &mut gpui::TestAppContext) {
+    let (_, cx, dir) = open_preset("briefly", cx);
+    let warlord = dir.join("warlord.ts");
+    type_kills("7", cx);
+    rewrite(&warlord, PLAIN, cx);
+    assert_eq!(text("run-inputs-note", cx), "This script has no inputs.");
+    assert!(can_press("run-now", cx));
+    rewrite(&warlord, FARM, cx);
+    assert_eq!(text("run-inputs-trigger", cx), "Presets: Big");
+    press("run-now", cx);
+    assert_eq!(started(cx), [(warlord, Some(farming("Tibbles", 7)))]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1194,6 +1371,55 @@ fn a_library_that_changes_during_a_search_keeps_the_choice_among_its_matches(
 }
 
 #[gpui::test]
+fn a_script_installed_during_a_search_never_replaces_typed_inputs(cx: &mut gpui::TestAppContext) {
+    let request = RunRequest::Account(id("alt7"));
+    let (manager, cx, dir) = open_run("installed", request, "warlord.ts", cx);
+    connect(&dir, cx);
+    let warlord = dir.join("warlord.ts");
+    type_kills("7", cx);
+    search("boost", &manager, cx);
+    assert_eq!(text("footer-note", cx), "No scripts match");
+    install("Daily boost", &dir, cx);
+    assert_eq!(text("footer-note", cx), "Choose a script");
+    assert!(!can_press("run-now", cx));
+    search("warlord", &manager, cx);
+    press("run-now", cx);
+    assert_eq!(started(cx), [(warlord, Some(farming("Frogzard", 7)))]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_first_scripts_installed_are_chosen_but_a_removed_one_is_not_replaced(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("first-installed", None, cx);
+    cx.update(|window, cx| {
+        supply_library(&dir, Vec::new(), cx);
+        manager.update(cx, |manager, cx| {
+            manager.open_run(RunRequest::Account(id("alt8")), window, cx);
+        });
+    });
+    cx.simulate_resize(roomy());
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    assert_eq!(text("footer-note", cx), "Choose a script");
+    cx.update(|_, cx| library(&dir, cx));
+    cx.run_until_parked();
+    assert_eq!(lit(cx), ["Tidy the bank"]);
+    assert!(can_press("run-now", cx));
+
+    let mut left = cataloged(&dir);
+    left.remove(0);
+    std::fs::remove_file(dir.join("tidy.ts")).unwrap();
+    cx.update(|_, cx| supply_library(&dir, left, cx));
+    cx.run_until_parked();
+    install("Daily boost", &dir, cx);
+    assert_eq!(text("footer-note", cx), "Choose a script");
+    assert!(lit(cx).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn a_search_typed_while_the_library_loads_decides_the_script(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("typed-early", None, cx);
     cx.update(|window, cx| {
@@ -1219,7 +1445,7 @@ fn a_fixed_script_can_be_read_again(cx: &mut gpui::TestAppContext) {
     let (_, cx, dir) = open_run("retry", request, "broken.ts", cx);
     assert!(!can_press("run-now", cx));
     std::fs::write(dir.join("broken.ts"), PLAIN).unwrap();
-    press("run-broken-retry", cx);
+    press("run-unread-retry", cx);
     assert!(can_press("run-now", cx));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1261,7 +1487,10 @@ fn typed_inputs_outlast_a_script_that_breaks_and_is_fixed(cx: &mut gpui::TestApp
     rewrite(&warlord, BROKEN, cx);
     assert_eq!(text("footer-note", cx), "Mira couldn't read this script");
     std::fs::write(&warlord, FARM).unwrap();
-    press("run-broken-retry", cx);
+    focus_on("run-unread-retry", cx);
+    at_once("space cmd-enter", cx);
+    assert!(is_open(&manager, cx));
+    cx.run_until_parked();
     assert!(can_press("run-now", cx));
     let typed = serde_json::to_value(farming("x", 7)).unwrap();
     assert_eq!(sent(&manager, cx), Some(typed));
@@ -1278,6 +1507,45 @@ fn a_changed_script_keeps_what_was_typed_beside_an_unfinished_input(cx: &mut gpu
     assert!(can_press("run-now", cx));
     let kept = serde_json::json!({ "monster": "x", "count": 1 });
     assert_eq!(sent(&manager, cx), Some(kept));
+    let mut saved = script_inputs::Values::new();
+    saved.insert("count".into(), 5.into());
+    for monster in ["x", "Zard"] {
+        saved.insert("monster".into(), monster.into());
+        cx.update(|_, cx| script_inputs::save(&dir.join("warlord.ts"), saved.clone(), cx));
+        cx.run_until_parked();
+    }
+    let kept = serde_json::json!({ "monster": "x", "count": 5 });
+    assert_eq!(sent(&manager, cx), Some(kept));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn inputs_typed_after_a_linked_script_points_elsewhere_still_run(cx: &mut gpui::TestAppContext) {
+    let request = RunRequest::Account(id("alt7"));
+    let (manager, cx, dir) = open_run("linked", request, "hunt.ts", cx);
+    connect(&dir, cx);
+    for version in ["v1", "v2"] {
+        std::fs::create_dir_all(dir.join(version)).unwrap();
+        std::fs::write(dir.join(version).join("farm.ts"), FARM).unwrap();
+    }
+    let link = dir.join("current");
+    let farm = link.join("farm.ts");
+    std::os::unix::fs::symlink(dir.join("v1"), &link).unwrap();
+    cx.update(|_, cx| script_inputs::save(&farm, kills(5), cx));
+    choose(&manager, farm.clone(), cx);
+    cx.run_until_parked();
+    assert_eq!(
+        sent(&manager, cx),
+        Some(serde_json::to_value(farming("Frogzard", 5)).unwrap())
+    );
+
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(dir.join("v2"), &link).unwrap();
+    cx.update(|_, cx| script_inputs::save(&farm, kills(6), cx));
+    rewrite(&farm, FARM, cx);
+    type_kills("7", cx);
+    keys("cmd-enter", cx);
+    assert_eq!(started(cx), [(farm, Some(farming("Frogzard", 7)))]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1402,7 +1670,7 @@ fn scripts_that_share_a_name_and_folder_show_where_they_come_from(cx: &mut gpui:
 
 #[gpui::test]
 fn slash_goes_to_the_script_search(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_run("slash", RunRequest::All, "hunt.ts", cx);
+    let (manager, cx, dir) = open_run("slash", EVERYONE, "hunt.ts", cx);
     focus_on("accounts-list", cx);
     keys("/ d a i l y", cx);
     let query = manager.read_with(cx, |manager, cx| {
@@ -1673,8 +1941,8 @@ fn the_manager_says_who_refused_a_script_after_the_dialog_closes(cx: &mut gpui::
     assert_eq!(
         notice(&manager, cx).as_deref(),
         Some(
-            "Couldn't add the script to 1 queue. \
-             alt2: The tab can't do that now. Check the current script and queue."
+            "Couldn't add the script to the queue on alt2. \
+             The tab can't do that now. Check the current script and queue."
         )
     );
     std::fs::remove_dir_all(dir).unwrap();
@@ -1692,7 +1960,7 @@ fn a_script_chosen_while_another_is_queued_stays_open(cx: &mut gpui::TestAppCont
     assert!(is_open(&manager, cx) && can_press("run-queue", cx));
     assert_eq!(lit(cx), ["Daily quests"]);
     assert_eq!(picked(cx), ["alt2", "main"]);
-    assert!(notice(&manager, cx).unwrap().contains("alt2: "));
+    assert!(notice(&manager, cx).unwrap().contains(" on alt2. "));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1709,7 +1977,7 @@ fn accounts_chosen_while_a_script_is_queued_stay_chosen(cx: &mut gpui::TestAppCo
     cx.run_until_parked();
     assert!(is_open(&manager, cx) && can_press("run-queue", cx));
     assert_eq!(picked(cx), ["main"]);
-    assert!(notice(&manager, cx).unwrap().contains("alt2: "));
+    assert!(notice(&manager, cx).unwrap().contains(" on alt2. "));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1726,7 +1994,7 @@ fn an_account_that_fails_while_a_script_is_queued_still_says_why(cx: &mut gpui::
     });
     cx.run_until_parked();
     assert!(!is_open(&manager, cx));
-    assert!(notice(&manager, cx).unwrap().contains("alt2: "));
+    assert!(notice(&manager, cx).unwrap().contains("main and alt2. "));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1798,6 +2066,41 @@ fn a_skua_script_runs_with_the_inputs_on_screen(cx: &mut gpui::TestAppContext) {
         cx.run_until_parked();
         !started(cx).is_empty()
     });
+    assert_eq!(started(cx), [(legion, Some(sent))]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_skua_script_whose_inputs_stop_loading_waits_for_what_was_typed(cx: &mut gpui::TestAppContext) {
+    let Some(home) = skua_home() else {
+        return;
+    };
+    cx.executor().allow_parking();
+    let request = RunRequest::Account(id("alt7"));
+    let (_, cx, dir) = open_run("skua-stopped", request, "Legion.cs", cx);
+    connect(&dir, cx);
+    let legion = dir.join("Legion.cs");
+    compile(cx);
+    type_kills("7", cx);
+    std::fs::write(home.join("unread"), "").unwrap();
+    rewrite(&legion, "// changed", cx);
+    cx.executor().advance_clock(COMPILE_DELAY);
+    until(|| {
+        cx.run_until_parked();
+        text("footer-note", cx) == "Inputs haven't loaded"
+    });
+    assert!(!can_press("run-now", cx));
+    std::fs::remove_file(home.join("unread")).unwrap();
+    press("run-unread-retry", cx);
+    compile(cx);
+    press("run-now", cx);
+    until(|| {
+        cx.run_until_parked();
+        !started(cx).is_empty()
+    });
+    let mut sent = kills(7);
+    sent.insert("Boost".into(), true.into());
+    sent.insert("Mode".into(), "Solo".into());
     assert_eq!(started(cx), [(legion, Some(sent))]);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1902,14 +2205,14 @@ fn a_skua_script_that_needs_dotnet_can_be_read_again(cx: &mut gpui::TestAppConte
     compile(cx);
     assert_eq!(text("footer-note", cx), "Mira couldn't read this script");
     assert!(!can_press("run-now", cx));
-    let alert = shown("run-broken", cx).unwrap();
+    let alert = shown("run-unread", cx).unwrap();
     let steps = alert["description"].as_str().unwrap();
     assert!(
         steps.starts_with("Mira couldn't load .NET. Quit Mira, move"),
         "{steps}"
     );
     std::fs::remove_file(home.join("no-dotnet")).unwrap();
-    press("run-broken-retry", cx);
+    press("run-unread-retry", cx);
     compile(cx);
     assert!(can_press("run-now", cx));
     std::fs::remove_dir_all(dir).unwrap();
@@ -1917,7 +2220,7 @@ fn a_skua_script_that_needs_dotnet_can_be_read_again(cx: &mut gpui::TestAppConte
 
 #[gpui::test]
 fn the_script_list_is_rebuilt_only_when_it_would_change(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_run("listing", RunRequest::All, "hunt.ts", cx);
+    let (manager, cx, dir) = open_run("listing", EVERYONE, "hunt.ts", cx);
     let listing = |cx: &mut TestWindow| {
         manager.read_with(cx, |manager, cx| {
             manager.run.as_ref().unwrap().picker.listing(cx)

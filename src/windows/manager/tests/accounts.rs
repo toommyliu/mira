@@ -19,7 +19,7 @@ fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     let title = manager.update(cx, |manager, cx| {
         let targets = accounts(cx, &["main"]);
-        manager.stop(targets, cx);
+        manager.stop(targets, HashSet::new(), cx);
         match &manager.confirm.as_ref().unwrap().ask {
             Ask::Stop { prompt, .. } => prompt.title(cx),
             _ => panic!("stopping asks first"),
@@ -36,7 +36,7 @@ fn closing_a_running_account_asks_only_while_the_setting_is_on(cx: &mut gpui::Te
         manager.update(cx, |manager, cx| {
             manager.confirm = None;
             let targets = accounts(cx, &["alt2"]);
-            manager.close(targets, cx);
+            manager.close(targets, HashSet::new(), cx);
             manager
                 .confirm
                 .as_ref()
@@ -124,14 +124,13 @@ fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpu
         cx.run_until_parked();
         let tree = accessibility_tree(cx);
         let focusable = |node: &&serde_json::Value| {
-            node["aria"]["label"] == "Run script…"
+            node["aria"]["label"] == "Run…"
                 && node["aria"]["on_action"]
                     .as_array()
                     .is_some_and(|actions| actions.iter().any(|action| action == "Focus"))
         };
         let nodes = tree["nodes"].as_object().unwrap().values();
-        let header = 1;
-        nodes.filter(focusable).count() > header
+        nodes.filter(focusable).count() == 1
     };
     assert!(!run_focusable(cx));
     manager.update(cx, |manager, cx| {
@@ -140,7 +139,7 @@ fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpu
     });
     assert!(run_focusable(cx));
     manager.update(cx, |manager, cx| {
-        manager.run(manager.checked_accounts(cx), dir.join("hunt.ts"), cx);
+        manager.run(manager.picked(cx), dir.join("hunt.ts"), cx);
     });
     cx.run_until_parked();
     manager.read_with(cx, |manager, _| {
@@ -256,7 +255,7 @@ fn the_login_server_can_be_changed_while_redact_is_on(cx: &mut gpui::TestAppCont
     let focused = |cx: &mut gpui::VisualTestContext| {
         let tree = accessibility_tree(cx);
         let node = tree["gpui_focus"].as_str().unwrap_or_default();
-        tree["nodes"][node]["aria"]["label"] == "Login server"
+        tree["nodes"][node]["aria"]["label"] == "More"
     };
     let reached = (0..40).any(|_| {
         cx.update(|window, cx| window.focus_next(cx));
@@ -265,6 +264,7 @@ fn the_login_server_can_be_changed_while_redact_is_on(cx: &mut gpui::TestAppCont
     });
     assert!(reached, "{}", accessibility_tree(cx));
     press("enter", cx);
+    press("right", cx);
     press("down", cx);
     press("enter", cx);
     let server = cx.update(|_, cx| accounts(cx, &["alt8"]).remove(0).server);

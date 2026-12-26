@@ -471,19 +471,29 @@ impl Manager {
         self.pick_targets(picked, cx);
     }
 
-    pub(super) fn pick_ready(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn pick_free(&mut self, shown: &[AccountId], cx: &mut Context<Self>) {
         let presences = self.presences(cx);
         let Some(run) = &self.run else {
             return;
         };
-        let ready = run
-            .targets
-            .candidates(&presences, cx)
-            .into_iter()
-            .filter(|candidate| candidate.ready())
-            .map(|candidate| candidate.id)
-            .collect();
-        self.pick_targets(ready, cx);
+        let everyone = run.targets.candidates(&presences, cx);
+        let free = |among: &dyn Fn(&Candidate) -> bool| {
+            let ids = |takes: fn(&Candidate) -> bool| -> HashSet<AccountId> {
+                let taken = everyone.iter().filter(|each| among(each) && takes(each));
+                taken.map(|each| each.id.clone()).collect()
+            };
+            let ready = ids(|each| each.ready());
+            if ready.is_empty() {
+                ids(|each| !each.presence.opened())
+            } else {
+                ready
+            }
+        };
+        let mut picked = free(&|each| shown.contains(&each.id));
+        if picked.is_empty() {
+            picked = free(&|_| true);
+        }
+        self.pick_targets(picked, cx);
     }
 
     pub(super) fn offered(&self, cx: &App) -> Vec<AccountId> {

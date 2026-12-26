@@ -1,4 +1,5 @@
 use super::*;
+use crate::{fleet::servers::ServerDirectory, ruffle::net::Server, tabs::access::AccountCommand};
 
 #[gpui::test]
 fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui::TestAppContext) {
@@ -19,7 +20,7 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
     );
     manager.update(cx, |manager, cx| {
         manager.launch(Vec::new(), cx);
-        manager.stop_now(&[], cx);
+        manager.stop_now(Vec::new(), HashSet::new(), false, cx);
     });
     cx.run_until_parked();
     assert_eq!(notice(&manager, cx), Some(failed));
@@ -155,7 +156,7 @@ fn accounts_that_cannot_be_read_leave_no_way_to_make_a_setup(cx: &mut gpui::Test
     std::fs::write(&path, "{").unwrap();
     reload(cx);
     assert!(shows("Try again", cx) && shows("Show in Finder", cx));
-    assert!(!shows("New setup", cx) && !shows("Add to setup", cx));
+    assert!(!shows("New setup", cx) && !shows("Selected accounts", cx));
     cx.simulate_keystrokes("cmd-n");
     assert_eq!(notice(&manager, cx), None);
     assert!(manager.read_with(cx, |manager, _| manager.setup_form.is_none()));
@@ -163,7 +164,7 @@ fn accounts_that_cannot_be_read_leave_no_way_to_make_a_setup(cx: &mut gpui::Test
 
     std::fs::write(&path, saved).unwrap();
     reload(cx);
-    assert!(shows("New setup", cx) && shows("Add to setup", cx));
+    assert!(shows("New setup", cx) && shows("Selected accounts", cx));
     cx.simulate_keystrokes("cmd-n");
     assert!(manager.read_with(cx, |manager, _| manager.setup_form.as_ref().unwrap().open));
     std::fs::remove_dir_all(dir).unwrap();
@@ -276,12 +277,12 @@ fn dragging_a_box_selects_the_accounts_it_touches(cx: &mut gpui::TestAppContext)
     assert_eq!(checked(&manager, cx), ids(&[0, 1]));
     assert!(on_overview(cx), "letting go of a drag opened an account");
 
-    drag(at(4), at(5), gpui::Modifiers::command(), cx);
+    drag(at(4), at(5), none, cx);
     release(at(5), cx);
     assert_eq!(checked(&manager, cx), ids(&[0, 1, 4, 5]));
 
-    drag(at(8), at(7), none, cx);
-    assert_eq!(checked(&manager, cx), ids(&[7, 8]));
+    drag(at(5), at(3), none, cx);
+    assert_eq!(checked(&manager, cx), ids(&[0, 1]));
     cx.simulate_keystrokes("escape");
     assert_eq!(checked(&manager, cx), ids(&[0, 1, 4, 5]));
     cx.simulate_mouse_move(at(2), gpui::MouseButton::Left, none);
@@ -291,10 +292,12 @@ fn dragging_a_box_selects_the_accounts_it_touches(cx: &mut gpui::TestAppContext)
 
     let last = rows[9].1;
     let blank = gpui::point(last.center().x, last.bottom() + px(12.0));
-    drag(blank, blank, none, cx);
-    release(blank, cx);
-    assert!(checked(&manager, cx).is_empty());
+    drag(blank, at(8), none, cx);
+    release(at(8), cx);
+    assert_eq!(checked(&manager, cx), ids(&[0, 1, 4, 5, 8, 9]));
 
+    press("Clear", cx);
+    assert!(checked(&manager, cx).is_empty());
     drag(at(3), at(3) + gpui::point(px(1.0), px(1.0)), none, cx);
     release(at(3), cx);
     assert!(!on_overview(cx), "a click no longer opens an account");
@@ -302,9 +305,311 @@ fn dragging_a_box_selects_the_accounts_it_touches(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+fn a_row_opens_its_account_until_one_is_ticked(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_list("ticking", cx);
+    let rows = rows_down_the_page(cx);
+    let ids = |rows_wanted: &[usize]| rows_wanted.iter().map(|row| rows[*row].0.clone()).collect();
+    let click = |at: gpui::Point<gpui::Pixels>, keys, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_click(at, keys);
+        cx.run_until_parked();
+        checked(&manager, cx)
+    };
+    let (none, shift) = (gpui::Modifiers::none(), gpui::Modifiers::shift());
+    let row = |at: usize| rows[at].1.center();
+    let tick_box = |at: usize| rows[at].1.origin + gpui::point(px(12.0), px(12.0));
+
+    assert_eq!(click(tick_box(1), none, cx), ids(&[1]));
+    assert_eq!(click(row(4), shift, cx), ids(&[1, 2, 3, 4]));
+    assert_eq!(click(row(3), none, cx), ids(&[1, 2, 4]));
+    assert_eq!(click(tick_box(2), shift, cx), ids(&[1, 4]));
+    assert_eq!(click(row(1), none, cx), ids(&[4]));
+    assert_eq!(click(tick_box(4), none, cx), ids(&[]));
+    assert_eq!(click(row(5), gpui::Modifiers::command(), cx), ids(&[5]));
+
+    keystroke("escape", cx);
+    click(row(5), none, cx);
+    manager.read_with(cx, |manager, _| {
+        assert_eq!(manager.page.account(), Some(&rows[5].0));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_header_picks_everything_shown_or_nothing(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_list("pick-tools", cx);
+    let offers = |label: &str, cx: &mut gpui::VisualTestContext| {
+        let tree = accessibility_tree(cx).to_string();
+        tree.contains(&format!("\"{label}\""))
+    };
+    manager.update(cx, |manager, cx| {
+        manager.pick(id("alt8"), false, cx);
+        manager.set_filter(Some(Standing::Running), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(checked(&manager, cx), [id("alt8")].into());
+    assert!(cx.debug_bounds("selection-bar").is_none());
+
+    manager.update(cx, |manager, cx| manager.pick(id("main"), false, cx));
+    cx.run_until_parked();
+    assert!(!offers("Stop all", cx));
+    press("Select all", cx);
+    let shown = manager.read_with(cx, |manager, cx| manager.shown(cx).len());
+    assert_eq!(checked(&manager, cx).len(), shown);
+    assert!(!offers("Select all", cx));
+    press("Clear", cx);
+    assert!(checked(&manager, cx).is_empty() && offers("Stop all", cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn accounts_that_refuse_an_action_stay_ticked(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_list("refused", cx);
+    cx.update(|_, cx| {
+        let tabs = ["main", "alt1"].map(|username| {
+            let failed =
+                ScriptState::test("hunt.ts", ScriptPhase::Failed("Bank is full".into()), None);
+            let presence = online(username, "battleon", "Enter", Some(failed));
+            set_presence(id(username), presence.clone(), cx);
+            let mut tab = tab_for(username, &presence);
+            let mut script = (*tab.status.script).clone();
+            script.can_retry = true;
+            tab.status.script = Arc::new(script);
+            tab
+        });
+        fake_tab("main", tabs[0].id.number(), cx);
+        TabRegistry::supply_tabs(tabs.into(), cx);
+    });
+    manager.update(cx, |manager, cx| {
+        manager.checked = [id("main"), id("alt1"), id("alt4")].into();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    press("Restart", cx);
+    assert_eq!(checked(&manager, cx), [id("alt1")].into());
+    assert_eq!(
+        notice(&manager, cx).as_deref(),
+        Some(
+            "Couldn't restart the script on alt1. \
+             The tab can't do that now. Check the current script and queue."
+        )
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_question_about_a_run_that_changed_does_nothing(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_list("changed-run", cx);
+    let running = |script: &str| {
+        let shown = ScriptState::test(script, ScriptPhase::Running, Some(Instant::now()));
+        online("main", "battleon", "Enter", Some(shown))
+    };
+    let waiting = |script: &str| {
+        let shown = ScriptState::test(script, ScriptPhase::Queued, None);
+        Presence::Waiting(Waits::to_open(shown))
+    };
+    let answer =
+        |question: &str, asked: Presence, answered: Presence, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                set_presence(id("main"), asked, cx);
+                manager.update(cx, |manager, cx| {
+                    manager.checked = [id("main")].into();
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            press(question, cx);
+            cx.update(|_, cx| {
+                set_presence(id("main"), answered, cx);
+                record_sent(cx);
+            });
+            manager.update(cx, |manager, cx| manager.confirm(cx));
+            cx.run_until_parked();
+            for _ in 0..2 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+                cx.executor().advance_clock(Duration::from_secs(1));
+            }
+            let sent = cx.update(|_, cx| std::mem::take(&mut cx.global_mut::<Sent>().0));
+            (sent, notice(&manager, cx), checked(&manager, cx).len())
+        };
+    let changed = "The run changed. Check the latest status and try again.";
+    assert_eq!(
+        answer("Stop", running("hunt.ts"), running("gold.ts"), cx),
+        (
+            vec![],
+            Some(format!("Couldn't stop the script on main. {changed}")),
+            1
+        )
+    );
+    assert_eq!(
+        answer("Close", running("hunt.ts"), running("gold.ts"), cx),
+        (vec![], Some(format!("Couldn't close main. {changed}")), 1)
+    );
+    for (asked, answered) in [
+        (running("hunt.ts"), running("hunt.ts")),
+        (waiting("hunt.ts"), running("hunt.ts")),
+        (
+            running("hunt.ts"),
+            online("main", "battleon", "Enter", None),
+        ),
+    ] {
+        assert_eq!(
+            answer("Stop", asked, answered, cx),
+            (vec![("stop", id("main"))], None, 0)
+        );
+    }
+    let _coming = cx.update(|_, cx| PendingRuns::edit(cx).track_script(&id("main")));
+    assert_eq!(
+        answer("Stop", Presence::Closed(None), running("hunt.ts"), cx),
+        (vec![("stop", id("main"))], None, 0)
+    );
+    assert_eq!(
+        answer("Close", running("hunt.ts"), running("hunt.ts"), cx),
+        (vec![("close", id("main"))], None, 0)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[derive(Default)]
+struct Sent(Vec<(&'static str, AccountId)>);
+
+impl gpui::Global for Sent {}
+
+fn record_sent(cx: &mut gpui::App) {
+    cx.set_global(Sent::default());
+    TabRegistry::supply_account_commands(
+        |accounts, cx| {
+            let stopped = accounts.iter().map(|id| ("stop", id.clone()));
+            cx.global_mut::<Sent>().0.extend(stopped);
+        },
+        |targets, command, _, cx| {
+            assert!(matches!(command, AccountCommand::Close));
+            let closed = targets.iter().map(|target| ("close", target.account.id()));
+            cx.global_mut::<Sent>().0.extend(closed);
+            gpui::Task::ready(DispatchOutcome::Reached)
+        },
+        cx,
+    );
+}
+
+#[gpui::test]
+fn stopping_ticked_accounts_says_who_stays_logged_in_and_who_wont_open(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_list("stop-says", cx);
+    let running = |username: &str| {
+        let shown = ScriptState::test("hunt.ts", ScriptPhase::Running, Some(Instant::now()));
+        (
+            id(username),
+            online(username, "battleon", "Enter", Some(shown)),
+        )
+    };
+    let waiting = |username: &str| {
+        let shown = ScriptState::test("hunt.ts", ScriptPhase::Queued, None);
+        (id(username), Presence::Waiting(Waits::to_open(shown)))
+    };
+    for (presences, says) in [
+        (vec![waiting("main")], "1 account won't open."),
+        (
+            vec![running("main"), running("alt1")],
+            "main and alt1 stay logged in.",
+        ),
+        (
+            vec![running("main"), waiting("alt1")],
+            "main stays logged in. 1 account won't open.",
+        ),
+        (
+            ["main", "alt1", "alt2", "alt3"]
+                .map(running)
+                .into_iter()
+                .chain(["alt4", "alt5"].map(waiting))
+                .collect(),
+            "The accounts stay logged in. 2 accounts won't open.",
+        ),
+    ] {
+        cx.update(|_, cx| supply(presences.into_iter().collect(), cx));
+        let description = manager.update(cx, |manager, cx| {
+            let everyone = AccountsStore::read(cx).accounts().to_vec();
+            manager.stop(everyone, HashSet::new(), cx);
+            match &manager.confirm.as_ref().unwrap().ask {
+                Ask::Stop { prompt, .. } => prompt.description(cx),
+                _ => panic!("stopping asks first"),
+            }
+        });
+        assert_eq!(description, says);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_start_shortcut_waits_until_nothing_is_ticked(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_list("start-ticked", cx);
+    manager.update(cx, |manager, cx| {
+        manager.page = page_of(Some("Daily"), cx);
+        manager.checked = [id("main")].into();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let asks = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        manager.read_with(cx, |manager, _| {
+            let ask = manager.confirm.as_ref().map(|confirm| &confirm.ask);
+            matches!(ask, Some(Ask::Start { .. }))
+        })
+    };
+    assert!(!asks(cx));
+    press("Clear", cx);
+    assert!(asks(cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_server_change_reaches_every_ticked_account(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_list("move-servers", cx);
+    cx.update(|_, cx| {
+        let servers = ["Artix", "Galanoth", "Yorumi"].map(|name| Server::sample(name, 1, 2000, 40));
+        cx.set_global(ServerDirectory::sample(servers.into()));
+        let tabs = ["main", "alt1", "alt2"].map(|username| {
+            let presence = online(username, "battleon", "Enter", None);
+            set_presence(id(username), presence.clone(), cx);
+            let mut tab = tab_for(username, &presence);
+            let server = if username == "alt2" {
+                "Galanoth"
+            } else {
+                "Artix"
+            };
+            tab.status.place.as_mut().unwrap().server = Some(server.into());
+            tab
+        });
+        fake_tab("main", tabs[0].id.number(), cx);
+        TabRegistry::supply_tabs(tabs.into(), cx);
+    });
+    manager.update(cx, |manager, cx| {
+        manager.checked = [id("main"), id("alt1"), id("alt2")].into();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    press("Server…", cx);
+    let tree = accessibility_tree(cx).to_string();
+    for says in ["Change server on 3 accounts", "2 here", "1 here"] {
+        assert!(tree.contains(says), "{says}");
+    }
+    press("Galanoth", cx);
+    let sent = cx.update(|_, cx| std::mem::take(&mut cx.global_mut::<FakeTab>().commands));
+    assert!(matches!(&sent[..], [TabCommand::SelectServer(server)] if server == "Galanoth"));
+    assert_eq!(checked(&manager, cx), [id("alt1")].into());
+    assert_eq!(
+        notice(&manager, cx).as_deref(),
+        Some("Couldn't change server on alt1. This tab closed. Open the account again.")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn pressing_the_selection_bar_keeps_the_selection(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_list("bar", cx);
-    manager.update(cx, |manager, cx| manager.toggle(id("alt8"), cx));
+    manager.update(cx, |manager, cx| manager.pick(id("alt8"), false, cx));
     cx.run_until_parked();
     let bar = cx.debug_bounds("selection-bar").unwrap();
     let count = gpui::point(bar.left() + px(20.0), bar.center().y);
@@ -323,10 +628,13 @@ fn closing_the_selection_leaves_out_accounts_that_are_closed_or_filtered_out(
         cx.notify();
     });
     cx.run_until_parked();
-    press("Close tab", cx);
+    press("Close", cx);
     let closing = manager.read_with(cx, |manager, _| {
         match &manager.confirm.as_ref().unwrap().ask {
-            Ask::Close { targets, .. } => targets.iter().map(Account::id).collect::<Vec<_>>(),
+            Ask::Close { targets, .. } => targets
+                .iter()
+                .map(|seen| seen.account.id())
+                .collect::<Vec<_>>(),
             _ => panic!("the wrong question"),
         }
     });
@@ -339,7 +647,11 @@ fn closing_the_selection_leaves_out_accounts_that_are_closed_or_filtered_out(
     });
     cx.update(|_, cx| set_presence(id("main"), online("main", "battleon", "Enter", None), cx));
     cx.run_until_parked();
-    assert_eq!(checked(&manager, cx), [id("alt2")].into());
+    let picked = manager.read_with(cx, |manager, cx| manager.picked(cx));
+    assert_eq!(
+        picked.iter().map(Account::id).collect::<Vec<_>>(),
+        [id("alt2")]
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -375,24 +687,24 @@ fn shift_click_reaches_from_the_last_account_still_listed(cx: &mut gpui::TestApp
         panic!("too few accounts need you");
     };
     manager.update(cx, |manager, cx| {
-        manager.select_through(first.clone(), cx);
-        manager.select_through(last.clone(), cx);
+        manager.pick(first.clone(), true, cx);
+        manager.pick(last.clone(), true, cx);
     });
     assert_eq!(checked(&manager, cx), blocked.into_iter().collect());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
-fn the_fleet_buttons_show_only_when_they_would_do_something(cx: &mut gpui::TestAppContext) {
+fn stop_all_shows_only_while_a_script_can_stop(cx: &mut gpui::TestAppContext) {
     let (_, cx, dir) = open_list("fleet-buttons", cx);
     let shown = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
         let tree = accessibility_tree(cx).to_string();
-        ["Launch all", "Stop all"].map(|label| tree.contains(&format!("\"{label}\"")))
+        tree.contains("\"Stop all\"")
     };
-    assert_eq!(shown(cx), [true, true]);
+    assert!(shown(cx));
     cx.update(|_, cx| supply(HashMap::new(), cx));
-    assert_eq!(shown(cx), [true, false]);
+    assert!(!shown(cx));
     cx.update(|_, cx| {
         let idle = ROSTER.map(|(name, ..)| {
             let username = name.replace(' ', "");
@@ -401,7 +713,7 @@ fn the_fleet_buttons_show_only_when_they_would_do_something(cx: &mut gpui::TestA
         });
         supply(HashMap::from(idle), cx);
     });
-    assert_eq!(shown(cx), [false, false]);
+    assert!(!shown(cx));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

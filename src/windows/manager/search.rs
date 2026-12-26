@@ -44,13 +44,13 @@ pub(super) fn bind_keys(cx: &mut App) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    Accounts,
     Setups,
+    Accounts,
     Actions,
 }
 
 impl Kind {
-    const ALL: [Self; 3] = [Self::Accounts, Self::Setups, Self::Actions];
+    const ALL: [Self; 3] = [Self::Setups, Self::Accounts, Self::Actions];
 
     fn label(self) -> &'static str {
         match self {
@@ -130,15 +130,6 @@ impl Search {
                     .collect(),
             },
             Section {
-                kind: Kind::Accounts,
-                urgent: false,
-                total: rest.len(),
-                found: rest
-                    .into_iter()
-                    .filter_map(|account| find_account(account, fleet, query, false, now, cx))
-                    .collect(),
-            },
-            Section {
                 kind: Kind::Setups,
                 urgent: false,
                 total: fleet.setups.len(),
@@ -146,6 +137,15 @@ impl Search {
                     .setups
                     .iter()
                     .filter_map(|view| find_setup(view, query, cx))
+                    .collect(),
+            },
+            Section {
+                kind: Kind::Accounts,
+                urgent: false,
+                total: rest.len(),
+                found: rest
+                    .into_iter()
+                    .filter_map(|account| find_account(account, fleet, query, false, now, cx))
                     .collect(),
             },
             Section {
@@ -215,7 +215,7 @@ impl Search {
 
 const ACTIONS: [(Choice, &str); 4] = [
     (Choice::NewSetup, "New setup"),
-    (Choice::Run, "Run script…"),
+    (Choice::Run, "Run…"),
     (Choice::LaunchAll, "Launch all"),
     (Choice::AddAccount, "Add account"),
 ];
@@ -354,7 +354,7 @@ impl Manager {
             Choice::Account(id) => self.open_page(id, cx),
             Choice::Setup(id) => self.open_scope(Scope::Setup(id), cx),
             Choice::NewSetup => self.new_setup(Vec::new(), Vec::new(), window, cx),
-            Choice::Run => self.open_run(RunRequest::All, window, cx),
+            Choice::Run => self.open_run(RunRequest::All { shown: Vec::new() }, window, cx),
             Choice::LaunchAll => {
                 let fleet = self.fleet.read(cx).snapshot().clone();
                 let accounts = AccountsStore::read(cx).accounts();

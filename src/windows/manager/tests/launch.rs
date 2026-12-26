@@ -147,7 +147,7 @@ fn closing_an_account_during_input_checks_cancels_only_its_manual_run(
     manager.update(cx, |manager, cx| {
         assert!(manager.presences(cx)[&id("main")].live().is_some());
         manager.run(accounts(cx, &["main", "alt2"]), hunt.clone(), cx);
-        manager.close(accounts(cx, &["main"]), cx);
+        manager.close(accounts(cx, &["main"]), HashSet::new(), cx);
     });
     cx.run_until_parked();
     assert!(cx.update(|_, cx| Client::holding(&id("main"), cx).is_none()));
@@ -1062,9 +1062,14 @@ fn asked_to_stop(
         manager.stop_setup(cx);
         match manager.confirm.as_ref().filter(|confirm| confirm.open) {
             Some(super::super::Confirming {
-                ask: Ask::Stop { targets, prompt },
+                ask: Ask::Stop {
+                    targets, prompt, ..
+                },
                 ..
-            }) => Some((targets.clone(), prompt.description(cx))),
+            }) => Some((
+                targets.iter().map(|seen| seen.account.id()).collect(),
+                prompt.description(cx),
+            )),
             _ => None,
         }
     })

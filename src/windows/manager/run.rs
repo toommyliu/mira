@@ -22,7 +22,7 @@ use mira_ui::{
 use uuid::Uuid;
 
 use super::{
-    Manager, Noted, Notice, RunPlan, Scope, Topic, blocker, dotnet_refusal,
+    Manager, Noted, Notice, RunPlan, Says, Scope, Topic, blocker, dotnet_refusal,
     overview::small,
     picker::{About, Picker, tag},
     plural,
@@ -61,9 +61,10 @@ const FOOTER_LINES: usize = 3;
 const LOADING_DELAY: Duration = Duration::from_millis(300);
 pub(super) const COMPILE_DELAY: Duration = Duration::from_millis(120);
 const SCRIPT_UNREAD: &str = "Mira couldn't read this script";
+const INPUTS_UNREAD: &str = "Inputs haven't loaded";
 
 pub(super) enum RunRequest {
-    All,
+    All { shown: Vec<AccountId> },
     Accounts(Vec<AccountId>),
     Account(AccountId),
 }
@@ -95,9 +96,14 @@ enum Read {
 
 struct Fields {
     form: Entity<InputsForm>,
-    start: Vec<FieldDraft>,
-    replaced: bool,
+    start: Start,
     _edits: Subscription,
+}
+
+struct Start {
+    values: Values,
+    drafts: Vec<FieldDraft>,
+    replaced: bool,
 }
 
 enum Supply {
@@ -155,64 +161,78 @@ pub(super) fn fitting(definition: &Definition, sources: &[&Values]) -> Values {
         .collect()
 }
 
+impl Start {
+    fn of(definition: &Definition, values: Values) -> Self {
+        Self {
+            drafts: script_form::drafts(definition, &fitting(definition, &[&values])),
+            replaced: definition.fields().iter().any(|field| {
+                let value = values.get(&field.key);
+                value.is_some_and(|value| field.check(value).is_err())
+            }),
+            values,
+        }
+    }
+}
+
 impl Fields {
     fn new(
         script: &Path,
         definition: Definition,
-        stored: &Values,
+        stored: Values,
         last: Option<Self>,
         cx: &mut Context<Manager>,
     ) -> Self {
-        let start = script_form::drafts(&definition, &fitting(&definition, &[stored]));
-        let replaced = definition.fields().iter().any(|field| {
-            let value = stored.get(&field.key);
-            value.is_some_and(|value| field.check(value).is_err())
-        });
         let mut typed = Values::new();
         if let Some(last) = last {
-            if last.form.read(cx).definition() == Some(&definition)
-                && (last.edited(cx) || last.start == start)
-            {
-                return Self {
-                    start,
-                    replaced,
-                    ..last
-                };
+            let form = last.form.read(cx);
+            if form.current() && form.definition() == Some(&definition) {
+                return last.follow(stored, cx);
             }
-            typed = last.form.read(cx).changed_from(&last.start);
+            typed = fitting(&definition, &[&form.touched_values()]);
         }
-        let values = fitting(&definition, &[&typed, stored]);
+        let start = Start::of(&definition, stored);
+        let values = fitting(&definition, &[&typed, &start.values]);
         let file = ScriptFile::new(script, None);
         let read = Ok(Declared {
             meta: Meta::default(),
             inputs: Ok(Some(definition)),
         });
         let form = cx.new(|cx| {
-            InputsForm::queued(Some(file), &values, read, None, cx).errors_after_a_visit(cx)
+            let form = InputsForm::queued(Some(file), &values, read, None, cx);
+            let mut form = form.errors_after_a_visit(cx);
+            form.touch(|field| typed.contains_key(&field.key));
+            form
         });
         Self {
             _edits: cx.observe(&form, |this, _, cx| this.settle_inputs(cx)),
             form,
             start,
-            replaced,
         }
     }
 
-    fn follow(self, script: &Path, stored: &Values, cx: &mut Context<Manager>) -> Self {
-        match self.form.read(cx).definition().cloned() {
-            Some(definition) => Self::new(script, definition, stored, Some(self), cx),
-            None => self,
+    fn follow(mut self, stored: Values, cx: &mut Context<Manager>) -> Self {
+        self.start_from(stored, cx);
+        let start = &self.start.drafts;
+        self.form.update(cx, |form, cx| form.refill(start, cx));
+        self
+    }
+
+    fn start_from(&mut self, stored: Values, cx: &App) {
+        if let Some(definition) = self.form.read(cx).definition() {
+            self.start = Start::of(definition, stored);
         }
     }
 
     fn edited(&self, cx: &App) -> bool {
-        self.form.read(cx).drafts() != self.start
+        self.form.read(cx).drafts() != self.start.drafts
     }
 
-    fn supply(&self, cx: &App) -> Supply {
+    fn supply(&self, preset_gone: bool, cx: &App) -> Supply {
         let form = self.form.read(cx);
         match form.edited() {
-            Some(values) if self.replaced || self.edited(cx) => Supply::Edited(values),
+            Some(values) if preset_gone || self.start.replaced || self.edited(cx) => {
+                Supply::Edited(values)
+            }
             Some(values) => Supply::Stored(Some(values)),
             None => {
                 Supply::Blocked(blocker::problem(form).unwrap_or_else(|| "Choose inputs".into()))
@@ -234,9 +254,14 @@ impl Chosen {
         }
     }
 
+    fn preset(&self) -> Option<Uuid> {
+        self.preset
+            .filter(|_| !matches!(self.read, Read::Ready(None)))
+    }
+
     fn stored(&self, cx: &App) -> Option<Values> {
         let inputs = script_inputs::for_launch(&self.script, cx)?;
-        Some(match self.preset {
+        Some(match self.preset() {
             Some(id) => inputs.preset(id)?.values.clone(),
             None => inputs.current.clone(),
         })
@@ -247,26 +272,53 @@ impl Chosen {
     }
 
     fn preset_gone(&self, cx: &App) -> bool {
-        self.preset
+        self.preset()
             .is_some_and(|id| self.presets(cx).iter().all(|preset| preset.id != id))
+    }
+
+    fn fields(&self) -> Option<&Fields> {
+        match &self.read {
+            Read::Ready(Some(fields)) => Some(fields),
+            _ => self.kept.as_ref(),
+        }
+    }
+
+    fn fields_mut(&mut self) -> Option<&mut Fields> {
+        match &mut self.read {
+            Read::Ready(Some(fields)) => Some(fields),
+            _ => self.kept.as_mut(),
+        }
+    }
+
+    fn touched(&self, cx: &App) -> bool {
+        self.fields()
+            .is_some_and(|fields| fields.form.read(cx).touched())
+    }
+
+    fn preset_lost(&self, cx: &App) -> bool {
+        let holds_values = matches!(self.read, Read::Ready(Some(_))) && self.touched(cx);
+        self.preset_gone(cx) && !holds_values
     }
 
     fn supplied(&self, cx: &App) -> Supply {
         match &self.read {
             Read::Broken(_) => Supply::Blocked(SCRIPT_UNREAD.into()),
             Read::Unreadable => Supply::Blocked("Mira can't open your saved script inputs".into()),
-            _ if self.preset_gone(cx) => Supply::Blocked("Choose another preset".into()),
+            _ if self.preset_lost(cx) => Supply::Blocked("Choose another preset".into()),
             Read::Pending if packages::is_skua_script(&self.script) => {
-                Supply::Blocked("Inputs haven't loaded".into())
+                Supply::Blocked(INPUTS_UNREAD.into())
+            }
+            Read::Pending | Read::Unread if self.touched(cx) => {
+                Supply::Blocked(INPUTS_UNREAD.into())
             }
             Read::Pending => Supply::Stored(None),
             Read::Ready(None) | Read::Unread => Supply::Stored(self.stored(cx)),
-            Read::Ready(Some(fields)) => fields.supply(cx),
+            Read::Ready(Some(fields)) => fields.supply(self.preset_gone(cx), cx),
         }
     }
 
     fn order(&self) -> Option<RunInputs> {
-        match (&self.supply, self.preset) {
+        match (&self.supply, self.preset()) {
             (Supply::Blocked(_), _) => None,
             (Supply::Edited(values), _) => Some(RunInputs::Overrides(values.clone())),
             (Supply::Stored(_), Some(id)) => Some(RunInputs::Preset(id)),
@@ -317,7 +369,7 @@ impl RunDialog {
         let chosen = self.chosen()?;
         Some(Queued {
             script: chosen.script.clone(),
-            preset: chosen.preset,
+            preset: chosen.preset(),
             inputs: chosen.order()?,
             picked: match &self.targets {
                 Targets::One(_) => None,
@@ -351,9 +403,11 @@ impl RunDialog {
             .into_iter()
             .flat_map(|chosen| picked.iter().map(|candidate| effect(chosen, candidate)))
             .collect();
+        let listing = self.picker.listing(cx);
         let reason = match self.chosen().map(|chosen| &chosen.supply) {
             None => Some("Choose a script".into()),
-            Some(_) if self.picker.listing(cx).finds_nothing() => Some("No scripts match".into()),
+            Some(_) if listing.finds_nothing() => Some("No scripts match".into()),
+            Some(_) if !listing.keeps(self.script()) => Some("Choose a script".into()),
             Some(_) if picked.is_empty() => {
                 Some(self.targets.missing(AccountsStore::read(cx)).to_owned())
             }
@@ -414,11 +468,14 @@ impl RunDialog {
 
 impl Manager {
     pub(super) fn open_run(&mut self, request: RunRequest, _: &mut Window, cx: &mut Context<Self>) {
-        let everyone = matches!(request, RunRequest::All);
+        let mut seen = None;
         let targets = match request {
             RunRequest::Account(id) => Targets::One(id),
             RunRequest::Accounts(given) => Targets::Many(Picks::new(self.page.scope(), given, cx)),
-            RunRequest::All => Targets::Many(Picks::new(Scope::All, Vec::new(), cx)),
+            RunRequest::All { shown } => {
+                seen = Some(shown);
+                Targets::Many(Picks::new(Scope::All, Vec::new(), cx))
+            }
         };
         self.run = Some(RunDialog {
             open: true,
@@ -435,8 +492,8 @@ impl Manager {
             ],
         });
         drop(ScriptCatalog::ensure_fresh(cx));
-        if everyone {
-            self.pick_ready(cx);
+        if let Some(seen) = seen {
+            self.pick_free(&seen, cx);
         }
         self.sync_script(cx);
     }
@@ -463,19 +520,20 @@ impl Manager {
         match &run.choice {
             Choice::Nothing => {}
             Choice::Waiting => {
-                let listing = run.picker.listing(cx);
-                match listing.first() {
-                    Some(script) => self.choose_script(script.to_owned(), cx),
-                    None => self.set_choice(Choice::Nothing),
+                if let Some(script) = run.picker.listing(cx).first() {
+                    self.choose_script(script.to_owned(), cx);
                 }
             }
             Choice::Script(chosen) => {
                 match About::of(&chosen.script, &run.picker.listing(cx), cx) {
                     Some(about) => {
+                        let touched = chosen.touched(cx);
                         if let Some(chosen) = self.run.as_mut().and_then(RunDialog::chosen_mut) {
                             chosen.about = about;
                         }
-                        self.choose_a_match(cx);
+                        if !touched {
+                            self.choose_a_match(cx);
+                        }
                         self.read_script_inputs(cx);
                     }
                     None => self.set_choice(Choice::Nothing),
@@ -528,7 +586,7 @@ impl Manager {
         self.choose_script(script, cx);
     }
 
-    fn read_broken_script_again(&mut self, cx: &mut Context<Self>) {
+    fn read_script_again(&mut self, cx: &mut Context<Self>) {
         if let Some(chosen) = self.run.as_mut().and_then(RunDialog::chosen_mut) {
             chosen.start_over();
         }
@@ -551,9 +609,7 @@ impl Manager {
         }
         if let Some(stored) = chosen.stored(cx) {
             chosen.read = match std::mem::replace(&mut chosen.read, Read::Pending) {
-                Read::Ready(Some(fields)) => {
-                    Read::Ready(Some(fields.follow(&chosen.script, &stored, cx)))
-                }
+                Read::Ready(Some(fields)) => Read::Ready(Some(fields.follow(stored, cx))),
                 read => read,
             };
         }
@@ -603,19 +659,15 @@ impl Manager {
                 definition: Some(definition),
                 ..
             } if !definition.fields().is_empty() => {
-                let stored = chosen.stored(cx).unwrap_or_default();
-                Read::Ready(Some(Fields::new(
-                    &chosen.script,
-                    definition,
-                    &stored,
-                    chosen.kept.take(),
-                    cx,
-                )))
+                let last = chosen.kept.take();
+                let stored = chosen
+                    .stored(cx)
+                    .or_else(|| last.as_ref().map(|last| last.start.values.clone()))
+                    .unwrap_or_default();
+                let fields = Fields::new(&chosen.script, definition, stored, last, cx);
+                Read::Ready(Some(fields))
             }
-            ScriptInputsSnapshot::Read { .. } => {
-                chosen.preset = None;
-                Read::Ready(None)
-            }
+            ScriptInputsSnapshot::Read { .. } => Read::Ready(None),
             ScriptInputsSnapshot::Broken(message) => Read::Broken(message.into()),
             ScriptInputsSnapshot::DotnetUnavailable(failure) => {
                 Read::Broken(dotnet_refusal(failure))
@@ -636,13 +688,21 @@ impl Manager {
         let Some(chosen) = self.run.as_mut().and_then(RunDialog::chosen_mut) else {
             return;
         };
+        let keeps_values = preset.is_none() && chosen.preset_gone(cx) && chosen.touched(cx);
         chosen.preset = preset;
+        let stored = chosen.stored(cx).unwrap_or_default();
+        if keeps_values {
+            if let Some(fields) = chosen.fields_mut() {
+                fields.start_from(stored, cx);
+                fields.form.update(cx, |form, _| form.touch(|_| true));
+            }
+            return self.settle_inputs(cx);
+        }
         chosen.kept = None;
         if let Read::Ready(Some(fields)) = &chosen.read
             && let Some(definition) = fields.form.read(cx).definition().cloned()
         {
-            let stored = chosen.stored(cx).unwrap_or_default();
-            let fields = Fields::new(&chosen.script, definition, &stored, None, cx);
+            let fields = Fields::new(&chosen.script, definition, stored, None, cx);
             chosen.read = Read::Ready(Some(fields));
         }
         self.settle_inputs(cx);
@@ -682,7 +742,9 @@ impl Manager {
         let script = chosen.script.clone();
         let values = match &chosen.supply {
             Supply::Edited(values) => Some(values.clone()),
-            Supply::Stored(_) | Supply::Blocked(_) => chosen.preset.and_then(|_| chosen.stored(cx)),
+            Supply::Stored(_) | Supply::Blocked(_) => {
+                chosen.preset().and_then(|_| chosen.stored(cx))
+            }
         };
         self.close_run(cx);
         self.run_with(targets, script, values, Some(noted), cx);
@@ -769,15 +831,16 @@ impl Manager {
             }
             return;
         }
-        let queues = plural(failures.len(), "queue");
-        let refused = failures
+        let accounts = failures
             .into_iter()
             .map(|(account, refused)| (account, refusal(&refused)))
             .collect();
         self.notice = Some(Notice {
             topic: Topic::Actions,
-            text: format!("Couldn't add the script to {queues}.").into(),
-            refused,
+            says: Says::Refused {
+                doing: "add the script to the queue on",
+                accounts,
+            },
         });
     }
 
@@ -931,6 +994,17 @@ pub(super) fn footer_note(
         .child(StyledText::new(text).with_highlights([(0..failed.len(), red)]))
 }
 
+fn unread_alert(title: &'static str, body: SharedString, cx: &mut Context<Manager>) -> AnyElement {
+    Alert::new("run-unread", Tone::Danger, title)
+        .body(body)
+        .action(
+            Button::new("run-unread-retry", "Try again")
+                .size(Size::Small)
+                .on_click(cx.listener(|this, _, _, cx| this.read_script_again(cx))),
+        )
+        .into_any_element()
+}
+
 fn inputs_note(theme: &Theme, text: &'static str) -> AnyElement {
     quiet(theme, text)
         .id("run-inputs-note")
@@ -1074,23 +1148,17 @@ fn preset_menu(
 fn inputs_detail(theme: &Theme, chosen: &Chosen, cx: &mut Context<Manager>) -> Vec<AnyElement> {
     let fields = match &chosen.read {
         Read::Broken(message) => {
-            return vec![
-                Alert::new("run-broken", Tone::Danger, SCRIPT_UNREAD)
-                    .body(message.clone())
-                    .action(
-                        Button::new("run-broken-retry", "Try again")
-                            .size(Size::Small)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.read_broken_script_again(cx)),
-                            ),
-                    )
-                    .into_any_element(),
-            ];
+            return vec![unread_alert(SCRIPT_UNREAD, message.clone(), cx)];
         }
         Read::Unreadable => {
             let script = &chosen.script;
             let alert = inputs_form::unreadable_alert(script.clone(), script, cx);
             return vec![alert.into_any_element()];
+        }
+        Read::Unread if chosen.touched(cx) => {
+            let title = "Mira couldn't read this script's inputs";
+            let body = "Try again to run it with what you typed.".into();
+            return vec![unread_alert(title, body, cx)];
         }
         Read::Unread => {
             let text = "Mira couldn't read this script's inputs, so it runs with its saved ones.";
@@ -1105,7 +1173,7 @@ fn inputs_detail(theme: &Theme, chosen: &Chosen, cx: &mut Context<Manager>) -> V
             ];
         }
         Read::Pending => return Vec::new(),
-        Read::Ready(Some(_)) if chosen.preset_gone(cx) => return Vec::new(),
+        Read::Ready(Some(_)) if chosen.preset_lost(cx) => return Vec::new(),
         Read::Ready(Some(fields)) => fields,
     };
     inputs_form::elements(&fields.form, theme, cx)

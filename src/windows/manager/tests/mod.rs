@@ -12,7 +12,7 @@ mod setup_menu;
 mod snapshots;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -22,7 +22,8 @@ use gpui::{AppContext as _, Context, Task, Window, px, size};
 use reqwest::header::HeaderValue;
 
 use super::{
-    Ask, INPUTS_UNREADABLE, Manager, Page, ScheduleForm, Scope, Topic, UNAVAILABLE, games, schedule,
+    Ask, INPUTS_UNREADABLE, Manager, Page, Says, ScheduleForm, Scope, Topic, UNAVAILABLE, games,
+    schedule,
 };
 use crate::{
     accounts::{
@@ -387,6 +388,7 @@ case "$script" in
     Nulgath.cs) options='"fields":[],"unread":"Inventory unavailable"' ;;
     *) options='"fields":[]' ;;
 esac
+[ -e "$MIRA_SKUA_DIR/unread" ] && options='"fields":[],"unread":"Inventory unavailable"'
 echo "{\"ok\":{\"assembly\":\"Script.dll\",\"class\":\"Script\",\"options\":{$options}}}" | /usr/bin/tr -d '\n'
 "#;
 
