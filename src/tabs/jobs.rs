@@ -441,22 +441,14 @@ enum StopReason {
 }
 
 impl StopReason {
-    fn then(self, later: StopReason) -> StopReason {
+    fn update(&mut self, later: Self) {
         match (self, later) {
-            (_, later @ StopReason::Replaced { .. }) => later,
-            (StopReason::Replaced { by, .. }, StopReason::User | StopReason::CharacterChanged) => {
-                StopReason::Replaced {
-                    by,
-                    start: OnLoad::Idle,
-                }
+            (first, later @ Self::Replaced { .. }) => *first = later,
+            (Self::Replaced { start, .. }, Self::User | Self::CharacterChanged) => {
+                *start = OnLoad::Idle
             }
-            (
-                first @ (StopReason::Replaced { .. }
-                | StopReason::User
-                | StopReason::CharacterChanged),
-                _,
-            ) => first,
-            (_, later) => later,
+            (Self::Replaced { .. } | Self::User | Self::CharacterChanged, _) => {}
+            (first, later) => *first = later,
         }
     }
 
@@ -1568,6 +1560,10 @@ impl<R> Jobs<R> {
     }
 
     fn stop(&mut self, why: StopReason, tab: &Tab, effects: &mut Vec<Effect>) {
+        if let Some(JobState::Stopping { why: first, .. }) = &mut self.current {
+            first.update(why);
+            return;
+        }
         match self.current.take() {
             Some(JobState::Running {
                 job,
@@ -1582,21 +1578,6 @@ impl<R> Jobs<R> {
                     run,
                     since,
                     why,
-                });
-            }
-            Some(JobState::Stopping {
-                job,
-                character,
-                run,
-                since,
-                why: first,
-            }) => {
-                self.current = Some(JobState::Stopping {
-                    job,
-                    character,
-                    run,
-                    since,
-                    why: first.then(why),
                 });
             }
             current => {
@@ -1739,60 +1720,44 @@ impl<R> Jobs<R> {
     }
 
     fn offline(&mut self, lost: bool, tab: &Tab, effects: &mut Vec<Effect>) {
-        let lost = self.owner.clone().filter(|_| lost);
-        match (self.current.take(), lost) {
-            (
-                Some(JobState::Held {
-                    job,
-                    character,
-                    until: ResumeCondition::Dropped,
-                    since,
-                }),
-                _,
-            ) => {
-                self.current = Some(JobState::Held {
-                    job,
-                    character,
-                    until: ResumeCondition::Online,
-                    since,
-                });
-            }
-            (
-                Some(JobState::Running {
-                    job,
-                    character,
-                    run,
-                    since,
-                }),
-                Some(owner),
-            ) => {
+        if let Some(JobState::Held { until, .. }) = &mut self.current {
+            *until = ResumeCondition::Online;
+            return;
+        }
+        let Some(owner) = self.owner.as_ref().filter(|_| lost) else {
+            return;
+        };
+        match self.current.take() {
+            Some(JobState::Running {
+                job,
+                character,
+                run,
+                since,
+            }) => {
                 effects.push(Effect::Stop);
                 self.current = Some(JobState::Stopping {
                     job,
-                    character: Some(character.unwrap_or(owner)),
+                    character: Some(character.unwrap_or_else(|| owner.clone())),
                     run,
                     since,
                     why: StopReason::ConnectionLost,
                 });
             }
-            (
-                Some(JobState::Starting {
-                    job,
-                    character,
-                    step: StartStep::Retreating { .. },
-                    ..
-                }),
-                Some(owner),
-            ) => {
+            Some(JobState::Starting {
+                job,
+                character,
+                step: StartStep::Retreating { .. },
+                ..
+            }) => {
                 effects.push(Effect::Log(job.script.clone(), RunEvent::Interrupted));
                 self.current = Some(JobState::Held {
                     job,
-                    character: character.unwrap_or(owner),
+                    character: character.unwrap_or_else(|| owner.clone()),
                     until: ResumeCondition::Online,
                     since: tab.now,
                 });
             }
-            (current, _) => self.current = current,
+            current => self.current = current,
         }
     }
 
@@ -1951,15 +1916,8 @@ impl<R> Jobs<R> {
     }
 
     fn listed(&self) -> Option<&Job> {
-        match &self.current {
-            Some(
-                JobState::Starting { job, .. }
-                | JobState::Running { job, .. }
-                | JobState::Stopping { job, .. }
-                | JobState::Held { job, .. },
-            ) if job.listed() => Some(job),
-            _ => None,
-        }
+        let job = self.current.as_ref()?.job()?;
+        (self.busy() && job.listed()).then_some(job)
     }
 }
 
