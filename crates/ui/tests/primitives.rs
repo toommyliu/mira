@@ -14,6 +14,19 @@ use mira_ui::{
     },
 };
 
+fn focused_view<V: Render + 'static>(
+    cx: &mut TestAppContext,
+    build: impl FnOnce(FocusHandle) -> V,
+) -> (Entity<V>, &mut VisualTestContext) {
+    cx.update(mira_ui::init);
+    cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        build(focus)
+    })
+}
+
 struct Rooms {
     focus: FocusHandle,
     selected: Option<usize>,
@@ -28,34 +41,26 @@ impl Render for Rooms {
             "Swordhaven",
             "Safiria",
             "Swordhaven (EU)",
-        ]
-        .map(SharedString::from);
+        ];
         let picked = self.picked.clone();
         div()
             .key_context(FOCUS_SCOPE)
             .track_focus(&self.focus)
             .size_full()
             .child(
-                Select::new("room", "Room", options.to_vec(), self.selected)
+                Select::new("room", "Room", options, self.selected)
                     .on_select(move |index, _, _| picked.set(Some(index))),
             )
     }
 }
 
 fn rooms(selected: Option<usize>, keys: &'static str, cx: &mut TestAppContext) -> Option<usize> {
-    cx.update(mira_ui::init);
     let picked = Rc::new(Cell::new(None));
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Rooms {
-            focus,
-            selected,
-            picked: picked.clone(),
-        }
+    let (_, cx) = focused_view(cx, |focus| Rooms {
+        focus,
+        selected,
+        picked: picked.clone(),
     });
-    cx.run_until_parked();
     for key in keys.split(' ') {
         press(cx, key);
     }
@@ -143,13 +148,7 @@ fn last_option_after(
     window: gpui::Size<gpui::Pixels>,
     cx: &mut TestAppContext,
 ) -> gpui::Bounds<gpui::Pixels> {
-    cx.update(mira_ui::init);
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        LongSelect { focus, selected }
-    });
+    let (_, cx) = focused_view(cx, |focus| LongSelect { focus, selected });
     cx.simulate_resize(window);
     cx.run_until_parked();
     for key in keys {
@@ -199,14 +198,7 @@ impl Render for NarrowSelect {
 
 #[gpui::test]
 fn a_list_wider_than_its_select_starts_at_the_selects_start_edge(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        NarrowSelect { focus }
-    });
-    cx.run_until_parked();
+    let (_, cx) = focused_view(cx, |focus| NarrowSelect { focus });
     press(cx, "tab");
     press(cx, "enter");
     cx.update(|window, _| window.refresh());
@@ -271,13 +263,7 @@ impl Render for Sources {
 #[gpui::test]
 fn a_long_menu_with_submenus_scrolls_inside_the_window(cx: &mut TestAppContext) {
     use gpui::{px, size};
-    cx.update(mira_ui::init);
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Sources { focus }
-    });
+    let (_, cx) = focused_view(cx, |focus| Sources { focus });
     cx.simulate_resize(size(px(600.0), px(360.0)));
     cx.run_until_parked();
     press(cx, "tab");
@@ -338,13 +324,7 @@ impl Render for Presets {
 #[gpui::test]
 fn highlighting_another_preset_shows_its_preview_from_the_top(cx: &mut TestAppContext) {
     use gpui::{ScrollDelta, ScrollEvent, point, px, size};
-    cx.update(mira_ui::init);
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Presets { focus }
-    });
+    let (_, cx) = focused_view(cx, |focus| Presets { focus });
     cx.simulate_resize(size(px(600.0), px(400.0)));
     cx.run_until_parked();
     press(cx, "tab");
@@ -491,13 +471,7 @@ impl Render for LongTabs {
 #[gpui::test]
 fn pinned_rows_at_the_end_stay_below_a_list_that_scrolls(cx: &mut TestAppContext) {
     use gpui::{px, size};
-    cx.update(mira_ui::init);
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        LongTabs { focus }
-    });
+    let (_, cx) = focused_view(cx, |focus| LongTabs { focus });
     cx.simulate_resize(size(px(600.0), px(240.0)));
     cx.run_until_parked();
     for key in ["tab", "enter"] {
@@ -794,18 +768,11 @@ impl Render for ProfileRow {
 
 #[gpui::test]
 fn typing_a_name_picks_it_from_a_menu_row(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
     let picked = Rc::new(Cell::new(None));
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        ProfileRow {
-            focus,
-            picked: picked.clone(),
-        }
+    let (_, cx) = focused_view(cx, |focus| ProfileRow {
+        focus,
+        picked: picked.clone(),
     });
-    cx.run_until_parked();
     for key in ["tab", "enter", "u", "u", "enter"] {
         press(cx, key);
     }
@@ -1110,13 +1077,7 @@ impl Render for Servers {
 #[gpui::test]
 fn a_long_menu_with_pinned_rows_fits_a_short_window(cx: &mut TestAppContext) {
     use gpui::{px, size};
-    cx.update(mira_ui::init);
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Servers { focus }
-    });
+    let (_, cx) = focused_view(cx, |focus| Servers { focus });
     cx.simulate_resize(size(px(600.0), px(240.0)));
     cx.run_until_parked();
     for key in ["tab", "enter", "end"] {
@@ -1189,18 +1150,11 @@ impl Render for Confirm {
 
 #[gpui::test]
 fn dialog_moves_tab_between_its_controls_without_a_focus_scope(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
     let pressed = Rc::new(Cell::new(None));
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Confirm {
-            focus,
-            pressed: pressed.clone(),
-        }
+    let (_, cx) = focused_view(cx, |focus| Confirm {
+        focus,
+        pressed: pressed.clone(),
     });
-    cx.run_until_parked();
     press(cx, "enter");
     assert_eq!(pressed.take(), Some("stay"));
     press(cx, "tab");
@@ -1652,31 +1606,23 @@ struct RoomThenGo {
 
 impl Render for RoomThenGo {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let options = ["Yulgar", "Battleon"].map(SharedString::from);
         let pressed = self.pressed.clone();
         div()
             .key_context(FOCUS_SCOPE)
             .track_focus(&self.focus)
             .size_full()
-            .child(Select::new("room", "Room", options.to_vec(), None))
+            .child(Select::new("room", "Room", ["Yulgar", "Battleon"], None))
             .child(Button::new("go", "Go").on_click(move |_, _, _| pressed.set(true)))
     }
 }
 
 #[gpui::test]
 fn tab_closes_an_open_select_and_moves_on(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
     let pressed = Rc::new(Cell::new(false));
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        RoomThenGo {
-            focus,
-            pressed: pressed.clone(),
-        }
+    let (_, cx) = focused_view(cx, |focus| RoomThenGo {
+        focus,
+        pressed: pressed.clone(),
     });
-    cx.run_until_parked();
     for key in ["tab", "enter", "tab", "enter"] {
         press(cx, key);
     }
@@ -1710,14 +1656,7 @@ impl Render for Advanced {
 
 #[gpui::test]
 fn a_disclosure_toggles_once_per_key_press(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Advanced { focus, open: false }
-    });
-    cx.run_until_parked();
+    let (view, cx) = focused_view(cx, |focus| Advanced { focus, open: false });
     press(cx, "tab");
     for (key, open) in [("space", true), ("enter", false), ("enter", true)] {
         press(cx, key);
@@ -1792,13 +1731,14 @@ fn shortcut_field_records_combinations_the_app_binds(cx: &mut TestAppContext) {
             next: next.clone(),
         }
     });
-    for combination in ["cmd-w", "ctrl-shift-tab"] {
-        cx.update(|window, cx| {
-            let focus = view.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        });
+    let focus = view.read_with(cx, |view, _| view.focus.clone());
+    let record = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.focus(&focus, cx));
         cx.run_until_parked();
         press(cx, "tab");
+    };
+    for combination in ["cmd-w", "ctrl-shift-tab"] {
+        record(cx);
         press(cx, combination);
         assert!(!fired.get(), "{combination} reached the app");
         assert_eq!(
@@ -1807,12 +1747,7 @@ fn shortcut_field_records_combinations_the_app_binds(cx: &mut TestAppContext) {
         );
     }
 
-    cx.update(|window, cx| {
-        let focus = view.read(cx).focus.clone();
-        window.focus(&focus, cx);
-    });
-    cx.run_until_parked();
-    press(cx, "tab");
+    record(cx);
     press(cx, "cmd-q");
     assert!(quit.get(), "a reserved combination didn't reach the app");
     assert_eq!(recorded.take(), None);
@@ -1824,12 +1759,7 @@ fn shortcut_field_records_combinations_the_app_binds(cx: &mut TestAppContext) {
         "the field stopped recording after a reserved combination"
     );
 
-    cx.update(|window, cx| {
-        let focus = view.read(cx).focus.clone();
-        window.focus(&focus, cx);
-    });
-    cx.run_until_parked();
-    press(cx, "tab");
+    record(cx);
     recorded.set(Some(Keystroke::parse("cmd-w").unwrap()));
     press(cx, "backspace");
     assert_eq!(recorded.take(), None);
@@ -1851,14 +1781,8 @@ fn shortcut_field_records_combinations_the_app_binds(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn input_keeps_the_cursor_on_a_character_boundary_while_composing(cx: &mut TestAppContext) {
-    use gpui::{EntityInputHandler as _, Focusable as _};
-    use mira_ui::primitives::Input;
-    cx.update(mira_ui::init);
-    let (input, cx) = cx.add_window_view(|window, cx| {
-        window.activate_window();
-        Input::new("Name", cx)
-    });
-    cx.update(|window, cx| window.focus(&input.focus_handle(cx), cx));
+    use gpui::EntityInputHandler as _;
+    let (input, cx) = focused_input(|input| input, cx);
     cx.simulate_input("a");
     cx.update(|window, cx| {
         input.update(cx, |input, cx| {
@@ -1867,10 +1791,7 @@ fn input_keeps_the_cursor_on_a_character_boundary_while_composing(cx: &mut TestA
         })
     });
     press(cx, "backspace");
-    assert_eq!(
-        input.read_with(cx, |input, _| input.text().to_string()),
-        "a"
-    );
+    assert_eq!(text(&input, cx), "a");
 }
 
 fn focused_input(
@@ -2237,33 +2158,45 @@ fn status_label_wraps_inside_a_narrow_container(cx: &mut TestAppContext) {
     assert!(bounds.size.height > mira_ui::theme::LINE_BODY);
 }
 
-struct NarrowAlert;
+struct NarrowAlert(&'static str);
 
 impl Render for NarrowAlert {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w(gpui::px(300.0)).child(
-            mira_ui::primitives::Alert::new(
-                "save",
-                mira_ui::Tone::Danger,
-                "Couldn't save the setups",
-            )
-            .body("Couldn't write ~/Library/Application Support/Mira/setups.json: the disk is full")
-            .action(
-                div()
-                    .debug_selector(|| "retry".into())
-                    .child(Button::new("retry", "Retry")),
-            ),
+        let alert = mira_ui::primitives::Alert::new(
+            "save",
+            mira_ui::Tone::Danger,
+            "Couldn't save the setups",
         )
+        .body(self.0)
+        .action(
+            div()
+                .debug_selector(|| "retry".into())
+                .child(Button::new("retry", "Retry")),
+        );
+        div()
+            .w(gpui::px(300.0))
+            .flex()
+            .flex_col()
+            .child(div().debug_selector(|| "alert".into()).child(alert))
     }
 }
 
 #[gpui::test]
 fn alert_wraps_its_body_and_keeps_its_action_inside(cx: &mut TestAppContext) {
     cx.update(mira_ui::init);
-    let (_, cx) = cx.add_window_view(|_, _| NarrowAlert);
-    cx.run_until_parked();
-    let retry = cx.debug_bounds("retry").unwrap();
-    assert!(retry.right() <= gpui::px(300.0), "{retry:?}");
+    let mut height = |body| {
+        let (_, cx) = cx.add_window_view(|_, _| NarrowAlert(body));
+        let retry = cx.debug_bounds("retry").unwrap();
+        assert!(retry.right() <= gpui::px(300.0), "{retry:?}");
+        cx.debug_bounds("alert").unwrap().size.height
+    };
+    let short = height("The disk is full.");
+    let wrapped =
+        height("Couldn't write ~/Library/Application Support/Mira/setups.json: the disk is full");
+    assert!(
+        wrapped > short,
+        "{wrapped:?} should be taller than {short:?}"
+    );
 }
 
 struct NarrowSwitch;
@@ -2614,13 +2547,7 @@ impl Render for TooltipBesideFocus {
 
 #[gpui::test]
 fn tab_opens_a_focusable_tooltip_and_escape_dismisses_it(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        TooltipBesideFocus { focus }
-    });
+    let (_, cx) = focused_view(cx, |focus| TooltipBesideFocus { focus });
     cx.simulate_accessibility_activation();
     assert!(cx.debug_bounds("version-tooltip").is_none());
     press(cx, "tab");
@@ -2636,14 +2563,7 @@ fn tab_opens_a_focusable_tooltip_and_escape_dismisses_it(cx: &mut TestAppContext
 
 #[gpui::test]
 fn clicking_a_tooltip_trigger_leaves_focus_where_it_was(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        TooltipBesideFocus { focus }
-    });
-    cx.run_until_parked();
+    let (view, cx) = focused_view(cx, |focus| TooltipBesideFocus { focus });
     let focus = view.read_with(cx, |view, _| view.focus.clone());
     for trigger in ["plain-trigger", "version-trigger"] {
         let at = cx.debug_bounds(trigger).unwrap().center();
@@ -3493,8 +3413,7 @@ fn virtual_and_plain_lists_space_their_rows_alike(cx: &mut TestAppContext) {
     cx.update(mira_ui::init);
     let mut last_row = |virtual_rows: bool| {
         let (_, cx) = cx.add_window_view(|_, _| Panes { virtual_rows });
-        cx.run_until_parked();
-        cx.debug_bounds("row-2")
+        cx.debug_bounds("row-2").unwrap()
     };
     assert_eq!(last_row(true), last_row(false));
 }
@@ -3531,12 +3450,10 @@ impl Render for GameBar {
         let (dismissed, reached) = (self.dismissed.clone(), self.reached.clone());
         let mut menubar = Menubar::new("bar", "Game")
             .menu(Button::new("file", "File").w(px(80.0)), move |_, _| {
-                let new = new.clone();
-                vec![MenuItem::action("New", move |window, cx| new(window, cx))]
+                vec![MenuItem::action("New", new.clone())]
             })
             .menu(Button::new("edit", "Edit").w(px(80.0)), move |_, _| {
-                let undo = undo.clone();
-                vec![MenuItem::action("Undo", move |window, cx| undo(window, cx))]
+                vec![MenuItem::action("Undo", undo.clone())]
             })
             .button(
                 Button::new("run", "Run")
@@ -3633,20 +3550,13 @@ impl Bar<'_> {
 }
 
 fn game_bar(cx: &mut TestAppContext) -> Bar<'_> {
-    cx.update(mira_ui::init);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        GameBar {
-            focus,
-            chosen: Rc::default(),
-            dismissed: Rc::default(),
-            reached: Rc::default(),
-            open: None,
-        }
+    let (view, cx) = focused_view(cx, |focus| GameBar {
+        focus,
+        chosen: Rc::default(),
+        dismissed: Rc::default(),
+        reached: Rc::default(),
+        open: None,
     });
-    cx.run_until_parked();
     Bar { cx, view }
 }
 
@@ -3769,12 +3679,6 @@ impl Render for AttackBar {
             let chosen = chosen.clone();
             move || chosen.borrow_mut().push(name)
         };
-        let (switch, generic, farming, edit) = (
-            pick("switch"),
-            pick("generic"),
-            pick("farming"),
-            pick("edit"),
-        );
         div()
             .key_context(FOCUS_SCOPE)
             .track_focus(&self.focus)
@@ -3785,12 +3689,8 @@ impl Render for AttackBar {
                     .row_popover(
                         Button::new("attack", "Auto attack").w(px(80.0)),
                         move |_, _, cx| {
-                            let (switch, generic, farming, edit) = (
-                                switch.clone(),
-                                generic.clone(),
-                                farming.clone(),
-                                edit.clone(),
-                            );
+                            let (switch, edit) = (pick("switch"), pick("edit"));
+                            let pick = pick.clone();
                             mira_ui::v_flex()
                                 .w(px(240.0))
                                 .child(
@@ -3802,7 +3702,7 @@ impl Render for AttackBar {
                                     DropdownMenu::row("profile", "Profile", "Generic", cx).items(
                                         move |_, _| {
                                             let (generic, farming) =
-                                                (generic.clone(), farming.clone());
+                                                (pick("generic"), pick("farming"));
                                             vec![
                                                 MenuItem::radio("Generic", true, move |_, _| {
                                                     generic()
@@ -4032,18 +3932,11 @@ impl Render for SafeStart {
 
 #[gpui::test]
 fn escape_closes_a_popover_back_onto_its_trigger(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
     let toggled = Rc::new(Cell::new(0));
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        SafeStart {
-            focus,
-            toggled: toggled.clone(),
-        }
+    let (_, cx) = focused_view(cx, |focus| SafeStart {
+        focus,
+        toggled: toggled.clone(),
     });
-    cx.run_until_parked();
     for key in ["tab", "enter", "escape", "enter", "space"] {
         press(cx, key);
     }
@@ -4115,19 +4008,12 @@ impl Render for Profiles {
 #[gpui::test]
 fn double_clicking_a_tab_or_pressing_enter_on_it_opens_it(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
-    cx.update(mira_ui::init);
     let chosen = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let (profiles, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Profiles {
-            focus,
-            selected: 0,
-            chosen: chosen.clone(),
-        }
+    let (profiles, cx) = focused_view(cx, |focus| Profiles {
+        focus,
+        selected: 0,
+        chosen: chosen.clone(),
     });
-    cx.run_until_parked();
 
     let second = cx.debug_bounds("profile-1").unwrap().center();
     cx.simulate_click(second, Modifiers::none());
@@ -4156,19 +4042,12 @@ fn double_clicking_a_tab_or_pressing_enter_on_it_opens_it(cx: &mut TestAppContex
 #[gpui::test]
 fn a_tab_menu_opens_for_the_selected_tab_from_the_keyboard(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton};
-    cx.update(mira_ui::init);
     let chosen = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Profiles {
-            focus,
-            selected: 0,
-            chosen: chosen.clone(),
-        }
+    let (_, cx) = focused_view(cx, |focus| Profiles {
+        focus,
+        selected: 0,
+        chosen: chosen.clone(),
     });
-    cx.run_until_parked();
 
     press(cx, "tab");
     press(cx, "down");
@@ -4234,20 +4113,13 @@ impl Render for Shelf {
 #[gpui::test]
 fn a_row_menu_opens_for_the_selected_row_from_the_keyboard(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton};
-    cx.update(mira_ui::init);
     let chosen = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let (shelf, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Shelf {
-            focus,
-            rows: vec!["Sword", "Helm", "Cape"],
-            selected: Some(1),
-            chosen: chosen.clone(),
-        }
+    let (shelf, cx) = focused_view(cx, |focus| Shelf {
+        focus,
+        rows: vec!["Sword", "Helm", "Cape"],
+        selected: Some(1),
+        chosen: chosen.clone(),
     });
-    cx.run_until_parked();
 
     press(cx, "tab");
     press(cx, "shift-f10");
@@ -4298,18 +4170,11 @@ impl Render for Reveal {
 
 #[gpui::test]
 fn a_button_revealed_by_its_row_is_still_reached_by_tab(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
     let pressed = Rc::new(Cell::new(0));
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Reveal {
-            focus,
-            pressed: pressed.clone(),
-        }
+    let (_, cx) = focused_view(cx, |focus| Reveal {
+        focus,
+        pressed: pressed.clone(),
     });
-    cx.run_until_parked();
 
     press(cx, "tab");
     press(cx, "space");
@@ -4348,18 +4213,11 @@ impl Render for Skills {
 
 #[gpui::test]
 fn an_open_menu_chooses_the_item_whose_key_is_pressed(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
     let chosen = Rc::new(Cell::new(None));
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Skills {
-            focus,
-            chosen: chosen.clone(),
-        }
+    let (_, cx) = focused_view(cx, |focus| Skills {
+        focus,
+        chosen: chosen.clone(),
     });
-    cx.run_until_parked();
     press(cx, "2");
     assert_eq!(chosen.get(), None);
     press(cx, "tab");
@@ -4383,14 +4241,7 @@ impl Render for NoTabs {
 
 #[gpui::test]
 fn shift_f10_on_an_empty_tab_list_does_nothing(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        NoTabs(focus)
-    });
-    cx.run_until_parked();
+    let (_, cx) = focused_view(cx, NoTabs);
     press(cx, "tab");
     press(cx, "shift-f10");
 }
@@ -4460,21 +4311,14 @@ impl Render for Maps {
 fn chips_move_with_arrows_reorder_with_option_and_remove_from_the_keyboard(
     cx: &mut TestAppContext,
 ) {
-    cx.update(mira_ui::init);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Maps {
-            focus,
-            items: ["battleon", "yulgar", "doomwood", "swordhaven"]
-                .map(SharedString::from)
-                .to_vec(),
-            marked: None,
-            editable: false,
-        }
+    let (view, cx) = focused_view(cx, |focus| Maps {
+        focus,
+        items: ["battleon", "yulgar", "doomwood", "swordhaven"]
+            .map(SharedString::from)
+            .to_vec(),
+        marked: None,
+        editable: false,
     });
-    cx.run_until_parked();
     let items = |cx: &mut VisualTestContext| view.read_with(cx, |maps, _| maps.items.clone());
     for key in ["tab", "right", "down", "alt-left", "right", "delete"] {
         press(cx, key);
@@ -4488,21 +4332,14 @@ fn chips_move_with_arrows_reorder_with_option_and_remove_from_the_keyboard(
 
 #[gpui::test]
 fn marked_chips_toggle_with_space_and_remove_with_backspace(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Maps {
-            focus,
-            items: ["battleon", "yulgar", "doomwood"]
-                .map(SharedString::from)
-                .to_vec(),
-            marked: Some(vec![false; 3]),
-            editable: false,
-        }
+    let (view, cx) = focused_view(cx, |focus| Maps {
+        focus,
+        items: ["battleon", "yulgar", "doomwood"]
+            .map(SharedString::from)
+            .to_vec(),
+        marked: Some(vec![false; 3]),
+        editable: false,
     });
-    cx.run_until_parked();
     let state = |cx: &mut VisualTestContext| {
         view.read_with(cx, |maps, _| {
             (maps.items.clone(), maps.marked.clone().unwrap())
@@ -4528,19 +4365,12 @@ fn marked_chips_toggle_with_space_and_remove_with_backspace(cx: &mut TestAppCont
 
 #[gpui::test]
 fn enter_edits_a_chip_return_saves_and_escape_cancels(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Maps {
-            focus,
-            items: ["battleon", "yulgar"].map(SharedString::from).to_vec(),
-            marked: None,
-            editable: true,
-        }
+    let (view, cx) = focused_view(cx, |focus| Maps {
+        focus,
+        items: ["battleon", "yulgar"].map(SharedString::from).to_vec(),
+        marked: None,
+        editable: true,
     });
-    cx.run_until_parked();
     let items = |cx: &mut VisualTestContext| view.read_with(cx, |maps, _| maps.items.clone());
     for key in ["tab", "right", "enter", "right"] {
         press(cx, key);
@@ -4709,17 +4539,10 @@ impl Render for PreviewsAboveTheFold {
 
 #[gpui::test]
 fn tabbing_past_a_selected_preview_reveals_the_next_control(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        PreviewsAboveTheFold {
-            focus,
-            pane: gpui::ScrollHandle::new(),
-        }
+    let (view, cx) = focused_view(cx, |focus| PreviewsAboveTheFold {
+        focus,
+        pane: gpui::ScrollHandle::new(),
     });
-    cx.run_until_parked();
     press(cx, "tab");
     press(cx, "tab");
     let offset = cx.update(|_, cx| view.read(cx).pane.offset().y);
@@ -4770,20 +4593,13 @@ fn a_shortcut_field_started_by_a_click_hands_keys_back_when_done(cx: &mut TestAp
 
 #[gpui::test]
 fn a_rejected_shortcut_keeps_recording_until_a_free_one_is_pressed(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
     let recorded = Rc::new(Cell::new(None));
     let next = Rc::new(Cell::new(None));
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Shortcut {
-            focus,
-            recorded: recorded.clone(),
-            next: next.clone(),
-        }
+    let (_, cx) = focused_view(cx, |focus| Shortcut {
+        focus,
+        recorded: recorded.clone(),
+        next: next.clone(),
     });
-    cx.run_until_parked();
     press(cx, "tab");
     press(cx, "cmd-b");
     assert_eq!(recorded.take(), None);
@@ -4805,20 +4621,13 @@ fn a_rejected_shortcut_keeps_recording_until_a_free_one_is_pressed(cx: &mut Test
 #[gpui::test]
 fn a_keyboard_restart_after_a_click_shows_its_ring_when_done(cx: &mut TestAppContext) {
     use gpui::{Modifiers, point, px};
-    cx.update(mira_ui::init);
     let recorded = Rc::new(Cell::new(None));
     let next = Rc::new(Cell::new(None));
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Shortcut {
-            focus,
-            recorded: recorded.clone(),
-            next: next.clone(),
-        }
+    let (_, cx) = focused_view(cx, |focus| Shortcut {
+        focus,
+        recorded: recorded.clone(),
+        next: next.clone(),
     });
-    cx.run_until_parked();
     cx.simulate_click(point(px(20.0), px(12.0)), Modifiers::none());
     press(cx, "cmd-k");
     assert!(cx.debug_bounds("shortcut-ring").is_none());
@@ -5422,17 +5231,10 @@ impl Render for Weekdays {
 
 #[gpui::test]
 fn a_multiple_toggle_group_moves_with_arrows_and_toggles_with_space(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
-    let (days, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Weekdays {
-            focus,
-            on: vec![true, false, false, false, true],
-        }
+    let (days, cx) = focused_view(cx, |focus| Weekdays {
+        focus,
+        on: vec![true, false, false, false, true],
     });
-    cx.run_until_parked();
     for key in ["tab", "right", "right"] {
         press(cx, key);
     }
@@ -5448,17 +5250,10 @@ fn a_multiple_toggle_group_moves_with_arrows_and_toggles_with_space(cx: &mut Tes
 
 #[gpui::test]
 fn a_held_key_toggles_a_multiple_toggle_group_segment_once(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
-    let (days, cx) = cx.add_window_view(|window, cx| {
-        let focus = cx.focus_handle();
-        window.activate_window();
-        window.focus(&focus, cx);
-        Weekdays {
-            focus,
-            on: vec![true, false, false, false, true],
-        }
+    let (days, cx) = focused_view(cx, |focus| Weekdays {
+        focus,
+        on: vec![true, false, false, false, true],
     });
-    cx.run_until_parked();
     press(cx, "tab");
     for is_held in [false, true, true, true] {
         cx.simulate_event(gpui::KeyDownEvent {
@@ -5543,15 +5338,8 @@ fn announced(cx: &mut VisualTestContext) -> Option<String> {
 
 #[gpui::test]
 fn a_composite_announces_its_current_item_only_while_it_holds_focus(cx: &mut TestAppContext) {
-    cx.update(mira_ui::init);
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let root = cx.focus_handle();
-        window.activate_window();
-        window.focus(&root, cx);
-        Composites { root }
-    });
+    let (_, cx) = focused_view(cx, |root| Composites { root });
     cx.simulate_accessibility_activation();
-    cx.run_until_parked();
     assert_eq!(announced(cx), None);
     for (keys, current) in [
         ("tab", "Tab Battleon"),
