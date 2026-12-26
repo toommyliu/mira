@@ -349,7 +349,7 @@ impl PlayerView {
             JobEvent::Offline {
                 lost: lost
                     && self.automation.scripts().restart_after_reconnect
-                    && self.linked_account().is_some(),
+                    && self.account.is_some(),
             }
         };
         self.script_event(event, cx);

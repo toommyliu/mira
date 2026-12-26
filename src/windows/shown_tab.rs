@@ -387,12 +387,20 @@ fn title_bar(tool: &'static str, menu: Option<DropdownMenu>, window: &Window, cx
 }
 
 pub(super) fn watch_changes<T: Send + Sync + 'static, W: 'static>(
+    changes: watch::Receiver<T>,
+    cx: &mut Context<W>,
+) -> Task<()> {
+    on_change(changes, cx, |_, cx| cx.notify())
+}
+
+pub(super) fn on_change<T: Send + Sync + 'static, W: 'static>(
     mut changes: watch::Receiver<T>,
     cx: &mut Context<W>,
+    mut react: impl FnMut(&mut W, &mut Context<W>) + 'static,
 ) -> Task<()> {
     cx.spawn(async move |this, cx| {
         while changes.changed().await.is_ok() {
-            if this.update(cx, |_, cx| cx.notify()).is_err() {
+            if this.update(cx, &mut react).is_err() {
                 break;
             }
         }

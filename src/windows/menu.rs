@@ -78,11 +78,7 @@ fn track(
         menu.addItem(&NSMenuItem::separatorItem(mtm));
     }
     let mut mira_items = Vec::new();
-    let mut add = |menu: &NSMenu,
-                   title: &str,
-                   checked: bool,
-                   tooltip: Option<&str>,
-                   selection: MenuSelection| {
+    let mut add = |title: &str, checked: bool, tooltip: Option<&str>, selection: MenuSelection| {
         let native_item = NSMenuItem::new(mtm);
         native_item.setTitle(&NSString::from_str(title));
         native_item.setState(isize::from(checked));
@@ -96,14 +92,12 @@ fn track(
         mira_items.push(selection);
     };
     add(
-        &menu,
         "Smooth motion",
         context.smooth_motion,
         None,
         MenuSelection::SmoothMotion,
     );
     add(
-        &menu,
         "Performance stats",
         context.stats,
         None,
@@ -120,7 +114,6 @@ fn track(
             .filter(|extra| extra.group() == group)
         {
             add(
-                &menu,
                 extra.label(),
                 extras.enabled(extra),
                 Some(extra.tooltip()),

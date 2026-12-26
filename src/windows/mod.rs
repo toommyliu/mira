@@ -117,7 +117,7 @@ pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
 use scripts::LoadScript;
-use shown_tab::ToolTarget;
+use shown_tab::{ToolTarget, on_change, watch_changes};
 pub(crate) use tools::init as init_tools;
 use tools::{OpenTool, Tool};
 
@@ -254,32 +254,21 @@ impl PlayerView {
                 watched.post(Msg::View(ViewEvent::Visible(visible)));
             },
         );
-        let relogin_changes = automation.watch_auto_relogin();
-        let mut game_changes = automation.watch_game_settings();
-        let frame_rate_changes = automation.watch_frame_rate();
-        let quest_changes = automation.watch_quests();
-        let drop_changes = automation.watch_drops();
-        let boost_changes = automation.watch_boosts();
         Ok(cx.new(|cx| {
-            notify_on_change(quest_changes, cx);
-            notify_on_change(drop_changes, cx);
-            notify_on_change(boost_changes, cx);
-            notify_on_change(relogin_changes, cx);
-            cx.spawn(async move |this, cx| {
-                while game_changes.changed().await.is_ok() {
-                    if this
-                        .update(cx, |this: &mut Self, cx| {
-                            this.sync_minimal_state();
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
+            watch_changes(automation.watch_quests(), cx).detach();
+            watch_changes(automation.watch_drops(), cx).detach();
+            watch_changes(automation.watch_boosts(), cx).detach();
+            watch_changes(automation.watch_auto_relogin(), cx).detach();
+            on_change(
+                automation.watch_game_settings(),
+                cx,
+                |this: &mut Self, cx| {
+                    this.sync_minimal_state();
+                    cx.notify();
+                },
+            )
             .detach();
-            notify_on_change(frame_rate_changes, cx);
+            watch_changes(automation.watch_frame_rate(), cx).detach();
             Self::watch_script_options(&automation, cx);
             let packets =
                 cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
@@ -743,10 +732,6 @@ impl PlayerView {
             .send(ViewEvent::Throttle((!focused).then_some(UNFOCUSED_FRAME)));
     }
 
-    fn minimal(&self) -> bool {
-        self.automation.minimal_rendering()
-    }
-
     fn hide(&mut self) {
         if !matches!(self.display, Display::Hidden) {
             self.display = Display::Hidden;
@@ -759,7 +744,7 @@ impl PlayerView {
     }
 
     fn sync_minimal_state(&mut self) {
-        if self.minimal() {
+        if self.automation.minimal_rendering() {
             self.hide();
             self.picture = None;
             self.covering_minimal = true;
@@ -781,7 +766,10 @@ impl PlayerView {
             self.hide();
             return;
         };
-        if self.minimal() || !matches!(self.loading, Loading::Done) || self.status.is_err() {
+        if self.automation.minimal_rendering()
+            || !matches!(self.loading, Loading::Done)
+            || self.status.is_err()
+        {
             self.hide();
             self.picture = None;
             self.session.resize(viewport);
@@ -849,27 +837,17 @@ impl PlayerView {
     }
 
     fn watch_script_options(automation: &Automation, cx: &mut Context<Self>) {
-        let mut changes = automation.watch_scripts();
-        cx.spawn(async move |this, cx| {
-            while changes.changed().await.is_ok() {
-                if this
-                    .update(cx, |this, cx| {
-                        let options = this.automation.scripts();
-                        if let Some(account) = &this.settings_account
-                            && options != this.script_options
-                        {
-                            let before = std::mem::replace(&mut this.script_options, options);
-                            account_settings::change(account, cx, move |settings| {
-                                settings.edit_scripts(before, options)
-                            });
-                        }
-                        this.changed(cx);
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+        on_change(automation.watch_scripts(), cx, |this, cx| {
+            let options = this.automation.scripts();
+            if let Some(account) = &this.settings_account
+                && options != this.script_options
+            {
+                let before = std::mem::replace(&mut this.script_options, options);
+                account_settings::change(account, cx, move |settings| {
+                    settings.edit_scripts(before, options)
+                });
             }
+            this.changed(cx);
         })
         .detach();
     }
@@ -1008,20 +986,6 @@ impl PlayerView {
         }
         self.modifiers = event.modifiers;
     }
-}
-
-fn notify_on_change<T: Send + Sync + 'static>(
-    mut changes: tokio::sync::watch::Receiver<T>,
-    cx: &mut Context<PlayerView>,
-) {
-    cx.spawn(async move |this, cx| {
-        while changes.changed().await.is_ok() {
-            if this.update(cx, |_, cx| cx.notify()).is_err() {
-                break;
-            }
-        }
-    })
-    .detach();
 }
 
 fn presentable(picture: &Surface, cx: &App) -> bool {
@@ -1676,47 +1640,52 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn show_game_appears_only_where_it_fits(cx: &mut gpui::TestAppContext) {
-        struct Tile(Size<Pixels>);
+    type Draw = fn(Size<Pixels>, &mut Window, &mut App) -> gpui::AnyElement;
+
+    fn appears_only_where_it_fits(
+        cx: &mut gpui::TestAppContext,
+        selector: &'static str,
+        too_small: Size<Pixels>,
+        draw: Draw,
+    ) {
+        struct Tile {
+            area: Size<Pixels>,
+            draw: Draw,
+        }
         impl Render for Tile {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div()
                     .relative()
-                    .w(self.0.width)
-                    .h(self.0.height)
-                    .child(minimal_rendering(
-                        "Artix".into(),
-                        &online(),
-                        self.0,
-                        window,
-                        cx.theme(),
-                        |_, _, _| {},
-                    ))
+                    .w(self.area.width)
+                    .h(self.area.height)
+                    .child((self.draw)(self.area, window, cx))
             }
         }
         cx.update(mira_ui::init);
-        let (tile, cx) = cx.add_window_view(|_, _| Tile(Size::default()));
-        let mut button_in = |area: Size<Pixels>| {
+        let (tile, cx) = cx.add_window_view(|_, _| Tile {
+            area: Size::default(),
+            draw,
+        });
+        let mut bounds_in = |area: Size<Pixels>| {
             tile.update(cx, |tile, cx| {
-                tile.0 = area;
+                tile.area = area;
                 cx.notify();
             });
             cx.run_until_parked();
-            cx.debug_bounds("show-game")
+            cx.debug_bounds(selector)
         };
-        let whole = button_in(size(px(420.0), px(240.0))).expect("room for the button");
-        assert_eq!(button_in(size(px(80.0), px(53.0))), None);
+        let whole = bounds_in(size(px(420.0), px(240.0))).expect("room for the element");
+        assert_eq!(bounds_in(too_small), None);
         for side in (8..=160).step_by(2).map(|side| px(side as f32)) {
             for area in [size(side, px(240.0)), size(px(420.0), side)] {
-                if let Some(button) = button_in(area) {
-                    assert_eq!(button.size, whole.size, "squeezed in {area:?}");
+                if let Some(shown) = bounds_in(area) {
+                    assert_eq!(shown.size, whole.size, "squeezed in {area:?}");
                     assert!(
-                        button.origin.x >= px(0.0)
-                            && button.origin.y >= px(0.0)
-                            && button.right() <= area.width
-                            && button.bottom() <= area.height,
-                        "{button:?} spills out of {area:?}"
+                        shown.origin.x >= px(0.0)
+                            && shown.origin.y >= px(0.0)
+                            && shown.right() <= area.width
+                            && shown.bottom() <= area.height,
+                        "{shown:?} spills out of {area:?}"
                     );
                 }
             }
@@ -1724,42 +1693,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn show_game_appears_only_where_it_fits(cx: &mut gpui::TestAppContext) {
+        appears_only_where_it_fits(
+            cx,
+            "show-game",
+            size(px(80.0), px(53.0)),
+            |area, window, cx| {
+                minimal_rendering(
+                    "Artix".into(),
+                    &online(),
+                    area,
+                    window,
+                    cx.theme(),
+                    |_, _, _| {},
+                )
+                .into_any_element()
+            },
+        );
+    }
+
+    #[gpui::test]
     fn the_loading_label_shows_only_where_it_fits(cx: &mut gpui::TestAppContext) {
-        struct Tile(Size<Pixels>);
-        impl Render for Tile {
-            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .relative()
-                    .w(self.0.width)
-                    .h(self.0.height)
-                    .child(loading(Loading::Percent(100), self.0, window, cx.theme()))
-            }
-        }
-        cx.update(mira_ui::init);
-        let (tile, cx) = cx.add_window_view(|_, _| Tile(Size::default()));
-        let mut label_in = |area: Size<Pixels>| {
-            tile.update(cx, |tile, cx| {
-                tile.0 = area;
-                cx.notify();
-            });
-            cx.run_until_parked();
-            cx.debug_bounds("loading-label")
-        };
-        let whole = label_in(size(px(420.0), px(240.0))).expect("room for the label");
-        assert_eq!(label_in(size(px(68.0), px(48.0))), None);
-        for side in (8..=160).step_by(4).map(|side| px(side as f32)) {
-            for area in [size(side, px(240.0)), size(px(420.0), side)] {
-                if let Some(label) = label_in(area) {
-                    assert_eq!(label.size, whole.size, "squeezed in {area:?}");
-                    assert!(
-                        label.origin.x >= px(0.0)
-                            && label.origin.y >= px(0.0)
-                            && label.right() <= area.width
-                            && label.bottom() <= area.height,
-                        "{label:?} spills out of {area:?}"
-                    );
-                }
-            }
-        }
+        appears_only_where_it_fits(
+            cx,
+            "loading-label",
+            size(px(68.0), px(48.0)),
+            |area, window, cx| {
+                loading(Loading::Percent(100), area, window, cx.theme()).into_any_element()
+            },
+        );
     }
 }
