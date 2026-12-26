@@ -665,6 +665,18 @@ textarea.input {
   position: relative;
   display: flex;
   height: 100dvh;
+  transition: opacity 160ms ease-out;
+}
+
+.welcome > .connection {
+  transition: opacity 160ms ease-out 300ms;
+}
+
+@starting-style {
+  .app,
+  .welcome > .connection {
+    opacity: 0;
+  }
 }
 
 .stage {
