@@ -950,7 +950,7 @@ fn a_follow_the_app_refuses_releases_no_other_follower() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_script_starts_can_wait_out_a_compile() {
+async fn only_accepted_script_starts_can_wait_for_queued_compiles() {
     let (state, device, requests, _snapshots) = paired_app();
     for action in ["run", "replace", "enqueue", "start_setup", "stop"] {
         let target = json!({"tabId": 7, "revision": 1});
@@ -964,21 +964,37 @@ async fn only_script_starts_can_wait_out_a_compile() {
         order["instance"] = json!("abc");
         order["type"] = json!(action);
         let command = serde_json::from_value(order).unwrap();
-        let send = ask(&state, |reply| Request::Command {
-            device: device.clone(),
-            command,
-            reply,
-        });
+        let send = send_command(&state, device.clone(), command);
         let slow = async {
-            let Request::Command { reply, .. } = requests.recv().await.unwrap() else {
+            let Request::Command {
+                accepted, reply, ..
+            } = requests.recv().await.unwrap()
+            else {
                 panic!()
             };
-            time::sleep(SKUA_COMPILE_TIMEOUT).await;
+            if let Some(ack) = accepted {
+                ack.send(()).unwrap();
+            }
+            time::sleep(SKUA_COMPILE_TIMEOUT * 2).await;
             let _ = reply.send(Ok(Value::Null));
         };
         let (response, ()) = tokio::join!(send, slow);
         assert_eq!(response.is_some(), action != "stop", "{action}");
     }
+    let unclaimed = serde_json::from_value(json!({
+        "type": "run", "instance": "abc", "scriptId": "hunt",
+        "target": {"tabId": 7, "revision": 1}
+    }))
+    .unwrap();
+    assert!(send_command(&state, device, unclaimed).await.is_none());
+    let Request::Command {
+        accepted, reply, ..
+    } = requests.recv().await.unwrap()
+    else {
+        panic!()
+    };
+    assert!(accepted.unwrap().send(()).is_err());
+    assert!(reply.is_closed());
 }
 
 #[test]
@@ -991,12 +1007,17 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
             .send(Bytes::from_static(br#"{"servers":[]}"#))
             .unwrap(),
         Request::Inputs { id, reply } => reply.send(Ok(json!({"id":id}))).unwrap(),
-        Request::Command { reply, .. } => reply
-            .send(Err(Refusal::Conflicts {
-                names: vec!["Main".into()],
-                confirm: "seen".into(),
-            }))
-            .unwrap(),
+        Request::Command {
+            accepted, reply, ..
+        } => {
+            accepted.unwrap().send(()).unwrap();
+            reply
+                .send(Err(Refusal::Conflicts {
+                    names: vec!["Main".into()],
+                    confirm: "seen".into(),
+                }))
+                .unwrap();
+        }
         other => answer(other),
     });
     let bearer = pair(&harness);

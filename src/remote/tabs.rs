@@ -150,8 +150,14 @@ pub(super) fn handle(request: Request, cx: &mut App) {
         Request::Command {
             device,
             command,
+            accepted,
             reply,
-        } => commands::handle(device, *command, reply, cx),
+        } => {
+            if accepted.is_some_and(|ack| ack.send(()).is_err()) {
+                return;
+            }
+            commands::handle(device, *command, reply, cx);
+        }
         Request::Scripts(reply) => super::catalog::list(reply, cx),
         Request::Inputs { id, reply } => catalog::inputs(id, reply, cx),
         Request::Servers(reply) => {

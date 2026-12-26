@@ -54,7 +54,6 @@ const BODY_DEADLINE: Duration = Duration::from_secs(10);
 const BODY_DEADLINE: Duration = Duration::from_millis(300);
 const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 const ASK_DEADLINE: Duration = Duration::from_secs(5);
-const SCRIPT_DEADLINE: Duration = SKUA_COMPILE_TIMEOUT.saturating_add(ASK_DEADLINE);
 const KEEPALIVE: Duration = Duration::from_secs(20);
 const GZIP_AT: usize = 512;
 const SHELL_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -263,15 +262,7 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                 Ok(command) => Box::new(command),
                 Err(code) => return invalid(code, accepted),
             };
-            result(
-                ask(&state, |reply| Request::Command {
-                    device: signed.device,
-                    command,
-                    reply,
-                })
-                .await,
-                accepted,
-            )
+            result(send_command(&state, signed.device, command).await, accepted)
         }
         (_, path) if path == "/api" || path.starts_with("/api/") => status(StatusCode::NOT_FOUND),
         (&Method::GET | &Method::HEAD, path) => asset(path, request.headers(), accepted),
@@ -585,6 +576,28 @@ impl Drop for Unfollow {
     }
 }
 
+async fn send_command(
+    state: &State,
+    device: DeviceId,
+    command: Box<Command>,
+) -> Option<Result<serde_json::Value, Refusal>> {
+    let reads_inputs = command.reads_script_inputs();
+    let request = |reply, accepted| Request::Command {
+        device,
+        command,
+        accepted,
+        reply,
+    };
+    if !reads_inputs {
+        return ask(state, |reply| request(reply, None)).await;
+    }
+    // Bound the handoff to the app. Compiles share a queue and each step
+    // gets its own timeout once it starts. Dropping the reply still cancels.
+    let (reply, received) = oneshot::channel();
+    ask(state, |ack| request(reply, Some(ack))).await?;
+    received.await.ok()
+}
+
 async fn ask<T>(state: &State, request: impl FnOnce(oneshot::Sender<T>) -> Request) -> Option<T> {
     Some(subscribe(state, request, || ()).await?.0)
 }
@@ -603,8 +616,7 @@ async fn subscribe<T, G>(
     let (reply, replied) = oneshot::channel();
     let request = request(reply);
     let deadline = match &request {
-        Request::Inputs { .. } => SCRIPT_DEADLINE,
-        Request::Command { command, .. } if command.reads_script_inputs() => SCRIPT_DEADLINE,
+        Request::Inputs { .. } => SKUA_COMPILE_TIMEOUT + ASK_DEADLINE,
         _ => ASK_DEADLINE,
     };
     state.shared.requests.try_send(request).ok()?;
