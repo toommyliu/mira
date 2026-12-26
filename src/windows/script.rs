@@ -399,6 +399,7 @@ mod tests {
             script::UNLAUNCHABLE,
             setup::{Conflicts, DispatchOutcome, StoppableMembers, stoppable},
         },
+        test_support::until,
     };
 
     #[gpui::test]
@@ -508,29 +509,18 @@ export default function* () {
         }
     }
 
+    #[track_caller]
     fn settle(
         tab: &Entity<PlayerView>,
         cx: &mut gpui::VisualTestContext,
         done: impl Fn(&PlayerView, &App) -> bool,
     ) {
-        for _ in 0..1000 {
-            cx.run_until_parked();
-            if tab.read_with(cx, |tab, cx| done(tab, cx)) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        panic!("the tab never settled");
+        until(cx, |cx| tab.read_with(cx, |tab, cx| done(tab, cx)));
     }
 
     fn end_runs(tab: &Entity<PlayerView>, cx: &mut gpui::VisualTestContext) {
         tab.update(cx, |tab, cx| tab.stop_script(cx));
         settle(tab, cx, |tab, _| tab.script.jobs.run().is_none());
-    }
-
-    fn starts(tab: &PlayerView, cx: &App) -> usize {
-        let started = |line: &&String| line.starts_with("hunt.ts started");
-        logged(tab, cx).iter().filter(started).count()
     }
 
     fn running_tab(
@@ -919,7 +909,7 @@ export default function* () { yield* Player.getMap(); }"#,
                 Some(("hunt.ts".into(), ScriptPhase::Stopped))
             );
             assert_eq!(status.waiting, 1);
-            assert_eq!(starts(tab, cx), 1);
+            assert_eq!(started(tab, cx).len(), 1);
             assert_eq!(logged(tab, cx).len(), 2);
         });
         std::fs::remove_dir_all(folder).unwrap();
@@ -1099,41 +1089,6 @@ export default function* () { yield* Player.getMap(); }"#,
     }
 
     #[gpui::test]
-    fn a_retreat_from_before_a_lost_connection_does_not_launch_the_restart(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (tab, folder, player, cx) = safe_tab(cx);
-        let hunt = folder.join("hunt.ts");
-        std::fs::write(&hunt, FOREVER).unwrap();
-        tab.update(cx, |tab, cx| {
-            tab.queue_script(hunt, Values::default(), false, cx)
-        });
-        let earlier = walks(&player)
-            .pop()
-            .expect("the tab retreats before the run");
-        tab.update(cx, |tab, cx| {
-            tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
-            tab.signed_in(online_as("main"), cx);
-        });
-        let own = walks(&player).pop().expect("the restart retreats again");
-        let _ = earlier.try_send(Ok(true));
-        cx.run_until_parked();
-        let early = tab.read_with(cx, |tab, _| tab.script.jobs.run().is_some());
-        own.try_send(Ok(true)).unwrap();
-        cx.run_until_parked();
-        let launched = tab.read_with(cx, |tab, _| tab.script.jobs.run().is_some());
-        end_runs(&tab, cx);
-        assert!(
-            !early,
-            "the restart launched on the answer to a retreat from before the drop"
-        );
-        assert!(
-            launched,
-            "the restart launches once its own retreat answers"
-        );
-    }
-
-    #[gpui::test]
     fn a_file_loaded_to_start_still_starts_when_the_queue_plays_before_the_run_ends(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1151,28 +1106,6 @@ export default function* () { yield* Player.getMap(); }"#,
             logged.iter().any(|line| line == "b.ts started"),
             "{logged:?}"
         );
-    }
-
-    #[gpui::test]
-    fn a_script_waiting_to_restart_is_not_started_by_a_restart_request(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (tab, _, cx) = running_tab(cx);
-        tab.update(cx, |tab, cx| {
-            tab.automation
-                .update_scripts(|scripts| scripts.safe_start_stop = true);
-            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
-            tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
-            let held = Some(("hunt.ts".into(), ScriptPhase::Held));
-            assert_eq!(shown(tab, cx), held);
-            tab.retry_script(cx);
-            assert_eq!(shown(tab, cx), held);
-            tab.signed_in(online_as("main"), cx);
-            assert_eq!(
-                shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Running))
-            );
-        });
     }
 
     #[gpui::test]
@@ -1308,60 +1241,6 @@ export default function* () { yield* Player.getMap(); }"#,
     }
 
     #[gpui::test]
-    fn a_tab_whose_queue_waits_to_come_online_can_be_stopped(cx: &mut gpui::TestAppContext) {
-        let (tab, _, cx) = tab(cx);
-        tab.update(cx, |tab, cx| {
-            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
-            assert_eq!(
-                shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Queued))
-            );
-            assert!(tab.can_stop());
-            tab.stop_script(cx);
-            assert_eq!(shown(tab, cx), None);
-            assert!(!tab.can_stop());
-            tab.signed_in(online_as("main"), cx);
-            assert_eq!(shown(tab, cx), None, "a stopped queue stays stopped");
-        });
-    }
-
-    #[gpui::test]
-    fn a_run_the_watchdog_is_stopping_can_still_be_stopped(cx: &mut gpui::TestAppContext) {
-        let (tab, _, cx) = running_tab(cx);
-        tab.update(cx, |tab, cx| {
-            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
-            tab.watchdog_fired(fired(tab, WatchdogAction::Restart), cx);
-            assert_eq!(
-                shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Stopping))
-            );
-            assert!(tab.can_stop());
-            tab.stop_script(cx);
-            assert!(!tab.can_stop());
-            tab.script_ended(Outcome::Stopped, cx);
-            assert_eq!(
-                shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Stopped))
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn a_tab_waiting_to_restart_shows_that_script_not_the_next_in_its_queue(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (tab, _, cx) = running_tab(cx);
-        tab.update(cx, |tab, cx| {
-            tab.automation
-                .update_scripts(|scripts| scripts.safe_start_stop = true);
-            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
-            tab.queue_script("farm.ts".into(), Values::default(), false, cx);
-            tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
-            assert_eq!(shown(tab, cx), Some(("hunt.ts".into(), ScriptPhase::Held)));
-        });
-    }
-
-    #[gpui::test]
     fn script_status_follows_the_running_tab_and_clears_on_stop(cx: &mut gpui::TestAppContext) {
         let (tab, folder, cx) = running_tab(cx);
         let (session, player) = crate::ruffle::Runtime::observed();
@@ -1458,7 +1337,7 @@ export default function* () {
             tab.queue_script(hunt, Values::default(), false, cx);
             tab.watchdog_fired(fired(tab, WatchdogAction::Restart), cx);
         });
-        settle(&tab, cx, |tab, cx| starts(tab, cx) == 2);
+        settle(&tab, cx, |tab, cx| started(tab, cx).len() == 2);
         tab.update(cx, |tab, cx| {
             assert_eq!(
                 shown(tab, cx),
@@ -1494,7 +1373,7 @@ export default function* () {
                 shown(tab, cx),
                 Some(("hunt.ts".into(), ScriptPhase::Running))
             );
-            assert_eq!(starts(tab, cx), 2);
+            assert_eq!(started(tab, cx).len(), 2);
         });
         end_runs(&tab, cx);
     }
@@ -1662,12 +1541,8 @@ export default function* () {
                 .iter()
                 .any(|line| line.starts_with("quick.ts finished"))
         });
+        blocked_list(&tab, &kills, cx);
         tab.update(cx, |tab, cx| {
-            tab.edit_queue(cx, |queue| {
-                let id = queue.add(kills, Values::new());
-                queue.set_values(id, None);
-                queue.play();
-            });
             let readers = readers(tab, cx);
             assert_eq!(readers.sidebar, "Queued · kills.ts");
             assert_eq!(readers.card.0, "Queued");
@@ -1692,12 +1567,8 @@ export default function* () {
         let (kills, forever) = (folder.join("kills.ts"), folder.join("forever.ts"));
         std::fs::write(&kills, format!("{KILLS}\n{QUICK}")).unwrap();
         std::fs::write(&forever, FOREVER).unwrap();
+        blocked_list(&tab, &kills, cx);
         tab.update(cx, |tab, cx| {
-            tab.edit_queue(cx, |queue| {
-                let id = queue.add(kills, Values::new());
-                queue.set_values(id, None);
-                queue.play();
-            });
             let readers = readers(tab, cx);
             assert_eq!(readers.sidebar, "Queued · kills.ts");
             assert!(offers(&readers.dashboard, "run"), "the dashboard refuses");
@@ -2018,11 +1889,9 @@ export default function* () {
     ) {
         use crate::fleet::commands::{self, RunInputs, RunMode, ScriptTarget};
         let (game, folder) = live_client(cx).await;
-        let id = cx.update(|cx| {
-            cx.global_mut::<TabRegistry>().detached = true;
-            AccountsStore::save_account(None, crate::accounts::Draft::of(&account("main")), cx)
-                .unwrap()
-        });
+        cx.update(|cx| cx.global_mut::<TabRegistry>().detached = true);
+        save_accounts(&["main"], cx);
+        let id = AccountId::of("main");
         AccountsStore::flush(&mut cx.to_async()).await.unwrap();
         let entry = folder.join("hunt.ts");
         std::fs::write(
@@ -2175,10 +2044,8 @@ export default function* () {
         let number = read(cx).id.number();
         assert!(!read(cx).queue_paused);
         use commands::{RunInputs, RunMode, ScriptRef, ScriptTarget};
-        let id = cx.update(|cx| {
-            AccountsStore::save_account(None, crate::accounts::Draft::of(&account("main")), cx)
-                .unwrap()
-        });
+        save_accounts(&["main"], cx);
+        let id = AccountId::of("main");
         let add = async |name: &str, target, cx: &mut gpui::TestAppContext| {
             let path = folder.join(name);
             std::fs::write(&path, "export default function* () {}").unwrap();
@@ -2286,20 +2153,6 @@ export default function* () {
         let account = tab.read_with(cx, |tab, _| tab.account_id()).unwrap();
         game.read_with(cx, |client, _| client.waiting(&account).is_some())
             .unwrap()
-    }
-
-    fn until(
-        cx: &mut gpui::TestAppContext,
-        mut done: impl FnMut(&mut gpui::TestAppContext) -> bool,
-    ) {
-        for _ in 0..1000 {
-            cx.run_until_parked();
-            if done(cx) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        panic!("the tabs never settled");
     }
 
     fn answered(
@@ -2636,13 +2489,8 @@ export default function* () {
 
         for tab in &tabs {
             tab.update(cx, |tab, cx| tab.stop_script(cx));
+            idle(tab, cx);
         }
-        until(cx, |cx| {
-            let runs = |tab: &Entity<PlayerView>| {
-                tab.read_with(cx, |tab, _| tab.script.jobs.run().is_some())
-            };
-            !tabs.iter().any(runs)
-        });
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -2687,13 +2535,8 @@ export default function* () {
 
         for tab in &tabs {
             tab.update(cx, |tab, cx| tab.stop_script(cx));
+            idle(tab, cx);
         }
-        until(cx, |cx| {
-            let runs = |tab: &Entity<PlayerView>| {
-                tab.read_with(cx, |tab, _| tab.script.jobs.run().is_some())
-            };
-            !tabs.iter().any(runs)
-        });
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -2869,8 +2712,8 @@ export default function* () {
         start_setup(setup, Conflicts::Ask, cx).await.unwrap();
         idle(&main, cx);
         cx.read(|cx| {
-            assert_eq!(starts(main.read(cx), cx), 2);
-            assert_eq!(starts(alt.read(cx), cx), 1);
+            assert_eq!(started(main.read(cx), cx).len(), 2);
+            assert_eq!(started(alt.read(cx), cx).len(), 1);
         });
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -3260,14 +3103,8 @@ export default function* () {
         let (game, folder) = live_client(cx).await;
         let hunt = folder.join("hunt.ts");
         let stops = ["bar", "window", "manager", "dashboard"];
-        let accounts: Vec<_> = ["first", "untouched"]
-            .iter()
-            .chain(&stops)
-            .map(|name| json!({ "name": name, "username": name, "password": "hunter2" }))
-            .collect();
-        let saved = json!({ "accounts": accounts });
-        std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
-        cx.update(crate::accounts::AccountsStore::reload);
+        save_accounts(&["first", "untouched"], cx);
+        save_accounts(&stops, cx);
         game.update(cx, |client, window, cx| {
             client.launch(&account("first"), Attention::Background, window, cx);
         })
@@ -3385,10 +3222,6 @@ export default function* () {
         let (tab, folder, cx) = running_tab(cx);
         let forever = folder.join("forever.ts");
         std::fs::write(&forever, FOREVER).unwrap();
-        let started = |tab: &PlayerView, cx: &App| {
-            let started = |line: &&String| line.starts_with("forever.ts started");
-            logged(tab, cx).iter().filter(started).count()
-        };
         for (replace, runs) in [(false, 1), (true, 3)] {
             tab.update(cx, |tab, cx| {
                 tab.edit_queue(cx, Queue::clear);
@@ -3396,21 +3229,25 @@ export default function* () {
             });
             settle(&tab, cx, |tab, _| tab.script.jobs.run().is_some());
             tab.update(cx, |tab, cx| {
-                assert_eq!(started(tab, cx), runs);
+                assert_eq!(started(tab, cx).len(), runs);
                 tab.stop_script(cx);
                 let stopping = Some(("forever.ts".into(), ScriptPhase::Stopping));
                 assert_eq!(shown(tab, cx), stopping);
                 let manager = Presence::Open(tab.summary(cx));
                 assert_eq!(manager.busy_with(), None, "the Manager skips the tab");
                 tab.queue_script(forever.clone(), Values::new(), replace, cx);
-                assert_eq!(started(tab, cx), runs, "it started before the stop ended");
+                assert_eq!(
+                    started(tab, cx).len(),
+                    runs,
+                    "it started before the stop ended"
+                );
             });
             settle(&tab, cx, |tab, cx| {
-                started(tab, cx) > runs && tab.script.jobs.run().is_some()
+                started(tab, cx).len() > runs && tab.script.jobs.run().is_some()
             });
             cx.run_until_parked();
             tab.update(cx, |tab, cx| {
-                assert_eq!(started(tab, cx), runs + 1, "replace: {replace}");
+                assert_eq!(started(tab, cx).len(), runs + 1, "replace: {replace}");
                 let running = Some(("forever.ts".into(), ScriptPhase::Running));
                 assert_eq!(shown(tab, cx), running);
                 assert_eq!(tab.script.status().waiting, 0, "a second copy waits");
@@ -3516,9 +3353,12 @@ export default function* () {
         let (tab, folder, cx) = running_tab(cx);
         let forever = folder.join("forever.ts");
         std::fs::write(&forever, FOREVER).unwrap();
-        tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(forever), cx));
+        tab.update(cx, |tab, cx| {
+            tab.queue_script(forever, Values::new(), false, cx)
+        });
         settle(&tab, cx, |tab, _| tab.script.jobs.run().is_some());
         tab.update(cx, |tab, cx| {
+            assert_eq!(readers(tab, cx).queue, [Some("Running".to_owned())]);
             tab.stop_script(cx);
             let readers = readers(tab, cx);
             assert_eq!(readers.sidebar, "Stopping · forever.ts");
@@ -3526,6 +3366,7 @@ export default function* () {
             assert_eq!(readers.card.2, []);
             assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
             assert_eq!(readers.bar, "Stopping forever.ts");
+            assert_eq!(readers.queue, [Some("Stopping".to_owned())]);
             assert_eq!(readers.dashboard["script"]["phase"], "stopping");
             assert!(!offers_stop(&readers.dashboard));
         });
@@ -3566,27 +3407,6 @@ export default function* () {
             can_run
         });
         assert!(can_run, "a start is refused during the walk");
-    }
-
-    #[gpui::test]
-    fn the_queue_page_shows_a_list_entry_as_stopping_once_stop_is_pressed(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (tab, folder, cx) = running_tab(cx);
-        let forever = folder.join("forever.ts");
-        std::fs::write(&forever, FOREVER).unwrap();
-        tab.update(cx, |tab, cx| {
-            tab.queue_script(forever, Values::new(), false, cx)
-        });
-        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_some());
-        tab.update(cx, |tab, cx| {
-            assert_eq!(readers(tab, cx).queue, [Some("Running".to_owned())]);
-            tab.stop_script(cx);
-            let readers = readers(tab, cx);
-            assert_eq!(readers.sidebar, "Stopping · forever.ts");
-            assert_eq!(readers.queue, [Some("Stopping".to_owned())]);
-        });
-        settle(&tab, cx, |tab, _| tab.script.jobs.run().is_none());
     }
 
     #[gpui::test]

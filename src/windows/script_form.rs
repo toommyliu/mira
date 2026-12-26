@@ -249,10 +249,16 @@ mod tests {
     use super::*;
     use crate::script_inputs::extract;
 
+    fn defined(source: &str) -> Definition {
+        extract("hunt.ts", Path::new("hunt.ts"), source)
+            .unwrap()
+            .inputs
+            .unwrap()
+            .unwrap()
+    }
+
     fn definition() -> Definition {
-        extract(
-            "hunt.ts",
-            Path::new("hunt.ts"),
+        defined(
             r#"export const inputs = {
               monster: { type: "string", label: "Monster", required: true, default: "Frogzard" },
               kills: { type: "number", label: "Kills", integer: true, min: 1 },
@@ -262,10 +268,6 @@ mod tests {
               buy: { type: "select", label: "Buy", options: ["A", "B", "C"], multiple: true, default: ["C"] },
             };"#,
         )
-        .unwrap()
-        .inputs
-        .unwrap()
-        .unwrap()
     }
 
     fn saved(value: Json) -> Values {
@@ -382,17 +384,11 @@ mod tests {
 
     #[test]
     fn a_list_of_text_counts_what_is_typed_and_drops_blanks_and_repeats() {
-        let definition = extract(
-            "hunt.ts",
-            Path::new("hunt.ts"),
+        let definition = defined(
             r#"export const inputs = {
               maps: { type: "string", label: "Maps", multiple: true, required: true },
             };"#,
-        )
-        .unwrap()
-        .inputs
-        .unwrap()
-        .unwrap();
+        );
         let field = &definition.fields()[0];
         let entries = |entries: &[&str], typing: &str| FieldDraft {
             draft: Draft::Entries {

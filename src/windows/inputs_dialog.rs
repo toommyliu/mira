@@ -305,6 +305,7 @@ mod tests {
     use crate::{
         scripting::{self, catalog::file_name},
         tabs::inspector::InputRead,
+        test_support::held,
     };
 
     const HUNT: &str = r#"export const inputs = {
@@ -782,18 +783,7 @@ mod tests {
         );
         let kills = text(&host, 0, cx);
 
-        for _ in 0..3 {
-            cx.simulate_event(KeyDownEvent {
-                keystroke: Keystroke::parse("enter").unwrap(),
-                is_held: true,
-                prefer_character_input: false,
-            });
-            cx.run_until_parked();
-        }
-        cx.simulate_event(KeyUpEvent {
-            keystroke: Keystroke::parse("enter").unwrap(),
-        });
-        cx.run_until_parked();
+        held(cx, "enter");
         assert_eq!(
             state(&host, cx),
             (true, vec![]),

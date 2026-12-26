@@ -430,7 +430,10 @@ mod tests {
     use serde_json::{Value as Json, json};
 
     use super::*;
-    use crate::scripting::{CallId, Dialog as Asked, ToDialogs};
+    use crate::{
+        scripting::{CallId, Dialog as Asked, ToDialogs},
+        test_support::held,
+    };
 
     fn listening(
         asked: async_channel::Receiver<ToDialogs>,
@@ -516,18 +519,7 @@ mod tests {
 
     fn hold(cx: &mut VisualTestContext, key: &'static str) {
         cx.simulate_keystrokes(key);
-        for _ in 0..5 {
-            cx.simulate_event(KeyDownEvent {
-                keystroke: Keystroke::parse(key).unwrap(),
-                is_held: true,
-                prefer_character_input: false,
-            });
-            settle(cx);
-        }
-        cx.simulate_event(KeyUpEvent {
-            keystroke: Keystroke::parse(key).unwrap(),
-        });
-        settle(cx);
+        held(cx, key);
     }
 
     fn host_focused(cx: &mut VisualTestContext, host: &Entity<Host>) -> bool {
@@ -745,21 +737,6 @@ mod tests {
         settle(cx);
         press(cx, "enter");
         assert_eq!(second(), Some(json!(true)));
-    }
-
-    fn held(cx: &mut VisualTestContext, key: &'static str) {
-        for _ in 0..3 {
-            cx.simulate_event(KeyDownEvent {
-                keystroke: Keystroke::parse(key).unwrap(),
-                is_held: true,
-                prefer_character_input: false,
-            });
-            settle(cx);
-        }
-        cx.simulate_event(KeyUpEvent {
-            keystroke: Keystroke::parse(key).unwrap(),
-        });
-        settle(cx);
     }
 
     #[gpui::test]
