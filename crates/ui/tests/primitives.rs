@@ -1,9 +1,10 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestAppContext, VisualTestContext, Window, div, prelude::FluentBuilder as _,
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyUpEvent, Keystroke, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestAppContext, VisualTestContext, Window, div,
+    prelude::FluentBuilder as _,
 };
 use mira_ui::{
     FOCUS_SCOPE,
@@ -1318,6 +1319,92 @@ fn a_dialog_leaves_focus_where_its_response_moved_it(cx: &mut TestAppContext) {
     press(cx, "enter");
     assert!(cx.update(|window, _| closing.is_focused(window)));
     assert!(cx.debug_bounds("dialog-backdrop").is_none());
+}
+
+struct Field {
+    focus: FocusHandle,
+    drawn_focused: Rc<Cell<bool>>,
+}
+
+impl Render for Field {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.drawn_focused.set(self.focus.is_focused(window));
+        div().track_focus(&self.focus).size_full()
+    }
+}
+
+struct Rename {
+    open: bool,
+    root: FocusHandle,
+    field: Entity<Field>,
+}
+
+impl Render for Rename {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .track_focus(&self.root)
+            .child(self.field.clone())
+            .child(
+                Dialog::new("rename", self.open, "Rename profile?")
+                    .on_close({
+                        let this = cx.entity();
+                        move |_, cx| {
+                            this.update(cx, |this, cx| {
+                                this.open = false;
+                                cx.notify();
+                            })
+                        }
+                    })
+                    .action(Button::new("cancel", "Cancel")),
+            )
+    }
+}
+
+#[gpui::test]
+fn closing_a_dialog_returns_focus_in_a_window_that_refocuses_its_root(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let drawn_focused = Rc::new(Cell::new(false));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        let field = cx.new(|_| Field {
+            focus: focus.clone(),
+            drawn_focused: drawn_focused.clone(),
+        });
+        let root = cx.focus_handle();
+        cx.on_focus_lost(window, {
+            let root = root.clone();
+            move |_, window, cx| window.focus(&root, cx)
+        })
+        .detach();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Rename {
+            open: false,
+            root,
+            field,
+        }
+    });
+    cx.run_until_parked();
+    let field = view.read_with(cx, |view, cx| view.field.read(cx).focus.clone());
+    for reduce in [false, true] {
+        cx.update(|_, cx| cx.set_reduce_motion(reduce));
+        view.update(cx, |view, cx| {
+            view.open = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!drawn_focused.get());
+        press(cx, "escape");
+        assert!(
+            cx.update(|window, _| field.is_focused(window)) && drawn_focused.get(),
+            "reduce motion {reduce}"
+        );
+        cx.executor().advance_clock(mira_ui::motion::LEAVE);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(cx.debug_bounds("dialog-backdrop").is_none());
+        assert!(cx.update(|window, _| field.is_focused(window)));
+    }
 }
 
 struct OverOnePane {

@@ -263,16 +263,20 @@ impl RenderOnce for Dialog {
             let opening = self.open;
             let focused = window.focused(cx);
             let held = focused.is_none() || focus.contains_focused(window, cx);
-            let restore = state.update(cx, |state, cx| {
+            let target = state.update(cx, |state, cx| {
                 state.was_open = opening;
                 state.closed_at = (!opening).then(|| cx.background_executor().now());
                 if opening {
-                    state.return_focus = kept_focus.returns_to.clone().or(focused.clone());
-                    None
+                    state.return_focus = kept_focus.returns_to.clone().or(focused);
+                    Some(kept_focus.last().unwrap_or_else(|| focus.clone()))
                 } else {
                     state.return_focus.take().filter(|_| held)
                 }
             });
+            if let Some(target) = target {
+                window.focus(&target, cx);
+                window.defer(cx, |window, _| window.refresh());
+            }
             let focus = focus.clone();
             let (footer_start, actions) = (footer_start.clone(), actions.clone());
             let default_action =
@@ -289,8 +293,6 @@ impl RenderOnce for Dialog {
                     } else if footer_start.contains_focused(window, cx) {
                         nav::focus_first(&actions, window, cx);
                     }
-                } else if let Some(handle) = restore.filter(|_| window.focused(cx) == focused) {
-                    window.focus(&handle, cx);
                 }
             });
         }

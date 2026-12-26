@@ -414,14 +414,15 @@ fn computer_use_cancel_appearance_reset(cx: &mut gpui::TestAppContext) {
             dir.path().join("token"),
             cx,
         );
+        open(cx);
     });
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut settings = SettingsWindow::new(cx);
-        settings.pane = Pane::Appearance;
-        window.activate_window();
-        window.focus(&settings.focus, cx);
-        settings
-    });
+    cx.run_until_parked();
+    let window = cx
+        .read(single_window::shown::<SettingsWindow>)
+        .expect("settings window open");
+    let view = window.root(cx).unwrap();
+    let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    view.update(cx, |view, cx| view.show(Pane::Appearance, cx));
     cx.simulate_accessibility_activation();
     let tree = |cx: &mut gpui::VisualTestContext| {
         let dump = cx

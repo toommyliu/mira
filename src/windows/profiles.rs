@@ -1844,19 +1844,21 @@ mod tests {
     ) -> (Entity<Editor>, &'a mut gpui::VisualTestContext) {
         let path = library_file(name);
         let characters = path.with_extension("characters");
+        let settings = path.with_extension("settings");
         cx.update(|cx| {
             mira_ui::init(cx);
             bind_keys(cx);
             combat_profiles::init(path, cx);
             crate::accounts::account_settings::init(characters, cx);
-        });
-        let (editor, cx) = cx.add_window_view(|window, cx| {
-            window.activate_window();
-            let editor = Editor::new(window, cx);
-            window.focus(&editor.focus, cx);
-            editor
+            crate::settings::init(settings, cx);
+            open(None, cx);
         });
         cx.run_until_parked();
+        let window = cx
+            .read(single_window::shown::<Editor>)
+            .expect("combat profiles window open");
+        let editor = window.root(cx).unwrap();
+        let cx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
         (editor, cx)
     }
 
@@ -1962,10 +1964,13 @@ mod tests {
                 matches!(editor.confirmation, Some(Confirmation::Save(_)))
             })
         };
+        cx.update(|window, cx| editor.update(cx, |editor, cx| editor.edit_name(window, cx)));
+        let name = editor.read_with(cx, |editor, cx| editor.name.focus_handle(cx));
         show(&editor, "Ultra speaker", cx);
         assert!(asking(cx));
         press(cx, "escape");
         assert!(!asking(cx));
+        assert!(cx.update(|window, _| name.is_focused(window)));
         show(&editor, "Ultra speaker", cx);
         press(cx, "shift-tab enter");
         assert!(!asking(cx));
