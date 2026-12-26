@@ -628,14 +628,16 @@ public class CompatibilityTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void Inventory_ignores_runner_fault_handlers_but_keeps_script_calls()
+    public void Inventory_ignores_runner_helpers_but_keeps_script_calls()
     {
         var usage = Inspect("""
             async void Run() { await Task.Yield(); bot.Wait.ForDrop("item"); }
             new Thread(Run).Start();
+            Process.Start(string.Empty);
+            new Process()?.Start();
             """);
 
-        Assert.DoesNotContain(usage.Members.Keys, key => key.Contains("Mira.Skua.Bot.Faults"));
+        Assert.DoesNotContain(usage.Members.Keys, key => key.Contains("Mira.Skua.Bot.Faults") || key.Contains("ProcessLaunch"));
         Assert.Contains(usage.Members.Keys, key => key.Contains("IScriptWait.ForDrop("));
     }
 
