@@ -466,7 +466,7 @@ test("unsupported reply serialization and duplicate flattened fields fail genera
       "../domain/world",
       "pub(crate) mon_map_id: MonMapId,",
       '#[serde(serialize_with = "MonMapId::as_text")] pub(crate) mon_map_id: MonMapId,',
-      /Unsupported reply serializer/,
+      /Unsupported reply serde rule/,
     ],
     ["reply", "serializer.serialize_bool(OK)", "serializer.serialize_bool(!OK)", /success flag/],
   ] as const)
