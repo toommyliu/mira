@@ -603,6 +603,7 @@ fn run(
                 Some(Msg::Hide) => {
                     pacing.shown = false;
                     frames = None;
+                    surface::release_idle_buffers(&mut player.lock().unwrap());
                 }
                 Some(Msg::Resize(_, Some(ref request))) if request.is_closed() => {}
                 Some(Msg::Resize(next, request)) => {

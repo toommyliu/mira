@@ -1,4 +1,5 @@
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     ptr::{self, NonNull},
     rc::Rc,
@@ -13,7 +14,7 @@ use objc2::{
 };
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFType};
 use objc2_core_video::{
-    CVPixelBuffer, CVPixelBufferPool, kCVPixelBufferHeightKey,
+    CVPixelBuffer, CVPixelBufferPool, CVPixelBufferPoolFlushFlags, kCVPixelBufferHeightKey,
     kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
     kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA,
     kCVReturnSuccess,
@@ -117,6 +118,18 @@ impl Surface {
 }
 
 pub(super) type Frames = async_channel::Sender<Surface>;
+
+pub(super) fn release_idle_buffers(player: &mut Player) {
+    autoreleasepool(|_| {
+        let renderer = player.renderer_mut();
+        renderer.release_pooled_resources();
+        if let Some(gpu) = (renderer as &dyn Any).downcast_ref::<WgpuRenderBackend<Target>>()
+            && let Some(pool) = &gpu.target().pool
+        {
+            pool.flush(CVPixelBufferPoolFlushFlags::ExcessBuffers);
+        }
+    });
+}
 
 #[derive(Debug, Default)]
 pub(super) struct Output {
@@ -440,9 +453,9 @@ fn resizing_preserves_the_front_buffer_and_reuses_released_images() {
         .with_boxed_renderer(output.renderer(full).unwrap())
         .with_viewport_dimensions(full.width(), full.height(), full.scale())
         .build();
-    let mut player = player.lock().unwrap();
     let (send, receive) = async_channel::bounded(1);
-    let mut draw = |size: Viewport, color, resize| {
+    let draw = |size: Viewport, color, resize| {
+        let mut player = player.lock().unwrap();
         if resize {
             player.set_viewport_dimensions(size.dimensions());
         }
@@ -454,19 +467,26 @@ fn resizing_preserves_the_front_buffer_and_reuses_released_images() {
         image
     };
     let front = draw(full, Color::RED, false);
-    // Core Video can return different wrapper objects for one IOSurface.
-    let mut surfaces = std::collections::HashSet::new();
+    // Core Video can return different wrappers for one IOSurface. Retain
+    // the storage so a new allocation cannot reuse its address after a flush.
+    let mut surfaces = std::collections::HashMap::new();
     for _ in 0..32 {
         let image = draw(full, Color::BLUE, false);
         assert_eq!(pixel(&image), [255, 0, 0, 255]);
         let storage = objc2_core_video::CVPixelBufferGetIOSurface(Some(&image.image)).unwrap();
-        surfaces.insert(ptr::from_ref(&*storage));
+        surfaces.insert(ptr::from_ref(&*storage), storage);
     }
     assert!(
         surfaces.len() <= 3,
         "used {} IOSurfaces in 32 sequential frames",
         surfaces.len()
     );
+    release_idle_buffers(&mut player.lock().unwrap());
+    let resumed = draw(full, Color::GREEN, false);
+    let storage = objc2_core_video::CVPixelBufferGetIOSurface(Some(&resumed.image)).unwrap();
+    assert!(!surfaces.contains_key(&ptr::from_ref(&*storage)));
+    assert_eq!(pixel(&resumed), [0, 255, 0, 255]);
+    assert_eq!(pixel(&front), [0, 0, 255, 255]);
     for _ in 0..16 {
         assert_eq!(pixel(&draw(tile, Color::GREEN, true)), [0, 255, 0, 255]);
         assert_eq!(pixel(&draw(full, Color::BLUE, true)), [255, 0, 0, 255]);
