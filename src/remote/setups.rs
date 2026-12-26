@@ -51,9 +51,7 @@ impl Confirmations {
         if self.0.len() == MAX_CONFIRMATIONS {
             self.0.pop_front();
         }
-        let mut random = [0; 16];
-        getrandom::getrandom(&mut random).expect("the system random source works");
-        let token = hex::encode(random);
+        let token = super::devices::secret();
         self.0.push_back(Confirmation {
             token: token.clone(),
             device,
