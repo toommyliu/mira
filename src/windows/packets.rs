@@ -178,10 +178,16 @@ impl TabTool for Packets {
             .as_ref()
             .and_then(|shown| shown.view.upgrade())
             .map(|view| view.read(cx).packets.clone());
-        self._log_changes = self
-            .log
-            .as_ref()
-            .map(|log| cx.observe(log, |_, _, cx| cx.notify()));
+        self._log_changes = self.log.as_ref().map(|log| {
+            cx.observe(log, |this, log, cx| {
+                if let Some((id, _)) = &this.inspected
+                    && *id < log.read(cx).dropped()
+                {
+                    this.inspected = None;
+                }
+                cx.notify();
+            })
+        });
         self.visible = Visible::default();
         self.log_lines = Rc::default();
         self.send_scroll = ScrollHandle::new();
@@ -1890,6 +1896,49 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("line-0").is_some());
         assert!(cx.debug_bounds("log-jump").is_none());
+    }
+
+    #[gpui::test]
+    fn evicting_a_packet_releases_its_inspector_while_sending(cx: &mut TestAppContext) {
+        use crate::automation::packets::{Captured, MAX_LINES};
+        let (packets, _, cx) = open(cx);
+        let log = cx.update(|window, cx| {
+            let tab = cx.new(|cx| PlayerView::detached(window, cx));
+            let log = tab.read(cx).packets.clone();
+            packets.update(cx, |packets, cx| {
+                packets
+                    .client
+                    .update(cx, |client, cx| client.hold(tab, window, cx));
+                packets.show(cx);
+                packets.page = Page::Log;
+                packets.selection = Some(Selection::one(0));
+                cx.notify();
+            });
+            log
+        });
+        log.update(cx, |log, cx| {
+            log.extend(vec![Captured::Packet {
+                at: SystemTime::UNIX_EPOCH,
+                from: Sender::Server,
+                text: r#"{"cmd":"moveToArea"}"#.into(),
+            }]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        packets.update(cx, |packets, cx| {
+            assert!(packets.inspected.is_some());
+            packets.page = Page::Send;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        log.update(cx, |log, cx| {
+            log.extend((0..MAX_LINES).map(|_| Captured::Lost {
+                at: SystemTime::UNIX_EPOCH,
+            }));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        packets.read_with(cx, |packets, _| assert!(packets.inspected.is_none()));
     }
 
     #[gpui::test]
