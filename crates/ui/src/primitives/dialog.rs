@@ -312,6 +312,7 @@ impl RenderOnce for Dialog {
         let backdrop_close = dismiss.clone().filter(|_| self.open);
         let close_focus = nav::focus_handle((self.id.clone(), "close"), window, cx).tab_index(1);
         let close_id = self.id.clone();
+        let panel = |id, content| self.open.then(|| motion::fade(id, content));
         let next_focus = focus.clone();
         let prev_focus = focus.clone();
         let DialogBackdrop {
@@ -354,7 +355,7 @@ impl RenderOnce for Dialog {
                                 close(window, cx);
                             }
                         })
-                        .child(motion::fade(
+                        .children(panel(
                             (self.id.clone(), "panel"),
                             div()
                                 .id((self.id.clone(), "panel"))
@@ -364,15 +365,9 @@ impl RenderOnce for Dialog {
                                     Role::Dialog
                                 })
                                 .aria_label(self.title.clone())
-                                .when(window.is_a11y_active(), |panel| {
-                                    let open = self.open;
-                                    let modal = self.over.is_none();
-                                    panel.a11y_synthetic_children(move |builder| {
-                                        if !open {
-                                            builder.parent_node().set_hidden();
-                                        } else if modal {
-                                            builder.parent_node().set_modal();
-                                        }
+                                .when(window.is_a11y_active() && self.over.is_none(), |panel| {
+                                    panel.a11y_synthetic_children(|builder| {
+                                        builder.parent_node().set_modal();
                                     })
                                 })
                                 .when_some(self.description.clone(), |panel, description| {
@@ -566,10 +561,7 @@ impl RenderOnce for Dialog {
                                         )
                                     },
                                 ),
-                        ))
-                        .when(!self.open, |backdrop| {
-                            backdrop.child(div().absolute().inset_0().occlude())
-                        }),
+                        )),
                 )),
             ),
         )
