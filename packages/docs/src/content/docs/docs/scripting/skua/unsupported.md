@@ -3,10 +3,11 @@ title: Unsupported calls
 order: 13
 ---
 
-Calling any of these Skua APIs stops the script with an error naming the call.
+These Skua calls throw a `NotSupportedException` that names the unsupported API.
 
 - `Bot.Auto`, `Bot.Stats`, `Bot.AuraMonitor`, and `Bot.GameProxy`
 - `Bot.SellJunk`
+- Subscribing to `Bot.Events.ReloginTriggered`
 - `Bot.Flash.FromFlashXml`
 - `Bot.Manager.Compile` and `Bot.Manager.LoadScriptConfig`
 - `Bot.Map.FindMapItems` and `Bot.Map.ClearMapItemsCache`
