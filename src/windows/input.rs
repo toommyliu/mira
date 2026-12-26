@@ -80,19 +80,14 @@ pub(super) fn key(keystroke: &Keystroke) -> Option<Key> {
         let c = chars.next()?;
         (chars.next().is_none() && !c.is_control()).then_some(c)
     };
-    // Option changes the text sent through the input method, even between key down and up.
-    let code = if keystroke.modifiers.alt
-        && let Some(c) = character(&keystroke.key)
-    {
-        KeyCode::Char(c)
-    } else {
-        keystroke
-            .key_char
-            .as_deref()
-            .and_then(character)
+    // The input method sends composed text separately. Use GPUI's stable key for
+    // the game, preserving case when the typed character is the same letter.
+    let typed = keystroke.key_char.as_deref().and_then(character);
+    let code = match character(&keystroke.key) {
+        Some(key) => KeyCode::Char(typed.filter(|c| key.eq_ignore_ascii_case(c)).unwrap_or(key)),
+        None => typed
             .map(KeyCode::Char)
-            .or_else(|| named(&keystroke.key).map(KeyCode::Named))
-            .or_else(|| character(&keystroke.key).map(KeyCode::Char))?
+            .or_else(|| named(&keystroke.key).map(KeyCode::Named))?,
     };
     Some(Key {
         code,
@@ -539,11 +534,11 @@ mod tests {
             alt: true,
             ..Default::default()
         };
-        for (name, composed) in [("1", "¡"), ("w", "∑")] {
-            let down = key(&keystroke(name, Some(name), gpui::Modifiers::default())).unwrap();
-            let up = key(&keystroke(name, Some(composed), option)).unwrap();
-            assert_eq!(up.code, down.code);
-            assert!(up.modifiers.alt);
+        for (name, plain, composed) in [("1", "1", "¡"), ("w", "w", "∑"), ("s", "ы", "ы")] {
+            let normal = key(&keystroke(name, Some(plain), gpui::Modifiers::default())).unwrap();
+            let modified = key(&keystroke(name, Some(composed), option)).unwrap();
+            assert_eq!(modified.code, normal.code);
+            assert!(modified.modifiers.alt);
         }
     }
 
