@@ -737,12 +737,13 @@ impl Callbacks<'_> {
     fn check_house_item_stacks(&self) {
         let path = "world.myAvatar.houseitems";
         let first = json!({"ItemID":"7","sName":"Chair","iQty":0,"sType":"House"});
+        let padded = json!({"ItemID":8,"sName":"\tCHAIR\u{a0}","iQty":"1","sType":"House"});
         let other = json!({"ItemID":9,"sName":"Chair Cover","iQty":3});
         self.set(
             path,
             json!([
                 first,
-                {"ItemID":8,"sName":"\tCHAIR\u{a0}","iQty":"1","sType":"House"},
+                padded,
                 other,
                 {"sName":"Mage","iQty":0,"sType":" +014 "}
             ]),
@@ -756,7 +757,7 @@ impl Callbacks<'_> {
         assert_eq!(stacks("mage"), json!([{"iQty":0,"sType":" +014 "}]));
         assert_eq!(
             self.json_text("skua.findItemsByName", json!([path, "Chair"])),
-            json!([first, other])
+            json!([first, padded, other])
         );
         self.set(path, Json::Null);
         assert_eq!(stacks("chair"), json!([]));
@@ -999,7 +1000,7 @@ impl Callbacks<'_> {
         let items = "world.myAvatar.items";
         let gem = json!([{"sName":"Gem","ItemID":1}]);
         assert_eq!(
-            self.json_text("skua.findItemsByName", json!([items, "em"])),
+            self.json_text("skua.findItemsByName", json!([items, "eM"])),
             gem
         );
         assert_eq!(self.json_text("skua.findItemsById", json!([items, 1])), gem);
