@@ -11,7 +11,6 @@ use crate::{
         self,
         arguments::{Millis, Wanted},
         combat::{self, Farmed, Goal, Skill, TargetSearch},
-        counter_attack::CounterAttacks,
         inventory::ItemQuery,
         profiles::{Profile, ProfileChoice, ProfileError, ProfileLibrary},
         rotation::Fighter,
@@ -80,10 +79,11 @@ pub(crate) struct Farm {
 pub(super) async fn serve(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
-    counter_attacks: &CounterAttacks,
+    guard: combat::AttackGuard<'_>,
     profiles: &watch::Receiver<Arc<ProfileLibrary>>,
     request: Request,
 ) -> CallResult {
+    let counter_attacks = guard.counters;
     Ok(match request {
         Request::UseSkill {
             skill,
@@ -95,7 +95,7 @@ pub(super) async fn serve(
             combat::use_skill(
                 loader,
                 Packets::subscribe(&subscribe),
-                counter_attacks,
+                guard,
                 skill,
                 target.as_ref(),
                 force.unwrap_or(false),
@@ -189,7 +189,7 @@ pub(super) async fn serve(
         ),
         Request::Attack { query } => reply!(
             bool,
-            domain::has_avatar(loader)? && combat::attack(loader, counter_attacks, &query).await?
+            domain::has_avatar(loader)? && combat::attack(loader, guard, &query).await?
         ),
         Request::CancelTarget => reply!(
             (),
@@ -236,7 +236,10 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness},
+        domain::{
+            counter_attack::CounterAttacks,
+            testing::{FakeLoader, readiness},
+        },
     };
 
     #[tokio::test]
@@ -306,7 +309,7 @@ mod tests {
                 serve(
                     &loader,
                     |wants| events.subscribe(wants),
-                    &CounterAttacks::default(),
+                    (&CounterAttacks::default()).into(),
                     &watch::channel(Arc::new(ProfileLibrary::default())).1,
                     request.clone()
                 )
@@ -371,7 +374,7 @@ mod tests {
                 serve(
                     &loader,
                     |wants| events.subscribe(wants),
-                    &CounterAttacks::default(),
+                    (&CounterAttacks::default()).into(),
                     &watch::channel(Arc::new(ProfileLibrary::default())).1,
                     request
                 )

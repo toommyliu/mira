@@ -245,6 +245,7 @@ pub(crate) enum Request {
     },
     Counters {
         id: FeedId,
+        protect: bool,
         version: Option<i32>,
     },
     StopForCounter,
@@ -328,8 +329,12 @@ pub(super) async fn serve(
             );
             Ok(Json::Null)
         }
-        Request::Counters { id, version } => {
-            feeds.watch_counters(id, |queue| {
+        Request::Counters {
+            id,
+            version,
+            protect,
+        } => {
+            feeds.watch_counters(id, protect, |queue| {
                 let version = version?;
                 Some(attacks.observe_active(move |active| {
                     queue.push(

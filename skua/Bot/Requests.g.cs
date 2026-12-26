@@ -281,8 +281,8 @@ internal partial class Request
 
     internal static Request SkuaEvents(long id) => new(new { domain = "skua", op = "events", id });
 
-    internal static Request SkuaCounters(long id, int? version = null) =>
-        new(new { domain = "skua", op = "counters", id, version });
+    internal static Request SkuaCounters(long id, bool protect, int? version = null) =>
+        new(new { domain = "skua", op = "counters", id, protect, version });
 
     internal static Request SkuaStopForCounter() => new(new { domain = "skua", op = "stopForCounter" });
 

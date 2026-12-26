@@ -343,7 +343,11 @@ async fn skua_observes_the_first_counter_and_the_last_fade_on_its_packet_feed() 
         .await
         .unwrap();
     };
-    let watch = |version| skua::Request::Counters { id, version };
+    let watch = |version| skua::Request::Counters {
+        id,
+        version,
+        protect: false,
+    };
     let counters = async || {
         fight.tab.turn();
         let batch = next(&fight.feeds, 1).await;
@@ -364,6 +368,7 @@ async fn skua_observes_the_first_counter_and_the_last_fade_on_its_packet_feed() 
     assert_eq!(fight.events.subscribers(), 1);
     request(watch(Some(1))).await;
     assert_eq!(fight.events.subscribers(), 2);
+    assert!(!fight.feeds.protects_combat());
     fight.warn();
     fight.counter_aura();
     fight.publish(json!({ "cmd": "ct", "m": { "2": { "intState": 0 } } }));
@@ -387,4 +392,65 @@ async fn skua_observes_the_first_counter_and_the_last_fade_on_its_packet_feed() 
     fight.close(1).await;
     fight.tab.turn();
     assert_eq!(fight.events.subscribers(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_skua_counter_can_start_while_an_attack_and_skill_wait_for_movement() {
+    use crate::{
+        domain::profiles::ProfileLibrary,
+        scripting::{combat, skua},
+    };
+    let fight = Fight::new();
+    let loader = FakeLoader::new(|callback, _| match callback {
+        "player.hasAvatar" => Ok(Flash::Bool(true)),
+        other => panic!("unexpected call during a counter: {other}"),
+    });
+    let id = FeedId(1);
+    let request = async |request| {
+        skua::serve(
+            &loader,
+            false,
+            |wants| fight.events.subscribe_unbounded(wants),
+            &fight.attacks,
+            &fight.feeds,
+            request,
+        )
+        .await
+        .unwrap();
+    };
+    request(skua::Request::Events { id }).await;
+    request(skua::Request::Counters {
+        id,
+        version: Some(1),
+        protect: true,
+    })
+    .await;
+    let profiles = watch::channel(std::sync::Arc::new(ProfileLibrary::default())).1;
+    let call = async |request| {
+        combat::serve(
+            &loader,
+            |wants| fight.events.subscribe(wants),
+            crate::domain::combat::AttackGuard {
+                counters: &fight.attacks,
+                pause_on_counter: &|| fight.feeds.protects_combat(),
+            },
+            &profiles,
+            serde_json::from_value(request).unwrap(),
+        )
+        .await
+        .unwrap()
+    };
+    let moving = loader.moves().begin();
+    let attack = call(json!({"op":"attack", "query":"*"}));
+    let skill = call(json!({"op":"useSkill", "skill":2}));
+    let mut both = std::pin::pin!(async { tokio::join!(attack, skill) });
+    assert!(futures::poll!(&mut both).is_pending());
+    fight.warn();
+    fight.tab.turn();
+    assert!(fight.attacks.active());
+    drop(moving);
+    assert_eq!(both.await, (json!(false), json!(false)));
+    assert_eq!(loader.total_calls(), 1);
+    fight.close(1).await;
+    assert!(!fight.feeds.protects_combat());
 }

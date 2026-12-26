@@ -34,12 +34,15 @@ internal sealed class CounterAttacks(Game game)
     private void Update(CounterAttackHandler? next, bool enable)
     {
         bool watch = enable || next is not null;
-        if (watch != Watching)
+        bool subscriptionChanged = watch != Watching;
+        if (subscriptionChanged || enable != enabled)
         {
+            int nextVersion = subscriptionChanged ? version + 1 : version;
             if (!game.Stopping.IsCancellationRequested)
-                game.Send(Request.SkuaCounters(Runner.EventFeed, watch ? version + 1 : null), game.Stopping);
-            version++;
-            active = false;
+                game.Send(Request.SkuaCounters(Runner.EventFeed, enable, watch ? nextVersion : null), game.Stopping);
+            version = nextVersion;
+            if (subscriptionChanged)
+                active = false;
         }
         handlers = next;
         enabled = enable;
@@ -54,7 +57,7 @@ internal sealed class CounterAttacks(Game game)
         {
             if (!Watching)
                 return;
-            game.Send(Request.SkuaCounters(Runner.EventFeed, version + 1), game.Stopping);
+            game.Send(Request.SkuaCounters(Runner.EventFeed, enabled, version + 1), game.Stopping);
             version++;
         }
     }

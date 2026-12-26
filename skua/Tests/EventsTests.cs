@@ -46,7 +46,9 @@ public class EventsTests
         Assert.True(bot.Combat.StopAttacking);
         Assert.False(bot.Combat.Attack("*"));
         Assert.False(bot.Skills.UseSkill(2));
-        Assert.Equal(["counters", "stopForCounter"], game.Calls.Select(call => (string?)call["op"]));
+        Assert.Equal(["counters", "counters", "stopForCounter"], game.Calls.Select(call => (string?)call["op"]));
+        Assert.False((bool)subscription["protect"]!);
+        Assert.True((bool)game.Calls.ElementAt(1)["protect"]!);
 
         bot.Combat.StopAttacking = true;
         Counter(bot, version, true);

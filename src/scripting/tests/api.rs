@@ -2466,7 +2466,8 @@ export default function* () {
                 scripting::shops::serve(&loader, subscribe, Rooms::default(), request).await
             }
             Request::Combat(request) => {
-                scripting::combat::serve(&loader, subscribe, &counters, &profiles, request).await
+                scripting::combat::serve(&loader, subscribe, (&counters).into(), &profiles, request)
+                    .await
             }
             other => panic!("unexpected request {other:?}"),
         };
