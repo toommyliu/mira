@@ -128,8 +128,8 @@ public class InventoryContractTests
         Assert.False(bot.Bank.ToInventory(7));
 
         var actions = game.Calls.Where(call => call["query"] is not null);
-        Assert.Equal(["equip", "equip", "equip", "equip", "withdraw", "withdraw", "withdraw"],
-            actions.Select(call => call["op"]?.ToString()));
+        Assert.Equal(["inventory.equip", "inventory.equip", "inventory.equip", "inventory.equip",
+            "bank.withdraw", "bank.withdraw", "bank.withdraw"], actions.Select(call => $"{call["domain"]}.{call["op"]}"));
         Assert.Equal([6, 6, 8, 9, 7, 7, 7], actions.Select(call => call["query"]!["itemId"]!.GetValue<int>()));
     }
 
@@ -182,7 +182,6 @@ public class InventoryContractTests
         var game = new Offline(answers: new()
         {
             ["auth.loggedIn"] = true,
-            ["skua.isLoggedIn:"] = "true",
             ["flash.getGameObject:world.myAvatar.items"] = """
                 [
                     {"ItemID":7,"sType":"ServerUse","sLink":"gboost"},
