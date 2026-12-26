@@ -70,6 +70,15 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
     cx.run_until_parked();
 }
 
+fn wheel(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>, dy: f32) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
+        ..Default::default()
+    });
+}
+
 #[gpui::test]
 fn select_picks_the_next_option_from_the_keyboard(cx: &mut TestAppContext) {
     assert_eq!(rooms(Some(0), "tab enter down enter", cx), Some(1));
@@ -1182,19 +1191,13 @@ impl Render for QueueOnAPage {
 
 #[gpui::test]
 fn scrolling_over_a_content_height_list_scrolls_the_page(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase, point, px};
+    use gpui::{point, px};
     cx.update(mira_ui::init);
     let page = gpui::ScrollHandle::new();
     let (_, cx) = cx.add_window_view(|_, _| QueueOnAPage { page: page.clone() });
     cx.run_until_parked();
     let over = cx.debug_bounds("queue").unwrap().origin + point(px(40.0), px(40.0));
-    cx.simulate_event(ScrollEvent {
-        position: over,
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
-        modifiers: Modifiers::none(),
-        touch_phase: TouchPhase::Moved,
-        source: Default::default(),
-    });
+    wheel(cx, over, -120.0);
     cx.run_until_parked();
     assert!(page.offset().y < px(0.0), "{:?}", page.offset());
 }
@@ -2906,7 +2909,7 @@ impl Render for CardOverPane {
 
 #[gpui::test]
 fn an_open_hover_card_keeps_the_pointer_and_wheel_from_what_lies_beneath(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px};
+    use gpui::{Modifiers, point, px};
     cx.update(mira_ui::init);
     let pane = gpui::ScrollHandle::new();
     let hovered = Rc::new(Cell::new(false));
@@ -2946,11 +2949,7 @@ fn an_open_hover_card_keeps_the_pointer_and_wheel_from_what_lies_beneath(cx: &mu
 
     cx.simulate_mouse_move(card.center(), None, Modifiers::none());
     cx.run_until_parked();
-    cx.simulate_event(ScrollEvent {
-        position: card.center(),
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-80.0))),
-        ..Default::default()
-    });
+    wheel(cx, card.center(), -80.0);
     cx.run_until_parked();
 
     assert!(
@@ -3988,7 +3987,7 @@ impl Render for PopoverInPane {
 
 #[gpui::test]
 fn an_open_popover_closes_once_its_trigger_scrolls_out_of_view(cx: &mut TestAppContext) {
-    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    use gpui::{point, px};
     cx.update(mira_ui::init);
     let pane = gpui::ScrollHandle::new();
     let (_, cx) = cx.add_window_view({
@@ -3999,26 +3998,22 @@ fn an_open_popover_closes_once_its_trigger_scrolls_out_of_view(cx: &mut TestAppC
         }
     });
     cx.run_until_parked();
-    let wheel = |cx: &mut VisualTestContext, dy: f32| {
-        cx.simulate_event(ScrollEvent {
-            position: point(px(600.0), px(600.0)),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
-            ..Default::default()
-        });
+    let scroll = |cx: &mut VisualTestContext, dy: f32| {
+        wheel(cx, point(px(600.0), px(600.0)), dy);
         cx.run_until_parked();
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     };
     let opened = cx.debug_bounds("popover-panel").expect("opens by default");
 
-    wheel(cx, -10.0);
+    scroll(cx, -10.0);
     assert_eq!(pane.offset().y, px(-10.0));
     let moved = cx
         .debug_bounds("popover-panel")
         .expect("a partly visible trigger keeps its popover");
     assert_eq!(moved.top(), opened.top() - px(10.0));
 
-    wheel(cx, -40.0);
+    scroll(cx, -40.0);
     assert_eq!(pane.offset().y, px(-50.0));
     assert!(
         cx.debug_bounds("popover-panel").is_none(),
@@ -4693,7 +4688,7 @@ impl Render for PaneUnderPopup {
 
 #[gpui::test]
 fn scrolling_a_popup_over_a_pane_leaves_the_panes_scrollbar_hidden(cx: &mut TestAppContext) {
-    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    use gpui::{point, px};
     cx.update(mira_ui::init);
     let (_, cx) = cx.add_window_view(|window, _| {
         window.activate_window();
@@ -4702,22 +4697,18 @@ fn scrolling_a_popup_over_a_pane_leaves_the_panes_scrollbar_hidden(cx: &mut Test
         }
     });
     cx.run_until_parked();
-    let wheel = |cx: &mut VisualTestContext, x: f32, y: f32| {
-        cx.simulate_event(ScrollEvent {
-            position: point(px(x), px(y)),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(-80.0))),
-            ..Default::default()
-        });
+    let scroll = |cx: &mut VisualTestContext, x: f32, y: f32| {
+        wheel(cx, point(px(x), px(y)), -80.0);
         cx.run_until_parked();
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     };
-    wheel(cx, 100.0, 100.0);
+    scroll(cx, 100.0, 100.0);
     assert!(
         cx.debug_bounds("scrollbar-thumb").is_none(),
         "scrolling the popup revealed the pane's scrollbar"
     );
-    wheel(cx, 400.0, 300.0);
+    scroll(cx, 400.0, 300.0);
     assert!(cx.debug_bounds("scrollbar-thumb").is_some());
 }
 
@@ -4740,7 +4731,7 @@ impl Render for WatchedList {
 
 #[gpui::test]
 fn a_virtual_list_reports_the_rows_it_shows_as_it_scrolls(cx: &mut TestAppContext) {
-    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    use gpui::{point, px};
     cx.update(mira_ui::init);
     let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
     let (_, cx) = cx.add_window_view({
@@ -4758,11 +4749,7 @@ fn a_virtual_list_reports_the_rows_it_shows_as_it_scrolls(cx: &mut TestAppContex
         .expect("the list reports its rows");
     assert_eq!(first.start, 0);
     assert!(first.len() < 20, "{first:?}");
-    cx.simulate_event(ScrollEvent {
-        position: point(px(100.0), px(100.0)),
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-2000.0))),
-        ..Default::default()
-    });
+    wheel(cx, point(px(100.0), px(100.0)), -2000.0);
     cx.run_until_parked();
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
@@ -4993,7 +4980,7 @@ impl Render for ManyTabs {
 
 #[gpui::test]
 fn a_scrolling_tab_list_scrolls_inside_a_short_sidebar(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase, point, px, size};
+    use gpui::{point, px, size};
     cx.update(mira_ui::init);
     let scroll = gpui::ScrollHandle::new();
     let (_, cx) = cx.add_window_view(|_, _| ManyTabs {
@@ -5003,13 +4990,7 @@ fn a_scrolling_tab_list_scrolls_inside_a_short_sidebar(cx: &mut TestAppContext) 
     cx.run_until_parked();
     let list = scroll.bounds();
     assert!(list.bottom() <= px(300.0), "{list:?}");
-    cx.simulate_event(ScrollEvent {
-        position: list.origin + point(px(40.0), px(40.0)),
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
-        modifiers: Modifiers::none(),
-        touch_phase: TouchPhase::Moved,
-        source: Default::default(),
-    });
+    wheel(cx, list.origin + point(px(40.0), px(40.0)), -120.0);
     cx.run_until_parked();
     assert!(scroll.offset().y < px(0.0), "{:?}", scroll.offset());
 }
@@ -5091,7 +5072,7 @@ fn rest_on_scrollbar(cx: &mut VisualTestContext) -> (gpui::Pixels, gpui::Bounds<
 
 #[gpui::test]
 fn picking_a_row_on_screen_keeps_the_log_following(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px};
+    use gpui::{Modifiers, MouseButton, point, px};
     let (state, cx) = trace(0, one_line, cx);
     let size = cx.update(|window, _| window.viewport_size());
     state.reset((size.height / px(20.0)) as usize + 1);
@@ -5116,11 +5097,7 @@ fn picking_a_row_on_screen_keeps_the_log_following(cx: &mut TestAppContext) {
         "clicking a row on screen offered Jump to latest"
     );
 
-    cx.simulate_event(ScrollEvent {
-        position: middle,
-        delta: ScrollDelta::Pixels(point(px(0.0), px(200.0))),
-        ..Default::default()
-    });
+    wheel(cx, middle, 200.0);
     cx.run_until_parked();
     assert!(
         cx.debug_bounds("log-jump").is_some(),
@@ -5130,7 +5107,7 @@ fn picking_a_row_on_screen_keeps_the_log_following(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_log_shows_its_scrollbar_only_when_the_reader_scrolls(cx: &mut TestAppContext) {
-    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    use gpui::point;
     let (state, cx) = trace(200, one_line, cx);
     for _ in 0..5 {
         let len = state.len();
@@ -5144,11 +5121,7 @@ fn a_log_shows_its_scrollbar_only_when_the_reader_scrolls(cx: &mut TestAppContex
     );
 
     let size = cx.update(|window, _| window.viewport_size());
-    cx.simulate_event(ScrollEvent {
-        position: point(size.width / 2.0, size.height / 2.0),
-        delta: ScrollDelta::Pixels(point(px(0.0), px(200.0))),
-        ..Default::default()
-    });
+    wheel(cx, point(size.width / 2.0, size.height / 2.0), 200.0);
     cx.run_until_parked();
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
@@ -5362,15 +5335,11 @@ fn the_pinned_header_settles_on_the_next_frame_as_rows_arrive(cx: &mut TestAppCo
 
 #[gpui::test]
 fn dragging_through_short_rows_between_tall_ones_never_jumps_to_the_end(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px};
+    use gpui::{Modifiers, MouseButton, point};
     let (state, cx) = trace(60, |ix| stack_when(!(2..58).contains(&ix), ix), cx);
     let size = cx.update(|window, _| window.viewport_size());
     for _ in 0..4 {
-        cx.simulate_event(ScrollEvent {
-            position: point(size.width / 2.0, size.height / 2.0),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(100_000.0))),
-            ..Default::default()
-        });
+        wheel(cx, point(size.width / 2.0, size.height / 2.0), 100_000.0);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     }
@@ -5391,15 +5360,11 @@ fn dragging_through_short_rows_between_tall_ones_never_jumps_to_the_end(cx: &mut
 
 #[gpui::test]
 fn dragging_halfway_down_a_log_with_a_short_tail_stays_halfway(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px};
+    use gpui::{Modifiers, MouseButton, point, px};
     let (state, cx) = trace(60, |ix| stack_when(ix < 2, ix), cx);
     let size = cx.update(|window, _| window.viewport_size());
     for _ in 0..4 {
-        cx.simulate_event(ScrollEvent {
-            position: point(size.width / 2.0, size.height / 2.0),
-            delta: ScrollDelta::Pixels(point(px(0.0), px(100_000.0))),
-            ..Default::default()
-        });
+        wheel(cx, point(size.width / 2.0, size.height / 2.0), 100_000.0);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     }
@@ -5429,23 +5394,19 @@ fn dragging_halfway_down_a_log_with_a_short_tail_stays_halfway(cx: &mut TestAppC
 
 #[gpui::test]
 fn resizing_a_paused_log_keeps_its_scrollbar_from_jumping_to_the_end(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px, size};
+    use gpui::{Modifiers, MouseButton, point, px, size};
     let (state, cx) = trace(60, one_line, cx);
     let full = cx.update(|window, _| window.viewport_size());
-    let scroll = |cx: &mut VisualTestContext, by: gpui::Pixels| {
-        cx.simulate_event(ScrollEvent {
-            position: point(px(100.0), px(100.0)),
-            delta: ScrollDelta::Pixels(point(px(0.0), by)),
-            ..Default::default()
-        });
+    let scroll = |cx: &mut VisualTestContext, by: f32| {
+        wheel(cx, point(px(100.0), px(100.0)), by);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     };
-    scroll(cx, px(100_000.0));
+    scroll(cx, 100_000.0);
     cx.simulate_resize(size(full.width, px(320.0)));
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    scroll(cx, px(-400.0));
+    scroll(cx, -400.0);
     assert!(!state.following());
 
     let (edge, thumb) = rest_on_scrollbar(cx);
