@@ -1199,20 +1199,16 @@ impl Fighting {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "local", start_paused = true)]
 async fn auto_attack_holds_its_fire_while_a_skua_move_lands() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let fighting = Fighting::start().await;
-            fighting.jump_and_land().await;
+    let fighting = Fighting::start().await;
+    fighting.jump_and_land().await;
 
-            let fighting = Fighting::start().await;
-            assert_eq!(fighting.skua(goto()).await, Ok(Json::Null));
-            fighting.holds_fire(Duration::from_secs(1)).await;
-            fighting.game_sends("%xt%zm%moveToCell%1%Enter%Spawn%");
-            fighting.holds_fire_until_the_cell_is_ready().await;
-        })
-        .await;
+    let fighting = Fighting::start().await;
+    assert_eq!(fighting.skua(goto()).await, Ok(Json::Null));
+    fighting.holds_fire(Duration::from_secs(1)).await;
+    fighting.game_sends("%xt%zm%moveToCell%1%Enter%Spawn%");
+    fighting.holds_fire_until_the_cell_is_ready().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1239,75 +1235,56 @@ async fn a_skua_move_that_never_lands_holds_fire_only_until_its_deadline() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "local", start_paused = true)]
 async fn a_skua_goto_the_game_ignores_or_refuses_holds_fire_no_longer() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let fighting = Fighting::start().await;
-            fighting.room.borrow_mut().ignores_goto = true;
-            assert_eq!(fighting.skua(goto()).await, Ok(Json::Null));
-            assert!(fighting.fires_again().await);
+    let fighting = Fighting::start().await;
+    fighting.room.borrow_mut().ignores_goto = true;
+    assert_eq!(fighting.skua(goto()).await, Ok(Json::Null));
+    assert!(fighting.fires_again().await);
 
-            fighting.room.borrow_mut().ignores_goto = false;
-            assert_eq!(fighting.skua(goto()).await, Ok(Json::Null));
-            fighting.holds_fire(Duration::from_secs(1)).await;
-            fighting.events.publish(&LoaderEvent::ExtensionResponse {
-                packet: r#"{"type":"str","dataObj":["warning","-1","Ally could not be found."]}"#
-                    .into(),
-            });
-            assert!(fighting.fires_again().await);
-        })
-        .await;
+    fighting.room.borrow_mut().ignores_goto = false;
+    assert_eq!(fighting.skua(goto()).await, Ok(Json::Null));
+    fighting.holds_fire(Duration::from_secs(1)).await;
+    fighting.events.publish(&LoaderEvent::ExtensionResponse {
+        packet: r#"{"type":"str","dataObj":["warning","-1","Ally could not be found."]}"#.into(),
+    });
+    assert!(fighting.fires_again().await);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "local", start_paused = true)]
 async fn auto_attack_holds_its_fire_while_a_skua_map_reload_lands() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let fighting = Fighting::start().await;
-            let reload = Request::Call {
-                function: "flash.callGameFunction0".into(),
-                args: vec![json!("world.reloadCurrentMap")],
-            };
-            assert_eq!(fighting.skua(reload).await, Ok(Json::Null));
-            fighting.holds_fire(Duration::from_secs(1)).await;
-            fighting.room.borrow_mut().reloading = false;
-            fighting.game_sends("%xt%zm%moveToCell%1%Enter%Spawn%");
-            fighting.holds_fire_until_the_cell_is_ready().await;
-        })
-        .await;
+    let fighting = Fighting::start().await;
+    let reload = Request::Call {
+        function: "flash.callGameFunction0".into(),
+        args: vec![json!("world.reloadCurrentMap")],
+    };
+    assert_eq!(fighting.skua(reload).await, Ok(Json::Null));
+    fighting.holds_fire(Duration::from_secs(1)).await;
+    fighting.room.borrow_mut().reloading = false;
+    fighting.game_sends("%xt%zm%moveToCell%1%Enter%Spawn%");
+    fighting.holds_fire_until_the_cell_is_ready().await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "local", start_paused = true)]
 async fn auto_attack_pauses_again_for_a_second_move_in_the_same_cell() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let fighting = Fighting::start().await;
-            fighting.jump_and_land().await;
+    let fighting = Fighting::start().await;
+    fighting.jump_and_land().await;
 
-            {
-                let mut room = fighting.room.borrow_mut();
-                (room.loading, room.target) = (true, None);
-            }
-            fighting.game_sends("%xt%zm%moveToCell%1%r2%Left%");
-            fighting.holds_fire_until_the_cell_is_ready().await;
-        })
-        .await;
+    {
+        let mut room = fighting.room.borrow_mut();
+        (room.loading, room.target) = (true, None);
+    }
+    fighting.game_sends("%xt%zm%moveToCell%1%r2%Left%");
+    fighting.holds_fire_until_the_cell_is_ready().await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "local", start_paused = true)]
 async fn auto_attack_holds_its_fire_while_a_move_sent_as_a_raw_packet_lands() {
-    tokio::task::LocalSet::new()
-        .run_until(async {
-            let fighting = Fighting::start().await;
-            let sent = crate::domain::packets::send_to_server(
-                &fighting.loader,
-                "%xt%zm%moveToCell%1%r2%Left%",
-            );
-            assert_eq!(sent, Ok(true));
-            fighting.holds_fire_until_the_cell_is_ready().await;
-        })
-        .await;
+    let fighting = Fighting::start().await;
+    let sent =
+        crate::domain::packets::send_to_server(&fighting.loader, "%xt%zm%moveToCell%1%r2%Left%");
+    assert_eq!(sent, Ok(true));
+    fighting.holds_fire_until_the_cell_is_ready().await;
 }
 
 #[test]

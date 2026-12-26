@@ -507,7 +507,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use serde_json::json;
-    use tokio::{task::LocalSet, time::sleep};
+    use tokio::time::sleep;
 
     use super::*;
     use crate::{
@@ -721,21 +721,17 @@ mod tests {
         });
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn idle_rules_release_the_drop_subscription() {
-        LocalSet::new()
-            .run_until(async {
-                let (_list, events, rules, _quests) = start(vec![]);
-                settle().await;
-                assert_eq!(events.source.subscribers(), 0);
-                register(&rules, "Gem");
-                settle().await;
-                assert_eq!(events.source.subscribers(), 1);
-                rules.send_modify(DropRegistryState::clear);
-                settle().await;
-                assert_eq!(events.source.subscribers(), 0);
-            })
-            .await;
+        let (_list, events, rules, _quests) = start(vec![]);
+        settle().await;
+        assert_eq!(events.source.subscribers(), 0);
+        register(&rules, "Gem");
+        settle().await;
+        assert_eq!(events.source.subscribers(), 1);
+        rules.send_modify(DropRegistryState::clear);
+        settle().await;
+        assert_eq!(events.source.subscribers(), 0);
     }
 
     fn accept_rewards(quests: &watch::Sender<quests::QuestRegistryState>) {
@@ -748,410 +744,346 @@ mod tests {
         });
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn quest_reloads_update_rewards_without_registry_edits() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, _rules, quests) = start(vec![]);
-                accept_rewards(&quests);
-                settle().await;
-                assert_eq!(list.borrow().quest_items, ["Prize"]);
-                for (cmd, reward) in [("getQuests", GEM), ("getQuests2", CAPE)] {
-                    list.borrow_mut().reward = Some(reward.name);
-                    events.publish(&packet(json!({ "cmd": cmd })));
-                    settle().await;
-                    assert_eq!(list.borrow().quest_items, [reward.name]);
-                    list.borrow_mut().waiting.push(reward);
-                    drop_item(&events, &reward);
-                    settle().await;
-                }
-                assert_eq!(list.borrow().accepted, ["Gem", "Cape"]);
-            })
-            .await;
+        let (list, events, _rules, quests) = start(vec![]);
+        accept_rewards(&quests);
+        settle().await;
+        assert_eq!(list.borrow().quest_items, ["Prize"]);
+        for (cmd, reward) in [("getQuests", GEM), ("getQuests2", CAPE)] {
+            list.borrow_mut().reward = Some(reward.name);
+            events.publish(&packet(json!({ "cmd": cmd })));
+            settle().await;
+            assert_eq!(list.borrow().quest_items, [reward.name]);
+            list.borrow_mut().waiting.push(reward);
+            drop_item(&events, &reward);
+            settle().await;
+        }
+        assert_eq!(list.borrow().accepted, ["Gem", "Cape"]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn reconnecting_between_polls_invalidates_paused_quest_rewards() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, rules, quests) = start(vec![]);
-                accept_rewards(&quests);
-                settle().await;
-                assert_eq!(list.borrow().quest_items, ["Prize"]);
-                rules.send_modify(|state| state.config.enabled = false);
-                events.publish(&Event::Connection {
-                    status: "OnConnection".into(),
-                });
-                assert_eq!(events.source.subscribers(), 0);
-                list.borrow_mut().reward = Some(GEM.name);
-                rules.send_modify(|state| state.config.enabled = true);
-                list.borrow_mut().waiting.push(GEM);
-                drop_item(&events, &GEM);
-                settle().await;
-                assert_eq!(list.borrow().quest_items, ["Gem"]);
-                assert_eq!(list.borrow().accepted, ["Gem"]);
-            })
-            .await;
+        let (list, events, rules, quests) = start(vec![]);
+        accept_rewards(&quests);
+        settle().await;
+        assert_eq!(list.borrow().quest_items, ["Prize"]);
+        rules.send_modify(|state| state.config.enabled = false);
+        events.publish(&Event::Connection {
+            status: "OnConnection".into(),
+        });
+        assert_eq!(events.source.subscribers(), 0);
+        list.borrow_mut().reward = Some(GEM.name);
+        rules.send_modify(|state| state.config.enabled = true);
+        list.borrow_mut().waiting.push(GEM);
+        drop_item(&events, &GEM);
+        settle().await;
+        assert_eq!(list.borrow().quest_items, ["Gem"]);
+        assert_eq!(list.borrow().accepted, ["Gem"]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_queued_reconnect_precedes_resuming_rules_with_sound_alerts() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, rules, quests) = start(vec![]);
-                accept_rewards(&quests);
-                rules.send_modify(|state| {
-                    state.config.reject_others = true;
-                    state.set_sound(&ItemQuery::Name("Gem".into()), true);
-                });
-                settle().await;
-                assert_eq!(list.borrow().quest_items, ["Prize"]);
-                rules.send_modify(|state| state.config.enabled = false);
-                events.publish(&Event::Connection {
-                    status: "OnConnection".into(),
-                });
-                list.borrow_mut().reward = Some(GEM.name);
-                list.borrow_mut().waiting.push(GEM);
-                rules.send_modify(|state| state.config.enabled = true);
-                settle().await;
-                assert_eq!(list.borrow().accepted, ["Gem"]);
-                assert!(list.borrow().rejected.is_empty());
-            })
-            .await;
+        let (list, events, rules, quests) = start(vec![]);
+        accept_rewards(&quests);
+        rules.send_modify(|state| {
+            state.config.reject_others = true;
+            state.set_sound(&ItemQuery::Name("Gem".into()), true);
+        });
+        settle().await;
+        assert_eq!(list.borrow().quest_items, ["Prize"]);
+        rules.send_modify(|state| state.config.enabled = false);
+        events.publish(&Event::Connection {
+            status: "OnConnection".into(),
+        });
+        list.borrow_mut().reward = Some(GEM.name);
+        list.borrow_mut().waiting.push(GEM);
+        rules.send_modify(|state| state.config.enabled = true);
+        settle().await;
+        assert_eq!(list.borrow().accepted, ["Gem"]);
+        assert!(list.borrow().rejected.is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_quest_reload_during_a_pickup_changes_the_next_action() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, rules, quests) = start(vec![GEM, CAPE]);
-                list.borrow_mut().delay_pickup = true;
-                accept_rewards(&quests);
-                register(&rules, "Gem");
-                rules.send_modify(|state| state.config.reject_others = true);
-                settle().await;
-                assert_eq!(events.loader.count("drops.accept"), 1);
-                list.borrow_mut().reward = Some(CAPE.name);
-                events.publish(&packet(json!({ "cmd": "getQuests2" })));
-                settle().await;
-                assert_eq!(events.loader.count("drops.accept"), 1);
-                list.borrow_mut().waiting.retain(|drop| drop.id != GEM.id);
-                list.borrow_mut().delay_pickup = false;
-                events.reply(&GEM, true);
-                settle().await;
-                assert!(list.borrow().rejected.is_empty());
-                assert_eq!(list.borrow().accepted, ["Cape"]);
-                assert_eq!(events.loader.count("drops.accept"), 2);
-            })
-            .await;
+        let (list, events, rules, quests) = start(vec![GEM, CAPE]);
+        list.borrow_mut().delay_pickup = true;
+        accept_rewards(&quests);
+        register(&rules, "Gem");
+        rules.send_modify(|state| state.config.reject_others = true);
+        settle().await;
+        assert_eq!(events.loader.count("drops.accept"), 1);
+        list.borrow_mut().reward = Some(CAPE.name);
+        events.publish(&packet(json!({ "cmd": "getQuests2" })));
+        settle().await;
+        assert_eq!(events.loader.count("drops.accept"), 1);
+        list.borrow_mut().waiting.retain(|drop| drop.id != GEM.id);
+        list.borrow_mut().delay_pickup = false;
+        events.reply(&GEM, true);
+        settle().await;
+        assert!(list.borrow().rejected.is_empty());
+        assert_eq!(list.borrow().accepted, ["Cape"]);
+        assert_eq!(events.loader.count("drops.accept"), 2);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn outgoing_quest_requests_invalidate_rewards_before_the_reply() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, rules, quests) = start(vec![]);
-                accept_rewards(&quests);
-                rules.send_modify(|state| state.config.reject_others = true);
-                settle().await;
-                for (prefix, cmd, reward) in [
-                    ("[Sending - STR]", "getQuests", GEM),
-                    ("[Sending]", "getQuests2", CAPE),
-                ] {
-                    list.borrow_mut().quest_loaded = false;
-                    list.borrow_mut().refuse_load = true;
-                    events.publish(&Event::SmartFoxDebug {
-                        line: format!("{prefix}: %xt%zm%{cmd}%1%7%, (len: 25)"),
-                    });
-                    list.borrow_mut().waiting.push(reward);
-                    drop_item(&events, &reward);
-                    settle().await;
-                    assert!(list.borrow().rejected.is_empty());
-                    assert_eq!(list.borrow().waiting.len(), 1);
-                    list.borrow_mut().quest_loaded = true;
-                    list.borrow_mut().reward = Some(reward.name);
-                    events.publish(&packet(json!({ "cmd": cmd })));
-                    settle().await;
-                    assert!(list.borrow().waiting.is_empty());
-                }
-                assert_eq!(list.borrow().accepted, ["Gem", "Cape"]);
-            })
-            .await;
+        let (list, events, rules, quests) = start(vec![]);
+        accept_rewards(&quests);
+        rules.send_modify(|state| state.config.reject_others = true);
+        settle().await;
+        for (prefix, cmd, reward) in [
+            ("[Sending - STR]", "getQuests", GEM),
+            ("[Sending]", "getQuests2", CAPE),
+        ] {
+            list.borrow_mut().quest_loaded = false;
+            list.borrow_mut().refuse_load = true;
+            events.publish(&Event::SmartFoxDebug {
+                line: format!("{prefix}: %xt%zm%{cmd}%1%7%, (len: 25)"),
+            });
+            list.borrow_mut().waiting.push(reward);
+            drop_item(&events, &reward);
+            settle().await;
+            assert!(list.borrow().rejected.is_empty());
+            assert_eq!(list.borrow().waiting.len(), 1);
+            list.borrow_mut().quest_loaded = true;
+            list.borrow_mut().reward = Some(reward.name);
+            events.publish(&packet(json!({ "cmd": cmd })));
+            settle().await;
+            assert!(list.borrow().waiting.is_empty());
+        }
+        assert_eq!(list.borrow().accepted, ["Gem", "Cape"]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_late_failure_after_cancellation_retries_on_the_next_drop() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, rules, _quests) = start(vec![GEM]);
-                list.borrow_mut().delay_pickup = true;
-                register(&rules, "Gem");
-                settle().await;
-                assert_eq!(events.loader.count("drops.accept"), 1);
-                list.borrow_mut().waiting.clear();
-                register(&rules, "Cape");
-                settle().await;
-                assert_eq!(events.loader.count("drops.getItems"), 2);
-                list.borrow_mut().delay_pickup = false;
-                list.borrow_mut().waiting.push(GEM);
-                events.reply(&GEM, false);
-                settle().await;
-                assert_eq!(events.loader.count("drops.accept"), 1);
-                drop_item(&events, &ARMOR);
-                settle().await;
-                assert_eq!(list.borrow().accepted, ["Gem"]);
-                let before = events.loader.total_calls();
-                drop_item(&events, &ARMOR);
-                settle().await;
-                assert_eq!(events.loader.total_calls(), before);
-            })
-            .await;
+        let (list, events, rules, _quests) = start(vec![GEM]);
+        list.borrow_mut().delay_pickup = true;
+        register(&rules, "Gem");
+        settle().await;
+        assert_eq!(events.loader.count("drops.accept"), 1);
+        list.borrow_mut().waiting.clear();
+        register(&rules, "Cape");
+        settle().await;
+        assert_eq!(events.loader.count("drops.getItems"), 2);
+        list.borrow_mut().delay_pickup = false;
+        list.borrow_mut().waiting.push(GEM);
+        events.reply(&GEM, false);
+        settle().await;
+        assert_eq!(events.loader.count("drops.accept"), 1);
+        drop_item(&events, &ARMOR);
+        settle().await;
+        assert_eq!(list.borrow().accepted, ["Gem"]);
+        let before = events.loader.total_calls();
+        drop_item(&events, &ARMOR);
+        settle().await;
+        assert_eq!(events.loader.total_calls(), before);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn an_unrelated_drop_retries_a_failed_pickup_until_it_succeeds() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, rules, _quests) = start(vec![GEM]);
-                list.borrow_mut().refuse_pickup = true;
-                register(&rules, "Gem");
-                settle().await;
-                assert_eq!(events.loader.count("drops.accept"), 1);
-                list.borrow_mut().refuse_pickup = false;
-                drop_item(&events, &CAPE);
-                settle().await;
-                assert_eq!(list.borrow().accepted, ["Gem"]);
-                let before = events.loader.total_calls();
-                drop_item(&events, &ARMOR);
-                settle().await;
-                assert_eq!(events.loader.total_calls(), before);
-            })
-            .await;
+        let (list, events, rules, _quests) = start(vec![GEM]);
+        list.borrow_mut().refuse_pickup = true;
+        register(&rules, "Gem");
+        settle().await;
+        assert_eq!(events.loader.count("drops.accept"), 1);
+        list.borrow_mut().refuse_pickup = false;
+        drop_item(&events, &CAPE);
+        settle().await;
+        assert_eq!(list.borrow().accepted, ["Gem"]);
+        let before = events.loader.total_calls();
+        drop_item(&events, &ARMOR);
+        settle().await;
+        assert_eq!(events.loader.total_calls(), before);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn loaded_rewards_are_reused_and_unrelated_drops_skip_the_waiting_list() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, _rules, quests) = start(vec![]);
-                list.borrow_mut().quest_loaded = true;
-                accept_rewards(&quests);
-                settle().await;
-                for _ in 0..2 {
-                    list.borrow_mut().waiting.push(PRIZE);
-                    drop_item(&events, &PRIZE);
-                    settle().await;
-                }
-                assert_eq!(list.borrow().accepted, ["Prize", "Prize"]);
-                assert_eq!(events.loader.count("quests.getPresence"), 1);
-                assert_eq!(events.loader.count("quests.getDropNames"), 1);
-                assert_eq!(events.loader.count("drops.getItems"), 3);
-                let before = events.loader.total_calls();
-                list.borrow_mut().waiting.push(CAPE);
-                drop_item(&events, &CAPE);
-                settle().await;
-                assert_eq!(events.loader.total_calls(), before);
-            })
-            .await;
+        let (list, events, _rules, quests) = start(vec![]);
+        list.borrow_mut().quest_loaded = true;
+        accept_rewards(&quests);
+        settle().await;
+        for _ in 0..2 {
+            list.borrow_mut().waiting.push(PRIZE);
+            drop_item(&events, &PRIZE);
+            settle().await;
+        }
+        assert_eq!(list.borrow().accepted, ["Prize", "Prize"]);
+        assert_eq!(events.loader.count("quests.getPresence"), 1);
+        assert_eq!(events.loader.count("quests.getDropNames"), 1);
+        assert_eq!(events.loader.count("drops.getItems"), 3);
+        let before = events.loader.total_calls();
+        list.borrow_mut().waiting.push(CAPE);
+        drop_item(&events, &CAPE);
+        settle().await;
+        assert_eq!(events.loader.total_calls(), before);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn quest_names_refresh_after_reconnecting_and_retry_until_loaded() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, _rules, quests) = start(vec![]);
-                accept_rewards(&quests);
-                settle().await;
-                assert_eq!(list.borrow().quest_items, ["Prize"]);
-                events.publish(&Event::Connection {
-                    status: "OnConnection".into(),
-                });
-                list.borrow_mut().quest_loaded = false;
-                list.borrow_mut().refuse_load = true;
-                drop_item(&events, &CAPE);
-                settle().await;
-                assert!(list.borrow().quest_items.is_empty());
-                list.borrow_mut().quest_loaded = true;
-                list.borrow_mut().waiting.push(PRIZE);
-                drop_item(&events, &PRIZE);
-                settle().await;
-                assert_eq!(list.borrow().quest_items, ["Prize"]);
-                assert_eq!(list.borrow().accepted, ["Prize"]);
-            })
-            .await;
+        let (list, events, _rules, quests) = start(vec![]);
+        accept_rewards(&quests);
+        settle().await;
+        assert_eq!(list.borrow().quest_items, ["Prize"]);
+        events.publish(&Event::Connection {
+            status: "OnConnection".into(),
+        });
+        list.borrow_mut().quest_loaded = false;
+        list.borrow_mut().refuse_load = true;
+        drop_item(&events, &CAPE);
+        settle().await;
+        assert!(list.borrow().quest_items.is_empty());
+        list.borrow_mut().quest_loaded = true;
+        list.borrow_mut().waiting.push(PRIZE);
+        drop_item(&events, &PRIZE);
+        settle().await;
+        assert_eq!(list.borrow().quest_items, ["Prize"]);
+        assert_eq!(list.borrow().accepted, ["Prize"]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn registered_drops_are_accepted_whenever_they_wait_and_others_are_left_alone() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, rules, _quests) = start(vec![GEM, CAPE]);
-                register(&rules, "gem");
-                settle().await;
-                assert_eq!(list.borrow().accepted, ["Gem"]);
+        let (list, events, rules, _quests) = start(vec![GEM, CAPE]);
+        register(&rules, "gem");
+        settle().await;
+        assert_eq!(list.borrow().accepted, ["Gem"]);
 
-                list.borrow_mut().waiting.push(GEM);
-                events.publish(&packet(json!({ "cmd": "dropItem", "items": {} })));
-                settle().await;
-                let list = list.borrow();
-                assert_eq!(list.accepted, ["Gem", "Gem"]);
-                assert!(list.rejected.is_empty());
-                assert_eq!(list.waiting.len(), 1, "the unregistered cape still waits");
-            })
-            .await;
+        list.borrow_mut().waiting.push(GEM);
+        events.publish(&packet(json!({ "cmd": "dropItem", "items": {} })));
+        settle().await;
+        let list = list.borrow();
+        assert_eq!(list.accepted, ["Gem", "Gem"]);
+        assert!(list.rejected.is_empty());
+        assert_eq!(list.waiting.len(), 1, "the unregistered cape still waits");
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_drop_registered_while_another_is_accepted_is_not_rejected() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, _events, rules, _quests) = start(vec![GEM, CAPE]);
-                list.borrow_mut().register_on_accept = Some("Cape");
-                rules.send_modify(|state| {
-                    register_items(&mut state.items, vec![ItemQuery::Name("Gem".into())]);
-                    state.config.reject_others = true;
-                });
-                settle().await;
-                let list = list.borrow();
-                assert_eq!(list.accepted, ["Gem", "Cape"]);
-                assert!(list.rejected.is_empty());
-            })
-            .await;
+        let (list, _events, rules, _quests) = start(vec![GEM, CAPE]);
+        list.borrow_mut().register_on_accept = Some("Cape");
+        rules.send_modify(|state| {
+            register_items(&mut state.items, vec![ItemQuery::Name("Gem".into())]);
+            state.config.reject_others = true;
+        });
+        settle().await;
+        let list = list.borrow();
+        assert_eq!(list.accepted, ["Gem", "Cape"]);
+        assert!(list.rejected.is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn the_config_accepts_by_kind_and_rejects_the_rest_only_when_asked() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, _events, rules, _quests) = start(vec![GEM, CAPE, ARMOR]);
-                rules.send_modify(|state| state.config.accept_ac = true);
-                settle().await;
-                assert_eq!(list.borrow().accepted, ["Cape"]);
-                assert!(list.borrow().rejected.is_empty());
+        let (list, _events, rules, _quests) = start(vec![GEM, CAPE, ARMOR]);
+        rules.send_modify(|state| state.config.accept_ac = true);
+        settle().await;
+        assert_eq!(list.borrow().accepted, ["Cape"]);
+        assert!(list.borrow().rejected.is_empty());
 
-                rules.send_modify(|state| state.config.reject_others = true);
-                settle().await;
-                assert_eq!(list.borrow().rejected, ["Gem", "Armor"]);
-            })
-            .await;
+        rules.send_modify(|state| state.config.reject_others = true);
+        settle().await;
+        assert_eq!(list.borrow().rejected, ["Gem", "Armor"]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_paused_config_keeps_its_registrations_and_resumes() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, rules, _quests) = start(vec![GEM]);
-                rules.send_modify(|state| {
-                    state.config.enabled = false;
-                    state.config.reject_others = true;
-                });
-                register(&rules, "Gem");
-                settle().await;
-                assert!(list.borrow().accepted.is_empty() && list.borrow().rejected.is_empty());
+        let (list, events, rules, _quests) = start(vec![GEM]);
+        rules.send_modify(|state| {
+            state.config.enabled = false;
+            state.config.reject_others = true;
+        });
+        register(&rules, "Gem");
+        settle().await;
+        assert!(list.borrow().accepted.is_empty() && list.borrow().rejected.is_empty());
 
-                rules.send_modify(|state| state.config.enabled = true);
-                settle().await;
-                assert_eq!(list.borrow().accepted, ["Gem"]);
+        rules.send_modify(|state| state.config.enabled = true);
+        settle().await;
+        assert_eq!(list.borrow().accepted, ["Gem"]);
 
-                {
-                    let mut list = list.borrow_mut();
-                    list.loading = true;
-                    list.waiting.push(GEM);
-                }
-                events.publish(&packet(json!({ "cmd": "dropItem" })));
-                settle().await;
-                rules.send_modify(|state| state.config.enabled = false);
-                list.borrow_mut().loading = false;
-                sleep(Duration::from_secs(1)).await;
-                assert_eq!(
-                    list.borrow().accepted,
-                    ["Gem"],
-                    "an accept waiting on the player is dropped when the rules pause"
-                );
-            })
-            .await;
+        {
+            let mut list = list.borrow_mut();
+            list.loading = true;
+            list.waiting.push(GEM);
+        }
+        events.publish(&packet(json!({ "cmd": "dropItem" })));
+        settle().await;
+        rules.send_modify(|state| state.config.enabled = false);
+        list.borrow_mut().loading = false;
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            list.borrow().accepted,
+            ["Gem"],
+            "an accept waiting on the player is dropped when the rules pause"
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn registered_quest_rewards_are_accepted_when_the_quest_config_asks() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, rules, quests) = start(Vec::new());
-                let drop_prize = || {
-                    list.borrow_mut().waiting.push(PRIZE);
-                    events.publish(&packet(json!({ "cmd": "dropItem" })));
-                };
-                rules.send_modify(|state| state.config.reject_others = true);
-                quests.send_modify(|state| {
-                    state.register([Registered {
-                        quest_id: 7,
-                        reward_item_id: None,
-                    }])
-                });
-                drop_prize();
-                settle().await;
-                assert_eq!(list.borrow().rejected, ["Prize"]);
+        let (list, events, rules, quests) = start(Vec::new());
+        let drop_prize = || {
+            list.borrow_mut().waiting.push(PRIZE);
+            events.publish(&packet(json!({ "cmd": "dropItem" })));
+        };
+        rules.send_modify(|state| state.config.reject_others = true);
+        quests.send_modify(|state| {
+            state.register([Registered {
+                quest_id: 7,
+                reward_item_id: None,
+            }])
+        });
+        drop_prize();
+        settle().await;
+        assert_eq!(list.borrow().rejected, ["Prize"]);
 
-                quests.send_modify(|state| state.config.accept_rewards = true);
-                drop_prize();
-                settle().await;
-                assert_eq!(list.borrow().accepted, ["Prize"], "the quest loads first");
-            })
-            .await;
+        quests.send_modify(|state| state.config.accept_rewards = true);
+        drop_prize();
+        settle().await;
+        assert_eq!(list.borrow().accepted, ["Prize"], "the quest loads first");
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_drop_with_a_sound_rings_even_while_the_rules_are_paused() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, rules, _quests) = start(Vec::new());
-                register(&rules, "Gem");
-                rules.send_modify(|state| {
-                    state.set_sound(&ItemQuery::Name("gem".into()), true);
-                    state.set_sound(&ItemQuery::Name("Cape".into()), true);
-                    state.config.enabled = false;
-                });
-                drop_item(&events, &CAPE);
-                drop_item(&events, &GEM);
-                settle().await;
-                assert_eq!(list.borrow().rings, 1, "only shown drops ring");
+        let (list, events, rules, _quests) = start(Vec::new());
+        register(&rules, "Gem");
+        rules.send_modify(|state| {
+            state.set_sound(&ItemQuery::Name("gem".into()), true);
+            state.set_sound(&ItemQuery::Name("Cape".into()), true);
+            state.config.enabled = false;
+        });
+        drop_item(&events, &CAPE);
+        drop_item(&events, &GEM);
+        settle().await;
+        assert_eq!(list.borrow().rings, 1, "only shown drops ring");
 
-                rules.send_modify(|state| state.unregister(&[ItemQuery::Name("GEM".into())]));
-                drop_item(&events, &GEM);
-                settle().await;
-                assert_eq!(list.borrow().rings, 1);
-            })
-            .await;
+        rules.send_modify(|state| state.unregister(&[ItemQuery::Name("GEM".into())]));
+        drop_item(&events, &GEM);
+        settle().await;
+        assert_eq!(list.borrow().rings, 1);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_held_drop_waits_untouched_until_it_drops_again_or_leaves_the_list() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, rules, _quests) = start(vec![GEM, CAPE]);
-                rules.send_modify(|state| {
-                    register_items(&mut state.items, vec![ItemQuery::Name("Gem".into())]);
-                    state.config.reject_others = true;
-                    state.held = vec![1];
-                });
-                settle().await;
-                assert!(list.borrow().accepted.is_empty());
-                assert_eq!(list.borrow().rejected, ["Cape"]);
-                assert_eq!(rules.borrow().held, [1]);
+        let (list, events, rules, _quests) = start(vec![GEM, CAPE]);
+        rules.send_modify(|state| {
+            register_items(&mut state.items, vec![ItemQuery::Name("Gem".into())]);
+            state.config.reject_others = true;
+            state.held = vec![1];
+        });
+        settle().await;
+        assert!(list.borrow().accepted.is_empty());
+        assert_eq!(list.borrow().rejected, ["Cape"]);
+        assert_eq!(rules.borrow().held, [1]);
 
-                drop_item(&events, &GEM);
-                settle().await;
-                assert_eq!(list.borrow().accepted, ["Gem"]);
-                assert!(rules.borrow().held.is_empty());
+        drop_item(&events, &GEM);
+        settle().await;
+        assert_eq!(list.borrow().accepted, ["Gem"]);
+        assert!(rules.borrow().held.is_empty());
 
-                rules.send_modify(|state| state.held = vec![1]);
-                settle().await;
-                assert!(
-                    rules.borrow().held.is_empty(),
-                    "a hold ends once its drop leaves the list"
-                );
-            })
-            .await;
+        rules.send_modify(|state| state.held = vec![1]);
+        settle().await;
+        assert!(
+            rules.borrow().held.is_empty(),
+            "a hold ends once its drop leaves the list"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1197,30 +1129,26 @@ mod tests {
         assert_eq!(waiting.map(names), Ok(Vec::new()), "nothing is picked up");
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_beep_on_a_quest_item_rings_only_while_its_quest_box_is_ticked() {
-        LocalSet::new()
-            .run_until(async {
-                let (list, events, rules, quests) = start(Vec::new());
-                accept_rewards(&quests);
-                rules.send_modify(|state| state.set_sound(&ItemQuery::Name("prize".into()), true));
-                settle().await;
-                assert_eq!(list.borrow().quest_items, ["Prize"]);
-                drop_item(&events, &PRIZE);
-                settle().await;
-                assert_eq!(list.borrow().rings, 1);
+        let (list, events, rules, quests) = start(Vec::new());
+        accept_rewards(&quests);
+        rules.send_modify(|state| state.set_sound(&ItemQuery::Name("prize".into()), true));
+        settle().await;
+        assert_eq!(list.borrow().quest_items, ["Prize"]);
+        drop_item(&events, &PRIZE);
+        settle().await;
+        assert_eq!(list.borrow().rings, 1);
 
-                quests.send_modify(|state| state.config.accept_rewards = false);
-                settle().await;
-                assert!(list.borrow().quest_items.is_empty());
-                drop_item(&events, &PRIZE);
-                settle().await;
-                assert_eq!(
-                    list.borrow().rings,
-                    1,
-                    "its pill is gone, so it stays quiet"
-                );
-            })
-            .await;
+        quests.send_modify(|state| state.config.accept_rewards = false);
+        settle().await;
+        assert!(list.borrow().quest_items.is_empty());
+        drop_item(&events, &PRIZE);
+        settle().await;
+        assert_eq!(
+            list.borrow().rings,
+            1,
+            "its pill is gone, so it stays quiet"
+        );
     }
 }

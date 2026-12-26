@@ -428,7 +428,7 @@ pub(crate) mod tests {
 
     use serde_json::json;
     use tokio::{
-        task::{JoinHandle, LocalSet, spawn_local},
+        task::{JoinHandle, spawn_local},
         time::{sleep, timeout},
     };
 
@@ -871,445 +871,380 @@ pub(crate) mod tests {
         following.lost.borrow().clone()
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_leader_outside_mira_is_followed_by_jumps_in_the_room_and_goto_out_of_it() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, "Enter"));
-                scene.world.borrow_mut().fighting = true;
-                let following = scene.follow();
-                settle().await;
-                assert_eq!(scene.moves(), Vec::<String>::new());
+        let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, "Enter"));
+        scene.world.borrow_mut().fighting = true;
+        let following = scene.follow();
+        settle().await;
+        assert_eq!(scene.moves(), Vec::<String>::new());
 
-                scene.leader_to(at("battleon", 1, "r2"));
-                settle().await;
-                assert_eq!(scene.moves(), ["jump r2"]);
-                assert_eq!(scene.loader.count("combat.cancelAutoAttack"), 0);
-                assert_eq!(scene.world.borrow().spawns, 1);
+        scene.leader_to(at("battleon", 1, "r2"));
+        settle().await;
+        assert_eq!(scene.moves(), ["jump r2"]);
+        assert_eq!(scene.loader.count("combat.cancelAutoAttack"), 0);
+        assert_eq!(scene.world.borrow().spawns, 1);
 
-                scene.world.borrow_mut().fighting = false;
-                scene.world.borrow_mut().answer =
-                    Answer::Refuse("Cannot goto to player in a Locked zone.");
-                scene.leader_to(at("lockedzone", 3, "Enter"));
-                settle().await;
-                assert_eq!(scene.moves(), ["goto"]);
+        scene.world.borrow_mut().fighting = false;
+        scene.world.borrow_mut().answer = Answer::Refuse("Cannot goto to player in a Locked zone.");
+        scene.leader_to(at("lockedzone", 3, "Enter"));
+        settle().await;
+        assert_eq!(scene.moves(), ["goto"]);
 
-                scene.leader_to(at("battleon", 1, "r3"));
-                settle().await;
-                assert_eq!(scene.moves(), ["jump r3"]);
+        scene.leader_to(at("battleon", 1, "r3"));
+        settle().await;
+        assert_eq!(scene.moves(), ["jump r3"]);
 
-                scene.world.borrow_mut().answer = Answer::Move;
-                scene.leader_to(at("yulgar", 5, "Boss"));
-                settle().await;
-                assert_eq!(scene.moves(), ["goto"]);
-                assert_eq!(scene.world.borrow().me, at("yulgar", 5, "Boss"));
-                assert_eq!(lost(&following), [Lost::LockedZone]);
+        scene.world.borrow_mut().answer = Answer::Move;
+        scene.leader_to(at("yulgar", 5, "Boss"));
+        settle().await;
+        assert_eq!(scene.moves(), ["goto"]);
+        assert_eq!(scene.world.borrow().me, at("yulgar", 5, "Boss"));
+        assert_eq!(lost(&following), [Lost::LockedZone]);
 
-                scene.world.borrow_mut().answer =
-                    Answer::Refuse("Cannot goto to player in a Locked zone.");
-                scene.leader_to(at("lockedzone", 3, "Enter"));
-                settle().await;
-                assert_eq!(scene.moves(), ["goto"]);
-                assert_eq!(lost(&following), [Lost::LockedZone]);
-            })
-            .await;
+        scene.world.borrow_mut().answer = Answer::Refuse("Cannot goto to player in a Locked zone.");
+        scene.leader_to(at("lockedzone", 3, "Enter"));
+        settle().await;
+        assert_eq!(scene.moves(), ["goto"]);
+        assert_eq!(lost(&following), [Lost::LockedZone]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_leader_in_another_tab_is_joined_switched_to_or_reached_by_goto() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "r2"));
-                scene.logins.connected(&*scene.loader);
-                scene.open_leader_tab();
-                let following = scene.follow();
-                settle().await;
-                assert_eq!(scene.moves(), ["join yulgar-5", "jump r2"]);
+        let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "r2"));
+        scene.logins.connected(&*scene.loader);
+        scene.open_leader_tab();
+        let following = scene.follow();
+        settle().await;
+        assert_eq!(scene.moves(), ["join yulgar-5", "jump r2"]);
 
-                scene.leader_to(Spot {
-                    server: "Yorumi",
-                    ..at("yulgar", 7, "r3")
-                });
-                sleep(Duration::from_secs(5)).await;
-                assert_eq!(
-                    scene.moves(),
-                    [
-                        "logout",
-                        "login",
-                        "connect Yorumi",
-                        "join yulgar-7",
-                        "jump r3"
-                    ]
-                );
+        scene.leader_to(Spot {
+            server: "Yorumi",
+            ..at("yulgar", 7, "r3")
+        });
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(
+            scene.moves(),
+            [
+                "logout",
+                "login",
+                "connect Yorumi",
+                "join yulgar-7",
+                "jump r3"
+            ]
+        );
 
-                {
-                    let mut seat = scene.tab.borrow_mut();
-                    scene.world.borrow_mut().leader = Spot {
-                        server: "Yorumi",
-                        ..at("house", 9, "Enter")
-                    };
-                    seat.as_mut().unwrap().publish(Some(PlayerPresence {
-                        place: Some(PlayerPlace {
-                            house: Some("Leader".into()),
-                            ..scene.world.borrow().leader.place()
-                        }),
-                        ..scene.leader_status()
-                    }));
-                }
-                settle().await;
-                assert_eq!(scene.moves(), ["goto"]);
-                assert_eq!(scene.world.borrow().me.map, "house");
-                assert!(lost(&following).is_empty());
-            })
-            .await;
+        {
+            let mut seat = scene.tab.borrow_mut();
+            scene.world.borrow_mut().leader = Spot {
+                server: "Yorumi",
+                ..at("house", 9, "Enter")
+            };
+            seat.as_mut().unwrap().publish(Some(PlayerPresence {
+                place: Some(PlayerPlace {
+                    house: Some("Leader".into()),
+                    ..scene.world.borrow().leader.place()
+                }),
+                ..scene.leader_status()
+            }));
+        }
+        settle().await;
+        assert_eq!(scene.moves(), ["goto"]);
+        assert_eq!(scene.world.borrow().me.map, "house");
+        assert!(lost(&following).is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn the_tab_comes_back_when_moved_off_the_leaders_cell_and_ignores_a_new_pad() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "r2"), at("battleon", 1, "r2"));
-                let _following = scene.follow();
-                settle().await;
+        let scene = scene(at("battleon", 1, "r2"), at("battleon", 1, "r2"));
+        let _following = scene.follow();
+        settle().await;
 
-                scene.me_to("r3");
-                settle().await;
-                assert_eq!(scene.moves(), ["jump r2"]);
+        scene.me_to("r3");
+        settle().await;
+        assert_eq!(scene.moves(), ["jump r2"]);
 
-                let calls = scene.loader.total_calls();
-                scene.events.publish(&packet(json!({ "type": "json", "dataObj":
+        let calls = scene.loader.total_calls();
+        scene.events.publish(&packet(json!({ "type": "json", "dataObj":
                     { "cmd": "uotls", "unm": "Leader", "o": { "strFrame": "r2", "strPad": "Right" } } })));
-                settle().await;
-                assert_eq!(scene.moves(), Vec::<String>::new());
-                assert_eq!(
-                    scene.loader.calls()[calls..],
-                    ["auth.isLoggedIn", "players.get", "player.getCell"]
-                );
+        settle().await;
+        assert_eq!(scene.moves(), Vec::<String>::new());
+        assert_eq!(
+            scene.loader.calls()[calls..],
+            ["auth.isLoggedIn", "players.get", "player.getCell"]
+        );
 
-                let calls = scene.loader.total_calls();
-                scene.events.publish(&update("Stranger", "r3", false));
-                settle().await;
-                assert_eq!(scene.loader.total_calls(), calls);
+        let calls = scene.loader.total_calls();
+        scene.events.publish(&update("Stranger", "r3", false));
+        settle().await;
+        assert_eq!(scene.loader.total_calls(), calls);
 
-                scene.world.borrow_mut().me = at("yulgar", 4, "Enter");
-                scene.events.publish(&moved_to("yulgar"));
-                settle().await;
-                assert_eq!(scene.moves(), ["goto"]);
-                assert_eq!(scene.world.borrow().me, at("battleon", 1, "r2"));
-            })
-            .await;
+        scene.world.borrow_mut().me = at("yulgar", 4, "Enter");
+        scene.events.publish(&moved_to("yulgar"));
+        settle().await;
+        assert_eq!(scene.moves(), ["goto"]);
+        assert_eq!(scene.world.borrow().me, at("battleon", 1, "r2"));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_wake_reads_the_game_at_most_three_times_before_it_moves() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "Enter"));
-                scene.open_leader_tab();
-                let _following = scene.follow();
-                settle().await;
-                assert_eq!(scene.moves(), ["join yulgar-5"]);
+        let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "Enter"));
+        scene.open_leader_tab();
+        let _following = scene.follow();
+        settle().await;
+        assert_eq!(scene.moves(), ["join yulgar-5"]);
 
-                let calls = scene.loader.total_calls();
-                scene.leader_to(at("yulgar", 5, "r2"));
-                settle().await;
-                assert_eq!(
-                    scene.loader.calls()[calls..][..3],
-                    ["auth.isLoggedIn", "player.getCell", "player.isAlive"]
-                );
-                assert_eq!(scene.moves(), ["jump r2"]);
+        let calls = scene.loader.total_calls();
+        scene.leader_to(at("yulgar", 5, "r2"));
+        settle().await;
+        assert_eq!(
+            scene.loader.calls()[calls..][..3],
+            ["auth.isLoggedIn", "player.getCell", "player.isAlive"]
+        );
+        assert_eq!(scene.moves(), ["jump r2"]);
 
-                scene.tab.borrow_mut().take();
-                let calls = scene.loader.total_calls();
-                scene.leader_to(at("yulgar", 5, "r3"));
-                settle().await;
-                assert_eq!(
-                    scene.loader.calls()[calls..][..4],
-                    [
-                        "auth.isLoggedIn",
-                        "players.get",
-                        "player.getCell",
-                        "player.isAlive"
-                    ]
-                );
-                assert_eq!(scene.moves(), ["jump r3"]);
-                assert_eq!(scene.loader.count("players.get"), 2);
-            })
-            .await;
+        scene.tab.borrow_mut().take();
+        let calls = scene.loader.total_calls();
+        scene.leader_to(at("yulgar", 5, "r3"));
+        settle().await;
+        assert_eq!(
+            scene.loader.calls()[calls..][..4],
+            [
+                "auth.isLoggedIn",
+                "players.get",
+                "player.getCell",
+                "player.isAlive"
+            ]
+        );
+        assert_eq!(scene.moves(), ["jump r3"]);
+        assert_eq!(scene.loader.count("players.get"), 2);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_failed_goto_backs_off_retries_on_a_wake_and_reports_each_reason_once() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("lockedzone", 3, "Enter"));
-                scene.world.borrow_mut().answer =
-                    Answer::Refuse("Cannot goto to player in a Locked zone.");
-                let started = tokio::time::Instant::now();
-                let gotos = Rc::new(RefCell::new(Vec::new()));
-                let following = scene.follow();
-                let watch = {
-                    let (scene_world, gotos) = (scene.world.clone(), gotos.clone());
-                    spawn_local(async move {
-                        let mut seen = 0;
-                        loop {
-                            sleep(Duration::from_millis(10)).await;
-                            let sent = scene_world.borrow().moves.len();
-                            if sent > seen {
-                                seen = sent;
-                                gotos.borrow_mut().push(started.elapsed().as_secs());
-                            }
-                        }
-                    })
-                };
-                sleep(Duration::from_secs(70)).await;
-                assert_eq!(*gotos.borrow(), [0, 1, 3, 7, 15, 31, 61]);
-
-                gotos.borrow_mut().clear();
-                scene.leader_to(at("lockedzone", 3, "r2"));
-                settle().await;
-                assert!(gotos.borrow().is_empty(), "{:?}", gotos.borrow());
-
-                scene.events.publish(&update("Follower", "Enter", false));
-                settle().await;
-                assert_eq!(*gotos.borrow(), [70]);
-
-                scene.world.borrow_mut().answer =
-                    Answer::Refuse("Player2 is ignoring goto requests.");
-                scene.events.publish(&update("Follower", "Enter", false));
-                settle().await;
-                assert_eq!(*gotos.borrow(), [70, 71]);
-                watch.abort();
-                assert_eq!(scene.moves().len(), 9);
-                assert_eq!(lost(&following), [Lost::LockedZone, Lost::IgnoringGoto]);
+        let scene = scene(at("battleon", 1, "Enter"), at("lockedzone", 3, "Enter"));
+        scene.world.borrow_mut().answer = Answer::Refuse("Cannot goto to player in a Locked zone.");
+        let started = tokio::time::Instant::now();
+        let gotos = Rc::new(RefCell::new(Vec::new()));
+        let following = scene.follow();
+        let watch = {
+            let (scene_world, gotos) = (scene.world.clone(), gotos.clone());
+            spawn_local(async move {
+                let mut seen = 0;
+                loop {
+                    sleep(Duration::from_millis(10)).await;
+                    let sent = scene_world.borrow().moves.len();
+                    if sent > seen {
+                        seen = sent;
+                        gotos.borrow_mut().push(started.elapsed().as_secs());
+                    }
+                }
             })
-            .await;
+        };
+        sleep(Duration::from_secs(70)).await;
+        assert_eq!(*gotos.borrow(), [0, 1, 3, 7, 15, 31, 61]);
+
+        gotos.borrow_mut().clear();
+        scene.leader_to(at("lockedzone", 3, "r2"));
+        settle().await;
+        assert!(gotos.borrow().is_empty(), "{:?}", gotos.borrow());
+
+        scene.events.publish(&update("Follower", "Enter", false));
+        settle().await;
+        assert_eq!(*gotos.borrow(), [70]);
+
+        scene.world.borrow_mut().answer = Answer::Refuse("Player2 is ignoring goto requests.");
+        scene.events.publish(&update("Follower", "Enter", false));
+        settle().await;
+        assert_eq!(*gotos.borrow(), [70, 71]);
+        watch.abort();
+        assert_eq!(scene.moves().len(), 9);
+        assert_eq!(lost(&following), [Lost::LockedZone, Lost::IgnoringGoto]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_logged_out_tab_is_left_alone_once_its_retry_has_come_due() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("lockedzone", 3, "Enter"));
-                scene.world.borrow_mut().answer =
-                    Answer::Refuse("Cannot goto to player in a Locked zone.");
-                let following = scene.follow();
-                sleep(Duration::from_secs(20)).await;
+        let scene = scene(at("battleon", 1, "Enter"), at("lockedzone", 3, "Enter"));
+        scene.world.borrow_mut().answer = Answer::Refuse("Cannot goto to player in a Locked zone.");
+        let following = scene.follow();
+        sleep(Duration::from_secs(20)).await;
 
-                {
-                    let mut world = scene.world.borrow_mut();
-                    world.online = false;
-                    world.idle_checks = Some(2);
-                }
-                sleep(Duration::from_secs(120)).await;
-                assert!(!following.done.is_finished());
-                assert_eq!(scene.world.borrow().idle_checks, Some(1));
-            })
-            .await;
+        {
+            let mut world = scene.world.borrow_mut();
+            world.online = false;
+            world.idle_checks = Some(2);
+        }
+        sleep(Duration::from_secs(120)).await;
+        assert!(!following.done.is_finished());
+        assert_eq!(scene.world.borrow().idle_checks, Some(1));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_move_that_reaches_the_leader_resets_the_backoff() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("lockedzone", 3, "Enter"));
-                let locked = Answer::Refuse("Cannot goto to player in a Locked zone.");
-                scene.world.borrow_mut().answer = locked;
-                let following = scene.follow();
-                sleep(Duration::from_secs(20)).await;
-                assert_eq!(scene.moves().len(), 5);
+        let scene = scene(at("battleon", 1, "Enter"), at("lockedzone", 3, "Enter"));
+        let locked = Answer::Refuse("Cannot goto to player in a Locked zone.");
+        scene.world.borrow_mut().answer = locked;
+        let following = scene.follow();
+        sleep(Duration::from_secs(20)).await;
+        assert_eq!(scene.moves().len(), 5);
 
-                scene.world.borrow_mut().answer = Answer::Move;
-                scene.events.publish(&update("Follower", "Enter", false));
-                settle().await;
-                assert_eq!(scene.moves(), ["goto"]);
-                assert_eq!(scene.world.borrow().me, at("lockedzone", 3, "Enter"));
+        scene.world.borrow_mut().answer = Answer::Move;
+        scene.events.publish(&update("Follower", "Enter", false));
+        settle().await;
+        assert_eq!(scene.moves(), ["goto"]);
+        assert_eq!(scene.world.borrow().me, at("lockedzone", 3, "Enter"));
 
-                scene.world.borrow_mut().answer = locked;
-                scene.leader_to(at("yulgar", 5, "Enter"));
-                settle().await;
-                assert_eq!(scene.moves(), ["goto"]);
-                sleep(Duration::from_secs(1)).await;
-                assert_eq!(scene.moves(), ["goto"]);
-                assert_eq!(lost(&following), [Lost::LockedZone]);
-            })
-            .await;
+        scene.world.borrow_mut().answer = locked;
+        scene.leader_to(at("yulgar", 5, "Enter"));
+        settle().await;
+        assert_eq!(scene.moves(), ["goto"]);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(scene.moves(), ["goto"]);
+        assert_eq!(lost(&following), [Lost::LockedZone]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_leader_move_lost_to_an_overflow_during_a_step_is_acted_on_when_it_ends() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "Enter"));
-                scene.world.borrow_mut().answer = Answer::Silent;
-                let following = scene.follow();
-                sleep(Duration::from_secs(1)).await;
-                assert_eq!(scene.moves(), ["goto"]);
+        let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "Enter"));
+        scene.world.borrow_mut().answer = Answer::Silent;
+        let following = scene.follow();
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(scene.moves(), ["goto"]);
 
-                scene.leader_to(at("battleon", 1, "r2"));
-                for _ in 0..crate::bridge::MAILBOX_CAPACITY {
-                    scene.events.publish(&update("Stranger", "r3", false));
-                }
-                sleep(Duration::from_millis(19_500)).await;
-                assert_eq!(scene.moves(), ["jump r2"]);
-                assert_eq!(lost(&following), [Lost::NotFound]);
-            })
-            .await;
+        scene.leader_to(at("battleon", 1, "r2"));
+        for _ in 0..crate::bridge::MAILBOX_CAPACITY {
+            scene.events.publish(&update("Stranger", "r3", false));
+        }
+        sleep(Duration::from_millis(19_500)).await;
+        assert_eq!(scene.moves(), ["jump r2"]);
+        assert_eq!(lost(&following), [Lost::NotFound]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_switch_is_a_move_that_fights_stand_down_for() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = leader_on_yorumi();
-                scene.world.borrow_mut().connect = Some("Server is full.");
-                let calm = scene.loader.moves().calm().await;
-                let _following = scene.follow();
-                settle().await;
-                assert_eq!(scene.moves()[..3], ["logout", "login", "connect Yorumi"]);
-                assert!(calm.broken());
-                assert!(!scene.loader.moves().moving());
-            })
-            .await;
+        let scene = leader_on_yorumi();
+        scene.world.borrow_mut().connect = Some("Server is full.");
+        let calm = scene.loader.moves().calm().await;
+        let _following = scene.follow();
+        settle().await;
+        assert_eq!(scene.moves()[..3], ["logout", "login", "connect Yorumi"]);
+        assert!(calm.broken());
+        assert!(!scene.loader.moves().moving());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn stopping_before_a_login_slot_keeps_the_tab_on_its_server() {
         static GATE: auth::LoginGate = auth::LoginGate::new();
-        LocalSet::new()
-            .run_until(async {
-                let mut scene = leader_on_yorumi();
-                scene.logins = Rc::new(Logins::gated(&GATE));
-                scene.logins.reserve_slot();
-                scene.logins.connected(&*scene.loader);
-                let following = scene.follow();
-                settle().await;
-                assert!(scene.loader.moves().moving());
-                following.stop.send_replace(true);
-                following.done.await.unwrap();
-                assert!(scene.moves().is_empty());
-                assert!(scene.world.borrow().online);
-            })
-            .await;
+        let mut scene = leader_on_yorumi();
+        scene.logins = Rc::new(Logins::gated(&GATE));
+        scene.logins.reserve_slot();
+        scene.logins.connected(&*scene.loader);
+        let following = scene.follow();
+        settle().await;
+        assert!(scene.loader.moves().moving());
+        following.stop.send_replace(true);
+        following.done.await.unwrap();
+        assert!(scene.moves().is_empty());
+        assert!(scene.world.borrow().online);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn stopping_mid_switch_connects_without_following_into_the_next_map() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = leader_on_yorumi();
-                scene.world.borrow_mut().login_takes = Duration::from_secs(8);
-                let following = scene.follow();
-                settle().await;
-                assert_eq!(scene.moves(), ["logout", "login"]);
-                assert!(!scene.world.borrow().online);
+        let scene = leader_on_yorumi();
+        scene.world.borrow_mut().login_takes = Duration::from_secs(8);
+        let following = scene.follow();
+        settle().await;
+        assert_eq!(scene.moves(), ["logout", "login"]);
+        assert!(!scene.world.borrow().online);
 
-                following.stop.send_replace(true);
-                following.done.await.unwrap();
-                assert_eq!(scene.moves(), ["connect Yorumi"]);
-                assert!(scene.world.borrow().online);
-            })
-            .await;
+        following.stop.send_replace(true);
+        following.done.await.unwrap();
+        assert_eq!(scene.moves(), ["connect Yorumi"]);
+        assert!(scene.world.borrow().online);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn stopping_during_a_move_lets_it_finish_and_takes_no_further_step() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "Enter"));
-                scene.world.borrow_mut().answer = Answer::Silent;
-                let following = scene.follow();
-                sleep(Duration::from_secs(1)).await;
-                assert_eq!(scene.moves(), ["goto"]);
+        let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "Enter"));
+        scene.world.borrow_mut().answer = Answer::Silent;
+        let following = scene.follow();
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(scene.moves(), ["goto"]);
 
-                following.stop.send_replace(true);
-                scene.events.publish(&update("Leader", "r2", true));
-                sleep(Duration::from_secs(10)).await;
-                assert!(!following.done.is_finished());
+        following.stop.send_replace(true);
+        scene.events.publish(&update("Leader", "r2", true));
+        sleep(Duration::from_secs(10)).await;
+        assert!(!following.done.is_finished());
 
-                sleep(Duration::from_secs(10)).await;
-                assert!(following.done.is_finished());
-                assert_eq!(scene.moves(), Vec::<String>::new());
-                assert!(lost(&following).is_empty());
-            })
-            .await;
+        sleep(Duration::from_secs(10)).await;
+        assert!(following.done.is_finished());
+        assert_eq!(scene.moves(), Vec::<String>::new());
+        assert!(lost(&following).is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_tab_logged_out_mid_move_waits_to_be_back_without_reporting_or_logging_in() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "Enter"));
-                scene.logins.connected(&*scene.loader);
-                scene.world.borrow_mut().answer = Answer::Silent;
-                let following = scene.follow();
-                sleep(Duration::from_secs(1)).await;
-                scene.world.borrow_mut().online = false;
-                scene.publish_me();
-                sleep(Duration::from_secs(120)).await;
-                assert_eq!(scene.moves(), ["goto"]);
-                assert!(lost(&following).is_empty());
+        let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "Enter"));
+        scene.logins.connected(&*scene.loader);
+        scene.world.borrow_mut().answer = Answer::Silent;
+        let following = scene.follow();
+        sleep(Duration::from_secs(1)).await;
+        scene.world.borrow_mut().online = false;
+        scene.publish_me();
+        sleep(Duration::from_secs(120)).await;
+        assert_eq!(scene.moves(), ["goto"]);
+        assert!(lost(&following).is_empty());
 
-                scene.world.borrow_mut().answer = Answer::Move;
-                scene.world.borrow_mut().online = true;
-                scene.events.publish(&moved_to("battleon"));
-                scene.publish_me();
-                settle().await;
-                assert_eq!(scene.moves(), ["goto"]);
-                assert_eq!(scene.world.borrow().me, at("yulgar", 5, "Enter"));
-            })
-            .await;
+        scene.world.borrow_mut().answer = Answer::Move;
+        scene.world.borrow_mut().online = true;
+        scene.events.publish(&moved_to("battleon"));
+        scene.publish_me();
+        settle().await;
+        assert_eq!(scene.moves(), ["goto"]);
+        assert_eq!(scene.world.borrow().me, at("yulgar", 5, "Enter"));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_wake_on_a_disconnected_tab_the_roster_still_places_reads_no_game_state() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, "Enter"));
-                let following = scene.follow();
-                settle().await;
+        let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, "Enter"));
+        let following = scene.follow();
+        settle().await;
 
-                scene.world.borrow_mut().online = false;
-                let calls = scene.loader.total_calls();
-                scene.leader_to(at("battleon", 1, "r2"));
-                settle().await;
-                assert_eq!(scene.loader.calls()[calls..], ["auth.isLoggedIn"]);
-                assert!(!following.done.is_finished());
+        scene.world.borrow_mut().online = false;
+        let calls = scene.loader.total_calls();
+        scene.leader_to(at("battleon", 1, "r2"));
+        settle().await;
+        assert_eq!(scene.loader.calls()[calls..], ["auth.isLoggedIn"]);
+        assert!(!following.done.is_finished());
 
-                scene.publish_me();
-                scene.world.borrow_mut().online = true;
-                scene.publish_me();
-                settle().await;
-                assert_eq!(scene.moves(), ["jump r2"]);
-                assert!(lost(&following).is_empty());
-            })
-            .await;
+        scene.publish_me();
+        scene.world.borrow_mut().online = true;
+        scene.publish_me();
+        settle().await;
+        assert_eq!(scene.moves(), ["jump r2"]);
+        assert!(lost(&following).is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_disconnect_during_a_move_waits_for_the_tab_to_be_back() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, "r2"));
-                scene.world.borrow_mut().dead = true;
-                let following = scene.follow();
-                sleep(Duration::from_secs(1)).await;
+        let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, "r2"));
+        scene.world.borrow_mut().dead = true;
+        let following = scene.follow();
+        sleep(Duration::from_secs(1)).await;
 
-                scene.world.borrow_mut().online = false;
-                scene.publish_me();
-                sleep(Duration::from_secs(1)).await;
-                assert!(!following.done.is_finished());
+        scene.world.borrow_mut().online = false;
+        scene.publish_me();
+        sleep(Duration::from_secs(1)).await;
+        assert!(!following.done.is_finished());
 
-                {
-                    let mut world = scene.world.borrow_mut();
-                    (world.online, world.dead) = (true, false);
-                }
-                scene.publish_me();
-                settle().await;
-                assert_eq!(scene.moves(), ["jump r2"]);
-                assert!(lost(&following).is_empty());
-            })
-            .await;
+        {
+            let mut world = scene.world.borrow_mut();
+            (world.online, world.dead) = (true, false);
+        }
+        scene.publish_me();
+        settle().await;
+        assert_eq!(scene.moves(), ["jump r2"]);
+        assert!(lost(&following).is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1346,210 +1281,174 @@ pub(crate) mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_refused_switch_is_reported_and_finished_later_without_another_logout() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = leader_on_yorumi();
-                scene.world.borrow_mut().connect = Some("Server is full.");
-                let following = scene.follow();
-                settle().await;
-                let moves = scene.moves();
-                assert_eq!(moves[..3], ["logout", "login", "connect Yorumi"]);
-                assert!(
-                    moves[3..].iter().all(|step| step == "connect Yorumi"),
-                    "{moves:?}"
-                );
-                assert_eq!(
-                    lost(&following),
-                    [Lost::Server {
-                        server: "Yorumi".into(),
-                        message: "Server is full.".into()
-                    }]
-                );
+        let scene = leader_on_yorumi();
+        scene.world.borrow_mut().connect = Some("Server is full.");
+        let following = scene.follow();
+        settle().await;
+        let moves = scene.moves();
+        assert_eq!(moves[..3], ["logout", "login", "connect Yorumi"]);
+        assert!(
+            moves[3..].iter().all(|step| step == "connect Yorumi"),
+            "{moves:?}"
+        );
+        assert_eq!(
+            lost(&following),
+            [Lost::Server {
+                server: "Yorumi".into(),
+                message: "Server is full.".into()
+            }]
+        );
 
-                scene.world.borrow_mut().connect = None;
-                sleep(Duration::from_secs(5)).await;
-                assert_eq!(scene.moves(), ["connect Yorumi", "join yulgar-5"]);
-                assert_eq!(lost(&following).len(), 1);
-            })
-            .await;
+        scene.world.borrow_mut().connect = None;
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(scene.moves(), ["connect Yorumi", "join yulgar-5"]);
+        assert_eq!(lost(&following).len(), 1);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_disconnect_during_a_refused_switchs_backoff_does_not_end_it() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = leader_on_yorumi();
-                scene.world.borrow_mut().connect = Some("Server is full.");
-                let following = scene.follow();
-                sleep(Duration::from_secs(20)).await;
-                scene.moves();
+        let scene = leader_on_yorumi();
+        scene.world.borrow_mut().connect = Some("Server is full.");
+        let following = scene.follow();
+        sleep(Duration::from_secs(20)).await;
+        scene.moves();
 
-                for online in [true, false, true] {
-                    {
-                        let mut world = scene.world.borrow_mut();
-                        world.online = online;
-                        world.selection = None;
-                    }
-                    scene.publish_me();
-                    settle().await;
-                }
-                let yorumi = scene.world.borrow().leader;
-                scene.leader_to(Spot {
-                    cell: "r2",
-                    ..yorumi
-                });
-                settle().await;
-                assert_eq!(scene.moves(), Vec::<String>::new());
+        for online in [true, false, true] {
+            {
+                let mut world = scene.world.borrow_mut();
+                world.online = online;
+                world.selection = None;
+            }
+            scene.publish_me();
+            settle().await;
+        }
+        let yorumi = scene.world.borrow().leader;
+        scene.leader_to(Spot {
+            cell: "r2",
+            ..yorumi
+        });
+        settle().await;
+        assert_eq!(scene.moves(), Vec::<String>::new());
 
-                sleep(Duration::from_secs(15)).await;
-                assert_eq!(scene.moves()[..3], ["logout", "login", "connect Yorumi"]);
-                assert_eq!(lost(&following).len(), 1);
-            })
-            .await;
+        sleep(Duration::from_secs(15)).await;
+        assert_eq!(scene.moves()[..3], ["logout", "login", "connect Yorumi"]);
+        assert_eq!(lost(&following).len(), 1);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_leader_that_changes_servers_during_a_refused_switch_is_followed_there() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = leader_on_yorumi();
-                scene.world.borrow_mut().connect = Some("Server is full.");
-                let _following = scene.follow();
-                sleep(Duration::from_secs(20)).await;
-                scene.moves();
+        let scene = leader_on_yorumi();
+        scene.world.borrow_mut().connect = Some("Server is full.");
+        let _following = scene.follow();
+        sleep(Duration::from_secs(20)).await;
+        scene.moves();
 
-                scene.world.borrow_mut().connect = None;
-                scene.leader_to(at("yulgar", 5, "Enter"));
-                settle().await;
-                assert_eq!(scene.moves(), ["connect Twilly", "join yulgar-5"]);
-            })
-            .await;
+        scene.world.borrow_mut().connect = None;
+        scene.leader_to(at("yulgar", 5, "Enter"));
+        settle().await;
+        assert_eq!(scene.moves(), ["connect Twilly", "join yulgar-5"]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_tab_with_no_saved_login_is_not_logged_out_to_switch() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(
-                    at("battleon", 1, "Enter"),
-                    Spot {
-                        server: "Yorumi",
-                        ..at("yulgar", 5, "Enter")
-                    },
-                );
-                scene.open_leader_tab();
-                let following = scene.follow();
-                sleep(Duration::from_secs(5)).await;
-                assert_eq!(scene.moves(), Vec::<String>::new());
-                assert!(matches!(lost(&following)[..], [Lost::Server { .. }]));
-            })
-            .await;
+        let scene = scene(
+            at("battleon", 1, "Enter"),
+            Spot {
+                server: "Yorumi",
+                ..at("yulgar", 5, "Enter")
+            },
+        );
+        scene.open_leader_tab();
+        let following = scene.follow();
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(scene.moves(), Vec::<String>::new());
+        assert!(matches!(lost(&following)[..], [Lost::Server { .. }]));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_switch_the_roster_has_not_caught_up_with_does_not_log_out_again() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = leader_on_yorumi();
-                {
-                    let mut world = scene.world.borrow_mut();
-                    world.lag = true;
-                    world.me.server = "Yorumi";
-                }
-                let _following = scene.follow();
-                settle().await;
-                assert_eq!(scene.moves(), Vec::<String>::new());
+        let scene = leader_on_yorumi();
+        {
+            let mut world = scene.world.borrow_mut();
+            world.lag = true;
+            world.me.server = "Yorumi";
+        }
+        let _following = scene.follow();
+        settle().await;
+        assert_eq!(scene.moves(), Vec::<String>::new());
 
-                scene.publish_me();
-                settle().await;
-                assert_eq!(scene.moves(), ["join yulgar-5"]);
-            })
-            .await;
+        scene.publish_me();
+        settle().await;
+        assert_eq!(scene.moves(), ["join yulgar-5"]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_lagged_subscription_wakes_the_loop() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, "Enter"));
-                let _following = scene.follow();
-                settle().await;
-                for _ in 0..crate::bridge::MAILBOX_CAPACITY {
-                    scene.events.publish(&update("Stranger", "r3", false));
-                }
-                scene.leader_to(at("battleon", 1, "r2"));
-                settle().await;
-                assert_eq!(scene.moves(), ["jump r2"]);
-            })
-            .await;
+        let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, "Enter"));
+        let _following = scene.follow();
+        settle().await;
+        for _ in 0..crate::bridge::MAILBOX_CAPACITY {
+            scene.events.publish(&update("Stranger", "r3", false));
+        }
+        scene.leader_to(at("battleon", 1, "r2"));
+        settle().await;
+        assert_eq!(scene.moves(), ["jump r2"]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_dead_tab_respawns_before_it_jumps() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, "Enter"));
-                let following = scene.follow();
-                settle().await;
-                scene.world.borrow_mut().dead = true;
-                scene.leader_to(at("battleon", 1, "r2"));
-                sleep(Duration::from_secs(3)).await;
-                scene.world.borrow_mut().dead = false;
-                settle().await;
-                assert_eq!(scene.moves(), ["jump r2"]);
-                assert!(lost(&following).is_empty());
-            })
-            .await;
+        let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, "Enter"));
+        let following = scene.follow();
+        settle().await;
+        scene.world.borrow_mut().dead = true;
+        scene.leader_to(at("battleon", 1, "r2"));
+        sleep(Duration::from_secs(3)).await;
+        scene.world.borrow_mut().dead = false;
+        settle().await;
+        assert_eq!(scene.moves(), ["jump r2"]);
+        assert!(lost(&following).is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn stopping_while_with_the_leader_ends_at_once() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, "Enter"));
-                let following = scene.follow();
-                settle().await;
-                let calls = scene.loader.total_calls();
-                following.stop.send_replace(true);
-                tokio::task::yield_now().await;
-                assert!(following.done.is_finished());
-                assert_eq!(scene.loader.total_calls(), calls);
-            })
-            .await;
+        let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, "Enter"));
+        let following = scene.follow();
+        settle().await;
+        let calls = scene.loader.total_calls();
+        following.stop.send_replace(true);
+        tokio::task::yield_now().await;
+        assert!(following.done.is_finished());
+        assert_eq!(scene.loader.total_calls(), calls);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_switch_left_unfinished_starts_over_once_the_tab_is_back_in_a_map() {
-        LocalSet::new()
-            .run_until(async {
-                let scene = leader_on_yorumi();
-                let yorumi = scene.world.borrow().leader;
-                scene.world.borrow_mut().connect = Some("Server is full.");
-                let _following = scene.follow();
-                settle().await;
-                scene.moves();
+        let scene = leader_on_yorumi();
+        let yorumi = scene.world.borrow().leader;
+        scene.world.borrow_mut().connect = Some("Server is full.");
+        let _following = scene.follow();
+        settle().await;
+        scene.moves();
 
-                {
-                    let mut world = scene.world.borrow_mut();
-                    world.online = true;
-                    world.selection = None;
-                    world.connect = None;
-                }
-                scene.leader_to(at("battleon", 1, "Enter"));
-                scene.publish_me();
-                settle().await;
-                assert_eq!(scene.moves(), Vec::<String>::new());
+        {
+            let mut world = scene.world.borrow_mut();
+            world.online = true;
+            world.selection = None;
+            world.connect = None;
+        }
+        scene.leader_to(at("battleon", 1, "Enter"));
+        scene.publish_me();
+        settle().await;
+        assert_eq!(scene.moves(), Vec::<String>::new());
 
-                scene.leader_to(yorumi);
-                sleep(Duration::from_secs(5)).await;
-                assert_eq!(
-                    scene.moves(),
-                    ["logout", "login", "connect Yorumi", "join yulgar-5"]
-                );
-            })
-            .await;
+        scene.leader_to(yorumi);
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(
+            scene.moves(),
+            ["logout", "login", "connect Yorumi", "join yulgar-5"]
+        );
     }
 
     #[test]

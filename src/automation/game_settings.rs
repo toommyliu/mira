@@ -522,7 +522,7 @@ pub(crate) mod tests {
         rc::Rc,
     };
 
-    use tokio::{task::LocalSet, time::sleep};
+    use tokio::time::sleep;
 
     use super::*;
     use crate::{
@@ -689,270 +689,228 @@ pub(crate) mod tests {
         assert_eq!(world.loader.total_calls() - before, 1);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn the_defaults_leave_the_game_alone() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, loader, _settings, _frame_rate) =
-                    start(Rc::new(RefCell::new(true)), Settings::default());
-                ticks(4).await;
-                assert!(drain(&sent).is_empty());
-                assert_eq!(loader.count("player.getReadiness"), 0);
-            })
-            .await;
+        let (sent, loader, _settings, _frame_rate) =
+            start(Rc::new(RefCell::new(true)), Settings::default());
+        ticks(4).await;
+        assert!(drain(&sent).is_empty());
+        assert_eq!(loader.count("player.getReadiness"), 0);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn infinite_range_refreshes_once_per_tick_and_restores_once_even_after_logout() {
-        LocalSet::new()
-            .run_until(async {
-                let in_game = Rc::new(RefCell::new(true));
-                let (sent, loader, settings, _rates) = start(in_game.clone(), Settings::default());
-                tokio::task::yield_now().await;
-                let range = |on| ("settings.setInfiniteRange", vec![Value::Bool(on)]);
-                settings.send_modify(|game| game.infinite_range = true);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [range(true)]);
-                ticks(2).await;
-                let tick = refresh(true, 0, false, false);
-                assert_eq!(drain(&sent), [tick.clone(), tick]);
-                assert_eq!(loader.count("player.getReadiness"), 1);
+        let in_game = Rc::new(RefCell::new(true));
+        let (sent, loader, settings, _rates) = start(in_game.clone(), Settings::default());
+        tokio::task::yield_now().await;
+        let range = |on| ("settings.setInfiniteRange", vec![Value::Bool(on)]);
+        settings.send_modify(|game| game.infinite_range = true);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [range(true)]);
+        ticks(2).await;
+        let tick = refresh(true, 0, false, false);
+        assert_eq!(drain(&sent), [tick.clone(), tick]);
+        assert_eq!(loader.count("player.getReadiness"), 1);
 
-                *in_game.borrow_mut() = false;
-                settings.send_modify(|game| game.infinite_range = false);
-                ticks(3).await;
-                assert_eq!(drain(&sent), [range(false)]);
-                assert_eq!(loader.count("player.getReadiness"), 2);
-            })
-            .await;
+        *in_game.borrow_mut() = false;
+        settings.send_modify(|game| game.infinite_range = false);
+        ticks(3).await;
+        assert_eq!(drain(&sent), [range(false)]);
+        assert_eq!(loader.count("player.getReadiness"), 2);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn the_animation_limiter_stops_after_logout_without_waiting_for_reconnect() {
-        LocalSet::new()
-            .run_until(async {
-                let in_game = Rc::new(RefCell::new(true));
-                let (sent, loader, settings, _rates) = start(in_game.clone(), Settings::default());
-                tokio::task::yield_now().await;
-                let animations = |on| ("settings.setAnimationsEnabled", vec![Value::Bool(on)]);
-                settings.send_modify(|game| game.animations = false);
-                ticks(2).await;
-                assert_eq!(drain(&sent), [animations(false)]);
+        let in_game = Rc::new(RefCell::new(true));
+        let (sent, loader, settings, _rates) = start(in_game.clone(), Settings::default());
+        tokio::task::yield_now().await;
+        let animations = |on| ("settings.setAnimationsEnabled", vec![Value::Bool(on)]);
+        settings.send_modify(|game| game.animations = false);
+        ticks(2).await;
+        assert_eq!(drain(&sent), [animations(false)]);
 
-                *in_game.borrow_mut() = false;
-                settings.send_modify(|game| game.animations = true);
-                ticks(2).await;
-                assert_eq!(drain(&sent), [animations(true)]);
-                assert_eq!(loader.count("player.getReadiness"), 2);
-            })
-            .await;
+        *in_game.borrow_mut() = false;
+        settings.send_modify(|game| game.animations = true);
+        ticks(2).await;
+        assert_eq!(drain(&sent), [animations(true)]);
+        assert_eq!(loader.count("player.getReadiness"), 2);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_loader_setting_is_sent_once_per_change() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, _loader, settings, _frame_rate) =
-                    start(Rc::new(RefCell::new(true)), Settings::default());
-                tokio::task::yield_now().await;
-                settings.send_modify(|settings| settings.hide_players = true);
-                ticks(4).await;
-                assert_eq!(
-                    drain(&sent),
-                    [("settings.setOtherPlayersVisible", vec![Value::Bool(false)])]
-                );
-                settings.send_modify(|settings| settings.custom_name = Some("player1".into()));
-                settings.send_modify(|settings| settings.hide_players = false);
-                settings.send_modify(|settings| settings.ads = false);
-                ticks(2).await;
-                assert_eq!(
-                    drain(&sent),
-                    [
-                        (
-                            "settings.setCustomName",
-                            vec![Value::String("player1".into())]
-                        ),
-                        ("settings.setOtherPlayersVisible", vec![Value::Bool(true)]),
-                        ("settings.setAdsVisible", vec![Value::Bool(false)]),
-                    ]
-                );
-            })
-            .await;
+        let (sent, _loader, settings, _frame_rate) =
+            start(Rc::new(RefCell::new(true)), Settings::default());
+        tokio::task::yield_now().await;
+        settings.send_modify(|settings| settings.hide_players = true);
+        ticks(4).await;
+        assert_eq!(
+            drain(&sent),
+            [("settings.setOtherPlayersVisible", vec![Value::Bool(false)])]
+        );
+        settings.send_modify(|settings| settings.custom_name = Some("player1".into()));
+        settings.send_modify(|settings| settings.hide_players = false);
+        settings.send_modify(|settings| settings.ads = false);
+        ticks(2).await;
+        assert_eq!(
+            drain(&sent),
+            [
+                (
+                    "settings.setCustomName",
+                    vec![Value::String("player1".into())]
+                ),
+                ("settings.setOtherPlayersVisible", vec![Value::Bool(true)]),
+                ("settings.setAdsVisible", vec![Value::Bool(false)]),
+            ]
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_value_the_game_owns_is_reapplied_until_set_back_to_its_default() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, _loader, settings, _frame_rate) =
-                    start(Rc::new(RefCell::new(true)), Settings::default());
-                tokio::task::yield_now().await;
-                settings.send_modify(|settings| settings.walk_speed = 20);
-                ticks(3).await;
-                let walk = ("settings.setWalkSpeed", vec![Value::Number(20.0)]);
-                let tick = refresh(false, 20, false, false);
-                assert_eq!(drain(&sent), [walk, tick.clone(), tick.clone(), tick]);
-                settings.send_modify(|settings| settings.walk_speed = 8);
-                ticks(3).await;
-                assert_eq!(
-                    drain(&sent),
-                    [("settings.setWalkSpeed", vec![Value::Number(8.0)])]
-                );
-            })
-            .await;
+        let (sent, _loader, settings, _frame_rate) =
+            start(Rc::new(RefCell::new(true)), Settings::default());
+        tokio::task::yield_now().await;
+        settings.send_modify(|settings| settings.walk_speed = 20);
+        ticks(3).await;
+        let walk = ("settings.setWalkSpeed", vec![Value::Number(20.0)]);
+        let tick = refresh(false, 20, false, false);
+        assert_eq!(drain(&sent), [walk, tick.clone(), tick.clone(), tick]);
+        settings.send_modify(|settings| settings.walk_speed = 8);
+        ticks(3).await;
+        assert_eq!(
+            drain(&sent),
+            [("settings.setWalkSpeed", vec![Value::Number(8.0)])]
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn out_of_game_it_waits_then_applies_and_repeats_actions() {
-        LocalSet::new()
-            .run_until(async {
-                let in_game = Rc::new(RefCell::new(false));
-                let (sent, _loader, _settings, _frame_rate) = start(
-                    in_game.clone(),
-                    Settings {
-                        provoke_cell: true,
-                        collisions: false,
-                        custom_name: Some("player1".into()),
-                        ..Settings::default()
-                    },
-                );
-                ticks(3).await;
-                assert_eq!(
-                    drain(&sent),
-                    [(
-                        "settings.setCustomName",
-                        vec![Value::String("player1".into())]
-                    )]
-                );
-                *in_game.borrow_mut() = true;
-                ticks(2).await;
+        let in_game = Rc::new(RefCell::new(false));
+        let (sent, _loader, _settings, _frame_rate) = start(
+            in_game.clone(),
+            Settings {
+                provoke_cell: true,
+                collisions: false,
+                custom_name: Some("player1".into()),
+                ..Settings::default()
+            },
+        );
+        ticks(3).await;
+        assert_eq!(
+            drain(&sent),
+            [(
+                "settings.setCustomName",
+                vec![Value::String("player1".into())]
+            )]
+        );
+        *in_game.borrow_mut() = true;
+        ticks(2).await;
 
-                assert_eq!(
-                    drain(&sent),
-                    [
-                        ("settings.setCollisionsEnabled", vec![Value::Bool(false)]),
-                        ("settings.provokeCell", vec![]),
-                        refresh(false, 0, true, false),
-                    ]
-                );
-            })
-            .await;
+        assert_eq!(
+            drain(&sent),
+            [
+                ("settings.setCollisionsEnabled", vec![Value::Bool(false)]),
+                ("settings.provokeCell", vec![]),
+                refresh(false, 0, true, false),
+            ]
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_frame_rate_from_mira_is_applied_once_and_the_game_can_take_over() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, _loader, _settings, rates) =
-                    start(Rc::new(RefCell::new(true)), Settings::default());
-                tokio::task::yield_now().await;
-                rates.requests.send_replace(Some(15));
-                ticks(3).await;
-                assert_eq!(drain(&sent), [set(15.0)]);
-                rates.stage.send_replace(Some(60));
-                ticks(2).await;
-                assert!(drain(&sent).is_empty());
-                rates.requests.send_replace(Some(15));
-                ticks(1).await;
-                assert_eq!(drain(&sent), [set(15.0)]);
-            })
-            .await;
+        let (sent, _loader, _settings, rates) =
+            start(Rc::new(RefCell::new(true)), Settings::default());
+        tokio::task::yield_now().await;
+        rates.requests.send_replace(Some(15));
+        ticks(3).await;
+        assert_eq!(drain(&sent), [set(15.0)]);
+        rates.stage.send_replace(Some(60));
+        ticks(2).await;
+        assert!(drain(&sent).is_empty());
+        rates.requests.send_replace(Some(15));
+        ticks(1).await;
+        assert_eq!(drain(&sent), [set(15.0)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_run_frame_rate_restores_the_stage_without_polling_the_game() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, loader, settings, rates) = start(
-                    Rc::new(RefCell::new(true)),
-                    Settings {
-                        run_frame_rate: Some(12),
-                        ..Settings::default()
-                    },
-                );
-                rates.stage.send_replace(Some(24));
-                ticks(3).await;
-                assert_eq!(drain(&sent), [stage(12.0)]);
-                settings.send_modify(|settings| settings.run_frame_rate = Some(48));
-                ticks(3).await;
-                assert_eq!(drain(&sent), [stage(48.0)]);
-                settings.send_modify(|settings| settings.run_frame_rate = None);
-                ticks(3).await;
-                assert_eq!(drain(&sent), [stage(24.0)]);
-                assert_eq!(loader.count("player.getReadiness"), 0);
-            })
-            .await;
+        let (sent, loader, settings, rates) = start(
+            Rc::new(RefCell::new(true)),
+            Settings {
+                run_frame_rate: Some(12),
+                ..Settings::default()
+            },
+        );
+        rates.stage.send_replace(Some(24));
+        ticks(3).await;
+        assert_eq!(drain(&sent), [stage(12.0)]);
+        settings.send_modify(|settings| settings.run_frame_rate = Some(48));
+        ticks(3).await;
+        assert_eq!(drain(&sent), [stage(48.0)]);
+        settings.send_modify(|settings| settings.run_frame_rate = None);
+        ticks(3).await;
+        assert_eq!(drain(&sent), [stage(24.0)]);
+        assert_eq!(loader.count("player.getReadiness"), 0);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_run_rate_is_temporary_until_the_user_requests_it() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, automation) = frame_rates(|| true);
-                let run = crate::ids::RunId(1);
-                let configure = || {
-                    automation.update_game_settings_for_run(
-                        run,
-                        crate::automation::config::SettingsPatch {
-                            frame_rate: Some(60),
-                            ..Default::default()
-                        },
-                    );
-                };
-                automation.observe_frame_rate(15.0);
-                configure();
-                tokio::task::yield_now().await;
-                automation.end_run(run);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(60.0), stage(15.0)]);
+        let (sent, automation) = frame_rates(|| true);
+        let run = crate::ids::RunId(1);
+        let configure = || {
+            automation.update_game_settings_for_run(
+                run,
+                crate::automation::config::SettingsPatch {
+                    frame_rate: Some(60),
+                    ..Default::default()
+                },
+            );
+        };
+        automation.observe_frame_rate(15.0);
+        configure();
+        tokio::task::yield_now().await;
+        automation.end_run(run);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(60.0), stage(15.0)]);
 
-                configure();
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(60.0)]);
+        configure();
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(60.0)]);
 
-                automation.set_frame_rate(60);
-                ticks(1).await;
-                automation.end_run(run);
-                ticks(1).await;
-                assert_eq!(drain(&sent), [set(60.0)]);
-                assert_eq!(automation.frame_rate(), Some(60));
-            })
-            .await;
+        automation.set_frame_rate(60);
+        ticks(1).await;
+        automation.end_run(run);
+        ticks(1).await;
+        assert_eq!(drain(&sent), [set(60.0)]);
+        assert_eq!(automation.frame_rate(), Some(60));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_run_frame_rate_respects_limits_and_preserves_later_requests() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, automation) = frame_rates(|| true);
-                automation.observe_frame_rate(24.0);
-                automation.update_game_settings(|settings| settings.run_frame_rate = Some(48));
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(48.0)]);
-                automation.set_frame_rate(30);
-                tokio::task::yield_now().await;
-                assert_eq!(automation.frame_rate(), Some(48));
-                assert!(drain(&sent).is_empty());
+        let (sent, automation) = frame_rates(|| true);
+        automation.observe_frame_rate(24.0);
+        automation.update_game_settings(|settings| settings.run_frame_rate = Some(48));
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(48.0)]);
+        automation.set_frame_rate(30);
+        tokio::task::yield_now().await;
+        assert_eq!(automation.frame_rate(), Some(48));
+        assert!(drain(&sent).is_empty());
 
-                automation.set_unfocused(true);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(8.0)]);
-                automation.update_game_settings(|settings| {
-                    settings.rendering.set(RenderingMode::Minimal)
-                });
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(2.0)]);
-                automation.update_game_settings(|settings| settings.run_frame_rate = None);
-                tokio::task::yield_now().await;
-                assert!(drain(&sent).is_empty());
-                automation.update_game_settings(|settings| settings.rendering.resume());
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(8.0)]);
-                automation.set_unfocused(false);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(30.0)]);
-            })
-            .await;
+        automation.set_unfocused(true);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(8.0)]);
+        automation.update_game_settings(|settings| settings.rendering.set(RenderingMode::Minimal));
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(2.0)]);
+        automation.update_game_settings(|settings| settings.run_frame_rate = None);
+        tokio::task::yield_now().await;
+        assert!(drain(&sent).is_empty());
+        automation.update_game_settings(|settings| settings.rendering.resume());
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(8.0)]);
+        automation.set_unfocused(false);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [set(30.0)]);
     }
 
     #[test]
@@ -972,38 +930,32 @@ pub(crate) mod tests {
         assert_eq!(loaded.run_frame_rate, None);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_draw_cannot_hide_the_world_for_an_unapplied_interface_mode() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, loader, settings, rates) =
-                    start(Rc::new(RefCell::new(true)), Settings::default());
-                tokio::task::yield_now().await;
-                let before = loader.total_calls();
-                settings.send_modify(|game| game.rendering.set(RenderingMode::InterfaceOnly));
-                // A resize can break the player's message drain before the settings task runs.
-                rates.world.refresh_interface();
-                settings.send_modify(|game| game.rendering.set(RenderingMode::Full));
-                ticks(2).await;
-                assert_eq!(loader.total_calls(), before);
+        let (sent, loader, settings, rates) =
+            start(Rc::new(RefCell::new(true)), Settings::default());
+        tokio::task::yield_now().await;
+        let before = loader.total_calls();
+        settings.send_modify(|game| game.rendering.set(RenderingMode::InterfaceOnly));
+        // A resize can break the player's message drain before the settings task runs.
+        rates.world.refresh_interface();
+        settings.send_modify(|game| game.rendering.set(RenderingMode::Full));
+        ticks(2).await;
+        assert_eq!(loader.total_calls(), before);
 
-                settings.send_modify(|game| game.rendering.set(RenderingMode::InterfaceOnly));
-                tokio::task::yield_now().await;
-                drain(&sent);
-                rates.world.refresh_interface();
-                assert_eq!(
-                    drain(&sent),
-                    [("settings.setWorldVisible", vec![Value::Bool(false)])]
-                );
-                settings.send_modify(|game| game.rendering.set(RenderingMode::Full));
-                tokio::task::yield_now().await;
-                assert!(
-                    drain(&sent).contains(&("settings.setWorldVisible", vec![Value::Bool(true)]))
-                );
-                rates.world.refresh_interface();
-                assert!(drain(&sent).is_empty());
-            })
-            .await;
+        settings.send_modify(|game| game.rendering.set(RenderingMode::InterfaceOnly));
+        tokio::task::yield_now().await;
+        drain(&sent);
+        rates.world.refresh_interface();
+        assert_eq!(
+            drain(&sent),
+            [("settings.setWorldVisible", vec![Value::Bool(false)])]
+        );
+        settings.send_modify(|game| game.rendering.set(RenderingMode::Full));
+        tokio::task::yield_now().await;
+        assert!(drain(&sent).contains(&("settings.setWorldVisible", vec![Value::Bool(true)])));
+        rates.world.refresh_interface();
+        assert!(drain(&sent).is_empty());
     }
 
     #[test]
@@ -1033,291 +985,247 @@ pub(crate) mod tests {
         assert!(visible.get());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn skipping_cutscenes_stays_idle_across_rendering_changes_and_rebinds_on_login() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, loader, settings, rates) =
-                    start(Rc::new(RefCell::new(true)), Settings::default());
-                tokio::task::yield_now().await;
-                settings.send_modify(|game| game.skip_cutscenes = true);
-                ticks(2).await;
-                let skip = |enabled| ("settings.setSkipCutscenes", vec![Value::Bool(enabled)]);
-                assert_eq!(drain(&sent), [skip(true)]);
-                for mode in [
-                    RenderingMode::InterfaceOnly,
-                    RenderingMode::Full,
-                    RenderingMode::Minimal,
-                ] {
-                    settings.send_modify(|game| game.rendering.set(mode));
-                    tokio::task::yield_now().await;
-                    let settled = loader.total_calls();
-                    ticks(4).await;
-                    assert_eq!(loader.total_calls(), settled);
-                }
-                settings.send_modify(|game| game.rendering.resume());
-                ticks(1).await;
-                assert_eq!(loader.count("settings.setSkipCutscenes"), 1);
-                drain(&sent);
-                rates.display.send_modify(|state| state.online = false);
-                ticks(1).await;
-                rates.display.send_modify(|state| state.online = true);
-                ticks(2).await;
-                assert_eq!(drain(&sent), [skip(true)]);
-                settings.send_modify(|game| game.skip_cutscenes = false);
-                ticks(2).await;
-                assert_eq!(drain(&sent), [skip(false)]);
-            })
-            .await;
+        let (sent, loader, settings, rates) =
+            start(Rc::new(RefCell::new(true)), Settings::default());
+        tokio::task::yield_now().await;
+        settings.send_modify(|game| game.skip_cutscenes = true);
+        ticks(2).await;
+        let skip = |enabled| ("settings.setSkipCutscenes", vec![Value::Bool(enabled)]);
+        assert_eq!(drain(&sent), [skip(true)]);
+        for mode in [
+            RenderingMode::InterfaceOnly,
+            RenderingMode::Full,
+            RenderingMode::Minimal,
+        ] {
+            settings.send_modify(|game| game.rendering.set(mode));
+            tokio::task::yield_now().await;
+            let settled = loader.total_calls();
+            ticks(4).await;
+            assert_eq!(loader.total_calls(), settled);
+        }
+        settings.send_modify(|game| game.rendering.resume());
+        ticks(1).await;
+        assert_eq!(loader.count("settings.setSkipCutscenes"), 1);
+        drain(&sent);
+        rates.display.send_modify(|state| state.online = false);
+        ticks(1).await;
+        rates.display.send_modify(|state| state.online = true);
+        ticks(2).await;
+        assert_eq!(drain(&sent), [skip(true)]);
+        settings.send_modify(|game| game.skip_cutscenes = false);
+        ticks(2).await;
+        assert_eq!(drain(&sent), [skip(false)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn minimal_rendering_reapplies_once_when_the_new_world_is_ready() {
-        LocalSet::new()
-            .run_until(async {
-                let ready = Rc::new(RefCell::new(true));
-                let (sent, loader, settings, rates) = start(ready.clone(), Settings::default());
-                tokio::task::yield_now().await;
-                settings.send_modify(|game| game.rendering.set(RenderingMode::Minimal));
-                ticks(1).await;
-                let hidden = [
-                    ("settings.setSkipCutscenes", vec![Value::Bool(true)]),
-                    ("settings.setWorldVisible", vec![Value::Bool(false)]),
-                    ("settings.setAuraHudsActive", vec![Value::Bool(false)]),
-                ];
-                assert_eq!(drain(&sent), hidden);
-                *ready.borrow_mut() = false;
-                rates.display.send_modify(|state| state.online = false);
-                ticks(1).await;
-                rates.display.send_modify(|state| state.online = true);
-                ticks(1).await;
-                assert!(drain(&sent).is_empty());
-                *ready.borrow_mut() = true;
-                ticks(3).await;
-                assert_eq!(drain(&sent), hidden);
-                let settled = loader.total_calls();
-                ticks(2).await;
-                assert_eq!(loader.total_calls(), settled);
-            })
-            .await;
+        let ready = Rc::new(RefCell::new(true));
+        let (sent, loader, settings, rates) = start(ready.clone(), Settings::default());
+        tokio::task::yield_now().await;
+        settings.send_modify(|game| game.rendering.set(RenderingMode::Minimal));
+        ticks(1).await;
+        let hidden = [
+            ("settings.setSkipCutscenes", vec![Value::Bool(true)]),
+            ("settings.setWorldVisible", vec![Value::Bool(false)]),
+            ("settings.setAuraHudsActive", vec![Value::Bool(false)]),
+        ];
+        assert_eq!(drain(&sent), hidden);
+        *ready.borrow_mut() = false;
+        rates.display.send_modify(|state| state.online = false);
+        ticks(1).await;
+        rates.display.send_modify(|state| state.online = true);
+        ticks(1).await;
+        assert!(drain(&sent).is_empty());
+        *ready.borrow_mut() = true;
+        ticks(3).await;
+        assert_eq!(drain(&sent), hidden);
+        let settled = loader.total_calls();
+        ticks(2).await;
+        assert_eq!(loader.total_calls(), settled);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn minimal_rendering_holds_two_fps_then_restores_the_rate_it_replaced() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, _loader, settings, rates) =
-                    start(Rc::new(RefCell::new(true)), Settings::default());
-                let world = |visible| ("settings.setWorldVisible", vec![Value::Bool(visible)]);
-                let auras = |active| ("settings.setAuraHudsActive", vec![Value::Bool(active)]);
-                let skip = |on| ("settings.setSkipCutscenes", vec![Value::Bool(on)]);
-                rates.stage.send_replace(Some(24));
-                tokio::task::yield_now().await;
-                settings.send_modify(|settings| settings.rendering.set(RenderingMode::Minimal));
-                ticks(2).await;
-                assert_eq!(
-                    drain(&sent),
-                    [skip(true), world(false), auras(false), stage(2.0)]
-                );
-                rates.stage.send_replace(Some(2));
-                rates.stage.send_replace(Some(30));
-                tokio::task::yield_now().await;
-                rates.requests.send_replace(Some(48));
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(2.0)]);
-                settings.send_modify(|settings| settings.rendering.resume());
-                ticks(2).await;
-                assert_eq!(
-                    drain(&sent),
-                    [skip(false), world(true), auras(true), set(48.0)]
-                );
-            })
-            .await;
+        let (sent, _loader, settings, rates) =
+            start(Rc::new(RefCell::new(true)), Settings::default());
+        let world = |visible| ("settings.setWorldVisible", vec![Value::Bool(visible)]);
+        let auras = |active| ("settings.setAuraHudsActive", vec![Value::Bool(active)]);
+        let skip = |on| ("settings.setSkipCutscenes", vec![Value::Bool(on)]);
+        rates.stage.send_replace(Some(24));
+        tokio::task::yield_now().await;
+        settings.send_modify(|settings| settings.rendering.set(RenderingMode::Minimal));
+        ticks(2).await;
+        assert_eq!(
+            drain(&sent),
+            [skip(true), world(false), auras(false), stage(2.0)]
+        );
+        rates.stage.send_replace(Some(2));
+        rates.stage.send_replace(Some(30));
+        tokio::task::yield_now().await;
+        rates.requests.send_replace(Some(48));
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(2.0)]);
+        settings.send_modify(|settings| settings.rendering.resume());
+        ticks(2).await;
+        assert_eq!(
+            drain(&sent),
+            [skip(false), world(true), auras(true), set(48.0)]
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn frame_rates_set_during_minimal_rendering_are_ignored() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, automation) = frame_rates(|| true);
-                automation.observe_frame_rate(48.0);
-                tokio::task::yield_now().await;
-                automation.update_game_settings(|settings| {
-                    settings.rendering.set(RenderingMode::Minimal)
-                });
-                ticks(1).await;
-                automation.observe_frame_rate(2.0);
-                assert_eq!(automation.set_frame_rate(30), Some(2));
-                assert_eq!(automation.frame_rate(), Some(2));
-                tokio::task::yield_now().await;
-                automation.update_game_settings(|settings| settings.rendering.resume());
-                ticks(1).await;
-                assert_eq!(drain(&sent), [stage(2.0), stage(48.0)]);
-            })
-            .await;
+        let (sent, automation) = frame_rates(|| true);
+        automation.observe_frame_rate(48.0);
+        tokio::task::yield_now().await;
+        automation.update_game_settings(|settings| settings.rendering.set(RenderingMode::Minimal));
+        ticks(1).await;
+        automation.observe_frame_rate(2.0);
+        assert_eq!(automation.set_frame_rate(30), Some(2));
+        assert_eq!(automation.frame_rate(), Some(2));
+        tokio::task::yield_now().await;
+        automation.update_game_settings(|settings| settings.rendering.resume());
+        ticks(1).await;
+        assert_eq!(drain(&sent), [stage(2.0), stage(48.0)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_tab_background_holds_eight_fps_then_returns_to_its_own_rate() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, automation) = frame_rates(|| true);
-                automation.observe_frame_rate(24.0);
-                tokio::task::yield_now().await;
-                automation.set_unfocused(true);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(8.0)]);
-                assert_eq!(automation.frame_rate(), Some(8));
+        let (sent, automation) = frame_rates(|| true);
+        automation.observe_frame_rate(24.0);
+        tokio::task::yield_now().await;
+        automation.set_unfocused(true);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(8.0)]);
+        assert_eq!(automation.frame_rate(), Some(8));
 
-                automation.observe_frame_rate(24.0);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(8.0)], "the game put its rate back");
+        automation.observe_frame_rate(24.0);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(8.0)], "the game put its rate back");
 
-                automation.set_unfocused(false);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(24.0)]);
+        automation.set_unfocused(false);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(24.0)]);
 
-                automation.set_occluded(true);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(8.0)]);
-                automation.set_unfocused(true);
-                automation.set_occluded(false);
-                tokio::task::yield_now().await;
-                assert!(drain(&sent).is_empty());
-                automation.set_unfocused(false);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(24.0)]);
-            })
-            .await;
+        automation.set_occluded(true);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(8.0)]);
+        automation.set_unfocused(true);
+        automation.set_occluded(false);
+        tokio::task::yield_now().await;
+        assert!(drain(&sent).is_empty());
+        automation.set_unfocused(false);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(24.0)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_rate_requested_in_the_background_outlasts_the_stage_reporting_the_limit() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, automation) = frame_rates(|| true);
-                automation.observe_frame_rate(24.0);
-                tokio::task::yield_now().await;
-                automation.set_unfocused(true);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(8.0)]);
+        let (sent, automation) = frame_rates(|| true);
+        automation.observe_frame_rate(24.0);
+        tokio::task::yield_now().await;
+        automation.set_unfocused(true);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(8.0)]);
 
-                automation.set_frame_rate(30);
-                tokio::task::yield_now().await;
-                assert_eq!(automation.frame_rate(), Some(8));
-                automation.observe_frame_rate(30.0);
-                tokio::task::yield_now().await;
-                assert_eq!(
-                    drain(&sent),
-                    [stage(8.0)],
-                    "the game went to that rate itself"
-                );
-                automation.set_unfocused(false);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(30.0)]);
+        automation.set_frame_rate(30);
+        tokio::task::yield_now().await;
+        assert_eq!(automation.frame_rate(), Some(8));
+        automation.observe_frame_rate(30.0);
+        tokio::task::yield_now().await;
+        assert_eq!(
+            drain(&sent),
+            [stage(8.0)],
+            "the game went to that rate itself"
+        );
+        automation.set_unfocused(false);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [set(30.0)]);
 
-                automation.set_unfocused(true);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(8.0)]);
-                automation.set_frame_rate(5);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(5.0)]);
-            })
-            .await;
+        automation.set_unfocused(true);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(8.0)]);
+        automation.set_frame_rate(5);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [set(5.0)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_rate_the_game_chose_is_read_before_a_request_or_a_limit_acts() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, automation) = frame_rates(|| true);
-                automation.observe_frame_rate(24.0);
-                tokio::task::yield_now().await;
-                automation.observe_frame_rate(48.0);
-                automation.set_frame_rate(24);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(24.0)]);
+        let (sent, automation) = frame_rates(|| true);
+        automation.observe_frame_rate(24.0);
+        tokio::task::yield_now().await;
+        automation.observe_frame_rate(48.0);
+        automation.set_frame_rate(24);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [set(24.0)]);
 
-                automation.observe_frame_rate(48.0);
-                automation.set_unfocused(true);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(8.0)]);
-                automation.set_unfocused(false);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(48.0)]);
-            })
-            .await;
+        automation.observe_frame_rate(48.0);
+        automation.set_unfocused(true);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(8.0)]);
+        automation.set_unfocused(false);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(48.0)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_rate_the_game_chose_is_kept_when_the_tab_leaves_the_foreground_before_it_is_sampled()
     {
-        LocalSet::new()
-            .run_until(async {
-                let unsampled = Rc::new(Cell::new(None));
-                let (sent, automation) = frame_rates_with(|| true, unsampled.clone());
-                automation.observe_frame_rate(30.0);
-                tokio::task::yield_now().await;
-                unsampled.set(Some(48));
-                automation.set_unfocused(true);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(8.0)]);
-                automation.set_unfocused(false);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(48.0)]);
-            })
-            .await;
+        let unsampled = Rc::new(Cell::new(None));
+        let (sent, automation) = frame_rates_with(|| true, unsampled.clone());
+        automation.observe_frame_rate(30.0);
+        tokio::task::yield_now().await;
+        unsampled.set(Some(48));
+        automation.set_unfocused(true);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(8.0)]);
+        automation.set_unfocused(false);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(48.0)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_requested_rate_is_retried_until_the_loader_takes_it() {
-        LocalSet::new()
-            .run_until(async {
-                let ready = Rc::new(Cell::new(false));
-                let (sent, automation) = frame_rates({
-                    let ready = ready.clone();
-                    move || ready.get()
-                });
-                automation.set_online(false);
-                tokio::task::yield_now().await;
-                automation.set_frame_rate(5);
-                tokio::task::yield_now().await;
-                automation.observe_frame_rate(24.0);
-                ticks(1).await;
-                assert!(drain(&sent).is_empty());
-                ready.set(true);
-                ticks(1).await;
-                assert_eq!(drain(&sent), [set(5.0)]);
-            })
-            .await;
+        let ready = Rc::new(Cell::new(false));
+        let (sent, automation) = frame_rates({
+            let ready = ready.clone();
+            move || ready.get()
+        });
+        automation.set_online(false);
+        tokio::task::yield_now().await;
+        automation.set_frame_rate(5);
+        tokio::task::yield_now().await;
+        automation.observe_frame_rate(24.0);
+        ticks(1).await;
+        assert!(drain(&sent).is_empty());
+        ready.set(true);
+        ticks(1).await;
+        assert_eq!(drain(&sent), [set(5.0)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_limit_never_raises_the_rate() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, automation) = frame_rates(|| true);
-                tokio::task::yield_now().await;
-                automation.set_frame_rate(5);
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [set(5.0)]);
-                automation.set_unfocused(true);
-                tokio::task::yield_now().await;
-                assert!(drain(&sent).is_empty());
+        let (sent, automation) = frame_rates(|| true);
+        tokio::task::yield_now().await;
+        automation.set_frame_rate(5);
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [set(5.0)]);
+        automation.set_unfocused(true);
+        tokio::task::yield_now().await;
+        assert!(drain(&sent).is_empty());
 
-                automation.update_game_settings(|settings| {
-                    settings.rendering.set(RenderingMode::Minimal)
-                });
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(2.0)]);
-                automation.update_game_settings(|settings| settings.rendering.resume());
-                tokio::task::yield_now().await;
-                assert_eq!(drain(&sent), [stage(5.0)]);
-                automation.set_unfocused(false);
-                tokio::task::yield_now().await;
-                assert!(drain(&sent).is_empty());
-            })
-            .await;
+        automation.update_game_settings(|settings| settings.rendering.set(RenderingMode::Minimal));
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(2.0)]);
+        automation.update_game_settings(|settings| settings.rendering.resume());
+        tokio::task::yield_now().await;
+        assert_eq!(drain(&sent), [stage(5.0)]);
+        automation.set_unfocused(false);
+        tokio::task::yield_now().await;
+        assert!(drain(&sent).is_empty());
     }
 
     #[test]
@@ -1355,30 +1263,26 @@ pub(crate) mod tests {
         assert_eq!(rendering.mode(), RenderingMode::Full);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn changes_arriving_faster_than_a_tick_do_not_postpone_actions() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, _loader, settings, _frame_rate) = start(
-                    Rc::new(RefCell::new(true)),
-                    Settings {
-                        provoke_cell: true,
-                        ..Settings::default()
-                    },
-                );
-                for speed in 0..20 {
-                    sleep(TICK * 2 / 5).await;
-                    settings.send_modify(|settings| settings.walk_speed = 10 + speed);
-                }
-                let provoked = drain(&sent)
-                    .into_iter()
-                    .filter(|(callback, args)| {
-                        *callback == "settings.provokeCell"
-                            || (*callback == "settings.refresh" && args[2] == Value::Bool(true))
-                    })
-                    .count();
-                assert!(provoked >= 7, "provoked {provoked} times in 8 ticks");
+        let (sent, _loader, settings, _frame_rate) = start(
+            Rc::new(RefCell::new(true)),
+            Settings {
+                provoke_cell: true,
+                ..Settings::default()
+            },
+        );
+        for speed in 0..20 {
+            sleep(TICK * 2 / 5).await;
+            settings.send_modify(|settings| settings.walk_speed = 10 + speed);
+        }
+        let provoked = drain(&sent)
+            .into_iter()
+            .filter(|(callback, args)| {
+                *callback == "settings.provokeCell"
+                    || (*callback == "settings.refresh" && args[2] == Value::Bool(true))
             })
-            .await;
+            .count();
+        assert!(provoked >= 7, "provoked {provoked} times in 8 ticks");
     }
 }

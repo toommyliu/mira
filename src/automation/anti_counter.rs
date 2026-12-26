@@ -77,7 +77,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use serde_json::json;
-    use tokio::{task::LocalSet, time::sleep};
+    use tokio::time::sleep;
 
     use super::*;
     use crate::{
@@ -143,111 +143,95 @@ mod tests {
         publish(events, packet(warning)).await;
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_warning_from_the_target_drops_it() {
-        LocalSet::new()
-            .run_until(async {
-                let running = start(Some(2.0));
-                warn(&running.events, 3).await;
-                assert_eq!(*running.target.borrow(), Some(2.0));
-                assert!(running.attacks.countering(MonMapId(3)));
-                warn(&running.events, 2).await;
-                assert_eq!(*running.target.borrow(), None);
-                assert_eq!(running.loader.count("combat.cancelAutoAttack"), 1);
-                assert!(running.attacks.countering(MonMapId(2)));
-            })
-            .await;
+        let running = start(Some(2.0));
+        warn(&running.events, 3).await;
+        assert_eq!(*running.target.borrow(), Some(2.0));
+        assert!(running.attacks.countering(MonMapId(3)));
+        warn(&running.events, 2).await;
+        assert_eq!(*running.target.borrow(), None);
+        assert_eq!(running.loader.count("combat.cancelAutoAttack"), 1);
+        assert!(running.attacks.countering(MonMapId(2)));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn re_enabling_extends_a_queued_counter_without_dropping_the_target() {
-        LocalSet::new()
-            .run_until(async {
-                let running = start(None);
-                warn(&running.events, 2).await;
-                running
-                    .settings
-                    .send_modify(|settings| settings.anti_counter = false);
-                (running.before_dispatch)();
-                *running.target.borrow_mut() = Some(2.0);
-                let before = running.loader.total_calls();
-                running.events.publish(&packet(json!({ "cmd": "ct", "a": [
+        let running = start(None);
+        warn(&running.events, 2).await;
+        running
+            .settings
+            .send_modify(|settings| settings.anti_counter = false);
+        (running.before_dispatch)();
+        *running.target.borrow_mut() = Some(2.0);
+        let before = running.loader.total_calls();
+        running.events.publish(&packet(json!({ "cmd": "ct", "a": [
                     { "cmd": "aura+", "tInf": "m:2", "auras": [{ "nam": "Counter Attack", "dur": 5 }] }
                 ] })));
-                running
-                    .settings
-                    .send_modify(|settings| settings.anti_counter = true);
-                (running.before_dispatch)();
-                sleep(Duration::from_secs(8)).await;
-                assert!(running.attacks.countering(MonMapId(2)));
-                assert_eq!(running.loader.total_calls(), before);
-                assert_eq!(*running.target.borrow(), Some(2.0));
-                warn(&running.events, 2).await;
-                assert_eq!(*running.target.borrow(), None);
-            })
-            .await;
+        running
+            .settings
+            .send_modify(|settings| settings.anti_counter = true);
+        (running.before_dispatch)();
+        sleep(Duration::from_secs(8)).await;
+        assert!(running.attacks.countering(MonMapId(2)));
+        assert_eq!(running.loader.total_calls(), before);
+        assert_eq!(*running.target.borrow(), Some(2.0));
+        warn(&running.events, 2).await;
+        assert_eq!(*running.target.borrow(), None);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn reconnecting_while_disabled_clears_the_previous_hold() {
-        LocalSet::new()
-            .run_until(async {
-                let running = start(None);
-                warn(&running.events, 2).await;
-                assert!(running.attacks.countering(MonMapId(2)));
-                running
-                    .settings
-                    .send_modify(|settings| settings.anti_counter = false);
-                (running.before_dispatch)();
-                publish(
-                    &running.events,
-                    Event::Connection {
-                        status: "OnConnection".into(),
-                    },
-                )
-                .await;
-                assert_eq!(running.events.subscribers(), 0);
-                running
-                    .settings
-                    .send_modify(|settings| settings.anti_counter = true);
-                (running.before_dispatch)();
-                assert!(!running.attacks.countering(MonMapId(2)));
-            })
-            .await;
+        let running = start(None);
+        warn(&running.events, 2).await;
+        assert!(running.attacks.countering(MonMapId(2)));
+        running
+            .settings
+            .send_modify(|settings| settings.anti_counter = false);
+        (running.before_dispatch)();
+        publish(
+            &running.events,
+            Event::Connection {
+                status: "OnConnection".into(),
+            },
+        )
+        .await;
+        assert_eq!(running.events.subscribers(), 0);
+        running
+            .settings
+            .send_modify(|settings| settings.anti_counter = true);
+        (running.before_dispatch)();
+        assert!(!running.attacks.countering(MonMapId(2)));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn turning_it_off_stops_intervention_and_ignores_new_warnings() {
-        LocalSet::new()
-            .run_until(async {
-                let running = start(Some(2.0));
-                warn(&running.events, 3).await;
-                running
-                    .settings
-                    .send_modify(|settings| settings.anti_counter = false);
-                sleep(Duration::from_millis(10)).await;
-                assert!(!running.attacks.any());
-                assert_eq!(running.events.subscribers(), 1);
-                warn(&running.events, 2).await;
-                let fade = packet(json!({ "cmd": "ct", "a": [
+        let running = start(Some(2.0));
+        warn(&running.events, 3).await;
+        running
+            .settings
+            .send_modify(|settings| settings.anti_counter = false);
+        sleep(Duration::from_millis(10)).await;
+        assert!(!running.attacks.any());
+        assert_eq!(running.events.subscribers(), 1);
+        warn(&running.events, 2).await;
+        let fade = packet(json!({ "cmd": "ct", "a": [
                     { "cmd": "aura-", "tInf": "p:1", "aura": { "nam": "Sun's Heat" } }
                 ] }));
-                publish(&running.events, fade.clone()).await;
-                assert_eq!(*running.target.borrow(), Some(2.0));
-                assert!(!running.attacks.any());
-                assert_eq!(running.loader.count("player.getUserId"), 0);
+        publish(&running.events, fade.clone()).await;
+        assert_eq!(*running.target.borrow(), Some(2.0));
+        assert!(!running.attacks.any());
+        assert_eq!(running.loader.count("player.getUserId"), 0);
 
-                running
-                    .settings
-                    .send_modify(|settings| settings.anti_counter = true);
-                (running.before_dispatch)();
-                warn(&running.events, 2).await;
-                assert_eq!(*running.target.borrow(), None);
-                assert!(running.attacks.countering(MonMapId(2)));
-                let lookups = running.loader.count("player.getUserId");
-                publish(&running.events, fade).await;
-                assert_eq!(running.loader.count("player.getUserId"), lookups + 1);
-            })
-            .await;
+        running
+            .settings
+            .send_modify(|settings| settings.anti_counter = true);
+        (running.before_dispatch)();
+        warn(&running.events, 2).await;
+        assert_eq!(*running.target.borrow(), None);
+        assert!(running.attacks.countering(MonMapId(2)));
+        let lookups = running.loader.count("player.getUserId");
+        publish(&running.events, fade).await;
+        assert_eq!(running.loader.count("player.getUserId"), lookups + 1);
     }
 }

@@ -110,7 +110,7 @@ pub(crate) async fn run(
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use tokio::{task::LocalSet, time::sleep};
+    use tokio::time::sleep;
 
     use super::*;
     use crate::{
@@ -183,85 +183,67 @@ mod tests {
         (ms, packet.to_owned())
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn packets_go_out_in_order_on_a_steady_beat_and_start_over() {
-        LocalSet::new()
-            .run_until(async {
-                let (game, _settings, status) = start(&["%a%", "%b%"]);
-                sleep(Duration::from_millis(2_500)).await;
-                assert_eq!(
-                    sent(&game),
-                    [at(0, "%a%"), at(1_000, "%b%"), at(2_000, "%a%")]
-                );
-                assert_eq!(*status.borrow(), SpammerStatus::Sent { index: 0, count: 2 });
-            })
-            .await;
+        let (game, _settings, status) = start(&["%a%", "%b%"]);
+        sleep(Duration::from_millis(2_500)).await;
+        assert_eq!(
+            sent(&game),
+            [at(0, "%a%"), at(1_000, "%b%"), at(2_000, "%a%")]
+        );
+        assert_eq!(*status.borrow(), SpammerStatus::Sent { index: 0, count: 2 });
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn edits_while_running_apply_from_the_next_packet() {
-        LocalSet::new()
-            .run_until(async {
-                let (game, settings, _) = start(&["%a%", "%b%"]);
-                sleep(Duration::from_millis(500)).await;
-                settings.send_modify(|settings| {
-                    settings.packets = vec!["%c%".into(), "%d%".into()];
-                    settings.delay = Duration::from_millis(200);
-                });
-                sleep(Duration::from_millis(500)).await;
-                assert_eq!(
-                    sent(&game),
-                    [at(0, "%a%"), at(500, "%d%"), at(700, "%c%"), at(900, "%d%")]
-                );
-            })
-            .await;
+        let (game, settings, _) = start(&["%a%", "%b%"]);
+        sleep(Duration::from_millis(500)).await;
+        settings.send_modify(|settings| {
+            settings.packets = vec!["%c%".into(), "%d%".into()];
+            settings.delay = Duration::from_millis(200);
+        });
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            sent(&game),
+            [at(0, "%a%"), at(500, "%d%"), at(700, "%c%"), at(900, "%d%")]
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn out_of_game_it_waits_and_resumes_with_the_packet_it_was_on() {
-        LocalSet::new()
-            .run_until(async {
-                let (game, _settings, status) = start(&["%a%", "%b%"]);
-                sleep(Duration::from_millis(500)).await;
-                game.borrow_mut().in_game = false;
-                sleep(Duration::from_millis(1_000)).await;
-                assert_eq!(*status.borrow(), SpammerStatus::NotInGame);
-                game.borrow_mut().in_game = true;
-                sleep(Duration::from_millis(1_000)).await;
-                assert_eq!(sent(&game), [at(0, "%a%"), at(2_000, "%b%")]);
-            })
-            .await;
+        let (game, _settings, status) = start(&["%a%", "%b%"]);
+        sleep(Duration::from_millis(500)).await;
+        game.borrow_mut().in_game = false;
+        sleep(Duration::from_millis(1_000)).await;
+        assert_eq!(*status.borrow(), SpammerStatus::NotInGame);
+        game.borrow_mut().in_game = true;
+        sleep(Duration::from_millis(1_000)).await;
+        assert_eq!(sent(&game), [at(0, "%a%"), at(2_000, "%b%")]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_failed_or_unreadable_packet_switches_it_off_and_keeps_the_reason() {
-        LocalSet::new()
-            .run_until(async {
-                let (game, settings, status) = start(&["%a%"]);
-                game.borrow_mut().broken = true;
-                sleep(Duration::from_millis(1_500)).await;
-                assert!(!settings.borrow().enabled);
-                assert_eq!(
-                    *status.borrow(),
-                    SpammerStatus::Failed(BridgeError::Stopped.to_string())
-                );
-                assert!(sent(&game).is_empty());
+        let (game, settings, status) = start(&["%a%"]);
+        game.borrow_mut().broken = true;
+        sleep(Duration::from_millis(1_500)).await;
+        assert!(!settings.borrow().enabled);
+        assert_eq!(
+            *status.borrow(),
+            SpammerStatus::Failed(BridgeError::Stopped.to_string())
+        );
+        assert!(sent(&game).is_empty());
 
-                game.borrow_mut().broken = false;
-                settings.send_modify(|settings| {
-                    settings.packets = vec!["%a%".into(), "hello".into()];
-                    settings.target = PacketTarget::Client;
-                    settings.enabled = true;
-                });
-                sleep(Duration::from_millis(1_500)).await;
-                assert!(!settings.borrow().enabled);
-                assert_eq!(
-                    *status.borrow(),
-                    SpammerStatus::Failed(
-                        "packet 2: The client reads %xt% text, JSON or XML".into()
-                    )
-                );
-            })
-            .await;
+        game.borrow_mut().broken = false;
+        settings.send_modify(|settings| {
+            settings.packets = vec!["%a%".into(), "hello".into()];
+            settings.target = PacketTarget::Client;
+            settings.enabled = true;
+        });
+        sleep(Duration::from_millis(1_500)).await;
+        assert!(!settings.borrow().enabled);
+        assert_eq!(
+            *status.borrow(),
+            SpammerStatus::Failed("packet 2: The client reads %xt% text, JSON or XML".into())
+        );
     }
 }

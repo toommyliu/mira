@@ -170,7 +170,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use serde_json::{Value, json};
-    use tokio::{task::LocalSet, time::sleep};
+    use tokio::time::sleep;
 
     use super::*;
     use crate::{bridge::Events, domain::testing::packet};
@@ -288,232 +288,196 @@ mod tests {
         ]
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_stalled_run_fires_once_no_progress_arrives_for_its_minutes() {
-        LocalSet::new()
-            .run_until(async {
-                let watchdog = Watchdog::start(Some((WatchdogAction::Restart, 15)), None);
-                let started = watchdog.start_script().await;
-                for packet in progress_packets() {
-                    minutes(10).await;
-                    watchdog.packet(packet).await;
-                }
-                minutes(10).await;
-                watchdog
-                    .packet(json!({ "cmd": "ccqr", "QuestID": 7, "bSuccess": 0 }))
-                    .await;
-                assert!(watchdog.fired().is_empty());
-                seconds(4 * 60 + 55).await;
-                assert!(watchdog.fired().is_empty());
-                seconds(10).await;
-                assert_eq!(
-                    watchdog.fired(),
-                    [stalled(started, WatchdogAction::Restart, 15)]
-                );
-            })
+        let watchdog = Watchdog::start(Some((WatchdogAction::Restart, 15)), None);
+        let started = watchdog.start_script().await;
+        for packet in progress_packets() {
+            minutes(10).await;
+            watchdog.packet(packet).await;
+        }
+        minutes(10).await;
+        watchdog
+            .packet(json!({ "cmd": "ccqr", "QuestID": 7, "bSuccess": 0 }))
             .await;
+        assert!(watchdog.fired().is_empty());
+        seconds(4 * 60 + 55).await;
+        assert!(watchdog.fired().is_empty());
+        seconds(10).await;
+        assert_eq!(
+            watchdog.fired(),
+            [stalled(started, WatchdogAction::Restart, 15)]
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_flood_of_progress_too_fast_to_read_still_counts() {
-        LocalSet::new()
-            .run_until(async {
-                let watchdog = Watchdog::start(Some((WatchdogAction::Restart, 15)), None);
-                let started = watchdog.start_script().await;
-                minutes(10).await;
-                for _ in 0..300 {
-                    watchdog.publish(&progress_packets()[0]);
-                }
-                settle().await;
-                minutes(14).await;
-                assert!(watchdog.fired().is_empty());
-                minutes(2).await;
-                assert_eq!(
-                    watchdog.fired(),
-                    [stalled(started, WatchdogAction::Restart, 15)]
-                );
-            })
-            .await;
+        let watchdog = Watchdog::start(Some((WatchdogAction::Restart, 15)), None);
+        let started = watchdog.start_script().await;
+        minutes(10).await;
+        for _ in 0..300 {
+            watchdog.publish(&progress_packets()[0]);
+        }
+        settle().await;
+        minutes(14).await;
+        assert!(watchdog.fired().is_empty());
+        minutes(2).await;
+        assert_eq!(
+            watchdog.fired(),
+            [stalled(started, WatchdogAction::Restart, 15)]
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_flood_of_refused_quest_turn_ins_is_not_progress() {
-        LocalSet::new()
-            .run_until(async {
-                let watchdog = Watchdog::start(Some((WatchdogAction::Restart, 15)), None);
-                let started = watchdog.start_script().await;
-                minutes(10).await;
-                for _ in 0..300 {
-                    watchdog.publish(&json!({ "cmd": "ccqr", "QuestID": 7, "bSuccess": 0 }));
-                }
-                settle().await;
-                minutes(6).await;
-                assert_eq!(
-                    watchdog.fired(),
-                    [stalled(started, WatchdogAction::Restart, 15)]
-                );
-            })
-            .await;
+        let watchdog = Watchdog::start(Some((WatchdogAction::Restart, 15)), None);
+        let started = watchdog.start_script().await;
+        minutes(10).await;
+        for _ in 0..300 {
+            watchdog.publish(&json!({ "cmd": "ccqr", "QuestID": 7, "bSuccess": 0 }));
+        }
+        settle().await;
+        minutes(6).await;
+        assert_eq!(
+            watchdog.fired(),
+            [stalled(started, WatchdogAction::Restart, 15)]
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn the_timer_fires_its_minutes_after_the_start_even_with_steady_progress() {
-        LocalSet::new()
-            .run_until(async {
-                let watchdog = Watchdog::start(
-                    Some((WatchdogAction::Restart, 15)),
-                    Some((WatchdogAction::Relogin, 30)),
-                );
-                let started = watchdog.start_script().await;
-                for _ in 0..5 {
-                    minutes(5).await;
-                    watchdog.packet(progress_packets()[0].clone()).await;
-                }
-                seconds(4 * 60 + 55).await;
-                assert!(watchdog.fired().is_empty());
-                seconds(10).await;
-                assert_eq!(
-                    watchdog.fired(),
-                    [elapsed(started, WatchdogAction::Relogin, 30)]
-                );
-            })
-            .await;
+        let watchdog = Watchdog::start(
+            Some((WatchdogAction::Restart, 15)),
+            Some((WatchdogAction::Relogin, 30)),
+        );
+        let started = watchdog.start_script().await;
+        for _ in 0..5 {
+            minutes(5).await;
+            watchdog.packet(progress_packets()[0].clone()).await;
+        }
+        seconds(4 * 60 + 55).await;
+        assert!(watchdog.fired().is_empty());
+        seconds(10).await;
+        assert_eq!(
+            watchdog.fired(),
+            [elapsed(started, WatchdogAction::Relogin, 30)]
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn it_listens_for_packets_only_while_a_script_runs_with_the_stalled_rule_on() {
-        LocalSet::new()
-            .run_until(async {
-                let watchdog = Watchdog::start(
-                    Some((WatchdogAction::Restart, 15)),
-                    Some((WatchdogAction::Restart, 30)),
-                );
-                settle().await;
-                assert_eq!(watchdog.events.subscribers(), 0);
-                minutes(180).await;
-                assert!(watchdog.fired().is_empty(), "nothing runs");
+        let watchdog = Watchdog::start(
+            Some((WatchdogAction::Restart, 15)),
+            Some((WatchdogAction::Restart, 30)),
+        );
+        settle().await;
+        assert_eq!(watchdog.events.subscribers(), 0);
+        minutes(180).await;
+        assert!(watchdog.fired().is_empty(), "nothing runs");
 
-                watchdog.start_script().await;
-                assert_eq!(watchdog.events.subscribers(), 1);
-                watchdog
-                    .settings
-                    .send_modify(|rules| rules.stalled.action = None);
-                settle().await;
-                assert_eq!(watchdog.events.subscribers(), 0);
-                watchdog
-                    .settings
-                    .send_modify(|rules| rules.stalled.action = Some(WatchdogAction::Restart));
-                settle().await;
-                assert_eq!(watchdog.events.subscribers(), 1);
-                watchdog.pause().await;
-                assert_eq!(watchdog.events.subscribers(), 0);
-                minutes(180).await;
-                assert!(watchdog.fired().is_empty(), "the run ended first");
-            })
-            .await;
+        watchdog.start_script().await;
+        assert_eq!(watchdog.events.subscribers(), 1);
+        watchdog
+            .settings
+            .send_modify(|rules| rules.stalled.action = None);
+        settle().await;
+        assert_eq!(watchdog.events.subscribers(), 0);
+        watchdog
+            .settings
+            .send_modify(|rules| rules.stalled.action = Some(WatchdogAction::Restart));
+        settle().await;
+        assert_eq!(watchdog.events.subscribers(), 1);
+        watchdog.pause().await;
+        assert_eq!(watchdog.events.subscribers(), 0);
+        minutes(180).await;
+        assert!(watchdog.fired().is_empty(), "the run ended first");
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_settings_change_mid_run_keeps_the_start_and_last_progress() {
-        LocalSet::new()
-            .run_until(async {
-                let watchdog = Watchdog::start(Some((WatchdogAction::Restart, 60)), None);
-                let started = watchdog.start_script().await;
-                minutes(10).await;
-                watchdog.settings.send_modify(|rules| {
-                    rules.stalled = Rule {
-                        action: Some(WatchdogAction::Relogin),
-                        minutes: 15,
-                    }
-                });
-                seconds(4 * 60 + 55).await;
-                assert!(watchdog.fired().is_empty());
-                seconds(10).await;
-                assert_eq!(
-                    watchdog.fired(),
-                    [stalled(started, WatchdogAction::Relogin, 15)]
-                );
-            })
-            .await;
+        let watchdog = Watchdog::start(Some((WatchdogAction::Restart, 60)), None);
+        let started = watchdog.start_script().await;
+        minutes(10).await;
+        watchdog.settings.send_modify(|rules| {
+            rules.stalled = Rule {
+                action: Some(WatchdogAction::Relogin),
+                minutes: 15,
+            }
+        });
+        seconds(4 * 60 + 55).await;
+        assert!(watchdog.fired().is_empty());
+        seconds(10).await;
+        assert_eq!(
+            watchdog.fired(),
+            [stalled(started, WatchdogAction::Relogin, 15)]
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn each_run_reports_at_most_once_and_names_its_run() {
-        LocalSet::new()
-            .run_until(async {
-                let watchdog = Watchdog::start(
-                    Some((WatchdogAction::Restart, 10)),
-                    Some((WatchdogAction::Relogin, 10)),
-                );
-                let runs = |watchdog: &Watchdog| {
-                    watchdog
-                        .fired()
-                        .iter()
-                        .map(|fired| fired.run)
-                        .collect::<Vec<_>>()
-                };
-                let first = watchdog.start_script().await;
-                minutes(11).await;
-                assert_eq!(runs(&watchdog), [first]);
-                minutes(120).await;
-                assert_eq!(runs(&watchdog), [first]);
+        let watchdog = Watchdog::start(
+            Some((WatchdogAction::Restart, 10)),
+            Some((WatchdogAction::Relogin, 10)),
+        );
+        let runs = |watchdog: &Watchdog| {
+            watchdog
+                .fired()
+                .iter()
+                .map(|fired| fired.run)
+                .collect::<Vec<_>>()
+        };
+        let first = watchdog.start_script().await;
+        minutes(11).await;
+        assert_eq!(runs(&watchdog), [first]);
+        minutes(120).await;
+        assert_eq!(runs(&watchdog), [first]);
 
-                let second = watchdog.start_script().await;
-                minutes(11).await;
-                assert_eq!(
-                    runs(&watchdog),
-                    [first, second],
-                    "the next run started at once"
-                );
-                watchdog.pause().await;
-                let third = watchdog.start_script().await;
-                minutes(11).await;
-                assert_eq!(runs(&watchdog), [first, second, third]);
-            })
-            .await;
+        let second = watchdog.start_script().await;
+        minutes(11).await;
+        assert_eq!(
+            runs(&watchdog),
+            [first, second],
+            "the next run started at once"
+        );
+        watchdog.pause().await;
+        let third = watchdog.start_script().await;
+        minutes(11).await;
+        assert_eq!(runs(&watchdog), [first, second, third]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_pause_keeps_the_timer_and_restarts_the_stall_clock() {
-        LocalSet::new()
-            .run_until(async {
-                let watchdog = Watchdog::start(
-                    Some((WatchdogAction::Relogin, 5)),
-                    Some((WatchdogAction::Restart, 10)),
-                );
-                let started = watchdog.start_script().await;
-                minutes(4).await;
-                watchdog.pause().await;
-                minutes(3).await;
-                assert!(watchdog.fired().is_empty(), "nothing fires while paused");
-                watchdog.resume(started).await;
-                seconds(2 * 60 + 55).await;
-                assert!(watchdog.fired().is_empty(), "the stall clock began again");
-                seconds(10).await;
-                assert_eq!(
-                    watchdog.fired(),
-                    [elapsed(started, WatchdogAction::Restart, 10)]
-                );
-            })
-            .await;
+        let watchdog = Watchdog::start(
+            Some((WatchdogAction::Relogin, 5)),
+            Some((WatchdogAction::Restart, 10)),
+        );
+        let started = watchdog.start_script().await;
+        minutes(4).await;
+        watchdog.pause().await;
+        minutes(3).await;
+        assert!(watchdog.fired().is_empty(), "nothing fires while paused");
+        watchdog.resume(started).await;
+        seconds(2 * 60 + 55).await;
+        assert!(watchdog.fired().is_empty(), "the stall clock began again");
+        seconds(10).await;
+        assert_eq!(
+            watchdog.fired(),
+            [elapsed(started, WatchdogAction::Restart, 10)]
+        );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_run_past_its_timer_fires_as_soon_as_it_resumes() {
-        LocalSet::new()
-            .run_until(async {
-                let watchdog = Watchdog::start(None, Some((WatchdogAction::Restart, 10)));
-                let started = watchdog.start_script().await;
-                minutes(8).await;
-                watchdog.pause().await;
-                minutes(30).await;
-                assert!(watchdog.fired().is_empty());
-                watchdog.resume(started).await;
-                assert_eq!(
-                    watchdog.fired(),
-                    [elapsed(started, WatchdogAction::Restart, 10)]
-                );
-            })
-            .await;
+        let watchdog = Watchdog::start(None, Some((WatchdogAction::Restart, 10)));
+        let started = watchdog.start_script().await;
+        minutes(8).await;
+        watchdog.pause().await;
+        minutes(30).await;
+        assert!(watchdog.fired().is_empty());
+        watchdog.resume(started).await;
+        assert_eq!(
+            watchdog.fired(),
+            [elapsed(started, WatchdogAction::Restart, 10)]
+        );
     }
 }
