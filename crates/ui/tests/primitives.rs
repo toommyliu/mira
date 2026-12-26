@@ -5100,6 +5100,39 @@ fn holding_a_log_selection_past_the_edge_scrolls_until_release(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn dragging_through_rows_of_uneven_height_moves_the_thumb_with_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (_, cx) = trace(5000, uneven, cx);
+    let size = cx.update(|window, _| window.viewport_size());
+    let (edge, thumb) = rest_on_scrollbar(cx);
+    let grab = thumb.center();
+    cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+    for step in 1..=12 {
+        let pointer = grab.y - size.height * (step as f32 / 16.0);
+        cx.simulate_mouse_move(point(edge, pointer), MouseButton::Left, Modifiers::none());
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let moved = cx
+            .debug_bounds("scrollbar-thumb")
+            .expect("the thumb stays shown");
+        assert!(
+            (moved.center().y - pointer).abs() < px(12.0),
+            "step {step}: the pointer is at {pointer:?} but the thumb is at {:?}",
+            moved.center().y
+        );
+    }
+    cx.simulate_mouse_up(
+        point(edge, grab.y - size.height * 0.75),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+}
+
+#[gpui::test]
 fn dragging_past_the_bottom_and_back_keeps_the_thumb_on_the_pointer_and_lets_go_on_release(
     cx: &mut TestAppContext,
 ) {
