@@ -186,16 +186,11 @@ fn parse_number(text: &str) -> Option<f64> {
     text.parse().ok().filter(|value: &f64| value.is_finite())
 }
 
-pub(super) fn shown(field: Option<&InputField>, value: &Json) -> SharedString {
+pub(super) fn shown(value: &Json) -> SharedString {
     match value {
         Json::Bool(true) => "On".into(),
         Json::Bool(false) => "Off".into(),
-        Json::String(text)
-            if text.is_empty()
-                && field.is_none_or(|field| matches!(field.kind, InputKind::Text { .. })) =>
-        {
-            "Empty".into()
-        }
+        Json::String(text) if text.is_empty() => "Empty".into(),
         Json::String(text) => text.clone().into(),
         Json::Array(items) if items.is_empty() => "None".into(),
         Json::Array(items) => items
@@ -218,7 +213,7 @@ pub(super) fn rows(
             .iter()
             .filter_map(|field| {
                 let value = values.get(&field.key)?;
-                Some((field.label.clone().into(), shown(Some(field), value)))
+                Some((field.label.clone().into(), shown(value)))
             })
             .collect();
         if labeled.len() == values.len() {
@@ -227,7 +222,7 @@ pub(super) fn rows(
     }
     values
         .iter()
-        .map(|(key, value)| (key.clone().into(), shown(None, value)))
+        .map(|(key, value)| (key.clone().into(), shown(value)))
         .collect()
 }
 

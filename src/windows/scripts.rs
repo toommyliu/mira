@@ -41,7 +41,7 @@ use super::{
     client::{CloseSession, drag_area},
     core_bots::CoreBotsPage,
     file_panel::{self, Pick},
-    form::{muted, note, row, row_label},
+    form::{muted, note, row, row_label, scroll_fade},
     inputs_form::{self, Edited, FormState, InputsForm, reveal_item},
     log_page::LogPage,
     package_dialogs::{PackageDialogs, PackageEvent, Pending},
@@ -161,33 +161,50 @@ fn library_rows(
     query: &str,
     scope: Scope,
 ) -> Vec<Row> {
-    let scripts = |source: Option<usize>| {
+    let scripts = |source: Option<usize>, query: &str| -> Vec<Row> {
         entries
             .iter()
-            .filter(move |entry| entry.source == source && entry.matches(query))
+            .filter(|entry| entry.source == source && entry.matches(query))
             .map(Entry::from)
             .map(Row::Script)
+            .collect()
     };
     match scope {
-        Scope::BuiltIn => return scripts(None).collect(),
-        Scope::Source(index) => return scripts(Some(index)).collect(),
+        Scope::BuiltIn => return scripts(None, query),
+        Scope::Source(index) => return scripts(Some(index), query),
         Scope::All => {}
     }
-    let mut rows: Vec<Row> = scripts(None).collect();
+    let mut rows = scripts(None, query);
     for (index, source) in sources.iter().enumerate() {
         let named = source.name.to_lowercase().contains(query);
-        let scripts: Vec<Row> = entries
-            .iter()
-            .filter(|entry| entry.source == Some(index) && (named || entry.matches(query)))
-            .map(Entry::from)
-            .map(Row::Script)
-            .collect();
-        if !scripts.is_empty() {
+        let listed = scripts(Some(index), if named { "" } else { query });
+        if !listed.is_empty() {
             rows.push(Row::Source(index));
-            rows.extend(scripts);
+            rows.extend(listed);
         }
     }
     rows
+}
+
+fn source_headings(
+    library: &LibrarySnapshot,
+    (folders, installed): (&[SourceRow], &[SourceRow]),
+) -> Rc<[(SharedString, Option<SharedString>)]> {
+    let qualified: HashMap<&Path, SharedString> = folders
+        .iter()
+        .chain(installed)
+        .filter_map(|row| Some((row.root.as_path(), row.qualifier.clone()?)))
+        .collect();
+    library
+        .sources
+        .iter()
+        .map(|source| {
+            (
+                SharedString::from(&source.name),
+                qualified.get(source.root.as_path()).cloned(),
+            )
+        })
+        .collect()
 }
 
 pub(super) fn home_relative(path: &Path) -> SharedString {
@@ -405,7 +422,7 @@ pub(super) struct ScriptsWindow {
     toasts: Entity<Toaster>,
     dotnet: Option<Entity<super::dotnet::Setup>>,
     _view_changes: Option<Vec<Subscription>>,
-    _subscriptions: [Subscription; 12],
+    _subscriptions: Vec<Subscription>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -504,20 +521,10 @@ impl QueueNavigation {
     }
 
     fn after_removal(&mut self, previous: &[QueuedJobId], selected: usize, queue: &[QueuedJob]) {
-        let index = queue
+        let index = previous[selected..]
             .iter()
-            .position(|entry| entry.id == previous[selected])
-            .or_else(|| {
-                let remaining: HashMap<_, _> = queue
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| (entry.id, index))
-                    .collect();
-                previous[selected + 1..]
-                    .iter()
-                    .chain(previous[..selected].iter().rev())
-                    .find_map(|id| remaining.get(id).copied())
-            });
+            .chain(previous[..selected].iter().rev())
+            .find_map(|id| queue.iter().position(|entry| entry.id == *id));
         self.pick(index, queue);
     }
 }
@@ -612,7 +619,7 @@ impl ScriptsWindow {
         if let Some(setup) = &dotnet {
             cx.observe(setup, |_, _, cx| cx.notify()).detach();
         }
-        let subscriptions = [
+        let mut subscriptions = vec![
             cx.observe(&packages::packages(cx), |_, _, cx| cx.notify()),
             cx.subscribe(&package_dialogs, |this, _, event: &PackageEvent, cx| {
                 if let PackageEvent::Installed(root) = event
@@ -674,24 +681,6 @@ impl ScriptsWindow {
             cx.on_blur(&room.focus_handle(cx), window, |this, _, cx| {
                 this.show_saved_room(cx);
             }),
-            cx.subscribe_in(&minutes[0], window, |this, _, event, window, cx| {
-                if let InputEvent::Submitted = event {
-                    this.commit_minutes(WatchdogRule::Stalled, cx);
-                    window.blur(cx);
-                }
-            }),
-            cx.on_blur(&minutes[0].focus_handle(cx), window, |this, _, cx| {
-                this.commit_minutes(WatchdogRule::Stalled, cx);
-            }),
-            cx.subscribe_in(&minutes[1], window, |this, _, event, window, cx| {
-                if let InputEvent::Submitted = event {
-                    this.commit_minutes(WatchdogRule::Every, cx);
-                    window.blur(cx);
-                }
-            }),
-            cx.on_blur(&minutes[1].focus_handle(cx), window, |this, _, cx| {
-                this.commit_minutes(WatchdogRule::Every, cx);
-            }),
             cx.observe_window_activation(window, Self::on_activation),
             cx.observe_global::<ScriptCatalog>(|this, cx| {
                 if this.scanning.is_none() {
@@ -701,6 +690,24 @@ impl ScriptsWindow {
             }),
             cx.observe_global::<crate::script_inputs::ScriptInputStore>(|_, cx| cx.notify()),
         ];
+        for rule in WatchdogRule::ALL {
+            let input = &minutes[rule as usize];
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, _, event, window, cx| {
+                    if let InputEvent::Submitted = event {
+                        this.commit_minutes(rule, cx);
+                        window.blur(cx);
+                    }
+                },
+            ));
+            subscriptions.push(
+                cx.on_blur(&input.focus_handle(cx), window, move |this, _, cx| {
+                    this.commit_minutes(rule, cx);
+                }),
+            );
+        }
         let mut scripts = Self {
             client: Followed::new(client, cx),
             focus: cx.focus_handle(),
@@ -994,17 +1001,8 @@ impl ScriptsWindow {
                 let Some(scope) = scope(old, source.as_deref(), &self.folder) else {
                     continue;
                 };
-                let previous = old.entries.iter().filter(|entry| match scope {
-                    Scope::All => true,
-                    Scope::BuiltIn => entry.source.is_none(),
-                    Scope::Source(index) => entry.source == Some(index),
-                });
-                remember_neighbor(
-                    navigation,
-                    previous.map(|entry| entry.path.as_path()),
-                    &self.picks,
-                    &present,
-                );
+                let previous = library_rows(&old.entries, &old.sources, "", scope);
+                remember_neighbor(navigation, script_paths(&previous), &self.picks, &present);
             }
             if self.searching(cx) {
                 let previous = self.rows(cx);
@@ -1116,18 +1114,6 @@ impl ScriptsWindow {
         cx.notify();
     }
 
-    fn skua_selected(&self, queue: &[QueuedJob], cx: &App) -> bool {
-        let script = match self.shown_page(cx) {
-            Page::Library(_) => self.target(cx).map(|entry| entry.path),
-            Page::Queue => self.shown.as_ref().and_then(|shown| {
-                let index = self.queues.get(&shown.id)?.index(queue)?;
-                Some(queue[index].script.clone())
-            }),
-            Page::CoreBots | Page::Log => None,
-        };
-        script.is_some_and(|script| packages::is_skua_script(&script))
-    }
-
     fn run_selected(&mut self, cx: &mut Context<Self>) {
         if !self.can_run(cx) || !matches!(self.shown_page(cx), Page::Library(_)) {
             return;
@@ -1174,23 +1160,34 @@ impl ScriptsWindow {
         }
     }
 
-    fn choose_file(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let chosen = file_panel::open(Pick::File, "Choose", window, cx);
+    fn open_panel(
+        &mut self,
+        pick: Pick,
+        prompt: &'static str,
+        window: &Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
+    ) {
+        let chosen = file_panel::open(pick, prompt, window, cx);
         cx.spawn(async move |this, cx| {
             let Some(path) = chosen.await else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| {
-                let source = match &this.page {
-                    Page::Library(source) => source.clone(),
-                    _ => None,
-                };
-                this.set_page(Page::Library(source.clone()), cx);
-                this.chosen = Some((source, path));
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| then(this, path, cx));
         })
         .detach();
+    }
+
+    fn choose_file(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.open_panel(Pick::File, "Choose", window, cx, |this, path, cx| {
+            let source = match &this.page {
+                Page::Library(source) => source.clone(),
+                _ => None,
+            };
+            this.set_page(Page::Library(source.clone()), cx);
+            this.chosen = Some((source, path));
+            cx.notify();
+        });
     }
 
     fn show_folder(&mut self, folder: &Path, cx: &mut Context<Self>) {
@@ -1204,19 +1201,12 @@ impl ScriptsWindow {
     }
 
     fn add_folder(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let chosen = file_panel::open(Pick::Folder, "Add", window, cx);
-        cx.spawn(async move |this, cx| {
-            let Some(folder) = chosen.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                if folder != this.folder {
-                    settings::add_script_folder(folder, cx);
-                    this.rescan(cx);
-                }
-            });
-        })
-        .detach();
+        self.open_panel(Pick::Folder, "Add", window, cx, |this, folder, cx| {
+            if folder != this.folder {
+                settings::add_script_folder(folder, cx);
+                this.rescan(cx);
+            }
+        });
     }
 
     fn remove_folder(&mut self, folder: &Path, cx: &mut Context<Self>) {
@@ -1225,19 +1215,18 @@ impl ScriptsWindow {
     }
 
     fn locate_folder(&mut self, old: PathBuf, window: &Window, cx: &mut Context<Self>) {
-        let chosen = file_panel::open(Pick::Folder, "Choose", window, cx);
-        cx.spawn(async move |this, cx| {
-            let Some(folder) = chosen.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
+        self.open_panel(
+            Pick::Folder,
+            "Choose",
+            window,
+            cx,
+            move |this, folder, cx| {
                 if folder != this.folder {
                     settings::replace_script_folder(&old, folder, cx);
                     this.rescan(cx);
                 }
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn source_rows(&self, cx: &App) -> (Vec<SourceRow>, Vec<SourceRow>) {
@@ -1416,10 +1405,10 @@ impl ScriptsWindow {
                 .into_any_element()
             });
         }
-        let title = match pending.len() {
-            1 => SharedString::from("1 update available"),
-            count => format!("{count} updates available").into(),
-        };
+        let title = format!(
+            "{} available",
+            super::manager::plural(pending.len(), "update")
+        );
         let card = pending.iter().fold(
             HoverCard::new("updates-card", title)
                 .placement(Placement::new(Side::Bottom, Align::Start)),
@@ -1449,7 +1438,14 @@ impl ScriptsWindow {
         )
     }
 
-    fn sidebar(&self, theme: &Theme, unfinished: usize, skua: bool, cx: &mut Context<Self>) -> Div {
+    fn sidebar(
+        &self,
+        theme: &Theme,
+        (folders, installed): (Vec<SourceRow>, Vec<SourceRow>),
+        unfinished: usize,
+        skua: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let layout = theme.layout;
         let current = (!self.searching(cx)).then_some(&self.page);
         let this = cx.weak_entity();
@@ -1474,7 +1470,6 @@ impl ScriptsWindow {
         .on_select(move |index, _, cx| {
             let _ = this.update(cx, |this, cx| this.set_page(PAGES[index].clone(), cx));
         });
-        let (folders, installed) = self.source_rows(cx);
         let collapsed = settings::collapsed_sources(cx);
         let toggles = cx.weak_entity();
         let caption = |id: &'static str,
@@ -1616,13 +1611,17 @@ impl ScriptsWindow {
             )
     }
 
-    fn source_header(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+    fn source_header(
+        &self,
+        theme: &Theme,
+        (folders, installed): (&[SourceRow], &[SourceRow]),
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let layout = theme.layout;
         let typography = theme.typography;
         let root = self.source_root(cx)?;
-        let (folders, installed) = self.source_rows(cx);
         let row = folders
-            .into_iter()
+            .iter()
             .chain(installed)
             .find(|row| row.root == root)?;
         let state = packages::packages(cx).read(cx);
@@ -1705,7 +1704,6 @@ impl ScriptsWindow {
                 Tab::new(SKUA_PAGES[index])
             })
             .line()
-            .small()
             .selected(usize::from(self.page == Page::CoreBots))
             .on_select(move |index, _, cx| {
                 let page = match index {
@@ -2294,24 +2292,6 @@ impl ScriptsWindow {
         }
     }
 
-    fn remove_queued(&mut self, cx: &mut Context<Self>) {
-        let Some(shown) = &self.shown else {
-            return;
-        };
-        let Some(view) = shown.view.upgrade() else {
-            return;
-        };
-        let queue = view.read(cx).script.entries();
-        if let Some(id) = self
-            .queues
-            .get(&shown.id)
-            .and_then(|navigation| navigation.index(&queue))
-            .map(|index| queue[index].id)
-        {
-            self.remove_queue_entries(cx, |queue| queue.remove(id));
-        }
-    }
-
     fn act_on_tab(
         &mut self,
         cx: &mut Context<Self>,
@@ -2539,11 +2519,12 @@ impl ScriptsWindow {
     ) -> Option<Detail> {
         let layout = theme.layout;
         let queued = queue.get(selected?)?;
+        let id = queued.id;
         let failed = match &queued.state {
             QueueState::Ended { outcome, .. } => failure(outcome),
             _ => None,
         };
-        let key = FormKey::Entry(queued.id);
+        let key = FormKey::Entry(id);
         let form = self.inputs_form(&key).map(|form| form.read(cx));
         let available = self.available();
         let value_row = |(index, (label, value)): (usize, (SharedString, SharedString))| {
@@ -2621,7 +2602,9 @@ impl ScriptsWindow {
                         .size(Size::Small)
                         .variant(Variant::Ghost)
                         .disabled(queued.underway() || !available)
-                        .on_click(cx.listener(|this, _, _, cx| this.remove_queued(cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_queue_entries(cx, |queue| queue.remove(id));
+                        }))
                         .into_any_element(),
                 ),
             )
@@ -2830,29 +2813,13 @@ impl ScriptsWindow {
 
     fn library(
         &self,
-        library: &LibrarySnapshot,
+        headings: Rc<[(SharedString, Option<SharedString>)]>,
         rows: Rc<[Row]>,
         folder_width: Pixels,
         list: &VirtualListState,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (folders, installed) = self.source_rows(cx);
-        let qualified: HashMap<PathBuf, SharedString> = folders
-            .into_iter()
-            .chain(installed)
-            .filter_map(|row| Some((row.root, row.qualifier?)))
-            .collect();
-        let headings: Rc<[(SharedString, Option<SharedString>)]> = library
-            .sources
-            .iter()
-            .map(|source| {
-                (
-                    SharedString::from(&source.name),
-                    qualified.get(&source.root).cloned(),
-                )
-            })
-            .collect();
         let count = rows.len();
         let selected = if self.chosen_file(cx).is_some() {
             None
@@ -3094,7 +3061,12 @@ impl Render for ScriptsWindow {
             self.options(cx).map(|options| options.rooms),
             Some(Rooms::Private { .. })
         );
-        let skua = self.skua_selected(&queue, cx);
+        let skua = match &page {
+            Page::Library(_) => target.as_deref(),
+            Page::Queue => selected.map(|index| queue[index].script.as_path()),
+            Page::CoreBots | Page::Log => None,
+        }
+        .is_some_and(packages::is_skua_script);
         self.room
             .update(cx, |room, cx| room.set_disabled(!private || skua, cx));
         let options = self.options(cx);
@@ -3120,13 +3092,9 @@ impl Render for ScriptsWindow {
                     )
                 }
                 None if !has_tab => header.child(
-                    div()
-                        .id("script-status")
-                        .role(gpui::Role::Status)
-                        .aria_label("No tabs open")
+                    inputs_form::status_text("script-status", "No tabs open")
                         .pr(theme.space(3.0))
-                        .text_color(theme.muted_foreground)
-                        .child("No tabs open"),
+                        .text_color(theme.muted_foreground),
                 ),
                 None => header,
             });
@@ -3193,28 +3161,15 @@ impl Render for ScriptsWindow {
                                         .child(bar),
                                 )
                             })
-                            .when(scrolled, |inputs| {
-                                inputs.child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .right_0()
-                                        .h(theme.space(6.0))
-                                        .bg(linear_gradient(
-                                            180.0,
-                                            linear_color_stop(theme.background, 0.0),
-                                            linear_color_stop(theme.background.opacity(0.0), 1.0),
-                                        )),
-                                )
-                            })
+                            .when(scrolled, |inputs| inputs.child(scroll_fade(&theme)))
                             .child(Scrollbar::new("detail-scrollbar", scroll.clone()).persistent()),
                     )
                 },
             )
         };
         let body = h_flex().flex_1().min_h_0().items_stretch();
-        let source_header = self.source_header(&theme, cx);
+        let (folders, installed) = self.source_rows(cx);
+        let source_header = self.source_header(&theme, (&folders, &installed), cx);
         let body = match &page {
             Page::Library(_) if !open_file && (no_scripts || rows.is_empty()) => body
                 .justify_center()
@@ -3232,7 +3187,7 @@ impl Render for ScriptsWindow {
                         .zip(navigation)
                         .map(|(library, navigation)| {
                             self.library(
-                                library,
+                                source_headings(library, (&folders, &installed)),
                                 rows,
                                 list_width * 0.45,
                                 &navigation.list,
@@ -3351,7 +3306,7 @@ impl Render for ScriptsWindow {
             ),
             Page::CoreBots | Page::Log => None,
         };
-        let sidebar = self.sidebar(&theme, unfinished, skua, cx);
+        let sidebar = self.sidebar(&theme, (folders, installed), unfinished, skua, cx);
         v_flex()
             .size_full()
             .window_surface(&theme)
@@ -3543,10 +3498,7 @@ fn heading(
             .child(description)
     });
     let tags = (!about.tags.is_empty()).then(|| {
-        let count = match about.tags.len() {
-            1 => "1 tag".to_owned(),
-            count => format!("{count} tags"),
-        };
+        let count = super::manager::plural(about.tags.len(), "tag");
         let listed: Vec<&str> = about.tags.iter().map(AsRef::as_ref).collect();
         h_flex().mt(layout.space(1.0)).child(
             div().flex_none().child(

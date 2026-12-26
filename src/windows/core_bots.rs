@@ -7,8 +7,7 @@ use std::{
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, Theme, Tone,
@@ -18,7 +17,11 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{PlayerView, form::note, redacted};
+use super::{
+    PlayerView,
+    form::{note, scroll_fade},
+    redacted,
+};
 use crate::{
     accounts::{
         AccountId,
@@ -595,21 +598,7 @@ impl Render for CoreBotsPage {
                             .children(groups),
                     ),
             )
-            .when(scrolled, |pane| {
-                pane.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(layout.space(6.0))
-                        .bg(linear_gradient(
-                            180.0,
-                            linear_color_stop(theme.background, 0.0),
-                            linear_color_stop(theme.background.opacity(0.0), 1.0),
-                        )),
-                )
-            })
+            .when(scrolled, |pane| pane.child(scroll_fade(&theme)))
             .child(Scrollbar::new("core-bots-scrollbar", self.scroll.clone()).persistent())
             .into_any_element()
     }
