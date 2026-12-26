@@ -414,10 +414,7 @@ impl Render for SessionRow {
 #[gpui::test]
 fn right_clicking_an_open_dropdown_trigger_leaves_one_menu_open(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton};
-    cx.update(|cx| {
-        mira_ui::init(cx);
-        cx.set_reduce_motion(true);
-    });
+    cx.update(mira_ui::init);
     let (_, cx) = cx.add_window_view(|window, _| {
         window.activate_window();
         SessionRow
@@ -1579,10 +1576,7 @@ impl Render for OptionsThenGo {
 
 #[gpui::test]
 fn tab_cycles_inside_an_open_popover_and_escape_still_closes_it(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        mira_ui::init(cx);
-        cx.set_reduce_motion(true);
-    });
+    cx.update(mira_ui::init);
     let pressed = Rc::new(Cell::new(false));
     let toggled = Rc::default();
     let (_, cx) = cx.add_window_view(|window, cx| {
