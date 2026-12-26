@@ -94,6 +94,7 @@ pub(super) fn footer(cx: &App) -> impl IntoElement {
             v_flex()
                 .flex_1()
                 .min_w_0()
+                .pb((theme.layout.control_sm - theme.typography.secondary_line) / 2.0)
                 .child(
                     div()
                         .debug_selector(|| "settings-update-version".into())
