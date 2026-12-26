@@ -297,7 +297,7 @@ impl Sink {
             at: Local::now(),
             level,
             body: Body::Output {
-                text: clip(text).into(),
+                text: clip(text),
                 repeats: 1,
             },
         };
@@ -306,15 +306,15 @@ impl Sink {
     }
 }
 
-fn clip(text: &str) -> String {
+fn clip(text: &str) -> SharedString {
     if text.len() <= MAX_TEXT {
-        return text.to_owned();
+        return text.into();
     }
     let mut end = MAX_TEXT;
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}… ({} more bytes)", &text[..end], text.len() - end)
+    format!("{}… ({} more bytes)", &text[..end], text.len() - end).into()
 }
 
 pub(crate) struct ScriptLog {
@@ -378,7 +378,7 @@ impl ScriptLog {
             body: Body::Run {
                 script,
                 says: says.into(),
-                detail: detail.map(|detail| clip(&detail).into()),
+                detail: detail.as_deref().map(clip),
                 starts: matches!(event, RunEvent::Started { .. }),
             },
         });
@@ -399,7 +399,7 @@ impl ScriptLog {
             at,
             level,
             body: Body::Output {
-                text: clip(text).into(),
+                text: clip(text),
                 repeats: 1,
             },
         });
@@ -456,7 +456,7 @@ impl ScriptLog {
     }
 
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
-        self.inbox.pending.lock().unwrap().clear();
+        *self.inbox.pending.lock().unwrap() = Entries::default();
         self.entries.clear();
         self.cleared += 1;
         cx.notify();
@@ -464,8 +464,15 @@ impl ScriptLog {
 
     fn take(&mut self, cx: &mut Context<Self>) {
         let pending = std::mem::take(&mut *self.inbox.pending.lock().unwrap());
-        if pending.items.is_empty() {
+        let Some(first) = pending.items.front() else {
             return;
+        };
+        let dropped = first.id.0;
+        if dropped > 0 {
+            // Keep one contiguous suffix so readers see the gap and repeats
+            // cannot span missing lines.
+            self.entries.clear();
+            self.entries.next += dropped;
         }
         for entry in pending.items {
             self.entries.push(entry);
@@ -549,6 +556,39 @@ mod tests {
         let rest = log.read_with(cx, |log, _| log.page(Some(caught_up.cursor)));
         assert!(!rest.gap);
         assert_eq!(rest.lines[0].text, "burst 110");
+    }
+
+    #[gpui::test]
+    fn a_gap_in_pending_output_breaks_a_repeat_and_reaches_the_reader_once(
+        cx: &mut TestAppContext,
+    ) {
+        let log = cx.new(ScriptLog::new);
+        let sink = log.read_with(cx, |log, _| log.sink());
+        let page = |after, cx: &TestAppContext| log.read_with(cx, |log, _| log.page(after));
+        sink.push(Level::Info, "working");
+        settle(cx);
+        let before = page(None, cx);
+
+        let huge = "x".repeat(MAX_TEXT);
+        sink.push(Level::Info, &huge);
+        sink.push(Level::Info, "working");
+        for n in 1..MAX_BYTES / MAX_TEXT {
+            sink.push(Level::Info, &format!("{n}{huge}"));
+        }
+        settle(cx);
+        let first = page(Some(before.cursor), cx);
+        assert!(first.gap);
+        assert_eq!(first.repeat, None);
+        assert_eq!(first.lines[0].text, "working");
+        assert!(first.more);
+        assert!(!page(Some(first.cursor), cx).gap);
+
+        sink.push(Level::Info, "unread");
+        log.update(cx, |log, cx| log.clear(cx));
+        let cleared = page(Some(first.cursor), cx);
+        sink.push(Level::Info, "new");
+        settle(cx);
+        assert!(!page(Some(cleared.cursor), cx).gap);
     }
 
     #[gpui::test]
