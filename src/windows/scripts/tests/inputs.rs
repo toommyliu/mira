@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn inputs_scroll_under_a_pinned_heading() {
+fn each_source_keeps_its_own_inspector_scroll() {
     let mut files = INPUTS.to_vec();
     files.extend([
         ("packages/alt/package.json", r#"{"name":"Alt","mira":{}}"#),
@@ -74,15 +74,8 @@ fn skua_rescan_refreshes_damaged_aliases_even_when_selected_later(cx: &mut gpui:
     std::os::unix::fs::symlink(&a, &other).unwrap();
     let file = damage_inputs(&temp, &a);
     let (scripts, cx) = open_skua(&temp, &alias, cx);
-    let select = |path: &Path, cx: &mut gpui::VisualTestContext| {
-        scripts.update(cx, |scripts, cx| {
-            scripts.pick(path.to_owned());
-            cx.notify();
-        });
-        cx.run_until_parked();
-    };
     for path in [&other, &alias] {
-        select(path, cx);
+        pick(&scripts, path, cx);
         assert!(tree(cx).to_string().contains("Start fresh"));
         assert!(!enabled("Run", cx));
     }
@@ -93,7 +86,7 @@ fn skua_rescan_refreshes_damaged_aliases_even_when_selected_later(cx: &mut gpui:
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     for path in [&alias, &other] {
-        select(path, cx);
+        pick(&scripts, path, cx);
         assert!(!tree(cx).to_string().contains("Start fresh"));
         assert!(enabled("Run", cx));
         scripts.read_with(cx, |scripts, cx| {
@@ -111,7 +104,7 @@ fn skua_start_fresh_rechecks_the_alias_before_moving_inputs(cx: &mut gpui::TestA
     let (scripts, cx) = open_skua(&temp, &alias, cx);
     tab_to(&scripts, "Start fresh", cx);
     retarget(&alias, &b);
-    press_enter(cx);
+    press(cx, "enter");
     assert_eq!(fs::read_to_string(file).unwrap(), "{");
     assert!(!tree(cx).to_string().contains("Start fresh"));
     fs::remove_dir_all(temp).unwrap();
@@ -122,13 +115,7 @@ fn skua_reactivation_cannot_launch_queue_or_save_a_retargeted_form(cx: &mut gpui
     let (temp, alias, a, b) = skua_alias();
     cx.update(bind_keys);
     let (scripts, cx) = open_skua(&temp, &alias, cx);
-    scripts.update(cx, |scripts, cx| {
-        scripts
-            .skua_options
-            .insert(alias.clone(), count_options(&alias));
-        cx.notify();
-    });
-    cx.run_until_parked();
+    insert_options(&scripts, &alias, count_options(&alias), cx);
     let count = form_of(&scripts, &alias, cx).read_with(cx, |form, _| form.text(0).unwrap());
     cx.update(|window, cx| window.focus(&count.focus_handle(cx), cx));
     count.update(cx, |input, cx| input.set_text("17", cx));
@@ -162,26 +149,20 @@ fn skua_reactivation_cannot_launch_queue_or_save_a_retargeted_form(cx: &mut gpui
 #[gpui::test]
 fn preset_names_stop_at_32_characters(cx: &mut gpui::TestAppContext) {
     let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
-    scripts.update(cx, |scripts, cx| {
-        scripts
-            .skua_options
-            .insert(path.clone(), count_options(&path));
-        cx.notify();
-    });
-    cx.run_until_parked();
+    insert_options(&scripts, &path, count_options(&path), cx);
     tab_to(&scripts, "Save as preset", cx);
-    press_enter(cx);
+    press(cx, "enter");
     cx.simulate_input(&"雪".repeat(40));
     cx.simulate_keystrokes("backspace");
     cx.simulate_input("!");
-    press_enter(cx);
+    press(cx, "enter");
     let name = format!("{}!", "雪".repeat(31));
     tab_to(&scripts, &name, cx);
-    press_enter(cx);
+    press(cx, "enter");
     cx.simulate_keystrokes("r");
-    press_enter(cx);
+    press(cx, "enter");
     cx.simulate_input(&"é".repeat(40));
-    press_enter(cx);
+    press(cx, "enter");
     cx.update(|_, cx| {
         let inputs = script_inputs::inputs(&path, cx).unwrap();
         assert_eq!(inputs.presets.len(), 1);
@@ -194,20 +175,14 @@ fn preset_names_stop_at_32_characters(cx: &mut gpui::TestAppContext) {
 fn skua_retargeting_while_naming_a_preset_does_not_save_it(cx: &mut gpui::TestAppContext) {
     let (temp, alias, a, b) = skua_alias();
     let (scripts, cx) = open_skua(&temp, &alias, cx);
-    scripts.update(cx, |scripts, cx| {
-        scripts
-            .skua_options
-            .insert(alias.clone(), count_options(&alias));
-        cx.notify();
-    });
-    cx.run_until_parked();
+    insert_options(&scripts, &alias, count_options(&alias), cx);
     tab_to(&scripts, "Save as preset", cx);
-    press_enter(cx);
+    press(cx, "enter");
     cx.simulate_input("Daily");
     cx.run_until_parked();
     assert!(enabled("Save", cx));
     retarget(&alias, &b);
-    press_enter(cx);
+    press(cx, "enter");
     cx.update(|_, cx| {
         for path in [&a, &b] {
             assert!(script_inputs::inputs(path, cx).unwrap().presets.is_empty());
@@ -219,10 +194,14 @@ fn skua_retargeting_while_naming_a_preset_does_not_save_it(cx: &mut gpui::TestAp
 #[gpui::test]
 fn unreadable_skua_inputs_can_be_recovered_before_loading_options(cx: &mut gpui::TestAppContext) {
     let (temp, path, scripts, cx) = skua_fixture(cx, "{");
-    assert!(tree(cx).to_string().contains("Damaged inputs"));
+    assert!(
+        tree(cx)
+            .to_string()
+            .contains("Mira can't open your saved script inputs")
+    );
     scripts.read_with(cx, |scripts, cx| assert!(scripts.launch(cx).is_none()));
     tab_to(&scripts, "Start fresh", cx);
-    press_enter(cx);
+    press(cx, "enter");
     assert!(!tree(cx).to_string().contains("Start fresh"));
     scripts.read_with(cx, |scripts, cx| {
         assert_eq!(scripts.launch(cx), Some((path, Values::new())));
@@ -262,7 +241,7 @@ fn skua_drafts_survive_store_recovery_unless_newer_values_are_saved(cx: &mut gpu
             fs::write(dir.join("inputs.json"), "{}").unwrap();
         }
         tab_to(&scripts, "Start fresh", cx);
-        press_enter(cx);
+        press(cx, "enter");
         if let Some(value) = newer {
             cx.update(|_, cx| {
                 script_inputs::save(
@@ -303,11 +282,7 @@ fn skua_drafts_survive_matching_options_but_follow_changed_includes(cx: &mut gpu
         let loaded = Arc::get_mut(&mut options).unwrap();
         loaded.entry = path.clone();
         loaded.sources.selected = fs::canonicalize(&path).unwrap();
-        scripts.update(cx, |scripts, cx| {
-            scripts.skua_options.insert(path.clone(), options);
-            cx.notify();
-        });
-        cx.run_until_parked();
+        insert_options(&scripts, &path, options, cx);
     };
     load(count_options(&include), cx);
     let count = form_of(&scripts, &path, cx).read_with(cx, |form, _| form.text(0).unwrap());
@@ -323,7 +298,7 @@ fn skua_drafts_survive_matching_options_but_follow_changed_includes(cx: &mut gpu
         cx.deactivate_window();
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        assert!(tree(cx).to_string().contains("Loading options"));
+        assert!(tree(cx).to_string().contains("Loading inputs"));
         assert!(!tree(cx).to_string().contains("\"Count\""));
         count.update(cx, |input, cx| input.set_text("9", cx));
         cx.run_until_parked();
@@ -333,7 +308,7 @@ fn skua_drafts_survive_matching_options_but_follow_changed_includes(cx: &mut gpu
         });
         scripts.update(cx, |scripts, cx| scripts.set_page(Page::Queue, cx));
         cx.run_until_parked();
-        assert!(tree(cx).to_string().contains("Loading options"));
+        assert!(tree(cx).to_string().contains("Loading inputs"));
         let options = if changed {
             skua_field(&include, "Items", InputKind::Boolean { default: true })
         } else {
@@ -352,7 +327,7 @@ fn skua_drafts_survive_matching_options_but_follow_changed_includes(cx: &mut gpu
     }
     scripts.read_with(cx, |scripts, cx| {
         assert_eq!(scripts.launch(cx).unwrap().1["Items"], true);
-        assert_eq!(scripts.queue(cx)[0].values, Some(Values::new()));
+        assert_eq!(scripts.queue(cx)[0].values, Some(Values::new().into()));
     });
     fs::remove_dir_all(temp).unwrap();
 }
@@ -364,11 +339,7 @@ fn unreadable_skua_options_run_with_saved_values_until_a_retry_restores_the_draf
     let Some(temp) = fake_skua_runner() else {
         return;
     };
-    let folder = temp.join("scripts");
-    let script = folder.join("unreadable.cs");
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("CoreBots.cs"), "").unwrap();
-    fs::write(&script, "// ScriptMain(").unwrap();
+    let script = skua_script(&temp, "unreadable.cs");
     let recovered = temp.join("recovered");
     fs::write(&recovered, "").unwrap();
     let (scripts, cx) = open_skua(&temp, &script, cx);
@@ -387,7 +358,7 @@ fn unreadable_skua_options_run_with_saved_values_until_a_retry_restores_the_draf
     settle_options(cx);
     tab_to(&scripts, "Try again", cx);
     for _ in 0..2 {
-        press_enter(cx);
+        press(cx, "enter");
         assert!(tree(cx).to_string().contains("Inventory unavailable"));
         assert!(enabled("Run", cx));
         scripts.read_with(cx, |scripts, cx| {
@@ -395,7 +366,7 @@ fn unreadable_skua_options_run_with_saved_values_until_a_retry_restores_the_draf
         });
     }
     fs::write(recovered, "").unwrap();
-    press_enter(cx);
+    press(cx, "enter");
     assert_eq!(focused_label(cx).as_deref(), Some("Count"));
     assert!(!enabled("Run", cx));
     form_of(&scripts, &script, cx).read_with(cx, |form, cx| {
@@ -435,7 +406,7 @@ fn skua_rejects_an_entry_or_helper_retargeted_during_discovery(cx: &mut gpui::Te
             assert!(scripts.launch(cx).is_none());
             assert!(script_inputs::values(&new, cx).unwrap().is_empty());
         });
-        press_enter(cx);
+        press(cx, "enter");
         assert_eq!(focused_label(cx).as_deref(), Some("Count"));
         if script == &local {
             scripts.read_with(cx, |scripts, cx| {
@@ -455,15 +426,7 @@ async fn game_menu_reports_each_skua_discovery_once(cx: &mut gpui::TestAppContex
     cx.executor().allow_parking();
     cx.update(|cx| {
         mira_ui::init(cx);
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
-            cx,
-        );
-        script_inputs::init(temp.join("inputs.json"), cx);
+        init_stores(&temp, cx);
     });
     let app = cx.clone();
     let window = cx.update(|cx| {
@@ -531,9 +494,7 @@ async fn game_menu_reports_each_skua_discovery_once(cx: &mut gpui::TestAppContex
 
 #[gpui::test]
 fn the_window_and_saved_inputs_stay_in_step(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-edits-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("edits");
     let script = temp.join("scripts/wheel.ts");
     fs::create_dir_all(script.parent().unwrap()).unwrap();
     fs::write(
@@ -554,24 +515,8 @@ fn the_window_and_saved_inputs_stay_in_step(cx: &mut gpui::TestAppContext) {
     .unwrap();
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = scripts_client(&temp, cx);
-        ScriptsWindow::new(
-            client,
-            temp.join("scripts"),
-            temp.join("types"),
-            ToolTarget::Selected,
-            window,
-            cx,
-        )
+        init_stores(&temp, cx);
+        scripts_window(&temp, window, cx)
     });
     cx.run_until_parked();
     let form = form_of(&scripts, &script, cx);
@@ -640,25 +585,10 @@ fn open_damaged_library<'a>(
     fs::write(temp.join("inputs.json"), "{").unwrap();
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
+        init_stores(temp, cx);
         let client = scripts_client(temp, cx);
         window.activate_window();
-        ScriptsWindow::new(
-            client,
-            temp.join("scripts"),
-            temp.join("types"),
-            ToolTarget::Selected,
-            window,
-            cx,
-        )
+        scripts_for_client(client, temp, window, cx)
     });
     cx.simulate_resize(gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT)));
     cx.simulate_accessibility_activation();
@@ -683,7 +613,7 @@ fn saved_inputs_can_be_recovered_without_a_working_input_form() {
         let (scripts, cx) = open_damaged_library(temp.path(), &mut app);
         assert!(cx.read(|cx| script_inputs::unreadable(&path, cx)));
         tab_to(&scripts, "Start fresh", cx);
-        press_enter(cx);
+        press(cx, "enter");
         assert!(!tree(cx).to_string().contains("Start fresh"));
         assert!(cx.read(|cx| script_inputs::values(&path, cx).unwrap().is_empty()));
     }
@@ -691,9 +621,7 @@ fn saved_inputs_can_be_recovered_without_a_working_input_form() {
 
 #[gpui::test]
 fn starting_fresh_saves_inputs_edited_while_they_were_unreadable(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-fresh-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("fresh");
     let wheel = temp.join("scripts/wheel.ts");
     fs::create_dir_all(wheel.parent().unwrap()).unwrap();
     fs::write(
@@ -710,17 +638,10 @@ fn starting_fresh_saves_inputs_edited_while_they_were_unreadable(cx: &mut gpui::
     )
     .unwrap();
     let (scripts, cx) = open_damaged_library(&temp, cx);
-    let select = |script: &Path, cx: &mut gpui::VisualTestContext| {
-        scripts.update(cx, |scripts, cx| {
-            scripts.pick(script.to_owned());
-            cx.notify();
-        });
-        cx.run_until_parked();
-    };
-    select(&wheel, cx);
+    pick(&scripts, &wheel, cx);
     form_of(&scripts, &wheel, cx)
         .update(cx, |form, cx| form.set_draft(0, Draft::Toggle(false), cx));
-    select(&hunt, cx);
+    pick(&scripts, &hunt, cx);
 
     assert_eq!(
         tree(cx)["nodes"]
@@ -732,7 +653,7 @@ fn starting_fresh_saves_inputs_edited_while_they_were_unreadable(cx: &mut gpui::
         1
     );
     tab_to(&scripts, "Start fresh", cx);
-    press_enter(cx);
+    press(cx, "enter");
     let saved = |script: &Path, cx: &mut gpui::VisualTestContext| {
         cx.update(|_, cx| script_inputs::values(script, cx).unwrap())
     };
@@ -755,9 +676,7 @@ fn starting_fresh_saves_inputs_edited_while_they_were_unreadable(cx: &mut gpui::
 
 #[gpui::test]
 fn the_inputs_bar_counts_inputs_to_fix_and_steps_through_them(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-fix-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("fix");
     let script = temp.join("scripts/inputs.ts");
     fs::create_dir_all(script.parent().unwrap()).unwrap();
     fs::write(
@@ -770,24 +689,8 @@ fn the_inputs_bar_counts_inputs_to_fix_and_steps_through_them(cx: &mut gpui::Tes
     .unwrap();
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = scripts_client(&temp, cx);
-        ScriptsWindow::new(
-            client,
-            temp.join("scripts"),
-            temp.join("types"),
-            ToolTarget::Selected,
-            window,
-            cx,
-        )
+        init_stores(&temp, cx);
+        scripts_window(&temp, window, cx)
     });
     cx.simulate_resize(gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT)));
     cx.run_until_parked();
@@ -874,33 +777,15 @@ fn the_inputs_bar_counts_inputs_to_fix_and_steps_through_them(cx: &mut gpui::Tes
 
 #[gpui::test]
 fn tabbing_through_inputs_keeps_the_focused_field_in_view(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-tab-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("tab");
     let script = temp.join("scripts/inputs.ts");
     fs::create_dir_all(script.parent().unwrap()).unwrap();
     fs::write(&script, include_str!("../../../../examples/inputs.ts")).unwrap();
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
+        init_stores(&temp, cx);
         window.activate_window();
-        let client = scripts_client(&temp, cx);
-        ScriptsWindow::new(
-            client,
-            temp.join("scripts"),
-            temp.join("types"),
-            ToolTarget::Selected,
-            window,
-            cx,
-        )
+        scripts_window(&temp, window, cx)
     });
     cx.simulate_resize(gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT)));
     cx.run_until_parked();

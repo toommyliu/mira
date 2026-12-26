@@ -17,33 +17,20 @@ use super::{
     events::{GameEvent, GameEventKind, LocalPlayerIdentity, TargetType, targets},
     world::MonMapId,
 };
-use crate::bridge::{BridgeError, Event, Loader, UnboundedSubscription, packets::disconnected};
+use crate::bridge::{
+    self, BridgeError, Event, Loader, UnboundedSubscription, packets::disconnected,
+};
 
 const GRACE: Duration = Duration::from_secs(7);
 const LONGEST: Duration = Duration::from_secs(30);
 const SUNS_HEAT: &str = "Sun's Heat";
 
-struct Triggers {
-    warnings: Vec<Regex>,
-    monster_auras: Vec<Regex>,
-}
-
-static TRIGGERS: LazyLock<Triggers> = LazyLock::new(|| {
-    let patterns = |sources: &[&str]| {
-        sources
-            .iter()
-            .map(|source| Regex::new(&format!("(?i){source}")).expect("a valid trigger pattern"))
-            .collect()
-    };
-    Triggers {
-        warnings: patterns(&[r"prepares\s+a\s+counter\s+attack"]),
-        monster_auras: patterns(&[r"\bcounter\b.*\battack\b"]),
-    }
+static WARNING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)prepares\s+a\s+counter\s+attack").expect("a valid trigger pattern")
 });
 
-fn matches(patterns: &[Regex], text: &str) -> bool {
-    patterns.iter().any(|pattern| pattern.is_match(text))
-}
+static COUNTER_AURA: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bcounter\b.*\battack\b").expect("a valid trigger pattern"));
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Signal {
@@ -94,7 +81,7 @@ pub(crate) fn signals(event: &Event, me: &impl LocalPlayerIdentity) -> Vec<Signa
     let mut signals = Vec::new();
     for (text, mon_map_id) in fight.messages() {
         if let Some(mon_map_id) = mon_map_id
-            && matches(&TRIGGERS.warnings, text)
+            && WARNING.is_match(text)
         {
             signals.push(Signal::Begin {
                 mon_map_id,
@@ -103,7 +90,7 @@ pub(crate) fn signals(event: &Event, me: &impl LocalPlayerIdentity) -> Vec<Signa
         }
     }
     for (kind, id, aura) in fight.auras(true) {
-        if kind == TargetType::Monster && matches(&TRIGGERS.monster_auras, &aura.name) {
+        if kind == TargetType::Monster && COUNTER_AURA.is_match(&aura.name) {
             signals.push(Signal::Begin {
                 mon_map_id: MonMapId(id),
                 lasts: seconds(aura.duration) + GRACE,
@@ -112,7 +99,7 @@ pub(crate) fn signals(event: &Event, me: &impl LocalPlayerIdentity) -> Vec<Signa
     }
     for (kind, id, aura) in fight.auras(false) {
         match kind {
-            TargetType::Monster if matches(&TRIGGERS.monster_auras, &aura.name) => {
+            TargetType::Monster if COUNTER_AURA.is_match(&aura.name) => {
                 signals.push(Signal::End {
                     mon_map_id: MonMapId(id),
                 });
@@ -443,14 +430,11 @@ impl CounterAttacks {
     }
 
     pub(crate) fn holds_skills(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
-        Ok(self.enabled() && self.skill_hold(auras::has(loader, SUNS_HEAT)?))
+        Ok(self.enabled() && self.skill_hold(bridge::player::has_aura(loader, SUNS_HEAT)?))
     }
 
     pub(super) fn held_by(&self, auras: &[auras::Aura]) -> bool {
-        if !self.enabled() {
-            return false;
-        }
-        self.skill_hold(auras.iter().any(|aura| aura.is_named(SUNS_HEAT)))
+        self.enabled() && self.skill_hold(auras.iter().any(|aura| aura.is_named(SUNS_HEAT)))
     }
 
     fn skill_hold(&self, on: bool) -> bool {
@@ -474,7 +458,7 @@ mod tests {
         bridge::Value,
         domain::{
             events::{LoaderIdentity, PlayerIdentity},
-            testing::FakeLoader,
+            testing::{FakeLoader, packet},
         },
     };
 
@@ -488,14 +472,6 @@ mod tests {
         )
     }
 
-    fn server(packet: serde_json::Value) -> Event {
-        Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": packet })
-                .to_string()
-                .into(),
-        }
-    }
-
     fn warning(mon_map_id: i32, text: &str) -> serde_json::Value {
         json!({ "cmd": "ct", "anims": [
             { "msg": text, "cInf": format!("m:{mon_map_id}"), "tInf": "p:1" },
@@ -503,7 +479,7 @@ mod tests {
     }
 
     fn aura(cmd: &str, target: &str, name: &str) -> Event {
-        server(json!({ "cmd": "ct", "a": [
+        packet(json!({ "cmd": "ct", "a": [
             { "cmd": cmd, "tInf": target, "auras": [{ "nam": name, "dur": 5 }] },
         ] }))
     }
@@ -518,14 +494,14 @@ mod tests {
     #[test]
     fn warnings_and_counter_auras_on_monsters_begin_a_counter() {
         assert_eq!(
-            read(&server(warning(1, "<mon> prepares   a Counter Attack!"))),
+            read(&packet(warning(1, "<mon> prepares   a Counter Attack!"))),
             [begin(1, 7)]
         );
         assert_eq!(
             read(&aura("aura++", "m:2", "Empowered Counter Attack")),
             [begin(2, 12)]
         );
-        assert!(read(&server(warning(1, "<mon> prepares an attack"))).is_empty());
+        assert!(read(&packet(warning(1, "<mon> prepares an attack"))).is_empty());
         assert!(read(&aura("aura+", "m:2", "Focus")).is_empty());
         assert!(read(&aura("aura+", "p:1", "Counter Attack")).is_empty());
     }
@@ -543,7 +519,7 @@ mod tests {
             replies.next().unwrap()
         });
         let me = LoaderIdentity(&loader);
-        let irrelevant = server(json!({ "cmd": "ct", "a": [
+        let irrelevant = packet(json!({ "cmd": "ct", "a": [
             { "cmd": "aura+", "tInf": "p:1", "auras": [{"nam": "Sun's Heat"}] },
             { "cmd": "aura-", "tInf": "p:1", "aura": {"nam": "Focus"} },
             { "cmd": "aura--", "tInf": "p:1", "aura": {"nam": "Sun's Heat", "stk": 1} }
@@ -572,14 +548,14 @@ mod tests {
 
     #[test]
     fn a_warning_lasts_through_the_monster_s_own_cast() {
-        let mut packet = warning(3, "<mon> prepares a counter attack!");
-        packet["sara"] = json!([
+        let mut body = warning(3, "<mon> prepares a counter attack!");
+        body["sara"] = json!([
             { "actionResult": { "cInf": "m:3", "ct": 4500 } },
             { "actionResult": { "cInf": "m:4", "ct": 9000 } },
             { "actionResult": null },
         ]);
         assert_eq!(
-            read(&server(packet)),
+            read(&packet(body)),
             [Signal::Begin {
                 mon_map_id: MonMapId(3),
                 lasts: Duration::from_millis(11_500),
@@ -596,7 +572,7 @@ mod tests {
             }]
         );
         assert_eq!(
-            read(&server(
+            read(&packet(
                 json!({ "cmd": "ct", "m": { "2": { "intState": 0 } } })
             )),
             [Signal::End {
@@ -604,17 +580,13 @@ mod tests {
             }]
         );
         assert_eq!(
-            read(&Event::ExtensionResponse {
-                packet: json!({ "type": "str", "dataObj": ["respawnMon", "-1", "2"] })
-                    .to_string()
-                    .into()
-            }),
+            read(&packet(json!(["respawnMon", "-1", "2"]))),
             [Signal::End {
                 mon_map_id: MonMapId(2)
             }]
         );
         assert_eq!(
-            read(&server(
+            read(&packet(
                 json!({ "cmd": "moveToArea", "strMapName": "ultraezrajal" })
             )),
             [Signal::Reset]
@@ -656,7 +628,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn no_counter_holds_a_monster_past_thirty_seconds() {
         let attacks = CounterAttacks::default();
-        let endless = server(json!({ "cmd": "ct", "a": [
+        let endless = packet(json!({ "cmd": "ct", "a": [
             { "cmd": "aura+", "tInf": "m:1", "auras": [{ "nam": "Counter Attack", "dur": 1e300 }] },
         ] }));
         for signal in read(&endless) {
@@ -688,42 +660,34 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn sun_s_heat_on_you_holds_skills_while_it_is_on_for_at_most_thirty_seconds() {
-        let auras = |names: &[&str]| {
-            let names: Vec<String> = names.iter().map(|name| (*name).into()).collect();
+        let heat = |on: bool| {
             FakeLoader::new(move |callback, args| {
                 assert_eq!(callback, "player.hasAura");
                 assert_eq!(args, [Value::String("Sun's Heat".into())]);
-                Ok(Value::Bool(
-                    names
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case("Sun's Heat")),
-                ))
+                Ok(Value::Bool(on))
             })
         };
         let attacks = CounterAttacks::default();
-        assert_eq!(attacks.holds_skills(&auras(&["Focus"])), Ok(false));
-        assert_eq!(
-            attacks.holds_skills(&auras(&["Focus", "Sun's Heat"])),
-            Ok(true)
-        );
+        assert_eq!(attacks.holds_skills(&heat(false)), Ok(false));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(true));
         advance(LONGEST).await;
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(false));
-        assert_eq!(attacks.holds_skills(&auras(&[])), Ok(false));
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(true));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(false));
+        assert_eq!(attacks.holds_skills(&heat(false)), Ok(false));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(true));
         advance(Duration::from_secs(25)).await;
         assert_eq!(read(&aura("aura++", "p:1", "Sun's Heat")), []);
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(true));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(true));
         advance(Duration::from_secs(5)).await;
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(false));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(false));
         assert_eq!(read(&aura("aura-", "p:2", "Sun's Heat")), []);
         for signal in read(&aura("aura-", "p:1", "Sun's Heat")) {
             attacks.apply(signal);
         }
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(true));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(true));
         advance(LONGEST).await;
         attacks.apply(Signal::Reset);
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(true));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(true));
         attacks.set_enabled(false);
-        assert_eq!(attacks.holds_skills(&auras(&["Sun's Heat"])), Ok(false));
+        assert_eq!(attacks.holds_skills(&heat(true)), Ok(false));
     }
 }

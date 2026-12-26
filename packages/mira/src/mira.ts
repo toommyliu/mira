@@ -770,7 +770,7 @@ const moveEach = (
   });
 
 export const Bank = {
-  /** @deprecated Since 0.6.0. Use {@link Bank.open} before removal in 0.7.0. */
+  /** @deprecated Since 0.6.0. Use {@link Bank.open} before removal in 0.8.0. */
   load: () => bank("load"),
   getItems: () => bank("items"),
   getItem: (query: ItemQuery) => bank("item", { query }),
@@ -884,7 +884,7 @@ export const Quests = {
   /** @returns `false` if the quest isn't available or hasn't been loaded with {@link Quests.get}. */
   isAvailable: (questId: number) => quests("available", { questId }),
   canComplete: (questId: number) => quests("canComplete", { questId }),
-  /** @deprecated Since 0.6.0. Use {@link Quests.canComplete} before removal in 0.7.0. */
+  /** @deprecated Since 0.6.0. Use {@link Quests.canComplete} before removal in 0.8.0. */
   getMaxTurnIns: (questId: number) => quests("maxTurnIns", { questId }),
   /** @returns `true` if accepted or already in progress. */
   accept: (questId: number, options: QuestLoadOptions = {}) =>
@@ -1844,18 +1844,13 @@ export type SessionStatus = {
 
 type Watched = WireReply["session"]["watch"];
 
-const watchSession = (username: string) => {
+const subscribeSession = (username: string): Subscription<SessionStatus | null> => {
   let after: number | null = null;
   const watch = session(() => ["watch", { username, after }]);
   const accept = ({ version, status }: Watched) => {
     after = version;
     return status;
   };
-  return { watch, accept };
-};
-
-const subscribeSession = (username: string): Subscription<SessionStatus | null> => {
-  const { watch, accept } = watchSession(username);
   const closed = Deferred.makeUnsafe<never>();
   const readers = new Set<Deferred.Deferred<void>>();
   const next = Effect.suspend(() =>
@@ -1917,14 +1912,7 @@ export const Session = {
     Effect.sync(() => subscribeSession(username)),
   /** Calls `handler` with the character's current status and again whenever it changes. */
   on: (username: string, handler: Handler<SessionStatus | null>): Effect.Effect<Listener> =>
-    listen(
-      Effect.sync(() => {
-        const { watch, accept } = watchSession(username);
-        const take = Effect.map(watch, accept);
-        return { take: () => take, close: () => Effect.void };
-      }),
-      handler,
-    ),
+    listen(Session.subscribe(username), handler),
 };
 
 /**
@@ -2112,12 +2100,8 @@ const drink = (pot: string): Effect.Effect<boolean> =>
     if (["elixir", "tonic"].includes(item.link.trim().toLowerCase())) {
       return yield* Inventory.use(pot);
     }
-    if (!(yield* Inventory.equip(pot))) return false;
-    if (!(yield* Combat.useSkill(5, { force: true, waitUntilReady: true }))) return false;
-    return yield* Wait.until(
-      () => Effect.map(Inventory.getQuantity(pot), (left) => left < item.quantity),
-      { timeout: "5 seconds" },
-    );
+    if (item.category !== "Item" || !(yield* Inventory.equip(pot))) return false;
+    return yield* Combat.useSkill(5, { force: true, waitUntilReady: true });
   });
 
 const equipSet = (name: string, { timeout }: ArmyStepOptions = {}): Effect.Effect<boolean> =>

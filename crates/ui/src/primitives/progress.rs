@@ -34,40 +34,34 @@ impl RenderOnce for SegmentedProgress {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let (empty, height) = (theme.muted, theme.layout.track);
+        let (done, attention, danger, quiet) = (
+            theme.primary,
+            theme.warning,
+            theme.destructive,
+            theme.muted_foreground.opacity(0.6),
+        );
         let counted: usize = self.parts.iter().map(|(count, _)| count).sum();
         let total = self.total.max(counted).max(1) as f32;
-        let targets: Vec<(f32, Hsla)> = self
-            .parts
-            .into_iter()
-            .map(|(count, tone)| {
-                let color = match tone {
-                    Tone::Success => theme.primary,
-                    Tone::Attention => theme.warning,
-                    Tone::Danger => theme.destructive,
-                    Tone::Neutral | Tone::Accent | Tone::Warning => {
-                        theme.muted_foreground.opacity(0.6)
-                    }
-                };
-                (count as f32 / total, color)
-            })
-            .collect();
-        let shares: Vec<f32> = window.with_element_namespace(self.id.clone(), |window| {
-            targets
-                .iter()
+        let mut moving = false;
+        let segments: Vec<(f32, Hsla)> = window.with_element_namespace(self.id.clone(), |window| {
+            self.parts
+                .into_iter()
                 .enumerate()
-                .map(|(index, (target, _))| motion::follow_fraction(index, *target, window, cx))
+                .map(|(index, (count, tone))| {
+                    let color = match tone {
+                        Tone::Success => done,
+                        Tone::Attention => attention,
+                        Tone::Danger => danger,
+                        Tone::Neutral | Tone::Accent | Tone::Warning => quiet,
+                    };
+                    let target = count as f32 / total;
+                    let share = motion::follow_fraction(index, target, window, cx);
+                    moving |= share != target;
+                    (share, color)
+                })
+                .filter(|(share, _)| *share > 0.0)
                 .collect()
         });
-        let moving = shares
-            .iter()
-            .zip(&targets)
-            .any(|(share, (target, _))| share != target);
-        let segments: Vec<(f32, Hsla)> = shares
-            .into_iter()
-            .zip(targets)
-            .filter(|(share, _)| *share > 0.0)
-            .map(|(share, (_, color))| (share, color))
-            .collect();
         let filled: f32 = segments.iter().map(|(share, _)| share).sum();
         let last = segments.len().saturating_sub(1);
         div()

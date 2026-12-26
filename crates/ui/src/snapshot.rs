@@ -1,8 +1,9 @@
 use std::{path::PathBuf, sync::Arc};
 
 use gpui::{
-    AnyWindowHandle, App, Entity, HeadlessAppContext, Keystroke, Pixels, PlatformHeadlessRenderer,
-    Render, Size, Window,
+    AnyWindowHandle, App, Entity, HeadlessAppContext, InputEvent, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformHeadlessRenderer, Render, Size,
+    Window, point, px,
 };
 use gpui_platform_apple::metal_renderer::MetalHeadlessRenderer;
 use mira_platform::AppleTextSystem;
@@ -23,17 +24,7 @@ pub fn snapshot_after<V: Render + 'static>(
     keys: &[&'static str],
     build: impl Fn(&mut Window, &mut App) -> Entity<V>,
 ) -> Vec<PathBuf> {
-    snapshot_with(name, size, build, |cx, window| {
-        for key in keys {
-            let keystroke =
-                Keystroke::parse(key).unwrap_or_else(|_| panic!("{key} is not a keystroke"));
-            cx.update_window(window, |_, window, cx| {
-                window.dispatch_keystroke(keystroke, cx);
-            })
-            .expect("press the key");
-            cx.run_until_parked();
-        }
-    })
+    snapshot_with(name, size, build, |cx, window| press_keys(cx, window, keys))
 }
 
 pub fn snapshot_with<V: Render + 'static>(
@@ -62,6 +53,74 @@ pub fn snapshot_with<V: Render + 'static>(
             path
         })
         .collect()
+}
+
+pub fn move_pointer(cx: &mut HeadlessAppContext, window: AnyWindowHandle, x: f32, y: f32) {
+    let event = MouseMoveEvent {
+        position: point(px(x), px(y)),
+        ..Default::default()
+    };
+    send(cx, window, event);
+}
+
+pub fn hover(cx: &mut HeadlessAppContext, window: AnyWindowHandle, x: f32, y: f32) {
+    for nudge in [0.0, 1.0] {
+        move_pointer(cx, window, x + nudge, y);
+    }
+}
+
+pub fn mouse_down(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    button: MouseButton,
+    x: f32,
+    y: f32,
+) {
+    let event = MouseDownEvent {
+        button,
+        position: point(px(x), px(y)),
+        click_count: 1,
+        ..Default::default()
+    };
+    send(cx, window, event);
+}
+
+pub fn click(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    button: MouseButton,
+    x: f32,
+    y: f32,
+) {
+    mouse_down(cx, window, button, x, y);
+    let event = MouseUpEvent {
+        button,
+        position: point(px(x), px(y)),
+        click_count: 1,
+        ..Default::default()
+    };
+    send(cx, window, event);
+}
+
+fn send(cx: &mut HeadlessAppContext, window: AnyWindowHandle, event: impl InputEvent) {
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(event.to_platform_input(), cx);
+        window.refresh();
+    })
+    .expect("send the pointer event");
+    cx.run_until_parked();
+}
+
+pub fn press_keys(cx: &mut HeadlessAppContext, window: AnyWindowHandle, keys: &[&'static str]) {
+    for key in keys {
+        let keystroke =
+            Keystroke::parse(key).unwrap_or_else(|_| panic!("{key} is not a keystroke"));
+        cx.update_window(window, |_, window, cx| {
+            window.dispatch_keystroke(keystroke, cx);
+        })
+        .expect("press the key");
+        cx.run_until_parked();
+    }
 }
 
 pub(crate) fn headless() -> HeadlessAppContext {

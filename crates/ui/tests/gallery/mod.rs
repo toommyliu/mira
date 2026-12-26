@@ -1,20 +1,21 @@
 use gpui::{
-    AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
-    point, px, relative, size,
+    AppContext as _, Context, IntoElement, ParentElement as _, Styled as _, Window, div, point, px,
+    relative, size,
 };
 use mira_ui::{
     ActiveTheme as _, Tone,
     components::StatusLabel,
+    hover, mouse_down, move_pointer,
     primitives::{
         Activity, Alert, Badge, Button, Checkbox, CheckedState, Dialog, Dot, DropdownMenu, Icon,
-        List, ListItem, MenuItem, Menubar, Popover, Select, SelectOption, Switch, Tab, Tabs,
-        ToggleGroup, ToggleItem,
+        List, ListItem, MenuItem, Menubar, Popover, Select, Switch, Tab, Tabs, ToggleGroup,
+        ToggleItem,
         button::{Joined, Size, Variant},
     },
     snapshot,
 };
 
-use super::{Scene, hover, scene};
+use super::{Scene, scene, scroll};
 
 fn scene_after_keys(
     name: &str,
@@ -143,7 +144,7 @@ fn snapshot_toggle_group_multiple() {
     scene_after_keys(
         "toggle-group-multiple",
         420.0,
-        120.0,
+        150.0,
         &["tab", "right", "right"],
         |_, _| {
             div()
@@ -163,6 +164,7 @@ fn snapshot_toggle_group_multiple() {
                     ToggleGroup::multiple("small-days", "Days", ["Sat", "Sun"], [false, true])
                         .small(),
                 )
+                .child(ToggleGroup::new("kinds", "Show", ["All", "Accounts", "Setups"], 0).pills())
                 .into_any_element()
         },
     );
@@ -170,8 +172,6 @@ fn snapshot_toggle_group_multiple() {
 
 #[test]
 fn snapshot_button_pointer_states() {
-    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point};
-
     for (name, held) in [("button-hover", false), ("button-held", true)] {
         mira_ui::snapshot_with(
             name,
@@ -192,33 +192,9 @@ fn snapshot_button_pointer_states() {
                 )
             },
             |cx, owner| {
-                let position = point(px(32.0), px(29.0));
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        PlatformInput::MouseMove(MouseMoveEvent {
-                            position,
-                            pressed_button: None,
-                            modifiers: Default::default(),
-                        }),
-                        cx,
-                    );
-                })
-                .expect("hover the first button");
-                cx.run_until_parked();
+                move_pointer(cx, owner, 32.0, 29.0);
                 if held {
-                    cx.update_window(owner, |_, window, cx| {
-                        window.dispatch_event(
-                            PlatformInput::MouseDown(MouseDownEvent {
-                                position,
-                                button: MouseButton::Left,
-                                click_count: 1,
-                                first_mouse: false,
-                                modifiers: Default::default(),
-                            }),
-                            cx,
-                        );
-                    })
-                    .expect("press the first button");
+                    mouse_down(cx, owner, gpui::MouseButton::Left, 32.0, 29.0);
                 }
             },
         );
@@ -338,9 +314,7 @@ fn snapshot_select_short_window() {
             Select::new(
                 "profile",
                 "Profile",
-                (1..=20)
-                    .map(|index| SelectOption::new(format!("Ultra boss {index}")))
-                    .collect::<Vec<_>>(),
+                (1..=20).map(|index| format!("Ultra boss {index}")),
                 Some(16),
             )
             .width(px(200.0))
@@ -518,8 +492,6 @@ fn snapshot_alert_tones() {
 
 #[test]
 fn snapshot_menu_preview_scrolled() {
-    use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
-
     mira_ui::snapshot_with(
         "menu-preview-scrolled",
         size(px(480.0), px(260.0)),
@@ -552,44 +524,32 @@ fn snapshot_menu_preview_scrolled() {
             )
         },
         |cx, owner| {
-            for key in ["tab", "enter"] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
-            cx.update_window(owner, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::Scroll(ScrollEvent {
-                        position: point(px(320.0), px(120.0)),
-                        delta: ScrollDelta::Pixels(point(px(0.0), px(-60.0))),
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-            cx.run_until_parked();
+            mira_ui::press_keys(cx, owner, &["tab", "enter"]);
+            scroll(cx, owner, 320.0, 120.0, -60.0);
         },
     );
+}
+
+fn trigger(id: &'static str, title: &'static str) -> Button {
+    Button::new(id, title)
+        .variant(Variant::Ghost)
+        .size(Size::Small)
+}
+
+fn bar(cx: &Context<Scene>) -> Menubar {
+    Menubar::new("bar", "Game")
+        .h(px(38.0))
+        .gap(px(2.0))
+        .px(px(6.0))
+        .border_b_1()
+        .border_color(cx.theme().border)
 }
 
 #[test]
 fn snapshot_menubar() {
     scene("menubar", 560.0, 300.0, |_, cx| {
         let theme = cx.theme().clone();
-        let trigger = |id: &'static str, title: &'static str| {
-            Button::new(id, title)
-                .variant(Variant::Ghost)
-                .size(Size::Small)
-        };
-        Menubar::new("bar", "Game")
-            .h(px(38.0))
-            .gap(px(2.0))
-            .px(px(6.0))
-            .border_b_1()
-            .border_color(theme.border)
+        bar(cx)
             .menu(trigger("windows", "Windows"), |_, _| {
                 vec![MenuItem::action("Packets", |_, _| {})]
             })
@@ -626,18 +586,7 @@ fn snapshot_menubar() {
 #[test]
 fn snapshot_menubar_split_button() {
     scene("menubar-split-button", 560.0, 200.0, |_, cx| {
-        let theme = cx.theme().clone();
-        let trigger = |id: &'static str, title: &'static str| {
-            Button::new(id, title)
-                .variant(Variant::Ghost)
-                .size(Size::Small)
-        };
-        Menubar::new("bar", "Game")
-            .h(px(38.0))
-            .gap(px(2.0))
-            .px(px(6.0))
-            .border_b_1()
-            .border_color(theme.border)
+        bar(cx)
             .child(trigger("attack", "Auto attack"))
             .button(trigger("script", "Start hunt.ts").joined(Joined::Next))
             .menu(
@@ -826,9 +775,6 @@ fn snapshot_attention_and_run_parts() {
                                     .part(2, Tone::Neutral)
                                     .part(1, Tone::Attention),
                                 )
-                                .child(row(Icon::FileCode, "daily.ts"))
-                                .child(row(Icon::MapPin, "Twig · yulgar · Enter"))
-                                .child(row(Icon::User, "Lv 100 · ArchPaladin"))
                                 .child(row(Icon::Server, "Twig"))
                                 .child(
                                     theme
@@ -898,68 +844,6 @@ fn snapshot_tabs() {
     });
 }
 
-struct Form {
-    walk: gpui::Entity<mira_ui::primitives::Input>,
-}
-
-impl Render for Form {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = cx.theme().layout;
-        let typography = cx.theme().typography;
-        use mira_ui::{
-            components::{Empty, FieldRow, Group},
-            primitives::Field,
-        };
-        let theme = cx.theme().clone();
-        div()
-            .size_full()
-            .p(layout.space(4.0))
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .font_family(theme.font_family.clone())
-            .text_size(typography.body)
-            .flex()
-            .gap(layout.space(4.0))
-            .child(
-                div()
-                    .w(px(300.0))
-                    .flex()
-                    .flex_col()
-                    .gap(layout.space(3.0))
-                    .child(
-                        Group::new()
-                            .title("Gameplay")
-                            .child(
-                                FieldRow::new("Auto relogin")
-                                    .description("Log back in after a disconnect")
-                                    .child(
-                                        Switch::new("relogin", "Auto relogin", true).hide_label(),
-                                    ),
-                            )
-                            .child(FieldRow::new("Collisions").child(
-                                Switch::new("collisions", "Collisions", false).hide_label(),
-                            )),
-                    )
-                    .child(
-                        Field::new("Walk speed", self.walk.clone())
-                            .description("Default is 8")
-                            .end_slot(
-                                Button::icon("reset", Icon::RotateCcw, "Reset walk speed")
-                                    .size(Size::XSmall),
-                            ),
-                    ),
-            )
-            .child(
-                div().flex_1().child(
-                    Empty::new("No scripts yet", "Add a folder or install a package.")
-                        .compact()
-                        .action(Button::new("show", "Show in Finder"))
-                        .action(Button::new("add", "Add folder…").variant(Variant::Primary)),
-                ),
-            )
-    }
-}
-
 #[test]
 fn snapshot_input_drag_selection() {
     use gpui::{Focusable as _, MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput};
@@ -1019,8 +903,11 @@ fn snapshot_input_drag_selection() {
 
 #[test]
 fn snapshot_form() {
-    use mira_ui::primitives::{Input, Numeric};
-    snapshot("form", size(px(620.0), px(260.0)), |_, cx| {
+    use mira_ui::{
+        components::{Empty, FieldRow, Group},
+        primitives::{Field, Input, Numeric},
+    };
+    snapshot("form", size(px(620.0), px(260.0)), |window, cx| {
         let walk = cx.new(|cx| {
             let mut input = Input::new("Walk speed", cx)
                 .numeric(Numeric {
@@ -1033,7 +920,58 @@ fn snapshot_form() {
             input.set_text("12", cx);
             input
         });
-        cx.new(|_| Form { walk })
+        Scene::open(
+            move |_, cx| {
+                let layout = cx.theme().layout;
+                div()
+                    .size_full()
+                    .flex()
+                    .gap(layout.space(4.0))
+                    .child(
+                        div()
+                            .w(px(300.0))
+                            .flex()
+                            .flex_col()
+                            .gap(layout.space(3.0))
+                            .child(
+                                Group::new()
+                                    .title("Gameplay")
+                                    .child(
+                                        FieldRow::new("Auto relogin")
+                                            .description("Log back in after a disconnect")
+                                            .child(
+                                                Switch::new("relogin", "Auto relogin", true)
+                                                    .hide_label(),
+                                            ),
+                                    )
+                                    .child(FieldRow::new("Collisions").child(
+                                        Switch::new("collisions", "Collisions", false).hide_label(),
+                                    )),
+                            )
+                            .child(
+                                Field::new("Walk speed", walk.clone())
+                                    .description("Default is 8")
+                                    .end_slot(
+                                        Button::icon("reset", Icon::RotateCcw, "Reset walk speed")
+                                            .size(Size::XSmall),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div().flex_1().child(
+                            Empty::new("No scripts yet", "Add a folder or install a package.")
+                                .compact()
+                                .action(Button::new("show", "Show in Finder"))
+                                .action(
+                                    Button::new("add", "Add folder…").variant(Variant::Primary),
+                                ),
+                        ),
+                    )
+                    .into_any_element()
+            },
+            window,
+            cx,
+        )
     });
 }
 
@@ -1159,8 +1097,6 @@ fn snapshot_disclosure_hover() {
 
 #[test]
 fn snapshot_long_select_scrolls() {
-    use gpui::{Keystroke, PlatformInput, ScrollDelta, ScrollEvent, point};
-
     mira_ui::snapshot_with(
         "select-long",
         size(px(320.0), px(360.0)),
@@ -1170,15 +1106,13 @@ fn snapshot_long_select_scrolls() {
                     Select::new(
                         "font",
                         "Font",
-                        (0..40)
-                            .map(|index| {
-                                gpui::SharedString::from(if index % 3 == 1 {
-                                    format!("Hiragino Kaku Gothic ProN W{index}")
-                                } else {
-                                    format!("Font family {index}")
-                                })
-                            })
-                            .collect::<Vec<_>>(),
+                        (0..40).map(|index| {
+                            if index % 3 == 1 {
+                                format!("Hiragino Kaku Gothic ProN W{index}")
+                            } else {
+                                format!("Font family {index}")
+                            }
+                        }),
                         Some(0),
                     )
                     .width(px(176.0))
@@ -1189,27 +1123,9 @@ fn snapshot_long_select_scrolls() {
             )
         },
         |cx, owner| {
-            for key in ["tab", "enter"] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::press_keys(cx, owner, &["tab", "enter"]);
             hover(cx, owner, 90.0, 200.0);
-            cx.update_window(owner, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::Scroll(ScrollEvent {
-                        position: point(px(90.0), px(200.0)),
-                        delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-                window.refresh();
-            })
-            .unwrap();
-            cx.run_until_parked();
+            scroll(cx, owner, 90.0, 200.0, -200.0);
         },
     );
 }

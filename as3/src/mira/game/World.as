@@ -139,7 +139,6 @@ public class World
       return at;
     }
 
-    /** Reports whether AQW has finished initializing the requested cell. */
     [BridgeExport]
     public static function isCellReady(cell:String, pad:String = null):Boolean
     {
@@ -205,7 +204,6 @@ public class World
     }
 
     [BridgeExport]
-    [BridgeTsReturnType("number[]")]
     public static function getAvailableMonsterMapIds():Array
     {
       var game:Object = Main.Game;
@@ -325,16 +323,18 @@ public class World
         return monsters;
       }
 
-      var cell:String = String(game.world.strFrame || "").toLowerCase();
+      var cell:String = String(game.world.strFrame || "");
+      var lowerCell:String = cell.toLowerCase();
       for each (var mon:Object in game.world.monsters)
       {
-        if (!mon || !mon.objData || !mon.dataLeaf || !mon.pMC || !(mon.dataLeaf.intState > 0)
-            || String(mon.dataLeaf.strFrame || "").toLowerCase() != cell)
+        var leaf:Object = mon ? mon.dataLeaf : null;
+        if (!leaf || !mon.objData || !mon.pMC || !(leaf.intState > 0)
+            || (leaf.strFrame !== cell && String(leaf.strFrame || "").toLowerCase() != lowerCell))
         {
           continue;
         }
 
-        var id:Number = Number(mon.dataLeaf.MonMapID);
+        var id:Number = Number(leaf.MonMapID);
         if (first != null)
         {
           if (!(id > 0) || id != int(id))
@@ -349,9 +349,10 @@ public class World
           {
             continue;
           }
-          if (!Names.NON_ASCII.test(mon.objData.strMonName))
+          var name:* = mon.objData.strMonName;
+          if (!Names.NON_ASCII.test(name))
           {
-            if (Names.matches(mon.objData.strMonName, String(first)))
+            if (Names.matches(name, String(first)))
             {
               return id;
             }
@@ -441,7 +442,6 @@ public class World
     }
 
 
-    [BridgeTsParamType("selector: FlashTypes.MonsterSelector")]
     [BridgeExport]
     public static function getMonster(selector:Object):Object
     {

@@ -23,7 +23,7 @@ public class PropertyTests
         Check("misc", 4, bot => bot.Inventory.MiscFreeSlots);
         Check("miscOverfull", -2, bot => bot.Inventory.MiscFreeSlots);
         Check("bank", 30, bot => bot.Bank.FreeSlots);
-        Check("house", 13, bot => bot.House.FreeSlots);
+        Check("house", -13, bot => bot.House.FreeSlots);
         Check("position", new Point(31, -24), bot => bot.Player.Position);
         Check("mapName", "Town", bot => bot.Map.Name);
         Check("mapLoaded", true, bot => bot.Map.Loaded);

@@ -4,16 +4,11 @@ use std::{
 };
 
 use super::*;
+use crate::test_support::scratch;
 
 const NAME: &str = "studio.example.ts.net";
 const TARGET: &str = "http://127.0.0.1:47613";
 const RUNNING: &str = r#"{"BackendState":"Running","Self":{"DNSName":"studio.example.ts.net."},"CertDomains":["studio.example.ts.net"]}"#;
-
-fn scratch(name: &str) -> PathBuf {
-    let folder = crate::test_support::scratch(&format!("tailscale-{name}"));
-    fs::create_dir_all(&folder).unwrap();
-    folder
-}
 
 fn stand_in(folder: &Path, body: &str) -> Cli {
     let program = folder.join("tailscale");

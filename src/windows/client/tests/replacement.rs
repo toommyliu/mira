@@ -67,15 +67,13 @@ fn shown_by(
     account: &Account,
     cx: &mut gpui::VisualTestContext,
 ) -> [Option<String>; 3] {
-    use crate::windows::account_card::{self, CardJob};
+    use crate::windows::glance::Glance;
 
     client.read_with(cx, |client, cx| {
         let id = account.id();
         let states = Client::presences_across(&[client], [id.clone()], cx);
-        let card = match account_card::card(account, &states[&id], Instant::now()).job {
-            CardJob::Line(line) => Some(line.text.to_string()),
-            CardJob::Loading(_) => None,
-        };
+        let manager = Glance::of(&states[&id], None, Instant::now());
+        let manager = manager.script.map(|script| script.to_string());
         let tab = client.session_of(&id, cx);
         let tab = tab.map(|tab| client.sessions[tab].view.read(cx));
         let sidebar = tab.map(|tab| {
@@ -87,7 +85,7 @@ fn shown_by(
             let name = &crate::remote::sent(tab, cx)["script"]["name"];
             name.as_str().map(str::to_owned)
         });
-        [card, sidebar, dashboard]
+        [manager, sidebar, dashboard]
     })
 }
 

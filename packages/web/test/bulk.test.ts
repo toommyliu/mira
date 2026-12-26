@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { type BulkAction, bulkFailure, bulkOrder, bulkQuestion } from "../src/bulk.ts";
+import { type Member, members } from "../src/fleet.ts";
+import { account, fleet, only } from "./fixtures.ts";
+
+const unopened = { tabId: null, revision: null };
+const MIRA = fleet({
+  accounts: [
+    account("Ruby", { actions: ["close", "stop"] }),
+    account("Onyx", { actions: ["close", "stop"] }),
+    account("Jade", { actions: ["close"] }),
+    account("Opal", { actions: ["close"] }),
+    account("Bo", { ...unopened, actions: ["close", "stop"] }),
+  ],
+});
+const POOL = members(MIRA);
+const named = (...names: string[]) => POOL.filter(({ name }) => names.includes(name));
+
+test("stopping says who stays logged in and who won't open", () => {
+  const ask = (...names: string[]) => bulkQuestion("stop", named(...names));
+  assert.deepEqual(ask("Ruby"), {
+    title: "Stop 1 script?",
+    body: "Ruby stays logged in.",
+    confirm: "Stop script",
+  });
+  assert.equal(ask("Ruby", "Onyx", "Bo").title, "Stop 3 scripts?");
+  assert.equal(
+    ask("Ruby", "Onyx", "Bo").body,
+    "Ruby and Onyx stay logged in. 1 account won't open.",
+  );
+  assert.equal(ask("Bo").body, "1 account won't open.");
+});
+
+test("closing names a few accounts, counts many, and says how many scripts stop", () => {
+  const ask = (...names: string[]) => bulkQuestion("close", named(...names));
+  assert.deepEqual(ask("Jade"), {
+    title: "Close Jade?",
+    body: null,
+    confirm: "Close account",
+  });
+  assert.deepEqual(ask("Ruby", "Jade", "Opal"), {
+    title: "Close Ruby, Jade and Opal?",
+    body: "1 script stops.",
+    confirm: "Close accounts",
+  });
+  assert.equal(ask("Ruby", "Onyx", "Jade", "Opal", "Bo").title, "Close 5 accounts?");
+  assert.equal(
+    ask("Ruby", "Onyx", "Jade", "Opal", "Bo").body,
+    "2 scripts stop. 1 account won't open.",
+  );
+});
+
+test("a failure names a few accounts and counts many", () => {
+  const say = (action: BulkAction, failed: readonly Member[]) =>
+    bulkFailure(action, failed, "Accounts changed.");
+  assert.equal(
+    say("close", named("Ruby", "Jade")),
+    "Couldn't close Ruby and Jade. Accounts changed.",
+  );
+  assert.equal(
+    say("select_server", POOL),
+    "Couldn't change server on 5 accounts. Accounts changed.",
+  );
+});
+
+test("changing server skips an account already there and still asks for one that got busy", () => {
+  const ruby = only(named("Ruby"));
+  const to = (server: string) => bulkOrder({ action: "select_server", server }, ruby, MIRA);
+  assert.equal(to("Artix"), null);
+  assert.deepEqual(to("Yorumi"), {
+    type: "select_server",
+    server: "Yorumi",
+    tabId: ruby.row.tabId,
+    revision: ruby.row.revision,
+  });
+});
+
+test("an account that already stopped isn't stopped again", () => {
+  assert.equal(bulkOrder({ action: "stop" }, only(named("Jade")), MIRA), null);
+  assert.equal(bulkOrder({ action: "stop" }, only(named("Ruby")), MIRA)?.type, "stop");
+});

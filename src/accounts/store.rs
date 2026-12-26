@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     fs, io, iter,
     path::{Path, PathBuf},
     sync::Arc,
@@ -8,10 +8,7 @@ use std::{
 use futures::{FutureExt as _, future::Shared};
 use gpui::{App, AppContext as _, AsyncApp, Global, SharedString, Task};
 
-use super::{
-    Accounts, migration,
-    setups::{Setup, SetupId},
-};
+use super::{Accounts, Unparsed, migration};
 use crate::data_file::{self, FileRevision};
 
 #[cfg(test)]
@@ -19,15 +16,38 @@ thread_local! {
     pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+const DAMAGED: &str = "accounts.json is damaged. Restore it from a backup, then try again.";
+const OTHER_VERSION: &str = "A newer Mira saved accounts.json. Update Mira to open your accounts.";
+const UNREADABLE: &str =
+    "Mira can't read accounts.json. Check the file's permissions, then try again.";
+
 pub(super) fn read(path: &Path) -> Result<Accounts, String> {
     #[cfg(test)]
     READS.set(READS.get() + 1);
     match fs::read(path) {
-        Ok(bytes) => Accounts::parse(&bytes)
-            .map_err(|error| format!("{} isn't valid: {error}", path.display())),
+        Ok(bytes) => Accounts::parse(&bytes).map_err(|error| match error {
+            Unparsed::OtherVersion(_) => {
+                tracing::error!(%error, path = %path.display(), "couldn't read the accounts");
+                OTHER_VERSION.to_owned()
+            }
+            Unparsed::Damaged(error) => damaged(path, &error),
+        }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Accounts::default()),
-        Err(error) => Err(format!("couldn't read {}: {error}", path.display())),
+        Err(error) => Err(unread(path, &error)),
     }
+}
+
+pub(super) fn damaged(path: &Path, error: &str) -> String {
+    tracing::error!(%error, path = %path.display(), "the accounts file is damaged");
+    DAMAGED.to_owned()
+}
+
+pub(super) fn unread(path: &Path, error: &io::Error) -> String {
+    if data_file::is_damaged(error) {
+        return damaged(path, &error.to_string());
+    }
+    tracing::error!(%error, path = %path.display(), "couldn't read the accounts");
+    UNREADABLE.to_owned()
 }
 
 pub(super) fn persist(path: &Path, accounts: &Accounts) -> io::Result<()> {
@@ -54,6 +74,17 @@ pub(super) fn write(
     }
     persist(path, next)?;
     Ok(FileRevision::of(path).ok().flatten())
+}
+
+fn told(error: &WriteError) -> &'static str {
+    match error {
+        WriteError::ChangedOutside => {
+            "accounts.json changed outside Mira, so this change wasn't saved. Try again."
+        }
+        WriteError::Io(_) => {
+            "Mira couldn't save the accounts and setups. Check disk space and permissions."
+        }
+    }
 }
 
 type Written = Result<Option<FileRevision>, Arc<WriteError>>;
@@ -102,7 +133,6 @@ fn after_migration(path: PathBuf, migration: Result<(), String>) -> Loaded {
 pub(crate) struct AccountsStore {
     loaded: Loaded,
     generation: u64,
-    queue_revisions: HashMap<SetupId, u64>,
     pending: VecDeque<Pending>,
     save_error: Option<SharedString>,
 }
@@ -132,7 +162,6 @@ impl AccountsStore {
         Self {
             loaded,
             generation: 0,
-            queue_revisions: HashMap::new(),
             pending: VecDeque::new(),
             save_error: None,
         }
@@ -153,36 +182,6 @@ impl AccountsStore {
 
     pub(crate) fn generation(&self) -> u64 {
         self.generation
-    }
-
-    pub(crate) fn queue_revision(&self, id: SetupId) -> u64 {
-        self.queue_revisions.get(&id).copied().unwrap_or(0)
-    }
-
-    fn note_queue_changes(&mut self, before: Option<&Accounts>) {
-        let after = self.loaded.accounts.as_deref().ok();
-        let mut ids = Vec::new();
-        if let Some(before) = before {
-            ids.extend(before.setups.list().iter().map(Setup::id));
-        }
-        if let Some(after) = after {
-            for id in after.setups.list().iter().map(Setup::id) {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-        }
-        for id in ids {
-            let prev = before
-                .and_then(|accounts| accounts.setups.get(id))
-                .map(|setup| setup.queue.as_slice());
-            let next = after
-                .and_then(|accounts| accounts.setups.get(id))
-                .map(|setup| setup.queue.as_slice());
-            if prev != next {
-                *self.queue_revisions.entry(id).or_default() += 1;
-            }
-        }
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -224,6 +223,7 @@ impl AccountsStore {
         };
         let mut accounts = Accounts::clone(&before);
         let result = change(&mut accounts)?;
+        accounts.sort_members();
         let accounts = Arc::new(accounts);
         let next = accounts.clone();
         let (path, revision) = (store.loaded.path.clone(), store.loaded.revision);
@@ -242,7 +242,6 @@ impl AccountsStore {
         store.save_error = None;
         store.generation += 1;
         store.loaded.accounts = Ok(accounts);
-        store.note_queue_changes(Some(&before));
         store.pending.push_back(Pending {
             before,
             write: write.clone(),
@@ -264,7 +263,7 @@ impl AccountsStore {
             .expect("save just queued")
     }
 
-    pub(super) fn latest_write(cx: &mut App) -> Write {
+    pub(crate) fn latest_write(cx: &mut App) -> Write {
         Self::latest(cx).write.clone()
     }
 
@@ -297,13 +296,11 @@ impl AccountsStore {
     }
 
     fn roll_back(failed: Pending, error: &WriteError, cx: &mut App) {
-        let message = SharedString::from(format!("couldn't save the accounts and setups: {error}"));
-        tracing::error!("{message}");
+        tracing::error!(%error, "couldn't save the accounts and setups");
+        let message = SharedString::from(told(error));
         let store = cx.global_mut::<Self>();
-        let previous = store.loaded.accounts.as_ref().ok().cloned();
         store.generation += 1;
         store.loaded.accounts = Ok(failed.before);
-        store.note_queue_changes(previous.as_deref());
         store.save_error = Some(message.clone());
         let later = std::mem::take(&mut store.pending);
         for action in iter::once(failed.on_failure)
@@ -320,7 +317,9 @@ impl AccountsStore {
     pub(crate) async fn wait(write: Write, cx: &mut AsyncApp) -> io::Result<()> {
         let result = write.0.await;
         cx.update(Self::finish);
-        result.map(|_| ()).map_err(io::Error::other)
+        result
+            .map(|_| ())
+            .map_err(|error| io::Error::other(told(&error)))
     }
 
     pub(crate) async fn flush(cx: &mut AsyncApp) -> io::Result<()> {
@@ -348,16 +347,12 @@ impl AccountsStore {
 
     fn replace(loaded: Loaded, cx: &mut App) {
         let store = cx.global_mut::<Self>();
-        let previous = store.loaded.accounts.as_ref().ok().cloned();
         store.loaded = loaded;
-        store.note_queue_changes(previous.as_deref());
         store.generation += 1;
     }
 
-    fn failed_the_same_way(&self, loaded: &Loaded) -> bool {
-        self.loaded.revision == loaded.revision
-            && self.loaded.migrated == loaded.migrated
-            && matches!((&self.loaded.accounts, &loaded.accounts), (Err(old), Err(new)) if old == new)
+    fn reads_the_same(&self, loaded: &Loaded) -> bool {
+        self.loaded.migrated == loaded.migrated && self.loaded.accounts == loaded.accounts
     }
 
     fn sync_soon(cx: &App) {
@@ -394,10 +389,12 @@ impl AccountsStore {
                 if !store.pending.is_empty() || store.loaded.revision != revision {
                     return false;
                 }
-                if let Some(changed) = changed
-                    && !store.failed_the_same_way(&changed)
-                {
-                    Self::replace(changed, cx);
+                if let Some(changed) = changed {
+                    if !store.reads_the_same(&changed) {
+                        Self::replace(changed, cx);
+                    } else if store.loaded.revision != changed.revision {
+                        cx.global_mut::<Self>().loaded.revision = changed.revision;
+                    }
                 }
                 true
             });

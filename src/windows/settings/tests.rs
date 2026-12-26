@@ -11,6 +11,7 @@ use crate::settings::{
 use mira_ui::theme::parse_hex;
 
 use super::*;
+use crate::test_support::{accessibility_tree, press, screen};
 
 #[gpui::test]
 fn try_again_keeps_the_warning_until_both_settings_files_are_saved(cx: &mut gpui::TestAppContext) {
@@ -28,7 +29,6 @@ fn try_again_keeps_the_warning_until_both_settings_files_are_saved(cx: &mut gpui
             dir.path().join("packages"),
             dir.path().join("skua"),
             dir.path().join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
     });
@@ -82,7 +82,6 @@ fn snapshot_settings_save_failure() {
                 dir.path().join("packages"),
                 dir.path().join("skua"),
                 dir.path().join("token"),
-                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             cx.new(SettingsWindow::new)
@@ -102,7 +101,6 @@ fn settings_picks_up_a_system_appearance_change_while_no_windows_were_open(
             dir.join("packages"),
             dir.join("skua"),
             dir.join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         cx.set_global(Theme::dark());
@@ -127,7 +125,6 @@ fn settings_reflects_confirmation_changes_from_other_windows(cx: &mut gpui::Test
             dir.join("packages"),
             dir.join("skua"),
             dir.join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         open(cx);
@@ -169,11 +166,8 @@ fn settings_reflects_confirmation_changes_from_other_windows(cx: &mut gpui::Test
 
 #[gpui::test]
 fn typing_a_size_applies_it_and_resetting_restores_the_default(cx: &mut gpui::TestAppContext) {
-    let path = std::env::temp_dir().join(format!(
-        "mira-settings-size-{}-{:?}.json",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
     cx.update(|cx| {
         mira_ui::init(cx);
         init(path.clone(), cx);
@@ -181,7 +175,6 @@ fn typing_a_size_applies_it_and_resetting_restores_the_default(cx: &mut gpui::Te
             std::env::temp_dir().join("mira-settings-size-packages"),
             std::env::temp_dir().join("mira-settings-size-skua"),
             std::env::temp_dir().join("mira-settings-size-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
     });
@@ -198,7 +191,63 @@ fn typing_a_size_applies_it_and_resetting_restores_the_default(cx: &mut gpui::Te
     cx.run_until_parked();
     assert_eq!(size(cx), TextSize::default());
     assert_eq!(cx.update(|_, cx| input.read(cx).text().to_owned()), "13");
-    fs::remove_file(path).ok();
+}
+
+#[test]
+fn device_usage_counts_local_dates_across_midnight() {
+    use chrono::{Local, TimeZone as _};
+
+    let at = |day, hour| Local.with_ymd_and_hms(2026, 1, day, hour, 0, 0).unwrap();
+    let today = at(7, 9).date_naive();
+    assert_eq!(used(today, at(7, 8).timestamp() as u64), "Used today");
+    assert_eq!(used(today, at(6, 22).timestamp() as u64), "Used yesterday");
+    assert_eq!(used(today, at(5, 20).timestamp() as u64), "Used 2 days ago");
+}
+
+#[gpui::test]
+fn a_shortcut_reset_explains_who_uses_the_default_until_it_is_free(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        init(dir.path().join("settings.json"), cx);
+        packages::init(
+            dir.path().join("packages"),
+            dir.path().join("skua"),
+            dir.path().join("token"),
+            cx,
+        );
+        set_shortcut(Shortcut::Bank, Keystroke::parse("cmd-j").ok(), cx).unwrap();
+        set_shortcut(
+            Shortcut::StartStopScript,
+            Keystroke::parse("cmd-b").ok(),
+            cx,
+        )
+        .unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| SettingsWindow::new(cx));
+    cx.simulate_accessibility_activation();
+    view.update(cx, |settings, cx| settings.show(Pane::Shortcuts, cx));
+    let reset = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        accessibility_tree(cx)["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|node| &node["aria"])
+            .find(|node| node["label"] == "Reset bank")
+            .unwrap()
+            .clone()
+    };
+    let blocked = reset(cx);
+    assert_eq!(blocked["description"], "Run or stop script uses ⌘B.");
+    assert_eq!(blocked["disabled"], true);
+    view.update(cx, |_, cx| {
+        set_shortcut(Shortcut::StartStopScript, None, cx).unwrap();
+        cx.notify();
+    });
+    let available = reset(cx);
+    assert_ne!(available["disabled"], true);
+    assert_ne!(available["description"], blocked["description"]);
 }
 
 #[gpui::test]
@@ -211,7 +260,6 @@ fn returning_to_a_settings_page_restores_its_scroll_position(cx: &mut gpui::Test
             dir.join("packages"),
             dir.join("skua"),
             dir.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
     });
@@ -250,11 +298,8 @@ fn returning_to_a_settings_page_restores_its_scroll_position(cx: &mut gpui::Test
 
 #[gpui::test]
 fn resetting_a_page_restores_only_that_pages_settings(cx: &mut gpui::TestAppContext) {
-    let path = std::env::temp_dir().join(format!(
-        "mira-settings-reset-{}-{:?}.json",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
     let chosen = Settings {
         start: Start::Manager,
         appearance: Appearance::Dark,
@@ -280,7 +325,6 @@ fn resetting_a_page_restores_only_that_pages_settings(cx: &mut gpui::TestAppCont
             std::env::temp_dir().join("mira-settings-reset-packages"),
             std::env::temp_dir().join("mira-settings-reset-skua"),
             std::env::temp_dir().join("mira-settings-reset-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
     });
@@ -341,7 +385,6 @@ fn resetting_a_page_restores_only_that_pages_settings(cx: &mut gpui::TestAppCont
         }
     );
     assert!(!Pane::Shortcuts.changed(&settings(cx)));
-    fs::remove_file(path).ok();
 }
 
 #[gpui::test]
@@ -360,29 +403,23 @@ fn computer_use_cancel_appearance_reset(cx: &mut gpui::TestAppContext) {
             dir.path().join("packages"),
             dir.path().join("skua"),
             dir.path().join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
+        open(cx);
     });
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut settings = SettingsWindow::new(cx);
-        settings.pane = Pane::Appearance;
-        window.activate_window();
-        window.focus(&settings.focus, cx);
-        settings
-    });
+    cx.run_until_parked();
+    let window = cx
+        .read(single_window::shown::<SettingsWindow>)
+        .expect("settings window open");
+    let view = window.root(cx).unwrap();
+    let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    view.update(cx, |view, cx| view.show(Pane::Appearance, cx));
     cx.simulate_accessibility_activation();
-    let tree = |cx: &mut gpui::VisualTestContext| {
-        let dump = cx
-            .update(|window, _| window.debug_a11y_tree_json())
-            .unwrap();
-        serde_json::from_str::<serde_json::Value>(&dump).unwrap()
-    };
     let opener = (0..32)
         .find_map(|_| {
             cx.simulate_keystrokes("tab");
             cx.run_until_parked();
-            let dump = tree(cx);
+            let dump = accessibility_tree(cx);
             let node = &dump["nodes"][dump["gpui_focus"].as_str()?]["aria"];
             if node["label"] == "Reset to defaults…" {
                 cx.update(|window, cx| window.focused(cx))
@@ -391,16 +428,12 @@ fn computer_use_cancel_appearance_reset(cx: &mut gpui::TestAppContext) {
             }
         })
         .expect("Reset to defaults must be reachable by keyboard");
-    cx.simulate_keystrokes("enter");
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
-    });
-    cx.run_until_parked();
+    press(cx, "enter");
     assert_eq!(
         view.read_with(cx, |v, _| v.resetting),
         Some(Pane::Appearance)
     );
-    let tree = tree(cx);
+    let tree = accessibility_tree(cx);
     assert!(tree["nodes"].as_object().unwrap().values().any(|n| {
         let aria = &n["aria"];
         aria["role"] == "AlertDialog"
@@ -426,7 +459,6 @@ fn quit_shortcut_select_applies_and_saves_the_chosen_mode(cx: &mut gpui::TestApp
             dir.join("packages"),
             dir.join("skua"),
             dir.join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
     });
@@ -452,20 +484,17 @@ fn quit_shortcut_select_applies_and_saves_the_chosen_mode(cx: &mut gpui::TestApp
 
 #[gpui::test]
 fn a_recorded_shortcut_is_saved_and_bound_and_a_taken_one_is_not(cx: &mut gpui::TestAppContext) {
-    let path = std::env::temp_dir().join(format!(
-        "mira-settings-shortcut-{}-{:?}.json",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
     cx.update(|cx| {
         settings::load(path.clone(), crate::windows::settings::apply_changes, cx);
         bind_actions(cx);
         crate::windows::shortcuts::apply(cx);
         let keys = |keys: &'static str| Some(Keystroke::parse(keys).unwrap());
-        set_shortcut(Shortcut::Bank, keys("cmd-k"), cx).unwrap();
+        set_shortcut(Shortcut::Bank, keys("cmd-j"), cx).unwrap();
         assert_eq!(
             crate::windows::shortcuts::keys_for(&crate::windows::OpenBank, cx).as_deref(),
-            Some("⌘K")
+            Some("⌘J")
         );
         assert!(set_shortcut(Shortcut::StartStopScript, keys("cmd-,"), cx).is_err());
         assert_eq!(
@@ -475,9 +504,8 @@ fn a_recorded_shortcut_is_saved_and_bound_and_a_taken_one_is_not(cx: &mut gpui::
     });
     cx.run_until_parked();
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["shortcuts"]["bank"], "cmd-k");
+    assert_eq!(saved["shortcuts"]["bank"], "cmd-j");
     assert_eq!(saved["shortcuts"]["startStopScript"], "cmd-r");
-    fs::remove_file(path).unwrap();
 }
 
 fn update_states() -> Vec<(&'static str, crate::updates::UpdateState)> {
@@ -527,7 +555,6 @@ fn the_update_footer_keeps_its_place_in_every_state(cx: &mut gpui::TestAppContex
             dir.join("packages"),
             dir.join("skua"),
             dir.join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         cx.set_global(crate::updates::UpdateController::preview(
@@ -565,7 +592,6 @@ fn snapshot_settings_updates() {
                     dir.join("packages"),
                     dir.join("skua"),
                     dir.join("token"),
-                    crate::script_inputs::PACKAGE_HOOKS,
                     cx,
                 );
                 cx.new(SettingsWindow::new)
@@ -627,6 +653,14 @@ fn snapshot_settings_remote_access() {
             false,
         ),
         (
+            "settings-pair-browser-with-tailscale",
+            connected(),
+            &devices[..],
+            None,
+            true,
+            false,
+        ),
+        (
             "settings-pair-browser",
             Some(remote::Reach::Off),
             &[][..],
@@ -672,7 +706,6 @@ fn snapshot_settings_remote_access() {
                     dir.join("packages"),
                     dir.join("skua"),
                     dir.join("token"),
-                    crate::script_inputs::PACKAGE_HOOKS,
                     cx,
                 );
                 remote::fake(&dir, paired, reach.clone(), unsaved, cx);
@@ -680,7 +713,12 @@ fn snapshot_settings_remote_access() {
                 window.update(cx, |window, cx| {
                     window.show(Pane::Remote, cx);
                     if pairing {
-                        window.pair(cx);
+                        let invite = if name.starts_with("settings-pair-device") {
+                            remote::invite_over_tailscale(cx)
+                        } else {
+                            remote::invite(cx)
+                        };
+                        window.pair(invite, cx);
                     }
                 });
                 window
@@ -689,11 +727,14 @@ fn snapshot_settings_remote_access() {
     }
 }
 
-#[gpui::test]
-fn open_on_this_mac_pairs_over_loopback_while_tailscale_is_connected(
-    cx: &mut gpui::TestAppContext,
-) {
-    let dir = crate::test_support::scratch("settings-pair-here");
+const TAILSCALE: &str = "https://studio.example.ts.net:8443";
+
+fn pairing_window<'a>(
+    name: &str,
+    redact: bool,
+    cx: &'a mut gpui::TestAppContext,
+) -> &'a mut gpui::VisualTestContext {
+    let dir = crate::test_support::scratch(name);
     cx.update(|cx| {
         mira_ui::init(cx);
         settings::preview(
@@ -701,6 +742,7 @@ fn open_on_this_mac_pairs_over_loopback_while_tailscale_is_connected(
             Settings {
                 remote_access: true,
                 tailscale: true,
+                redact,
                 ..Settings::default()
             },
             cx,
@@ -709,23 +751,53 @@ fn open_on_this_mac_pairs_over_loopback_while_tailscale_is_connected(
             dir.join("packages"),
             dir.join("skua"),
             dir.join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
-        let tailscale = "https://studio.example.ts.net:8443";
         remote::fake(
             &dir,
             &[],
-            Some(remote::Reach::Connected(tailscale.into())),
+            Some(remote::Reach::Connected(TAILSCALE.into())),
             None,
             cx,
         );
     });
-    let (view, cx) = cx.add_window_view(|_, cx| SettingsWindow::new(cx));
-    view.update(cx, |this, cx| {
-        this.pair(cx);
-        this.open_pairing_here(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let settings = SettingsWindow::new(cx);
+        window.activate_window();
+        window.focus(&settings.focus, cx);
+        settings
     });
+    cx.simulate_accessibility_activation();
+    view.update(cx, |this, cx| this.show(Pane::Remote, cx));
+    cx.run_until_parked();
+    cx
+}
+
+fn clipboard(cx: &mut gpui::VisualTestContext) -> String {
+    cx.read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap()
+}
+
+fn pick_from_pair_menu(place: usize, cx: &mut gpui::VisualTestContext) {
+    let pair = cx.debug_bounds("settings-pair").unwrap().center();
+    cx.simulate_click(pair, gpui::Modifiers::none());
+    cx.run_until_parked();
+    for _ in 0..=place {
+        press(cx, "down");
+    }
+    press(cx, "enter");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn pairing_on_this_mac_opens_the_local_link_while_tailscale_is_connected(
+    cx: &mut gpui::TestAppContext,
+) {
+    let cx = pairing_window("settings-pair-here", false, cx);
+
+    pick_from_pair_menu(0, cx);
+    press(cx, "enter");
 
     let opened = cx.opened_url().unwrap();
     assert!(
@@ -733,6 +805,40 @@ fn open_on_this_mac_pairs_over_loopback_while_tailscale_is_connected(
         "{opened}"
     );
     assert!(cx.update(|_, cx| remote::redeem(&opened, cx)));
+}
+
+#[gpui::test]
+fn pairing_on_another_device_copies_the_tailscale_link(cx: &mut gpui::TestAppContext) {
+    let cx = pairing_window("settings-pair-elsewhere", false, cx);
+
+    pick_from_pair_menu(1, cx);
+    assert!(screen(cx).contains(SCAN_OR_OPEN));
+    press(cx, "enter");
+
+    let copied = clipboard(cx);
+    assert!(
+        copied.starts_with(&format!("{TAILSCALE}/pair#")),
+        "{copied}"
+    );
+    assert!(cx.update(|_, cx| remote::redeem(&copied, cx)));
+}
+
+#[gpui::test]
+fn copying_a_hidden_pairing_link_copies_all_of_it_and_says_so_for_a_moment(
+    cx: &mut gpui::TestAppContext,
+) {
+    let cx = pairing_window("settings-copy-pairing-link", true, cx);
+    pick_from_pair_menu(0, cx);
+    assert!(screen(cx).contains("Copy link"));
+
+    press(cx, "shift-tab");
+    press(cx, "enter");
+    assert!(screen(cx).contains("Copied"));
+    let copied = clipboard(cx);
+    assert!(cx.update(|_, cx| remote::redeem(&copied, cx)));
+
+    cx.executor().advance_clock(COPIED_FOR);
+    assert!(!screen(cx).contains("Copied"));
 }
 
 #[gpui::test]
@@ -760,15 +866,14 @@ fn turning_tailscale_off_ends_its_pairing_link_and_leaves_the_dashboard_and_its_
             cx,
         );
     });
-    let link = cx.update(|cx| remote::invite(cx).unwrap());
-    assert!(link.tailscale());
+    let link = cx.update(|cx| remote::invite_over_tailscale(cx).unwrap());
 
     cx.update(|cx| set_tailscale(false, cx));
     assert_eq!(cx.update(|cx| remote::reach(cx)), Some(remote::Reach::Off));
     assert_eq!(cx.update(|cx| remote::status(cx)), remote::Status::On);
     assert!(!cx.update(|cx| remote::redeem(&link.link, cx)));
+    assert!(cx.update(|cx| remote::invite_over_tailscale(cx).is_none()));
     let local = cx.update(|cx| remote::invite(cx).unwrap());
-    assert!(!local.tailscale());
 
     cx.update(|cx| set_tailscale(true, cx));
     assert_eq!(
@@ -796,15 +901,9 @@ fn launch_with_the_dashboard_on(dir: &Path, cx: &mut gpui::TestAppContext) {
     });
 }
 
-fn until(what: &str, cx: &mut gpui::TestAppContext, done: impl Fn(&App) -> bool) {
-    for _ in 0..1000 {
-        cx.run_until_parked();
-        if cx.update(|cx| done(cx)) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    panic!("timed out waiting until {what}");
+#[track_caller]
+fn until(cx: &mut gpui::TestAppContext, done: impl Fn(&App) -> bool) {
+    crate::test_support::until(cx, |cx| cx.update(|cx| done(cx)));
 }
 
 fn pair(cx: &mut gpui::TestAppContext) {
@@ -822,22 +921,22 @@ fn a_copy_of_mira_waiting_for_the_dashboard_takes_it_over_when_the_other_turns_i
     let refused = |cx: &App| matches!(remote::status(cx), remote::Status::Failed(_));
 
     launch_with_the_dashboard_on(&dir, first);
-    until("the first copy serves", first, on);
+    until(first, on);
     pair(first);
     launch_with_the_dashboard_on(&dir, second);
-    until("the second copy is refused", second, refused);
+    until(second, refused);
     assert!(second.update(|cx| remote::paired(cx).is_empty()));
 
     first.update(|cx| set_remote_access(false, cx));
-    until("the second copy serves", second, on);
+    until(second, on);
     assert_eq!(second.update(|cx| remote::paired(cx)).len(), 1);
     assert_eq!(first.update(|cx| remote::status(cx)), remote::Status::Off);
 
     pair(second);
     first.update(|cx| set_remote_access(true, cx));
-    until("the first copy is refused", first, refused);
+    until(first, refused);
     second.update(|cx| set_remote_access(false, cx));
-    until("the first copy serves again", first, on);
+    until(first, on);
     assert_eq!(first.update(|cx| remote::paired(cx)).len(), 2);
 }
 
@@ -848,18 +947,14 @@ fn a_copy_of_mira_waiting_for_the_dashboard_takes_it_over_when_the_other_quits(
 ) {
     let dir = crate::test_support::scratch("settings-remote-quit");
     launch_with_the_dashboard_on(&dir, first);
-    until("the first copy serves", first, |cx| {
-        remote::status(cx) == remote::Status::On
-    });
+    until(first, |cx| remote::status(cx) == remote::Status::On);
     launch_with_the_dashboard_on(&dir, second);
-    until("the second copy is refused", second, |cx| {
+    until(second, |cx| {
         matches!(remote::status(cx), remote::Status::Failed(_))
     });
 
     first.update(|cx| cx.remove_global::<remote::RemoteService>());
-    until("the second copy serves", second, |cx| {
-        remote::status(cx) == remote::Status::On
-    });
+    until(second, |cx| remote::status(cx) == remote::Status::On);
 }
 
 #[gpui::test]
@@ -870,19 +965,19 @@ fn a_copy_of_mira_that_stopped_waiting_for_the_dashboard_leaves_it_for_the_next_
     let dir = crate::test_support::scratch("settings-remote-stopped-waiting");
     let on = |cx: &App| remote::status(cx) == remote::Status::On;
     launch_with_the_dashboard_on(&dir, first);
-    until("the first copy serves", first, on);
+    until(first, on);
     launch_with_the_dashboard_on(&dir, second);
-    until("the second copy is refused", second, |cx| {
+    until(second, |cx| {
         matches!(remote::status(cx), remote::Status::Failed(_))
     });
 
     second.update(|cx| set_remote_access(false, cx));
     first.update(|cx| set_remote_access(false, cx));
-    until("the first copy lets go", first, |cx| {
+    until(first, |cx| {
         remote::paired(cx).is_empty() && remote::unsaved(cx).is_none()
     });
     first.update(|cx| set_remote_access(true, cx));
-    until("the first copy serves again", first, on);
+    until(first, on);
     assert_eq!(second.update(|cx| remote::status(cx)), remote::Status::Off);
 }
 
@@ -890,19 +985,13 @@ fn a_copy_of_mira_that_stopped_waiting_for_the_dashboard_leaves_it_for_the_next_
 fn the_dashboard_keeps_its_devices_when_it_is_turned_off_and_on(cx: &mut gpui::TestAppContext) {
     let dir = crate::test_support::scratch("settings-remote-off-and-on");
     launch_with_the_dashboard_on(&dir, cx);
-    until("the dashboard serves", cx, |cx| {
-        remote::status(cx) == remote::Status::On
-    });
+    until(cx, |cx| remote::status(cx) == remote::Status::On);
     pair(cx);
 
     cx.update(|cx| set_remote_access(false, cx));
-    until("the devices are put away", cx, |cx| {
-        remote::paired(cx).is_empty()
-    });
+    until(cx, |cx| remote::paired(cx).is_empty());
     cx.update(|cx| set_remote_access(true, cx));
-    until("the dashboard serves again", cx, |cx| {
-        remote::status(cx) == remote::Status::On
-    });
+    until(cx, |cx| remote::status(cx) == remote::Status::On);
     assert_eq!(cx.update(|cx| remote::paired(cx)).len(), 1);
 }
 
@@ -918,28 +1007,11 @@ fn snapshot_settings_sidebar_hover() {
                 dir.join("packages"),
                 dir.join("skua"),
                 dir.join("token"),
-                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             cx.new(SettingsWindow::new)
         },
-        |cx, owner| {
-            for x in [90.0, 91.0] {
-                cx.capture_screenshot(owner).unwrap();
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(x), px(140.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
-        },
+        |cx, owner| mira_ui::hover(cx, owner, 90.0, 140.0),
     );
 }
 
@@ -957,7 +1029,6 @@ fn find_focuses_the_search_and_typing_replaces_the_query() {
                 dir.join("packages"),
                 dir.join("skua"),
                 dir.join("token"),
-                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             let settings = cx.new(SettingsWindow::new);
@@ -966,15 +1037,6 @@ fn find_focuses_the_search_and_typing_replaces_the_query() {
             settings
         },
         |cx, owner| {
-            let press = |cx: &mut gpui::HeadlessAppContext, keys: &[&'static str]| {
-                for key in keys {
-                    cx.update_window(owner, |_, window, cx| {
-                        window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-                    })
-                    .unwrap();
-                    cx.run_until_parked();
-                }
-            };
             let assert_query = |cx: &mut gpui::HeadlessAppContext, query| {
                 cx.update_window(owner, |root, window, cx| {
                     let settings = root.downcast::<SettingsWindow>().unwrap();
@@ -984,13 +1046,13 @@ fn find_focuses_the_search_and_typing_replaces_the_query() {
                 })
                 .unwrap();
             };
-            press(cx, &["cmd-f", "c", "o", "l", "d", "end"]);
-            press(cx, &["cmd-f", "f", "o", "n", "t"]);
+            mira_ui::press_keys(cx, owner, &["cmd-f", "c", "o", "l", "d", "end"]);
+            mira_ui::press_keys(cx, owner, &["cmd-f", "f", "o", "n", "t"]);
             assert_query(cx, "font");
 
             cx.update(|cx| cx.dispatch_action(&Find));
             cx.run_until_parked();
-            press(cx, &["c", "o", "l", "o", "r"]);
+            mira_ui::press_keys(cx, owner, &["c", "o", "l", "o", "r"]);
             assert_query(cx, "color");
         },
     );
@@ -1008,7 +1070,7 @@ fn snapshot_settings_window() {
             ]),
         },
         shortcuts: Overrides::from([
-            (Shortcut::Bank, Some("cmd-k".into())),
+            (Shortcut::Bank, Some("cmd-j".into())),
             (Shortcut::Packets, None),
         ]),
         ..Settings::default()
@@ -1103,7 +1165,7 @@ fn snapshot_settings_window() {
         } else {
             &[]
         };
-        for written in mira_ui::snapshot_after(
+        mira_ui::snapshot_after(
             name,
             size(
                 px(
@@ -1122,7 +1184,6 @@ fn snapshot_settings_window() {
                     std::env::temp_dir().join("mira-settings-snapshot-packages"),
                     std::env::temp_dir().join("mira-settings-snapshot-skua"),
                     std::env::temp_dir().join("mira-settings-snapshot-token"),
-                    crate::script_inputs::PACKAGE_HOOKS,
                     cx,
                 );
                 cx.new(|cx| {
@@ -1143,9 +1204,7 @@ fn snapshot_settings_window() {
                     settings
                 })
             },
-        ) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        );
     }
 }
 
@@ -1172,7 +1231,6 @@ fn snapshot_quit_overlay() {
                     dir.join("packages"),
                     dir.join("skua"),
                     dir.join("token"),
-                    crate::script_inputs::PACKAGE_HOOKS,
                     cx,
                 );
                 cx.new(|cx| {
@@ -1196,7 +1254,7 @@ fn snapshot_settings_with_large_text_in_another_font() {
         ..Settings::default()
     };
     let themed = settings.clone();
-    for written in mira_ui::snapshot_with(
+    mira_ui::snapshot_with(
         "settings-text",
         size(px(SETTINGS_WIDTH), px(900.0)),
         move |window, cx| {
@@ -1205,7 +1263,6 @@ fn snapshot_settings_with_large_text_in_another_font() {
                 std::env::temp_dir().join("mira-settings-snapshot-packages"),
                 std::env::temp_dir().join("mira-settings-snapshot-skua"),
                 std::env::temp_dir().join("mira-settings-snapshot-token"),
-                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             cx.new(|cx| {
@@ -1223,9 +1280,7 @@ fn snapshot_settings_with_large_text_in_another_font() {
                 cx.set_global(themed.theme(variant));
             });
         },
-    ) {
-        assert!(written.exists(), "{} was not written", written.display());
-    }
+    );
 }
 
 #[gpui::test]
@@ -1246,7 +1301,6 @@ fn computer_use_redact_hides_the_pairing_link(cx: &mut gpui::TestAppContext) {
             dir.path().join("packages"),
             dir.path().join("skua"),
             dir.path().join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         remote::fake(
@@ -1265,11 +1319,7 @@ fn computer_use_redact_hides_the_pairing_link(cx: &mut gpui::TestAppContext) {
     });
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
-    let dump = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|window, _| window.debug_a11y_tree_json())
-            .unwrap()
-    };
-    let tree: serde_json::Value = serde_json::from_str(&dump(cx)).unwrap();
+    let tree = accessibility_tree(cx);
     let redact = tree["nodes"]
         .as_object()
         .unwrap()
@@ -1293,12 +1343,11 @@ fn computer_use_redact_hides_the_pairing_link(cx: &mut gpui::TestAppContext) {
     let link = view.update(cx, |this, cx| {
         assert!(settings::redact(cx));
         this.show(Pane::Remote, cx);
-        this.pair(cx);
+        this.pair(remote::invite_over_tailscale(cx), cx);
         this.pairing.as_ref().unwrap().invite.link.to_string()
     });
-    cx.run_until_parked();
-    let output = dump(cx);
-    assert!(output.contains("Pair a device"));
+    let output = screen(cx);
+    assert!(output.contains(PAIR_ANOTHER_DEVICE));
     assert!(!output.contains(&link));
     assert!(!output.contains("fixture.example.ts.net"));
 }

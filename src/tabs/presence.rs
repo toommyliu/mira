@@ -3,7 +3,7 @@ use std::time::Instant;
 use std::{path::Path, sync::Arc};
 
 use super::{
-    jobs::{ScriptPhase, ScriptStatus, ScriptSummary},
+    jobs::{ScriptPhase, ScriptStatus, ScriptSummary, ScriptTime},
     launches::Launch,
     queue::QueuedJobId,
     script_catalog,
@@ -73,14 +73,14 @@ impl Login {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct Place {
     pub(crate) server: Option<SharedString>,
     pub(crate) area: Option<SharedString>,
     pub(crate) cell: Option<SharedString>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct Character {
     pub(crate) level: Option<u32>,
     pub(crate) class: Option<SharedString>,
@@ -96,11 +96,7 @@ impl ScriptState {
     pub(crate) fn queued(entry: &Path, cx: &App) -> Self {
         Self {
             name: script_catalog::name(entry, cx),
-            shown: ScriptSummary {
-                entry: entry.to_path_buf(),
-                phase: ScriptPhase::Queued,
-                since: None,
-            },
+            shown: ScriptSummary::new(entry, ScriptPhase::Queued, None),
         }
     }
 }
@@ -110,11 +106,7 @@ impl ScriptState {
     pub(crate) fn test(entry: &str, phase: ScriptPhase, since: Option<Instant>) -> Self {
         Self {
             name: crate::scripting::catalog::file_name(Path::new(entry)).into(),
-            shown: ScriptSummary {
-                entry: entry.into(),
-                phase,
-                since,
-            },
+            shown: ScriptSummary::new(entry, phase, since),
         }
     }
 }
@@ -133,10 +125,7 @@ pub(crate) struct Summary {
 impl Summary {
     pub(crate) fn test(login: Login, script: Option<ScriptState>) -> Self {
         let (name, status) = match script {
-            Some(ScriptState { name, shown }) => (
-                Some(name),
-                ScriptStatus::showing(shown.entry, shown.phase, shown.since),
-            ),
+            Some(ScriptState { name, shown }) => (Some(name), ScriptStatus::of(shown)),
             None => (None, ScriptStatus::default()),
         };
         Self {
@@ -156,6 +145,14 @@ pub(crate) enum Presence {
     Waiting(Waits),
     Unopened(SharedString),
     Closed(Option<ScriptState>),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ScriptFact<'a> {
+    pub(crate) name: &'a SharedString,
+    pub(crate) shown: &'a ScriptSummary,
+    pub(crate) time: Option<ScriptTime>,
+    pub(crate) activity: Option<&'a SharedString>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,6 +208,43 @@ impl Waits {
 }
 
 impl Presence {
+    pub(crate) fn script_fact(&self) -> Option<ScriptFact<'_>> {
+        let (name, shown, time) = match self {
+            Self::Open(summary) => return summary.script_fact(),
+            Self::Waiting(Waits::ToLogIn(summary)) => {
+                let shown = summary
+                    .script
+                    .shown
+                    .as_ref()
+                    .filter(|s| s.phase.unfinished())?;
+                (summary.name.as_ref()?, shown, None)
+            }
+            Self::Waiting(Waits::ToOpen(launch)) => {
+                let script = &launch.as_ref()?.script;
+                (&script.name, &script.shown, None)
+            }
+            Self::Closed(last) => {
+                let last = last.as_ref()?;
+                (&last.name, &last.shown, last.shown.time())
+            }
+            Self::Unopened(_) => return None,
+        };
+        Some(ScriptFact {
+            name,
+            shown,
+            time,
+            activity: None,
+        })
+    }
+
+    pub(crate) fn step(&self) -> Option<SharedString> {
+        match self {
+            Self::Open(summary) => summary.step(),
+            Self::Waiting(_) => Some(QUEUED.into()),
+            Self::Unopened(_) | Self::Closed(_) => None,
+        }
+    }
+
     pub(crate) fn live(&self) -> Option<&Summary> {
         match self {
             Presence::Open(summary) | Presence::Waiting(Waits::ToLogIn(summary)) => Some(summary),
@@ -238,6 +272,10 @@ impl Presence {
         let stoppable = script.can_stop && !script.engaged;
         let shown = script.shown.as_ref().filter(|_| stoppable)?;
         Some(&shown.entry)
+    }
+
+    pub(crate) fn running_or_queued(&self) -> Option<&Path> {
+        self.running().or_else(|| self.queued())
     }
 
     pub(crate) fn has_work(&self) -> bool {
@@ -271,7 +309,8 @@ impl Presence {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum Standing {
     NeedsYou,
     Starting,
@@ -313,7 +352,55 @@ impl Presence {
     }
 }
 
+pub(crate) const QUEUED: &str = "Queued";
+pub(crate) const NOT_LOGGED_IN: &str = "Not logged in";
+
 impl Summary {
+    pub(crate) fn into_presence(self, queued_for_login: bool) -> Presence {
+        if queued_for_login && !self.asking() {
+            Presence::Waiting(Waits::ToLogIn(self))
+        } else {
+            Presence::Open(self)
+        }
+    }
+
+    pub(crate) fn script_fact(&self) -> Option<ScriptFact<'_>> {
+        let leading = self.leading_script();
+        Some(ScriptFact {
+            name: self.name.as_ref()?,
+            shown: self.script.shown.as_ref()?,
+            time: leading.and_then(ScriptSummary::time),
+            activity: self
+                .activity
+                .as_ref()
+                .filter(|_| leading.is_some_and(|script| script.phase == ScriptPhase::Running)),
+        })
+    }
+
+    pub(crate) fn step(&self) -> Option<SharedString> {
+        if let Some(script) = self.leading_script() {
+            return match script.phase {
+                ScriptPhase::Queued => Some(QUEUED.into()),
+                ScriptPhase::Held => Some("Waiting to restart".into()),
+                ScriptPhase::Stopping => Some("Stopping".into()),
+                ScriptPhase::Finished if self.login == Login::LoggedOut => {
+                    Some(NOT_LOGGED_IN.into())
+                }
+                _ => None,
+            };
+        }
+        match self.login {
+            Login::Loading(_) => Some("Loading".into()),
+            Login::LoggingIn { attempt, of } if attempt > 1 => {
+                Some(format!("Logging in, attempt {attempt} of {of}").into())
+            }
+            Login::LoggingIn { .. } | Login::Joining => Some("Logging in".into()),
+            Login::Reconnecting => Some("Lost connection, logging back in".into()),
+            Login::LoggedOut => Some(NOT_LOGGED_IN.into()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn asking(&self) -> bool {
         self.script
             .shown
@@ -324,6 +411,9 @@ impl Summary {
     pub(crate) fn leading_script(&self) -> Option<&ScriptSummary> {
         let script = self.script.shown.as_ref()?;
         let leads = match self.login {
+            Login::ChooseServer | Login::Disconnected(_) | Login::Failed(_) | Login::Broken(_) => {
+                false
+            }
             _ if self.asking() => true,
             Login::Online => true,
             Login::LoggedOut => matches!(
