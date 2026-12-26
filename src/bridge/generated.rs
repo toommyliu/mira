@@ -101,7 +101,6 @@ pub(crate) const EXPORTS: &[&str] = &[
     "player.getCell",
     "player.getCharId",
     "player.getClassName",
-    "player.getData",
     "player.getFaction",
     "player.getFactionRank",
     "player.getFactionRep",
@@ -109,6 +108,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "player.getGender",
     "player.getGold",
     "player.getHp",
+    "player.getIdentity",
     "player.getLevel",
     "player.getMap",
     "player.getMaxHp",
@@ -1089,12 +1089,6 @@ pub(crate) mod player {
         Ok(decode("player.getClassName", reply)?)
     }
 
-    pub(crate) fn get_data(loader: &impl Loader) -> Result<Value, BridgeError> {
-        let call_args = vec![];
-        let reply = loader.call("player.getData", call_args)?;
-        Ok(decode("player.getData", reply)?)
-    }
-
     pub(crate) fn get_faction(loader: &impl Loader, query: Value) -> Result<Value, BridgeError> {
         let call_args = vec![query];
         let reply = loader.call("player.getFaction", call_args)?;
@@ -1135,6 +1129,12 @@ pub(crate) mod player {
         let call_args = vec![];
         let reply = loader.call("player.getHp", call_args)?;
         Ok(decode("player.getHp", reply)?)
+    }
+
+    pub(crate) fn get_identity(loader: &impl Loader) -> Result<Value, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("player.getIdentity", call_args)?;
+        Ok(decode("player.getIdentity", reply)?)
     }
 
     pub(crate) fn get_level(loader: &impl Loader) -> Result<i32, BridgeError> {

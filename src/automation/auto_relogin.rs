@@ -370,8 +370,8 @@ pub(crate) mod tests {
                     "flash.getGameObject" if args == [text("objServerInfo.sName")] => text(
                         &serde_json::to_string(game.server.as_deref().unwrap_or("Twilly")).unwrap(),
                     ),
-                    "player.getData" if game.nameless => Value::Null,
-                    "player.getData" => object(&[("strUsername", "player1")]),
+                    "player.getIdentity" if game.nameless => Value::Null,
+                    "player.getIdentity" => object(&[("strUsername", "player1")]),
                     "auth.login" => {
                         game.logins.push(start.elapsed());
                         if game.failing_logins > 0 {
@@ -1874,7 +1874,7 @@ pub(crate) mod tests {
         let relogin =
             tokio::task::spawn_local(controller.run(FakeLoader::new(move |callback, args| {
                 match callback {
-                    "player.getData" => Ok(crate::domain::testing::value(
+                    "player.getIdentity" => Ok(crate::domain::testing::value(
                         serde_json::json!({"strUsername":"Follower"}),
                     )),
                     _ => loader.call(callback, args.to_vec()),
