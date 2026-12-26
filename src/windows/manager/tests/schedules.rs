@@ -75,8 +75,11 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     let handle = cx.add_window(|window, cx| {
         window.activate_window();
         let mut manager = Manager::new(cx);
-        manager.dotnet =
-            crate::windows::dotnet::Notice::watch(window, cx, |manager| &mut manager.dotnet);
+        manager.dotnet = Some(crate::windows::dotnet::Notice::watch(
+            window,
+            cx,
+            |manager| &mut manager.dotnet,
+        ));
         manager
     });
     let manager = cx.update(|cx| handle.entity(cx).unwrap());

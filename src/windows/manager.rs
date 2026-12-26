@@ -103,8 +103,9 @@ pub(crate) fn open(cx: &mut App) -> Task<Option<WindowHandle<Manager>>> {
             crate::settings::follow_system(window);
             cx.new(|cx| {
                 let mut manager = Manager::new(cx);
-                manager.dotnet =
-                    super::dotnet::Notice::watch(window, cx, |manager| &mut manager.dotnet);
+                manager.dotnet = Some(super::dotnet::Notice::watch(window, cx, |manager| {
+                    &mut manager.dotnet
+                }));
                 cx.observe_window_activation(window, |_, window, cx| {
                     if window.is_window_active() {
                         cx.spawn(async |_, cx| {
@@ -1228,7 +1229,8 @@ impl Manager {
         step: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let alerted = self.dotnet.is_some() && !matches!(error, RuntimeFailure::Runner(_));
+        let alerted = super::dotnet::Setup::current(cx).is_some()
+            && !matches!(error, RuntimeFailure::Runner(_));
         let failed = crate::packages::dotnet::progress().is_some_and(|progress| {
             matches!(
                 *progress.borrow(),

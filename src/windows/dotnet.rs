@@ -16,7 +16,7 @@ use mira_ui::{
 };
 use tokio::sync::watch;
 
-use super::notices::Notices;
+use super::{launch_notice::LaunchNotice, notices::Notices};
 use crate::packages::dotnet::{self, RuntimeState};
 
 const CHECK_DELAY: Duration = Duration::from_millis(150);
@@ -204,7 +204,10 @@ impl Render for Setup {
 
 pub(super) struct Notice {
     notices: Notices,
-    shown: Option<ToastId>,
+    setup: Option<ToastId>,
+    launch: Option<ToastId>,
+    _closed: Option<gpui::Subscription>,
+    _setup_changes: Option<gpui::Subscription>,
     _subscriptions: [gpui::Subscription; 2],
 }
 
@@ -224,7 +227,7 @@ impl Notice {
         window: &mut Window,
         cx: &mut Context<T>,
         slot: fn(&mut T) -> &mut Option<Self>,
-    ) -> Option<Self> {
+    ) -> Self {
         Self::watch_in(Notices::default(), window, cx, slot)
     }
 
@@ -233,58 +236,81 @@ impl Notice {
         window: &mut Window,
         cx: &mut Context<T>,
         slot: fn(&mut T) -> &mut Option<Self>,
-    ) -> Option<Self> {
-        let setup = Setup::current(cx)?;
-        let host = cx.weak_entity();
-        let changes = window.observe(&setup, cx, move |setup, window, cx| {
-            let _ = host.update(cx, |host, cx| {
-                if let Some(notice) = slot(host) {
-                    notice.refresh(&setup, window, cx);
-                }
-            });
-        });
-        let activation = cx.observe_window_activation(window, {
-            let setup = setup.clone();
-            move |host, window, cx| {
-                if let Some(notice) = slot(host) {
-                    notice.refresh(&setup, window, cx);
-                }
+    ) -> Self {
+        let refresh = move |host: &mut T, window: &mut Window, cx: &mut Context<T>| {
+            if let Some(notice) = slot(host) {
+                notice.refresh(window, cx, slot);
             }
-        });
+        };
+        let host = cx.weak_entity();
         let mut notice = Self {
             notices,
-            shown: None,
-            _subscriptions: [changes, activation],
+            setup: None,
+            launch: None,
+            _closed: None,
+            _setup_changes: Setup::current(cx).map(|setup| {
+                window.observe(&setup, cx, move |_, window, cx| {
+                    let _ = host.update(cx, |host, cx| refresh(host, window, cx));
+                })
+            }),
+            _subscriptions: [
+                cx.observe_global_in::<LaunchNotice>(window, refresh),
+                cx.observe_window_activation(window, refresh),
+            ],
         };
-        notice.refresh(&setup, window, cx);
-        Some(notice)
+        notice.refresh(window, cx, slot);
+        notice
     }
 
     fn refresh<T: 'static>(
         &mut self,
-        setup: &Entity<Setup>,
         window: &mut Window,
         cx: &mut Context<T>,
+        slot: fn(&mut T) -> &mut Option<Self>,
     ) {
-        if window.is_window_active()
-            && let Some(toast) = Setup::toast(setup, cx)
-        {
-            if self.shown.is_none() {
-                cx.notify();
-            }
-            self.shown = Some(self.notices.show(self.shown, toast, window, cx));
-        } else if let Some(id) = self.shown.take() {
-            self.notices.close(id, window, cx);
-            cx.notify();
+        let active = window.is_window_active();
+        let setup = Setup::current(cx).filter(|_| active);
+        let setup = setup.and_then(|setup| Setup::toast(&setup, cx));
+        let launch = LaunchNotice::toast(cx).filter(|_| active);
+        if self.notices.stack().is_none() && setup.is_none() && launch.is_none() {
+            return;
         }
+        self.setup = match (setup, self.setup) {
+            (Some(toast), shown) => Some(self.notices.show(shown, toast, window, cx)),
+            (None, Some(id)) => {
+                self.notices.close(id, window, cx);
+                None
+            }
+            (None, None) => None,
+        };
+        self.launch = match (launch, self.launch) {
+            (Some(toast), None) => Some(self.notices.show(None, toast, window, cx)),
+            (None, Some(id)) => {
+                self.notices.close(id, window, cx);
+                None
+            }
+            (_, shown) => shown,
+        };
+        if self._closed.is_none()
+            && let Some(stack) = self.notices.stack()
+        {
+            self._closed = Some(cx.observe(stack, move |host, stack, cx| {
+                if let Some(notice) = slot(host)
+                    && notice.launch.is_some_and(|id| !stack.read(cx).shows(id))
+                {
+                    notice.launch = None;
+                    LaunchNotice::dismiss(cx);
+                }
+            }));
+        }
+        cx.notify();
     }
 
     pub(super) fn layer(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-        if self.shown.is_some() && window.is_window_active() {
-            self.notices.layer(window, cx)
-        } else {
-            None
-        }
+        window
+            .is_window_active()
+            .then(|| self.notices.layer(window, cx))
+            .flatten()
     }
 }
 
@@ -298,40 +324,140 @@ pub(super) fn test_runtime(initial: RuntimeState, cx: &mut App) -> watch::Sender
 
 #[cfg(test)]
 mod tests {
-    use gpui::VisualContext as _;
+    use std::collections::HashSet;
+
+    use gpui::{TestAppContext, VisualContext as _, VisualTestContext};
 
     use super::*;
+    use crate::tabs::queue::QueuedJobId;
+
+    struct Host(Option<Notice>);
+
+    impl Host {
+        fn open(window: &mut Window, cx: &mut Context<Self>) -> Self {
+            window.activate_window();
+            Self(Some(Notice::watch(window, cx, |host| &mut host.0)))
+        }
+    }
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .children(self.0.as_ref().and_then(|notice| notice.layer(window, cx)))
+        }
+    }
+
+    fn screen(cx: &mut VisualTestContext) -> String {
+        cx.run_until_parked();
+        cx.update(|window, _| window.debug_a11y_tree_json())
+            .unwrap()
+    }
+
+    fn host(cx: &mut TestAppContext) -> VisualTestContext {
+        let (_, window) = cx.add_window_view(Host::open);
+        window.simulate_accessibility_activation();
+        window.clone()
+    }
+
+    fn restarting(accounts: usize, skipped: Option<&str>, cx: &mut App) {
+        let jobs = (0..accounts).map(|_| QueuedJobId::next());
+        let jobs: HashSet<_> = jobs.collect();
+        LaunchNotice::restarting(accounts, jobs, skipped.map(str::to_owned), cx);
+    }
+
+    #[gpui::test]
+    fn the_launch_notice_shows_once_in_the_active_window_without_a_dotnet_setup(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_reduce_motion(true);
+            restarting(2, Some("1 account is no longer saved."), cx);
+        });
+        let mut first = host(cx);
+        let shown = screen(&mut first);
+        assert!(shown.contains("Restarting scripts on 2 accounts"));
+        assert!(shown.contains("1 account is no longer saved.") && shown.contains("Stop"));
+        let mut second = host(cx);
+        assert!(screen(&mut second).contains("Restarting scripts"));
+        assert!(!screen(&mut first).contains("Restarting scripts"));
+        second.executor().advance_clock(Duration::from_secs(60));
+        assert!(screen(&mut second).contains("Restarting scripts"));
+
+        second.simulate_keystrokes("f6 escape");
+        assert!(!screen(&mut second).contains("Restarting scripts"));
+        first.update(|window, _| window.activate_window());
+        assert!(!screen(&mut first).contains("Restarting scripts"));
+    }
+
+    #[gpui::test]
+    fn the_launch_notice_stacks_with_dotnet_progress(cx: &mut TestAppContext) {
+        let progress = cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_reduce_motion(true);
+            restarting(1, None, cx);
+            test_runtime(RuntimeState::Verifying, cx)
+        });
+        let mut window = host(cx);
+        let shown = screen(&mut window);
+        assert!(shown.contains("Restarting scripts on 1 account"));
+        assert!(shown.contains("Verifying .NET"));
+        progress.send_replace(RuntimeState::Ready);
+        let shown = screen(&mut window);
+        assert!(shown.contains("Restarting scripts on 1 account"));
+        assert!(!shown.contains("Verifying .NET"));
+    }
+
+    #[gpui::test]
+    fn a_notice_with_nothing_to_stop_leaves_by_itself(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_reduce_motion(true);
+            restarting(0, Some("1 account is no longer saved."), cx);
+        });
+        let mut first = host(cx);
+        let shown = screen(&mut first);
+        assert!(shown.contains("No scripts restarted") && !shown.contains("Stop"));
+        first.executor().advance_clock(Duration::from_secs(10));
+        assert!(!screen(&mut first).contains("No scripts restarted"));
+        let mut second = host(cx);
+        assert!(!screen(&mut second).contains("No scripts restarted"));
+    }
+
+    #[gpui::test]
+    fn dotnet_progress_does_not_keep_a_notice_with_nothing_to_stop(cx: &mut TestAppContext) {
+        let progress = cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_reduce_motion(true);
+            restarting(0, Some("1 account is no longer saved."), cx);
+            test_runtime(RuntimeState::Idle, cx)
+        });
+        let mut window = host(cx);
+        assert!(screen(&mut window).contains("No scripts restarted"));
+        for second in 1..=6 {
+            window.executor().advance_clock(Duration::from_secs(1));
+            progress.send_replace(RuntimeState::Downloading {
+                received: second,
+                total: 10,
+            });
+            let shown = screen(&mut window);
+            assert!(shown.contains(&format!("{second}0%")), "{shown}");
+            assert_eq!(shown.contains("No scripts restarted"), second < 5);
+        }
+    }
 
     #[gpui::test]
     fn dotnet_notices_follow_the_active_window_and_skip_cached_setup(
         cx: &mut gpui::TestAppContext,
     ) {
-        struct Host(Option<Notice>);
-
-        impl Render for Host {
-            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .size_full()
-                    .children(self.0.as_ref().and_then(|notice| notice.layer(window, cx)))
-            }
-        }
-
         let progress = cx.update(|cx| {
             mira_ui::init(cx);
             cx.set_reduce_motion(true);
             test_runtime(RuntimeState::Idle, cx)
         });
-        let open = |window: &mut Window, cx: &mut Context<Host>| {
-            window.activate_window();
-            Host(Notice::watch(window, cx, |host| &mut host.0))
-        };
-        let (_, first) = cx.add_window_view(open);
+        let (_, first) = cx.add_window_view(Host::open);
         first.simulate_accessibility_activation();
-        let screen = |cx: &mut gpui::VisualTestContext| {
-            cx.run_until_parked();
-            cx.update(|window, _| window.debug_a11y_tree_json())
-                .unwrap()
-        };
         progress.send_replace(RuntimeState::Checking);
         assert!(!screen(first).contains(".NET"));
         progress.send_replace(RuntimeState::Ready);
@@ -350,7 +476,7 @@ mod tests {
         progress.send_replace(RuntimeState::Failed("Offline".into()));
         assert!(screen(first).contains("Retry"));
         let mut first = gpui::VisualTestContext::from_window(first.window_handle(), first);
-        let (_, second) = cx.add_window_view(open);
+        let (_, second) = cx.add_window_view(Host::open);
         second.simulate_accessibility_activation();
         assert!(screen(second).contains("Retry"));
         assert!(!screen(&mut first).contains("Retry"));

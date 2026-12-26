@@ -311,12 +311,16 @@ impl Toaster {
         })
     }
 
+    pub fn shows(&self, id: ToastId) -> bool {
+        self.present().any(|shown| shown.id == id.0)
+    }
+
     pub fn close(stack: &Entity<Self>, id: ToastId, window: &mut Window, cx: &mut App) {
         stack.update(cx, |toasts, cx| toasts.close_card(id.0, window, cx));
     }
 
     pub fn replace(stack: &Entity<Self>, id: ToastId, toast: Toast, cx: &mut App) -> ToastId {
-        if !stack.read(cx).present().any(|shown| shown.id == id.0) {
+        if !stack.read(cx).shows(id) {
             return Self::push(stack, toast, cx);
         }
         stack.update(cx, |toasts, cx| {

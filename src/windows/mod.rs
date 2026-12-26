@@ -13,6 +13,7 @@ mod game_bar;
 mod input;
 mod inputs_dialog;
 mod inputs_form;
+mod launch_notice;
 mod loader_grabber;
 mod log_page;
 mod manager;
@@ -108,6 +109,7 @@ pub(crate) use client::{
 };
 #[cfg(test)]
 pub(crate) use game_bar::OpenBank;
+pub(crate) use launch_notice::LaunchNotice;
 pub(crate) use manager::{OpenManager, open as open_manager};
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,

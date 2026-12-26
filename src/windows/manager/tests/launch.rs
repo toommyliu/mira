@@ -1256,8 +1256,11 @@ fn a_dotnet_failure_of_a_later_step_is_named_beside_the_dotnet_notice() {
         crate::windows::dotnet::init(cx);
         cx.set_reduce_motion(true);
         manager.update(cx, |manager, cx| {
-            manager.dotnet =
-                crate::windows::dotnet::Notice::watch(window, cx, |manager| &mut manager.dotnet);
+            manager.dotnet = Some(crate::windows::dotnet::Notice::watch(
+                window,
+                cx,
+                |manager| &mut manager.dotnet,
+            ));
             assert!(manager.dotnet.is_some());
         });
         id_of("Warlord farm", cx)

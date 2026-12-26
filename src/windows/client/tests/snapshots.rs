@@ -36,6 +36,30 @@ fn snapshot_dotnet_download() {
 }
 
 #[test]
+fn snapshot_restarting_scripts() {
+    use crate::{
+        tabs::queue::QueuedJobId,
+        windows::{LaunchNotice, dotnet::Notice},
+    };
+    let folder = crate::test_support::scratch("client-restarting");
+    mira_ui::snapshot_with(
+        "client-restarting",
+        size(px(920.), px(566.)),
+        |window, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            let skipped = "A scheduled run took priority on 1 account.".to_owned();
+            LaunchNotice::restarting(3, [QueuedJobId::next()].into(), Some(skipped), cx);
+            let client = Client::empty_for_tests(&folder, cx);
+            client.update(cx, |client, cx| {
+                client.watch_notices(window, cx);
+            });
+            client
+        },
+        Notice::measure,
+    );
+}
+
+#[test]
 fn snapshot_hotkey_status() {
     let folder = std::env::temp_dir().join("mira-hotkey-status-snapshot");
     std::fs::create_dir_all(&folder).unwrap();

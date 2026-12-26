@@ -643,9 +643,12 @@ impl Client {
     }
 
     fn watch_notices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dotnet = super::dotnet::Notice::watch_in(self.notices.clone(), window, cx, |client| {
-            &mut client.dotnet
-        });
+        self.dotnet = Some(super::dotnet::Notice::watch_in(
+            self.notices.clone(),
+            window,
+            cx,
+            |client| &mut client.dotnet,
+        ));
         cx.observe_global_in::<settings::save::SaveProblemsChanged>(window, Self::save_changed)
             .detach();
         self.save_changed(window, cx);

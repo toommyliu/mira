@@ -24,6 +24,10 @@ impl Notices {
         }
     }
 
+    pub(super) fn stack(&self) -> Option<&Entity<Toaster>> {
+        self.0.get()
+    }
+
     pub(super) fn close(&self, id: ToastId, window: &mut Window, cx: &mut App) {
         if let Some(stack) = self.0.get() {
             Toaster::close(stack, id, window, cx);
