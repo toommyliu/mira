@@ -5,7 +5,8 @@ use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyBinding, Keystroke, Menu, MenuItem,
     ParentElement as _, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, actions, div, point, prelude::FluentBuilder as _, px, size,
+    Styled as _, Subscription, Window, actions, div, linear_color_stop, linear_gradient, point,
+    prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
     ActiveTheme as _, ColorToken, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
@@ -24,7 +25,6 @@ mod previews;
 
 use super::{
     CloseSession, bar_title, drag_area,
-    form::scroll_fade,
     shortcuts::Category,
     single_window::{self, Spec},
     window_bar,
@@ -1517,7 +1517,22 @@ impl Render for SettingsWindow {
                                         .children(groups),
                                 )
                                 .when(scroll.offset().y < px(0.0), |pane| {
-                                    pane.child(scroll_fade(theme))
+                                    pane.child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .left_0()
+                                            .right_0()
+                                            .h(layout.space(6.0))
+                                            .bg(linear_gradient(
+                                                180.0,
+                                                linear_color_stop(theme.background, 0.0),
+                                                linear_color_stop(
+                                                    theme.background.opacity(0.0),
+                                                    1.0,
+                                                ),
+                                            )),
+                                    )
                                 })
                                 .child(Scrollbar::new("settings-scrollbar", scroll.clone())),
                         ),
