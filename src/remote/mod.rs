@@ -526,11 +526,16 @@ fn invite_on(origin: SharedString, issued: u64, cx: &App) -> Option<Invite> {
     // The executor clock stops while the Mac sleeps. Re-arm the timer for
     // the time left on the link when the Mac wakes.
     let schedule = move |cx: &App| {
-        let left = (issued + devices::GRANT_LIFETIME).saturating_sub(now());
-        let delay = Duration::from_secs(left)
-            .min(expires.saturating_duration_since(cx.background_executor().now()));
         cx.spawn(async move |cx| {
-            cx.background_executor().timer(delay).await;
+            loop {
+                let left = (issued + devices::GRANT_LIFETIME).saturating_sub(now());
+                let delay = Duration::from_secs(left)
+                    .min(expires.saturating_duration_since(cx.background_executor().now()));
+                if delay.is_zero() {
+                    break;
+                }
+                cx.background_executor().timer(delay).await;
+            }
             cx.update(changed);
         })
     };
@@ -781,10 +786,10 @@ mod tests {
             "the grant expired while the executor clock stood still"
         );
 
-        cx.update(|cx| invite(cx)).unwrap();
+        let _replaced = cx.update(|cx| invite(cx)).unwrap();
         cx.executor().advance_clock(minutes(4));
         let link = cx.update(|cx| invite(cx)).unwrap();
-        let shown = Rc::new(Cell::new(true));
+        let shown = Rc::new(Cell::new(false));
         let _settings = cx.update(|cx| {
             let shown = shown.clone();
             cx.observe_global::<RemoteService>(move |cx| shown.set(waiting(&link, cx)))
