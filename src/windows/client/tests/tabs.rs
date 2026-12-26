@@ -582,7 +582,7 @@ fn a_status_fits_its_text_replaces_the_last_one_and_clears_itself() {
     assert!(long > short);
     let off = cx.update(|window, cx| {
         crate::windows::text_width(
-            &"Skip cutscenes: Off".into(),
+            "Skip cutscenes: Off",
             cx.theme().typography.body,
             gpui::FontWeight::MEDIUM,
             window,

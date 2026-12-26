@@ -1,7 +1,7 @@
 use crate::Theme;
 use gpui::{
-    App, Bounds, Canvas, Div, FontWeight, IntoElement, ParentElement as _, Pixels, Styled, Window,
-    canvas, div, px,
+    App, Bounds, Canvas, Div, Font, FontWeight, Hsla, IntoElement, ParentElement as _, Pixels,
+    Styled, TextRun, Window, canvas, div, px,
 };
 
 pub fn h_flex() -> Div {
@@ -53,6 +53,30 @@ pub trait StyledExt: Styled + Sized {
 }
 
 impl<T: Styled> StyledExt for T {}
+
+pub fn text_width(
+    text: &str,
+    size: Pixels,
+    weight: FontWeight,
+    window: &Window,
+    theme: &Theme,
+) -> Pixels {
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            weight,
+            ..gpui::font(theme.font_family.clone())
+        },
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .layout_line(text, size, &[run], None)
+        .width
+}
 
 impl Theme {
     pub fn toolbar(&self) -> Div {

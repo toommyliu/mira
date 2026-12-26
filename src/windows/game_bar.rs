@@ -940,9 +940,9 @@ struct Bar {
 }
 
 pub(super) fn min_width(window: &Window, theme: &Theme) -> Pixels {
-    let labels = "WindowsOptionsAuto reloginOffAuto attackOffStoppingJumpBank".into();
+    let labels = "WindowsOptionsAuto reloginOffAuto attackOffStoppingJumpBank";
     let size = theme.typography.body;
-    px(204.0) + super::text_width(&labels, size, FontWeight::MEDIUM, window, theme).ceil()
+    px(204.0) + super::text_width(labels, size, FontWeight::MEDIUM, window, theme).ceil()
 }
 
 pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl IntoElement {
