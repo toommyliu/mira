@@ -284,9 +284,6 @@ impl Manager {
                 .opacity(updates::arrival(window, cx))
         });
         let toggle = bar_icon_button("sidebar-toggle", glyph, label)
-            .when(update.is_some(), |toggle| {
-                toggle.tooltip("Show sidebar · an update is available")
-            })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)));
         h_flex()
             .absolute()
