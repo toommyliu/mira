@@ -954,7 +954,7 @@ mod tests {
                         panic!("{args:?}")
                     };
                     LAIR.into_iter()
-                        .find(|(id, name, cell, ..)| {
+                        .filter(|(id, name, cell, ..)| {
                             (!here || *cell == scene.cell)
                                 && match selector.get("name") {
                                     Some(Value::String(wanted)) => {
@@ -963,6 +963,7 @@ mod tests {
                                     _ => selector.get("monsterMapId") == Some(&Value::Number(*id)),
                                 }
                         })
+                        .min_by_key(|(_, _, cell, ..)| *cell != scene.cell)
                         .map_or(Value::Null, |(id, name, cell, state, available)| {
                             monster_row(id, name, cell, state, available)
                         })
@@ -1120,6 +1121,14 @@ mod tests {
             assert_eq!(monster(&loader, &query).unwrap().is_some(), id == 1.0);
             assert_eq!(monster_available(&loader, &query).unwrap(), id == 1.0);
         }
+    }
+
+    #[test]
+    fn wildcard_prefers_a_local_monster_over_an_earlier_match() {
+        let (loader, _) = scene(quiet("r3"), Rc::default(), Vec::new());
+        let nearest = monster(&loader, &MonsterQuery::Name("*".into())).unwrap();
+        assert_eq!(nearest.map(|monster| monster.mon_map_id), Some(MonMapId(3)));
+        assert_eq!(loader.calls(), ["world.findMonster"]);
     }
 
     #[test]
