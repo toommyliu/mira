@@ -34,7 +34,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 pub(super) struct ScriptDialogs {
     queue: Entity<DialogQueue>,
-    last: Option<Arc<ActiveDialog>>,
+    active: Option<Arc<ActiveDialog>>,
     prompt: Option<Entity<Input>>,
     focus: FocusHandle,
     focused: Option<DialogId>,
@@ -81,7 +81,9 @@ impl Content {
             accept,
         };
         let (message, title, responses) = match request {
-            DialogRequest::Alert { message, title } => (message, title, answer(None, "OK".into())),
+            DialogRequest::Alert { message, title } => {
+                (message, title, answer(None, "Continue".into()))
+            }
             DialogRequest::Confirm {
                 message,
                 title,
@@ -93,7 +95,7 @@ impl Content {
                 answer(Some(label(cancel, "Cancel")), label(confirm, "Confirm")),
             ),
             DialogRequest::Prompt { message, title, .. } => {
-                (message, title, answer(Some("Cancel".into()), "OK".into()))
+                (message, title, answer(Some("Cancel".into()), "Send".into()))
             }
             DialogRequest::Choose {
                 message,
@@ -152,8 +154,10 @@ impl ScriptDialogs {
         let changes = cx.subscribe(&queue, |this, queue, _: &DialogQueueChanged, cx| {
             if let Some(active) = queue.read(cx).active() {
                 this.prepare(&active.request, cx);
-                this.last = Some(active);
+                this.active = Some(active);
             } else {
+                this.active = None;
+                this.prompt = None;
                 this.armed = true;
                 this.focused = None;
             }
@@ -161,7 +165,7 @@ impl ScriptDialogs {
         });
         Self {
             queue,
-            last: None,
+            active: None,
             prompt: None,
             focus: cx.focus_handle().tab_stop(true),
             focused: None,
@@ -175,7 +179,7 @@ impl ScriptDialogs {
     }
 
     pub(super) fn room(&self) -> Size<Pixels> {
-        let choices = match self.last.as_ref().map(|front| &front.request) {
+        let choices = match self.active.as_ref().map(|front| &front.request) {
             Some(DialogRequest::Choose { choices, .. }) => choices.len(),
             _ => 0,
         };
@@ -233,14 +237,20 @@ impl ScriptDialogs {
 
 impl Render for ScriptDialogs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dialog = |title| {
+            Dialog::new("script-dialog", self.active.is_some(), title)
+                .alert()
+                .width(WIDTH)
+                .when_some(self.over, Dialog::over)
+                .focus(self.dialog_focus.clone())
+        };
+        let Some(front) = &self.active else {
+            return dialog(SharedString::default()).into_any_element();
+        };
         let layout = cx.theme().layout;
         let typography = cx.theme().typography;
-        let Some(front) = &self.last else {
-            return div().into_any_element();
-        };
         let id = front.reply_id;
-        let waiting = self.queue.read(cx).waiting();
-        if waiting && self.focused != Some(id) {
+        if self.focused != Some(id) {
             self.focused = Some(id);
             self.scroll = ScrollHandle::new();
             window.defer(cx, |window, _| window.refresh());
@@ -383,13 +393,7 @@ impl Render for ScriptDialogs {
         };
         let this = cx.weak_entity();
         let dialog = actions.into_iter().fold(
-            Dialog::new("script-dialog", waiting, title)
-                .alert()
-                .width(WIDTH)
-                .when_some(self.over, Dialog::over)
-                .focus(self.dialog_focus.clone())
-                .body(body)
-                .footer_start_slot(stop),
+            dialog(title).body(body).footer_start_slot(stop),
             Dialog::action,
         );
         let dismiss = if matches!(request, DialogRequest::Alert { .. }) {
@@ -428,7 +432,10 @@ mod tests {
     use serde_json::{Value as Json, json};
 
     use super::*;
-    use crate::scripting::{CallId, Dialog as Asked, ToDialogs};
+    use crate::{
+        scripting::{CallId, Dialog as Asked, ToDialogs},
+        test_support::held,
+    };
 
     fn listening(
         asked: async_channel::Receiver<ToDialogs>,
@@ -514,18 +521,7 @@ mod tests {
 
     fn hold(cx: &mut VisualTestContext, key: &'static str) {
         cx.simulate_keystrokes(key);
-        for _ in 0..5 {
-            cx.simulate_event(KeyDownEvent {
-                keystroke: Keystroke::parse(key).unwrap(),
-                is_held: true,
-                prefer_character_input: false,
-            });
-            settle(cx);
-        }
-        cx.simulate_event(KeyUpEvent {
-            keystroke: Keystroke::parse(key).unwrap(),
-        });
-        settle(cx);
+        held(cx, key);
     }
 
     fn host_focused(cx: &mut VisualTestContext, host: &Entity<Host>) -> bool {
@@ -661,8 +657,8 @@ mod tests {
         cx.simulate_input("abc");
         press(cx, "escape");
         assert_eq!(kills(), Some(Json::Null));
-        let fading = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
-        assert!(fading.contains("abc"));
+        let closed = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(!closed.contains("abc"));
         let (_, next) = asks.open(prompt("Next?", Some("25")));
         settle(cx);
         press(cx, "enter");
@@ -743,21 +739,6 @@ mod tests {
         settle(cx);
         press(cx, "enter");
         assert_eq!(second(), Some(json!(true)));
-    }
-
-    fn held(cx: &mut VisualTestContext, key: &'static str) {
-        for _ in 0..3 {
-            cx.simulate_event(KeyDownEvent {
-                keystroke: Keystroke::parse(key).unwrap(),
-                is_held: true,
-                prefer_character_input: false,
-            });
-            settle(cx);
-        }
-        cx.simulate_event(KeyUpEvent {
-            keystroke: Keystroke::parse(key).unwrap(),
-        });
-        settle(cx);
     }
 
     #[gpui::test]

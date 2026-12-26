@@ -15,6 +15,7 @@ pub const LEAVE: Duration = Duration::from_millis(100);
 pub const TRAVEL: Duration = Duration::from_millis(150);
 pub const GLIDE: Duration = Duration::from_millis(400);
 pub const SETTLE: Duration = Duration::from_millis(200);
+pub const MORPH: Duration = Duration::from_millis(250);
 pub const PATIENCE: Duration = Duration::from_millis(300);
 pub const FOLLOW: Duration = Duration::from_millis(100);
 const SPIN: Duration = Duration::from_millis(1000);
@@ -36,6 +37,10 @@ pub fn ease(t: f32) -> f32 {
         t if t >= 1.0 => 1.0,
         t => cubic_bezier((0.25, 0.1), (0.25, 1.0), t),
     }
+}
+
+fn ease_in_out(t: f32) -> f32 {
+    cubic_bezier((0.4, 0.0), (0.2, 1.0), t)
 }
 
 fn cubic_bezier(p1: (f32, f32), p2: (f32, f32), x: f32) -> f32 {
@@ -134,22 +139,24 @@ pub fn settling(since: Instant, window: &mut Window, cx: &App) -> f32 {
     ease_out_quint(t)
 }
 
-struct Tween {
-    from: f32,
-    to: f32,
+pub trait Blend: Copy + PartialEq + 'static {
+    fn blend(self, to: Self, t: f32) -> Self;
+}
+
+impl Blend for f32 {
+    fn blend(self, to: Self, t: f32) -> Self {
+        self + (to - self) * t
+    }
+}
+
+struct Tween<V> {
+    from: V,
+    to: V,
     start: Instant,
 }
 
 pub fn travel(id: impl Into<ElementId>, target: f32, window: &mut Window, cx: &mut App) -> f32 {
-    tween(
-        id,
-        None,
-        target,
-        TRAVEL,
-        |t| cubic_bezier((0.4, 0.0), (0.2, 1.0), t),
-        window,
-        cx,
-    )
+    tween(id, None, target, TRAVEL, ease_in_out, window, cx)
 }
 
 pub fn travel_from(
@@ -159,15 +166,16 @@ pub fn travel_from(
     window: &mut Window,
     cx: &mut App,
 ) -> f32 {
-    tween(
-        id,
-        Some(from),
-        target,
-        TRAVEL,
-        |t| cubic_bezier((0.4, 0.0), (0.2, 1.0), t),
-        window,
-        cx,
-    )
+    tween(id, Some(from), target, TRAVEL, ease_in_out, window, cx)
+}
+
+pub fn morph<V: Blend>(
+    id: impl Into<ElementId>,
+    target: V,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<V> {
+    in_between(id, None, target, MORPH, ease_in_out, window, cx)
 }
 
 pub fn settle(id: impl Into<ElementId>, target: f32, window: &mut Window, cx: &mut App) -> f32 {
@@ -238,8 +246,24 @@ fn tween(
     window: &mut Window,
     cx: &mut App,
 ) -> f32 {
-    if cx.reduce_motion() {
+    let Some(value) = in_between(id, from, target, duration, ease, window, cx) else {
         return target;
+    };
+    window.request_animation_frame();
+    value
+}
+
+fn in_between<V: Blend>(
+    id: impl Into<ElementId>,
+    from: Option<V>,
+    target: V,
+    duration: Duration,
+    ease: fn(f32) -> f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<V> {
+    if cx.reduce_motion() {
+        return None;
     }
     let now = cx.background_executor().now();
     let state = window.use_keyed_state(id, cx, |_, _| Tween {
@@ -247,22 +271,18 @@ fn tween(
         to: target,
         start: if from.is_some() { now } else { now - duration },
     });
-    let (value, moving) = state.update(cx, |tween, _| {
-        let progress = |tween: &Tween| {
-            (now.duration_since(tween.start).as_secs_f32() / duration.as_secs_f32()).min(1.0)
+    state.update(cx, |tween, _| {
+        let value = |tween: &Tween<V>| {
+            let p = now.duration_since(tween.start).as_secs_f32() / duration.as_secs_f32();
+            (p < 1.0).then(|| tween.from.blend(tween.to, ease(p)))
         };
         if tween.to != target {
-            tween.from += (tween.to - tween.from) * ease(progress(tween));
+            tween.from = value(tween).unwrap_or(tween.to);
             tween.to = target;
             tween.start = now;
         }
-        let p = progress(tween);
-        (tween.from + (tween.to - tween.from) * ease(p), p < 1.0)
-    });
-    if moving {
-        window.request_animation_frame();
-    }
-    value
+        value(tween)
+    })
 }
 
 #[cfg(test)]

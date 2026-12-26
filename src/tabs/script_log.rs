@@ -251,7 +251,7 @@ pub(crate) fn duration(took: Duration) -> String {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Entries {
     items: VecDeque<LogEntry>,
     bytes: usize,
@@ -325,6 +325,15 @@ pub(crate) struct ScriptLog {
 }
 
 impl ScriptLog {
+    pub(crate) fn kept(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            cleared: self.cleared,
+            inbox: self.inbox.clone(),
+            _drain: Task::ready(()),
+        }
+    }
+
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let (wake, woken) = async_channel::bounded(1);
         let drain = cx.spawn(async move |this, cx| {

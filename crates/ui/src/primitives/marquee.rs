@@ -2,11 +2,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TextRun, Window, canvas, div,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TextRun, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
-use crate::motion::ease_out;
+use crate::{motion::ease_out, style::probe};
 
 pub const INTENT: Duration = Duration::from_millis(600);
 pub const REWIND: Duration = Duration::from_millis(250);
@@ -110,39 +110,32 @@ impl RenderOnce for Marquee {
                     cx.notify();
                 })
             })
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let style = window.text_style();
-                        let size = style.font_size.to_pixels(window.rem_size());
-                        let run = TextRun {
-                            len: measure.len(),
-                            font: style.font(),
-                            color: style.color,
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        let text = window
-                            .text_system()
-                            .shape_line(measure.clone(), size, &[run], None)
-                            .width;
-                        let room = bounds.size.width;
-                        let resized = measured.update(cx, |state, _| {
-                            let resized = state.room != room || state.text != text;
-                            state.room = room;
-                            state.text = text;
-                            resized
-                        });
-                        if resized {
-                            window.request_animation_frame();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(probe(move |bounds, window, cx| {
+                let style = window.text_style();
+                let size = style.font_size.to_pixels(window.rem_size());
+                let run = TextRun {
+                    len: measure.len(),
+                    font: style.font(),
+                    color: style.color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let text = window
+                    .text_system()
+                    .shape_line(measure.clone(), size, &[run], None)
+                    .width;
+                let room = bounds.size.width;
+                let resized = measured.update(cx, |state, _| {
+                    let resized = state.room != room || state.text != text;
+                    state.room = room;
+                    state.text = text;
+                    resized
+                });
+                if resized {
+                    window.request_animation_frame();
+                }
+            }))
             .child(
                 div()
                     .truncate()

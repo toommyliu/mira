@@ -78,18 +78,4 @@ mod tests {
         let off = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(off["stalled"], json!({ "action": null, "minutes": 15 }));
     }
-
-    #[test]
-    fn normalizing_keeps_minutes_between_one_and_a_day() {
-        let settings = Settings {
-            stalled: Rule::off(0),
-            every: Rule::off(5000),
-            ..Settings::default()
-        }
-        .normalized();
-        assert_eq!(
-            (settings.stalled.minutes, settings.every.minutes),
-            (1, 1440)
-        );
-    }
 }

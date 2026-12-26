@@ -77,6 +77,21 @@ impl ServerDirectory {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn sample_after_failure(list: Vec<net::Server>) -> Self {
+        Self {
+            status: ServerCheckStatus::Failed(Instant::now() - SERVERS_RECHECK_AFTER),
+            ..Self::with_fetch(Box::new(move |cx| {
+                let list = list.clone();
+                let executor = cx.background_executor().clone();
+                cx.background_spawn(async move {
+                    executor.timer(Duration::from_secs(1)).await;
+                    Ok(list)
+                })
+            }))
+        }
+    }
+
     pub(crate) fn servers(cx: &App) -> &[net::Server] {
         cx.try_global::<Self>()
             .map_or(&[], |directory| &directory.list)

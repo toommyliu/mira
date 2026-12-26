@@ -8,11 +8,10 @@ mod tabs;
 mod tailscale;
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     future::Future,
     io,
     net::{Ipv4Addr, TcpListener},
-    os::fd::AsRawFd as _,
     path::{Path, PathBuf},
     sync::Arc,
     thread,
@@ -26,12 +25,10 @@ use hyper::body::Bytes;
 use tokio::sync::{oneshot, watch};
 
 #[cfg(test)]
-pub(crate) use commands::{Sent, send};
+pub(crate) use commands::{Sent, send, start_setup, stop_setup};
 use devices::Devices;
 pub(crate) use devices::now;
 pub(crate) use devices::{Device, DeviceId};
-#[cfg(test)]
-pub(crate) use setups::{start_setup, stop_setup};
 #[cfg(test)]
 pub(crate) use tabs::sent;
 use tailscale::Problem;
@@ -40,7 +37,7 @@ use crate::{tabs::script_log, worker::AppIoRuntime};
 
 pub(crate) const PORT: u16 = 47613;
 pub(crate) const LOOPBACK: &str = "http://127.0.0.1:47613";
-const API: u32 = 4;
+const API: u32 = 5;
 const RETRY: Duration = Duration::from_secs(15);
 
 enum Request {
@@ -60,14 +57,16 @@ enum Request {
         reply: oneshot::Sender<Option<script_log::ScriptLogPage>>,
     },
     Command {
-        command: commands::Command,
-        reply: oneshot::Sender<Result<(), commands::Refusal>>,
+        command: Box<commands::Command>,
+        device: DeviceId,
+        reply: commands::Reply,
     },
     Scripts(oneshot::Sender<Bytes>),
-    Setup {
-        command: setups::Command,
-        reply: setups::Reply,
+    Inputs {
+        id: String,
+        reply: commands::Reply,
     },
+    Servers(oneshot::Sender<Bytes>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -194,23 +193,21 @@ fn open(data: &Path, busy: impl FnOnce()) -> io::Result<Devices> {
         .truncate(false)
         .write(true)
         .open(data.join("remote.lock"))?;
-    if !flock(&lock, libc::LOCK_NB)? {
-        busy();
-        flock(&lock, 0)?;
+    match retry_interrupted(|| lock.try_lock().map_err(io::Error::from)) {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            busy();
+            retry_interrupted(|| lock.lock())?;
+        }
+        result => result?,
     }
     Devices::load(data.join("remote-devices.json"), lock, now())
 }
 
-fn flock(lock: &File, mode: libc::c_int) -> io::Result<bool> {
+fn retry_interrupted(lock: impl Fn() -> io::Result<()>) -> io::Result<()> {
     loop {
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | mode) } == 0 {
-            return Ok(true);
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::EWOULDBLOCK) => return Ok(false),
-            Some(libc::EINTR) => {}
-            _ => return Err(error),
+        match lock() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
         }
     }
 }
@@ -222,7 +219,7 @@ pub(crate) fn sync(cx: &mut App) {
     if wanted {
         match &remote.owner {
             Owner::Idle => claim(cx),
-            Owner::Ready(_) if remote.running.is_none() => start(cx),
+            Owner::Ready(devices) if remote.running.is_none() => start(devices.clone(), cx),
             Owner::Ready(_) | Owner::Loading | Owner::Elsewhere | Owner::Broken(_) => {}
         }
     } else {
@@ -257,12 +254,8 @@ fn changed(cx: &mut App) {
     cx.update_global::<RemoteService, _>(|_, _| {});
 }
 
-fn start(cx: &mut App) {
+fn start(devices: Arc<Devices>, cx: &mut App) {
     let remote = cx.global_mut::<RemoteService>();
-    let Owner::Ready(devices) = &remote.owner else {
-        return;
-    };
-    let devices = devices.clone();
     let port = if cfg!(test) { 0 } else { PORT };
     let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
@@ -332,10 +325,6 @@ fn keep_serving(find: impl Fn() -> Option<tailscale::Cli> + Clone + Send + 'stat
     let remote = cx.global_mut::<RemoteService>();
     let io = remote.io.clone();
     let instance = remote.instance.clone();
-    let Some(running) = remote.running.as_mut() else {
-        return;
-    };
-    running.reach = Reach::Checking;
     let (stop, stopped) = watch::channel(());
     let task = cx.spawn(async move |cx| {
         loop {
@@ -345,6 +334,7 @@ fn keep_serving(find: impl Fn() -> Option<tailscale::Cli> + Clone + Send + 'stat
         }
     });
     if let Some(running) = cx.global_mut::<RemoteService>().running.as_mut() {
+        running.reach = Reach::Checking;
         running.connecting = Some((stop, task));
     }
 }
@@ -507,16 +497,15 @@ impl Invite {
 }
 
 pub(crate) fn invite(cx: &App) -> Option<Invite> {
-    let origin: SharedString = match &cx.try_global::<RemoteService>()?.running.as_ref()?.reach {
-        Reach::Connected(origin) => origin.clone(),
-        Reach::Off | Reach::Checking | Reach::Failed(_) => LOOPBACK.into(),
-    };
-    invite_on(origin, now(), cx)
-}
-
-pub(crate) fn invite_here(cx: &App) -> Option<Invite> {
     cx.try_global::<RemoteService>()?.running.as_ref()?;
     invite_on(LOOPBACK.into(), now(), cx)
+}
+
+pub(crate) fn invite_over_tailscale(cx: &App) -> Option<Invite> {
+    match reach(cx)? {
+        Reach::Connected(origin) => invite_on(origin, now(), cx),
+        Reach::Off | Reach::Checking | Reach::Failed(_) => None,
+    }
 }
 
 fn invite_on(origin: SharedString, issued: u64, cx: &App) -> Option<Invite> {
@@ -634,7 +623,7 @@ pub(crate) fn fake(
     if !cx.has_global::<crate::accounts::AccountsStore>() {
         crate::accounts::install_from(folder, cx);
     }
-    let lock = File::create(folder.join("remote.lock")).unwrap();
+    let lock = std::fs::File::create(folder.join("remote.lock")).unwrap();
     let devices = Arc::new(Devices::load(folder.join("remote-devices.json"), lock, now()).unwrap());
     for (label, origin, days) in paired {
         let used = now() - days * 24 * 60 * 60;
@@ -643,45 +632,25 @@ pub(crate) fn fake(
             .redeem(&grant, origin, (*label).to_owned(), used)
             .unwrap();
     }
-    let running = reach.map(|reach| {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let snapshots = watch::Sender::new(Bytes::new());
-        let (requests, _) = async_channel::unbounded();
-        let serve = watch::Sender::new(None);
-        Running {
-            watching: cx.new(|_| tabs::Watching::new(snapshots.clone())),
-            _server: server::spawn(
-                listener,
-                server::Shared {
-                    devices: devices.clone(),
-                    requests,
-                    snapshots: snapshots.subscribe(),
-                    serve: serve.subscribe(),
-                    instance: "test".into(),
-                },
-            )
-            .unwrap(),
-            serve,
-            reach,
-            route: None,
-            connecting: None,
-            catalog: None,
-            _requests: Task::ready(()),
-        }
-    });
     cx.set_global(RemoteService {
         io: Arc::default(),
-        wanted: running.is_some(),
-        owner: Owner::Ready(devices),
+        wanted: reach.is_some(),
+        owner: Owner::Ready(devices.clone()),
         data: folder.to_owned(),
         instance: "test".into(),
-        running,
+        running: None,
         confirmations: Default::default(),
         failure: None,
         saves: 0,
         unsaved: unsaved.map(|problem| problem.to_owned().into()),
     });
+    if let Some(reach) = reach {
+        start(devices, cx);
+        let running = cx.global_mut::<RemoteService>().running.as_mut().unwrap();
+        running.reach = reach;
+        // Cancel the receiver before server shutdown can wake it from outside the GPUI test thread.
+        running._requests = Task::ready(());
+    }
 }
 
 #[cfg(test)]
@@ -715,6 +684,22 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn opening_the_device_store_waits_for_the_previous_owner_and_keeps_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = Some(open(dir.path(), || panic!("no previous owner")).unwrap());
+        let next = open(dir.path(), || first = None).unwrap();
+        assert!(first.is_none());
+
+        let probe = std::fs::File::open(dir.path().join("remote.lock")).unwrap();
+        assert!(matches!(
+            probe.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(next);
+        probe.try_lock().unwrap();
+    }
+
     #[gpui::test]
     fn a_revocation_that_cannot_be_saved_says_so_until_it_is_saved(cx: &mut gpui::TestAppContext) {
         let folder = crate::test_support::scratch("remote-unsaved-revocation");
@@ -728,7 +713,7 @@ mod tests {
             .unwrap();
         };
         let saved = || {
-            let lock = File::open(folder.join("remote.lock")).unwrap();
+            let lock = std::fs::File::open(folder.join("remote.lock")).unwrap();
             Devices::load(folder.join("remote-devices.json"), lock, now())
                 .unwrap()
                 .list(now())
@@ -768,7 +753,7 @@ mod tests {
         let connected = || Reach::Connected(origin.into());
         cx.update(|cx| fake(&folder, &[], Some(connected()), None, cx));
 
-        let link = cx.update(|cx| invite(cx)).unwrap();
+        let link = cx.update(|cx| invite_over_tailscale(cx)).unwrap();
         assert!(cx.update(|cx| waiting(&link, cx)));
         cx.update(|cx| fail(Problem::Stopped(String::new()), cx));
         reach(connected(), cx);

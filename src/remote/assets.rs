@@ -57,12 +57,14 @@ impl Accepted {
 }
 
 pub(super) fn find(path: &str) -> Option<&'static Asset> {
-    let path = match path {
-        "/assets" => return None,
-        path if path.starts_with("/assets/") => path,
-        _ => "/index.html",
-    };
-    ASSETS.iter().find(|asset| asset.path == path)
+    if path == "/assets" {
+        return None;
+    }
+    let exact = ASSETS.iter().find(|asset| asset.path == path);
+    if path.starts_with("/assets/") {
+        return exact;
+    }
+    exact.or_else(|| ASSETS.iter().find(|asset| asset.path == "/index.html"))
 }
 
 impl Asset {
@@ -91,6 +93,20 @@ mod tests {
             .find(|asset| asset.path.ends_with(".js"))
             .unwrap();
         assert!(find(script.path).unwrap().immutable);
+    }
+
+    #[test]
+    fn root_files_serve_with_their_own_type() {
+        for (path, content_type) in [
+            ("/manifest.webmanifest", "application/manifest+json"),
+            ("/icon.svg", "image/svg+xml"),
+            ("/apple-touch-icon.png", "image/png"),
+        ] {
+            let asset = find(path).unwrap();
+            assert_eq!((asset.path, asset.content_type), (path, content_type));
+            assert!(!asset.immutable);
+        }
+        assert_eq!(find("/manifest").unwrap().path, "/index.html");
     }
 
     #[test]

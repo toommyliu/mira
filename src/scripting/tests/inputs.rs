@@ -147,7 +147,7 @@ fn unreadable_saved_inputs_only_stop_scripts_that_declare_inputs() {
     );
     assert_eq!(
         failure(&declared.outcome).0,
-        "hunt.ts didn't start: saved script inputs couldn't be read. Open Scripts to recover them."
+        "hunt.ts didn't start because Mira can't open your saved script inputs. Open Scripts to fix this."
     );
     let plain = run_with_inputs(
         &[(

@@ -80,14 +80,10 @@ pub(super) async fn serve(
                 Vec::new()
             }
         ),
-        Request::AreaId => reply!(serde_json::Number, {
-            let id = world::area_id(loader)?;
-            if id == 0.0 {
-                0.into()
-            } else {
-                serde_json::Number::from_f64(id).unwrap_or_else(|| 0.into())
-            }
-        }),
+        Request::AreaId => reply!(
+            serde_json::Number,
+            serde_json::Number::from_f64(world::area_id(loader)?).unwrap_or_else(|| 0.into())
+        ),
         Request::RoomNumber => reply!(Option<u32>, world::room_number(loader)?),
         Request::Monsters { cell } => reply!(
             Vec<world::Monster>,
@@ -138,7 +134,7 @@ mod tests {
         let events = Events::default();
         let frogzard = || MonsterQuery::Name("Frogzard".into());
         for (request, expected) in [
-            (Request::AreaId, json!(0)),
+            (Request::AreaId, json!(0.0)),
             (Request::RoomNumber, json!(null)),
             (Request::Cells, json!([])),
             (Request::CellPads, json!([])),

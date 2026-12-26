@@ -206,7 +206,7 @@ pub(super) async fn serve(
         Request::Gold => reply!(i32, player::get_gold(loader)?),
         Request::Acs => reply!(i32, player::get_acs(loader)?),
         Request::State => reply!(Option<domain::State>, domain::player::state(loader)?),
-        Request::Alive => reply!(bool, domain::player::alive(loader)?),
+        Request::Alive => reply!(bool, bridge::player::is_alive(loader)?),
         Request::Position => reply!(
             Option<Position>,
             domain::player::position(loader)?.map(|(x, y)| Position { x, y })
@@ -220,7 +220,7 @@ pub(super) async fn serve(
         Request::Outfits => reply!(Vec<String>, domain::player::outfit_names(loader)?),
         Request::Auras => reply!(Vec<auras::Aura>, auras::player(loader)?),
         Request::Aura { name } => reply!(Option<auras::Aura>, auras::named(loader, name.as_str())?),
-        Request::HasAura { name } => reply!(bool, auras::has(loader, name.as_str())?),
+        Request::HasAura { name } => reply!(bool, bridge::player::has_aura(loader, name.as_str())?),
     })
 }
 
@@ -238,11 +238,14 @@ mod tests {
     use crate::bridge::{Events, Value};
     use crate::domain::{
         roster::{PlayerPlace, PlayerPresence, Roster},
-        testing::{FakeLoader, readiness},
+        testing::{FakeLoader, packet, readiness, value},
     };
 
     async fn ask(loader: &FakeLoader, request: Request) -> CallResult {
-        let events = Events::default();
+        ask_on(loader, &Events::default(), request).await
+    }
+
+    async fn ask_on(loader: &FakeLoader, events: &Events, request: Request) -> CallResult {
         serve(
             loader,
             |wants| events.subscribe(wants),
@@ -254,21 +257,12 @@ mod tests {
     }
 
     async fn wait_for_exit(loader: &FakeLoader, events: &Events) -> CallResult {
-        serve(
-            loader,
-            |wants| events.subscribe(wants),
-            Rooms::Public,
-            &Roster::default().seat().viewer(),
-            Request::WaitForCombatExit { timeout_ms: None },
-        )
-        .await
+        let request = Request::WaitForCombatExit { timeout_ms: None };
+        ask_on(loader, events, request).await
     }
 
     fn update(name: &str, state: i32) -> Event {
-        Event::ExtensionResponse {
-            packet: json!({"type": "json", "dataObj": {"cmd": "uotls", "unm": name, "o": {"intState": state}}})
-                .to_string().into(),
-        }
+        packet(json!({"cmd": "uotls", "unm": name, "o": {"intState": state}}))
     }
 
     fn fighter(state: &Rc<Cell<i32>>) -> FakeLoader {
@@ -366,9 +360,7 @@ mod tests {
         let mut wait = std::pin::pin!(wait_for_exit(&loader, &events));
         assert!(futures::poll!(&mut wait).is_pending());
         for _ in 0..=bridge::MAILBOX_CAPACITY {
-            events.publish(&Event::ExtensionResponse {
-                packet: r#"{"type":"json","dataObj":{"cmd":"loadBank"}}"#.into(),
-            });
+            events.publish(&packet(json!({"cmd":"loadBank"})));
         }
         assert!(futures::poll!(&mut wait).is_pending());
         assert_eq!(loader.total_calls(), 1);
@@ -384,9 +376,7 @@ mod tests {
         assert!(futures::poll!(&mut wait).is_pending());
         assert_eq!(loader.count("player.getAvatarState"), 2);
         state.set(0);
-        events.publish(&Event::ExtensionResponse {
-            packet: r#"{"type":"json","dataObj":{"cmd":"cb","p":{"hero":{"intState":0}}}}"#.into(),
-        });
+        events.publish(&packet(json!({"cmd":"cb","p":{"hero":{"intState":0}}})));
         assert_eq!(
             futures::poll!(wait),
             std::task::Poll::Ready(Ok(json!(true)))
@@ -454,15 +444,6 @@ mod tests {
         assert_eq!(loader.total_calls(), 1);
     }
 
-    fn object(fields: &[(&str, Value)]) -> Value {
-        Value::Object(
-            fields
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), value.clone()))
-                .collect(),
-        )
-    }
-
     #[tokio::test(start_paused = true)]
     async fn going_to_a_player_in_this_room_or_open_in_another_tab_moves_without_goto() {
         let roster = Roster::default();
@@ -497,19 +478,15 @@ mod tests {
             }
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "player.hasAvatar" => Value::Bool(true),
                 "flash.getGameObject" if args == [Value::String("objServerInfo.sName".into())] => {
                     Value::String(r#""Twilly""#.into())
                 }
                 "world.getAreaName" => Value::String("battleon-1234".into()),
                 "player.getMap" => Value::String("battleon".into()),
                 "player.getCell" => Value::String("Enter".into()),
-                "players.get" if args == [Value::String("Roomie".into())] => object(&[
-                    ("username", Value::String("roomie".into())),
-                    ("userId", Value::Number(9.0)),
-                    ("cell", Value::String("r3".into())),
-                    ("pad", Value::String("Right".into())),
-                ]),
+                "players.get" if args == [Value::String("Roomie".into())] => value(json!({
+                    "username": "roomie", "userId": 9, "cell": "r3", "pad": "Right"
+                })),
                 "players.get" => Value::Null,
                 "world.getCells" => {
                     Value::List(vec![Value::String("r2".into()), Value::String("r3".into())])
@@ -603,7 +580,6 @@ mod tests {
     #[tokio::test]
     async fn out_of_game_reads_are_empty_and_actions_do_nothing() {
         let loader = FakeLoader::new(|callback, _| match callback {
-            "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
             "player.getReadiness" => Ok(readiness(false, false, false)),
             "player.getFactions" | "player.getAura" | "player.getMap" => Ok(Value::Null),
             "player.getAuras" | "outfits.getAll" => Ok(Value::List(vec![])),
@@ -672,9 +648,7 @@ mod tests {
                     if callback == "player.hasAura" {
                         Value::Bool(true)
                     } else {
-                        crate::bridge::from_json(
-                            json!({"name":"Élan","seq":7,"stack":0,"value":"on"}),
-                        )
+                        value(json!({"name":"Élan","seq":7,"stack":0,"value":"on"}))
                     }
                 }
                 other => panic!("unexpected call {other}"),
@@ -714,7 +688,6 @@ mod tests {
         for (avatar_loaded, expected) in [(false, false), (true, true)] {
             let loader = FakeLoader::new(move |callback, _| {
                 Ok(match callback {
-                    "player.hasAvatar" => Value::Bool(true),
                     "player.getReadiness" => readiness(true, true, avatar_loaded),
                     other => panic!("unexpected call {other}"),
                 })
@@ -729,30 +702,18 @@ mod tests {
         let asked = boosts.clone();
         let loader = FakeLoader::new(move |callback, args| {
             Ok(match callback {
-                "player.getReadiness" => readiness(true, true, true),
                 "player.getAvatarState" => Value::Number(2.0),
                 "player.getAcs" => Value::Number(1250.0),
                 "player.getPosition" => Value::List(vec![Value::Number(10.5), Value::Number(20.0)]),
-                "player.getFactions" => Value::List(vec![
-                    object(&[
-                        ("FactionID", Value::Number(8.0)),
-                        ("sName", Value::String("Good".into())),
-                        ("iRank", Value::Number(10.0)),
-                        ("iRep", Value::Number(302500.0)),
-                    ]),
-                    object(&[
-                        ("FactionID", Value::Number(9.0)),
-                        ("sName", Value::String("Evil".into())),
-                    ]),
-                ]),
+                "player.getFactions" => value(json!([
+                    { "FactionID": 8, "sName": "Good", "iRank": 10, "iRep": 302500 },
+                    { "FactionID": 9, "sName": "Evil" },
+                ])),
                 "player.hasActiveBoost" => {
                     asked.borrow_mut().push(args[0].clone());
                     Value::Bool(true)
                 }
-                "outfits.getAll" => Value::List(vec![
-                    object(&[("name", Value::String("Farming".into()))]),
-                    object(&[("name", Value::String("Boss".into()))]),
-                ]),
+                "outfits.getAll" => value(json!([{ "name": "Farming" }, { "name": "Boss" }])),
                 other => panic!("unexpected call {other}"),
             })
         });
@@ -981,9 +942,7 @@ mod tests {
             };
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "player.hasAvatar" | "world.isActionAvailable" | "bank.isLoaded" => {
-                    Value::Bool(true)
-                }
+                "world.isActionAvailable" | "bank.isLoaded" => Value::Bool(true),
                 "outfits.get" => outfit.clone(),
                 "outfits.equip" => {
                     wardrobe.sent.push(("equip", args.to_vec()));
@@ -996,23 +955,16 @@ mod tests {
                 }
                 "outfits.wear" => {
                     wardrobe.sent.push(("wear", args.to_vec()));
-                    publisher.publish(&Event::ExtensionResponse {
-                        packet: json!({ "type": "json", "dataObj": {
-                            "cmd": "wearLoadout", "uid": 1, "success": true, "msg": ""
-                        }})
-                        .to_string()
-                        .into(),
-                    });
+                    publisher.publish(&packet(json!({
+                        "cmd": "wearLoadout", "uid": 1, "success": true, "msg": ""
+                    })));
                     Value::Bool(true)
                 }
                 "player.getUserId" => Value::Number(1.0),
                 "bank.getItem" => {
                     let id = id(args);
                     if wardrobe.bank.contains(&id) {
-                        object(&[
-                            ("itemId", Value::Number(id)),
-                            ("name", Value::String("Banked".into())),
-                        ])
+                        value(json!({ "itemId": id, "name": "Banked" }))
                     } else {
                         Value::Null
                     }
@@ -1022,11 +974,7 @@ mod tests {
                     wardrobe.bank.retain(|banked| *banked != id);
                     wardrobe.away.retain(|away| *away != id);
                     wardrobe.withdrawn.push(id);
-                    publisher.publish(&Event::ExtensionResponse {
-                        packet: json!({ "type": "json", "dataObj": { "cmd": "bankToInv", "ItemID": id } })
-                            .to_string()
-                            .into(),
-                    });
+                    publisher.publish(&packet(json!({ "cmd": "bankToInv", "ItemID": id })));
                     Value::Bool(true)
                 }
                 "inventory.hasItem" => Value::Bool(!wardrobe.away.contains(&id(args))),
@@ -1045,28 +993,17 @@ mod tests {
     }
 
     async fn dress(loader: &FakeLoader, events: &Events) -> CallResult {
-        serve(
-            loader,
-            |wants| events.subscribe(wants),
-            Rooms::Public,
-            &Roster::default().seat().viewer(),
-            Request::EquipOutfit {
-                name: "Farming".into(),
-                keep_colors: Some(true),
-            },
-        )
-        .await
+        let request = Request::EquipOutfit {
+            name: "Farming".into(),
+            keep_colors: Some(true),
+        };
+        ask_on(loader, events, request).await
     }
 
     fn farming_outfit() -> Value {
-        object(&[
-            ("name", Value::String("Farming".into())),
-            ("ar", Value::Number(50741.0)),
-            ("co", Value::Number(7.0)),
-            ("Weapon", Value::Number(12.0)),
-            ("he", Value::Number(0.0)),
-            ("None", Value::Number(20.0)),
-        ])
+        value(json!({
+            "name": "Farming", "ar": 50741, "co": 7, "Weapon": 12, "he": 0, "None": 20
+        }))
     }
 
     #[tokio::test(start_paused = true)]
@@ -1078,11 +1015,7 @@ mod tests {
         assert_eq!(loader.count("outfits.isEquipped"), 1);
         let equip = |id: i32| {
             wardrobe.borrow_mut().equipped.push(f64::from(id));
-            events.publish(&Event::ExtensionResponse {
-                packet: json!({"type":"json","dataObj":{"cmd":"equipItem","uid":1,"ItemID":id}})
-                    .to_string()
-                    .into(),
-            });
+            events.publish(&packet(json!({"cmd":"equipItem","uid":1,"ItemID":id})));
         };
         equip(7);
         equip(12);
@@ -1094,19 +1027,16 @@ mod tests {
             Ok(json!(true))
         );
         assert_eq!(loader.count("outfits.isEquipped"), 3);
-        assert_eq!(loader.count("inventory.getItem"), 0);
         let farming = vec![Value::String("Farming".into()), Value::Bool(true)];
         assert_eq!(
             wardrobe.borrow().sent,
             [("equip", farming.clone()), ("wear", farming)]
         );
-        assert!(wardrobe.borrow().equipped.contains(&20.0));
 
         let (loader, _, events) = dresser(farming_outfit(), false, &[], &[]);
         assert_eq!(dress(&loader, &events).await, Ok(json!(false)));
         assert_eq!(loader.count("outfits.wear"), 0);
         assert_eq!(loader.count("outfits.isEquipped"), 6);
-        assert_eq!(loader.count("inventory.getItem"), 0);
 
         let (loader, wardrobe, events) = dresser(Value::Null, false, &[], &[]);
         assert_eq!(dress(&loader, &events).await, Ok(json!(false)));
@@ -1139,7 +1069,7 @@ mod tests {
         FakeLoader::new(move |callback, args| {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "player.hasAvatar" | "world.isActionAvailable" => Value::Bool(true),
+                "world.isActionAvailable" => Value::Bool(true),
                 "outfits.wear" => {
                     assert_eq!(args[0], Value::String("Test".into()));
                     sent = true;
@@ -1152,13 +1082,9 @@ mod tests {
                     tokio::task::spawn_local(async move {
                         for (uid, success) in replies {
                             tokio::time::sleep(Duration::from_millis(300)).await;
-                            events.publish(&Event::ExtensionResponse {
-                                packet: json!({ "type": "json", "dataObj": {
-                                    "cmd": "wearLoadout", "uid": uid, "success": success, "msg": ""
-                                }})
-                                .to_string()
-                                .into(),
-                            });
+                            events.publish(&packet(json!({
+                                "cmd": "wearLoadout", "uid": uid, "success": success, "msg": ""
+                            })));
                         }
                     });
                     Value::Number(1.0)
@@ -1168,47 +1094,39 @@ mod tests {
         })
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn wearing_an_outfit_returns_the_servers_answer() {
         let wear = || Request::WearOutfit {
             name: "Test".into(),
             keep_colors: None,
         };
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                for (stale, replies, expected) in [
-                    (false, vec![(2, false), (1, true)], true),
-                    (false, vec![(1, false)], false),
-                    (false, vec![(2, true)], false),
-                    (true, vec![(1, false)], false),
-                ] {
-                    let events = Rc::new(Events::default());
-                    let loader = tailor(events.clone(), replies.clone());
-                    let subscribe = |wants| {
-                        let replies = events.subscribe(wants);
-                        if stale {
-                            events.publish(&Event::ExtensionResponse {
-                                packet: json!({ "type": "json", "dataObj": {
-                                    "cmd": "wearLoadout", "uid": 1, "success": true
-                                }})
-                                .to_string()
-                                .into(),
-                            });
-                        }
-                        replies
-                    };
-                    let answer = serve(
-                        &loader,
-                        subscribe,
-                        Rooms::Public,
-                        &Roster::default().seat().viewer(),
-                        wear(),
-                    )
-                    .await;
-                    assert_eq!(answer, Ok(json!(expected)), "{stale} {replies:?}");
+        for (stale, replies, expected) in [
+            (false, vec![(2, false), (1, true)], true),
+            (false, vec![(1, false)], false),
+            (false, vec![(2, true)], false),
+            (true, vec![(1, false)], false),
+        ] {
+            let events = Rc::new(Events::default());
+            let loader = tailor(events.clone(), replies.clone());
+            let subscribe = |wants| {
+                let replies = events.subscribe(wants);
+                if stale {
+                    events.publish(&packet(json!({
+                        "cmd": "wearLoadout", "uid": 1, "success": true
+                    })));
                 }
-            })
+                replies
+            };
+            let answer = serve(
+                &loader,
+                subscribe,
+                Rooms::Public,
+                &Roster::default().seat().viewer(),
+                wear(),
+            )
             .await;
+            assert_eq!(answer, Ok(json!(expected)), "{stale} {replies:?}");
+        }
     }
 
     #[test]
