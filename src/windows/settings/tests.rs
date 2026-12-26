@@ -136,6 +136,11 @@ fn settings_reflects_confirmation_changes_from_other_windows(cx: &mut gpui::Test
     });
     cx.run_until_parked();
     assert_eq!(count.get(), 3);
+    cx.update(|cx| settings::set_restart_scripts_at_launch(true, cx));
+    cx.run_until_parked();
+    assert_eq!(count.get(), 4);
+    let saved = fs::read_to_string(dir.join("settings.json")).unwrap();
+    assert!(saved.contains("\"restartScriptsAtLaunch\": true"));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -408,7 +413,7 @@ fn quit_shortcut_select_applies_and_saves_the_chosen_mode(cx: &mut gpui::TestApp
         window.focus(&settings.focus, cx);
         settings
     });
-    cx.simulate_keystrokes("tab tab tab tab space down escape");
+    cx.simulate_keystrokes("tab tab tab tab tab space down escape");
     assert_eq!(cx.update(|_, cx| quit_shortcut(cx)), QuitShortcut::Hold);
     for (choice, expected) in [
         ("space end enter", QuitShortcut::DoublePress),

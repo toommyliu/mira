@@ -279,3 +279,57 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
     assert!(tree(cx).to_string().contains("\"Defaults\""));
     fs::remove_dir_all(temp).unwrap();
 }
+
+#[gpui::test]
+fn a_playing_queue_waits_on_a_missing_first_row_until_it_is_fixed_or_removed(
+    cx: &mut gpui::TestAppContext,
+) {
+    const DECLARES: &str = r#"
+export const inputs = { count: { type: "number", label: "Count", default: 1 } };
+export default function* () {}
+"#;
+    for (name, removes) in [("fixed.ts", false), ("removed.ts", true)] {
+        let temp = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(temp.join("scripts")).unwrap();
+        let script = temp.join("scripts").join(name);
+        fs::write(&script, DECLARES).unwrap();
+        let (scripts, cx) = open_skua(&temp, &script, cx);
+        scripts.update(cx, |scripts, cx| {
+            scripts.edit_queue(cx, |queue| {
+                let first = queue.add(script.clone(), Values::new());
+                queue.set_values(first, None);
+                queue.add(script.clone(), Values::new());
+                queue.play();
+            });
+            scripts.set_page(Page::Queue, cx);
+        });
+        cx.run_until_parked();
+        let queue = |cx: &mut gpui::VisualTestContext| {
+            scripts.read_with(cx, |scripts, cx| {
+                let playing = scripts.view().unwrap().read(cx).script.status().playing;
+                (playing, scripts.queue(cx))
+            })
+        };
+        let (playing, rows) = queue(cx);
+        assert!(playing);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].values.is_none(), "opening the editor filled it in");
+        let shown = tree(cx).to_string();
+        assert!(shown.contains("Queued inputs are missing"), "{shown}");
+
+        tab_to(
+            &scripts,
+            if removes { "Remove" } else { "Use defaults" },
+            cx,
+        );
+        press_enter(cx);
+        let (playing, rows) = queue(cx);
+        assert!(playing);
+        if removes {
+            assert_eq!(rows.len(), 1);
+        } else {
+            assert_eq!(rows[0].values.as_ref().unwrap()["count"], 1);
+        }
+        fs::remove_dir_all(temp).unwrap();
+    }
+}

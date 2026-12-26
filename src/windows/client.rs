@@ -17,6 +17,8 @@ use gpui::{
 };
 
 mod carry;
+#[cfg(test)]
+pub(crate) mod driver;
 mod edge_pills;
 mod sidebar;
 mod tab_row;
@@ -60,6 +62,7 @@ use crate::{
             GameTab, TabPlayer, TabRegistry, TabResources, TabWindow, TabsChanged, WindowEffect,
             WindowTabs,
         },
+        resume::RestoredWork,
         script::{Finished, ScriptHost},
         script_catalog::ScriptCatalog,
     },
@@ -378,7 +381,18 @@ pub(crate) fn open_initial_window(cx: &mut App) -> Task<bool> {
     match settings::start(cx) {
         settings::Start::Client => {
             let opening = Client::open(Home::Shared, true, Attention::Front, cx);
-            cx.spawn(async move |_| opening.await.is_some())
+            cx.spawn(async move |cx| {
+                let Some(client) = opening.await else {
+                    return false;
+                };
+                client
+                    .update(cx, |client, window, cx| {
+                        if client.vacated() {
+                            client.new_tab(window, cx);
+                        }
+                    })
+                    .is_ok()
+            })
         }
         settings::Start::Manager => {
             let opening = super::open_manager(cx);
@@ -436,6 +450,15 @@ impl TabWindow for Client {
         }
     }
 
+    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking() {
+            return;
+        }
+        if let Err(error) = self.open_session(None, Attention::Front, window, cx) {
+            tracing::error!(%error, "couldn't open a session");
+        }
+    }
+
     fn show_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_layout(Layout::Grid, window, cx);
     }
@@ -483,12 +506,18 @@ impl TabWindow for Client {
         &mut self,
         account: &Account,
         pending_jobs: Queue,
+        restored: Option<RestoredWork>,
         attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         let view = self.open_session(Some(account), attention, window, cx)?;
-        view.update(cx, |view, cx| view.sign_in(account, pending_jobs, cx));
+        view.update(cx, |view, cx| {
+            if let Some(work) = restored {
+                view.restore_jobs(account.id(), work, cx);
+            }
+            view.sign_in(account, pending_jobs, cx)
+        });
         Ok(())
     }
 
@@ -616,9 +645,12 @@ impl Client {
     }
 
     fn watch_notices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dotnet = super::dotnet::Notice::watch_in(self.notices.clone(), window, cx, |client| {
-            &mut client.dotnet
-        });
+        self.dotnet = Some(super::dotnet::Notice::watch_in(
+            self.notices.clone(),
+            window,
+            cx,
+            |client| &mut client.dotnet,
+        ));
         cx.observe_global_in::<settings::save::SaveProblemsChanged>(window, Self::save_changed)
             .detach();
         self.save_changed(window, cx);
@@ -753,15 +785,6 @@ impl Client {
                 }),
             ],
             view,
-        }
-    }
-
-    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.asking() {
-            return;
-        }
-        if let Err(error) = self.open_session(None, Attention::Front, window, cx) {
-            tracing::error!(%error, "couldn't open a session");
         }
     }
 

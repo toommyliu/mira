@@ -974,6 +974,209 @@ fn dropping_a_run_cancels_it_without_waiting_for_a_blocked_script() {
 }
 
 #[test]
+fn a_run_publishes_whether_shutdown_ended_it() {
+    let folder = Folder::new(&[
+        (
+            "waits.js",
+            r#"import { Effect } from "effect";
+export default function* () { console.log("ready"); yield* Effect.never; }
+"#,
+        ),
+        ("done.js", "export default function* () {}\n"),
+    ]);
+    let waiting = start(&folder, "waits.js", Limits::default(), Box::new(drop));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while waiting.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the script started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(waiting.run.terminal().get(), None);
+    assert_eq!(
+        waiting.shut_down(),
+        RunTerminal {
+            outcome: Outcome::Stopped,
+            shutdown: true
+        }
+    );
+
+    let done = start(&folder, "done.js", Limits::default(), Box::new(drop));
+    let outcome = done.outcome.recv_timeout(Duration::from_secs(5));
+    assert_eq!(outcome, Ok(Outcome::Completed));
+    assert_eq!(
+        done.shut_down(),
+        RunTerminal {
+            outcome: Outcome::Completed,
+            shutdown: false
+        }
+    );
+}
+
+#[test]
+fn a_shutdown_during_an_abort_listener_keeps_the_script_completed() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+
+export default function* () {
+  Script.signal.addEventListener("abort", () => {
+    console.log("listening");
+    for (;;) {}
+  });
+  yield* Effect.void;
+}
+"#,
+    )]);
+    let limits = Limits {
+        turn: Duration::from_secs(60),
+        ..Limits::default()
+    };
+    let started = start(&folder, "main.ts", limits, Box::new(drop));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.logs.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the listener started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        started.shut_down(),
+        RunTerminal {
+            outcome: Outcome::Completed,
+            shutdown: false
+        }
+    );
+}
+
+#[test]
+fn a_shutdown_during_a_trailing_microtask_keeps_the_outcome_the_script_reached() {
+    for (body, expected) in [
+        ("", Outcome::Completed),
+        (
+            "yield* Script.exit();",
+            Outcome::Exited {
+                logout: false,
+                close_tab: false,
+            },
+        ),
+        ("yield* Effect.interrupt;", Outcome::Stopped),
+    ] {
+        let folder = Folder::new(&[(
+            "main.ts",
+            &format!(
+                r#"import {{ Effect }} from "effect";
+import {{ Script }} from "mira";
+
+export default function* () {{
+  Script.signal.addEventListener("abort", () => {{
+    Promise.resolve().then(() => {{
+      console.log("trailing");
+      for (;;) {{}}
+    }});
+  }});
+  yield* Effect.void;
+  {body}
+}}
+"#
+            ),
+        )]);
+        let limits = Limits {
+            turn: Duration::from_secs(60),
+            ..Limits::default()
+        };
+        let started = start(&folder, "main.ts", limits, Box::new(drop));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while started.logs.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "the microtask started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            started.shut_down(),
+            RunTerminal {
+                outcome: expected,
+                shutdown: false
+            },
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn an_error_the_script_raised_survives_a_shutdown_at_the_same_moment() {
+    let folder = Folder::new(&[(
+        "main.js",
+        r#"console.log("ready"); throw new Error("broken");"#,
+    )]);
+    let (entered, ready) = mpsc::channel();
+    let (resume, stalled) = mpsc::channel::<()>();
+    let (run, _, worker) = Run::start(
+        ScriptExecution {
+            launch: Launch {
+                entry: folder.0.join("main.js"),
+                inputs: Supplied::Values(Values::new()),
+            },
+            packages: folder.0.join("packages"),
+            limits: Limits::default(),
+            log: Box::new(move |_, _| {
+                entered.send(()).unwrap();
+                let _ = stalled.recv_timeout(Duration::from_secs(5));
+            }),
+            player: Box::new(drop),
+            dialogs: Box::new(drop),
+        },
+        drop,
+    )
+    .unwrap();
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let terminal = run.terminal();
+    drop(run);
+    drop(resume);
+    futures::executor::block_on(worker.join());
+    let ended = terminal.get().unwrap();
+    assert!(ended.shutdown);
+    assert_eq!(failure(&ended.outcome).0, "broken");
+}
+
+#[test]
+fn a_shutdown_during_exit_cleanup_reports_the_requested_exit() {
+    for (request, logout, close_tab) in [
+        ("{}", false, false),
+        ("{ logout: true }", true, false),
+        ("{ closeTab: true }", false, true),
+    ] {
+        let folder = Folder::new(&[(
+            "main.ts",
+            &format!(
+                r#"import {{ Effect }} from "effect";
+import {{ Auth, Script }} from "mira";
+
+export default function* () {{
+  yield* Script.exit({request}).pipe(Effect.ensuring(Auth.isLoggedIn()));
+}}
+"#
+            ),
+        )]);
+        let player = FakePlayer::default();
+        let started = start(
+            &folder,
+            "main.ts",
+            Limits::default(),
+            player.answering(|_, _| None),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while player.held.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "cleanup started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            started.shut_down(),
+            RunTerminal {
+                outcome: Outcome::Exited { logout, close_tab },
+                shutdown: true
+            }
+        );
+    }
+}
+
+#[test]
 fn stopping_interrupts_a_loop_that_never_yields() {
     for script in [
         "export default function* () { console.log(\"looping\"); while (true) {} }\n",

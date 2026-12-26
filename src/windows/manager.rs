@@ -38,7 +38,7 @@ use crate::{
     tabs::{
         access::{Accepted, PendingRuns, Target, Validation},
         inspector::{self, InputError},
-        jobs::{BatchMode, ResolvedStep},
+        jobs::{BatchMode, Queue, ResolvedStep},
         launches::Attention,
         presence::{Home, Presence},
         registry::{TabRegistry, TabWindow},
@@ -103,8 +103,9 @@ pub(crate) fn open(cx: &mut App) -> Task<Option<WindowHandle<Manager>>> {
             crate::settings::follow_system(window);
             cx.new(|cx| {
                 let mut manager = Manager::new(cx);
-                manager.dotnet =
-                    super::dotnet::Notice::watch(window, cx, |manager| &mut manager.dotnet);
+                manager.dotnet = Some(super::dotnet::Notice::watch(window, cx, |manager| {
+                    &mut manager.dotnet
+                }));
                 cx.observe_window_activation(window, |_, window, cx| {
                     if window.is_window_active() {
                         cx.spawn(async |_, cx| {
@@ -382,9 +383,9 @@ fn logging_in(accounts: Vec<Account>, cx: &mut App) -> Vec<Target> {
     let pending = PendingRuns::edit(cx);
     accounts
         .into_iter()
-        .map(|account| Target {
-            run: Some(pending.log_in(&account.id())),
-            account,
+        .map(|account| {
+            let run = pending.log_in(&account.id());
+            Target::logging_in(account, run)
         })
         .collect()
 }
@@ -804,20 +805,20 @@ impl Manager {
         }
         self.remember(&script, cx);
         let pending = PendingRuns::edit(cx);
-        let runs: Vec<_> = runs
-            .into_iter()
-            .map(|account| Target {
-                run: Some(pending.start_accepted(&account.id(), accepted)),
-                account,
-            })
-            .collect();
-        let running: HashSet<_> = runs.iter().map(|target| target.account.id()).collect();
-        let logins = logging_in(logins, cx);
         let steps = [ResolvedStep {
             script,
             values,
             preset: None,
         }];
+        let runs: Vec<_> = runs
+            .into_iter()
+            .map(|account| {
+                let run = pending.start_accepted(&account.id(), accepted);
+                Target::running(account, run, Queue::of_steps(&steps))
+            })
+            .collect();
+        let running: HashSet<_> = runs.iter().map(|target| target.account.id()).collect();
+        let logins = logging_in(logins, cx);
         self.act(
             runs.into_iter().chain(logins),
             Some(Home::Shared),
@@ -1228,7 +1229,8 @@ impl Manager {
         step: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let alerted = self.dotnet.is_some() && !matches!(error, RuntimeFailure::Runner(_));
+        let alerted = super::dotnet::Setup::current(cx).is_some()
+            && !matches!(error, RuntimeFailure::Runner(_));
         let failed = crate::packages::dotnet::progress().is_some_and(|progress| {
             matches!(
                 *progress.borrow(),

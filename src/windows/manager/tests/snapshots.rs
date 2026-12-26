@@ -122,7 +122,24 @@ fn snapshot_dotnet_failure() {
             test_runtime(RuntimeState::Failed(
                 "Couldn’t download .NET from GitHub. Check your connection: HTTP status server error (503 Service Unavailable)".into(),
             ), cx);
-            manager.dotnet = Notice::watch(window, cx, |manager| &mut manager.dotnet);
+            manager.dotnet = Some(Notice::watch(window, cx, |manager| &mut manager.dotnet));
+        },
+    );
+}
+
+#[test]
+fn snapshot_restarting_scripts() {
+    use crate::windows::{LaunchNotice, dotnet::Notice};
+    shoot_with(
+        "manager-restart-unreadable",
+        size(px(720.), px(420.)),
+        Scene::NotStarted,
+        None,
+        Notice::measure,
+        |manager, window, cx| {
+            let title = "Mira couldn't read the list of scripts to restart.";
+            LaunchNotice::failed(title, None, cx);
+            manager.dotnet = Some(Notice::watch(window, cx, |manager| &mut manager.dotnet));
         },
     );
 }

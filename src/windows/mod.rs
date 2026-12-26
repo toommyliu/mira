@@ -13,6 +13,7 @@ mod game_bar;
 mod input;
 mod inputs_dialog;
 mod inputs_form;
+mod launch_notice;
 mod loader_grabber;
 mod log_page;
 mod manager;
@@ -99,6 +100,8 @@ use mira_ui::{
 use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
 
+#[cfg(test)]
+pub(crate) use client::driver;
 use client::{
     Client, CloseSession, MoveToNewWindow, ToggleGrid, ToggleSidebar, bar_title, drag_area,
     open_launch_window, window_bar,
@@ -108,6 +111,7 @@ pub(crate) use client::{
 };
 #[cfg(test)]
 pub(crate) use game_bar::OpenBank;
+pub(crate) use launch_notice::LaunchNotice;
 pub(crate) use manager::{OpenManager, open as open_manager};
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,

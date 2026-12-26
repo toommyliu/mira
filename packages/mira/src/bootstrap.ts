@@ -73,6 +73,20 @@ const program = (exported: unknown): Yielded | undefined => {
   return undefined;
 };
 
+const settleExit = (exit: Exit.Exit<unknown, unknown>, settle: Settle): void => {
+  const request = exiting.request;
+  if (Exit.isSuccess(exit)) {
+    return request === undefined ? settle("completed") : settle("exited", request);
+  }
+  if (Cause.hasInterruptsOnly(exit.cause)) {
+    return request === undefined ? settle("stopped") : settle("exited", request);
+  }
+  const error = Cause.squash(exit.cause);
+  if (isError(error)) return settle("failed", error);
+  if (error instanceof Error) return settle("failed", error.message, error.stack);
+  settle("failed", String(error), Cause.pretty(exit.cause));
+};
+
 export function start(exported: unknown, settle: Settle): () => void {
   const root = program(exported);
   if (root === undefined) {
@@ -114,18 +128,8 @@ export function start(exported: unknown, settle: Settle): () => void {
     ),
   );
   fiber.addObserver((exit) => {
+    settleExit(exit, settle);
     stopping.abort();
-    const request = exiting.request;
-    if (Exit.isSuccess(exit)) {
-      return request === undefined ? settle("completed") : settle("exited", request);
-    }
-    if (Cause.hasInterruptsOnly(exit.cause)) {
-      return request === undefined ? settle("stopped") : settle("exited", request);
-    }
-    const error = Cause.squash(exit.cause);
-    if (isError(error)) return settle("failed", error);
-    if (error instanceof Error) return settle("failed", error.message, error.stack);
-    settle("failed", String(error), Cause.pretty(exit.cause));
   });
   return () => {
     stopping.abort();

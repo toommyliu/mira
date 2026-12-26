@@ -2158,9 +2158,11 @@ impl ScriptsWindow {
                 let values = values.clone();
                 this.edit_queue(cx, |queue| queue.set_values(id, values));
             }));
-            if queued
-                .is_some_and(|entry| entry.waiting() && !packages::is_skua_script(&entry.script))
-                && inputs.read(cx).definition().is_some()
+            if queued.is_some_and(|entry| {
+                entry.waiting()
+                    && entry.values.is_some()
+                    && !packages::is_skua_script(&entry.script)
+            }) && inputs.read(cx).definition().is_some()
             {
                 let values = inputs.read(cx).edited();
                 self.edit_queue(cx, |queue| queue.set_values(id, values));
@@ -2590,8 +2592,7 @@ impl ScriptsWindow {
             {
                 body = captured(values);
             }
-            if skua
-                && queued.values.is_none()
+            if queued.values.is_none()
                 && !self.draft_blocks_launch(&key, cx)
                 && form.is_some_and(|form| form.ready_values(cx).is_some())
             {

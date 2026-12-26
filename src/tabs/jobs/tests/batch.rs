@@ -21,13 +21,6 @@ impl Scene {
         let effects = self.jobs.enqueue_batch(&steps(scripts), &self.tab);
         self.carry_out(effects);
     }
-
-    fn ran(&self) -> Vec<(&str, Supplied)> {
-        self.launches
-            .iter()
-            .map(|launch| (launch.entry.to_str().unwrap(), launch.inputs.clone()))
-            .collect()
-    }
 }
 
 fn given_kills(count: u32) -> Supplied {

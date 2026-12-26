@@ -600,10 +600,6 @@ impl Client {
         self.show(window, cx);
     }
 
-    fn vacated(&self) -> bool {
-        self.sessions.is_empty() && self.group.launches.queue.is_empty()
-    }
-
     pub(super) fn window_name(&self, home: &Home, cx: &App) -> String {
         match (home.setup(), self.sessions.get(self.active)) {
             (Some(_), _) => redacted::home(home, cx).into(),

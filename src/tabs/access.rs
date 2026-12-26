@@ -1,6 +1,6 @@
 use std::{
-    cell::Cell,
-    collections::HashMap,
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::{Rc, Weak},
     sync::Arc,
@@ -17,6 +17,7 @@ use super::{
     presence::{Home, Login, Presence, PresenceChanged, Summary, TabSummaryChanged},
     queue::QueuedJobId,
     registry::{TabPlayer, TabRegistry, TabWindow, TabsChanged},
+    resume::{CapturedWork, RestoredWork},
     script::{QueuedJobSummary, ScriptHost},
     script_log::ScriptLog,
     setup::{Dispatch, DispatchOutcome},
@@ -29,6 +30,50 @@ use crate::{
     scripting::{DialogId, Launch, SkuaDiscovery},
 };
 
+pub(super) struct PendingWork {
+    run: PendingRun,
+    jobs: PendingJobs,
+}
+
+enum PendingJobs {
+    New(Queue),
+    Restored(RefCell<Option<RestoredWork>>),
+}
+
+impl PendingWork {
+    pub(super) fn take_restored(&self) -> Option<RestoredWork> {
+        match &self.jobs {
+            PendingJobs::New(_) => None,
+            PendingJobs::Restored(work) => work.take(),
+        }
+    }
+
+    pub(super) fn stop_restored(&self, ids: &HashSet<QueuedJobId>) {
+        if let PendingJobs::Restored(work) = &self.jobs {
+            work.borrow_mut()
+                .take_if(|work| work.jobs().any(|(id, _)| ids.contains(&id)));
+        }
+    }
+
+    fn restores(&self) -> bool {
+        matches!(self.jobs, PendingJobs::Restored(_))
+    }
+
+    fn cancelled(&self) -> bool {
+        matches!(&self.jobs, PendingJobs::Restored(work) if work.borrow().is_none())
+    }
+
+    pub(super) fn capture(&self) -> Option<CapturedWork> {
+        if !self.run.wanted() {
+            return None;
+        }
+        match &self.jobs {
+            PendingJobs::New(jobs) => Some(jobs.capture()),
+            PendingJobs::Restored(work) => work.borrow().as_ref().map(RestoredWork::capture),
+        }
+    }
+}
+
 type PresenceSource = Box<dyn Fn(&mut HashMap<AccountId, Presence>, &App)>;
 
 pub(super) struct TabAccess {
@@ -36,6 +81,9 @@ pub(super) struct TabAccess {
     account_command: fn(Account, AccountCommand, Attention, &mut App) -> Task<DispatchOutcome>,
     rename_setup: fn(crate::accounts::setups::SetupId, &str, &mut App),
     dispatch_setup: fn(Dispatch, &mut App) -> Task<DispatchOutcome>,
+    pub(super) restore_accounts: fn(Vec<Target>, Attention, &mut App) -> Task<DispatchOutcome>,
+    pub(super) stop_restored: fn(&HashSet<QueuedJobId>, &mut App),
+    pub(super) capture_work: fn(&App) -> Vec<(AccountId, CapturedWork)>,
     pub(super) count: fn(&App) -> usize,
     presences: PresenceSource,
     collect: fn(&mut TabObserver, &mut TabState, &mut App),
@@ -51,6 +99,9 @@ impl TabAccess {
             account_command: dispatch_account::<W>,
             rename_setup: W::rename_setup,
             stop_accounts: W::stop_accounts,
+            restore_accounts: W::restore_accounts,
+            stop_restored: W::stop_restored,
+            capture_work: W::capture_work,
             count: |cx| {
                 W::live(cx)
                     .map(|game| game.client.read(cx).sessions().len())
@@ -324,20 +375,59 @@ impl PendingRuns {
 pub(crate) struct Target {
     pub(crate) account: Account,
     pub(crate) run: Option<PendingRun>,
+    pub(super) work: Option<Rc<PendingWork>>,
 }
 
 impl From<Account> for Target {
     fn from(account: Account) -> Self {
-        Self { account, run: None }
+        Self {
+            account,
+            run: None,
+            work: None,
+        }
     }
 }
 
 impl Target {
+    pub(crate) fn logging_in(account: Account, run: PendingRun) -> Self {
+        Self {
+            account,
+            run: Some(run),
+            work: None,
+        }
+    }
+
+    pub(crate) fn running(account: Account, run: PendingRun, jobs: Queue) -> Self {
+        Self {
+            account,
+            run: Some(run.clone()),
+            work: Some(Rc::new(PendingWork {
+                run,
+                jobs: PendingJobs::New(jobs),
+            })),
+        }
+    }
+
+    pub(crate) fn restoring(account: Account, run: PendingRun, work: RestoredWork) -> Self {
+        Self {
+            account,
+            run: Some(run.clone()),
+            work: Some(Rc::new(PendingWork {
+                run,
+                jobs: PendingJobs::Restored(RefCell::new(Some(work))),
+            })),
+        }
+    }
+
     pub(crate) fn wanted(&self, cx: &App) -> bool {
         self.run.as_ref().is_none_or(PendingRun::wanted)
+            && !self.work.as_ref().is_some_and(|work| work.cancelled())
             && AccountsStore::read(cx)
                 .account(&self.account.id())
-                .is_some()
+                .is_some_and(|account| {
+                    account.has_credentials()
+                        || !self.work.as_ref().is_some_and(|work| work.restores())
+                })
     }
 }
 
@@ -358,10 +448,10 @@ fn dispatch_account<W: TabWindow>(
     cx: &mut App,
 ) -> Task<DispatchOutcome> {
     let home = (!matches!(command, AccountCommand::Close)).then_some(Home::Shared);
-    let (run, joins_tab, require_idle) = match &command {
+    let (target, joins_tab, require_idle) = match &command {
         AccountCommand::Launch => {
             let run = PendingRuns::edit(cx).log_in(&account.id());
-            (Some(run), false, false)
+            (Target::logging_in(account, run), false, false)
         }
         AccountCommand::Run {
             job,
@@ -369,12 +459,14 @@ fn dispatch_account<W: TabWindow>(
             require_idle,
         } => {
             let joins_tab = !job.replace && !require_idle;
-            (Some(wanted.clone()), joins_tab, *require_idle)
+            let jobs = Queue::requested(job.clone());
+            let target = Target::running(account, wanted.clone(), jobs);
+            (target, joins_tab, *require_idle)
         }
-        AccountCommand::Close => (None, true, false),
+        AccountCommand::Close => (account.into(), true, false),
     };
     W::act_on(
-        vec![Target { account, run }],
+        vec![target],
         home,
         attention,
         move |id, cx| {
@@ -837,6 +929,9 @@ impl TabRegistry {
             find,
             account_tab: |_, _| None,
             stop_accounts,
+            restore_accounts: |_, _, _| Task::ready(DispatchOutcome::Unreached),
+            stop_restored: |_, _| {},
+            capture_work: |_| Vec::new(),
             count: |_| 0,
             presences: Box::new(|_, _| {}),
             collect: |_, _, _| unreachable!(),

@@ -1,5 +1,5 @@
 export type Native = {
-  readonly beginExit: () => boolean;
+  readonly beginExit: (logout: boolean, closeTab: boolean) => boolean;
   readonly beginLogout: () => boolean;
   readonly status: (message: string | null) => void;
   readonly call: (id: number, request: string) => void;

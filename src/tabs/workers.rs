@@ -1,4 +1,4 @@
-use super::registry::TabRegistry;
+use super::{registry::TabRegistry, resume::ResumeFile};
 use crate::{ruffle::shared_objects::PlayerStorage, worker::Worker};
 use futures::{
     FutureExt as _,
@@ -79,6 +79,7 @@ impl TabRegistry {
         // for asynchronous cleanup. Wait at quit even if a worker takes longer.
         let mut after = Some(after);
         cx.on_app_quit(move |cx| {
+            let resuming = Self::capture_for_resume(cx);
             let executor = cx.foreground_executor().clone();
             let registry = cx.default_global::<Self>();
             registry.inspector.stop();
@@ -89,6 +90,17 @@ impl TabRegistry {
                     workers.values().map(|worker| worker.joined.clone()),
                 ));
                 drop(workers);
+                if let Some((data, accounts)) = resuming {
+                    let accounts: Vec<_> = accounts
+                        .into_iter()
+                        .filter_map(|(account, work)| work.settle(account))
+                        .collect();
+                    if !accounts.is_empty()
+                        && let Err(error) = ResumeFile::new(accounts).write(&data)
+                    {
+                        tracing::error!(%error, "couldn't save the scripts to restart");
+                    }
+                }
                 if let Some(after) = after {
                     after();
                 }

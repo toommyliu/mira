@@ -1263,7 +1263,7 @@ export const Script = {
       if (typeof logout !== "boolean") throw new TypeError("logout must be a boolean");
       if (typeof closeTab !== "boolean") throw new TypeError("closeTab must be a boolean");
       if (!stopping.signal.aborted) {
-        if (connected().beginExit()) {
+        if (connected().beginExit(logout, closeTab)) {
           exiting.request = { logout, closeTab };
           Deferred.doneUnsafe(exited, Effect.void);
         }

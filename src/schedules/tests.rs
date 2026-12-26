@@ -1090,6 +1090,87 @@ fn a_run_that_came_due_while_mira_was_closed_starts_when_it_opens(cx: &mut gpui:
     fs::remove_dir_all(folder).unwrap();
 }
 
+#[gpui::test]
+fn the_first_due_runs_are_reported_before_any_starts_and_the_timer_goes_on(
+    cx: &mut gpui::TestAppContext,
+) {
+    #[derive(Default)]
+    struct Log(Vec<(&'static str, DateTime<Utc>)>);
+    impl gpui::Global for Log {}
+
+    async fn started(due: &Due, cx: &mut gpui::AsyncApp) -> Option<RunResult> {
+        cx.update(|cx| cx.default_global::<Log>().0.push(("started", due.at)));
+        Some(RunResult::Started)
+    }
+
+    let folder = scratch("schedules-reported");
+    let path = folder.join("schedules.json");
+    let trigger = serde_json::json!({ "at": "03:00:00", "days": Days::default() });
+    let schedule = serde_json::json!({ "trigger": trigger, "through": "2026-12-08T00:00:00Z" });
+    let setups = serde_json::json!({ "setups": { key(2): schedule } });
+    fs::write(&path, setups.to_string()).unwrap();
+    let day = |day| {
+        local_instant(
+            chrono::NaiveDate::from_ymd_opt(2026, 12, day)
+                .unwrap()
+                .and_hms_opt(3, 0, 0)
+                .unwrap(),
+        )
+    };
+    let opened = day(10) + TimeDelta::hours(1);
+    cx.update(|cx| {
+        let executor = cx.background_executor().clone();
+        let since = executor.now();
+        cx.set_global(AccountsStore::open(folder.join("accounts.json")));
+        ScheduleDriver::open(path, move || opened + (executor.now() - since)).start_reporting(
+            started,
+            |due, cx| {
+                let reported = due.unwrap().iter().map(|due| ("reported", due.at));
+                cx.default_global::<Log>().0.extend(reported);
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let log = |cx: &gpui::TestAppContext| cx.read(|cx| cx.global::<Log>().0.clone());
+    assert_eq!(log(cx), [("reported", day(10)), ("started", day(10))]);
+    cx.executor()
+        .advance_clock(Duration::from_secs(24 * 60 * 60));
+    assert_eq!(log(cx)[2..], [("started", day(11))]);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn due_runs_are_not_reported_when_the_saved_data_is_unreliable(cx: &mut gpui::TestAppContext) {
+    let left_out = serde_json::json!({ "setups": { "first": {} } }).to_string();
+    for (damaged, reliable) in [
+        (None, true),
+        (Some(("schedules.json", "{")), false),
+        (Some(("schedules.json", &*left_out)), false),
+        (Some(("script-inputs.json", "{")), false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        if let Some((name, contents)) = damaged {
+            fs::write(dir.path().join(name), contents).unwrap();
+        }
+        let [schedules, accounts, inputs] =
+            ["schedules.json", "accounts.json", "script-inputs.json"]
+                .map(|name| dir.path().join(name));
+        let reported = Rc::new(Cell::new(None));
+        cx.update(|cx| {
+            crate::script_inputs::init(inputs, cx);
+            cx.set_global(AccountsStore::open(accounts));
+            let reported = reported.clone();
+            ScheduleDriver::open(schedules, Utc::now).start_reporting(
+                missing,
+                move |due, _| reported.set(Some(due.is_some())),
+                cx,
+            );
+        });
+        assert_eq!(reported.get(), Some(reliable), "{damaged:?}");
+    }
+}
+
 fn open_scheduler(
     folder: &std::path::Path,
     opened: DateTime<Utc>,

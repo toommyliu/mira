@@ -1,8 +1,10 @@
 use super::{
-    access::{PendingRuns, Target},
+    access::{PendingRuns, PendingWork, Target},
     jobs::{BatchMode, JobRequest, Queue, ResolvedStep},
     launches::{self, Attention, Launch, Launches, LoginPacer},
-    presence::{Home, Presence, PresenceChanged, QueuedLaunch, ScriptState, Waits},
+    presence::{Home, Login, Presence, PresenceChanged, QueuedLaunch, ScriptState, Waits},
+    queue::QueuedJobId,
+    resume::{CapturedWork, RestoredWork},
     script::ScriptHost,
     setup::{Dispatch, DispatchOutcome},
     workers::Workers,
@@ -16,6 +18,7 @@ use crate::{
         net::PlayerNetwork,
         shared_objects::Folders,
     },
+    scripting::Run,
     settings,
     worker::AppIoRuntime,
 };
@@ -26,7 +29,7 @@ use gpui::{
 };
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::{Rc, Weak},
     sync::Arc,
@@ -137,7 +140,9 @@ pub(crate) struct TabRegistry {
     pace: LoginPacer,
     windows: Vec<GameWindow>,
     opening: Vec<(Home, Opening)>,
-    awaited: HashMap<SetupId, Weak<AwaitedWindow>>,
+    awaited: HashMap<Option<SetupId>, Weak<AwaitedWindow>>,
+    requested: Vec<(AccountId, Weak<PendingWork>)>,
+    resume_ready: bool,
     unopened: HashMap<AccountId, SharedString>,
     pub(super) workers: Workers,
     pub(super) folders: Folders,
@@ -217,7 +222,7 @@ impl TabRegistry {
         })
     }
 
-    fn await_window(setup: SetupId, cx: &mut App) -> Rc<AwaitedWindow> {
+    fn await_window(setup: Option<SetupId>, cx: &mut App) -> Rc<AwaitedWindow> {
         let awaited = &mut cx.global_mut::<Self>().awaited;
         awaited.retain(|_, waiting| waiting.strong_count() > 0);
         let waiting = awaited.get(&setup).and_then(Weak::upgrade);
@@ -226,6 +231,89 @@ impl TabRegistry {
             awaited.insert(setup, Rc::downgrade(&waiting));
             waiting
         })
+    }
+
+    fn awaiting(setup: Option<SetupId>, cx: &App) -> bool {
+        cx.global::<Self>()
+            .awaited
+            .get(&setup)
+            .is_some_and(|waiting| waiting.strong_count() > 0)
+    }
+
+    fn request(targets: &[Target], cx: &mut App) {
+        let requested = &mut cx.default_global::<Self>().requested;
+        requested.retain(|(_, work)| work.strong_count() > 0);
+        requested.extend(targets.iter().filter_map(|target| {
+            let work = Rc::downgrade(target.work.as_ref()?);
+            Some((target.account.id(), work))
+        }));
+    }
+
+    pub(crate) fn mark_resume_ready(cx: &mut App) {
+        cx.default_global::<Self>().resume_ready = true;
+    }
+
+    pub(super) fn capture_for_resume(
+        cx: &App,
+    ) -> Option<(PathBuf, Vec<(AccountId, CapturedWork)>)> {
+        let registry = cx.try_global::<Self>()?;
+        if !registry.resume_ready
+            || !cx.has_global::<settings::PreferencesStore>()
+            || !settings::restart_scripts_at_launch(cx)
+        {
+            return None;
+        }
+        let data = registry.resources.as_ref()?.data.clone();
+        let open = (registry.access.as_ref()?.capture_work)(cx);
+        let requested = registry
+            .requested
+            .iter()
+            .filter_map(|(account, work)| Some((account.clone(), work.upgrade()?.capture()?)));
+        let library = AccountsStore::read(cx);
+        let mut captured: Vec<(AccountId, CapturedWork)> = Vec::new();
+        for (account, work) in open.into_iter().chain(requested) {
+            if !library
+                .account(&account)
+                .is_some_and(Account::has_credentials)
+            {
+                continue;
+            }
+            match captured.iter().position(|(id, _)| *id == account) {
+                Some(at) => {
+                    let (account, earlier) = captured.remove(at);
+                    captured.insert(at, (account, earlier.followed_by(work)));
+                }
+                None => captured.push((account, work)),
+            }
+        }
+        Some((data, captured))
+    }
+
+    pub(crate) fn restore_accounts(
+        targets: Vec<Target>,
+        attention: Attention,
+        cx: &mut App,
+    ) -> Task<DispatchOutcome> {
+        let Some(access) = Self::access(cx) else {
+            return Task::ready(DispatchOutcome::Unreached);
+        };
+        (access.restore_accounts)(targets, attention, cx)
+    }
+
+    pub(crate) fn stop_restored(ids: &HashSet<QueuedJobId>, cx: &mut App) {
+        let Some(registry) = cx.try_global::<Self>() else {
+            return;
+        };
+        for work in registry
+            .requested
+            .iter()
+            .filter_map(|(_, work)| work.upgrade())
+        {
+            work.stop_restored(ids);
+        }
+        if let Some(access) = &registry.access {
+            (access.stop_restored)(ids, cx);
+        }
     }
 
     pub(crate) fn open_tabs(cx: &App) -> usize {
@@ -243,6 +331,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
     type Player: TabPlayer;
 
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>);
+    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn show_grid(&mut self, window: &mut Window, cx: &mut Context<Self>);
 
     fn sessions(&self) -> &[GameTab<Self::Player>];
@@ -262,6 +351,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         &mut self,
         account: &Account,
         pending_jobs: Queue,
+        restored: Option<RestoredWork>,
         attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -502,7 +592,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         mut read: impl FnMut(&GameTab<Self::Player>, bool) -> Option<super::presence::Summary>,
         cx: &App,
     ) {
-        let mut waiting = self.group().launches.queue.waiting_queues();
+        let mut waiting = self.group().launches.queue.by_account();
         for session in self.sessions() {
             let account = session.account(cx);
             let target = account
@@ -522,11 +612,11 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                 };
             }
         }
-        for (id, queue) in waiting {
+        for (id, launch) in waiting {
             if let Some(presence) = presences.get_mut(id)
                 && !presence.opened()
             {
-                *presence = Presence::Waiting(Waits::ToOpen(QueuedLaunch::read(queue, cx)));
+                *presence = Presence::Waiting(Waits::ToOpen(QueuedLaunch::read(launch, cx)));
             }
         }
         for (id, script) in &self.group().ended {
@@ -591,8 +681,17 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         let Some(account) = library.account(&id).cloned() else {
             return;
         };
-        let pending_jobs = self.group_mut().launches.queue.unload(&id);
-        view.update(cx, |view, cx| view.adopt(&account, pending_jobs, cx));
+        let launches = &mut self.group_mut().launches.queue;
+        let restored = launches
+            .take_restored(&id)
+            .filter(|_| account.has_credentials());
+        let pending_jobs = launches.unload(&id);
+        view.update(cx, |view, cx| {
+            if let Some(work) = restored {
+                view.restore_jobs(id.clone(), work, cx);
+            }
+            view.adopt(&account, pending_jobs, cx)
+        });
         if !self.needs_login(&id, cx) {
             self.cancel_launch(&id, cx);
         }
@@ -652,10 +751,13 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                 view.update(cx, |view, cx| view.enqueue_script(request, cx));
                 self.sign_in_for_work(id, attention, window, cx);
             }
-            None => self
-                .wait_to_launch(id, None, attention, window, cx)
-                .pending_jobs
-                .enqueue_request(request),
+            None => {
+                let launch = self.wait_to_launch(id, None, attention, window, cx);
+                if request.replace {
+                    launch.restored = None;
+                }
+                launch.pending_jobs.enqueue_request(request);
+            }
         }
     }
 
@@ -677,10 +779,13 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                 view.update(cx, |view, cx| view.run_batch(mode, steps, cx));
                 self.sign_in_for_work(id, attention, window, cx);
             }
-            None => self
-                .wait_to_launch(id, None, attention, window, cx)
-                .pending_jobs
-                .batch(mode, steps),
+            None => {
+                let launch = self.wait_to_launch(id, None, attention, window, cx);
+                if mode == BatchMode::Replace {
+                    launch.restored = None;
+                }
+                launch.pending_jobs.batch(mode, steps);
+            }
         }
     }
 
@@ -773,7 +878,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
     }
 
     fn launch_due(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(launch) = self
+        let Some(mut launch) = self
             .group_mut()
             .launches
             .queue
@@ -782,10 +887,19 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             return;
         };
         Self::launches_changed(cx);
+        if launch.restored.is_some()
+            && AccountsStore::read(cx)
+                .account(&launch.account)
+                .is_some_and(|account| !account.has_credentials())
+            && !launch.drop_restored()
+        {
+            return self.launch_dropped(window, cx);
+        }
         let tab = launch.target_tab();
         let Launch {
             account: id,
             pending_jobs,
+            restored,
             attention,
             ..
         } = launch;
@@ -806,7 +920,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             return self.could_not_launch(id, error.to_string(), cx);
         }
         let Some(account) = library.account(&id).cloned() else {
-            return;
+            return self.launch_dropped(window, cx);
         };
         if account_settings::move_failed(&id, cx) {
             return self.could_not_launch(
@@ -820,11 +934,36 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                 .view
                 .update(cx, |view, cx| view.sign_in_again(&account, cx)),
             None => {
-                if let Err(error) = self.open_account(&account, pending_jobs, attention, window, cx)
-                {
+                let opened =
+                    self.open_account(&account, pending_jobs, restored, attention, window, cx);
+                if let Err(error) = opened {
                     self.could_not_launch(id, format!("{error:#}"), cx);
                 }
             }
+        }
+    }
+
+    fn vacated(&self) -> bool {
+        self.sessions().is_empty() && self.group().launches.queue.is_empty()
+    }
+
+    fn launch_dropped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.vacated() {
+            return;
+        }
+        let id = window.window_handle().window_id();
+        let Some((setup, shown)) = Self::live(cx)
+            .find(|game| game.handle.window_id() == id)
+            .map(|game| (game.home.setup(), game.shown))
+        else {
+            return;
+        };
+        if shown {
+            if setup.is_none() {
+                self.new_tab(window, cx);
+            }
+        } else if !TabRegistry::awaiting(setup, cx) {
+            window.remove_window();
         }
     }
 
@@ -911,7 +1050,8 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         };
         let opening =
             (waiting.len() > earlier.len()).then(|| Self::open(home.clone(), false, attention, cx));
-        let awaited = home.setup().map(|id| TabRegistry::await_window(id, cx));
+        TabRegistry::request(&waiting, cx);
+        let awaited = TabRegistry::await_window(home.setup(), cx);
         let accounts: Vec<_> = waiting
             .iter()
             .filter(|target| target.run.is_some())
@@ -957,19 +1097,17 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                             outcome = DispatchOutcome::Unreached;
                         }
                     }
-                    if let Some(awaited) = awaited {
-                        if let Some(opened) = opened {
-                            awaited.set(Some(opened.into()));
-                        }
-                        if Rc::strong_count(&awaited) == 1
-                            && let Some(opened) = awaited.get().and_then(|window| window.downcast())
-                            && opened.read(cx).is_ok_and(|client: &Self| {
-                                client.sessions().is_empty()
-                                    && client.group().launches.queue.is_empty()
-                            })
-                        {
-                            Self::apply(opened, WindowEffect::Close, cx);
-                        }
+                    if let Some(opened) = opened {
+                        awaited.set(Some(opened.into()));
+                    }
+                    if Rc::strong_count(&awaited) == 1
+                        && let Some(opened) = awaited.get()
+                        && (home.setup().is_some()
+                            || !TabRegistry::was_shown(opened.window_id(), cx))
+                        && let Some(opened) = opened.downcast()
+                        && opened.read(cx).is_ok_and(Self::vacated)
+                    {
+                        Self::apply(opened, WindowEffect::Close, cx);
                     }
                     outcome
                 })
@@ -1026,6 +1164,90 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             },
             cx,
         )
+    }
+
+    fn restore_accounts(
+        targets: Vec<Target>,
+        attention: Attention,
+        cx: &mut App,
+    ) -> Task<DispatchOutcome> {
+        let works: HashMap<_, _> = targets
+            .iter()
+            .filter_map(|target| Some((target.account.id(), target.work.clone()?)))
+            .collect();
+        Self::act_on(
+            targets,
+            Some(Home::Shared),
+            attention,
+            |_, _| true,
+            move |client, account, window, cx| {
+                let id = account.id();
+                let Some(work) = works.get(&id).and_then(|work| work.take_restored()) else {
+                    return;
+                };
+                if !client.group().closing
+                    && !client.holds(&id, cx)
+                    && !Self::held_elsewhere(&id, cx)
+                {
+                    client
+                        .wait_to_launch(id, None, Attention::Background, window, cx)
+                        .restored = Some(work);
+                }
+            },
+            cx,
+        )
+    }
+
+    fn stop_restored(ids: &HashSet<QueuedJobId>, cx: &mut App) {
+        for client in Self::clients(cx) {
+            client.update(cx, |client, cx| {
+                if client.group_mut().launches.queue.stop_restored(ids) {
+                    Self::launches_changed(cx);
+                }
+                for session in client.sessions() {
+                    let view = &session.view;
+                    if view.read(cx).script().jobs.has_any(ids) {
+                        view.update(cx, |view, cx| view.stop_restored(ids, cx));
+                    }
+                }
+            });
+        }
+    }
+
+    fn capture_work(cx: &App) -> Vec<(AccountId, CapturedWork)> {
+        let clients: Vec<_> = Self::live(cx)
+            .map(|game| game.client.read(cx))
+            .filter(|client| !client.group().closing)
+            .collect();
+        for session in clients.iter().flat_map(|client| client.sessions()) {
+            if let Some(run) = session.view.read(cx).script().jobs.run() {
+                run.shut_down();
+            }
+        }
+        let mut captured = Vec::new();
+        for client in clients {
+            let launches = &client.group().launches.queue;
+            for session in client.sessions() {
+                let Some(account) = session.account(cx) else {
+                    continue;
+                };
+                let view = session.view.read(cx);
+                let left = match view.summary(cx).login {
+                    Login::Broken(_) => true,
+                    Login::LoggedOut => launches.position(&account).is_none(),
+                    _ => false,
+                };
+                if !left && let Some(work) = view.script().jobs.capture(&account, Run::terminal) {
+                    captured.push((account, work));
+                }
+            }
+            captured.extend(
+                launches
+                    .iter()
+                    .map(|launch| (launch.account.clone(), launch.capture())),
+            );
+        }
+        captured
     }
 
     fn stop_accounts(accounts: &[AccountId], cx: &mut App) {

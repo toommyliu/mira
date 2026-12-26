@@ -17,7 +17,7 @@ use std::{
 use serde_json::json;
 
 use super::{
-    Launch, Level, Limits, Outcome, Run, ScriptExecution, ToPlayer,
+    Launch, Level, Limits, Outcome, Run, RunTerminal, ScriptExecution, ToPlayer,
     calls::{Call, CallResult, ScriptRequest as Request},
     runtime::{Dialogs, Player},
 };
@@ -78,6 +78,13 @@ impl Started {
             logs,
             elapsed,
         }
+    }
+
+    fn shut_down(self) -> RunTerminal {
+        let terminal = self.run.terminal();
+        drop(self.run);
+        futures::executor::block_on(self.worker.join());
+        terminal.get().cloned().expect("the run published its end")
     }
 }
 

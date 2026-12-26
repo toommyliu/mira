@@ -231,6 +231,25 @@ impl UpdateController {
     }
 }
 
+const RUNNING_SCRIPTS_START_OVER: &str = "Running scripts on saved accounts will start over after the update. Scripts on other accounts will stop.";
+
+pub(crate) fn dialog_warning(cx: &App) -> &'static str {
+    if crate::settings::restart_scripts_at_launch(cx) {
+        RUNNING_SCRIPTS_START_OVER
+    } else {
+        "Any running scripts will be interrupted. Make sure you're ready before continuing."
+    }
+}
+
+fn alert_warning(cx: &App) -> String {
+    let scripts = if crate::settings::restart_scripts_at_launch(cx) {
+        RUNNING_SCRIPTS_START_OVER
+    } else {
+        "Any running scripts will be interrupted."
+    };
+    format!("Mira will restart to install it. {scripts}")
+}
+
 fn announce(cx: &AsyncApp) {
     let Some(main) = MainThreadMarker::new() else {
         return;
@@ -269,9 +288,7 @@ fn announce(cx: &AsyncApp) {
                 "Mira {} is ready to install.",
                 version_label(&update.version)
             ),
-            Some(
-                "Mira will restart to install it. Any running scripts will be interrupted.".into(),
-            ),
+            Some(cx.update(|cx| alert_warning(cx))),
             &["Restart", "Later"],
         ),
         UpdateState::Failed(error) => (
@@ -755,6 +772,31 @@ mod tests {
             state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
             Some(PackageStatus::Available(_))
         ));
+    }
+
+    #[gpui::test]
+    fn the_restart_prompts_say_what_happens_to_running_scripts(cx: &mut gpui::TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            crate::settings::init(folder.path().join("settings.json"), cx);
+            assert_eq!(
+                dialog_warning(cx),
+                "Any running scripts will be interrupted. Make sure you're ready before continuing."
+            );
+            assert_eq!(
+                alert_warning(cx),
+                "Mira will restart to install it. Any running scripts will be interrupted."
+            );
+            crate::settings::set_restart_scripts_at_launch(true, cx);
+            assert_eq!(
+                dialog_warning(cx),
+                "Running scripts on saved accounts will start over after the update. Scripts on other accounts will stop."
+            );
+            assert_eq!(
+                alert_warning(cx),
+                "Mira will restart to install it. Running scripts on saved accounts will start over after the update. Scripts on other accounts will stop."
+            );
+        });
     }
 
     #[test]
