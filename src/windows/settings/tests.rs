@@ -28,7 +28,6 @@ fn try_again_keeps_the_warning_until_both_settings_files_are_saved(cx: &mut gpui
             dir.path().join("packages"),
             dir.path().join("skua"),
             dir.path().join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
     });
@@ -82,7 +81,6 @@ fn snapshot_settings_save_failure() {
                 dir.path().join("packages"),
                 dir.path().join("skua"),
                 dir.path().join("token"),
-                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             cx.new(SettingsWindow::new)
@@ -102,7 +100,6 @@ fn settings_picks_up_a_system_appearance_change_while_no_windows_were_open(
             dir.join("packages"),
             dir.join("skua"),
             dir.join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         cx.set_global(Theme::dark());
@@ -127,7 +124,6 @@ fn settings_reflects_confirmation_changes_from_other_windows(cx: &mut gpui::Test
             dir.join("packages"),
             dir.join("skua"),
             dir.join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         open(cx);
@@ -181,7 +177,6 @@ fn typing_a_size_applies_it_and_resetting_restores_the_default(cx: &mut gpui::Te
             std::env::temp_dir().join("mira-settings-size-packages"),
             std::env::temp_dir().join("mira-settings-size-skua"),
             std::env::temp_dir().join("mira-settings-size-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
     });
@@ -222,7 +217,6 @@ fn a_shortcut_reset_explains_who_uses_the_default_until_it_is_free(cx: &mut gpui
             dir.path().join("packages"),
             dir.path().join("skua"),
             dir.path().join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         set_shortcut(Shortcut::Bank, Keystroke::parse("cmd-j").ok(), cx).unwrap();
@@ -271,7 +265,6 @@ fn returning_to_a_settings_page_restores_its_scroll_position(cx: &mut gpui::Test
             dir.join("packages"),
             dir.join("skua"),
             dir.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
     });
@@ -340,7 +333,6 @@ fn resetting_a_page_restores_only_that_pages_settings(cx: &mut gpui::TestAppCont
             std::env::temp_dir().join("mira-settings-reset-packages"),
             std::env::temp_dir().join("mira-settings-reset-skua"),
             std::env::temp_dir().join("mira-settings-reset-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
     });
@@ -420,7 +412,6 @@ fn computer_use_cancel_appearance_reset(cx: &mut gpui::TestAppContext) {
             dir.path().join("packages"),
             dir.path().join("skua"),
             dir.path().join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
     });
@@ -486,7 +477,6 @@ fn quit_shortcut_select_applies_and_saves_the_chosen_mode(cx: &mut gpui::TestApp
             dir.join("packages"),
             dir.join("skua"),
             dir.join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
     });
@@ -587,7 +577,6 @@ fn the_update_footer_keeps_its_place_in_every_state(cx: &mut gpui::TestAppContex
             dir.join("packages"),
             dir.join("skua"),
             dir.join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         cx.set_global(crate::updates::UpdateController::preview(
@@ -625,7 +614,6 @@ fn snapshot_settings_updates() {
                     dir.join("packages"),
                     dir.join("skua"),
                     dir.join("token"),
-                    crate::script_inputs::PACKAGE_HOOKS,
                     cx,
                 );
                 cx.new(SettingsWindow::new)
@@ -732,7 +720,6 @@ fn snapshot_settings_remote_access() {
                     dir.join("packages"),
                     dir.join("skua"),
                     dir.join("token"),
-                    crate::script_inputs::PACKAGE_HOOKS,
                     cx,
                 );
                 remote::fake(&dir, paired, reach.clone(), unsaved, cx);
@@ -769,7 +756,6 @@ fn open_on_this_mac_pairs_over_loopback_while_tailscale_is_connected(
             dir.join("packages"),
             dir.join("skua"),
             dir.join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         let tailscale = "https://studio.example.ts.net:8443";
@@ -978,7 +964,6 @@ fn snapshot_settings_sidebar_hover() {
                 dir.join("packages"),
                 dir.join("skua"),
                 dir.join("token"),
-                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             cx.new(SettingsWindow::new)
@@ -1017,7 +1002,6 @@ fn find_focuses_the_search_and_typing_replaces_the_query() {
                 dir.join("packages"),
                 dir.join("skua"),
                 dir.join("token"),
-                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             let settings = cx.new(SettingsWindow::new);
@@ -1182,7 +1166,6 @@ fn snapshot_settings_window() {
                     std::env::temp_dir().join("mira-settings-snapshot-packages"),
                     std::env::temp_dir().join("mira-settings-snapshot-skua"),
                     std::env::temp_dir().join("mira-settings-snapshot-token"),
-                    crate::script_inputs::PACKAGE_HOOKS,
                     cx,
                 );
                 cx.new(|cx| {
@@ -1232,7 +1215,6 @@ fn snapshot_quit_overlay() {
                     dir.join("packages"),
                     dir.join("skua"),
                     dir.join("token"),
-                    crate::script_inputs::PACKAGE_HOOKS,
                     cx,
                 );
                 cx.new(|cx| {
@@ -1265,7 +1247,6 @@ fn snapshot_settings_with_large_text_in_another_font() {
                 std::env::temp_dir().join("mira-settings-snapshot-packages"),
                 std::env::temp_dir().join("mira-settings-snapshot-skua"),
                 std::env::temp_dir().join("mira-settings-snapshot-token"),
-                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             cx.new(|cx| {
@@ -1306,7 +1287,6 @@ fn computer_use_redact_hides_the_pairing_link(cx: &mut gpui::TestAppContext) {
             dir.path().join("packages"),
             dir.path().join("skua"),
             dir.path().join("token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         remote::fake(

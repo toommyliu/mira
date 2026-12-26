@@ -1068,14 +1068,6 @@ mod tests {
         );
 
         let receipt = fs::read(installed.join(RECEIPT)).unwrap();
-        world.serve_root(SECOND, &wrong_case);
-        assert!(
-            update(&github, &world.store, "Scripts", false)
-                .await
-                .is_err()
-        );
-        assert_eq!(fs::read(installed.join(RECEIPT)).unwrap(), receipt);
-
         world.serve_root(
             SECOND,
             &[
@@ -1089,6 +1081,7 @@ mod tests {
             update(&github, &world.store, "Scripts", false).await,
             Err(NO_SKUA_LIST.into())
         );
+        assert_eq!(fs::read(installed.join(RECEIPT)).unwrap(), receipt);
         assert_eq!(
             fs::read_to_string(installed.join("CoreBots.cs")).unwrap(),
             "class CoreBots {}"

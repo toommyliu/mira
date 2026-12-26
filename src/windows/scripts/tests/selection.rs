@@ -352,7 +352,6 @@ fn arrowing_through_sources_keeps_the_selected_one_in_view(cx: &mut gpui::TestAp
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);

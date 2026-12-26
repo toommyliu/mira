@@ -460,7 +460,6 @@ async fn game_menu_reports_each_skua_discovery_once(cx: &mut gpui::TestAppContex
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         script_inputs::init(temp.join("inputs.json"), cx);
@@ -559,7 +558,6 @@ fn the_window_and_saved_inputs_stay_in_step(cx: &mut gpui::TestAppContext) {
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -645,7 +643,6 @@ fn open_damaged_library<'a>(
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -775,7 +772,6 @@ fn the_inputs_bar_counts_inputs_to_fix_and_steps_through_them(cx: &mut gpui::Tes
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -887,7 +883,6 @@ fn tabbing_through_inputs_keeps_the_focused_field_in_view(cx: &mut gpui::TestApp
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);

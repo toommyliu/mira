@@ -76,7 +76,6 @@ fn a_package_appearing_above_the_selection_keeps_it(cx: &mut gpui::TestAppContex
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -196,7 +195,6 @@ fn installing_a_package_selects_its_first_script_in_the_library(cx: &mut gpui::T
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);

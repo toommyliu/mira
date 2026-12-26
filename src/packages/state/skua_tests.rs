@@ -16,7 +16,7 @@ use crate::packages::{
 
 pub(crate) struct Fixture {
     pub(crate) root: PathBuf,
-    api: Fake,
+    pub(super) api: Fake,
 }
 
 impl Fixture {
@@ -27,7 +27,7 @@ impl Fixture {
         }
     }
 
-    fn packages(&self, cx: &mut TestAppContext) -> Entity<Packages> {
+    pub(super) fn packages(&self, cx: &mut TestAppContext) -> Entity<Packages> {
         self.with_hooks(PackageHooks::NONE, cx)
     }
 
@@ -53,13 +53,6 @@ impl Fixture {
         let repo = r#"{"id":42,"name":"Scripts","owner":{"login":"auqw"},"default_branch":"main"}"#;
         self.api.route("/repos/auqw/Scripts", Reply::json(repo));
         self.api.route("/repositories/42", Reply::json(repo));
-        let commit = "a".repeat(40);
-        self.api.route(
-            "/repos/auqw/Scripts/branches/Skua",
-            Reply::json(
-                json!({"commit":{"sha":commit,"commit":{"tree":{"sha":commit}}}}).to_string(),
-            ),
-        );
         let path = self.root.join("scripts.zip");
         write_zip(
             &path,
@@ -73,14 +66,15 @@ impl Fixture {
                 Item::File("repo/Army/Example.cs", b"class ArmyExample {}"),
             ],
         );
-        self.api.route(
-            &format!("/repos/auqw/Scripts/zipball/{commit}"),
-            Reply::bytes(fs::read(path).unwrap()),
-        );
+        self.release("a");
     }
 
     pub(crate) fn newer_scripts(&self) {
-        let commit = "b".repeat(40);
+        self.release("b");
+    }
+
+    fn release(&self, digit: &str) {
+        let commit = digit.repeat(40);
         self.api.route(
             "/repos/auqw/Scripts/branches/Skua",
             Reply::json(

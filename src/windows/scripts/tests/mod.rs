@@ -139,7 +139,6 @@ fn snapshot_window_with(
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -268,7 +267,6 @@ fn open_skua<'a>(
             temp.join("packages"),
             temp.join("skua"),
             temp.join("github-token"),
-            crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
