@@ -20,6 +20,41 @@ const RECEIPT: &str = r#"{"repository":1,"owner":"o","repo":"r","path":"","branc
 
 const SKUA_RECEIPT: &str = r#"{"repository":42,"owner":"auqw","repo":"Scripts","path":"","branch":"Skua","commit":"1111111111111111111111111111111111111111","tree":"2222222222222222222222222222222222222222","files":{"CoreBots.cs":"a","scripts.json":"b","Dailies/FreeDailyBoost.cs":"c","s39.cs":"d","s38.cs":"e"}}"#;
 
+fn init_stores(folder: &Path, cx: &mut App) {
+    crate::settings::init(folder.join("settings.json"), cx);
+    crate::packages::init(
+        folder.join("packages"),
+        folder.join("skua"),
+        folder.join("github-token"),
+        cx,
+    );
+    script_inputs::init(folder.join("inputs.json"), cx);
+}
+
+fn scripts_window(
+    folder: &Path,
+    window: &mut Window,
+    cx: &mut Context<ScriptsWindow>,
+) -> ScriptsWindow {
+    scripts_for_client(scripts_client(folder, cx), folder, window, cx)
+}
+
+fn scripts_for_client(
+    client: Entity<Client>,
+    folder: &Path,
+    window: &mut Window,
+    cx: &mut Context<ScriptsWindow>,
+) -> ScriptsWindow {
+    ScriptsWindow::new(
+        client,
+        folder.join("scripts"),
+        folder.join("types"),
+        ToolTarget::Selected,
+        window,
+        cx,
+    )
+}
+
 fn scripts_client(folder: &Path, cx: &mut App) -> Entity<Client> {
     cx.set_global(ScriptCatalog::new(folder.join("scripts")));
     Client::empty_for_tests(folder, cx)
@@ -36,6 +71,27 @@ fn form_of(
             .cloned()
             .expect("the inputs are loaded")
     })
+}
+
+fn pick(scripts: &Entity<ScriptsWindow>, script: &Path, cx: &mut gpui::VisualTestContext) {
+    scripts.update(cx, |scripts, cx| {
+        scripts.pick(script.to_owned());
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+fn insert_options(
+    scripts: &Entity<ScriptsWindow>,
+    script: &Path,
+    options: Arc<SkuaOptions>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    scripts.update(cx, |scripts, cx| {
+        scripts.skua_options.insert(script.to_owned(), options);
+        cx.notify();
+    });
+    cx.run_until_parked();
 }
 
 fn update_scripts(
@@ -105,24 +161,10 @@ fn snapshot_window_with(
     }
     let size = gpui::size(px(size.0), px(size.1));
     let build = |window: &mut Window, cx: &mut App| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
+        init_stores(&temp, cx);
         cx.new(|cx| {
             let client = snapshot_client(&temp, tab, window, cx);
-            let mut scripts = ScriptsWindow::new(
-                client,
-                temp.join("scripts"),
-                temp.join("types"),
-                ToolTarget::Selected,
-                window,
-                cx,
-            );
+            let mut scripts = scripts_for_client(client, &temp, window, cx);
             setup(&mut scripts);
             scripts
         })
@@ -233,26 +275,12 @@ fn open_skua<'a>(
 ) -> (Entity<ScriptsWindow>, &'a mut gpui::VisualTestContext) {
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
+        init_stores(temp, cx);
         let client = scripts_client(temp, cx);
         let tab = cx.new(|cx| PlayerView::detached(window, cx));
         client.update(cx, |client, cx| client.hold(tab, window, cx));
         window.activate_window();
-        let mut scripts = ScriptsWindow::new(
-            client,
-            temp.join("scripts"),
-            temp.join("types"),
-            ToolTarget::Selected,
-            window,
-            cx,
-        );
+        let mut scripts = scripts_for_client(client, temp, window, cx);
         scripts.pick(script.to_owned());
         scripts
     });
@@ -351,6 +379,15 @@ fn retarget(alias: &Path, target: &Path) {
     let replacement = alias.with_extension("new");
     std::os::unix::fs::symlink(target, &replacement).unwrap();
     fs::rename(replacement, alias).unwrap();
+}
+
+fn skua_script(temp: &Path, name: &str) -> PathBuf {
+    let folder = temp.join("scripts");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("CoreBots.cs"), "").unwrap();
+    let script = folder.join(name);
+    fs::write(&script, "// ScriptMain(").unwrap();
+    script
 }
 
 fn fake_skua_runner() -> Option<PathBuf> {

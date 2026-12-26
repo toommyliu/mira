@@ -80,13 +80,7 @@ fn skua_options_do_not_take_focus_from_another_control_or_selection(cx: &mut gpu
     assert!(tree(cx).to_string().contains("Loading options"));
     let search = scripts.read_with(cx, |scripts, cx| scripts.search.focus_handle(cx));
     cx.update(|window, cx| window.focus(&search, cx));
-    scripts.update(cx, |scripts, cx| {
-        scripts
-            .skua_options
-            .insert(path.clone(), count_options(&path));
-        cx.notify();
-    });
-    cx.run_until_parked();
+    insert_options(&scripts, &path, count_options(&path), cx);
     assert!(cx.update(|window, _| search.is_focused(window)));
     scripts.update(cx, |scripts, cx| {
         scripts.add_to_queue(cx);
@@ -113,11 +107,7 @@ fn unreadable_skua_options_keep_keyboard_focus_for_an_explicit_retry(
     let Some(temp) = fake_skua_runner() else {
         return;
     };
-    let folder = temp.join("scripts");
-    let script = folder.join("unreadable.cs");
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("CoreBots.cs"), "").unwrap();
-    fs::write(&script, "// ScriptMain(").unwrap();
+    let script = skua_script(&temp, "unreadable.cs");
     let (scripts, cx) = open_skua(&temp, &script, cx);
     settle_options(cx);
     assert!(tree(cx).to_string().contains("Inventory unavailable"));
@@ -149,11 +139,7 @@ fn skua_empty_options_leave_focus_on_the_scripts_list(cx: &mut gpui::TestAppCont
     let Some(temp) = fake_skua_runner() else {
         return;
     };
-    let folder = temp.join("scripts");
-    let script = folder.join("empty.cs");
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("CoreBots.cs"), "").unwrap();
-    fs::write(&script, "// ScriptMain(").unwrap();
+    let script = skua_script(&temp, "empty.cs");
     let (scripts, cx) = open_skua(&temp, &script, cx);
     tab_to(&scripts, "Scripts", cx);
     settle_options(cx);
@@ -344,27 +330,12 @@ fn arrowing_through_sources_keeps_the_selected_one_in_view(cx: &mut gpui::TestAp
     }
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
-        crate::settings::init(temp.join("settings.json"), cx);
+        init_stores(&temp, cx);
         for folder in &folders {
             crate::settings::add_script_folder(folder.clone(), cx);
         }
-        crate::packages::init(
-            temp.join("packages"),
-            temp.join("skua"),
-            temp.join("github-token"),
-            cx,
-        );
-        crate::script_inputs::init(temp.join("inputs.json"), cx);
         window.activate_window();
-        let client = scripts_client(&temp, cx);
-        ScriptsWindow::new(
-            client,
-            temp.join("scripts"),
-            temp.join("types"),
-            ToolTarget::Selected,
-            window,
-            cx,
-        )
+        scripts_window(&temp, window, cx)
     });
     cx.simulate_resize(gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT)));
     cx.run_until_parked();
