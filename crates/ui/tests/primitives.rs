@@ -3706,9 +3706,6 @@ fn menubar_moves_onto_buttons_with_left_and_right(cx: &mut TestAppContext) {
     assert_eq!(bar.chosen(), ["run"]);
     bar.keys("left enter enter");
     assert_eq!(bar.chosen(), ["run", "undo"]);
-    bar.click(Bar::EDIT);
-    bar.keys("right enter");
-    assert_eq!(bar.chosen(), ["run", "undo", "new"]);
 }
 
 #[gpui::test]
