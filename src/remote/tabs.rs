@@ -337,12 +337,6 @@ fn flush(cx: &mut App) {
         {
             return;
         }
-        // Instant stops while the Mac sleeps. Keep the same conversion across
-        // updates unless the clocks have drifted enough to change elapsed time.
-        let now = Clock::now();
-        if projector.clock.unix_ms(now.instant).abs_diff(now.unix_ms) >= 1_000 {
-            projector.clock = now;
-        }
         watching.revision += 1;
         let projection = Projection {
             clock: &projector.clock,
@@ -1683,34 +1677,6 @@ mod tests {
         assert_eq!(rows[1]["summary"], Value::Null);
         assert_eq!(rows[1]["planned"], Value::Null);
         std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[gpui::test]
-    fn new_runs_use_the_wall_clock_after_the_mac_sleeps_with_a_viewer(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let folder = tempfile::tempdir().unwrap();
-        cx.update(|cx| crate::remote::watch(folder.path(), cx));
-        cx.run_until_parked();
-        let started = Clock::now();
-        cx.update(|cx| {
-            with_watching(cx, |watching, _| {
-                let projector = watching.projector.as_mut().unwrap();
-                projector.clock.unix_ms -= 3_600_000;
-                projector.last = None;
-            });
-            flush(cx);
-        });
-        let projected = cx.read(|cx| {
-            let viewer = watching(cx).unwrap().read(cx);
-            viewer
-                .projector
-                .as_ref()
-                .unwrap()
-                .clock
-                .unix_ms(started.instant)
-        });
-        assert!(projected.abs_diff(started.unix_ms) < 1_000);
     }
 
     #[gpui::test]
