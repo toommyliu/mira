@@ -107,7 +107,6 @@ impl PackageManager {
 
 pub(crate) fn prepare(cx: &mut App) -> Task<()> {
     let resources = bundled::resources();
-    let (done, ready) = oneshot::channel();
     packages(cx).update(cx, |packages, cx| {
         packages.resources = resources;
         packages.activity = Some(Activity::Preparing);
@@ -120,12 +119,7 @@ pub(crate) fn prepare(cx: &mut App) -> Task<()> {
                 tracing::warn!(%error, "couldn't clean up unfinished package downloads");
             }
             let _ = this.update(cx, |this, cx| this.finish(cx));
-            let _ = done.send(());
         })
-        .detach();
-    });
-    cx.spawn(async move |_| {
-        let _ = ready.await;
     })
 }
 
