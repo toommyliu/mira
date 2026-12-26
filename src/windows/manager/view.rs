@@ -45,6 +45,7 @@ use crate::{
 };
 
 const NO_SERVER: &str = "Choose server";
+const SEARCH_BAR: Pixels = px(320.0);
 pub(super) const FADE: Pixels = px(24.0);
 const FOUR_CHOICES: Pixels = px(440.0);
 
@@ -299,23 +300,59 @@ impl Manager {
             })
     }
 
-    pub(super) fn pane_top(&self, theme: &Theme, window: &Window, cx: &App) -> Div {
+    pub(super) fn pane_top(&self, theme: &Theme, cx: &App) -> Div {
         let layout = theme.layout;
-        let inset = if settings::manager_sidebar(cx) {
-            layout.space(4.0)
+        let above = if settings::manager_sidebar(cx) {
+            (layout.chrome - layout.control) / 2.0
         } else {
-            traffic_lights_inset(window) + layout.control_sm + layout.space(3.0)
+            px(0.0)
         };
         h_flex()
             .flex_none()
             .relative()
             .items_start()
             .gap(layout.space(4.0))
-            .pl(inset)
-            .pr(layout.space(4.0))
-            .pt((layout.chrome - layout.control) / 2.0)
+            .px(layout.space(4.0))
+            .pt(above)
             .pb(layout.space(2.0))
             .child(drag_area().absolute().inset_0())
+    }
+
+    pub(super) fn search_line(
+        &self,
+        theme: &Theme,
+        here: impl IntoElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let layout = theme.layout;
+        let beside_toggle = traffic_lights_inset(window) + layout.control_sm + layout.space(3.0);
+        let search = Button::new("open-search", "Search")
+            .variant(Variant::Outline)
+            .w(SEARCH_BAR.min(window.viewport_size().width * 0.3))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .gap(layout.space(1.5))
+                    .text_size(small(theme))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(theme.muted_foreground)
+                    .child(icon(Icon::Search, theme.muted_foreground))
+                    .child(div().flex_1().child("Search"))
+                    .child(Kbd::hint("⌘K")),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)));
+        let side = || h_flex().flex_1().flex_basis(px(0.0)).min_w_0();
+        h_flex()
+            .flex_none()
+            .relative()
+            .h(layout.chrome + layout.space(1.0))
+            .pb(layout.space(1.0))
+            .gap(layout.space(4.0))
+            .child(drag_area().absolute().inset_0())
+            .child(side().child(h_flex().min_w_0().pl(beside_toggle).child(here)))
+            .child(div().flex_none().occlude().child(search))
+            .child(side())
     }
 
     pub(super) fn notices(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -520,18 +557,12 @@ impl Manager {
             )
     }
 
-    fn unreadable(
-        &self,
-        theme: &Theme,
-        error: SharedString,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn unreadable(&self, theme: &Theme, error: SharedString, cx: &mut Context<Self>) -> AnyElement {
         let path = AccountsStore::read(cx).path().to_owned();
         v_flex()
             .flex_1()
             .min_w_0()
-            .child(self.pane_top(theme, window, cx).h(theme.layout.chrome))
+            .child(drag_area().flex_none().h(theme.layout.chrome))
             .children(self.notices(theme, cx))
             .child(
                 div().flex().flex_1().items_center().justify_center().child(
@@ -902,7 +933,7 @@ impl Render for Manager {
         let store = AccountsStore::read(cx);
         let loaded = store.open_error().is_none();
         let content = match store.open_error() {
-            Some(error) => self.unreadable(&theme, error.clone(), window, cx),
+            Some(error) => self.unreadable(&theme, error.clone(), cx),
             None if store.accounts().is_empty() => self.no_accounts(&theme, window, cx),
             None => match self.page.account().cloned() {
                 Some(id) => self.account_page(&theme, &id, &fleet, window, cx),

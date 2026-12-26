@@ -276,10 +276,6 @@ impl Manager {
             .map(|about| match setup {
                 Some(view) => about
                     .gap(px(2.0))
-                    .children((!settings::manager_sidebar(cx)).then(|| {
-                        let all = cx.listener(|this, _, _, cx| this.open_scope(Scope::All, cx));
-                        back_link(theme, "Overview".into(), all)
-                    }))
                     .child(title(theme, view.setup.name.clone()))
                     .children(view.summary.clone().map(|scripts| {
                         div()
@@ -293,16 +289,28 @@ impl Manager {
                     .justify_center()
                     .child(status),
             });
-        self.pane_top(theme, window, cx).child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .flex_wrap()
-                .items_start()
-                .gap_x(theme.space(3.0))
-                .gap_y(theme.space(2.0))
-                .child(about)
-                .child(actions),
+        let line = (!settings::manager_sidebar(cx)).then(|| {
+            let here = match setup {
+                Some(_) => {
+                    let all = cx.listener(|this, _, _, cx| this.open_scope(Scope::All, cx));
+                    back_link(theme, "Overview".into(), all)
+                }
+                None => title(theme, "Overview"),
+            };
+            self.search_line(theme, here, window, cx)
+        });
+        v_flex().flex_none().children(line).child(
+            self.pane_top(theme, cx).child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_x(theme.space(3.0))
+                    .gap_y(theme.space(2.0))
+                    .child(about)
+                    .child(actions),
+            ),
         )
     }
 
@@ -911,10 +919,15 @@ impl Manager {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let top = if settings::manager_sidebar(cx) {
+            drag_area().flex_none().h(theme.layout.chrome)
+        } else {
+            self.search_line(theme, title(theme, "Overview"), window, cx)
+        };
         v_flex()
             .flex_1()
             .min_w_0()
-            .child(self.pane_top(theme, window, cx).h(theme.layout.chrome))
+            .child(top)
             .children(self.notices(theme, cx))
             .child(
                 div().flex().flex_1().items_center().justify_center().child(

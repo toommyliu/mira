@@ -95,7 +95,10 @@ fn a_closed_account_is_found_by_its_login_server(cx: &mut gpui::TestAppContext) 
 #[gpui::test]
 fn accounts_that_need_you_lead_until_something_is_typed(cx: &mut gpui::TestAppContext) {
     let (_, cx, dir) = open_search("search-needs-you", None, cx);
-    assert_eq!(options(cx)[..4], ["[alt1]", "alt5", "alt6", "main"]);
+    assert_eq!(
+        options(cx)[..6],
+        ["[alt1]", "alt5", "alt6", "Daily", "Warlord farm", "main"]
+    );
     cx.simulate_input("alt");
     assert_eq!(options(cx)[..3], ["[alt1]", "alt2", "alt3"]);
     std::fs::remove_dir_all(dir).unwrap();
@@ -138,7 +141,10 @@ fn an_account_that_stops_needing_you_keeps_its_place_in_an_open_search(
         set_presence(id("alt1"), presence, cx);
     });
     cx.run_until_parked();
-    assert_eq!(options(cx)[..4], ["[alt1]", "alt5", "alt6", "main"]);
+    assert_eq!(
+        options(cx)[..6],
+        ["[alt1]", "alt5", "alt6", "Daily", "Warlord farm", "main"]
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -215,6 +221,32 @@ fn a_dialog_opened_from_search_leaves_the_shortcuts_working(cx: &mut gpui::TestA
     assert!(!manager.read_with(cx, |manager, _| manager.dialog_open()));
     cx.simulate_keystrokes("cmd-k");
     assert!(searching(&manager, cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn every_page_offers_search_while_the_sidebar_is_hidden(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("search-no-sidebar", None, cx);
+    cx.simulate_resize(size(px(720.0), px(420.0)));
+    cx.simulate_accessibility_activation();
+    cx.update(|_, cx| crate::settings::set_manager_sidebar(false, cx));
+    let daily = Scope::Setup(cx.read(|cx| id_of("Daily", cx)));
+    let look = |cx: &mut gpui::VisualTestContext| {
+        press("Search", cx);
+        assert!(searching(&manager, cx));
+        keystroke("escape", cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert_eq!(focused(cx), "Search");
+    };
+    look(cx);
+    manager.update(cx, |manager, cx| manager.open_scope(daily, cx));
+    look(cx);
+    manager.update(cx, |manager, cx| manager.open_page(id("main"), cx));
+    look(cx);
+    press("Daily", cx);
+    look(cx);
+    press("Overview", cx);
+    assert!(self::page(&manager, cx) == Page::Overview(Scope::All));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -33,6 +33,7 @@ use crate::{
         view::FleetSnapshot,
     },
     scripting::DialogId,
+    settings,
     tabs::{
         access::TabSummary,
         dialogs::DialogReply,
@@ -920,9 +921,12 @@ impl Manager {
     ) -> AnyElement {
         self.keep_typing(window, cx);
         let page = v_flex().relative().flex_1().min_w_0().min_h_0();
-        let top = self
-            .pane_top(theme, window, cx)
-            .child(self.crumb(theme, cx));
+        let crumb = self.crumb(theme, cx);
+        let top = if settings::manager_sidebar(cx) {
+            self.pane_top(theme, cx).child(crumb)
+        } else {
+            self.search_line(theme, crumb, window, cx)
+        };
         let page = page.child(top).children(self.notices(theme, cx));
         let Some(account) = AccountsStore::read(cx).account(id).cloned() else {
             return page.into_any_element();

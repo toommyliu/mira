@@ -215,6 +215,13 @@ fn snapshot_the_overview_and_a_setup() {
             cx.set_global(crate::updates::UpdateController::preview(update));
         },
     );
+    shoot(
+        "manager-setup-no-sidebar-min",
+        size(px(720.0), px(420.0)),
+        Scene::MidRun,
+        Some("Daily"),
+        |_, _, cx| crate::settings::set_manager_sidebar(false, cx),
+    );
     for (name, scene) in [
         ("manager-not-started", Scene::NotStarted),
         ("manager-mid-run", Scene::MidRun),
