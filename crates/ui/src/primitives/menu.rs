@@ -3,14 +3,15 @@ use std::{
     collections::HashMap,
     ops::Range,
     rc::Rc,
+    time::Duration,
 };
 
 use gpui::{
     Anchored, AnyElement, App, Bounds, Context, DispatchPhase, Div, ElementId, Entity, FocusHandle,
     HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Toggled, Window, canvas,
-    deferred, div, point, prelude::FluentBuilder as _, px,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Toggled, Window,
+    canvas, deferred, div, point, prelude::FluentBuilder as _, px,
 };
 
 use super::{
@@ -1661,6 +1662,7 @@ pub struct DropdownMenu {
     default_open: bool,
     beside: bool,
     state: Option<Entity<MenuState>>,
+    refresh: Option<Duration>,
     toggle: bool,
 }
 
@@ -1676,6 +1678,7 @@ impl DropdownMenu {
             default_open: false,
             beside: false,
             state: None,
+            refresh: None,
             toggle: false,
         }
     }
@@ -1730,6 +1733,11 @@ impl DropdownMenu {
 
     pub fn items(mut self, f: impl Fn(&mut Window, &mut App) -> Vec<MenuItem> + 'static) -> Self {
         self.items = Rc::new(f);
+        self
+    }
+
+    pub fn refreshes_every(mut self, period: Duration) -> Self {
+        self.refresh = Some(period);
         self
     }
 
@@ -1814,6 +1822,21 @@ impl RenderOnce for DropdownMenu {
             .trigger(is_open, press, keys)
             .attach(trigger_probe(&state).into_any_element());
         if is_open {
+            if let Some(period) = self.refresh {
+                window.use_keyed_state((self.id.clone(), "refresh"), cx, |_, cx| {
+                    cx.spawn(async move |timer, cx| {
+                        loop {
+                            cx.background_executor().timer(period).await;
+                            if timer
+                                .update(cx, |_: &mut Task<()>, cx| cx.notify())
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                });
+            }
             let mut items = (self.items)(window, cx);
             let id = self.id.clone();
             let has_preview = items.iter().any(|item| item.preview.is_some());

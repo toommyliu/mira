@@ -281,6 +281,8 @@ fn a_long_menu_with_submenus_scrolls_inside_the_window(cx: &mut TestAppContext) 
     );
 }
 
+const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
 struct Statuses {
     focus: FocusHandle,
     status: Entity<&'static str>,
@@ -298,6 +300,7 @@ impl Render for Statuses {
             .child(
                 DropdownMenu::new("statuses")
                     .trigger(Button::new("statuses", "Statuses"))
+                    .refreshes_every(MINUTE)
                     .items(move |_, cx| {
                         let status = *status.read(cx);
                         vec![
@@ -346,6 +349,36 @@ fn an_open_menu_redraws_with_what_its_items_read_and_a_closed_one_ignores_it(
     press(cx, "escape");
     let closed = view.read_with(cx, |view, _| view.renders);
     assert_eq!(becomes("done", cx), closed);
+}
+
+#[gpui::test]
+fn a_menu_that_shows_times_refreshes_only_while_it_is_open(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Statuses {
+            focus,
+            status: cx.new(|_| "queued"),
+            renders: 0,
+        }
+    });
+    let minutes_redraw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let before = view.read_with(cx, |view, _| view.renders);
+        for _ in 0..2 {
+            cx.executor().advance_clock(MINUTE);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |view, _| view.renders) - before
+    };
+    assert_eq!(minutes_redraw(cx), 0);
+    press(cx, "tab");
+    press(cx, "enter");
+    assert_eq!(minutes_redraw(cx), 2);
+    press(cx, "escape");
+    assert_eq!(minutes_redraw(cx), 0);
 }
 
 struct Presets {

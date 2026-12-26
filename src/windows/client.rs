@@ -1610,6 +1610,7 @@ impl Client {
             .trigger(tab_menu_button(tally, cx))
             .disabled(self.asking())
             .width(TAB_MENU_WIDTH)
+            .refreshes_every(clock::TICK)
             .items(move |_, cx| {
                 let Some(this) = client.upgrade() else {
                     return Vec::new();

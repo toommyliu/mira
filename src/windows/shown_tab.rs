@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use super::{
     Client, PlayerView,
     client::{TAB_MENU_WIDTH, ToggleTabMenu, bar_separator, bar_title, drag_area, window_bar},
-    redacted,
+    clock, redacted,
     shortcuts::keys_for,
     single_window::{self, Spec},
 };
@@ -305,6 +305,7 @@ pub(super) fn header<W: 'static>(
                 .map(|client| client.read(cx).tab_choices(target, choose.clone(), cx))
                 .unwrap_or_default()
         })
+        .refreshes_every(clock::TICK)
         .toggle(toggle_menu);
     title_bar(tool, Some(menu), window, cx)
 }
