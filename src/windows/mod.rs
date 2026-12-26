@@ -4,6 +4,7 @@ mod client;
 mod clock;
 mod core_bots;
 mod desktop;
+mod display;
 mod dotnet;
 mod environment;
 mod file_panel;
@@ -65,11 +66,11 @@ use crate::{
     },
     domain::roster::{Roster, Seat},
     ruffle::{
-        Msg, Output, PlayerLaunch, Runtime, Surface,
+        Msg, Output, PlayerLaunch, Runtime,
         context_menu::{ContextMenu, MenuSelection},
         extras::ExtrasStore,
         shared_objects::PlayerStorage,
-        view::{Edit, StageFit, ViewEvent, Viewport},
+        view::{Edit, ViewEvent},
     },
     tabs::{
         jobs::RunEvent,
@@ -109,6 +110,7 @@ use client::{
 pub(crate) use client::{
     OpenClient, bind_keys, open_initial_window, register as register_client, show as show_client,
 };
+use display::Display;
 #[cfg(test)]
 pub(crate) use game_bar::OpenBank;
 pub(crate) use launch_notice::LaunchNotice;
@@ -125,16 +127,6 @@ const UNFOCUSED_FRAME: std::time::Duration =
     std::time::Duration::from_millis(1000 / game_settings::BACKGROUND_FPS as u64);
 
 impl gpui::EventEmitter<TabRequest> for PlayerView {}
-
-enum Display {
-    Hidden,
-    Streaming {
-        viewport: Viewport,
-        ready: bool,
-        _task: gpui::Task<()>,
-    },
-    Unavailable(Viewport),
-}
 
 // A reply can already be buffered when its player fails. Treat it as a
 // closed channel even if the exit notification hasn't reached GPUI yet.
@@ -165,9 +157,7 @@ pub struct PlayerView {
     game_size: Size<Pixels>,
     dialog_area: Option<script::DialogArea>,
     display: Display,
-    picture: Option<Surface>,
     covering_minimal: bool,
-    stage: Option<StageFit>,
     native: NativeView,
     focus: FocusHandle,
     hovered: bool,
@@ -299,10 +289,8 @@ impl PlayerView {
                 player_bounds: Bounds::default(),
                 game_size: Size::default(),
                 dialog_area: None,
-                display: Display::Hidden,
-                picture: None,
+                display: Display::default(),
                 covering_minimal: false,
-                stage: None,
                 native,
                 focus,
                 hovered: false,
@@ -495,10 +483,6 @@ impl PlayerView {
                                 }
                             })
                         }
-                        Output::Stage(stage) => this.update(cx, |this: &mut Self, cx| {
-                            this.stage = stage;
-                            cx.notify();
-                        }),
                     };
                     if updated.is_err() {
                         break;
@@ -585,8 +569,7 @@ impl PlayerView {
             .update_spammer(|settings| settings.enabled = false);
         self.automation.report_spammer(Default::default());
         self.native.set_frame_clock(false);
-        self.display = Display::Hidden;
-        self.picture = None;
+        self.display = Display::default();
         self.stats = None;
         self.cursor = MouseCursor::Arrow;
         cx.emit(TabRequest::CancelLogin);
@@ -634,10 +617,8 @@ impl PlayerView {
             player_bounds: Bounds::default(),
             game_size: Size::default(),
             dialog_area: None,
-            display: Display::Hidden,
-            picture: None,
+            display: Display::default(),
             covering_minimal: false,
-            stage: None,
             native: NativeView::detached(),
             focus: cx.focus_handle(),
             hovered: false,
@@ -672,18 +653,6 @@ impl PlayerView {
         }
     }
 
-    fn follow_redact(cx: &mut Context<Self>) -> Subscription {
-        cx.observe_global::<crate::settings::PreferencesStore>(|this, cx| {
-            if this
-                .picture
-                .as_ref()
-                .is_some_and(|picture| !presentable(picture, cx))
-            {
-                this.picture = None;
-            }
-        })
-    }
-
     fn stop_on_quit(cx: &Context<Self>) -> Subscription {
         cx.on_app_quit(|this, _| {
             this.shutdown();
@@ -701,139 +670,12 @@ impl PlayerView {
         self.script_ui = script::ScriptUi::default();
         self.session.stop();
         self.seat.publish(None);
-        self.display = Display::Hidden;
-        self.picture = None;
+        self.display = Display::default();
         self.native.detach();
     }
 
     pub(super) fn bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         game_bar::bar(self, cx).into_any_element()
-    }
-
-    fn present(&mut self, tiled: bool, active: bool, window: &Window, cx: &mut Context<Self>) {
-        // Keep a tile as a preview when returning to the grid. Switching
-        // accounts in single view must start with a fresh picture.
-        if !tiled && !self.tiled && self.selected != active {
-            self.picture = None;
-        }
-        self.tiled = tiled;
-        self.selected = active;
-        if !tiled && !active {
-            self.hide();
-        }
-        self.throttle(window);
-        cx.notify();
-    }
-
-    fn throttle(&self, window: &Window) {
-        let focused = self.selected && window.is_window_active();
-        self.automation.set_unfocused(!focused);
-        self.session
-            .send(ViewEvent::Throttle((!focused).then_some(UNFOCUSED_FRAME)));
-    }
-
-    fn hide(&mut self) {
-        if !matches!(self.display, Display::Hidden) {
-            self.display = Display::Hidden;
-            self.session.hide();
-            if self.hovered {
-                self.session.send(ViewEvent::MouseLeave);
-                self.hovered = false;
-            }
-        }
-    }
-
-    fn sync_minimal_state(&mut self) {
-        if self.automation.minimal_rendering() {
-            self.hide();
-            self.picture = None;
-            self.covering_minimal = true;
-        } else if self.covering_minimal
-            && (self.status.is_err()
-                || !matches!(self.loading, Loading::Done)
-                || self.pointer_ready())
-        {
-            self.covering_minimal = false;
-        }
-    }
-
-    fn pointer_ready(&self) -> bool {
-        self.picture.is_some() && matches!(self.display, Display::Streaming { ready: true, .. })
-    }
-
-    fn prepare(&mut self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
-        let Some(viewport) = input::viewport(bounds, window.scale_factor()) else {
-            self.hide();
-            return;
-        };
-        if self.automation.minimal_rendering()
-            || !matches!(self.loading, Loading::Done)
-            || self.status.is_err()
-        {
-            self.hide();
-            self.picture = None;
-            self.session.resize(viewport);
-            return;
-        }
-        match self.display {
-            Display::Streaming {
-                viewport: target, ..
-            }
-            | Display::Unavailable(target)
-                if target == viewport =>
-            {
-                return;
-            }
-            _ => {}
-        }
-        // Resizing the same ShowAll stage preserves the pointer mapping.
-        let ready = self.stage.is_some() && self.pointer_ready();
-        let frames = self.session.prepare_frame(viewport);
-        self.display = Display::Streaming {
-            viewport,
-            ready,
-            _task: cx.spawn_in(window, async move |this, cx| {
-                while let Ok(frame) = frames.recv().await {
-                    // Only the client window needs a redraw. Notifying the
-                    // tab would also wake every tool observing its title.
-                    if cx
-                        .update(|window, cx| {
-                            this.update(cx, |view, cx| {
-                                if let Display::Streaming { ready, .. } = &mut view.display
-                                    && presentable(&frame, cx)
-                                {
-                                    *ready = true;
-                                    view.picture = Some(frame);
-                                    window.refresh();
-                                }
-                            })
-                        })
-                        .and_then(|updated| updated)
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-                let _ = this.update(cx, |view, cx| {
-                    view.display = Display::Unavailable(viewport);
-                    view.picture = None;
-                    cx.notify();
-                });
-            }),
-        };
-    }
-
-    fn seed_layout(&mut self, area: Bounds<Pixels>, window: &Window) {
-        let bounds = self.layout(area, window);
-        if let Some(viewport) = input::viewport(bounds, window.scale_factor()) {
-            self.session.resize(viewport);
-        }
-    }
-
-    fn layout(&mut self, area: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
-        self.game_size = area.size;
-        self.player_bounds = input::stage_bounds(area, self.stage, window.scale_factor());
-        self.player_bounds
     }
 
     fn watch_script_options(automation: &Automation, cx: &mut Context<Self>) {
@@ -855,6 +697,11 @@ impl PlayerView {
     fn use_account_settings(&mut self, account: AccountId, cx: &mut Context<Self>) {
         if self.settings_account.as_ref() == Some(&account) {
             return;
+        }
+        if self.settings_account.is_some() {
+            // A character can change in place. Retire both its preview and
+            // any GPU completions still addressed to the previous character.
+            self.clear_display();
         }
         let settings = account_settings::get(&account, cx);
         settings.options.apply_to(&self.automation);
@@ -988,16 +835,11 @@ impl PlayerView {
     }
 }
 
-fn presentable(picture: &Surface, cx: &App) -> bool {
-    picture.redacted || !crate::settings::redact(cx)
-}
-
 fn paint(this: Entity<PlayerView>, hitbox: Hitbox, window: &mut Window, cx: &mut App) {
     if let Some(picture) = this
         .read(cx)
-        .picture
-        .as_ref()
-        .filter(|picture| presentable(picture, cx))
+        .picture()
+        .filter(|picture| display::presentable(picture, cx))
     {
         window.paint_surface(hitbox.bounds, picture.image.clone());
     }
@@ -1256,10 +1098,12 @@ impl Render for PlayerView {
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
-        let bounds = self.player_bounds;
         self.sync_minimal_state();
-        let unavailable = matches!(self.display, Display::Unavailable(_));
-        let waiting = self.picture.is_none() && matches!(self.display, Display::Streaming { .. });
+        let picture = self.picture().map(|frame| frame.layout);
+        let expected = self.dialog_area.as_ref().map(|area| area.tile);
+        let bounds = self.player_bounds;
+        let unavailable = self.display.unavailable();
+        let waiting = self.display.waiting();
         let cover_minimal = self.covering_minimal && !unavailable;
         let inactive_tile = self.tiled && !self.selected;
         let player = div()
@@ -1267,6 +1111,7 @@ impl Render for PlayerView {
             .role(Role::Application)
             .aria_label("Game")
             .bg(gpui::black())
+            .overflow_hidden()
             .relative()
             .flex_1()
             .w_full()
@@ -1288,7 +1133,16 @@ impl Render for PlayerView {
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .child(
                 canvas(
-                    move |_, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |area, window, _| {
+                        let bounds = if expected == Some(area) {
+                            bounds
+                        } else {
+                            picture.map_or(area, |layout| {
+                                input::frame_bounds(area, layout, window.scale_factor())
+                            })
+                        };
+                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                    },
                     move |_, hitbox, window, cx| paint(this, hitbox, window, cx),
                 )
                 .size_full(),

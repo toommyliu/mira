@@ -6,7 +6,7 @@ use gpui::{
 };
 use mira_ui::{ActiveTheme as _, Theme};
 
-use super::Client;
+use super::{Arrangement, Client};
 use crate::{
     settings::{self, SidebarWidth},
     windows::game_bar,
@@ -42,6 +42,14 @@ impl Sidebar {
         self.width.pixels().min(widest(window, theme))
     }
 
+    pub(super) fn stage_radius(self, theme: &Theme) -> Pixels {
+        if self.open {
+            theme.radius.control
+        } else {
+            Pixels::ZERO
+        }
+    }
+
     fn hidden(self) -> Self {
         Self {
             open: false,
@@ -74,20 +82,20 @@ pub(super) enum Resize {
 }
 
 impl Client {
-    pub(super) fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.wanted().sidebar;
         let next = Sidebar {
-            open: !self.sidebar.open,
-            ..self.sidebar
+            open: !wanted.open,
+            ..wanted
         };
         self.save_sidebar(next, window, cx);
     }
 
-    fn save_sidebar(&mut self, next: Sidebar, window: &Window, cx: &mut Context<Self>) {
+    fn save_sidebar(&mut self, next: Sidebar, window: &mut Window, cx: &mut Context<Self>) {
         let before = match self.resizing.take() {
             Some(Resize::Dragging { before, .. }) => before,
-            Some(Resize::Settled) | None => self.sidebar,
+            Some(Resize::Settled) | None => self.wanted().sidebar,
         };
-        self.sidebar = next;
         if next.open != before.open {
             self.picked.clear();
             self.peek = None;
@@ -96,8 +104,19 @@ impl Client {
         if next.width != before.width {
             settings::set_sidebar_width(next.width, cx);
         }
-        self.prepare_players(window, cx);
-        cx.notify();
+        if next == self.sidebar && self.transition.is_none() {
+            self.prepare_players(window, cx);
+            cx.notify();
+            return;
+        }
+        self.arrange(
+            Arrangement {
+                sidebar: next,
+                ..self.wanted()
+            },
+            window,
+            cx,
+        );
     }
 
     fn press_sidebar_edge(
@@ -163,11 +182,16 @@ impl Client {
         }
     }
 
-    fn drop_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.resizing.is_some() {
-            cx.stop_propagation();
-            self.save_sidebar(self.sidebar, window, cx);
+    fn drop_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.resizing {
+            None => return,
+            Some(Resize::Dragging { .. }) => self.save_sidebar(self.sidebar, window, cx),
+            Some(Resize::Settled) => {
+                self.resizing = None;
+                cx.notify();
+            }
         }
+        cx.stop_propagation();
     }
 
     fn cancel_resize(&mut self, cx: &mut Context<Self>) -> bool {
@@ -180,9 +204,10 @@ impl Client {
         true
     }
 
-    fn step_sidebar(&mut self, by: Pixels, window: &Window, cx: &mut Context<Self>) {
-        let to = self.sidebar.shown_width(window, cx.theme()) + by;
-        self.save_sidebar(self.sidebar.resized(to, window, cx.theme()), window, cx);
+    fn step_sidebar(&mut self, by: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        let sidebar = self.wanted().sidebar;
+        let to = sidebar.shown_width(window, cx.theme()) + by;
+        self.save_sidebar(sidebar.resized(to, window, cx.theme()), window, cx);
     }
 
     pub(super) fn sidebar_edge(

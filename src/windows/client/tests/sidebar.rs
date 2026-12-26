@@ -122,11 +122,21 @@ fn double_clicking_the_sidebar_edge_restores_its_default_width(cx: &mut gpui::Te
     press(208.0, 1, cx);
     drag(&client, [330.0], cx);
     release(330.0, cx);
-    cx.simulate_resize(size(px(700.0), px(566.0)));
+    let width =
+        cx.update(|window, cx| crate::windows::game_bar::min_width(window, cx.theme()) + px(260.));
+    cx.simulate_resize(size(width, px(566.0)));
     cx.run_until_parked();
+    let [(_, requests)] = super::grid::mounted_grid(&client, 0, cx);
     let edge = shown(&client, cx);
+    assert_eq!(edge, 260.);
     press(edge, 2, cx);
+    let (slot, frames) = next_frame_request(&requests);
     release(edge, cx);
+    assert_eq!(saved(cx), (true, 208.));
+    frames
+        .try_send(crate::ruffle::Surface::fitted(slot, Some(movie_stage())))
+        .unwrap();
+    cx.run_until_parked();
     cx.simulate_resize(LARGE);
     cx.run_until_parked();
     assert_eq!(shown(&client, cx), 208.0);
@@ -160,11 +170,19 @@ fn a_sidebar_drag_resizes_the_players_once_and_never_reaches_the_game(
 ) {
     use crate::ruffle::{Msg, view::ViewEvent};
     let (client, cx) = with_sidebar(cx);
-    let tabs = super::grid::mounted_grid::<4>(&client, 0, cx);
-    for (view, _) in &tabs {
-        view.update(cx, |view, _| view.stage = Some(movie_stage()));
+    let tabs = super::grid::players::<4>(&client, Layout::Grid, 0, cx);
+    let requests = tabs
+        .each_ref()
+        .map(|(_, messages)| next_frame_request(messages));
+    let send = |index: usize| {
+        let (slot, reply) = &requests[index];
+        reply
+            .try_send(crate::ruffle::Surface::fitted(*slot, Some(movie_stage())))
+            .unwrap();
+    };
+    for index in 0..3 {
+        send(index);
     }
-    cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     let received = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
@@ -183,20 +201,8 @@ fn a_sidebar_drag_resizes_the_players_once_and_never_reaches_the_game(
                 .count()
         })
     };
-    let [ready @ .., _waiting] = &tabs;
-    for (_, messages) in ready {
-        let (tile, reply) = next_frame_request(messages);
-        reply
-            .try_send(crate::ruffle::Surface::new(tile))
-            .expect("the player still waits for its first frame");
-        cx.spawn(async move |_| reply.closed().await).detach();
-    }
-    received(cx);
-    let width = |cx: &mut gpui::VisualTestContext| {
-        tabs[0]
-            .0
-            .read_with(cx, |view, _| view.player_bounds.size.width)
-    };
+    let width =
+        |cx: &mut gpui::VisualTestContext| tabs[0].0.read_with(cx, |view, _| view.game_size.width);
     let before = width(cx);
 
     press(208.0, 1, cx);
@@ -209,6 +215,12 @@ fn a_sidebar_drag_resizes_the_players_once_and_never_reaches_the_game(
     press(208.0, 1, cx);
     drag(&client, [240.0, 300.0, 360.0, 700.0, 380.0], cx);
     assert!(width(cx) < before, "the tile follows the drag");
+    send(3);
+    cx.run_until_parked();
+    assert!(
+        tabs[3].0.read_with(cx, |view, _| view.picture().is_some()),
+        "a drag must still show incoming frames"
+    );
     assert_eq!(received(cx), [0; 4]);
 
     release(380.0, cx);

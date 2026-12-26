@@ -522,11 +522,7 @@ impl Client {
     }
 
     pub(super) fn move_out(&mut self, cx: &mut Context<Self>) {
-        let Some(front) = self
-            .sessions
-            .get(self.active)
-            .map(|tab| tab.view.entity_id())
-        else {
+        let Some(front) = self.requested_view().map(|view| view.entity_id()) else {
             return;
         };
         if let Some(moving) = self.moving(self.chosen_with(front), cx) {

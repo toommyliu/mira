@@ -66,6 +66,27 @@ impl Viewport {
         self.scale
     }
 
+    pub(crate) fn between(self, from: Self, to: Self) -> bool {
+        self.scale == from.scale
+            && self.scale == to.scale
+            && (from.width.min(to.width)..=from.width.max(to.width)).contains(&self.width)
+            && (from.height.min(to.height)..=from.height.max(to.height)).contains(&self.height)
+    }
+
+    pub(crate) fn fitted(self, stage: Option<StageFit>) -> Self {
+        let Some(stage) = stage else {
+            return self;
+        };
+        let (width, height) = (stage.width.get() as f64, stage.height.get() as f64);
+        let fit = (self.width() as f64 / width).min(self.height() as f64 / height);
+        let extent = |n: f64| NonZeroU32::new((n * fit).round() as u32).unwrap_or(NonZeroU32::MIN);
+        Self {
+            width: extent(width),
+            height: extent(height),
+            scale: self.scale,
+        }
+    }
+
     pub(crate) fn dimensions(self) -> ViewportDimensions {
         ViewportDimensions {
             width: self.width(),
@@ -80,6 +101,25 @@ pub struct StageFit {
     pub width: NonZeroU32,
     pub height: NonZeroU32,
     pub align: StageAlign,
+}
+
+// The slot is the space GPUI assigned. Only the fitted viewport is rendered.
+// Keep both with the stage that produced the pixels through Metal completion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FrameLayout {
+    pub(crate) slot: Viewport,
+    pub(crate) viewport: Viewport,
+    pub(crate) stage: Option<StageFit>,
+}
+
+impl FrameLayout {
+    pub(crate) fn new(slot: Viewport, stage: Option<StageFit>) -> Self {
+        Self {
+            slot,
+            viewport: slot.fitted(stage),
+            stage,
+        }
+    }
 }
 
 // Fractions of the displayed stage. A queued resize can be superseded

@@ -31,19 +31,15 @@ use ruffle_render_wgpu::{
     wgpu::{self, hal::api::Metal},
 };
 
-use super::view::Viewport;
+#[cfg(test)]
+use super::view::StageFit;
+use super::view::{FrameLayout, Viewport};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Surface {
     pub(crate) image: CFRetained<CVPixelBuffer>,
+    pub(crate) layout: FrameLayout,
     pub(crate) redacted: bool,
-}
-
-impl Surface {
-    pub(crate) fn covers(&self, viewport: Viewport) -> bool {
-        objc2_core_video::CVPixelBufferGetWidth(&self.image) >= viewport.width() as usize
-            && objc2_core_video::CVPixelBufferGetHeight(&self.image) >= viewport.height() as usize
-    }
 }
 
 // Only completed, immutable buffers cross threads. The pool cannot recycle a
@@ -88,7 +84,7 @@ fn pool(width: u32, height: u32) -> Result<CFRetained<CVPixelBufferPool>> {
     Ok(unsafe { CFRetained::from_raw(NonNull::new(pool).context("missing game buffer pool")?) })
 }
 
-fn buffer(pool: &CVPixelBufferPool) -> Result<Surface> {
+fn buffer(pool: &CVPixelBufferPool) -> Result<CFRetained<CVPixelBuffer>> {
     let mut image = ptr::null_mut();
     // SAFETY: The writable out pointer receives a retained pixel buffer on success.
     let status =
@@ -97,16 +93,23 @@ fn buffer(pool: &CVPixelBufferPool) -> Result<Surface> {
         status == kCVReturnSuccess,
         "acquiring game buffer failed ({status})"
     );
-    Ok(Surface {
-        image: unsafe { CFRetained::from_raw(NonNull::new(image).context("missing game buffer")?) },
-        redacted: false,
-    })
+    Ok(unsafe { CFRetained::from_raw(NonNull::new(image).context("missing game buffer")?) })
 }
 
 #[cfg(test)]
 impl Surface {
     pub(crate) fn new(viewport: Viewport) -> Self {
-        buffer(&pool(viewport.width(), viewport.height()).unwrap()).unwrap()
+        Self::fitted(viewport, None)
+    }
+
+    pub(crate) fn fitted(slot: Viewport, stage: Option<StageFit>) -> Self {
+        let layout = FrameLayout::new(slot, stage);
+        let viewport = layout.viewport;
+        Self {
+            image: buffer(&pool(viewport.width(), viewport.height()).unwrap()).unwrap(),
+            layout,
+            redacted: false,
+        }
     }
 
     pub(crate) fn redacted(self) -> Self {
@@ -131,10 +134,16 @@ pub(super) fn release_idle_buffers(player: &mut Player) {
     });
 }
 
+#[derive(Debug)]
+struct Draw {
+    frames: Frames,
+    layout: FrameLayout,
+    redacted: bool,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Output {
-    frames: RefCell<Option<Frames>>,
-    redacted: Cell<bool>,
+    draw: RefCell<Option<Draw>>,
     failed: Cell<bool>,
     submitted: Cell<u64>,
     delivered: Arc<Mutex<u64>>,
@@ -153,12 +162,16 @@ impl Output {
         &self,
         player: &mut Player,
         frames: &Frames,
+        layout: FrameLayout,
         fresh: bool,
         redacted: bool,
     ) -> bool {
         self.failed.set(false);
-        self.redacted.set(redacted);
-        self.frames.replace(Some(frames.clone()));
+        self.draw.replace(Some(Draw {
+            frames: frames.clone(),
+            layout,
+            redacted,
+        }));
         autoreleasepool(|_| {
             if redacted {
                 player.mutate_with_update_context(|context| context.stage.set_invalidated(true));
@@ -169,7 +182,7 @@ impl Output {
                 player.render_if_changed()
             }
         });
-        self.frames.take();
+        self.draw.take();
         !self.failed.get()
     }
 
@@ -223,6 +236,7 @@ struct Target {
 
 #[derive(Debug)]
 struct Frame {
+    frames: Frames,
     image: Surface,
     view: wgpu::TextureView,
 }
@@ -239,19 +253,27 @@ impl RenderTargetFrame for Frame {
 
 impl Target {
     fn acquire(&mut self) -> Result<Frame> {
+        let Draw {
+            frames,
+            layout,
+            redacted,
+        } = self
+            .output
+            .draw
+            .take()
+            .context("missing game frame destination")?;
+        let viewport = layout.viewport;
+        ensure!(
+            (self.width, self.height) == (viewport.width(), viewport.height()),
+            "game buffer dimensions differ from the requested viewport"
+        );
         let pool = match self.pool.as_ref() {
             Some(existing) => existing,
             None => self.pool.insert(pool(self.width, self.height)?),
         };
-        let image = Surface {
-            redacted: self.output.redacted.get(),
-            ..buffer(pool)?
-        };
-        let metal = gpui_platform_apple::bgra_texture(
-            &self.metal,
-            &image.image,
-            MTLTextureUsage::RenderTarget,
-        )?;
+        let image = buffer(pool)?;
+        let metal =
+            gpui_platform_apple::bgra_texture(&self.metal, &image, MTLTextureUsage::RenderTarget)?;
         let size = wgpu::Extent3d {
             width: self.width,
             height: self.height,
@@ -285,7 +307,12 @@ impl Target {
             )
         };
         Ok(Frame {
-            image,
+            frames,
+            image: Surface {
+                image,
+                layout,
+                redacted,
+            },
             view: target.create_view(&Default::default()),
         })
     }
@@ -333,10 +360,9 @@ impl RenderTarget for Target {
         let serial = self.output.submitted.get() + 1;
         self.output.submitted.set(serial);
         let delivered = self.output.delivered.clone();
-        let frames = self.output.frames.take().expect("rendering a visible game");
         // Metal may retain the block past completion. Give up the buffer
         // and the sender in the callback so both can be recycled immediately.
-        let pending = Cell::new(Some((frames, frame.image)));
+        let pending = Cell::new(Some((frame.frames, frame.image)));
         let done = RcBlock::new(
             move |_: NonNull<ProtocolObject<dyn MTLSharedEvent>>, _: u64| {
                 if let Some((frames, image)) = pending.take() {
@@ -364,7 +390,17 @@ impl RenderTarget for Target {
 
 #[cfg(test)]
 impl Surface {
-    pub(crate) fn rendered(viewport: Viewport, color: ruffle_core::Color) -> Self {
+    pub(crate) fn rendered(slot: Viewport, color: ruffle_core::Color) -> Self {
+        Self::render_stage(slot, None, color)
+    }
+
+    pub(crate) fn render_stage(
+        slot: Viewport,
+        stage: Option<StageFit>,
+        color: ruffle_core::Color,
+    ) -> Self {
+        let layout = FrameLayout::new(slot, stage);
+        let viewport = layout.viewport;
         let output = Rc::new(Output::default());
         let player = ruffle_core::PlayerBuilder::new()
             .with_boxed_renderer(output.renderer(viewport).unwrap())
@@ -373,20 +409,26 @@ impl Surface {
         let (send, receive) = async_channel::bounded(1);
         let mut player = player.lock().unwrap();
         player.set_background_color(Some(color));
-        assert!(output.render(&mut player, &send, true, false));
+        assert!(output.render(&mut player, &send, layout, true, false));
         receive_frame(&receive)
     }
 
-    pub(crate) fn stripes(viewport: Viewport, period: usize) -> Self {
+    pub(crate) fn stripes(slot: Viewport, stage: StageFit, period: usize) -> Self {
         use ruffle_render::{
             commands::{CommandHandler, CommandList},
             matrix::Matrix,
         };
         use swf::{Color, Twips};
         let output = Rc::new(Output::default());
+        let layout = FrameLayout::new(slot, Some(stage));
+        let viewport = layout.viewport;
         let mut renderer = output.renderer(viewport).unwrap();
         let (send, receive) = async_channel::bounded(1);
-        output.frames.replace(Some(send));
+        output.draw.replace(Some(Draw {
+            frames: send,
+            layout,
+            redacted: false,
+        }));
         let mut commands = CommandList::new();
         for x in (0..viewport.width()).step_by(period) {
             commands.draw_rect(
@@ -460,7 +502,13 @@ fn resizing_preserves_the_front_buffer_and_reuses_released_images() {
             player.set_viewport_dimensions(size.dimensions());
         }
         player.set_background_color(Some(color));
-        assert!(output.render(&mut player, &send, true, false));
+        assert!(output.render(
+            &mut player,
+            &send,
+            FrameLayout::new(size, None),
+            true,
+            false
+        ));
         let image = receive_frame(&receive);
         assert_eq!(CVPixelBufferGetWidth(&image.image), size.width() as usize);
         assert_eq!(CVPixelBufferGetHeight(&image.image), size.height() as usize);
@@ -506,7 +554,13 @@ fn frames_carry_whether_redact_was_applied_when_they_were_drawn() {
     let mut player = player.lock().unwrap();
     let (send, receive) = async_channel::bounded(1);
     let mut draw = |redacted| {
-        assert!(output.render(&mut player, &send, true, redacted));
+        assert!(output.render(
+            &mut player,
+            &send,
+            FrameLayout::new(viewport, None),
+            true,
+            redacted
+        ));
         receive_frame(&receive).redacted
     };
     assert!(draw(true));

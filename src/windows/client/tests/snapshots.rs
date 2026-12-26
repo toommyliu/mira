@@ -884,8 +884,7 @@ fn snapshot_focusing_a_grid_tile_keeps_thin_strokes_visible() {
                 for _ in 0..8 {
                     let (runtime, messages) = Runtime::observed();
                     channels.borrow_mut().push(messages);
-                    let tab = hold_player(client, runtime, window, cx);
-                    tab.update(cx, |view, _| view.stage = Some(movie_stage()));
+                    hold_player(client, runtime, window, cx);
                 }
                 client.select(1, window, cx);
             });
@@ -894,11 +893,13 @@ fn snapshot_focusing_a_grid_tile_keeps_thin_strokes_visible() {
         |cx, window| {
             let channels = channels.take();
             let (size, frames) = next_frame_request(&channels[0]);
-            let stripes = Surface::stripes(size, 2);
+            let stripes = Surface::stripes(size, movie_stage(), 2);
             frames.try_send(stripes.clone()).unwrap();
             for messages in &channels[1..] {
                 let (size, other) = next_frame_request(messages);
-                other.try_send(Surface::stripes(size, 2)).unwrap();
+                other
+                    .try_send(Surface::stripes(size, movie_stage(), 2))
+                    .unwrap();
                 cx.update(|cx| cx.spawn(async move |_| other.closed().await).detach());
             }
             cx.run_until_parked();
@@ -922,8 +923,9 @@ fn snapshot_focusing_a_grid_tile_keeps_thin_strokes_visible() {
             let active = cx.capture_screenshot(window).unwrap();
             let y = u32::from(tile.center().y);
             let left = u32::from(tile.left());
-            assert_eq!(size.width(), u32::from(tile.size.width));
-            assert_eq!(size.height(), u32::from(tile.size.height));
+            let viewport = size.fitted(Some(movie_stage()));
+            assert_eq!(viewport.width(), u32::from(tile.size.width));
+            assert_eq!(viewport.height(), u32::from(tile.size.height));
             for x in left..u32::from(tile.right()) {
                 let white = (x - left) % 2 == 0;
                 assert_eq!(
@@ -943,7 +945,79 @@ fn snapshot_focusing_a_grid_tile_keeps_thin_strokes_visible() {
 }
 
 #[test]
-fn snapshot_grid_and_sidebar_restore_one_pixel_detail_without_a_new_game_frame() {
+fn snapshot_a_single_tile_keeps_the_same_pixels_at_both_display_scales() {
+    use crate::ruffle::{Msg, Runtime, Surface};
+    let folder = crate::test_support::scratch("one-tile");
+    let channel = std::cell::RefCell::new(None);
+    mira_ui::snapshot_with(
+        "one-tile",
+        size(px(960.75), px(590.75)),
+        |window, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            let client = Client::empty_for_tests(&folder, cx);
+            let (runtime, messages) = Runtime::observed();
+            client.update(cx, |client, cx| {
+                client.sidebar.open = true;
+                hold_player(client, runtime, window, cx);
+                client.show(window, cx);
+            });
+            channel.replace(Some(messages));
+            client
+        },
+        |cx, window| {
+            let messages = channel.take().unwrap();
+            for scale in [2., 1.] {
+                cx.simulate_window_scale_factor_change(window, scale);
+                cx.run_until_parked();
+                let (slot, frames) = next_frame_request(&messages);
+                assert_eq!(slot.scale(), f64::from(scale));
+                let stripes = Surface::stripes(slot, movie_stage(), 2);
+                let width = stripes.layout.viewport.width();
+                assert_eq!(width, (752.75 * scale) as u32);
+                frames.try_send(stripes).unwrap();
+                cx.run_until_parked();
+                let original = cx.capture_screenshot(window).unwrap();
+                let left = (208. * scale) as u32;
+                for x in 0..width {
+                    assert_eq!(
+                        original.get_pixel(left + x, original.height() / 2)[0],
+                        if x % 2 == 0 { 255 } else { 0 },
+                        "column {x} at {scale}x"
+                    );
+                }
+                for _ in 0..2 {
+                    cx.update_window(window, |root, window, cx| {
+                        root.downcast::<Client>()
+                            .unwrap()
+                            .update(cx, |client, cx| client.toggle_grid(window, cx));
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                    let after = cx.capture_screenshot(window).unwrap();
+                    assert_eq!(original.dimensions(), after.dimensions());
+                    assert!(
+                        original
+                            .rows()
+                            .zip(after.rows())
+                            .skip((40. * scale) as usize)
+                            .all(|(a, b)| a.skip(left as usize).eq(b.skip(left as usize))),
+                        "game pixels shifted at {scale}x"
+                    );
+                    assert!(!frames.is_closed());
+                    assert!(
+                        !messages
+                            .try_iter()
+                            .any(|msg| matches!(msg, Msg::Resize(..)))
+                    );
+                }
+                cx.update(|cx| cx.spawn(async move |_| frames.closed().await).detach());
+            }
+        },
+    );
+}
+
+#[test]
+fn snapshot_grid_and_sidebar_keep_one_pixel_detail_through_a_cancelled_change() {
     use crate::ruffle::{Runtime, Surface};
     let folder = crate::test_support::scratch("stage-detail");
     let channel = std::cell::RefCell::new(None);
@@ -956,8 +1030,7 @@ fn snapshot_grid_and_sidebar_restore_one_pixel_detail_without_a_new_game_frame()
             let (runtime, messages) = Runtime::observed();
             client.update(cx, |client, cx| {
                 client.sidebar.open = true;
-                let active = hold_player(client, runtime, window, cx);
-                active.update(cx, |view, _| view.stage = Some(movie_stage()));
+                hold_player(client, runtime, window, cx);
                 for _ in 1..8 {
                     hold_player(client, Runtime::observed().0, window, cx);
                 }
@@ -968,49 +1041,70 @@ fn snapshot_grid_and_sidebar_restore_one_pixel_detail_without_a_new_game_frame()
         },
         |cx, window| {
             let messages = channel.take().unwrap();
-            let (viewport, frames) = next_frame_request(&messages);
-            frames.try_send(Surface::stripes(viewport, 3)).unwrap();
+            let (slot, frames) = next_frame_request(&messages);
+            let stripes = Surface::stripes(slot, movie_stage(), 3);
+            let narrow = stripes.layout.viewport;
+            frames.try_send(stripes).unwrap();
             cx.run_until_parked();
-            cx.update_window(window, |root, window, cx| {
-                root.downcast::<Client>().unwrap().update(cx, |client, cx| {
-                    client.toggle_sidebar(window, cx);
-                    assert!(!frames.is_closed(), "sidebar resized the single game");
-                    client.toggle_grid(window, cx);
-                })
-            })
-            .unwrap();
-            cx.run_until_parked();
-            let grid = cx.capture_screenshot(window).unwrap();
-            let (_, pending) = next_frame_request(&messages);
-            // Until the tile arrives, each pixel covers about three source columns.
-            for x in 0..grid.width() / 3 - viewport.scale() as u32 {
-                let value = grid.get_pixel(x, grid.height() / 5)[0];
-                assert!(value.abs_diff(85) <= 2, "column {x} changed to {value}");
+            let original = cx.capture_screenshot(window).unwrap();
+            let (w, h) = original.dimensions();
+            let left = w - narrow.width();
+            for x in left..w {
+                let value = if (x - left) % 3 == 0 { 255 } else { 0 };
+                assert_eq!(
+                    original.get_pixel(x, h / 2).0,
+                    [value, value, value, 255],
+                    "sidebar column {x}"
+                );
             }
             cx.update_window(window, |root, window, cx| {
                 root.downcast::<Client>().unwrap().update(cx, |client, cx| {
-                    client.toggle_grid(window, cx);
+                    client.toggle_sidebar(window, cx);
                 })
             })
             .unwrap();
             cx.run_until_parked();
+            let (wide, ready) = next_frame_request(&messages);
+            assert!(wide.width() > slot.width());
             assert!(
-                pending.is_closed(),
-                "the late tile must not replace the full frame"
+                original == cx.capture_screenshot(window).unwrap(),
+                "hiding the sidebar changed the old pixels before the new frame"
             );
-            let (_, resumed) = next_frame_request(&messages);
-            let image = cx.capture_screenshot(window).unwrap();
-            let (w, h) = image.dimensions();
-            assert_eq!(viewport.width(), w);
+            ready
+                .try_send(Surface::stripes(wide, movie_stage(), 3))
+                .unwrap();
+            cx.run_until_parked();
+            let full = cx.capture_screenshot(window).unwrap();
             for x in 0..w {
                 let value = if x % 3 == 0 { 255 } else { 0 };
                 assert_eq!(
-                    image.get_pixel(x, h / 2).0,
+                    full.get_pixel(x, h / 2).0,
                     [value, value, value, 255],
                     "column {x}"
                 );
             }
-            assert_eq!(image.get_pixel(w / 2, h - 1).0, [0, 0, 0, 255], "letterbox");
+            assert_eq!(full.get_pixel(w / 2, h - 1).0, [0, 0, 0, 255], "letterbox");
+            let toggle = |cx: &mut gpui::HeadlessAppContext| {
+                cx.update_window(window, |root, window, cx| {
+                    root.downcast::<Client>()
+                        .unwrap()
+                        .update(cx, |client, cx| client.toggle_grid(window, cx))
+                })
+                .unwrap();
+                cx.run_until_parked();
+                let image = cx.capture_screenshot(window).unwrap();
+                assert!(full == image, "a pending tile changed the displayed frame");
+            };
+            toggle(cx);
+            let (tile, pending) = next_frame_request(&messages);
+            assert!(tile.width() < slot.width());
+            toggle(cx);
+            assert!(
+                pending.is_closed(),
+                "a late tile must not replace the full frame"
+            );
+            let (again, resumed) = next_frame_request(&messages);
+            assert_eq!(again, wide);
             cx.update(|cx| cx.spawn(async move |_| resumed.closed().await).detach());
         },
     );
@@ -1326,7 +1420,7 @@ fn snapshot_unavailable_game_frame() {
 
 #[test]
 fn snapshot_leaving_grid_clears_the_dividers_with_the_new_frame() {
-    record_leaving_grid("leaving-grid", None, 1);
+    record_leaving_grid("leaving-grid", None, 2);
     record_leaving_grid("expanding-tile", Some(movie_stage()), 2);
 }
 
@@ -1347,8 +1441,7 @@ fn record_leaving_grid(
             crate::settings::init(folder.join("settings.json"), cx);
             let client = Client::empty_for_tests(&folder, cx);
             client.update(cx, |client, cx| {
-                let active = hold_player(client, player, window, cx);
-                active.update(cx, |view, _| view.stage = stage);
+                hold_player(client, player, window, cx);
                 let others = [Color::GREEN, Color::BLUE, Color::WHITE].map(|color| {
                     let (runtime, messages) = Runtime::observed();
                     hold_player(client, runtime, window, cx);
@@ -1360,7 +1453,9 @@ fn record_leaving_grid(
                     .chain(others.iter().map(|(c, m)| (*c, m)))
                 {
                     let (tile, frames) = next_frame_request(messages);
-                    frames.try_send(Surface::rendered(tile, color)).unwrap();
+                    frames
+                        .try_send(Surface::render_stage(tile, stage, color))
+                        .unwrap();
                     cx.spawn(async move |_, _| frames.closed().await).detach();
                 }
             });
@@ -1374,8 +1469,9 @@ fn record_leaving_grid(
                 window.on_next_frame(move |window, _| {
                     window.on_next_frame(move |_, cx| {
                         frames
-                            .try_send(Surface::rendered(
+                            .try_send(Surface::render_stage(
                                 full,
+                                stage,
                                 if stage.is_some() {
                                     Color::GREEN
                                 } else {
@@ -1588,4 +1684,59 @@ fn snapshot_redacted_tabs() {
             });
         },
     );
+}
+
+#[test]
+fn snapshot_switching_tabs_changes_the_account_and_game_together() {
+    use crate::ruffle::{Runtime, Surface};
+    let folder = crate::test_support::scratch("switching-tabs");
+    let (first, a) = Runtime::observed();
+    let (second, b) = Runtime::observed();
+    let recording = mira_ui::record(
+        "switching-tabs",
+        size(px(960.), px(590.)),
+        mira_ui::FRAME * 4,
+        |window, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            bind_keys(cx);
+            let client = Client::empty_for_tests(&folder, cx);
+            client.update(cx, |client, cx| {
+                client.sidebar.open = true;
+                hold_player(client, first, window, cx);
+                hold_player(client, second, window, cx);
+                client.show(window, cx);
+                let (size, frames) = next_frame_request(&a);
+                frames
+                    .try_send(Surface::rendered(size, ruffle_core::Color::RED))
+                    .unwrap();
+                cx.spawn(async move |_, _| frames.closed().await).detach();
+            });
+            client
+        },
+        |cx, owner| {
+            mira_ui::press_keys(cx, owner, &["cmd-2"]);
+            let (size, frames) = next_frame_request(&b);
+            cx.update_window(owner, |_, window, _| {
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |_, cx| {
+                        frames
+                            .try_send(Surface::rendered(size, ruffle_core::Color::GREEN))
+                            .unwrap();
+                        cx.spawn(async move |_| frames.closed().await).detach();
+                    });
+                });
+            })
+            .unwrap();
+        },
+    );
+    assert_eq!(recording.frames[1].changed, 0, "{}", recording.summary());
+    assert!(
+        recording.frames[2].bounds.unwrap().left() < px(208.),
+        "the sidebar selection must change with the game"
+    );
+    assert_eq!(
+        recording.frames[2].image.get_pixel(1000, 500).0,
+        [0, 255, 0, 255]
+    );
+    assert_eq!(recording.settled_at(), mira_ui::FRAME * 2);
 }
