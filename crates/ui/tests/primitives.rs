@@ -1256,6 +1256,7 @@ impl Render for CloseTab {
             .child(
                 Dialog::new("close-tab", self.open, "Close tab?")
                     .alert()
+                    .body(div().debug_selector(|| "tab-details".into()).child("Tab 1"))
                     .action(Button::new("cancel", "Cancel").on_click(cx.listener(
                         |this, _, _, cx| {
                             this.open = false;
@@ -1296,16 +1297,27 @@ fn a_dialog_leaves_focus_where_its_response_moved_it(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     open(cx);
+    assert!(cx.debug_bounds("tab-details").is_some());
     press(cx, "enter");
     assert!(cx.update(|window, _| closing.is_focused(window)));
+    assert!(cx.debug_bounds("tab-details").is_none());
+    assert!(cx.debug_bounds("dialog-backdrop").is_some());
     open(cx);
+    assert!(cx.debug_bounds("tab-details").is_some());
     press(cx, "tab");
     press(cx, "enter");
     assert!(cx.update(|window, _| next.is_focused(window)));
-    cx.update(|window, cx| window.focus(&closing, cx));
+    cx.executor().advance_clock(mira_ui::motion::LEAVE);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(cx.debug_bounds("dialog-backdrop").is_none());
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.focus(&closing, cx);
+    });
     open(cx);
     press(cx, "enter");
     assert!(cx.update(|window, _| closing.is_focused(window)));
+    assert!(cx.debug_bounds("dialog-backdrop").is_none());
 }
 
 struct OverOnePane {
