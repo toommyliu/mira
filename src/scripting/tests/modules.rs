@@ -112,6 +112,19 @@ fn console_replaces_lone_surrogates_and_keeps_pairs() {
 }
 
 #[test]
+fn a_thrown_string_preserves_its_message_and_stack_around_a_lone_surrogate() {
+    let finished = run(&[(
+        "main.ts",
+        r#"export default function* () {
+  throw "No drop named " + "🐉".slice(0, 1) + " Scale 🐉";
+}"#,
+    )]);
+    let (message, stack) = failure(&finished.outcome);
+    assert_eq!(message, "No drop named � Scale 🐉");
+    assert!(stack.contains(message), "{stack}");
+}
+
+#[test]
 fn effect_streams_decode_split_utf8_and_flush_incomplete_characters() {
     let finished = run(&[(
         "main.ts",

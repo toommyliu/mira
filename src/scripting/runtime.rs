@@ -404,19 +404,19 @@ fn run(
             }
             Ok(Command::Reply { id, reply }) => {
                 clock.replied(id, stopping);
-                hooks.call(
+                call_hook(
+                    &hooks.deliver,
                     context,
                     clock,
                     modules,
-                    |hooks| &hooks.deliver,
                     (id.0, calls::encode(reply)),
                 )
             }
             Ok(Command::Stop | Command::Skua(_)) | Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Outcome::Stopped,
         };
-        let fired = delivered
-            .and_then(|()| hooks.call(context, clock, modules, |hooks| &hooks.run_timers, ()));
+        let fired =
+            delivered.and_then(|()| call_hook(&hooks.run_timers, context, clock, modules, ()));
         if let Err(outcome) = fired {
             return clock_outcome(clock).unwrap_or_else(|| finalize(outcome, stopping, &**log));
         }
@@ -429,26 +429,23 @@ struct Hooks {
     deliver: Persistent<Function<'static>>,
 }
 
-impl Hooks {
-    fn call<A: for<'js> rquickjs::function::IntoArgs<'js>>(
-        &self,
-        context: &Context,
-        clock: &Deadlines,
-        modules: &Modules,
-        hook: impl Fn(&Self) -> &Persistent<Function<'static>>,
-        args: A,
-    ) -> Result<(), Outcome> {
-        context.with(|ctx| {
-            let function = hook(self)
-                .clone()
-                .restore(&ctx)
-                .map_err(|_| failed("lost the runtime hooks".into()))?;
-            clock
-                .turn(|| function.call::<_, ()>(args))
-                .catch(&ctx)
-                .map_err(|error| describe(error, modules))
-        })
-    }
+fn call_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(
+    hook: &Persistent<Function<'static>>,
+    context: &Context,
+    clock: &Deadlines,
+    modules: &Modules,
+    args: A,
+) -> Result<(), Outcome> {
+    context.with(|ctx| {
+        let function = hook
+            .clone()
+            .restore(&ctx)
+            .map_err(|_| failed("lost the runtime hooks".into()))?;
+        clock
+            .turn(|| function.call::<_, ()>(args))
+            .catch(&ctx)
+            .map_err(|error| describe(error, modules))
+    })
 }
 
 fn activity_line(message: &str) -> Option<String> {

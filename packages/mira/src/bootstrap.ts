@@ -124,8 +124,10 @@ export function start(exported: unknown, settle: Settle): () => void {
     }
     const error = Cause.squash(exit.cause);
     if (isError(error)) return settle("failed", error);
-    if (error instanceof Error) return settle("failed", error.message, error.stack);
-    settle("failed", String(error), Cause.pretty(exit.cause));
+    const message = String(error instanceof Error ? error.message : error).toWellFormed();
+    const stack = error instanceof Error ? error.stack : Cause.pretty(exit.cause);
+    if (typeof stack === "string") return settle("failed", message, stack.toWellFormed());
+    settle("failed", message);
   });
   return () => {
     stopping.abort();
