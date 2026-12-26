@@ -448,6 +448,14 @@ fn snapshot_settings_remote_access() {
             false,
         ),
         (
+            "settings-pair-browser-with-tailscale",
+            connected(),
+            &devices[..],
+            None,
+            true,
+            false,
+        ),
+        (
             "settings-pair-browser",
             Some(remote::Reach::Off),
             &[][..],
@@ -501,7 +509,12 @@ fn snapshot_settings_remote_access() {
                 window.update(cx, |window, cx| {
                     window.show(Pane::Remote, cx);
                     if pairing {
-                        window.pair(cx);
+                        let invite = if name.starts_with("settings-pair-device") {
+                            remote::invite_over_tailscale(cx)
+                        } else {
+                            remote::invite(cx)
+                        };
+                        window.pair(invite, cx);
                     }
                 });
                 window
@@ -510,11 +523,14 @@ fn snapshot_settings_remote_access() {
     }
 }
 
-#[gpui::test]
-fn open_on_this_mac_pairs_over_loopback_while_tailscale_is_connected(
-    cx: &mut gpui::TestAppContext,
-) {
-    let dir = crate::test_support::scratch("settings-pair-here");
+const TAILSCALE: &str = "https://studio.example.ts.net:8443";
+
+fn pairing_window<'a>(
+    name: &str,
+    redact: bool,
+    cx: &'a mut gpui::TestAppContext,
+) -> &'a mut gpui::VisualTestContext {
+    let dir = crate::test_support::scratch(name);
     cx.update(|cx| {
         mira_ui::init(cx);
         settings::preview(
@@ -522,6 +538,7 @@ fn open_on_this_mac_pairs_over_loopback_while_tailscale_is_connected(
             Settings {
                 remote_access: true,
                 tailscale: true,
+                redact,
                 ..Settings::default()
             },
             cx,
@@ -533,20 +550,64 @@ fn open_on_this_mac_pairs_over_loopback_while_tailscale_is_connected(
             crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
-        let tailscale = "https://studio.example.ts.net:8443";
         remote::fake(
             &dir,
             &[],
-            Some(remote::Reach::Connected(tailscale.into())),
+            Some(remote::Reach::Connected(TAILSCALE.into())),
             None,
             cx,
         );
     });
-    let (view, cx) = cx.add_window_view(|_, cx| SettingsWindow::new(cx));
-    view.update(cx, |this, cx| {
-        this.pair(cx);
-        this.open_pairing_here(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let settings = SettingsWindow::new(cx);
+        window.activate_window();
+        window.focus(&settings.focus, cx);
+        settings
     });
+    cx.simulate_accessibility_activation();
+    view.update(cx, |this, cx| this.show(Pane::Remote, cx));
+    cx.run_until_parked();
+    cx
+}
+
+fn press(key: &'static str, cx: &mut gpui::VisualTestContext) {
+    cx.simulate_keystrokes(key);
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: Keystroke::parse(key).unwrap(),
+    });
+    cx.run_until_parked();
+}
+
+fn screen(cx: &mut gpui::VisualTestContext) -> String {
+    cx.run_until_parked();
+    cx.update(|window, _| window.debug_a11y_tree_json())
+        .unwrap()
+}
+
+fn clipboard(cx: &mut gpui::VisualTestContext) -> String {
+    cx.read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap()
+}
+
+fn pick_from_pair_menu(place: usize, cx: &mut gpui::VisualTestContext) {
+    let pair = cx.debug_bounds("settings-pair").unwrap().center();
+    cx.simulate_click(pair, gpui::Modifiers::none());
+    cx.run_until_parked();
+    for _ in 0..=place {
+        press("down", cx);
+    }
+    press("enter", cx);
+}
+
+#[gpui::test]
+fn pairing_on_this_mac_opens_the_local_link_while_tailscale_is_connected(
+    cx: &mut gpui::TestAppContext,
+) {
+    let cx = pairing_window("settings-pair-here", false, cx);
+
+    pick_from_pair_menu(0, cx);
+    press("enter", cx);
 
     let opened = cx.opened_url().unwrap();
     assert!(
@@ -554,6 +615,40 @@ fn open_on_this_mac_pairs_over_loopback_while_tailscale_is_connected(
         "{opened}"
     );
     assert!(cx.update(|_, cx| remote::redeem(&opened, cx)));
+}
+
+#[gpui::test]
+fn pairing_on_another_device_copies_the_tailscale_link(cx: &mut gpui::TestAppContext) {
+    let cx = pairing_window("settings-pair-elsewhere", false, cx);
+
+    pick_from_pair_menu(1, cx);
+    assert!(screen(cx).contains(SCAN_OR_OPEN));
+    press("enter", cx);
+
+    let copied = clipboard(cx);
+    assert!(
+        copied.starts_with(&format!("{TAILSCALE}/pair#")),
+        "{copied}"
+    );
+    assert!(cx.update(|_, cx| remote::redeem(&copied, cx)));
+}
+
+#[gpui::test]
+fn copying_a_hidden_pairing_link_copies_all_of_it_and_says_so_for_a_moment(
+    cx: &mut gpui::TestAppContext,
+) {
+    let cx = pairing_window("settings-copy-pairing-link", true, cx);
+    pick_from_pair_menu(0, cx);
+    assert!(screen(cx).contains("Copy link"));
+
+    press("shift-tab", cx);
+    press("enter", cx);
+    assert!(screen(cx).contains("Copied"));
+    let copied = clipboard(cx);
+    assert!(cx.update(|_, cx| remote::redeem(&copied, cx)));
+
+    cx.executor().advance_clock(COPIED_FOR);
+    assert!(!screen(cx).contains("Copied"));
 }
 
 #[gpui::test]
@@ -581,15 +676,14 @@ fn turning_tailscale_off_ends_its_pairing_link_and_leaves_the_dashboard_and_its_
             cx,
         );
     });
-    let link = cx.update(|cx| remote::invite(cx).unwrap());
-    assert!(link.tailscale());
+    let link = cx.update(|cx| remote::invite_over_tailscale(cx).unwrap());
 
     cx.update(|cx| set_tailscale(false, cx));
     assert_eq!(cx.update(|cx| remote::reach(cx)), Some(remote::Reach::Off));
     assert_eq!(cx.update(|cx| remote::status(cx)), remote::Status::On);
     assert!(!cx.update(|cx| remote::redeem(&link.link, cx)));
+    assert!(cx.update(|cx| remote::invite_over_tailscale(cx).is_none()));
     let local = cx.update(|cx| remote::invite(cx).unwrap());
-    assert!(!local.tailscale());
 
     cx.update(|cx| set_tailscale(true, cx));
     assert_eq!(
