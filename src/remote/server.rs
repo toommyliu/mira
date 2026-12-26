@@ -622,7 +622,9 @@ async fn attach(state: &State) -> Option<Attached> {
     )
 }
 
-async fn follow(state: &State, tab: u64) -> Option<Following> {
+// No reply ends the stream so the dashboard reconnects. Only an explicit
+// reply from the app can say the log is gone.
+async fn follow(state: &State, tab: u64) -> Option<Option<Following>> {
     let (tick, mut unfollow) = subscribe(
         state,
         |reply| Request::Follow { tab, reply },
@@ -631,15 +633,15 @@ async fn follow(state: &State, tab: u64) -> Option<Following> {
     .await?;
     let Some(tick) = tick else {
         unfollow.0 = None;
-        return None;
+        return Some(None);
     };
-    Some(Following {
+    Some(Some(Following {
         tab,
         tick,
         after: None,
         pending: true,
         _unfollow: unfollow,
-    })
+    }))
 }
 
 async fn fleet(state: &State, accepted: Accepted) -> Response<Body> {
@@ -765,7 +767,7 @@ async fn feed(
                 following = None;
                 let selected = *target.borrow_and_update();
                 if let Some(tab) = selected {
-                    following = follow(state, tab).await;
+                    following = follow(state, tab).await?;
                     if following.is_none() {writer.closed(tab).await?;}
                 }
             }
@@ -785,7 +787,7 @@ async fn feed(
             () = std::future::ready(()), if following.as_ref().is_some_and(|follow| follow.pending) => {
                 let Some(follow) = following.as_mut() else {continue};
                 let (tab, after) = (follow.tab, follow.after);
-                let page = ask(state, |reply| Request::Read { tab, after, reply }).await.flatten();
+                let page = ask(state, |reply| Request::Read { tab, after, reply }).await?;
                 if target.has_changed().ok()? {continue;}
                 let Some(follow) = following.as_mut() else {continue};
                 if let Some(page) = page {
