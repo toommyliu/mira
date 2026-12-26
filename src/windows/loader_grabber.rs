@@ -1758,6 +1758,7 @@ mod tests {
     use crate::{
         automation::settings::Automation,
         ruffle::{Msg, Runtime},
+        test_support::located,
     };
 
     fn open(cx: &mut TestAppContext) -> (Entity<LoaderGrabber>, &mut VisualTestContext) {
@@ -2017,16 +2018,6 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(shown(cx), None);
-    }
-
-    fn located(map: &str) -> Location {
-        Location {
-            map: map.into(),
-            room: None,
-            house: None,
-            cell: "Enter".into(),
-            pad: "Spawn".into(),
-        }
     }
 
     #[gpui::test]

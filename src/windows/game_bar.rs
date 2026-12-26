@@ -124,13 +124,6 @@ impl Setting {
         })
     }
 
-    fn unit(self) -> Option<&'static str> {
-        match self {
-            Setting::Delay | Setting::Backoff | Setting::BackoffCap => Some(RELOGIN_UNIT),
-            _ => None,
-        }
-    }
-
     fn pill(self) -> bool {
         matches!(self, Setting::WalkSpeed | Setting::FrameRate)
     }
@@ -165,38 +158,30 @@ impl Setting {
     }
 
     fn commit(self, text: String, view: &mut PlayerView, cx: &mut Context<PlayerView>) {
-        match self {
-            Setting::CustomName => {
-                return view
-                    .change_game_settings(move |settings| settings.custom_name = Some(text), cx);
+        match (self, text.parse::<u32>()) {
+            (Setting::CustomName, _) => {
+                view.change_game_settings(move |settings| settings.custom_name = Some(text), cx)
             }
-            Setting::CustomGuild => {
-                return view
-                    .change_game_settings(move |settings| settings.custom_guild = Some(text), cx);
+            (Setting::CustomGuild, _) => {
+                view.change_game_settings(move |settings| settings.custom_guild = Some(text), cx)
             }
-            _ => {}
-        }
-        let Ok(value) = text.parse() else {
-            return;
-        };
-        match self {
-            Setting::Delay => {
+            (Setting::Delay, Ok(value)) => {
                 view.change_auto_relogin(move |settings| settings.delay_seconds = value, cx)
             }
-            Setting::Retries => {
+            (Setting::Retries, Ok(value)) => {
                 view.change_auto_relogin(move |settings| settings.retries = value, cx)
             }
-            Setting::Backoff => {
+            (Setting::Backoff, Ok(value)) => {
                 view.change_auto_relogin(move |settings| settings.backoff_seconds = value, cx)
             }
-            Setting::BackoffCap => {
+            (Setting::BackoffCap, Ok(value)) => {
                 view.change_auto_relogin(move |settings| settings.backoff_cap_seconds = value, cx)
             }
-            Setting::WalkSpeed => {
+            (Setting::WalkSpeed, Ok(value)) => {
                 view.change_game_settings(move |settings| settings.walk_speed = value, cx)
             }
-            Setting::FrameRate => view.change_frame_rate(value, cx),
-            Setting::CustomName | Setting::CustomGuild => {}
+            (Setting::FrameRate, Ok(value)) => view.change_frame_rate(value, cx),
+            (_, Err(_)) => {}
         }
     }
 
@@ -237,12 +222,9 @@ impl Setting {
         )
     }
 
-    fn editable(self, automation: &Automation) -> bool {
-        self != Setting::FrameRate || !automation.minimal_rendering()
-    }
-
     fn enabled(self, automation: &Automation, live: bool) -> bool {
-        self.editable(automation) && (live || !self.needs_game())
+        (self != Setting::FrameRate || !automation.minimal_rendering())
+            && (live || !self.needs_game())
     }
 }
 
@@ -633,14 +615,6 @@ fn update(
     let _ = this.update(cx, f);
 }
 
-fn act(
-    this: &WeakEntity<PlayerView>,
-    f: impl Fn(&mut PlayerView, &mut Context<PlayerView>) + 'static,
-) -> impl Fn(&mut Window, &mut App) + 'static {
-    let this = this.clone();
-    move |_, cx| update(&this, cx, &f)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Column {
     Cell,
@@ -742,7 +716,7 @@ fn current_spot(location: &JumpList) -> Spot {
 
 fn jump_key(
     location: &JumpList,
-    at: Option<Spot>,
+    at: Spot,
     event: &KeyDownEvent,
     typeahead: &mut Typeahead,
 ) -> Option<JumpKey> {
@@ -767,26 +741,11 @@ fn jump_key(
     let across = match key {
         "left" => Some(Column::Cell),
         "right" => Some(Column::Pad),
-        "tab" => Some(match at.map(|spot| spot.column) {
-            Some(Column::Cell) => Column::Pad,
-            _ => Column::Cell,
+        "tab" => Some(match at.column {
+            Column::Cell => Column::Pad,
+            Column::Pad => Column::Cell,
         }),
         _ => None,
-    };
-    let Some(at) = at.filter(|spot| spot.row < len(spot.column)) else {
-        let start = current_spot(location);
-        if across.is_some() || Step::from_key(event, Axis::Vertical).is_some() {
-            return Some(JumpKey::Move(start));
-        }
-        let labels = labels(start.column).into_iter();
-        return typeahead
-            .find(&event.keystroke, now, labels, None)
-            .map(|row| {
-                JumpKey::Move(Spot {
-                    column: start.column,
-                    row,
-                })
-            });
     };
     if key == "enter" || (key == "space" && !typeahead.typing(now)) {
         let (cell, pad) = match at.column {
@@ -1180,10 +1139,7 @@ fn script_menu(can_load: bool, can_edit: bool, cx: &App) -> Vec<MenuItem> {
     let load = MenuItem::action("Load script…", |window, cx| {
         window.dispatch_action(Box::new(super::LoadScript), cx)
     });
-    let load = match shortcuts::keys_for(&super::LoadScript, cx) {
-        Some(keys) => load.shortcut(keys),
-        None => load,
-    };
+    let load = super::client::with_shortcut(load, &super::LoadScript, cx);
     let edit =
         |window: &mut Window, cx: &mut App| window.dispatch_action(Box::new(EditScriptInputs), cx);
     let inputs = MenuItem::action("Edit inputs…", edit);
@@ -1191,23 +1147,20 @@ fn script_menu(can_load: bool, can_edit: bool, cx: &App) -> Vec<MenuItem> {
 }
 
 fn windows_menu(cx: &App) -> Vec<MenuItem> {
-    let open = |label: &'static str, action: Box<dyn gpui::Action>| {
-        let keys = shortcuts::keys_for(action.as_ref(), cx);
+    let open = |label: &'static str, action: &dyn gpui::Action| {
+        let dispatch = action.boxed_clone();
         let item = MenuItem::action(label, move |window, cx| {
-            window.dispatch_action(action.boxed_clone(), cx)
+            window.dispatch_action(dispatch.boxed_clone(), cx)
         });
-        match keys {
-            Some(keys) => item.shortcut(keys),
-            None => item,
-        }
+        super::client::with_shortcut(item, action, cx)
     };
     [
-        open("Manager", Box::new(super::OpenManager)),
-        open("Combat profiles", Box::new(super::OpenCombatProfiles)),
+        open("Manager", &super::OpenManager),
+        open("Combat profiles", &super::OpenCombatProfiles),
         MenuItem::separator(),
     ]
     .into_iter()
-    .chain(Tool::ALL.map(|tool| open(tool.label(), Box::new(OpenTool(tool)))))
+    .chain(Tool::ALL.map(|tool| open(tool.label(), &OpenTool(tool))))
     .collect()
 }
 
@@ -1252,15 +1205,14 @@ fn attack_panel(
                         (Some(name), Some(chosen)) => same_name(name, chosen),
                         _ => false,
                     };
+                    let this = this.clone();
                     let label = name.clone().unwrap_or_else(|| profiles::GENERIC.to_owned());
-                    MenuItem::radio(
-                        label,
-                        selected,
-                        act(&this, move |view, cx| {
-                            let name = name.clone();
+                    MenuItem::radio(label, selected, move |_, cx| {
+                        let name = name.clone();
+                        update(&this, cx, |view, cx| {
                             view.change_auto_attack(|settings| settings.profile = name, cx)
-                        }),
-                    )
+                        })
+                    })
                 })
                 .collect()
         })
@@ -1313,19 +1265,6 @@ fn note(text: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn pair(
-    layout: mira_ui::theme::Layout,
-    left: impl IntoElement,
-    right: impl IntoElement,
-) -> impl IntoElement {
-    div()
-        .grid()
-        .grid_cols(2)
-        .gap(layout.space(COLUMN_GAP))
-        .child(div().min_w_0().child(left))
-        .child(div().min_w_0().child(right))
-}
-
 fn setting_input(
     setting: Setting,
     automation: &Automation,
@@ -1354,18 +1293,6 @@ fn setting_input(
             inputs.show(setting, &value, cx);
         }
     })
-}
-
-fn setting_field(
-    setting: Setting,
-    automation: &Automation,
-    enabled: bool,
-    inputs: &GameBarInputs,
-    window: &mut Window,
-    cx: &mut App,
-) -> Field {
-    let input = setting_input(setting, automation, enabled, inputs, window, cx);
-    Field::new(setting.label(), input).disabled(!enabled)
 }
 
 fn row_label(label: &'static str, enabled: bool) -> impl IntoElement {
@@ -1452,19 +1379,12 @@ fn options_panel(
                                 )
                             })
                         });
-                        let keys = match choice {
-                            RenderingMode::Full => None,
-                            RenderingMode::InterfaceOnly => {
-                                shortcuts::keys_for(&ToggleInterfaceRendering, cx)
-                            }
-                            RenderingMode::Minimal => {
-                                shortcuts::keys_for(&ToggleMinimalRendering, cx)
-                            }
+                        let action: &dyn gpui::Action = match choice {
+                            RenderingMode::Full => return item,
+                            RenderingMode::InterfaceOnly => &ToggleInterfaceRendering,
+                            RenderingMode::Minimal => &ToggleMinimalRendering,
                         };
-                        match keys {
-                            Some(keys) => item.shortcut(keys),
-                            None => item,
-                        }
+                        super::client::with_shortcut(item, action, cx)
                     })
                     .into()
             })
@@ -1479,15 +1399,19 @@ fn options_panel(
         }
         let field = |setting: Setting, window: &mut Window, cx: &mut App| {
             let enabled = setting.enabled(&automation, live);
-            setting_field(setting, &automation, enabled, &inputs, window, cx)
+            let input = setting_input(setting, &automation, enabled, &inputs, window, cx);
+            Field::new(setting.label(), input)
+                .disabled(!enabled)
                 .end_slot(reset_button(setting, &automation, enabled, this))
         };
-        pair(
-            layout,
-            field(Setting::CustomName, window, cx),
-            field(Setting::CustomGuild, window, cx),
-        )
-        .into_any_element()
+        let fields = [Setting::CustomName, Setting::CustomGuild]
+            .map(|setting| div().min_w_0().child(field(setting, window, cx)));
+        div()
+            .grid()
+            .grid_cols(2)
+            .gap(layout.space(COLUMN_GAP))
+            .children(fields)
+            .into_any_element()
     };
     let chip = |setting: Setting, window: &mut Window, cx: &mut App| {
         let enabled = setting.enabled(&automation, live);
@@ -1645,11 +1569,10 @@ fn relogin_panel(
             .child("Log in to list the other servers")
     });
     let number = |setting: Setting, window: &mut Window, cx: &mut App| {
-        let enabled = setting.editable(&relogin.automation);
         row()
             .justify_between()
             .gap(layout.space(2.0))
-            .child(row_label(setting.label(), enabled))
+            .child(row_label(setting.label(), true))
             .child(
                 h_flex()
                     .flex_none()
@@ -1657,7 +1580,7 @@ fn relogin_panel(
                     .child(div().w(px(RELOGIN_NUMBER_WIDTH)).child(setting_input(
                         setting,
                         &relogin.automation,
-                        enabled,
+                        true,
                         &relogin.inputs,
                         window,
                         cx,
@@ -1665,8 +1588,8 @@ fn relogin_panel(
                     .child(
                         div()
                             .text_color(theme.muted_foreground)
-                            .when(setting.unit().is_none(), |unit| unit.invisible())
-                            .child(setting.unit().unwrap_or(RELOGIN_UNIT)),
+                            .when(setting == Setting::Retries, |unit| unit.invisible())
+                            .child(RELOGIN_UNIT),
                     ),
             )
     };
@@ -1774,9 +1697,8 @@ fn jump_panel(
         );
         move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| -> bool {
             let at = *spot.read(cx);
-            let key = typeahead.update(cx, |typeahead, _| {
-                jump_key(&location, Some(at), event, typeahead)
-            });
+            let key =
+                typeahead.update(cx, |typeahead, _| jump_key(&location, at, event, typeahead));
             match key {
                 Some(JumpKey::Move(next)) => {
                     spot.update(cx, |spot, cx| {
@@ -1950,6 +1872,7 @@ mod tests {
         accounts::account_settings::{self, GameOptions},
         automation::game_settings::RenderingMode,
         tabs::{jobs::ScriptPhase, registry::TabPlayer},
+        test_support::located,
     };
 
     #[gpui::test]
@@ -2141,7 +2064,7 @@ mod tests {
         assert!(next().is_none());
     }
 
-    fn press(location: &JumpList, at: Option<Spot>, key: &'static str) -> Option<JumpKey> {
+    fn press(location: &JumpList, at: Spot, key: &'static str) -> Option<JumpKey> {
         let event = KeyDownEvent {
             keystroke: gpui::Keystroke::parse(key).unwrap().with_simulated_ime(),
             is_held: false,
@@ -2158,9 +2081,8 @@ mod tests {
             cells: ["Enter".into(), "r2".into(), "r3".into()].into(),
             cell_pads: ["Left".into()].into(),
         };
-        let spot = |column, row| Some(Spot { column, row });
+        let spot = |column, row| Spot { column, row };
         let moved = |column, row| Some(JumpKey::Move(Spot { column, row }));
-        assert_eq!(press(&location, None, "down"), moved(Column::Cell, 1));
         assert_eq!(
             press(&location, spot(Column::Cell, 2), "down"),
             moved(Column::Cell, 0)
@@ -2228,7 +2150,6 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.theme().clone();
             let layout = theme.layout;
-            let typography = theme.typography;
             let panel = self.panel.clone();
             let entry = Button::new("entry", self.title)
                 .variant(Variant::Ghost)
@@ -2249,10 +2170,7 @@ mod tests {
             div()
                 .key_context(mira_ui::FOCUS_SCOPE)
                 .size_full()
-                .bg(theme.background)
-                .text_color(theme.foreground)
-                .font_family(theme.font_family.clone())
-                .text_body(typography)
+                .window_surface(&theme)
                 .child(bar.default_open(0))
         }
     }
@@ -2473,13 +2391,7 @@ mod tests {
         let (tab, cx) = cx.add_window_view(PlayerView::detached);
         let toggle = |rendering: RenderingMode, cx: &mut gpui::VisualTestContext| {
             tab.update(cx, |view, cx| {
-                view.bar.location = Some(Location {
-                    map: "battleon".into(),
-                    room: None,
-                    house: None,
-                    cell: "Enter".into(),
-                    pad: "Spawn".into(),
-                });
+                view.bar.location = Some(located("battleon"));
                 view.automation
                     .update_game_settings(|settings| settings.rendering.set(rendering));
                 view.toggle_option(GameOption::SkipCutscenes, cx);
@@ -2521,13 +2433,7 @@ mod tests {
         });
         let automation = tab.update(cx, |view, cx| {
             view.use_account_settings(account.clone(), cx);
-            view.bar.location = Some(Location {
-                map: "battleon".into(),
-                room: None,
-                house: None,
-                cell: "Enter".into(),
-                pad: "Spawn".into(),
-            });
+            view.bar.location = Some(located("battleon"));
             view.automation.clone()
         });
         for (run, setting, temporary, edit) in [
@@ -2772,29 +2678,22 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.theme().clone();
             let layout = theme.layout;
-            let typography = theme.typography;
-            div()
-                .size_full()
-                .bg(theme.background)
-                .text_color(theme.foreground)
-                .font_family(theme.font_family.clone())
-                .text_body(typography)
-                .child(
-                    Menubar::new("bar", "Game")
-                        .h(cx.theme().layout.chrome)
-                        .px(layout.space(1.5))
-                        .map(|menu| match self {
-                            Self::Skua => menu
-                                .menu(Button::new("script", "Script options"), |_, cx| {
-                                    script_menu(true, true, cx)
-                                }),
-                            Self::Windows => menu
-                                .menu(trigger("windows", "Windows", None, None, cx), |_, cx| {
-                                    windows_menu(cx)
-                                }),
-                        })
-                        .default_open(0),
-                )
+            div().size_full().window_surface(&theme).child(
+                Menubar::new("bar", "Game")
+                    .h(cx.theme().layout.chrome)
+                    .px(layout.space(1.5))
+                    .map(|menu| match self {
+                        Self::Skua => menu
+                            .menu(Button::new("script", "Script options"), |_, cx| {
+                                script_menu(true, true, cx)
+                            }),
+                        Self::Windows => menu
+                            .menu(trigger("windows", "Windows", None, None, cx), |_, cx| {
+                                windows_menu(cx)
+                            }),
+                    })
+                    .default_open(0),
+            )
         }
     }
 
@@ -3033,14 +2932,11 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.theme().clone();
             let layout = theme.layout;
-            let typography = theme.typography;
             v_flex()
                 .size_full()
                 .gap(layout.space(2.0))
                 .bg(theme.card)
-                .text_color(theme.foreground)
-                .font_family(theme.font_family.clone())
-                .text_body(typography)
+                .window_text(&theme)
                 .children((self.0)().into_iter().enumerate().map(|(index, bar)| {
                     div().id(("bar", index)).bg(theme.background).child(menubar(
                         bar,

@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use crate::domain::world::Location;
+
 pub(crate) fn scratch(name: &str) -> PathBuf {
     tempfile::Builder::new()
         .prefix(&format!("mira-{name}-"))
@@ -20,4 +22,14 @@ pub(crate) fn names(folder: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+pub(crate) fn located(map: &str) -> Location {
+    Location {
+        map: map.into(),
+        room: None,
+        house: None,
+        cell: "Enter".into(),
+        pad: "Spawn".into(),
+    }
 }

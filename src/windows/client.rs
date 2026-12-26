@@ -260,7 +260,7 @@ fn row_menu(
     items
 }
 
-fn with_shortcut(item: MenuItem, action: &dyn gpui::Action, cx: &App) -> MenuItem {
+pub(super) fn with_shortcut(item: MenuItem, action: &dyn gpui::Action, cx: &App) -> MenuItem {
     match keys_for(action, cx) {
         Some(keys) => item.shortcut(keys),
         None => item,
