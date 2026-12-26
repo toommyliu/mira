@@ -2759,21 +2759,7 @@ mod tests {
                 let scene = options_fixture(RenderingMode::Full, cx);
                 cx.new(|_| scene)
             },
-            |cx, window| {
-                for x in [340.0, 341.0] {
-                    cx.update_window(window, |_, window, cx| {
-                        window.dispatch_event(
-                            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                                position: gpui::point(px(x), px(110.0)),
-                                ..Default::default()
-                            }),
-                            cx,
-                        );
-                    })
-                    .unwrap();
-                    cx.run_until_parked();
-                }
-            },
+            |cx, window| mira_ui::hover(cx, window, 340.0, 110.0),
         );
     }
 
@@ -2902,26 +2888,14 @@ mod tests {
                     cx.new(|_| scene)
                 },
                 move |cx, window| {
-                    cx.update_window(window, |_, window, cx| {
-                        window.dispatch_event(
-                            gpui::PlatformInput::MouseDown(MouseDownEvent {
-                                button: gpui::MouseButton::Left,
-                                position: gpui::point(px(150.0), px(ATTACK_PROFILE_Y)),
-                                click_count: 1,
-                                ..Default::default()
-                            }),
-                            cx,
-                        );
-                    })
-                    .unwrap();
-                    cx.run_until_parked();
-                    for key in keys {
-                        cx.update_window(window, |_, window, cx| {
-                            window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-                        })
-                        .unwrap();
-                        cx.run_until_parked();
-                    }
+                    mira_ui::mouse_down(
+                        cx,
+                        window,
+                        gpui::MouseButton::Left,
+                        150.0,
+                        ATTACK_PROFILE_Y,
+                    );
+                    mira_ui::press_keys(cx, window, keys);
                 },
             );
         }
@@ -2939,26 +2913,10 @@ mod tests {
                     cx.new(|_| scene)
                 },
                 move |cx, window| {
-                    for x in hover.map_or(Vec::new(), |_| vec![150.0, 151.0]) {
-                        cx.update_window(window, |_, window, cx| {
-                            window.dispatch_event(
-                                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                                    position: gpui::point(px(x), px(hover.unwrap_or_default())),
-                                    ..Default::default()
-                                }),
-                                cx,
-                            );
-                        })
-                        .unwrap();
-                        cx.run_until_parked();
+                    if let Some(y) = hover {
+                        mira_ui::hover(cx, window, 150.0, y);
                     }
-                    for key in keys {
-                        cx.update_window(window, |_, window, cx| {
-                            window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-                        })
-                        .unwrap();
-                        cx.run_until_parked();
-                    }
+                    mira_ui::press_keys(cx, window, keys);
                 },
             );
         }
@@ -3065,21 +3023,7 @@ mod tests {
                 let scene = relogin_fixture(false, many(), cx);
                 cx.new(|_| scene)
             },
-            |cx, window| {
-                cx.update_window(window, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseDown(MouseDownEvent {
-                            button: gpui::MouseButton::Left,
-                            position: gpui::point(px(150.0), px(102.0)),
-                            click_count: 1,
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                })
-                .unwrap();
-                cx.run_until_parked();
-            },
+            |cx, window| mira_ui::mouse_down(cx, window, gpui::MouseButton::Left, 150.0, 102.0),
         );
     }
 

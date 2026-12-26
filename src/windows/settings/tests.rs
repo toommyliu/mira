@@ -968,23 +968,7 @@ fn snapshot_settings_sidebar_hover() {
             );
             cx.new(SettingsWindow::new)
         },
-        |cx, owner| {
-            for x in [90.0, 91.0] {
-                cx.capture_screenshot(owner).unwrap();
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(x), px(140.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
-        },
+        |cx, owner| mira_ui::hover(cx, owner, 90.0, 140.0),
     );
 }
 
@@ -1010,15 +994,6 @@ fn find_focuses_the_search_and_typing_replaces_the_query() {
             settings
         },
         |cx, owner| {
-            let press = |cx: &mut gpui::HeadlessAppContext, keys: &[&'static str]| {
-                for key in keys {
-                    cx.update_window(owner, |_, window, cx| {
-                        window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-                    })
-                    .unwrap();
-                    cx.run_until_parked();
-                }
-            };
             let assert_query = |cx: &mut gpui::HeadlessAppContext, query| {
                 cx.update_window(owner, |root, window, cx| {
                     let settings = root.downcast::<SettingsWindow>().unwrap();
@@ -1028,13 +1003,13 @@ fn find_focuses_the_search_and_typing_replaces_the_query() {
                 })
                 .unwrap();
             };
-            press(cx, &["cmd-f", "c", "o", "l", "d", "end"]);
-            press(cx, &["cmd-f", "f", "o", "n", "t"]);
+            mira_ui::press_keys(cx, owner, &["cmd-f", "c", "o", "l", "d", "end"]);
+            mira_ui::press_keys(cx, owner, &["cmd-f", "f", "o", "n", "t"]);
             assert_query(cx, "font");
 
             cx.update(|cx| cx.dispatch_action(&Find));
             cx.run_until_parked();
-            press(cx, &["c", "o", "l", "o", "r"]);
+            mira_ui::press_keys(cx, owner, &["c", "o", "l", "o", "r"]);
             assert_query(cx, "color");
         },
     );

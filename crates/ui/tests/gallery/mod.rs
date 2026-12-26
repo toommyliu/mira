@@ -5,6 +5,7 @@ use gpui::{
 use mira_ui::{
     ActiveTheme as _, Tone,
     components::StatusLabel,
+    hover, mouse_down, move_pointer,
     primitives::{
         Activity, Alert, Badge, Button, Checkbox, CheckedState, Dialog, Dot, DropdownMenu, Icon,
         List, ListItem, MenuItem, Menubar, Popover, Select, SelectOption, Switch, Tab, Tabs,
@@ -14,7 +15,7 @@ use mira_ui::{
     snapshot,
 };
 
-use super::{Scene, hover, scene};
+use super::{Scene, scene, scroll};
 
 fn scene_after_keys(
     name: &str,
@@ -170,8 +171,6 @@ fn snapshot_toggle_group_multiple() {
 
 #[test]
 fn snapshot_button_pointer_states() {
-    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point};
-
     for (name, held) in [("button-hover", false), ("button-held", true)] {
         mira_ui::snapshot_with(
             name,
@@ -192,33 +191,9 @@ fn snapshot_button_pointer_states() {
                 )
             },
             |cx, owner| {
-                let position = point(px(32.0), px(29.0));
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        PlatformInput::MouseMove(MouseMoveEvent {
-                            position,
-                            pressed_button: None,
-                            modifiers: Default::default(),
-                        }),
-                        cx,
-                    );
-                })
-                .expect("hover the first button");
-                cx.run_until_parked();
+                move_pointer(cx, owner, 32.0, 29.0);
                 if held {
-                    cx.update_window(owner, |_, window, cx| {
-                        window.dispatch_event(
-                            PlatformInput::MouseDown(MouseDownEvent {
-                                position,
-                                button: MouseButton::Left,
-                                click_count: 1,
-                                first_mouse: false,
-                                modifiers: Default::default(),
-                            }),
-                            cx,
-                        );
-                    })
-                    .expect("press the first button");
+                    mouse_down(cx, owner, gpui::MouseButton::Left, 32.0, 29.0);
                 }
             },
         );
@@ -518,8 +493,6 @@ fn snapshot_alert_tones() {
 
 #[test]
 fn snapshot_menu_preview_scrolled() {
-    use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
-
     mira_ui::snapshot_with(
         "menu-preview-scrolled",
         size(px(480.0), px(260.0)),
@@ -552,44 +525,32 @@ fn snapshot_menu_preview_scrolled() {
             )
         },
         |cx, owner| {
-            for key in ["tab", "enter"] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
-            cx.update_window(owner, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::Scroll(ScrollEvent {
-                        position: point(px(320.0), px(120.0)),
-                        delta: ScrollDelta::Pixels(point(px(0.0), px(-60.0))),
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-            cx.run_until_parked();
+            mira_ui::press_keys(cx, owner, &["tab", "enter"]);
+            scroll(cx, owner, 320.0, 120.0, -60.0);
         },
     );
+}
+
+fn trigger(id: &'static str, title: &'static str) -> Button {
+    Button::new(id, title)
+        .variant(Variant::Ghost)
+        .size(Size::Small)
+}
+
+fn bar(cx: &Context<Scene>) -> Menubar {
+    Menubar::new("bar", "Game")
+        .h(px(38.0))
+        .gap(px(2.0))
+        .px(px(6.0))
+        .border_b_1()
+        .border_color(cx.theme().border)
 }
 
 #[test]
 fn snapshot_menubar() {
     scene("menubar", 560.0, 300.0, |_, cx| {
         let theme = cx.theme().clone();
-        let trigger = |id: &'static str, title: &'static str| {
-            Button::new(id, title)
-                .variant(Variant::Ghost)
-                .size(Size::Small)
-        };
-        Menubar::new("bar", "Game")
-            .h(px(38.0))
-            .gap(px(2.0))
-            .px(px(6.0))
-            .border_b_1()
-            .border_color(theme.border)
+        bar(cx)
             .menu(trigger("windows", "Windows"), |_, _| {
                 vec![MenuItem::action("Packets", |_, _| {})]
             })
@@ -626,18 +587,7 @@ fn snapshot_menubar() {
 #[test]
 fn snapshot_menubar_split_button() {
     scene("menubar-split-button", 560.0, 200.0, |_, cx| {
-        let theme = cx.theme().clone();
-        let trigger = |id: &'static str, title: &'static str| {
-            Button::new(id, title)
-                .variant(Variant::Ghost)
-                .size(Size::Small)
-        };
-        Menubar::new("bar", "Game")
-            .h(px(38.0))
-            .gap(px(2.0))
-            .px(px(6.0))
-            .border_b_1()
-            .border_color(theme.border)
+        bar(cx)
             .child(trigger("attack", "Auto attack"))
             .button(trigger("script", "Start hunt.ts").joined(Joined::Next))
             .menu(
@@ -1159,8 +1109,6 @@ fn snapshot_disclosure_hover() {
 
 #[test]
 fn snapshot_long_select_scrolls() {
-    use gpui::{Keystroke, PlatformInput, ScrollDelta, ScrollEvent, point};
-
     mira_ui::snapshot_with(
         "select-long",
         size(px(320.0), px(360.0)),
@@ -1189,27 +1137,9 @@ fn snapshot_long_select_scrolls() {
             )
         },
         |cx, owner| {
-            for key in ["tab", "enter"] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::press_keys(cx, owner, &["tab", "enter"]);
             hover(cx, owner, 90.0, 200.0);
-            cx.update_window(owner, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::Scroll(ScrollEvent {
-                        position: point(px(90.0), px(200.0)),
-                        delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-                window.refresh();
-            })
-            .unwrap();
-            cx.run_until_parked();
+            scroll(cx, owner, 90.0, 200.0, -200.0);
         },
     );
 }

@@ -58,37 +58,10 @@ fn pointer(
     button: Option<gpui::MouseButton>,
 ) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
     move |cx, window| {
-        let mut events: Vec<gpui::PlatformInput> = [px(0.0), px(1.0)]
-            .map(|nudge| {
-                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                    position: position + gpui::point(nudge, px(0.0)),
-                    pressed_button: None,
-                    modifiers: Default::default(),
-                })
-            })
-            .into();
+        let (x, y) = (position.x.as_f32(), position.y.as_f32());
+        mira_ui::hover(cx, window, x, y);
         if let Some(button) = button {
-            events.push(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                position,
-                button,
-                click_count: 1,
-                first_mouse: false,
-                modifiers: Default::default(),
-            }));
-            events.push(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                position,
-                button,
-                click_count: 1,
-                modifiers: Default::default(),
-            }));
-        }
-        for event in events {
-            cx.update_window(window, |_, window, cx| {
-                window.dispatch_event(event, cx);
-                window.refresh();
-            })
-            .expect("send the pointer event");
-            cx.run_until_parked();
+            mira_ui::click(cx, window, button, x, y);
         }
         cx.advance_clock(Duration::from_secs(1));
     }

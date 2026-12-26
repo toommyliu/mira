@@ -182,13 +182,7 @@ fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
                 cx.update(|cx| crate::settings::collapsed_sources(cx).packages),
                 "the click collapses Packages"
             );
-            for key in ["shift-tab", "tab"] {
-                cx.update_window(window, |_, window, cx| {
-                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::press_keys(cx, window, &["shift-tab", "tab"]);
             let image = cx.capture_screenshot(window).unwrap();
             let scale = image.width() / WIDTH as u32;
             let middle = middle * scale;

@@ -1,11 +1,11 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, point, px, size,
+    AppContext as _, Context, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Render, Styled as _, Window, div, point, px, size,
 };
 use mira_ui::{
-    ActiveTheme as _, FOCUS_SCOPE, Tone,
+    ActiveTheme as _, FOCUS_SCOPE, Tone, click, hover, mouse_down, move_pointer,
     primitives::{
         Button, Checkbox, CheckedState, Dot, DropdownMenu, Icon, List, ListItem, MenuItem, Popover,
         Select, SelectOption, Switch, Tab, Tabs,
@@ -52,24 +52,20 @@ impl Render for Scene {
     }
 }
 
-fn scene(
-    name: &str,
-    width: f32,
-    height: f32,
-    render: fn(&mut Window, &mut Context<Scene>) -> gpui::AnyElement,
+fn scroll(
+    cx: &mut gpui::HeadlessAppContext,
+    owner: gpui::AnyWindowHandle,
+    x: f32,
+    y: f32,
+    by: f32,
 ) {
-    snapshot(name, size(px(width), px(height)), move |window, cx| {
-        Scene::open(render, window, cx)
-    });
-}
-
-fn move_pointer(cx: &mut gpui::HeadlessAppContext, owner: gpui::AnyWindowHandle, x: f32, y: f32) {
-    use gpui::{MouseMoveEvent, PlatformInput, point};
+    use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
 
     cx.update_window(owner, |_, window, cx| {
         window.dispatch_event(
-            PlatformInput::MouseMove(MouseMoveEvent {
+            PlatformInput::Scroll(ScrollEvent {
                 position: point(px(x), px(y)),
+                delta: ScrollDelta::Pixels(point(px(0.0), px(by))),
                 ..Default::default()
             }),
             cx,
@@ -80,11 +76,15 @@ fn move_pointer(cx: &mut gpui::HeadlessAppContext, owner: gpui::AnyWindowHandle,
     cx.run_until_parked();
 }
 
-fn hover(cx: &mut gpui::HeadlessAppContext, owner: gpui::AnyWindowHandle, x: f32, y: f32) {
-    for nudge in [0.0, 1.0] {
-        move_pointer(cx, owner, x + nudge, y);
-        cx.capture_screenshot(owner).unwrap();
-    }
+fn scene(
+    name: &str,
+    width: f32,
+    height: f32,
+    render: fn(&mut Window, &mut Context<Scene>) -> gpui::AnyElement,
+) {
+    snapshot(name, size(px(width), px(height)), move |window, cx| {
+        Scene::open(render, window, cx)
+    });
 }
 
 #[test]
@@ -258,32 +258,6 @@ fn a_disabled_primary_button_is_no_louder_than_a_secondary_one() {
     }
 }
 
-fn click(cx: &mut gpui::HeadlessAppContext, owner: gpui::AnyWindowHandle, x: f32, y: f32) {
-    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
-
-    let position = point(px(x), px(y));
-    cx.update_window(owner, |_, window, cx| {
-        for event in [
-            PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
-                position,
-                click_count: 1,
-                ..Default::default()
-            }),
-            PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
-                position,
-                click_count: 1,
-                ..Default::default()
-            }),
-        ] {
-            window.dispatch_event(event, cx);
-        }
-    })
-    .unwrap();
-    cx.run_until_parked();
-}
-
 #[test]
 fn a_clicked_switch_animates_for_the_travel_time_then_rests_on() {
     use mira_ui::{FRAME, motion::TRAVEL};
@@ -309,7 +283,7 @@ fn a_clicked_switch_animates_for_the_travel_time_then_rests_on() {
             )
         },
         |cx, owner| {
-            click(cx, owner, 30.0, 30.0);
+            click(cx, owner, MouseButton::Left, 30.0, 30.0);
             move_pointer(cx, owner, 150.0, 48.0);
         },
     );
@@ -627,7 +601,7 @@ fn snapshot_menu() {
 
 #[test]
 fn snapshot_select_opens_immediately_on_the_side_with_room() {
-    use gpui::{MouseButton, MouseDownEvent, PlatformInput};
+    use gpui::{MouseDownEvent, PlatformInput};
     use std::time::Duration;
 
     let options = ["Direct", "Hold", "Double press"];
@@ -737,31 +711,7 @@ fn snapshot_popover() {
         size(px(420.0), px(260.0)),
         |window, cx| Scene::open(|_, _| options(false), window, cx),
         |cx, owner| {
-            use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
-
             cx.update(|cx| cx.set_reduce_motion(false));
-            let at = point(px(45.0), px(30.0));
-            let click = |cx: &mut gpui::HeadlessAppContext| {
-                cx.update_window(owner, |_, window, cx| {
-                    for input in [
-                        PlatformInput::MouseDown(MouseDownEvent {
-                            button: MouseButton::Left,
-                            position: at,
-                            click_count: 1,
-                            ..Default::default()
-                        }),
-                        PlatformInput::MouseUp(MouseUpEvent {
-                            button: MouseButton::Left,
-                            position: at,
-                            click_count: 1,
-                            ..Default::default()
-                        }),
-                    ] {
-                        window.dispatch_event(input, cx);
-                    }
-                })
-                .unwrap();
-            };
             let panel = |cx: &mut gpui::HeadlessAppContext| {
                 cx.update_window(owner, |_, window, cx| {
                     window.simulate_next_frame(cx);
@@ -777,13 +727,13 @@ fn snapshot_popover() {
             };
             move_pointer(cx, owner, 45.0, 30.0);
             assert_eq!(panel(cx), None);
-            click(cx);
+            click(cx, owner, MouseButton::Left, 45.0, 30.0);
             assert_eq!(
                 panel(cx),
                 Some(288.0),
                 "the first frame after a click paints the whole popover"
             );
-            click(cx);
+            click(cx, owner, MouseButton::Left, 45.0, 30.0);
             assert_eq!(panel(cx), None, "the popover closes without a fade");
         },
     );
@@ -815,26 +765,11 @@ fn right_clicking_a_tab_opens_its_menu_without_pressing_it() {
             )
         },
         |cx, owner| {
-            use gpui::{MouseButton, MouseDownEvent, PlatformInput, point};
-
             hover(cx, owner, 60.0, 70.0);
             let image = cx.capture_screenshot(owner).unwrap();
             let scale = image.width() / 240;
             let hovered = *image.get_pixel(30 * scale, 62 * scale);
-            cx.update_window(owner, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Right,
-                        position: point(px(60.0), px(70.0)),
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-                window.refresh();
-            })
-            .unwrap();
-            cx.run_until_parked();
+            mouse_down(cx, owner, MouseButton::Right, 60.0, 70.0);
             let image = cx.capture_screenshot(owner).unwrap();
             assert_eq!(
                 *image.get_pixel(30 * scale, 62 * scale),
@@ -912,7 +847,6 @@ fn search_clear_button_is_quiet_until_hovered() {
 
 #[test]
 fn list_keeps_its_inset_when_the_keyboard_reaches_the_last_row() {
-    use gpui::Keystroke;
     use mira_ui::primitives::VirtualList;
 
     fn rows(index: usize) -> ListItem {
@@ -974,13 +908,7 @@ fn list_keeps_its_inset_when_the_keyboard_reaches_the_last_row() {
                 )
             },
             move |cx, owner| {
-                for key in ["tab", "end"] {
-                    cx.update_window(owner, |_, window, cx| {
-                        window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-                    })
-                    .unwrap();
-                    cx.run_until_parked();
-                }
+                mira_ui::press_keys(cx, owner, &["tab", "end"]);
                 let image = cx.capture_screenshot(owner).unwrap();
                 let scale = image.width() / 320;
                 let x = 250 * scale;
@@ -1040,7 +968,6 @@ fn release_card(features: usize, fixes: usize) -> mira_ui::primitives::HoverCard
 
 #[test]
 fn a_hover_card_groups_its_notes_under_headings_and_scrolls_a_long_list() {
-    use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
     use std::time::Duration;
 
     let open = |cx: &mut gpui::HeadlessAppContext, owner: gpui::AnyWindowHandle| {
@@ -1078,19 +1005,7 @@ fn a_hover_card_groups_its_notes_under_headings_and_scrolls_a_long_list() {
             open(cx, owner);
             move_pointer(cx, owner, 150.0, 300.0);
             let top = cx.capture_screenshot(owner).unwrap();
-            cx.update_window(owner, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::Scroll(ScrollEvent {
-                        position: point(px(150.0), px(300.0)),
-                        delta: ScrollDelta::Pixels(point(px(0.0), px(-10_000.0))),
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-                window.refresh();
-            })
-            .unwrap();
-            cx.run_until_parked();
+            scroll(cx, owner, 150.0, 300.0, -10_000.0);
             let scrolled = cx.capture_screenshot(owner).unwrap();
             let rows = |image: &image::RgbaImage, from: u32, to: u32| {
                 (from * 2..to * 2)

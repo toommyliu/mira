@@ -1811,30 +1811,8 @@ mod tests {
                 })
             };
             let interact = |cx: &mut gpui::HeadlessAppContext, window: gpui::AnyWindowHandle| {
-                let Some((x, y)) = click else {
-                    return;
-                };
-                let position = gpui::point(px(x), px(y));
-                for event in [
-                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                        position,
-                        button: gpui::MouseButton::Left,
-                        click_count: 1,
-                        first_mouse: false,
-                        modifiers: Default::default(),
-                    }),
-                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                        position,
-                        button: gpui::MouseButton::Left,
-                        click_count: 1,
-                        modifiers: Default::default(),
-                    }),
-                ] {
-                    cx.update_window(window, |_, window, cx| {
-                        window.dispatch_event(event, cx);
-                    })
-                    .unwrap();
-                    cx.run_until_parked();
+                if let Some((x, y)) = click {
+                    mira_ui::click(cx, window, gpui::MouseButton::Left, x, y);
                 }
             };
             for written in mira_ui::snapshot_with(name, size(px(w), px(h)), build, interact) {
