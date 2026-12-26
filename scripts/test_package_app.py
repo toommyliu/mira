@@ -91,7 +91,7 @@ class PackageAppTest(unittest.TestCase):
         path.write_text("#!/bin/sh\nset -eu\n" + script + "\n")
         path.chmod(0o755)
 
-    def test_development_uses_only_explicit_local_builds(self):
+    def test_development_works_without_a_runner_and_picks_up_a_local_build(self):
         dev = ["scripts/run-dev", "target/debug/mira", "arg"]
         local = Path("target/Resources/skua")
         bundle = Path("target/Mira.app/Contents/Resources/skua")
@@ -113,6 +113,35 @@ class PackageAppTest(unittest.TestCase):
         self.assertEqual(len(Path("dotnet.log").read_text().splitlines()), 1)
         self.assertFalse(Path("probed").exists())
 
+    def test_dev_prefers_the_local_runner_then_the_built_app_then_installed_mira(self):
+        dev = ["scripts/run-dev", "target/debug/mira", "arg"]
+        host = Path("target/debug/Mira (Dev).app/Contents/Resources/skua/Mira.Skua.dll")
+        Path("Applications").mkdir()
+        subprocess.run(["scripts/build-app", "--release"], env=dict(self.env, LABEL="installed"), check=True)
+        Path("target/Mira.app").rename("Applications/Mira.app")
+        subprocess.run(dev, env=self.env, check=True)
+        self.assertEqual(host.read_text(), "installed\n")
+
+        subprocess.run(["scripts/build-app", "--release"], env=dict(self.env, LABEL="built"), check=True)
+        subprocess.run(dev, env=self.env, check=True)
+        self.assertEqual(host.read_text(), "built\n")
+
+        subprocess.run(["scripts/build-skua"], env=self.env, check=True)
+        subprocess.run(dev, env=self.env, check=True)
+        self.assertEqual(host.read_text(), "local\n")
+        self.assertEqual(len(Path("dotnet.log").read_text().splitlines()), 3)
+
+    def test_dev_skips_apps_for_a_different_mira_or_runtime(self):
+        dev = ["scripts/run-dev", "target/debug/mira", "arg"]
+        link = Path("target/debug/Mira (Dev).app/Contents/Resources/skua")
+        subprocess.run(["scripts/build-app", "--release"], env=self.env, check=True)
+        subprocess.run(dev, env=dict(self.env, CARGO_PKG_VERSION="0.7.0"), check=True)
+        self.assertFalse(link.exists())
+
+        Path("target/Mira.app/Contents/Resources/skua/runtime.json").write_text("{}")
+        subprocess.run(dev, env=self.env, check=True)
+        self.assertFalse(link.exists())
+
     def test_copied_dev_app_uses_its_own_worktree_runner(self):
         subprocess.run(["scripts/run-dev", "target/debug/mira", "arg"], env=self.env, check=True)
         shutil.copytree("target/debug", "other/target/debug", symlinks=True)
@@ -123,6 +152,24 @@ class PackageAppTest(unittest.TestCase):
         local = Path("other/target/Resources/skua")
         subprocess.run(["scripts/build-skua", local], env=self.env, check=True)
         self.assertTrue(link.samefile(local))
+
+    def test_release_build_restores_a_pruned_target_without_replacing_the_link(self):
+        target = Path("target")
+        target.rename("fixtures")
+        cache = Path("cache/build")
+        target.symlink_to(cache)
+        self.command("bin/curl", f'cp "fixtures/{self.runtime}" "$6"')
+        self.command("bin/cargo", '''
+            case "$1" in
+                build) cp -R fixtures/release target/ ;;
+                pkgid) echo "mira@$CARGO_PKG_VERSION" ;;
+            esac
+        ''')
+
+        subprocess.run(["scripts/build-app", "--release"], env=self.env, check=True)
+        self.assertEqual(target.readlink(), cache)
+        self.assertEqual((cache / self.runtime).read_bytes(), b"private runtime")
+        self.assertTrue((cache / "Mira.app/Contents/MacOS/mira").is_file())
 
     def test_packages_embed_a_fresh_runner_for_both_channels(self):
         subprocess.run(["scripts/build-skua"], env=self.env, check=True)

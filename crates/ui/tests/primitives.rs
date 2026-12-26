@@ -611,11 +611,16 @@ fn pinned_rows_at_the_end_stay_below_a_list_that_scrolls(cx: &mut TestAppContext
 }
 
 struct CheckedFarAway {
+    checked: usize,
+    nested: bool,
     focus: FocusHandle,
 }
 
 impl Render for CheckedFarAway {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use mira_ui::ActiveTheme as _;
+        let (checked, nested) = (self.checked, self.nested);
+        let row_height = cx.theme().layout.control;
         div()
             .key_context(FOCUS_SCOPE)
             .track_focus(&self.focus)
@@ -623,54 +628,124 @@ impl Render for CheckedFarAway {
             .child(
                 DropdownMenu::new("tabs")
                     .trigger(Button::new("tabs", "Tabs"))
-                    .items(|_, _| {
-                        (0..30usize)
+                    .items(move |_, _| {
+                        let rows = (0..30usize)
                             .map(|index| {
-                                let item = MenuItem::action(format!("Tab {index}"), |_, _| {})
-                                    .checked(index == 25);
-                                if index == 25 {
-                                    item.start_slot(div().debug_selector(|| "current".into()))
-                                } else {
-                                    item
-                                }
+                                MenuItem::action(format!("Tab {index}"), |_, _| {})
+                                    .checked(index == checked)
+                                    .start_slot(
+                                        div()
+                                            .h(row_height)
+                                            .debug_selector(move || format!("row-{index}")),
+                                    )
                             })
-                            .collect()
+                            .collect();
+                        if nested {
+                            vec![MenuItem::submenu("Tabs", rows)]
+                        } else {
+                            rows
+                        }
                     }),
             )
     }
 }
 
-#[gpui::test]
-fn an_arrow_scrolls_back_to_the_checked_row(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, px, size};
+fn checked_far_away(
+    checked: usize,
+    nested: bool,
+    cx: &mut TestAppContext,
+) -> &mut VisualTestContext {
+    use gpui::{px, size};
     cx.update(mira_ui::init);
     let (_, cx) = cx.add_window_view(|window, cx| {
         let focus = cx.focus_handle();
         window.activate_window();
         window.focus(&focus, cx);
-        CheckedFarAway { focus }
+        CheckedFarAway {
+            checked,
+            nested,
+            focus,
+        }
     });
     cx.simulate_resize(size(px(600.0), px(240.0)));
     cx.run_until_parked();
     for key in ["tab", "enter"] {
         press(cx, key);
     }
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let current = cx.debug_bounds("current").unwrap();
+    if nested {
+        press(cx, "right");
+    }
+    settle(cx);
+    cx
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn an_arrow_scrolls_back_to_the_checked_row(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, px};
+    let cx = checked_far_away(25, false, cx);
+    let current = cx.debug_bounds("row-25").unwrap();
     assert!(current.top() > px(240.0), "{current:?}");
     let arrow = cx.debug_bounds("scroll-to-checked").unwrap();
     let panel = cx.debug_bounds("menu-panel").unwrap();
     assert!(
-        arrow.left() > panel.center().x && arrow.right() < panel.right(),
-        "the arrow sits over the check column, clear of the row labels: {arrow:?} in {panel:?}"
+        (arrow.center().x - panel.center().x).abs() < px(1.0),
+        "{arrow:?} in {panel:?}"
     );
     cx.simulate_click(arrow.center(), Modifiers::none());
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let current = cx.debug_bounds("current").unwrap();
+    settle(cx);
+    let current = cx.debug_bounds("row-25").unwrap();
     assert!(current.bottom() <= px(240.0), "{current:?}");
     assert!(cx.debug_bounds("scroll-to-checked").is_none());
+}
+
+fn assert_clear_of_arrow(row: &'static str, cx: &mut VisualTestContext) {
+    use gpui::px;
+    settle(cx);
+    let bounds = cx.debug_bounds(row).unwrap();
+    let arrow = cx.debug_bounds("scroll-to-checked").unwrap();
+    assert!(
+        bounds.top() >= px(0.0) && bounds.bottom() <= px(240.0),
+        "{row} is out of view: {bounds:?}"
+    );
+    assert!(
+        bounds.bottom() <= arrow.top() || bounds.top() >= arrow.bottom(),
+        "{row} is under the arrow: {bounds:?} and {arrow:?}"
+    );
+}
+
+fn assert_moving_keeps_rows_clear_of_the_arrow(nested: bool, cx: &mut TestAppContext) {
+    let down = checked_far_away(25, nested, cx);
+    for row in [
+        "row-1", "row-2", "row-3", "row-4", "row-5", "row-6", "row-7", "row-8", "row-9",
+    ] {
+        press(down, "down");
+        assert_clear_of_arrow(row, down);
+    }
+    let up = checked_far_away(4, nested, cx);
+    press(up, "end");
+    for row in [
+        "row-28", "row-27", "row-26", "row-25", "row-24", "row-23", "row-22", "row-21", "row-20",
+    ] {
+        press(up, "up");
+        assert_clear_of_arrow(row, up);
+    }
+}
+
+#[gpui::test]
+fn the_keyboard_keeps_a_menu_row_clear_of_the_arrow(cx: &mut TestAppContext) {
+    assert_moving_keeps_rows_clear_of_the_arrow(false, cx);
+}
+
+#[gpui::test]
+fn the_keyboard_keeps_a_submenu_row_clear_of_the_arrow(cx: &mut TestAppContext) {
+    assert_moving_keeps_rows_clear_of_the_arrow(true, cx);
 }
 
 struct Closable {
