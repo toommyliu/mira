@@ -144,26 +144,32 @@ fn snapshot_bar_updates() {
 
 #[test]
 fn snapshot_sidebar_update_card() {
-    use crate::updates::UpdateState;
+    use crate::updates::{CURRENT, UpdateState};
     let folder = crate::test_support::scratch("client-update-card");
-    for path in mira_ui::snapshot_with(
+    mira_ui::snapshot_with(
         "client-update-card",
-        gpui::size(px(720.0), px(360.0)),
+        gpui::size(px(1080.0), px(420.0)),
         move |_, cx| {
             crate::settings::init(folder.join("settings.json"), cx);
             cx.set_global(crate::updates::UpdateController::preview(
-                UpdateState::available_preview(semver::Version::new(0, 2, 0), None),
+                UpdateState::available_preview(
+                    semver::Version::new(CURRENT.major, CURRENT.minor + 1, 0),
+                    None,
+                ),
             ));
             let client = Client::empty_for_tests(&folder, cx);
             client.update(cx, |client, _| client.sidebar.open = true);
             cx.new(|_| Shown(client))
         },
         |cx, owner| {
+            let closed = cx.capture_screenshot(owner).unwrap();
             for nudge in [0.0, 1.0] {
                 cx.update_window(owner, |_, window, cx| {
+                    let right = Sidebar::saved(cx).full_width(window, cx.theme());
+                    let bottom = window.viewport_size().height;
                     window.dispatch_event(
                         gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: gpui::point(px(188.0 + nudge), px(340.0)),
+                            position: gpui::point(right - px(20.0 - nudge), bottom - px(20.0)),
                             ..Default::default()
                         }),
                         cx,
@@ -174,10 +180,17 @@ fn snapshot_sidebar_update_card() {
                 cx.run_until_parked();
             }
             cx.advance_clock(std::time::Duration::from_secs(1));
+            cx.update_window(owner, |_, window, _| window.refresh())
+                .unwrap();
+            cx.run_until_parked();
+            let open = cx.capture_screenshot(owner).unwrap();
+            let x = open.width() / 3;
+            assert!(
+                (0..open.height()).any(|y| open.get_pixel(x, y) != closed.get_pixel(x, y)),
+                "the update card did not open"
+            );
         },
-    ) {
-        assert!(path.exists(), "{} was not written", path.display());
-    }
+    );
 }
 
 fn playing(script: &str, phase: ScriptPhase, minutes: u64) -> Summary {

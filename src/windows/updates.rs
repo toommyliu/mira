@@ -17,7 +17,7 @@ use mira_ui::{
 
 use crate::{
     settings::Channel,
-    updates::{CURRENT, UpdateController, UpdateState, version_label},
+    updates::{CURRENT, Note, UpdateController, UpdateState, version_label},
 };
 
 static INSTALLED: LazyLock<SharedString> =
@@ -122,69 +122,6 @@ pub(super) fn footer(cx: &App) -> impl IntoElement {
         .child(div().flex_none().child(action))
 }
 
-#[derive(Debug, PartialEq)]
-enum Note {
-    Heading(String),
-    Item(Option<String>, String),
-}
-
-#[derive(Debug, Default, PartialEq)]
-struct Notes {
-    summary: Vec<String>,
-    items: Vec<Note>,
-    after: Vec<String>,
-}
-
-fn parse_notes(text: &str) -> Notes {
-    let mut notes = Notes::default();
-    for line in text
-        .lines()
-        .map(str::trim)
-        .take_while(|line| !line.starts_with("<details"))
-        .filter(|line| !line.is_empty())
-    {
-        if let Some(heading) = line.strip_prefix('#') {
-            notes.items.push(Note::Heading(
-                heading.trim_start_matches('#').trim().to_owned(),
-            ));
-            continue;
-        }
-        let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) else {
-            match notes.items.is_empty() {
-                true => notes.summary.push(line.to_owned()),
-                false => notes.after.push(line.to_owned()),
-            }
-            continue;
-        };
-        notes.items.push(
-            match item
-                .strip_prefix("**")
-                .and_then(|rest| rest.split_once("**"))
-            {
-                Some((lead, text)) => Note::Item(Some(lead.to_owned()), text.trim().to_owned()),
-                None => Note::Item(None, item.to_owned()),
-            },
-        );
-    }
-    notes
-}
-
-fn with_notes(card: HoverCard, text: &str) -> HoverCard {
-    let notes = parse_notes(text);
-    let card = match notes.summary.is_empty() {
-        true => card,
-        false => card.body(notes.summary.join(" ")),
-    };
-    let card = notes.items.into_iter().fold(card, |card, note| match note {
-        Note::Heading(text) => card.heading(text),
-        Note::Item(lead, text) => card.note(lead.map(Into::into), text),
-    });
-    match notes.after.is_empty() {
-        true => card,
-        false => card.after_notes(notes.after.join(" ")),
-    }
-}
-
 pub(super) fn dot(cx: &App) -> Option<Div> {
     let theme = cx.theme();
     let color = match UpdateController::state(cx)? {
@@ -239,10 +176,15 @@ pub(super) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
         let Some(update) = state.update() else {
             return card;
         };
-        let card = match update.notes.as_deref() {
-            Some(notes) => with_notes(card, notes),
-            None => card,
-        };
+        let card = card.when_some(update.notes.summary.clone(), |card, text| card.body(text));
+        let card = update
+            .notes
+            .items
+            .iter()
+            .fold(card, |card, note| match note {
+                Note::Heading(text) => card.heading(text.clone()),
+                Note::Item(lead, text) => card.note(lead.clone(), text.clone()),
+            });
         card.link("Release notes", update.page.clone())
     };
     let with_error = |card: HoverCard, error: &Option<SharedString>| match error {
@@ -404,37 +346,6 @@ mod tests {
         assert_eq!(
             footer_status(&UpdateState::Unavailable(None)),
             "Development build"
-        );
-    }
-
-    #[test]
-    fn notes_keep_their_sections_and_stop_at_the_full_changelog() {
-        let mut text = String::from(
-            "Faster updates.\n\n### New\n- **Sidebar.** Click to download.\n\n## Bugfixes and improvements\n- Fixes a crash.\n",
-        );
-        for index in 0..10 {
-            text.push_str(&format!("- Extra {index}\n"));
-        }
-        text.push_str("\nThanks for testing.\n");
-        text.push_str("\n<details>\n<summary>Full changelog</summary>\n\n- feat: everything (abc)\n</details>\n");
-        let notes = parse_notes(&text);
-        assert_eq!(notes.summary, ["Faster updates."]);
-        assert_eq!(
-            notes.items[..4],
-            [
-                Note::Heading("New".to_owned()),
-                Note::Item(Some("Sidebar.".to_owned()), "Click to download.".to_owned()),
-                Note::Heading("Bugfixes and improvements".to_owned()),
-                Note::Item(None, "Fixes a crash.".to_owned()),
-            ]
-        );
-        assert_eq!(notes.items.len(), 14);
-        assert_eq!(notes.after, ["Thanks for testing."]);
-        assert!(
-            notes
-                .items
-                .iter()
-                .all(|note| !matches!(note, Note::Item(_, text) if text.contains("feat:")))
         );
     }
 }

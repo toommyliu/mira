@@ -1,4 +1,5 @@
 mod bundle;
+mod notes;
 mod release;
 mod relocate;
 
@@ -16,6 +17,7 @@ use objc2_app_kit::NSAlertStyle;
 use semver::Version;
 
 use bundle::Staged;
+pub(crate) use notes::{Note, Notes};
 use release::Update;
 pub(crate) use relocate::offer as offer_move;
 

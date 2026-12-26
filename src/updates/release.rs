@@ -10,7 +10,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Channel,
+    Channel, Notes,
     bundle::{self, Archive, Staged},
     version_label,
 };
@@ -24,7 +24,6 @@ struct Release {
     prerelease: bool,
     tag_name: String,
     html_url: String,
-    #[serde(default)]
     body: Option<String>,
     assets: Vec<Asset>,
 }
@@ -40,7 +39,7 @@ struct Asset {
 #[derive(Clone)]
 pub(crate) struct Update {
     pub(crate) version: Version,
-    pub(crate) notes: Option<String>,
+    pub(crate) notes: Notes,
     pub(crate) page: String,
     zip: Download,
     delta: Option<Download>,
@@ -61,16 +60,16 @@ impl Update {
     #[cfg(test)]
     pub(crate) fn preview(version: Version) -> Self {
         Self {
-            notes: Some(
-                "- **Sheets for file panels.** Open and save panels attach to the window that asked for them.\n- **Update from the sidebar.** Download and restart Mira without opening Settings.\n- Fixes a crash when closing a tab mid-login."
-                    .into(),
+            notes: Notes::parse(
+                "- **Sheets for file panels.** Open and save panels attach to the window that asked for them.\n- **Update from the sidebar.** Download and restart Mira without opening Settings.\n- Fixes a crash when closing a tab mid-login.",
             ),
-            page: format!(
-                "{}/releases/tag/v{version}",
-                env!("CARGO_PKG_REPOSITORY")
-            ),
+            page: format!("{}/releases/tag/v{version}", env!("CARGO_PKG_REPOSITORY")),
             version,
-            zip: Download { id: 0, size: 18_000_000, sha256: String::new() },
+            zip: Download {
+                id: 0,
+                size: 18_000_000,
+                sha256: String::new(),
+            },
             delta: None,
         }
     }
@@ -120,10 +119,7 @@ impl Release {
             .filter(|patch| patch.size < zip.size);
         Ok(Update {
             version,
-            notes: self
-                .body
-                .map(|b| b.trim().to_owned())
-                .filter(|b| !b.is_empty()),
+            notes: Notes::parse(self.body.as_deref().unwrap_or_default()),
             page: self.html_url,
             zip,
             delta,
