@@ -20,7 +20,7 @@ async fn property_replies_match_the_skua_v1_requests() {
                         "bag" => -2.0,
                         "misc" => misc_free,
                         "bank" => 30.0,
-                        "house" => 13.0,
+                        "house" => -13.0,
                         _ => panic!("{kind}"),
                     }),
                     _ => panic!("{args:?}"),

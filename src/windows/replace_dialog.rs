@@ -84,20 +84,23 @@ impl PlayerView {
         let running = running
             .as_ref()
             .map(|entry| script_catalog::name(entry, cx));
-        let (title, description) = match (&running, *queue) {
+        let (title, description, action) = match (&running, *queue) {
             (Some(name), false) => (
                 format!("Replace {name}?"),
                 format!("{name} keeps running until you choose a file to load in its place."),
+                "Replace script…",
             ),
             (Some(name), true) => (
                 format!("Replace {name}?"),
                 format!(
                     "{name} keeps running until you choose a file. Then it stops and the queue pauses."
                 ),
+                "Replace script…",
             ),
             (None, _) => (
                 "Pause the queue?".to_owned(),
                 "The queue pauses once you choose a file to load.".to_owned(),
+                "Choose a file…",
             ),
         };
         let start = if settings::start_replacements(cx) {
@@ -112,22 +115,23 @@ impl PlayerView {
                 .focus(replacing.focus.clone())
                 .description(description)
                 .footer_start_slot(
-                    Checkbox::new("replace-script-start", "Start it once it loads", start)
-                        .on_toggle(move |on, _, cx| {
+                    Checkbox::new("replace-script-start", "Run it once it loads", start).on_toggle(
+                        move |on, _, cx| {
                             settings::set_start_replacements(on, cx);
                             toggled.update(cx, |_, cx| cx.notify()).ok();
-                        }),
-                )
-                .action(
-                    Button::new("replace-script-cancel", "Cancel").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.dismiss_replace(cx);
                         },
-                    )),
+                    ),
                 )
                 .action(
-                    Button::new("replace-script-confirm", "Replace…")
-                        .variant(Variant::Danger)
+                    Button::new("replace-script-cancel", "Cancel")
+                        .variant(Variant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dismiss_replace(cx);
+                        })),
+                )
+                .action(
+                    Button::new("replace-script-confirm", action)
+                        .variant(Variant::Primary)
                         .on_click(
                             cx.listener(|this, _, window, cx| this.confirm_replace(window, cx)),
                         ),

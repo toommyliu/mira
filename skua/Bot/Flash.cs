@@ -26,6 +26,7 @@ public sealed class Flash(Game game) : IFlashUtil
     public object? Call(string function, Type type, params object[] args) => function switch
     {
         "catchPackets" or "setBackgroundValues" => Json.Convert(null, type),
+        "setGameObject" when args is ["stage.frameRate", _] => Json.Convert(null, type),
         "isTrue" => Json.Convert(JsonValue.Create(Json.Text(game.Send(Request.FromFlash("getGameObject", args))) == "true"), type),
         ['l', 'n', 'k', ..] => Json.Convert(JsonValue.Create(Link(function, args)), type),
         "canUseSkill" when args.Length == 1 => Json.Convert(game.Send(Request.CombatCanUseSkill(Integer(args[0]))), type),

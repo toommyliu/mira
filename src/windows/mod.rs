@@ -1,5 +1,4 @@
 mod account;
-mod account_card;
 pub(crate) mod app_menu;
 mod client;
 mod clock;
@@ -10,6 +9,7 @@ mod environment;
 mod file_panel;
 mod form;
 mod game_bar;
+mod glance;
 mod input;
 mod inputs_dialog;
 mod inputs_form;
@@ -79,7 +79,7 @@ use crate::{
         script_log::ScriptLog,
     },
 };
-use account_card::Glance;
+use glance::Glance;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, CursorStyle, DispatchPhase, Entity,
     FocusHandle, Focusable, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement,
@@ -1243,7 +1243,7 @@ fn minimal_rendering(
                     .w_full()
                     .px(theme.space(2.0))
                     .justify_center()
-                    .child(client::tab_state(theme, glance.standing)),
+                    .child(glance::state(theme, glance.standing)),
             )
         })
         .when_some(
@@ -1460,7 +1460,7 @@ mod tests {
         jobs::ScriptPhase,
         presence::{Login, ScriptState, Summary},
     };
-    use gpui::{MouseButton, PlatformInput, point, size};
+    use gpui::{MouseButton, size};
 
     #[gpui::test]
     fn signing_in_again_does_not_replace_unsaved_script_options(cx: &mut gpui::TestAppContext) {
@@ -1530,7 +1530,7 @@ mod tests {
     }
 
     fn online() -> Glance {
-        account_card::glance(&Summary::test(Login::Online, None), None, Instant::now())
+        Glance::open(&Summary::test(Login::Online, None), None, Instant::now())
     }
 
     #[derive(Default)]
@@ -1601,7 +1601,7 @@ mod tests {
                     ..Summary::test(Login::Online, Some(script))
                 }
             };
-            let glance = |phase| account_card::glance(&summary(phase), None, Instant::now());
+            let glance = |phase| Glance::open(&summary(phase), None, Instant::now());
             let running = glance(ScriptPhase::Running);
             let waiting = glance(ScriptPhase::NeedsInput);
             let tiles = [
@@ -1658,25 +1658,7 @@ mod tests {
             |_, cx| cx.new(|_| Grid::default()),
             |cx, owner| {
                 let mut click = |x, y, button| {
-                    let position = point(px(x), px(y));
-                    for event in [
-                        PlatformInput::MouseDown(MouseDownEvent {
-                            button,
-                            position,
-                            click_count: 1,
-                            ..Default::default()
-                        }),
-                        PlatformInput::MouseUp(MouseUpEvent {
-                            button,
-                            position,
-                            click_count: 1,
-                            ..Default::default()
-                        }),
-                    ] {
-                        cx.update_window(owner, |_, window, cx| window.dispatch_event(event, cx))
-                            .unwrap();
-                        cx.run_until_parked();
-                    }
+                    mira_ui::click(cx, owner, button, x, y);
                     cx.update_window(owner, |_, window, cx| {
                         let grid = window.root::<Grid>().unwrap().unwrap();
                         let grid = grid.read(cx);

@@ -173,7 +173,7 @@ mod tests {
     use tokio::{task::LocalSet, time::sleep};
 
     use super::*;
-    use crate::bridge::Events;
+    use crate::{bridge::Events, domain::testing::packet};
 
     struct Watchdog {
         events: Rc<Events>,
@@ -235,10 +235,7 @@ mod tests {
         }
 
         fn publish(&self, body: &Value) {
-            let packet = json!({ "type": "json", "dataObj": body });
-            self.events.publish(&Event::ExtensionResponse {
-                packet: packet.to_string().into(),
-            });
+            self.events.publish(&packet(body.clone()));
         }
 
         async fn packet(&self, body: Value) {

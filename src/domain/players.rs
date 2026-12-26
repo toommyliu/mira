@@ -149,7 +149,7 @@ impl Vitals {
 
 #[derive(Deserialize)]
 pub(crate) struct ExitAreaLine {
-    _cmd: String,
+    _cmd: IgnoredAny,
     _room: IgnoredAny,
     _id: IgnoredAny,
     #[serde(deserialize_with = "wire::text")]
@@ -233,54 +233,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::testing::FakeLoader;
-
-    fn object(fields: &[(&str, Value)]) -> Value {
-        Value::Object(
-            fields
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), value.clone()))
-                .collect(),
-        )
-    }
-
-    fn text(value: &str) -> Value {
-        Value::String(value.into())
-    }
+    use crate::domain::testing::{FakeLoader, value};
 
     #[test]
     fn players_in_the_room_report_their_id_position_and_auras() {
         let loader = FakeLoader::new(|callback, args| {
             Ok(match callback {
-                "players.getAll" => Value::List(vec![
-                    object(&[
-                        ("name", text("Player1")),
-                        ("username", text("player1")),
-                        ("userId", Value::Number(26_909.0)),
-                        ("x", Value::Number(139.0)),
-                        ("y", Value::Number(332.0)),
-                        ("cell", text("Enter")),
-                        ("pad", text("Spawn")),
-                        ("hp", Value::Number(900.0)),
-                        ("maxHp", Value::Number(1000.0)),
-                        ("mp", Value::Number(50.0)),
-                        ("maxMp", Value::Number(100.0)),
-                        ("level", Value::Number(100.0)),
-                        ("state", Value::Number(2.0)),
-                        ("afk", Value::Bool(true)),
-                        (
-                            "auras",
-                            Value::List(vec![object(&[("name", text("Burn"))])]),
-                        ),
-                    ]),
-                    object(&[
-                        ("name", text("No username")),
-                        ("userId", Value::Number(1.0)),
-                    ]),
-                    object(&[("username", text("player3"))]),
-                ]),
+                "players.getAll" => value(json!([
+                    { "name": "Player1", "username": "player1", "userId": 26_909,
+                      "x": 139, "y": 332, "cell": "Enter", "pad": "Spawn",
+                      "hp": 900, "maxHp": 1000, "mp": 50, "maxMp": 100, "level": 100,
+                      "state": 2, "afk": true, "auras": [{ "name": "Burn" }] },
+                    { "name": "No username", "userId": 1 },
+                    { "username": "player3" }
+                ])),
                 "players.get" => {
-                    assert_eq!(args, [text("player2")]);
+                    assert_eq!(args, ["player2".into()]);
                     Value::Null
                 }
                 other => panic!("unexpected call {other}"),

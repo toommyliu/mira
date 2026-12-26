@@ -3,7 +3,10 @@ mod sidebar;
 use super::*;
 use crate::{
     tabs::presence::{Login, Place, ScriptState, Summary},
-    windows::account_card,
+    windows::{
+        glance::Glance,
+        shown_tab::{tab_menu, title_bar},
+    },
 };
 
 #[test]
@@ -230,7 +233,7 @@ fn tab_rows(
             number: index + 1,
             view,
             title: title.into(),
-            glance: account_card::glance(&summary, Some("Which quest first?"), Instant::now()),
+            glance: Glance::open(&summary, Some("Which quest first?"), Instant::now()),
             unseen: false,
             hint: None,
         })
@@ -241,7 +244,7 @@ fn tab_rows(
     clippy::disallowed_methods,
     reason = "black stands in for the game beside the sidebar"
 )]
-fn rows_in_a_sidebar(theme: &Theme, rows: Vec<TabRow>, current: usize) -> impl IntoElement + use<> {
+fn rows_in_a_sidebar(theme: &Theme, rows: Vec<TabRow>) -> impl IntoElement + use<> {
     let face = theme.clone();
     div()
         .size_full()
@@ -265,7 +268,7 @@ fn rows_in_a_sidebar(theme: &Theme, rows: Vec<TabRow>, current: usize) -> impl I
                         tab.on_close(|_, _| {})
                     })
                     .vertical()
-                    .selected(current)
+                    .selected(0)
                     .on_move(|_, _, _, _| {}),
                 ),
         )
@@ -275,7 +278,159 @@ struct Rows(fn(EntityId) -> Vec<TabRow>);
 
 impl Render for Rows {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        rows_in_a_sidebar(cx.theme(), self.0(cx.entity_id()), 0)
+        rows_in_a_sidebar(cx.theme(), self.0(cx.entity_id()))
+    }
+}
+
+struct Changing(Vec<Summary>);
+
+impl Render for Changing {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = self.0.iter().map(|summary| ("Artix", summary.clone()));
+        let rows = tab_rows(cx.entity_id(), tabs);
+        rows_in_a_sidebar(cx.theme(), rows)
+    }
+}
+
+impl Changing {
+    fn set(
+        tab: usize,
+        to: Summary,
+        cx: &mut gpui::HeadlessAppContext,
+        owner: gpui::AnyWindowHandle,
+    ) {
+        cx.update_window(owner, |root, _, cx| {
+            root.downcast::<Changing>().unwrap().update(cx, |tabs, cx| {
+                tabs.0[tab] = to;
+                cx.notify();
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+fn mark_edges(mira_ui::Frame { image, .. }: &mira_ui::Frame) -> [u32; 4] {
+    let bare = image.get_pixel(18, 34).0[1];
+    let inked: Vec<_> = (18..60)
+        .flat_map(|x| (34..62).map(move |y| (x, y)))
+        .filter(|&(x, y)| image.get_pixel(x, y).0[1].abs_diff(bare) > 12)
+        .collect();
+    let columns = || inked.iter().map(|&(x, _)| x);
+    let lines = || inked.iter().map(|&(_, y)| y);
+    [
+        columns().min().unwrap(),
+        columns().max().unwrap() + 1,
+        lines().min().unwrap(),
+        lines().max().unwrap() + 1,
+    ]
+}
+
+fn starting() -> Summary {
+    Summary::test(Login::Loading(None), None)
+}
+
+fn running() -> Summary {
+    playing("/s/daily.ts", ScriptPhase::Running, 14)
+}
+
+fn offline() -> Summary {
+    Summary::test(Login::LoggedOut, None)
+}
+
+fn needs_you() -> Summary {
+    Summary::test(Login::Failed("wrong password".into()), None)
+}
+
+#[test]
+fn a_tab_mark_morphs_between_its_shapes() {
+    use mira_ui::{FRAME, motion::MORPH};
+
+    for (name, from, to) in [
+        ("tab-mark-gathers", starting(), offline()),
+        ("tab-mark-gathers-loud", starting(), needs_you()),
+        ("tab-mark-opens", offline(), starting()),
+        ("tab-mark-opens-loud", needs_you(), starting()),
+        ("tab-mark-runs", starting(), running()),
+        ("tab-mark-stops", running(), offline()),
+    ] {
+        let recording = mira_ui::record(
+            name,
+            size(px(240.0), px(64.0)),
+            MORPH * 2,
+            |_, cx| cx.new(|_| Changing(vec![from])),
+            |cx, owner| Changing::set(0, to, cx, owner),
+        );
+        for frame in &recording.frames {
+            assert_eq!(
+                mark_edges(frame),
+                [32, 48, 42, 58],
+                "{name} changed size at {:?}",
+                frame.at
+            );
+        }
+        let moving = recording.frames.iter().filter(|f| f.changed > 0).count();
+        assert!(moving > 8, "{name} jumped within {moving} frames");
+        assert!(recording.settled_at() <= MORPH + FRAME * 2);
+        assert_eq!(
+            recording.frames.last().unwrap().callbacks,
+            0,
+            "{name} asks for no frames at rest"
+        );
+    }
+}
+
+#[test]
+fn a_tab_mark_turns_around_from_the_frame_it_shows() {
+    use mira_ui::motion::MORPH;
+
+    for to in [needs_you, running, offline] {
+        mira_ui::observe(
+            size(px(240.0), px(64.0)),
+            Duration::ZERO,
+            |_, cx| cx.new(|_| Changing(vec![offline()])),
+            |cx, owner| {
+                let mark = |cx: &mut gpui::HeadlessAppContext| {
+                    let shown = cx.capture_screenshot(owner).unwrap();
+                    let scale = shown.width() / 240;
+                    (0..14 * scale)
+                        .flat_map(|x| (0..14 * scale).map(move |y| (x, y)))
+                        .map(|(x, y)| *shown.get_pixel(12 * scale + x, 17 * scale + y))
+                        .collect::<Vec<_>>()
+                };
+                let resting = mark(cx);
+                Changing::set(0, starting(), cx, owner);
+                cx.advance_clock(MORPH / 2);
+                cx.update_window(owner, |_, window, cx| window.simulate_next_frame(cx))
+                    .unwrap();
+                cx.run_until_parked();
+                let halfway = mark(cx);
+                assert!(halfway != resting, "the ring is opening");
+                Changing::set(0, to(), cx, owner);
+                assert!(mark(cx) == halfway, "the mark jumped when it turned around");
+                cx.advance_clock(MORPH);
+                cx.update_window(owner, |_, window, cx| window.simulate_next_frame(cx))
+                    .unwrap();
+                cx.run_until_parked();
+                assert!(mark(cx) != halfway, "the mark went on to its new shape");
+            },
+        );
+    }
+}
+
+#[test]
+fn a_tab_mark_out_of_view_asks_for_no_frames() {
+    use mira_ui::motion::MORPH;
+
+    for (tab, moves) in [(0, true), (3, false)] {
+        let changing = mira_ui::observe(
+            size(px(240.0), px(64.0)),
+            MORPH,
+            |_, cx| cx.new(|_| Changing(vec![starting(); 4])),
+            |cx, owner| Changing::set(tab, offline(), cx, owner),
+        );
+        let frames: usize = changing.frames.iter().map(|f| f.callbacks).sum();
+        assert_eq!(frames > 0, moves, "tab {tab} asked for {frames} frames");
     }
 }
 
@@ -413,20 +568,7 @@ fn a_row_shows_its_state_until_hover_swaps_it_for_close() {
             let rest = cx.capture_screenshot(owner).unwrap();
             let state = tinted(rest.width(), |x, y| rest.get_pixel(x, y).0);
             assert!(state > 0, "the state shows at rest");
-            for nudge in [0.0, 1.0] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(60.0 + nudge), px(82.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::hover(cx, owner, 60.0, 82.0);
             let hovered = cx.capture_screenshot(owner).unwrap();
             let state = tinted(hovered.width(), |x, y| hovered.get_pixel(x, y).0);
             assert_eq!(state, 0, "Close replaces the state on hover");
@@ -466,20 +608,7 @@ fn snapshot_stress_sessions() {
         gpui::size(px(600.0), px(320.0)),
         |_, cx| cx.new(|_| Rows(long_rows_with_shortcuts)),
         |cx, owner| {
-            for nudge in [0.0, 1.0] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(42.0 + nudge), px(80.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::hover(cx, owner, 42.0, 80.0);
             cx.advance_clock(std::time::Duration::from_secs(1));
         },
     );
@@ -493,20 +622,7 @@ fn session_hover_card_opens_beside_the_whole_row() {
         |_, cx| cx.new(|_| Rows(one_row)),
         |cx, owner| {
             let before = cx.capture_screenshot(owner).unwrap();
-            for nudge in [0.0, 1.0] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(42.0 + nudge), px(24.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::hover(cx, owner, 42.0, 24.0);
             cx.advance_clock(std::time::Duration::from_secs(1));
             cx.update_window(owner, |_, window, _| window.refresh())
                 .unwrap();
@@ -548,20 +664,7 @@ fn hovered_close_button_stands_out_from_the_current_row() {
         gpui::size(px(220.0), px(60.0)),
         |_, cx| cx.new(|_| Rows(one_row)),
         |cx, owner| {
-            for nudge in [0.0, 1.0] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(186.0 + nudge), px(30.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::hover(cx, owner, 186.0, 30.0);
             let image = cx.capture_screenshot(owner).unwrap();
             let scale = image.width() / 220;
             let lightness = |x: u32, y: u32| image.get_pixel(x * scale, y * scale).0[0];
@@ -586,21 +689,7 @@ fn snapshot_session_tool_menu() {
             crate::windows::shortcuts::apply(cx);
             cx.new(|_| Rows(one_row))
         },
-        |cx, owner| {
-            cx.update_window(owner, |_, window, cx| {
-                window.dispatch_event(
-                    gpui::PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Right,
-                        position: point(px(42.0), px(16.0)),
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-            cx.run_until_parked();
-        },
+        |cx, owner| mira_ui::mouse_down(cx, owner, MouseButton::Right, 42.0, 16.0),
     );
 }
 
@@ -1073,7 +1162,7 @@ impl Render for TabMenu {
                 .map(|row| (row.glance.standing, row.unseen)),
         );
         let menu = DropdownMenu::new("tab-menu")
-            .trigger(tab_menu_button(tally))
+            .trigger(tab_menu_button(tally, cx))
             .width(TAB_MENU_WIDTH)
             .default_open(true)
             .items(move |_, cx| {
@@ -1112,22 +1201,7 @@ fn snapshot_tab_menu() {
                 active: 0,
             })
         },
-        |cx, owner| {
-            for nudge in [0.0, 1.0] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(160.0 + nudge), px(104.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
-        },
+        |cx, owner| mira_ui::hover(cx, owner, 160.0, 104.0),
     );
 }
 
@@ -1149,6 +1223,100 @@ fn snapshot_long_tab_menu() {
             assert!(path.exists(), "{} was not written", path.display());
         }
     }
+}
+
+struct ToolBar {
+    rows: fn(EntityId) -> Vec<TabRow>,
+    active: usize,
+    kept: Option<usize>,
+    follows: bool,
+    open: bool,
+}
+
+impl Render for ToolBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let mut rows = (self.rows)(cx.entity_id());
+        for (index, row) in rows.iter_mut().enumerate() {
+            row.view = EntityId::from(index as u64 + 1);
+        }
+        let active = self.active;
+        let target = self.kept.map_or(ToolTarget::Selected, |kept| {
+            ToolTarget::Pinned(rows[kept].view)
+        });
+        let title = rows[self.kept.unwrap_or(active)].title.clone();
+        let menu = tab_menu(title, self.follows, window, cx)
+            .items(move |_, cx| tab_choices(&rows, active, target, |_, _| {}, cx.theme()))
+            .default_open(self.open);
+        div()
+            .window_text(&theme)
+            .size_full()
+            .bg(theme.background)
+            .child(title_bar("Environment", Some(menu), window, cx))
+    }
+}
+
+#[test]
+fn snapshot_tool_header() {
+    let bar = |rows, active, kept: Option<usize>, open| ToolBar {
+        rows,
+        active,
+        kept,
+        follows: kept.is_none(),
+        open,
+    };
+    let one_tab = ToolBar {
+        follows: false,
+        ..bar(one_row, 0, None, true)
+    };
+    let narrow = bar(long_rows, 1, None, true);
+    for (name, width, height, bar) in [
+        (
+            "tool-header-following",
+            560.0,
+            80.0,
+            bar(every_status, 6, None, false),
+        ),
+        (
+            "tool-header-kept",
+            560.0,
+            80.0,
+            bar(every_status, 5, Some(6), false),
+        ),
+        ("tool-header-one-tab", 560.0, 200.0, one_tab),
+        (
+            "tool-header-menu-following",
+            560.0,
+            400.0,
+            bar(every_status, 6, None, true),
+        ),
+        (
+            "tool-header-menu-kept",
+            560.0,
+            400.0,
+            bar(every_status, 5, Some(6), true),
+        ),
+        ("tool-header-narrow", 340.0, 400.0, narrow),
+    ] {
+        let folder = crate::test_support::scratch(name);
+        for path in mira_ui::snapshot(name, gpui::size(px(width), px(height)), move |_, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            cx.new(|_| ToolBar { ..bar })
+        }) {
+            assert!(path.exists(), "{} was not written", path.display());
+        }
+    }
+    let folder = crate::test_support::scratch("tool-header-hover");
+    mira_ui::snapshot_with(
+        "tool-header-hover",
+        gpui::size(px(560.0), px(80.0)),
+        move |_, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            crate::windows::shortcuts::apply(cx);
+            cx.new(|_| bar(every_status, 6, None, false))
+        },
+        sidebar::hover(220.0, 19.0),
+    );
 }
 
 #[test]

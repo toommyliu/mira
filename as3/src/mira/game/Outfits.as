@@ -86,7 +86,6 @@ package mira.game {
     }
 
     [BridgeExport]
-    [BridgeTsReturnType("Record<string, unknown> | null")]
     public static function get(name:String):Object {
       return toOutfit(name, getLoadout(name));
     }

@@ -5,7 +5,7 @@ use gpui::{Context, Task};
 use objc2::rc::Retained;
 use objc2_foundation::{NSDate, NSDateFormatter, NSLocale, NSString};
 
-const TICK: Duration = Duration::from_secs(30);
+pub(super) const TICK: Duration = Duration::from_secs(30);
 
 pub(super) fn keep<T: 'static>(clock: &mut Option<Task<()>>, ticking: bool, cx: &mut Context<T>) {
     if !ticking {
@@ -23,6 +23,7 @@ pub(super) fn keep<T: 'static>(clock: &mut Option<Task<()>>, ticking: bool, cx: 
 }
 
 const TIME: &str = "jmsSSS";
+const SECONDS: &str = "jms";
 const DAY: &str = "EEEEMMMMd";
 
 thread_local! {
@@ -30,9 +31,36 @@ thread_local! {
 }
 
 struct Clock {
-    time: Retained<NSDateFormatter>,
+    time: Column,
+    seconds: Column,
     day: Retained<NSDateFormatter>,
+}
+
+struct Column {
+    formatter: Retained<NSDateFormatter>,
     width: usize,
+}
+
+impl Column {
+    fn new(formatter: Retained<NSDateFormatter>) -> Self {
+        let today = Local::now().date_naive();
+        let width = [10, 22]
+            .into_iter()
+            .filter_map(|hour| today.and_hms_milli_opt(hour, 59, 59, 999))
+            .filter_map(|at| Local.from_local_datetime(&at).earliest())
+            .map(|at| format(&formatter, at).chars().count())
+            .max()
+            .unwrap_or(0);
+        Self { formatter, width }
+    }
+
+    fn aligned(&self, at: DateTime<Local>) -> String {
+        format!(
+            "{:>width$}",
+            format(&self.formatter, at),
+            width = self.width
+        )
+    }
 }
 
 impl Clock {
@@ -43,28 +71,15 @@ impl Clock {
             formatter.setLocalizedDateFormatFromTemplate(&NSString::from_str(template));
             formatter
         };
-        let mut clock = Self {
-            time: formatter(TIME),
+        Self {
+            time: Column::new(formatter(TIME)),
+            seconds: Column::new(formatter(SECONDS)),
             day: formatter(DAY),
-            width: 0,
-        };
-        let today = Local::now().date_naive();
-        clock.width = [10, 22]
-            .into_iter()
-            .filter_map(|hour| today.and_hms_milli_opt(hour, 59, 59, 999))
-            .filter_map(|at| Local.from_local_datetime(&at).earliest())
-            .map(|at| clock.time(at).chars().count())
-            .max()
-            .unwrap_or(0);
-        clock
+        }
     }
 
     fn time(&self, at: DateTime<Local>) -> String {
-        format(&self.time, at)
-    }
-
-    fn aligned(&self, at: DateTime<Local>) -> String {
-        format!("{:>width$}", self.time(at), width = self.width)
+        format(&self.time.formatter, at)
     }
 
     fn day(&self, at: DateTime<Local>) -> String {
@@ -118,7 +133,11 @@ pub(super) fn time(at: DateTime<Local>) -> String {
 }
 
 pub(super) fn aligned_time(at: DateTime<Local>) -> String {
-    TIMES.with(|clock| clock.aligned(at))
+    TIMES.with(|clock| clock.time.aligned(at))
+}
+
+pub(super) fn aligned_seconds(at: DateTime<Local>) -> String {
+    TIMES.with(|clock| clock.seconds.aligned(at))
 }
 
 pub(super) fn day(at: DateTime<Local>) -> String {
@@ -173,7 +192,10 @@ mod tests {
     fn times_pad_to_the_widest_hour_so_the_column_lines_up() {
         let us = clock("en_US");
         let morning = Local.with_ymd_and_hms(2026, 11, 24, 9, 5, 1).unwrap();
-        assert_eq!(us.aligned(morning), " 9:05:01.000 AM");
-        assert_eq!(clock("en_GB").aligned(morning), "09:05:01.000");
+        assert_eq!(us.time.aligned(morning), " 9:05:01.000 AM");
+        assert_eq!(us.seconds.aligned(morning), " 9:05:01 AM");
+        let uk = clock("en_GB");
+        assert_eq!(uk.time.aligned(morning), "09:05:01.000");
+        assert_eq!(uk.seconds.aligned(morning), "09:05:01");
     }
 }

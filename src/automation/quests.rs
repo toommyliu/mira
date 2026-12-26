@@ -296,7 +296,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness, value},
+        domain::testing::{FakeLoader, packet, readiness, value},
     };
 
     #[derive(Default)]
@@ -316,14 +316,6 @@ mod tests {
         loads: u32,
         accepted: u32,
         completed: Vec<f64>,
-    }
-
-    fn packet(data: serde_json::Value) -> Event {
-        Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": data })
-                .to_string()
-                .into(),
-        }
     }
 
     fn start(

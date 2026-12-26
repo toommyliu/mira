@@ -154,12 +154,4 @@ impl Theme {
             .my(self.space(4.0))
             .bg(self.border)
     }
-
-    pub fn account_columns(&self, pane: Pixels) -> usize {
-        let gap = self.space(2.0);
-        let inner = pane - self.space(3.0) * 2.0;
-        (f32::from(inner + gap) / f32::from(self.layout.card_min + gap))
-            .floor()
-            .clamp(1.0, 6.0) as usize
-    }
 }

@@ -1829,3 +1829,219 @@ fn resetting_a_damaged_package_finishes_the_interrupted_move(cx: &mut gpui::Test
     assert!(!cx.read(|cx| unsaved(&script, cx)));
     assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 8);
 }
+
+#[gpui::test]
+fn the_presets_generation_moves_only_when_listed_presets_can_change(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let root = canonical(dir.path()).join("packages/dailies");
+    let script = root.join("hunt.ts");
+    let boss = root.join("boss.ts");
+    let loose = dir.path().join("farm.ts");
+    let package = package(&root, 7);
+    let moved = |cx: &mut gpui::TestAppContext, change: &dyn Fn(&mut App)| {
+        let before = cx.read(ScriptInputStore::presets_generation);
+        cx.update(|cx| change(cx));
+        cx.run_until_parked();
+        cx.read(ScriptInputStore::presets_generation) > before
+    };
+    let install = |cx: &mut App| installed(&package, root.clone(), cx).detach();
+    let uninstall = |cx: &mut App| uninstalled(&root, cx);
+
+    cx.update(|cx| init(legacy.clone(), cx));
+    assert!(!moved(cx, &uninstall));
+    assert!(!moved(cx, &|cx| save(
+        &script,
+        values(json!({"count":1})),
+        cx
+    )));
+    assert!(!moved(cx, &install));
+    assert!(!moved(cx, &uninstall));
+
+    assert!(moved(cx, &|cx| edit(&boss, cx, |i| i
+        .create("Daily", Default::default()))));
+    assert!(moved(cx, &install));
+    assert!(moved(cx, &uninstall));
+
+    assert!(moved(cx, &|cx| edit(&loose, cx, |i| i
+        .create("Gold", Default::default()))));
+    let path = cx.read(|cx| {
+        let store = cx.global::<ScriptInputStore>();
+        store.folder.join(&store.key(&loose).unwrap().filename)
+    });
+    let mut other = File::read(&path).unwrap();
+    other.inputs.current = values(json!({"count":2}));
+    data_file::write_json(&path, &other).unwrap();
+    cx.update(|cx| save(&loose, values(json!({"count":3})), cx));
+    cx.run_until_parked();
+    assert!(!moved(cx, &|cx| reload(&loose, cx)));
+    fs::remove_file(&path).unwrap();
+    cx.update(|cx| save(&loose, values(json!({"count":4})), cx));
+    cx.run_until_parked();
+    assert!(moved(cx, &|cx| reload(&loose, cx)));
+}
+
+#[gpui::test]
+fn recovered_presets_move_the_presets_generation(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let script = dir.path().join("hunt.ts");
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        edit(&script, cx, |i| i.create("Daily", Default::default()));
+    });
+    cx.run_until_parked();
+    let path = cx.read(|cx| {
+        let store = cx.global::<ScriptInputStore>();
+        store.folder.join(&store.key(&script).unwrap().filename)
+    });
+    let saved = fs::read(&path).unwrap();
+    fs::write(&path, "{").unwrap();
+    cx.update(|cx| init(legacy.clone(), cx));
+    let before = cx.read(ScriptInputStore::presets_generation);
+    fs::write(&path, &saved).unwrap();
+    cx.update(|cx| Recovery::shown(&script, cx).run(&script, cx));
+    cx.run_until_parked();
+    let recovered = cx.read(ScriptInputStore::presets_generation);
+    assert!(recovered > before);
+
+    fs::write(&legacy, "{").unwrap();
+    let mut unreadable = open(&legacy);
+    assert!(unreadable.open_error().is_some());
+    unreadable.presets_generation = recovered;
+    fs::remove_file(&legacy).unwrap();
+    cx.update(|cx| {
+        cx.set_global(unreadable);
+        Recovery::shown(&script, cx).run(&script, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(inputs(&script, cx).unwrap().presets.len(), 1);
+        assert!(ScriptInputStore::presets_generation(cx) > recovered);
+    });
+}
+
+fn lookup(script: &Path, cx: &gpui::TestAppContext) -> (u64, Vec<String>) {
+    let (revision, presets) = cx.read(preset_lookup)(script);
+    (
+        revision,
+        presets.into_iter().map(|(_, name)| name).collect(),
+    )
+}
+
+#[gpui::test]
+fn changing_a_presets_values_moves_only_its_own_scripts_presets_revision(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let hunt = dir.path().join("hunt.ts");
+    let farm = dir.path().join("farm.ts");
+    cx.update(|cx| {
+        init(dir.path().join("inputs.json"), cx);
+        for script in [&hunt, &farm] {
+            edit(script, cx, |i| i.create("Daily", Default::default()));
+        }
+    });
+    let before = (lookup(&hunt, cx), lookup(&farm, cx));
+    cx.update(|cx| {
+        edit(&hunt, cx, |i| {
+            i.presets[0].values = values(json!({"count":9}));
+        });
+    });
+    let after = lookup(&hunt, cx);
+    assert!(after.0 > before.0.0);
+    assert_eq!(after.1, before.0.1);
+    assert_eq!(lookup(&farm, cx), before.1);
+    cx.update(|cx| save(&hunt, values(json!({"count":3})), cx));
+    assert_eq!(lookup(&hunt, cx), after);
+}
+
+#[gpui::test]
+fn reinstalling_a_package_moves_the_revision_of_its_saved_presets(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical(dir.path()).join("packages/dailies");
+    let (hunt, boss) = (root.join("hunt.ts"), root.join("boss.ts"));
+    let loose = dir.path().join("farm.ts");
+    let package = package(&root, 7);
+    let install = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| installed(&package, root.clone(), cx).detach());
+        cx.run_until_parked();
+    };
+    cx.update(|cx| {
+        init(dir.path().join("inputs.json"), cx);
+        edit(&loose, cx, |i| i.create("Gold", Default::default()));
+    });
+    install(cx);
+    cx.update(|cx| edit(&hunt, cx, |i| i.create("Daily", Default::default())));
+    let farm = lookup(&loose, cx);
+
+    for adopts in [false, true] {
+        cx.update(|cx| uninstalled(&root, cx));
+        let removed = cx.read(ScriptInputStore::presets_generation);
+        assert_eq!(lookup(&hunt, cx), (0, vec![]));
+        if adopts {
+            cx.update(|cx| save(&boss, values(json!({"count":1})), cx));
+        }
+        install(cx);
+        let (revision, names) = lookup(&hunt, cx);
+        assert_eq!(names, ["Daily"]);
+        assert_eq!(revision, removed + 1);
+        assert_eq!(cx.read(ScriptInputStore::presets_generation), revision);
+        assert_eq!(lookup(&loose, cx), farm);
+    }
+}
+
+#[gpui::test]
+fn adopted_presets_move_the_presets_generation_once_the_adoption_finishes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical(dir.path()).join("packages/dailies");
+    let script = root.join("hunt.ts");
+    cx.update(|cx| {
+        init(dir.path().join("inputs.json"), cx);
+        edit(&script, cx, |i| i.create("Daily", Default::default()));
+    });
+    cx.run_until_parked();
+    let package = package(&root, 7);
+    let before = cx.read(ScriptInputStore::presets_generation);
+    cx.update(|cx| installed(&package, root, cx).detach());
+    assert_eq!(cx.read(ScriptInputStore::presets_generation), before);
+    assert_eq!(lookup(&script, cx), (before, vec!["Daily".into()]));
+    cx.run_until_parked();
+    assert_eq!(cx.read(ScriptInputStore::presets_generation), before + 1);
+    assert_eq!(lookup(&script, cx), (before + 1, vec!["Daily".into()]));
+}
+
+#[gpui::test]
+fn recovering_a_store_without_presets_keeps_the_presets_generation(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let script = dir.path().join("hunt.ts");
+    for preset in [false, true] {
+        cx.update(|cx| {
+            init(legacy.clone(), cx);
+            save(&script, values(json!({"count":7})), cx);
+            if preset {
+                edit(&script, cx, |i| i.create("Daily", Default::default()));
+            }
+        });
+        cx.run_until_parked();
+        fs::write(&legacy, "{").unwrap();
+        cx.update(|cx| {
+            init(legacy.clone(), cx);
+            cx.global_mut::<ScriptInputStore>().presets_generation = 5;
+        });
+        fs::remove_file(&legacy).unwrap();
+        cx.update(|cx| Recovery::shown(&script, cx).run(&script, cx));
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| unreadable(&script, cx)));
+        let generation = cx.read(ScriptInputStore::presets_generation);
+        if preset {
+            assert_eq!(generation, 6);
+            assert_eq!(lookup(&script, cx), (6, vec!["Daily".into()]));
+        } else {
+            assert_eq!(generation, 5);
+        }
+    }
+}

@@ -13,6 +13,9 @@ use crate::{
 };
 
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+type Palette = Box<dyn FnOnce(&mut Window, &mut App) -> AnyElement>;
+
+const PALETTE_TOP: f32 = 0.14;
 
 #[derive(Clone, Copy)]
 pub struct DialogBackdrop {
@@ -134,8 +137,11 @@ pub struct Dialog {
     width: Option<Pixels>,
     max_height: Option<DefiniteLength>,
     description: Option<SharedString>,
+    title_slot: Option<AnyElement>,
     header_end: Option<AnyElement>,
+    palette: Option<Palette>,
     body: Vec<AnyElement>,
+    panes: Option<(Pixels, AnyElement)>,
     footer_start: Option<AnyElement>,
     actions: Vec<AnyElement>,
     default_action: Option<usize>,
@@ -143,6 +149,7 @@ pub struct Dialog {
     scroll: Option<ScrollHandle>,
     over: Option<DialogBackdrop>,
     focus: Option<DialogFocus>,
+    opens_on_panel: bool,
 }
 
 impl Dialog {
@@ -155,8 +162,11 @@ impl Dialog {
             width: None,
             max_height: None,
             description: None,
+            title_slot: None,
             header_end: None,
+            palette: None,
             body: Vec::new(),
+            panes: None,
             footer_start: None,
             actions: Vec::new(),
             default_action: None,
@@ -164,6 +174,19 @@ impl Dialog {
             scroll: None,
             over: None,
             focus: None,
+            opens_on_panel: false,
+        }
+    }
+
+    pub fn palette(
+        id: impl Into<ElementId>,
+        open: bool,
+        label: impl Into<SharedString>,
+        content: impl FnOnce(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        Self {
+            palette: Some(Box::new(content)),
+            ..Self::new(id, open, label)
         }
     }
 
@@ -187,6 +210,11 @@ impl Dialog {
         self
     }
 
+    pub fn title_slot(mut self, element: impl IntoElement) -> Self {
+        self.title_slot = Some(element.into_any_element());
+        self
+    }
+
     pub fn header_end_slot(mut self, element: impl IntoElement) -> Self {
         self.header_end = Some(element.into_any_element());
         self
@@ -194,6 +222,11 @@ impl Dialog {
 
     pub fn body(mut self, body: impl IntoElement) -> Self {
         self.body.push(body.into_any_element());
+        self
+    }
+
+    pub fn panes(mut self, height: Pixels, panes: impl IntoElement) -> Self {
+        self.panes = Some((height, panes.into_any_element()));
         self
     }
 
@@ -231,6 +264,11 @@ impl Dialog {
         self.focus = Some(focus);
         self
     }
+
+    pub fn opens_on_panel(mut self) -> Self {
+        self.opens_on_panel = true;
+        self
+    }
 }
 
 impl RenderOnce for Dialog {
@@ -263,25 +301,33 @@ impl RenderOnce for Dialog {
             let opening = self.open;
             let focused = window.focused(cx);
             let held = focused.is_none() || focus.contains_focused(window, cx);
-            let restore = state.update(cx, |state, cx| {
+            let target = state.update(cx, |state, cx| {
                 state.was_open = opening;
                 state.closed_at = (!opening).then(|| cx.background_executor().now());
                 if opening {
-                    state.return_focus = kept_focus.returns_to.clone().or(focused.clone());
-                    None
+                    state.return_focus = kept_focus.returns_to.clone().or(focused);
+                    Some(kept_focus.last().unwrap_or_else(|| focus.clone()))
                 } else {
                     state.return_focus.take().filter(|_| held)
                 }
             });
+            if let Some(target) = target {
+                window.focus(&target, cx);
+                window.defer(cx, |window, _| window.refresh());
+            }
             let focus = focus.clone();
             let (footer_start, actions) = (footer_start.clone(), actions.clone());
             let default_action =
                 default_index.map(|index| kept_focus.slot(FIRST_ACTION + index, cx));
             let kept_focus = kept_focus.clone();
+            let opens_on_panel = self.opens_on_panel;
             window.defer(cx, move |window, cx| {
                 if opening {
                     if kept_focus.resume(window, cx) {
                         return;
+                    }
+                    if opens_on_panel {
+                        return window.focus(&focus, cx);
                     }
                     nav::focus_first(&focus, window, cx);
                     if let Some(default_action) = &default_action {
@@ -289,8 +335,6 @@ impl RenderOnce for Dialog {
                     } else if footer_start.contains_focused(window, cx) {
                         nav::focus_first(&actions, window, cx);
                     }
-                } else if let Some(handle) = restore.filter(|_| window.focused(cx) == focused) {
-                    window.focus(&handle, cx);
                 }
             });
         }
@@ -306,7 +350,7 @@ impl RenderOnce for Dialog {
             return div().absolute().into_any_element();
         };
         let theme = cx.theme().clone();
-        let close = self.on_close.clone();
+        let escape = self.on_close.clone();
         let dismiss = self.on_close.clone().filter(|_| !self.alert);
         let close_size = Size::Small;
         let backdrop_close = dismiss.clone().filter(|_| self.open);
@@ -329,7 +373,18 @@ impl RenderOnce for Dialog {
         let narrow = viewport.width < layout.compact_overlay;
         let stack_actions = narrow && !self.alert;
         let equal_choices = narrow && self.alert && self.actions.len() == 2;
-        if self.open {
+        let palette = self
+            .palette
+            .filter(|_| self.open)
+            .map(|content| content(window, cx));
+        let top = if palette.is_some() {
+            viewport.height * PALETTE_TOP
+        } else {
+            inset
+        };
+        let titled = palette.is_none();
+        let split = self.panes.is_some();
+        if self.open && titled {
             nav::set_scroll_root(&scroll, window, cx);
         }
         deferred(
@@ -346,9 +401,15 @@ impl RenderOnce for Dialog {
                         .w(viewport.width)
                         .h(viewport.height)
                         .flex()
-                        .items_center()
                         .justify_center()
                         .rounded_bl(bottom_left_radius)
+                        .map(|backdrop| {
+                            if titled {
+                                backdrop.items_center()
+                            } else {
+                                backdrop.items_start().pt(top)
+                            }
+                        })
                         .bg(theme.scrim())
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             if let Some(close) = &backdrop_close {
@@ -383,8 +444,8 @@ impl RenderOnce for Dialog {
                                 })
                                 .on_key_down(move |event, window, cx| {
                                     if event.keystroke.key == "escape" {
-                                        if let Some(close) = &close {
-                                            close(window, cx);
+                                        if let Some(escape) = &escape {
+                                            escape(window, cx);
                                         }
                                         cx.stop_propagation();
                                     }
@@ -393,7 +454,15 @@ impl RenderOnce for Dialog {
                                 .relative()
                                 .flex()
                                 .flex_col()
-                                .gap(theme.space(if self.alert { 3.0 } else { 4.0 }))
+                                .when(titled && !split, |panel| {
+                                    panel
+                                        .gap(theme.space(if self.alert { 3.0 } else { 4.0 }))
+                                        .p(inset)
+                                })
+                                .when_some(
+                                    self.panes.as_ref().map(|(height, _)| *height),
+                                    |panel, height| panel.h(height),
+                                )
                                 .w(self.width.unwrap_or_else(|| {
                                     if !narrow {
                                         layout.overlay_max_width
@@ -405,70 +474,94 @@ impl RenderOnce for Dialog {
                                 }))
                                 .max_w(viewport.width - inset * 2.0)
                                 .max_h(self.max_height.map_or(
-                                    viewport.height - inset * 2.0,
+                                    viewport.height - top - inset,
                                     |height| {
                                         height
                                             .to_pixels(viewport.height.into(), window.rem_size())
-                                            .min(viewport.height - inset * 2.0)
+                                            .min(viewport.height - top - inset)
                                     },
                                 ))
-                                .p(inset)
                                 .rounded(theme.radius.dialog)
                                 .bg(theme.popover)
                                 .text_color(theme.popover_foreground)
                                 .child(theme.surface_ring(theme.radius.dialog))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_none()
-                                        .flex_col()
-                                        .gap(layout.space(0.5))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap(layout.space(3.0))
-                                                .child(
+                                .children(palette)
+                                .when(titled, |panel| {
+                                    panel.child(
+                                        div()
+                                            .flex()
+                                            .flex_none()
+                                            .flex_col()
+                                            .gap(layout.space(0.5))
+                                            .when(split, |header| {
+                                                header
+                                                    .pl(inset)
+                                                    .pr(layout.space(2.5))
+                                                    .pt(layout.space(3.0))
+                                                    .pb(layout.space(2.5))
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap(layout.space(3.0))
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .text_size(typography.body + px(1.0))
+                                                            .line_height(typography.body_line)
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .map(|title| match self.title_slot {
+                                                                Some(slot) => {
+                                                                    title.flex_1().child(slot)
+                                                                }
+                                                                None => title.child(
+                                                                    div()
+                                                                        .id((
+                                                                            self.id.clone(),
+                                                                            "title",
+                                                                        ))
+                                                                        .role(Role::Heading)
+                                                                        .aria_label(
+                                                                            self.title.clone(),
+                                                                        )
+                                                                        .aria_level(2)
+                                                                        .child(self.title),
+                                                                ),
+                                                            }),
+                                                    )
+                                                    .when_some(self.header_end, |row, end| {
+                                                        row.child(
+                                                            div().flex_1().min_w_0().child(end),
+                                                        )
+                                                    })
+                                                    .when_some(dismiss, |row, dismiss| {
+                                                        row.child(
+                                                            Button::icon(
+                                                                (close_id, "close"),
+                                                                Icon::X,
+                                                                "Close",
+                                                            )
+                                                            .size(close_size)
+                                                            .focus(close_focus)
+                                                            .on_click(move |_, window, cx| {
+                                                                dismiss(window, cx)
+                                                            }),
+                                                        )
+                                                    }),
+                                            )
+                                            .when_some(self.description, |header, description| {
+                                                header.child(
                                                     div()
-                                                        .id((self.id.clone(), "title"))
-                                                        .role(Role::Heading)
-                                                        .aria_label(self.title.clone())
-                                                        .aria_level(2)
-                                                        .min_w_0()
                                                         .text_size(typography.body)
                                                         .line_height(typography.body_line)
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .child(self.title),
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(description),
                                                 )
-                                                .when_some(self.header_end, |row, end| {
-                                                    row.child(div().flex_1().min_w_0().child(end))
-                                                })
-                                                .when_some(dismiss, |row, dismiss| {
-                                                    row.child(
-                                                        Button::icon(
-                                                            (close_id, "close"),
-                                                            Icon::X,
-                                                            "Close",
-                                                        )
-                                                        .size(close_size)
-                                                        .focus(close_focus)
-                                                        .on_click(move |_, window, cx| {
-                                                            dismiss(window, cx)
-                                                        }),
-                                                    )
-                                                }),
-                                        )
-                                        .when_some(self.description, |header, description| {
-                                            header.child(
-                                                div()
-                                                    .text_size(typography.body)
-                                                    .line_height(typography.body_line)
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(description),
-                                            )
-                                        }),
-                                )
+                                            }),
+                                    )
+                                })
                                 .when(!self.body.is_empty(), |panel| {
                                     panel.child(
                                         div()
@@ -500,6 +593,17 @@ impl RenderOnce for Dialog {
                                             ),
                                     )
                                 })
+                                .when_some(self.panes, |panel, (_, panes)| {
+                                    panel.child(
+                                        div()
+                                            .flex()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .border_t_1()
+                                            .border_color(theme.border)
+                                            .child(panes),
+                                    )
+                                })
                                 .when(
                                     !self.actions.is_empty() || self.footer_start.is_some(),
                                     |panel| {
@@ -508,8 +612,18 @@ impl RenderOnce for Dialog {
                                                 .flex_none()
                                                 .flex_wrap()
                                                 .justify_end()
-                                                .gap(theme.space(2.0))
-                                                .pt(layout.space(1.0))
+                                                .gap(theme.space(1.5))
+                                                .px(layout.space(3.0))
+                                                .py(layout.space(2.5))
+                                                .border_t_1()
+                                                .border_color(theme.border)
+                                                .map(|footer| {
+                                                    if split {
+                                                        footer.flex_nowrap()
+                                                    } else {
+                                                        footer.mx(-inset).mb(-inset)
+                                                    }
+                                                })
                                                 .when(stack_actions, |footer| {
                                                     footer.flex_col_reverse().items_stretch()
                                                 })
@@ -520,7 +634,7 @@ impl RenderOnce for Dialog {
                                                             .track_focus(&footer_start)
                                                             .flex_grow(1.0)
                                                             .min_w_0()
-                                                            .gap(theme.space(2.0))
+                                                            .gap(theme.space(1.5))
                                                             .child(start),
                                                     )
                                                 })
@@ -529,12 +643,13 @@ impl RenderOnce for Dialog {
                                                         .id((self.id.clone(), "actions"))
                                                         .track_focus(&actions)
                                                         .when(equal_choices, |group| group.w_full())
+                                                        .when(split, |group| group.flex_none())
                                                         .flex_wrap()
                                                         .when(stack_actions, |group| {
                                                             group.flex_col_reverse().items_stretch()
                                                         })
                                                         .justify_end()
-                                                        .gap(theme.space(2.0))
+                                                        .gap(theme.space(1.5))
                                                         .children(
                                                             self.actions
                                                                 .into_iter()

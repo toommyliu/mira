@@ -1,6 +1,9 @@
+import { cardPath } from "./card-path";
+
 const OPEN_DELAY = 600;
 const WARM = 400;
 const LEAVE_GRACE = 100;
+const REST = 300;
 const OFFSET = 4;
 const ALIGN = 4;
 const MARGIN = 8;
@@ -16,6 +19,30 @@ let openTimer: number | undefined;
 let leaveTimer: number | undefined;
 let closedAt = Number.NEGATIVE_INFINITY;
 let dismissed: HTMLElement | undefined;
+let origin: PointerEvent | undefined;
+let crossing: ReturnType<typeof cardPath> | undefined;
+
+function remember(event: PointerEvent) {
+  if (event.pointerType !== "touch") origin = event;
+}
+
+function stopCrossing() {
+  crossing = undefined;
+  document.removeEventListener("pointermove", follow);
+}
+
+function follow(event: PointerEvent) {
+  if (!crossing || event.pointerType === "touch") return;
+  const link = trigger(event.target);
+  window.clearTimeout(leaveTimer);
+  if (crossing(event)) {
+    leaveTimer = window.setTimeout(() => (link ? open(link, false, event) : close()), REST);
+  } else {
+    stopCrossing();
+    if (link) open(link, false, event);
+    else leaveTimer = window.setTimeout(close, LEAVE_GRACE);
+  }
+}
 
 function wrapping(): boolean {
   try {
@@ -39,12 +66,16 @@ function trigger(target: EventTarget | null): HTMLElement | null {
   return found?.closest(".hover-card") ? null : found;
 }
 
-function open(link: HTMLElement, entrance: boolean) {
+function open(link: HTMLElement, entrance: boolean, at?: PointerEvent) {
   const content = document.getElementById(`card-${link.dataset.card}`);
   if (!(content instanceof HTMLTemplateElement)) return;
   window.clearTimeout(openTimer);
   window.clearTimeout(leaveTimer);
+  stopCrossing();
+  anchor?.removeEventListener("pointermove", remember);
   anchor = link;
+  origin = at;
+  link.addEventListener("pointermove", remember);
   card.replaceChildren(content.content.cloneNode(true));
   card.setAttribute("aria-label", `Definition of ${link.textContent}`);
   applyWrap(wrapping());
@@ -69,6 +100,9 @@ function close() {
   window.clearTimeout(openTimer);
   window.clearTimeout(leaveTimer);
   if (card.hidden) return;
+  stopCrossing();
+  anchor?.removeEventListener("pointermove", remember);
+  origin = undefined;
   card.hidden = true;
   anchor = undefined;
   closedAt = performance.now();
@@ -80,17 +114,17 @@ function warm() {
 
 document.addEventListener("pointerover", (event) => {
   if (event.pointerType === "touch") return;
-  if (element(event.target)?.closest(".hover-card")) {
+  const link = trigger(event.target);
+  if (element(event.target)?.closest(".hover-card") || link === anchor) {
+    stopCrossing();
     window.clearTimeout(leaveTimer);
     return;
   }
-  const link = trigger(event.target);
-  if (link === null) return;
+  if (link === null || crossing) return;
   window.clearTimeout(leaveTimer);
-  if (link === anchor) return;
   window.clearTimeout(openTimer);
-  if (warm()) open(link, false);
-  else openTimer = window.setTimeout(() => open(link, true), OPEN_DELAY);
+  if (warm()) open(link, false, event);
+  else openTimer = window.setTimeout(() => open(link, true, event), OPEN_DELAY);
 });
 
 document.addEventListener("pointerout", (event) => {
@@ -102,8 +136,13 @@ document.addEventListener("pointerout", (event) => {
     (anchor !== undefined && to?.closest("a[data-card]") === anchor)
   )
     return;
+  if (crossing) return;
   window.clearTimeout(openTimer);
   window.clearTimeout(leaveTimer);
+  if (origin && to && trigger(from) === anchor && event.pointerType !== "touch") {
+    crossing = cardPath(origin, card.getBoundingClientRect());
+    document.addEventListener("pointermove", follow);
+  }
   leaveTimer = window.setTimeout(close, LEAVE_GRACE);
 });
 

@@ -126,11 +126,11 @@ fn a_refused_start_names_the_step_that_failed(cx: &mut TestAppContext) {
         };
         assert_eq!(
             resolve(vec![missing.clone()], cx),
-            "boss.ts — Preset missing. Choose another preset."
+            "boss.ts: Missing preset. Choose another."
         );
         assert_eq!(
             resolve(vec![Step::of("/s/hunt.ts"), missing], cx),
-            "Step 2 · boss.ts — Preset missing. Choose another preset."
+            "Step 2 · boss.ts: Missing preset. Choose another."
         );
         let unset = resolve(
             vec![
@@ -140,7 +140,7 @@ fn a_refused_start_names_the_step_that_failed(cx: &mut TestAppContext) {
             ],
             cx,
         );
-        assert!(unset.starts_with("Step 3 · farm.ts — "), "{unset}");
+        assert!(unset.starts_with("Step 3 · farm.ts"), "{unset}");
         assert!(unset.contains("Kills"), "{unset}");
 
         let broken = setup(&["main"], vec![Step::of("/s/hunt.ts")]);
@@ -151,7 +151,7 @@ fn a_refused_start_names_the_step_that_failed(cx: &mut TestAppContext) {
         );
         assert_eq!(
             refusal(definitions.resolve(&broken, Check::Start, cx)),
-            "hunt.ts — Check the script for errors in Scripts."
+            "hunt.ts: Mira couldn't read the script. Check it in Scripts."
         );
         let empty = setup(&["main"], Vec::new());
         assert!(matches!(

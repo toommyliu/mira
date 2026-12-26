@@ -6,7 +6,7 @@ use gpui::{
     GlobalElementId, InteractiveElement as _, IntoElement, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement as _, Pixels, Point,
     Render, Role, ShapedLine, SharedString, StatefulInteractiveElement as _, Style, Styled as _,
-    TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point,
+    TextRun, TruncateFrom, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point,
     prelude::FluentBuilder as _, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -131,7 +131,9 @@ const HISTORY: usize = 100;
 enum Frame {
     Boxed,
     Bare,
+    Plain,
     Inline,
+    Title,
 }
 
 struct Snapshot {
@@ -156,6 +158,7 @@ pub struct Input {
     max_length: Option<usize>,
     numeric: Option<Numeric>,
     suffix: Option<SharedString>,
+    shortcut: Option<SharedString>,
     small: bool,
     pill: bool,
     frame: Frame,
@@ -190,6 +193,7 @@ impl Input {
             max_length: None,
             numeric: None,
             suffix: None,
+            shortcut: None,
             small: false,
             pill: false,
             frame: Frame::Boxed,
@@ -239,6 +243,11 @@ impl Input {
         self
     }
 
+    pub fn shortcut(mut self, keys: impl Into<SharedString>) -> Self {
+        self.shortcut = Some(keys.into());
+        self
+    }
+
     pub fn small(mut self) -> Self {
         self.small = true;
         self
@@ -254,8 +263,18 @@ impl Input {
         self
     }
 
+    pub fn plain(mut self) -> Self {
+        self.frame = Frame::Plain;
+        self
+    }
+
     pub fn inline(mut self) -> Self {
         self.frame = Frame::Inline;
+        self
+    }
+
+    pub fn title(mut self) -> Self {
+        self.frame = Frame::Title;
         self
     }
 
@@ -651,7 +670,7 @@ impl Input {
         self.typing = false;
     }
 
-    fn focus_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search && !self.disabled {
             window.focus(&self.focus, cx);
             self.select_text();
@@ -965,11 +984,15 @@ impl Render for Input {
         }
         self.was_focused = focused;
         let clearable = self.search && !self.content.is_empty() && !self.disabled;
+        let shortcut = self
+            .shortcut
+            .clone()
+            .filter(|_| self.content.is_empty() && !focused && !self.disabled);
         let frame = self.frame;
         let height = match frame {
             Frame::Boxed if self.small => layout.control_sm,
             Frame::Boxed => layout.control,
-            Frame::Bare | Frame::Inline => typography.body_line,
+            Frame::Bare | Frame::Plain | Frame::Inline | Frame::Title => typography.body_line,
         };
         let radius = if self.pill {
             height / 2.0
@@ -1057,7 +1080,8 @@ impl Render for Input {
             .flex()
             .items_center()
             .gap(layout.space(1.0))
-            .when(frame != Frame::Inline, |field| {
+            .when(frame == Frame::Title, |field| field.min_w_0())
+            .when(!matches!(frame, Frame::Inline | Frame::Title), |field| {
                 field
                     .w_full()
                     .h(height)
@@ -1110,7 +1134,7 @@ impl Render for Input {
                             .h(px(1.0))
                             .bg(color),
                     ),
-                    Frame::Inline => field,
+                    Frame::Plain | Frame::Inline | Frame::Title => field,
                 }
             })
             .when(self.disabled, |field| {
@@ -1124,8 +1148,10 @@ impl Render for Input {
             })
             .child(
                 div()
-                    .when(frame != Frame::Inline, |text| {
-                        text.flex_1().overflow_hidden()
+                    .map(|text| match frame {
+                        Frame::Inline => text,
+                        Frame::Title => text.flex().min_w_0().overflow_hidden(),
+                        _ => text.flex_1().overflow_hidden(),
                     })
                     .child(TextElement { field: cx.entity() }),
             )
@@ -1135,6 +1161,15 @@ impl Render for Input {
                         .flex_none()
                         .text_color(theme.muted_foreground)
                         .child(suffix),
+                )
+            })
+            .when_some(shortcut, |field, keys| {
+                field.child(
+                    div()
+                        .flex_none()
+                        .text_size(typography.secondary)
+                        .text_color(theme.muted_foreground)
+                        .child(keys),
                 )
             })
             .when(self.password, |field| {
@@ -1248,6 +1283,21 @@ fn shape(field: &Input, window: &Window, cx: &App) -> ShapedLine {
         .shape_line(text, font_size, &runs, None)
 }
 
+fn cut_to(line: &ShapedLine, width: Pixels, window: &Window) -> ShapedLine {
+    let style = window.text_style();
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let run = style.to_run(line.text.len());
+    let system = window.text_system();
+    let (text, runs) = system.line_wrapper(style.font(), font_size).truncate_line(
+        line.text.clone(),
+        width,
+        "…",
+        std::slice::from_ref(&run),
+        TruncateFrom::End,
+    );
+    system.shape_line(text, font_size, &runs, None)
+}
+
 struct TextElement {
     field: Entity<Input>,
 }
@@ -1256,6 +1306,7 @@ struct Prepainted {
     bounds: Bounds<Pixels>,
     scroll: Pixels,
     line: Option<ShapedLine>,
+    cut: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
 }
@@ -1283,7 +1334,11 @@ impl gpui::Element for TextElement {
         let mut style = Style::default();
         style.size.width = match field.frame {
             Frame::Inline => shape(field, window, cx).width.into(),
-            Frame::Boxed | Frame::Bare => relative(1.0).into(),
+            Frame::Title => {
+                style.min_size.width = Pixels::ZERO.into();
+                (shape(field, window, cx).width + CARET_WIDTH).ceil().into()
+            }
+            Frame::Boxed | Frame::Bare | Frame::Plain => relative(1.0).into(),
         };
         style.size.height = window.line_height().into();
         (window.request_layout(style, [], cx), ())
@@ -1311,7 +1366,9 @@ impl gpui::Element for TextElement {
         };
         let visible = match field.frame {
             Frame::Inline => bounds.size.width,
-            Frame::Boxed | Frame::Bare => (bounds.size.width - CARET_WIDTH).max(Pixels::ZERO),
+            Frame::Boxed | Frame::Bare | Frame::Plain | Frame::Title => {
+                (bounds.size.width - CARET_WIDTH).max(Pixels::ZERO)
+            }
         };
         let drag_scroll = if field.drag.is_some() {
             self.field.update(cx, |field, cx| {
@@ -1326,8 +1383,10 @@ impl gpui::Element for TextElement {
         } else {
             line.x_for_index(field.to_display(field.cursor()))
         };
+        let resting = field.frame == Frame::Title && !field.focus.is_focused(window);
+        let cut = (resting && line.width > visible).then(|| cut_to(&line, visible, window));
         let scroll = drag_scroll.unwrap_or_else(|| {
-            let mut scroll = field.scroll;
+            let mut scroll = if resting { Pixels::ZERO } else { field.scroll };
             if field.focus.is_focused(window) {
                 scroll = scroll.min(caret_x).max(caret_x - visible);
             }
@@ -1371,6 +1430,7 @@ impl gpui::Element for TextElement {
             bounds,
             scroll,
             line: Some(line),
+            cut,
             cursor,
             selection,
         }
@@ -1408,15 +1468,19 @@ impl gpui::Element for TextElement {
         let Some(line) = prepainted.line.take() else {
             return;
         };
-        line.paint(
-            bounds.origin,
-            window.line_height(),
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
-        )
-        .ok();
+        prepainted
+            .cut
+            .as_ref()
+            .unwrap_or(&line)
+            .paint(
+                bounds.origin,
+                window.line_height(),
+                gpui::TextAlign::Left,
+                None,
+                window,
+                cx,
+            )
+            .ok();
         if focus.is_focused(window)
             && let Some(cursor) = prepainted.cursor.take()
         {

@@ -513,7 +513,7 @@ mod tests {
     use crate::{
         automation::{quests::Registered, register_items},
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness},
+        domain::testing::{FakeLoader, packet, readiness},
     };
 
     #[derive(Clone, Copy)]
@@ -602,13 +602,9 @@ mod tests {
 
     impl Game {
         fn reply(&self, drop: &Drop, success: bool) {
-            self.publish(&Event::ExtensionResponse {
-                packet: json!({ "type": "json", "dataObj": {
-                    "cmd": "getDrop", "ItemID": drop.id, "bSuccess": i32::from(success)
-                } })
-                .to_string()
-                .into(),
-            });
+            self.publish(&packet(json!({
+                "cmd": "getDrop", "ItemID": drop.id, "bSuccess": i32::from(success)
+            })));
         }
 
         fn publish(&self, event: &Event) {
@@ -644,13 +640,9 @@ mod tests {
                         if let Some(name) = list.register_on_accept.take() {
                             register(&script, name);
                         }
-                        publisher.publish(&Event::ExtensionResponse {
-                            packet: json!({ "type": "json", "dataObj": {
-                                "cmd": "getDrop", "ItemID": drop.id, "bSuccess": 1
-                            } })
-                            .to_string()
-                            .into(),
-                        });
+                        publisher.publish(&packet(json!({
+                            "cmd": "getDrop", "ItemID": drop.id, "bSuccess": 1
+                        })));
                         Value::Number(drop.id)
                     }
                     None => Value::Number(0.0),
@@ -713,13 +705,10 @@ mod tests {
     }
 
     fn drop_item(events: &Game, drop: &Drop) {
-        events.publish(&Event::ExtensionResponse {
-            packet: json!({ "type": "json", "dataObj": {
-                "cmd": "dropItem",
-                "items": { drop.id.to_string(): { "ItemID": drop.id, "sName": drop.name, "iQty": 1 } }
-            } })
-            .to_string().into(),
-        });
+        events.publish(&packet(json!({
+            "cmd": "dropItem",
+            "items": { drop.id.to_string(): { "ItemID": drop.id, "sName": drop.name, "iQty": 1 } }
+        })));
     }
 
     async fn settle() {
@@ -769,11 +758,7 @@ mod tests {
                 assert_eq!(list.borrow().quest_items, ["Prize"]);
                 for (cmd, reward) in [("getQuests", GEM), ("getQuests2", CAPE)] {
                     list.borrow_mut().reward = Some(reward.name);
-                    events.publish(&Event::ExtensionResponse {
-                        packet: json!({ "type": "json", "dataObj": { "cmd": cmd } })
-                            .to_string()
-                            .into(),
-                    });
+                    events.publish(&packet(json!({ "cmd": cmd })));
                     settle().await;
                     assert_eq!(list.borrow().quest_items, [reward.name]);
                     list.borrow_mut().waiting.push(reward);
@@ -847,11 +832,7 @@ mod tests {
                 settle().await;
                 assert_eq!(events.loader.count("drops.accept"), 1);
                 list.borrow_mut().reward = Some(CAPE.name);
-                events.publish(&Event::ExtensionResponse {
-                    packet: json!({ "type": "json", "dataObj": { "cmd": "getQuests2" } })
-                        .to_string()
-                        .into(),
-                });
+                events.publish(&packet(json!({ "cmd": "getQuests2" })));
                 settle().await;
                 assert_eq!(events.loader.count("drops.accept"), 1);
                 list.borrow_mut().waiting.retain(|drop| drop.id != GEM.id);
@@ -889,11 +870,7 @@ mod tests {
                     assert_eq!(list.borrow().waiting.len(), 1);
                     list.borrow_mut().quest_loaded = true;
                     list.borrow_mut().reward = Some(reward.name);
-                    events.publish(&Event::ExtensionResponse {
-                        packet: json!({ "type": "json", "dataObj": { "cmd": cmd } })
-                            .to_string()
-                            .into(),
-                    });
+                    events.publish(&packet(json!({ "cmd": cmd })));
                     settle().await;
                     assert!(list.borrow().waiting.is_empty());
                 }
@@ -1014,12 +991,7 @@ mod tests {
                 assert_eq!(list.borrow().accepted, ["Gem"]);
 
                 list.borrow_mut().waiting.push(GEM);
-                events.publish(&Event::ExtensionResponse {
-                    packet:
-                        json!({ "type": "json", "dataObj": { "cmd": "dropItem", "items": {} } })
-                            .to_string()
-                            .into(),
-                });
+                events.publish(&packet(json!({ "cmd": "dropItem", "items": {} })));
                 settle().await;
                 let list = list.borrow();
                 assert_eq!(list.accepted, ["Gem", "Gem"]);
@@ -1086,11 +1058,7 @@ mod tests {
                     list.loading = true;
                     list.waiting.push(GEM);
                 }
-                events.publish(&Event::ExtensionResponse {
-                    packet: json!({ "type": "json", "dataObj": { "cmd": "dropItem" } })
-                        .to_string()
-                        .into(),
-                });
+                events.publish(&packet(json!({ "cmd": "dropItem" })));
                 settle().await;
                 rules.send_modify(|state| state.config.enabled = false);
                 list.borrow_mut().loading = false;
@@ -1111,11 +1079,7 @@ mod tests {
                 let (list, events, rules, quests) = start(Vec::new());
                 let drop_prize = || {
                     list.borrow_mut().waiting.push(PRIZE);
-                    events.publish(&Event::ExtensionResponse {
-                        packet: json!({ "type": "json", "dataObj": { "cmd": "dropItem" } })
-                            .to_string()
-                            .into(),
-                    });
+                    events.publish(&packet(json!({ "cmd": "dropItem" })));
                 };
                 rules.send_modify(|state| state.config.reject_others = true);
                 quests.send_modify(|state| {

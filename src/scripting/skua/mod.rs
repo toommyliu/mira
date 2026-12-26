@@ -15,7 +15,8 @@ use serde_json::{Map, Value as Json, json};
 
 use compile::Compiled;
 pub(crate) use compile::{
-    Described, Discovery, Halt, SourceScan, Sources, describe, drain_compiler, locate,
+    COMPILE_TIMEOUT, Described, Discovery, Halt, SourceScan, Sources, describe, drain_compiler,
+    locate,
 };
 pub(crate) use worker::Inbound;
 pub(super) use worker::Startup;
@@ -24,10 +25,11 @@ use worker::{Ended, Worker};
 use super::{
     OperationError,
     calls::{self, Call, CallId, CallResult, Replier, ToPlayer},
+    catalog::file_name,
     dialog::{self, Dialog, ToDialogs},
     feeds::{Feed, FeedId, Feeds},
     limits::Clock,
-    runtime::{Command, Launch, Level, Log, Outcome, RunChannels, finalize},
+    runtime::{Command, Launch, Level, Log, Outcome, RunChannels, failed, finalize},
 };
 use crate::bridge::{self, Event as LoaderEvent, Loader, UnboundedSubscription};
 use crate::domain::counter_attack::CounterAttacks;
@@ -189,7 +191,7 @@ fn startup_failure(status: ExitStatus, stderr: &str) -> Halt {
     // macOS preserves the low byte of .NET's missing host, CoreCLR and framework exit codes.
     if matches!(status.code(), Some(131 | 135 | 150)) {
         return Halt::Runtime(RuntimeFailure::Runner(format!(
-            "Mira couldn’t load .NET. Quit Mira, move ~/Library/Application Support/Mira/dotnet/{} to the Trash, then retry while online to download a fresh copy.",
+            "Mira couldn't load .NET. Quit Mira, move ~/Library/Application Support/Mira/dotnet/{} to the Trash, then retry while online to download a fresh copy.",
             dotnet::PIN.version
         )));
     }
@@ -418,10 +420,7 @@ pub(super) fn execute(
     has_inputs: tokio::sync::oneshot::Sender<bool>,
     startup: &Startup,
 ) -> Outcome {
-    let display = launch.entry.file_name().map_or_else(
-        || launch.entry.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let display = file_name(&launch.entry);
     let preparing = SETUP.get().is_some_and(|setup| !setup.runtime.ready());
     if preparing {
         channels
@@ -672,13 +671,6 @@ impl Session {
             "id": id,
             "error": message,
         }));
-    }
-}
-
-fn failed(message: String) -> Outcome {
-    Outcome::Failed {
-        message,
-        stack: None,
     }
 }
 

@@ -24,114 +24,106 @@ public class ProtocolTests
     [Fact]
     public async Task Protocol_v1_carries_options_requests_events_and_outcomes()
     {
-        var root = Directory.CreateTempSubdirectory("mira-skua-v1-");
-        try
+        using var home = new ScriptHome();
+        var entry = Path.Combine(home.Scripts, "Trip.cs");
+        JsonObject Compile()
         {
-            var scripts = root.CreateSubdirectory("Scripts").FullName;
-            var entry = Path.Combine(scripts, "Trip.cs");
-            JsonObject Compile()
-            {
-                using var output = new StringWriter();
-                Compiler.Run(scripts, Path.Combine(root.FullName, "cache"), "Trip.cs", output);
-                return JsonNode.Parse(output.ToString())!.AsObject();
-            }
-
-            File.WriteAllText(entry, "public class Trip { public void ScriptMain(IScriptInterface bot) { } }\n#error Missing name");
-            Check(Frame("compileError"), Compile());
-
-            File.WriteAllText(Path.Combine(scripts, "CoreFarms.cs"), "public class CoreFarms { public static string Title => \"Trip\"; }");
-            File.WriteAllText(entry, """
-                //cs_include CoreFarms.cs
-                public class Trip
-                {
-                    public enum Route { First_Stop, Last_Stop }
-                    public List<IOption> Options = [
-                        new Option<int>("Count", "Visits", "Number of visits", 2),
-                        new Option<string>("Note", "", ""),
-                        new Option<bool>("Enabled", "", ""),
-                        new Option<double>("Delay", "", "", 0.5)
-                    ];
-                    public string[] MultiOptions = ["Return_Trip"];
-                    public List<IOption> Return_Trip = [new Option<Route>("Start", "Start at", "", Route.First_Stop)];
-
-                    public void ScriptMain(IScriptInterface bot)
-                    {
-                        switch (bot.Config.Get<string>("Note"))
-                        {
-                            case "stop":
-                                var (replied, warned) = ((ManualResetEventSlim, ManualResetEventSlim))
-                                    AppContext.GetData(bot.Manager.CompiledScript);
-                                var token = ((IScriptManager)bot.Manager).ScriptCts!.Token;
-                                token.Register(() =>
-                                {
-                                    bot.Log("stopping");
-                                    if (!replied.Wait(TimeSpan.FromSeconds(5)))
-                                        throw new TimeoutException("The other script never got its reply.");
-                                    throw new InvalidOperationException("Stop callback failed.");
-                                });
-                                bot.Log("ready");
-                                warned.Wait(TimeSpan.FromSeconds(10));
-                                return;
-                            case "large request": bot.ShowMessageBox(new string('x', 16 << 20), "Trip", true); break;
-                            case "large log": bot.Log(new string('x', 16 << 20)); break;
-                            case "large error": throw new Exception("Missing item: " + new string('x', 16 << 20));
-                        }
-                        string map = "";
-                        int quest = 0;
-                        bot.Events.MapChanged += value => map = value;
-                        bot.Events.QuestAccepted += id => quest = id;
-                        if (bot.ShowMessageBox("Continue?", CoreFarms.Title, true) != true)
-                            throw new Exception("Declined");
-                        var c = bot.Config;
-                        var route = c.Get<Route>(Return_Trip[0]);
-                        var inputs = FormattableString.Invariant($"{c.Get<int>("Count")} {c.Get<string>("Note")} {route} {c.Get<bool>("Enabled")} {c.Get<double>("Delay")}");
-                        bot.Log($"{bot.Manager.LoadedScript} {inputs} {map} {quest} {bot.Player.Cell}");
-                    }
-                }
-                """);
-            var result = Compile();
-            Assert.True(result["error"] is null, result.ToJsonString());
-            var compiled = result["ok"]!.AsObject();
-            var start = Frame("start");
-            var resolvedEntry = compiled["sources"]![entry]!.GetValue<string>();
-            var directories = new Dictionary<string, string>
-            {
-                [scripts] = "/Scripts",
-                [Path.GetDirectoryName(resolvedEntry)!] = "/Scripts",
-            };
-            foreach (var key in new[] { "assembly", "core" })
-            {
-                var path = compiled[key]!.GetValue<string>();
-                directories.Add(Path.GetDirectoryName(path)!, "/cache/" + key);
-                compiled[key] = Normalize(path);
-                start[key] = path;
-            }
-
-            string Normalize(string path) => Path.Combine(directories[Path.GetDirectoryName(path)!], Path.GetFileName(path));
-
-            foreach (var key in new[] { "sources", "sourceHashes", "outputs" })
-            {
-                var normalized = new JsonObject();
-                foreach (var (path, value) in compiled[key]!.AsObject())
-                {
-                    if (key == "sources")
-                        normalized.Add(Normalize(path), value is null ? null : Normalize(value.GetValue<string>()));
-                    else
-                    {
-                        var digest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
-                        Assert.Equal(digest, value!.GetValue<string>());
-                        normalized.Add(Normalize(path), "sha256");
-                    }
-                }
-                compiled[key] = normalized;
-            }
-            Check(Frame("compiled"), result);
-            await Exercise(start);
+            using var output = new StringWriter();
+            Compiler.Run(home.Scripts, home.Cache, "Trip.cs", output);
+            return JsonNode.Parse(output.ToString())!.AsObject();
         }
-        finally
+
+        home.Write("Trip.cs", "public class Trip { public void ScriptMain(IScriptInterface bot) { } }\n#error Missing name");
+        Check(Frame("compileError"), Compile());
+
+        home.Write("CoreFarms.cs", "public class CoreFarms { public static string Title => \"Trip\"; }");
+        home.Write("Trip.cs", """
+            //cs_include CoreFarms.cs
+            public class Trip
+            {
+                public enum Route { First_Stop, Last_Stop }
+                public List<IOption> Options = [
+                    new Option<int>("Count", "Visits", "Number of visits", 2),
+                    new Option<string>("Note", "", ""),
+                    new Option<bool>("Enabled", "", ""),
+                    new Option<double>("Delay", "", "", 0.5)
+                ];
+                public string[] MultiOptions = ["Return_Trip"];
+                public List<IOption> Return_Trip = [new Option<Route>("Start", "Start at", "", Route.First_Stop)];
+
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    switch (bot.Config.Get<string>("Note"))
+                    {
+                        case "stop":
+                            var (replied, warned) = ((ManualResetEventSlim, ManualResetEventSlim))
+                                AppContext.GetData(bot.Manager.CompiledScript);
+                            var token = ((IScriptManager)bot.Manager).ScriptCts!.Token;
+                            token.Register(() =>
+                            {
+                                bot.Log("stopping");
+                                if (!replied.Wait(TimeSpan.FromSeconds(5)))
+                                    throw new TimeoutException("The other script never got its reply.");
+                                throw new InvalidOperationException("Stop callback failed.");
+                            });
+                            bot.Log("ready");
+                            warned.Wait(TimeSpan.FromSeconds(10));
+                            return;
+                        case "large request": bot.ShowMessageBox(new string('x', 16 << 20), "Trip", true); break;
+                        case "large log": bot.Log(new string('x', 16 << 20)); break;
+                        case "large error": throw new Exception("Missing item: " + new string('x', 16 << 20));
+                    }
+                    string map = "";
+                    int quest = 0;
+                    bot.Events.MapChanged += value => map = value;
+                    bot.Events.QuestAccepted += id => quest = id;
+                    if (bot.ShowMessageBox("Continue?", CoreFarms.Title, true) != true)
+                        throw new Exception("Declined");
+                    var c = bot.Config;
+                    var route = c.Get<Route>(Return_Trip[0]);
+                    var inputs = FormattableString.Invariant($"{c.Get<int>("Count")} {c.Get<string>("Note")} {route} {c.Get<bool>("Enabled")} {c.Get<double>("Delay")}");
+                    bot.Log($"{bot.Manager.LoadedScript} {inputs} {map} {quest} {bot.Player.Cell}");
+                }
+            }
+            """);
+        var result = Compile();
+        Assert.True(result["error"] is null, result.ToJsonString());
+        var compiled = result["ok"]!.AsObject();
+        var start = Frame("start");
+        var resolvedEntry = compiled["sources"]![entry]!.GetValue<string>();
+        var directories = new Dictionary<string, string>
         {
-            root.Delete(recursive: true);
+            [home.Scripts] = "/Scripts",
+            [Path.GetDirectoryName(resolvedEntry)!] = "/Scripts",
+        };
+        foreach (var key in new[] { "assembly", "core" })
+        {
+            var path = compiled[key]!.GetValue<string>();
+            directories.Add(Path.GetDirectoryName(path)!, "/cache/" + key);
+            compiled[key] = Normalize(path);
+            start[key] = path;
         }
+
+        string Normalize(string path) => Path.Combine(directories[Path.GetDirectoryName(path)!], Path.GetFileName(path));
+
+        foreach (var key in new[] { "sources", "sourceHashes", "outputs" })
+        {
+            var normalized = new JsonObject();
+            foreach (var (path, value) in compiled[key]!.AsObject())
+            {
+                if (key == "sources")
+                    normalized.Add(Normalize(path), value is null ? null : Normalize(value.GetValue<string>()));
+                else
+                {
+                    var digest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+                    Assert.Equal(digest, value!.GetValue<string>());
+                    normalized.Add(Normalize(path), "sha256");
+                }
+            }
+            compiled[key] = normalized;
+        }
+        Check(Frame("compiled"), result);
+        await Exercise(start);
     }
 
     private async Task Exercise(JsonObject start)

@@ -347,7 +347,7 @@ mod tests {
         cx.simulate_keystrokes(failure, "enter");
         cx.run_until_parked();
         cx.update(|cx| {
-            assert!(AccountsStore::create_setup(vec![], vec![], cx).is_err());
+            assert!(AccountsStore::save_setup(None, "New setup", |_| {}, cx).is_err());
             assert!(matches!(
                 cx.global::<ScriptInputStore>().open_error(),
                 Some(RecoveryProblem::Unsupported)

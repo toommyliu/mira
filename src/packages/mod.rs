@@ -19,10 +19,7 @@ pub(crate) use bundled::{Recommended, resources};
 pub(crate) use github::Locator;
 pub(crate) use manifest::{Manifest, ManifestError};
 pub(crate) use service::{Failure, Installed, PackageUpdated};
-pub(crate) use skua::{
-    DESCRIPTION as SKUA_DESCRIPTION, FOLDER as SKUA_FOLDER, NAME as SKUA_NAME, is as is_skua,
-    listed as skua_listed,
-};
+pub(crate) use skua::{COLLECTIONS, Collection, SKUA};
 pub(crate) use state::{
     Activity, BUSY, PackageHooks, PackageManager, PackageStatus, PackagesChanged, packages,
 };
@@ -42,6 +39,8 @@ pub(crate) fn runnable(name: &str) -> bool {
 pub(crate) fn is_skua_script(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension == "cs")
 }
+
+pub(crate) const SKUA_ENTRY: &str = "ScriptMain(";
 
 pub(crate) const RECEIPT: &str = ".mira-install.json";
 

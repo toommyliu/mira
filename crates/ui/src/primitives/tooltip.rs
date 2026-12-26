@@ -11,8 +11,11 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use super::{Align, Placement, Side, hover_card::Card, placement::COLLISION_MARGIN};
-use crate::{ActiveTheme as _, Theme, motion, motion::From, nav};
+use super::{
+    Align, Kbd, Placement, Side, hover_card::Card, placement::COLLISION_MARGIN,
+    safe_triangle::SafeTriangle,
+};
+use crate::{ActiveTheme as _, Theme, h_flex, motion, motion::From, nav};
 
 #[derive(IntoElement)]
 pub struct Tooltip {
@@ -78,7 +81,10 @@ impl RenderOnce for Tooltip {
         hover(
             trigger,
             (self.id, "tooltip").into(),
-            Help::Label(self.label),
+            Help::Label {
+                text: Some(self.label),
+                keys: None,
+            },
             focused,
             self.placement,
             window,
@@ -88,21 +94,24 @@ impl RenderOnce for Tooltip {
 }
 
 pub(crate) enum Help {
-    Label(SharedString),
+    Label {
+        text: Option<SharedString>,
+        keys: Option<SharedString>,
+    },
     Card(Card),
 }
 
 impl Help {
     fn kind(&self) -> Kind {
         match self {
-            Help::Label(_) => Kind::Tooltip,
+            Help::Label { .. } => Kind::Tooltip,
             Help::Card(_) => Kind::Card,
         }
     }
 
     fn panel(self, theme: &Theme, window: &Window) -> Div {
         match self {
-            Help::Label(label) => panel(label, theme),
+            Help::Label { text, keys } => panel(text, keys, theme),
             Help::Card(card) => super::hover_card::popup(card, theme, window),
         }
     }
@@ -335,10 +344,11 @@ fn after(
     })
 }
 
-pub fn attach(
+pub(crate) fn attach(
     trigger: Stateful<Div>,
     id: impl Into<ElementId>,
-    label: SharedString,
+    text: Option<SharedString>,
+    keys: Option<SharedString>,
     focused: bool,
     window: &mut Window,
     cx: &mut App,
@@ -346,7 +356,7 @@ pub fn attach(
     hover(
         trigger,
         id.into(),
-        Help::Label(label),
+        Help::Label { text, keys },
         focused,
         Placement::new(Side::Top, Align::Center),
         window,
@@ -392,7 +402,25 @@ pub(crate) fn hover(
     let press = tip.clone();
     let escape = tip.clone();
     trigger
-        .on_hover(move |over, _, cx| {
+        .on_hover(move |over, window, cx| {
+            if matches!(kind, Kind::Card)
+                && let Some(aim) = SafeTriangle::active(window, cx)
+            {
+                hover.update(cx, |tip, _| tip.over_trigger = *over);
+                if *over {
+                    let next = hover.downgrade();
+                    aim.on_enter(move |window, cx| {
+                        let _ = next.update(cx, |tip, cx| {
+                            if tip.over_trigger
+                                && tip.trigger.get().contains(&window.mouse_position())
+                            {
+                                tip.pointer(Over::Trigger, true, cx);
+                            }
+                        });
+                    });
+                }
+                return;
+            }
             hover.update(cx, |tip, cx| tip.pointer(Over::Trigger, *over, cx))
         })
         .on_key_down(move |event, _, cx| {
@@ -426,6 +454,27 @@ pub(crate) fn hover(
                 ..placement
             }
             .resolve(at, measured.get(), viewport);
+            let guard =
+                if matches!(kind, Kind::Card) && matches!(tip.read(cx).phase, Phase::Open { .. }) {
+                    let aim = SafeTriangle::for_panel(&id, window, cx);
+                    let current = tip.downgrade();
+                    let axis = match from {
+                        From::Above | From::Below => gpui::Axis::Vertical,
+                        From::Left | From::Right => gpui::Axis::Horizontal,
+                    };
+                    Some(aim.hover(at, axis, move |_, cx| {
+                        let _ = current.update(cx, |tip, cx| {
+                            if !tip.over_trigger
+                                && !tip.over_panel
+                                && matches!(tip.phase, Phase::Open { .. })
+                            {
+                                tip.pointer(Over::Trigger, false, cx);
+                            }
+                        });
+                    }))
+                } else {
+                    None
+                };
             let theme = cx.theme();
             let content = help
                 .panel(theme, window)
@@ -450,6 +499,7 @@ pub(crate) fn hover(
                     })
                 })
                 .child(content)
+                .children(guard)
                 .child(
                     canvas(
                         move |area, window, _| {
@@ -466,8 +516,9 @@ pub(crate) fn hover(
         })
 }
 
-fn panel(label: SharedString, theme: &Theme) -> Div {
-    div()
+fn panel(text: Option<SharedString>, keys: Option<SharedString>, theme: &Theme) -> Div {
+    h_flex()
+        .gap(theme.space(2.0))
         .max_w(px(320.0))
         .py(theme.space(1.0))
         .px(theme.space(2.0))
@@ -476,5 +527,6 @@ fn panel(label: SharedString, theme: &Theme) -> Div {
         .text_color(theme.background)
         .text_size(theme.typography.secondary)
         .line_height(theme.typography.secondary_line)
-        .child(label)
+        .children(text.map(|text| div().min_w_0().child(text)))
+        .children(keys.map(Kbd::hint))
 }

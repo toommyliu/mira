@@ -190,8 +190,18 @@ fn a_prompt_behind_another_dialog_gets_the_keyboard_once_it_shows(cx: &mut gpui:
     ask_to_replace(&client, cx);
     let monster = cx.update(|_, cx| ask(&first, prompt("Monster?"), cx));
     cx.run_until_parked();
+    let game_focus = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _game_focus = cx.update(|window, cx| {
+        let game_focus = game_focus.clone();
+        first.update(cx, |tab, cx| {
+            cx.on_focus(&tab.focus.clone(), window, move |_, _, _| {
+                game_focus.set(game_focus.get() + 1)
+            })
+        })
+    });
     cx.simulate_input("Frog");
     press(cx, "escape");
+    assert_eq!(game_focus.get(), 0);
     assert_eq!(monster(), None);
     cx.simulate_input("zard");
     press(cx, "enter");

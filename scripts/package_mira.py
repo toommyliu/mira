@@ -69,7 +69,8 @@ def capture(command, **options):
 def workspace(output):
     global interruptible
     interruptible = False
-    output.mkdir(parents=True, exist_ok=True)
+    # Cargo cache managers can prune the directory behind the target symlink.
+    output.resolve().mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output, prefix=".build-") as directory:
         try:
             allow_interrupts()
@@ -178,7 +179,11 @@ def build_app(work, *, release):
     local = Path("target/Resources/skua")
     if release:
         build_runner(work, version).rename(resources / "skua")
-    elif (local / "Mira.Skua.dll").is_file():
+    elif (
+        (local / "Mira.Skua.dll").is_file()
+        and (local / "runtime.json").is_file()
+        and (local / "runtime.json").read_bytes() == Path("skua/runtime.json").read_bytes()
+    ):
         run(["cp", "-cR", local, resources / "skua"])
     return version
 

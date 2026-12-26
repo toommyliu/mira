@@ -168,7 +168,7 @@ pub(crate) fn fight_any(
     Ok(())
 }
 
-pub(super) fn targeting(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
+pub(crate) fn targeting(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
     Ok(matches!(target(loader)?, Some(CombatTarget::Monster(monster)) if monster.mon_map_id == id))
 }
 
@@ -435,7 +435,7 @@ async fn settle(
     let last_start = deadline - STAY_IDLE;
     let mut idle_until = None;
     loop {
-        if changes.saw_disconnect() || !player::alive(loader)? {
+        if changes.saw_disconnect() || !bridge::player::is_alive(loader)? {
             return Ok(Some(false));
         }
         if player::state(loader)? == Some(State::Idle) {
@@ -1035,6 +1035,7 @@ mod tests {
         rc::Rc,
     };
 
+    use serde_json::json;
     use tokio::time::{Instant, advance, timeout};
 
     use super::*;
@@ -1044,7 +1045,7 @@ mod tests {
             counter_attack::Signal,
             profiles::Profile,
             rooms::Rooms,
-            testing::{FakeLoader, readiness},
+            testing::{FakeLoader, readiness, value},
         },
     };
 
@@ -1110,15 +1111,6 @@ mod tests {
         Value::Number(value)
     }
 
-    fn row(fields: &[(&str, Value)]) -> Value {
-        Value::Object(
-            fields
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), value.clone()))
-                .collect(),
-        )
-    }
-
     fn selected(selector: &Value) -> f64 {
         match selector {
             Value::Object(fields) => match fields.get("monsterMapId") {
@@ -1139,21 +1131,21 @@ mod tests {
 
     fn json_packet(data: serde_json::Value) -> Event {
         Event::ExtensionResponse {
-            packet: serde_json::json!({ "type": "json", "dataObj": data })
+            packet: json!({ "type": "json", "dataObj": data })
                 .to_string()
                 .into(),
         }
     }
 
     fn tooth(cmd: &str, temp: bool) -> Event {
-        json_packet(serde_json::json!({
+        json_packet(json!({
             "cmd": cmd,
             "items": { "7": { "ItemID": 7, "sName": "Frog Tooth", "iQty": 1, "bTemp": u8::from(temp) } },
         }))
     }
 
     fn another_tooth() -> Event {
-        json_packet(serde_json::json!({ "cmd": "addItems", "items": { "7": { "iQty": 1 } } }))
+        json_packet(json!({ "cmd": "addItems", "items": { "7": { "iQty": 1 } } }))
     }
 
     fn respawned(id: u32) -> Event {
@@ -1191,31 +1183,24 @@ mod tests {
                 "player.goToPlayer" => {
                     (fight.map, fight.cells, fight.cell) = ("yulgar", &[], "Enter");
                     publisher.publish(&json_packet(
-                        serde_json::json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
+                        json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
                     ));
                     Value::Null
                 }
-                "players.get" => row(&[
-                    ("username", Value::String("Ally".into())),
-                    ("userId", number(2.0)),
-                    (
-                        "cell",
-                        Value::String(
-                            if fight.ally.is_empty() {
-                                "Enter"
-                            } else {
-                                fight.ally
-                            }
-                            .into(),
-                        ),
-                    ),
-                ]),
+                "players.get" => {
+                    let cell = if fight.ally.is_empty() {
+                        "Enter"
+                    } else {
+                        fight.ally
+                    };
+                    value(json!({ "username": "Ally", "userId": 2, "cell": cell }))
+                }
                 "world.setSpawnPoint" => Value::Null,
                 "player.joinMap" => {
                     assert_eq!(args[0], Value::String("yulgar".into()));
                     (fight.map, fight.cells, fight.cell) = ("yulgar", &[], "Enter");
                     publisher.publish(&json_packet(
-                        serde_json::json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
+                        json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
                     ));
                     Value::Null
                 }
@@ -1239,27 +1224,23 @@ mod tests {
                 "world.isCellReady" => {
                     Value::Bool(!fight.loading && args[0] == Value::String(fight.cell.into()))
                 }
-                "items.locate" => row(&[
-                    ("temp", number(0.0)),
-                    ("inventory", number(f64::from(fight.held))),
-                    ("house", number(0.0)),
-                    ("bank", number(0.0)),
-                ]),
-                "items.held" => row(&[
-                    ("itemId", number(if fight.held > 0 { 7.0 } else { 0.0 })),
-                    ("quantity", number(f64::from(fight.held))),
-                    ("maxStack", number(f64::from(fight.max_stack))),
-                ]),
-                "drops.getItem" if fight.waiting => row(&[
-                    ("itemId", number(7.0)),
-                    ("name", Value::String("Frog Tooth".into())),
-                ]),
+                "items.locate" => value(json!({
+                    "temp": 0, "inventory": fight.held, "house": 0, "bank": 0
+                })),
+                "items.held" => value(json!({
+                    "itemId": if fight.held > 0 { 7 } else { 0 },
+                    "quantity": fight.held,
+                    "maxStack": fight.max_stack
+                })),
+                "drops.getItem" if fight.waiting => {
+                    value(json!({ "itemId": 7, "name": "Frog Tooth" }))
+                }
                 "drops.getItem" => Value::Null,
                 "drops.accept" if fight.waiting && !fight.bag_full => {
                     fight.waiting = false;
                     fight.held += 1;
                     publisher.publish(&json_packet(
-                        serde_json::json!({ "cmd": "getDrop", "ItemID": 7, "bSuccess": 1 }),
+                        json!({ "cmd": "getDrop", "ItemID": 7, "bSuccess": 1 }),
                     ));
                     number(7.0)
                 }
@@ -1274,19 +1255,15 @@ mod tests {
                             _ => panic!("unexpected monster scope {args:?}"),
                         })
                         .map(|monster| {
-                            row(&[
-                                ("monMapId", number(monster.id)),
-                                ("name", Value::String(monster.name.into())),
-                                ("cell", Value::String(fight.lair().into())),
-                                ("hp", number(f64::from(monster.hp))),
-                                ("state", number(if monster.hp > 0 { 1.0 } else { 0.0 })),
-                                (
-                                    "available",
-                                    Value::Bool(
-                                        monster.hp > 0 && fight.unloaded_clip != Some(monster.id),
-                                    ),
-                                ),
-                            ])
+                            let alive = monster.hp > 0;
+                            value(json!({
+                                "monMapId": monster.id,
+                                "name": monster.name,
+                                "cell": fight.lair(),
+                                "hp": monster.hp,
+                                "state": u8::from(alive),
+                                "available": alive && fight.unloaded_clip != Some(monster.id)
+                            }))
                         })
                         .collect(),
                 ),
@@ -1300,10 +1277,7 @@ mod tests {
                                 && fight.unloaded_clip != Some(monster.id)
                         })
                         .map(|monster| {
-                            row(&[
-                                ("monMapId", number(monster.id)),
-                                ("name", Value::String(monster.name.into())),
-                            ])
+                            value(json!({ "monMapId": monster.id, "name": monster.name }))
                         })
                         .collect(),
                 ),
@@ -1317,10 +1291,7 @@ mod tests {
                     Value::Bool(alive)
                 }
                 "combat.getTarget" => match fight.target {
-                    Some(id) => row(&[
-                        ("type", Value::String("monster".into())),
-                        ("monMapId", number(id)),
-                    ]),
+                    Some(id) => value(json!({ "type": "monster", "monMapId": id })),
                     None => Value::Null,
                 },
                 "combat.cancelTarget" => {
@@ -1349,7 +1320,7 @@ mod tests {
                         panic!("unexpected fight request: {args:?}");
                     };
                     if !fight.in_game() || cell != fight.cell {
-                        return Ok(row(&[("interrupted", Value::Bool(true))]));
+                        return Ok(value(json!({ "interrupted": true })));
                     }
                     if *first || fight.target != Some(*id) {
                         fight.attacked.push(*id);
@@ -1359,26 +1330,20 @@ mod tests {
                         fight.target = Some(*id);
                     }
                     fight.snapshots.push((*player, *target, *allies));
-                    let skill = row(&[
-                        ("cooldown", number(fight.cooldown())),
-                        ("castable", Value::Bool(true)),
-                    ]);
+                    let skill = json!({ "cooldown": fight.cooldown(), "castable": true });
                     let auras = if *player && fight.sun_heat {
-                        vec![row(&[("name", Value::String("Sun's Heat".into()))])]
+                        json!([{ "name": "Sun's Heat" }])
                     } else {
-                        vec![]
+                        json!([])
                     };
-                    row(&[
-                        ("skills", Value::List(vec![skill; 6])),
-                        ("auras", Value::List(auras)),
-                    ])
+                    value(json!({ "skills": vec![skill; 6], "auras": auras }))
                 }
                 "player.hasAura" => {
                     assert_eq!(args, [Value::String("Sun's Heat".into())]);
                     Value::Bool(fight.sun_heat)
                 }
                 "combat.getConsumableSkillItem" => fight.slotted.map_or(Value::Null, |id| {
-                    row(&[("itemId", number(id)), ("ready", Value::Bool(true))])
+                    value(json!({ "itemId": id, "ready": true }))
                 }),
                 "combat.useSkill" => {
                     let Value::String(skill) = &args[0] else {
@@ -1463,6 +1428,24 @@ mod tests {
         MonsterQuery::Name(name.into())
     }
 
+    async fn slay(
+        loader: &FakeLoader,
+        events: &Events,
+        counter_attacks: &CounterAttacks,
+        query: &MonsterQuery,
+    ) -> Result<bool, BridgeError> {
+        kill(
+            loader,
+            |wants| events.subscribe(wants),
+            counter_attacks,
+            query,
+            Fighter::fixed(Profile::generic()),
+            TICK,
+            &[],
+        )
+        .await
+    }
+
     #[tokio::test(start_paused = true)]
     async fn kill_fights_a_live_monster_of_that_name_until_it_dies() {
         let (loader, fight, events) = fighting(Fight {
@@ -1533,15 +1516,7 @@ mod tests {
         let counter_attacks = CounterAttacks::default();
         let killed = timeout(
             Duration::from_secs(5),
-            kill(
-                &loader,
-                |wants| events.subscribe(wants),
-                &counter_attacks,
-                &frogzard,
-                Fighter::fixed(Profile::generic()),
-                TICK,
-                &[],
-            ),
+            slay(&loader, &events, &counter_attacks, &frogzard),
         );
         assert_eq!(killed.await, Ok(Ok(true)));
         assert_eq!(fight.borrow().cast, [1, 2, 3]);
@@ -1560,19 +1535,9 @@ mod tests {
             }
             game.call(callback, args.to_vec())
         });
-        assert_eq!(
-            kill(
-                &loader,
-                |wants| events.subscribe(wants),
-                &CounterAttacks::default(),
-                &named("Frogzard"),
-                Fighter::fixed(Profile::generic()),
-                TICK,
-                &[],
-            )
-            .await,
-            Ok(false)
-        );
+        let counter_attacks = CounterAttacks::default();
+        let killed = slay(&loader, &events, &counter_attacks, &named("Frogzard")).await;
+        assert_eq!(killed, Ok(false));
         assert_eq!(loader.count("world.getMonsters"), 1);
         assert!(fight.borrow().cast.is_empty());
     }
@@ -1589,15 +1554,7 @@ mod tests {
         let prey = MonsterQuery::MonMapId {
             mon_map_id: MonMapId(1),
         };
-        let kill = kill(
-            &loader,
-            |wants| events.subscribe(wants),
-            &counter_attacks,
-            &prey,
-            Fighter::fixed(Profile::generic()),
-            TICK,
-            &[],
-        );
+        let kill = slay(&loader, &events, &counter_attacks, &prey);
         pin!(kill);
         assert!(timeout(TICK, &mut kill).await.is_err());
         let calls = loader.total_calls();
@@ -1637,15 +1594,7 @@ mod tests {
         let prey = MonsterQuery::MonMapId {
             mon_map_id: MonMapId(2),
         };
-        let kill = kill(
-            &loader,
-            |wants| events.subscribe(wants),
-            &counter_attacks,
-            &prey,
-            Fighter::fixed(Profile::generic()),
-            TICK,
-            &[],
-        );
+        let kill = slay(&loader, &events, &counter_attacks, &prey);
         pin!(kill);
         for _ in 0..6 {
             assert!(timeout(TICK / 2, &mut kill).await.is_err());
@@ -1686,15 +1635,7 @@ mod tests {
             let prey = MonsterQuery::MonMapId {
                 mon_map_id: MonMapId(1),
             };
-            let kill = kill(
-                &loader,
-                |wants| events.subscribe(wants),
-                &counter_attacks,
-                &prey,
-                Fighter::fixed(Profile::generic()),
-                TICK,
-                &[],
-            );
+            let kill = slay(&loader, &events, &counter_attacks, &prey);
             pin!(kill);
             assert!(timeout(TICK, &mut kill).await.is_err());
 
@@ -1750,19 +1691,9 @@ mod tests {
             leave_after_first_cast: true,
             ..Fight::default()
         });
-        assert_eq!(
-            kill(
-                &loader,
-                |wants| events.subscribe(wants),
-                &CounterAttacks::default(),
-                &named("Frogzard"),
-                Fighter::fixed(Profile::generic()),
-                TICK,
-                &[],
-            )
-            .await,
-            Ok(false)
-        );
+        let counter_attacks = CounterAttacks::default();
+        let killed = slay(&loader, &events, &counter_attacks, &named("Frogzard")).await;
+        assert_eq!(killed, Ok(false));
         assert_eq!(fight.borrow().cast, [1]);
     }
 
@@ -1776,16 +1707,13 @@ mod tests {
         let counter_attacks = CounterAttacks::default();
         let interrupted = timeout(
             TICK,
-            kill(
+            slay(
                 &loader,
-                |wants| events.subscribe(wants),
+                &events,
                 &counter_attacks,
                 &MonsterQuery::MonMapId {
                     mon_map_id: MonMapId(3),
                 },
-                Fighter::fixed(Profile::generic()),
-                TICK,
-                &[],
             ),
         );
         assert!(interrupted.await.is_err());
@@ -1794,8 +1722,24 @@ mod tests {
         assert_eq!(fight.target, None);
     }
 
-    fn turn_ins() -> Packets<TurnInPacket> {
-        Packets::subscribe(|wants| Events::default().subscribe(wants))
+    async fn cast(
+        loader: &FakeLoader,
+        counter_attacks: &CounterAttacks,
+        skill: Skill,
+        target: Option<&MonsterQuery>,
+        wait_until_ready: bool,
+    ) -> Result<bool, BridgeError> {
+        let turn_ins = Packets::subscribe(|wants| Events::default().subscribe(wants));
+        use_skill(
+            loader,
+            turn_ins,
+            counter_attacks.into(),
+            skill,
+            target,
+            false,
+            wait_until_ready,
+        )
+        .await
     }
 
     #[tokio::test(start_paused = true)]
@@ -1810,30 +1754,12 @@ mod tests {
         });
         let skill = Skill(2);
         assert_eq!(
-            use_skill(
-                &loader,
-                turn_ins(),
-                (&CounterAttacks::default()).into(),
-                skill,
-                None,
-                false,
-                false
-            )
-            .await,
+            cast(&loader, &CounterAttacks::default(), skill, None, false).await,
             Ok(false)
         );
         let started = Instant::now();
         assert_eq!(
-            use_skill(
-                &loader,
-                turn_ins(),
-                (&CounterAttacks::default()).into(),
-                skill,
-                None,
-                false,
-                true
-            )
-            .await,
+            cast(&loader, &CounterAttacks::default(), skill, None, true).await,
             Ok(true)
         );
         assert_eq!(started.elapsed(), cooldown);
@@ -1851,16 +1777,7 @@ mod tests {
             ..Fight::default()
         });
         assert_eq!(
-            use_skill(
-                &loader,
-                turn_ins(),
-                (&CounterAttacks::default()).into(),
-                Skill(1),
-                None,
-                false,
-                true
-            )
-            .await,
+            cast(&loader, &CounterAttacks::default(), Skill(1), None, true).await,
             Ok(false)
         );
         assert!(fight.borrow().cast.is_empty());
@@ -1875,31 +1792,14 @@ mod tests {
         });
         let frogzard = named("Frogzard");
         let dragon = named("Dragon");
+        let counter_attacks = CounterAttacks::default();
         assert_eq!(
-            use_skill(
-                &loader,
-                turn_ins(),
-                (&CounterAttacks::default()).into(),
-                Skill(1),
-                Some(&dragon),
-                false,
-                false
-            )
-            .await,
+            cast(&loader, &counter_attacks, Skill(1), Some(&dragon), false).await,
             Ok(false)
         );
         assert!(fight.borrow().cast.is_empty());
         assert_eq!(
-            use_skill(
-                &loader,
-                turn_ins(),
-                (&CounterAttacks::default()).into(),
-                Skill(1),
-                Some(&frogzard),
-                false,
-                false
-            )
-            .await,
+            cast(&loader, &counter_attacks, Skill(1), Some(&frogzard), false).await,
             Ok(true)
         );
         assert_eq!(fight.borrow().target, Some(2.0));
@@ -1948,7 +1848,7 @@ mod tests {
         ];
         for (cell, query, most_matches, expected) in [
             ("r2", named("Frogzard"), false, Some(("r3", MonMapId(3)))),
-            ("r3", named("Frogzard"), false, Some(("r3", MonMapId(3)))),
+            ("r4", named("Frogzard"), false, Some(("r4", MonMapId(4)))),
             ("r2", named("Frogzard"), true, Some(("r4", MonMapId(4)))),
             ("r3", named("Frogzard"), true, Some(("r4", MonMapId(4)))),
             ("r4", named("*"), true, Some(("r4", MonMapId(4)))),
@@ -1960,11 +1860,7 @@ mod tests {
             let loader = FakeLoader::new(move |callback, args| {
                 Ok(match callback {
                     "player.getReadiness" => readiness(true, true, true),
-                    "player.hasAvatar" => Value::Bool(true),
                     "player.getCell" => Value::String(state.borrow().clone()),
-                    "player.isInGameAt" => {
-                        Value::Bool(args == [Value::String(state.borrow().clone())])
-                    }
                     "world.getCells" => Value::List(
                         ["Enter", "r2", "r3", "r4"]
                             .map(|cell| Value::String(cell.into()))
@@ -1974,16 +1870,13 @@ mod tests {
                         lair.iter()
                             .zip(1..)
                             .map(|((name, cell, hp_state), id)| {
-                                row(&[
-                                    ("monMapId", number(f64::from(id))),
-                                    ("name", Value::String((*name).into())),
-                                    ("cell", Value::String((*cell).into())),
-                                    ("state", number(*hp_state)),
-                                    (
-                                        "available",
-                                        Value::Bool(*hp_state > 0.0 && *cell == *state.borrow()),
-                                    ),
-                                ])
+                                value(json!({
+                                    "monMapId": id,
+                                    "name": name,
+                                    "cell": cell,
+                                    "state": hp_state,
+                                    "available": *hp_state > 0.0 && *cell == *state.borrow()
+                                }))
                             })
                             .collect(),
                     ),
@@ -2126,12 +2019,8 @@ mod tests {
                     });
                 }
                 Ok(match callback {
-                    "auth.isLoggedIn" | "player.hasAvatar" => Value::Bool(!logged_out),
                     "player.getReadiness" => readiness(!logged_out, true, true),
                     "player.getCell" => Value::String(at.0.clone()),
-                    "player.isInGameAt" => {
-                        Value::Bool(!logged_out && args == [Value::String(at.0.clone())])
-                    }
                     "player.getPad" => Value::String("Left".into()),
                     "player.isAlive" => Value::Bool(!logged_out && !died),
                     "player.getAvatarState" => number(match at.1 {
@@ -2158,11 +2047,9 @@ mod tests {
                             .chain(aggressive.iter().map(|cell| (*cell, true)))
                             .zip(1..)
                             .map(|((cell, aggressive), id)| {
-                                row(&[
-                                    ("monMapId", number(f64::from(id))),
-                                    ("cell", Value::String(cell.into())),
-                                    ("aggressive", Value::Bool(aggressive)),
-                                ])
+                                value(json!({
+                                    "monMapId": id, "cell": cell, "aggressive": aggressive
+                                }))
                             })
                             .collect(),
                     ),
@@ -2397,17 +2284,7 @@ mod tests {
         });
         let counter_attacks = countering(&[2]);
         let frogzard = named("Frogzard");
-        let kill = || {
-            kill(
-                &loader,
-                |wants| events.subscribe(wants),
-                &counter_attacks,
-                &frogzard,
-                Fighter::fixed(Profile::generic()),
-                TICK,
-                &[],
-            )
-        };
+        let kill = || slay(&loader, &events, &counter_attacks, &frogzard);
         assert!(timeout(Duration::from_secs(6), kill()).await.is_err());
         assert!(fight.borrow().attacked.is_empty() && fight.borrow().cast.is_empty());
         assert_eq!(kill().await, Ok(true));
@@ -2429,42 +2306,27 @@ mod tests {
             Ok(false)
         );
         assert_eq!(
-            use_skill(
-                &loader,
-                turn_ins(),
-                (&counter_attacks).into(),
-                Skill(1),
-                None,
-                false,
-                false
-            )
-            .await,
+            cast(&loader, &counter_attacks, Skill(1), None, false).await,
             Ok(false)
         );
         assert_eq!(
-            use_skill(
-                &loader,
-                turn_ins(),
-                (&counter_attacks).into(),
-                Skill(1),
-                Some(&frogzard),
-                false,
-                false
-            )
-            .await,
+            cast(&loader, &counter_attacks, Skill(1), Some(&frogzard), false).await,
             Ok(false)
         );
         let fight = fight.borrow();
         assert!(fight.attacked.is_empty() && fight.cast.is_empty());
     }
 
-    fn frogzard_pack() -> Vec<Monster> {
-        let frogzard = |id| Monster {
+    fn live_frogzard(id: f64, hp: u32) -> Monster {
+        Monster {
             id,
             name: "Frogzard",
-            hp: 1,
-        };
-        vec![frogzard(1.0), frogzard(2.0), frogzard(3.0)]
+            hp,
+        }
+    }
+
+    fn frogzard_pack() -> Vec<Monster> {
+        [1.0, 2.0, 3.0].map(|id| live_frogzard(id, 1)).into()
     }
 
     async fn farm_teeth(
@@ -2637,14 +2499,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn farming_in_one_cell_returns_to_it_after_being_moved() {
-        let frogzard = |id, hp| Monster {
-            id,
-            name: "Frogzard",
-            hp,
-        };
         for monsters in [
-            vec![frogzard(2.0, 2)],
-            vec![frogzard(1.0, 1), frogzard(2.0, 1)],
+            vec![live_frogzard(2.0, 2)],
+            vec![live_frogzard(1.0, 1), live_frogzard(2.0, 1)],
         ] {
             let (loader, fight, events) = fighting(Fight {
                 cell: "r2",
@@ -2673,11 +2530,7 @@ mod tests {
     }
 
     fn sturdy_frogzard() -> Vec<Monster> {
-        vec![Monster {
-            id: 2.0,
-            name: "Frogzard",
-            hp: 100,
-        }]
+        vec![live_frogzard(2.0, 100)]
     }
 
     #[tokio::test(start_paused = true)]
@@ -2689,15 +2542,7 @@ mod tests {
                 ..Fight::default()
             });
             let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
-            let kill = kill(
-                &loader,
-                |wants| events.subscribe(wants),
-                &counter_attacks,
-                &frogzard,
-                Fighter::fixed(Profile::generic()),
-                TICK,
-                &[],
-            );
+            let kill = slay(&loader, &events, &counter_attacks, &frogzard);
             pin!(kill);
             assert!(timeout(TICK * due - TICK / 2, &mut kill).await.is_err());
             advance(TICK / 2).await;
@@ -2718,15 +2563,7 @@ mod tests {
         });
         let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
         let moving = loader.moves().begin();
-        let kill = kill(
-            &loader,
-            |wants| events.subscribe(wants),
-            &counter_attacks,
-            &frogzard,
-            Fighter::fixed(Profile::generic()),
-            TICK,
-            &[],
-        );
+        let kill = slay(&loader, &events, &counter_attacks, &frogzard);
         pin!(kill);
         assert!(timeout(Duration::from_secs(5), &mut kill).await.is_err());
         assert_eq!(loader.total_calls(), 0);
@@ -2758,16 +2595,7 @@ mod tests {
                     let hunted = hunt(&loader, subscribe, &dead, false).await;
                     hunted.map(|prey| prey.is_some())
                 } else {
-                    kill(
-                        &loader,
-                        subscribe,
-                        &counter_attacks,
-                        &dead,
-                        Fighter::fixed(Profile::generic()),
-                        TICK,
-                        &[],
-                    )
-                    .await
+                    slay(&loader, &events, &counter_attacks, &dead).await
                 }
             };
             pin!(fought);
@@ -2775,7 +2603,7 @@ mod tests {
 
             fight.borrow_mut().cell = "r2";
             events.publish(&json_packet(
-                serde_json::json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
+                json!({ "cmd": "moveToArea", "strMapName": "yulgar" }),
             ));
             drop(moving);
             assert!(
@@ -2826,15 +2654,7 @@ mod tests {
                 mon_map_id: MonMapId(1),
             },
         );
-        let kill = kill(
-            &loader,
-            |wants| events.subscribe(wants),
-            &counter_attacks,
-            &dead,
-            Fighter::fixed(Profile::generic()),
-            TICK,
-            &[],
-        );
+        let kill = slay(&loader, &events, &counter_attacks, &dead);
         pin!(kill);
         assert!(timeout(Duration::from_secs(5), &mut kill).await.is_err());
         let moving = loader.moves().begin();
@@ -2862,15 +2682,7 @@ mod tests {
         let started = Instant::now();
         let moving = loader.moves().begin();
         let (cast, ()) = tokio::join!(
-            use_skill(
-                &loader,
-                turn_ins(),
-                (&counter_attacks).into(),
-                Skill(2),
-                None,
-                false,
-                true
-            ),
+            cast(&loader, &counter_attacks, Skill(2), None, true),
             async {
                 sleep(Duration::from_secs(4)).await;
                 assert!(fight.borrow().cast.is_empty());
@@ -2939,28 +2751,16 @@ mod tests {
             let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
             let subscribe = |wants| events.subscribe(wants);
             let fought_and_left = timeout(Duration::from_secs(60), async {
-                tokio::join!(
-                    kill(
-                        &loader,
-                        subscribe,
-                        &counter_attacks,
-                        &frogzard,
-                        Fighter::fixed(Profile::generic()),
-                        TICK,
-                        &[],
-                    ),
-                    async {
-                        sleep(TICK * 2 + TICK / 2).await;
-                        let begun = loader.total_calls();
-                        let left = if joining {
-                            player::join(&loader, &subscribe, "yulgar", Rooms::Public, None, None)
-                                .await
-                        } else {
-                            exit(&loader, &subscribe).await
-                        };
-                        (begun, left)
-                    },
-                )
+                tokio::join!(slay(&loader, &events, &counter_attacks, &frogzard), async {
+                    sleep(TICK * 2 + TICK / 2).await;
+                    let begun = loader.total_calls();
+                    let left = if joining {
+                        player::join(&loader, &subscribe, "yulgar", Rooms::Public, None, None).await
+                    } else {
+                        exit(&loader, &subscribe).await
+                    };
+                    (begun, left)
+                })
             });
             let (killed, (begun, left)) = fought_and_left.await.expect("the kill and the move end");
             assert_eq!(killed, Ok(false), "joining {joining}");
@@ -2997,16 +2797,7 @@ mod tests {
             },
             async {
                 sleep(TICK).await;
-                kill(
-                    &loader,
-                    |wants| events.subscribe(wants),
-                    &counter_attacks,
-                    &frogzard,
-                    Fighter::fixed(Profile::generic()),
-                    TICK,
-                    &[],
-                )
-                .await
+                slay(&loader, &events, &counter_attacks, &frogzard).await
             },
         );
         assert_eq!(left, Ok(true));
@@ -3109,11 +2900,7 @@ mod tests {
     async fn farming_waits_out_a_move_made_by_another_task() {
         let (loader, fight, events) = fighting(Fight {
             cell: "r2",
-            monsters: vec![Monster {
-                id: 2.0,
-                name: "Frogzard",
-                hp: 3,
-            }],
+            monsters: vec![live_frogzard(2.0, 3)],
             dropped_by: vec![2.0],
             temp: true,
             ..Fight::default()
@@ -3161,15 +2948,7 @@ mod tests {
             ..Fight::default()
         });
         let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
-        let kill = kill(
-            &loader,
-            |wants| events.subscribe(wants),
-            &counter_attacks,
-            &frogzard,
-            Fighter::fixed(Profile::generic()),
-            TICK,
-            &[],
-        );
+        let kill = slay(&loader, &events, &counter_attacks, &frogzard);
         pin!(kill);
         assert!(timeout(TICK / 2, &mut kill).await.is_err());
         let before = loader.total_calls();
@@ -3244,15 +3023,7 @@ mod tests {
             ..Fight::default()
         });
         let (counters, frogzard) = (CounterAttacks::default(), named("Frogzard"));
-        let kill = kill(
-            &loader,
-            |wants| events.subscribe(wants),
-            &counters,
-            &frogzard,
-            Fighter::fixed(Profile::generic()),
-            TICK,
-            &[],
-        );
+        let kill = slay(&loader, &events, &counters, &frogzard);
         pin!(kill);
         assert!(timeout(TICK / 2, &mut kill).await.is_err());
         assert_eq!(events.subscribers(), 1);
@@ -3274,11 +3045,7 @@ mod tests {
     async fn a_follow_move_ends_a_running_kill_and_the_next_kill_fights_where_it_led() {
         use tokio::sync::watch;
 
-        use crate::domain::{
-            auth::Logins,
-            follow::Follow,
-            roster::{PlayerPlace, PlayerPresence, Roster},
-        };
+        use crate::domain::{auth::Logins, follow::Follow, roster::Roster, testing::status};
 
         let (loader, fight, events) = fighting(Fight {
             map: "battleon",
@@ -3289,18 +3056,7 @@ mod tests {
         });
         let roster = Roster::default();
         let mut seat = roster.seat();
-        seat.publish(Some(PlayerPresence {
-            username: "Follower".into(),
-            place: Some(PlayerPlace {
-                server: "Twilly".into(),
-                map: "battleon".into(),
-                room: Some(1),
-                house: None,
-                cell: "r2".into(),
-                pad: "Spawn".into(),
-            }),
-            script: None,
-        }));
+        seat.publish(Some(status("Follower", "r2")));
         let (viewer, logins) = (seat.viewer(), Logins::default());
         let (_stop, mut stop) = watch::channel(false);
         let subscribe = |wants| events.subscribe(wants);
@@ -3308,17 +3064,7 @@ mod tests {
         let following = follow.next(&loader, &subscribe, &viewer, &logins, &mut stop);
         pin!(following);
         let (counter_attacks, anything) = (CounterAttacks::default(), named("*"));
-        let killing = || {
-            kill(
-                &loader,
-                subscribe,
-                &counter_attacks,
-                &anything,
-                Fighter::fixed(Profile::generic()),
-                TICK,
-                &[],
-            )
-        };
+        let killing = || slay(&loader, &events, &counter_attacks, &anything);
 
         let first = killing();
         pin!(first);
@@ -3330,7 +3076,7 @@ mod tests {
         assert!(!fight.borrow().attacked.is_empty());
 
         fight.borrow_mut().ally = "Enter";
-        events.publish(&json_packet(serde_json::json!({
+        events.publish(&json_packet(json!({
             "cmd": "uotls", "unm": "Ally", "o": { "strFrame": "Enter", "strPad": "Spawn" }
         })));
         let begun = loader.total_calls();

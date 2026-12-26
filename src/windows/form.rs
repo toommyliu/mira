@@ -1,13 +1,14 @@
 use gpui::{
-    Div, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
-    px,
+    Div, FontWeight, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     StyledExt as _, Theme, h_flex,
     theme::{DISABLED_OPACITY, Layout},
     v_flex,
 };
+
+use super::inputs_form::status_text;
 
 pub(super) const LABEL_WIDTH: Pixels = px(96.0);
 
@@ -18,6 +19,20 @@ pub(super) fn note(text: impl Into<SharedString>, enabled: bool, theme: &Theme) 
         .text_color(theme.muted_foreground)
         .when(!enabled, |note| note.opacity(DISABLED_OPACITY))
         .child(text.into())
+}
+
+pub(super) fn scroll_fade(theme: &Theme) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(theme.space(6.0))
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(theme.background, 0.0),
+            linear_color_stop(theme.background.opacity(0.0), 1.0),
+        ))
 }
 
 pub(super) fn muted(theme: &Theme, text: impl Into<SharedString>) -> impl IntoElement {
@@ -55,15 +70,11 @@ pub(super) fn section(
                 .gap(layout.space(2.5))
                 .when_some(status, |row, (text, color)| {
                     row.child(
-                        div()
-                            .id(title)
-                            .role(Role::Status)
-                            .aria_label(text.clone())
+                        status_text(title, text)
                             .min_w_0()
                             .truncate()
                             .text_caption(typography)
-                            .text_color(color)
-                            .child(text),
+                            .text_color(color),
                     )
                 })
                 .child(controls),

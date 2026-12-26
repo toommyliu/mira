@@ -1,0 +1,11 @@
+[
+  { "id": 1, "at": 1000, "level": "debug", "text": "Checking", "repeats": 2 },
+  {
+    "id": 2,
+    "at": 2000,
+    "level": "error",
+    "text": "Hunt failed",
+    "detail": "Timed out",
+    "run": true
+  }
+]

@@ -7,8 +7,7 @@ use std::{
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, Theme, Tone,
@@ -18,7 +17,11 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{PlayerView, form::note, redacted};
+use super::{
+    PlayerView,
+    form::{note, scroll_fade},
+    redacted,
+};
 use crate::{
     accounts::{
         AccountId,
@@ -334,6 +337,7 @@ impl CoreBotsPage {
     fn field(&self, field: &'static CoreBotField, cx: &mut Context<Self>) -> AnyElement {
         let enabled = match field.key {
             core_bots::ROOM => self.options.switch(core_bots::PRIVATE_ROOMS, true),
+            core_bots::MINIMAL_RENDERING => self.options.switch(core_bots::ANTI_LAG, true),
             _ => true,
         };
         match field.kind {
@@ -345,18 +349,13 @@ impl CoreBotsPage {
                     self.options.switch(field.key, default),
                 )
                 .hide_label()
+                .disabled(!enabled)
                 .on_toggle(move |on, _, cx| {
                     let _ = this.update(cx, |this, cx| {
                         this.edit(cx, |options| options.set_switch(field.key, on))
                     });
                 })
                 .into_any_element()
-            }
-            CoreBotFieldKind::Number(_) if field.key == core_bots::ROOM && redacted::on(cx) => {
-                div()
-                    .w(NARROW)
-                    .child(redacted::hidden_value(cx))
-                    .into_any_element()
             }
             CoreBotFieldKind::Number(_) => {
                 let input = self.input(field);
@@ -595,21 +594,7 @@ impl Render for CoreBotsPage {
                             .children(groups),
                     ),
             )
-            .when(scrolled, |pane| {
-                pane.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(layout.space(6.0))
-                        .bg(linear_gradient(
-                            180.0,
-                            linear_color_stop(theme.background, 0.0),
-                            linear_color_stop(theme.background.opacity(0.0), 1.0),
-                        )),
-                )
-            })
+            .when(scrolled, |pane| pane.child(scroll_fade(&theme)))
             .child(Scrollbar::new("core-bots-scrollbar", self.scroll.clone()).persistent())
             .into_any_element()
     }
@@ -698,6 +683,29 @@ mod tests {
         type_delay(&page, "850", &mut cx);
         assert!(!invalid(&mut cx));
         assert_eq!(fs::read_to_string(&file).unwrap(), "ActionDelayNr: 850\n");
+    }
+
+    #[gpui::test]
+    fn redact_keeps_the_configured_room_editable(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable as _;
+
+        let (file, page, mut cx) = page("core-bots-room", cx);
+        fs::write(&file, "PrivateRoomNr: 12345\n").unwrap();
+        cx.update(|_, cx| crate::settings::set_redact(true, cx));
+        cx.simulate_accessibility_activation();
+        open(&page, &mut cx);
+
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        assert!(tree.contains("12345"));
+        let room = page.read_with(&cx, |page, _| page.input(&core_bots::GENERAL[1]));
+        cx.update(|window, cx| window.focus(&room.focus_handle(cx), cx));
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("67890");
+        cx.run_until_parked();
+
+        assert_eq!(fs::read_to_string(&file).unwrap(), "PrivateRoomNr: 67890\n");
     }
 
     #[gpui::test]

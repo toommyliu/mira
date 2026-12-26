@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    packages::{self, Manifest, ManifestError, Origin},
+    packages::{self, Collection, Manifest, ManifestError, Origin},
     script_inputs::{self, Meta},
 };
 
@@ -142,31 +142,47 @@ pub(crate) fn scan_all(
     }
     installed.sort_by(|a, b| a.dir.cmp(&b.dir));
     library.importable = super::modules::importable_from(&installed);
-    if let Some((source, scripts)) = skua_package(skua.to_owned()) {
+    let mut installed: Vec<&str> = Vec::new();
+    for collection in packages::COLLECTIONS {
+        let Some((mut source, mut scripts)) = skua_package(collection, skua) else {
+            continue;
+        };
+        if let Some(needed) = collection.needs
+            && !installed.contains(&needed.name)
+        {
+            source.problem = Some(format!("Needs the {} package.", needed.name).into());
+            scripts = Ok(Vec::new());
+        }
+        installed.push(collection.name);
         library.add(source, scripts);
     }
     library
 }
 
-fn skua_package(root: PathBuf) -> Option<(ScriptSource, io::Result<Vec<CatalogEntry>>)> {
+fn skua_package(
+    collection: &Collection,
+    home: &Path,
+) -> Option<(ScriptSource, io::Result<Vec<CatalogEntry>>)> {
+    let root = home.join(collection.folder);
     let (receipt, problem) = match packages::Receipt::read(&root) {
         Ok(None) => return None,
         Ok(receipt) => (receipt, None),
         Err(problem) => (None, Some(problem.into())),
     };
     let origin = receipt.as_ref().map(packages::Receipt::origin);
-    let scripts = skua_entries(&root);
+    let scripts = skua_entries(collection, &root);
     let source = ScriptSource {
         root,
-        name: packages::SKUA_NAME.into(),
+        name: collection.name.into(),
         kind: SourceKind::Skua { origin },
         problem,
     };
     Some((source, scripts))
 }
 
-fn skua_entries(root: &Path) -> io::Result<Vec<CatalogEntry>> {
-    let mut entries: Vec<CatalogEntry> = packages::skua_listed(root)?
+fn skua_entries(collection: &Collection, root: &Path) -> io::Result<Vec<CatalogEntry>> {
+    let mut entries: Vec<CatalogEntry> = collection
+        .listed(root)?
         .into_iter()
         .filter_map(|listed| {
             let (folder, _) = listed.path.split_last()?;
@@ -225,11 +241,7 @@ fn package(
     };
     let installed = origin.is_some() || problem.is_some();
     let mut source = ScriptSource {
-        name: root
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
-            .into(),
+        name: file_name(&root).into(),
         root,
         kind: SourceKind::Package {
             version: None,
@@ -247,26 +259,13 @@ fn package(
         }
         Err(error) => return Some((source, Err(error), None)),
     };
-    let (manifest, entry) = match file.parsed {
-        Ok(manifest) => {
-            let entry = Installed {
-                dir: file_name(&source.root),
-                root: source.root.clone(),
-                name: manifest.name.clone(),
-                manifest: Ok(manifest.clone()),
-            };
-            (manifest, Some(entry))
-        }
+    let parsed = file.parsed.clone();
+    let entry = installed_from_file(source.root.clone(), file);
+    let manifest = match parsed {
+        Ok(manifest) => manifest,
         Err(ManifestError::NotAPackage) if !installed => return None,
         Err(error) => {
             source.problem = Some(error.to_string().into());
-            let entry = installed_from_file(
-                source.root.clone(),
-                ManifestFile {
-                    bytes: file.bytes,
-                    parsed: Err(error),
-                },
-            );
             return Some((source, Ok(Vec::new()), entry));
         }
     };
@@ -308,7 +307,7 @@ fn visit(root: &Path, dir: &Path, entries: &mut Vec<CatalogEntry>) -> io::Result
             continue;
         }
         let meta = if packages::is_skua_script(&path) {
-            if !fs::read_to_string(&path).is_ok_and(|text| text.contains("ScriptMain(")) {
+            if !fs::read_to_string(&path).is_ok_and(|text| text.contains(packages::SKUA_ENTRY)) {
                 continue;
             }
             Meta::default()
@@ -417,12 +416,12 @@ mod tests {
             ("packages/b/scripts/b.js", ""),
             ("packages/a/package.json", r#"{"name":"Second","mira":{}}"#),
             ("packages/a/scripts/a.js", ""),
-            ("skua/.mira-install.json", RECEIPT),
+            ("skua/Scripts/.mira-install.json", RECEIPT),
             (
-                "skua/scripts.json",
+                "skua/Scripts/scripts.json",
                 r#"[{"name":"Boost","path":"Free/Spin.cs"}]"#,
             ),
-            ("skua/Free/Spin.cs", ""),
+            ("skua/Scripts/Free/Spin.cs", ""),
         ] {
             crate::test_support::write(&root.join(file), text);
         }
@@ -459,7 +458,97 @@ mod tests {
             ]
         );
         assert_eq!(listed[1].path, root.join("scripts/nested/name.mjs"));
-        assert_eq!(listed[6].path, root.join("skua/Free/Spin.cs"));
+        assert_eq!(listed[6].path, root.join("skua/Scripts/Free/Spin.cs"));
+    }
+
+    #[test]
+    fn scripts_without_an_index_are_listed_from_their_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let main = "class Bot { void ScriptMain(IScriptInterface bot) {} }";
+        for (file, header, body) in [
+            ("skua/Scripts/.mira-install.json", RECEIPT, ""),
+            ("skua/Scripts/scripts.json", "[]", ""),
+            ("skua/UltrasLW/.mira-install.json", RECEIPT, ""),
+            ("skua/UltrasLW/README.md", "ScriptMain(", ""),
+            (
+                "skua/UltrasLW/CoreLoneWolf.cs",
+                "/*\nname: Core LoneWolf\n*/\n",
+                main,
+            ),
+            (
+                "skua/UltrasLW/Extras/Helper.cs",
+                "/*\nname: Helper\n*/\n",
+                "class Helper {}",
+            ),
+            (
+                "skua/UltrasLW/UltraDage_LW.cs",
+                "\u{feff}/*\r\nname: Ultra Dage LW\r\ndescription: Four players: one taunts.\r\ntags: ultra, Dage, null, DAGE\r\n*/\r\n",
+                main,
+            ),
+            (
+                "skua/UltrasLW/Extras/Unknown.cs",
+                "/*\nname: null\ndescription: null\ntags: null\n*/\n",
+                main,
+            ),
+            ("skua/UltrasLW/Extras/Bare.cs", "// name: Ignored\n", main),
+            ("skua/UltrasLW/.Hidden.cs", "", main),
+            ("skua/UltrasLW/.github/Template.cs", "", main),
+            ("added/Loose.cs", "/*\nname: Loose bot\n*/\n", main),
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("{header}{body}")).unwrap();
+        }
+        let scan = || {
+            scan_all(
+                &root.join("scripts"),
+                &[root.join("added")],
+                &root.join("packages"),
+                &root.join("skua"),
+            )
+        };
+        let library = scan();
+        let listed: Vec<_> = library
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.source.map(|index| &*library.sources[index].name),
+                    entry.folder.as_deref(),
+                    entry.name.as_str(),
+                    entry.description.as_deref(),
+                    entry.tags.join(","),
+                )
+            })
+            .collect();
+        let ultras = Some("UltrasLW");
+        let extras = Some("Extras");
+        assert_eq!(
+            listed,
+            [
+                (Some("added"), None, "Loose.cs", None, String::new()),
+                (
+                    ultras,
+                    None,
+                    "Ultra Dage LW",
+                    Some("Four players: one taunts."),
+                    "ultra,Dage".into()
+                ),
+                (ultras, extras, "Bare.cs", None, String::new()),
+                (ultras, extras, "Unknown.cs", None, String::new()),
+            ]
+        );
+        assert_eq!(library.sources[2].problem, None);
+
+        fs::remove_dir_all(root.join("skua/Scripts")).unwrap();
+        let library = scan();
+        assert_eq!(library.entries.len(), 1);
+        assert_eq!(&*library.sources[1].name, "UltrasLW");
+        assert_eq!(
+            library.sources[1].problem.as_deref(),
+            Some("Needs the Skua package.")
+        );
     }
 
     #[test]
@@ -499,7 +588,7 @@ mod tests {
         let missing = temp.join("unplugged");
         let authoring = temp.join("authoring");
         let packages = temp.join("packages");
-        let skua = temp.join("skua/Scripts");
+        let skua = temp.join("skua");
         assert_eq!(
             scan_all(&built_in, &[], &packages, &skua),
             ScriptLibrary::default()
@@ -652,7 +741,7 @@ mod tests {
                     "stripped",
                     Some("This isn't a Mira script package.")
                 ),
-                (skua.as_path(), "Skua", None),
+                (skua.join("Scripts").as_path(), "Skua", None),
             ]
         );
         for index in [3, 5, 7] {

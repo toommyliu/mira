@@ -109,7 +109,7 @@ function handler(module: RustModule, name: string, operations: string[]) {
 }
 
 type Output = { type: string; keys?: readonly string[] };
-type Resolve = (type: string, serializer?: string) => Output;
+type Resolve = (type: string) => Output;
 
 const records = new Set([
   "ArmyInfo",
@@ -175,8 +175,7 @@ function object(fields: string[], camel: boolean, resolve: Resolve, context: str
     const match = raw.match(/^([a-z][a-z0-9]*(?:_[a-z0-9]+)*):(.+)$/);
     if (!match?.[1] || !match[2]) throw new Error(`Unsupported reply field ${context}.${field}`);
     const [, name, type] = match;
-    const serializer = rule?.match(/^serialize_with="(\w+::\w+)"$/)?.[1];
-    const value = resolve(type, serializer);
+    const value = resolve(type);
     if (rule === "flatten") {
       if (value.type === "null") continue;
       if (!value.keys) throw new Error(`Unsupported flatten in ${context}.${field}`);
@@ -185,7 +184,7 @@ function object(fields: string[], camel: boolean, resolve: Resolve, context: str
       continue;
     }
     const rename = rule?.match(/^rename="([A-Za-z_]\w*)"$/)?.[1];
-    if (rule && !rename && !serializer && rule !== "default")
+    if (rule && !rename && rule !== "default")
       throw new Error(`Unsupported reply serde rule in ${context}.${field}`);
     const key =
       rename ?? (camel ? name.replace(/_(\w)/g, (_, c: string) => c.toUpperCase()) : name);
@@ -358,23 +357,7 @@ export class Replies {
     if (parameters.length !== args.length)
       throw new Error(`Missing reply type arguments for ${path}`);
     const params = new Map(parameters.map((key, i) => [key, args[i]!]));
-    const resolve: Resolve = (type, serializer) => {
-      if (
-        serializer &&
-        !(
-          path === "domain::world::Monster" &&
-          ["MonMapId", "MonsterId"].includes(type) &&
-          serializer === `${type}::serialize_number` &&
-          owner
-            .implementation(type)
-            .includes(
-              "fn serialize_number<S:Serializer>(&self,serializer:S)->Result<S::Ok,S::Error>{serializer.serialize_f64(f64::from(self.0))}",
-            )
-        )
-      )
-        throw new Error(`Unsupported reply serializer ${serializer} in ${path}`);
-      return this.resolve(owner, type, path, params);
-    };
+    const resolve: Resolve = (type) => this.resolve(owner, type, path, params);
     for (const rule of rules) {
       if (
         !/^(?:default|deny_unknown_fields|transparent|untagged|tag="\w+"|rename_all="(?:camelCase|lowercase|kebab-case)"|rename_all_fields="camelCase"|(?:from|try_from|into)="\w+")$/.test(

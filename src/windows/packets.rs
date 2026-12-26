@@ -7,7 +7,7 @@ use std::{
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle,
     Focusable as _, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px, relative, size,
 };
 use mira_ui::{
@@ -28,6 +28,7 @@ use super::{
     Client,
     client::CloseSession,
     clock, file_panel,
+    inputs_form::status_text,
     notices::Notices,
     packet_lines::{LinesState, PacketLines, Pick, Row},
     packet_log::{Filter, Line, Packet, PacketLog, Visible},
@@ -1158,16 +1159,12 @@ impl Packets {
                 status,
                 |slot, (status, color)| {
                     slot.child(
-                        div()
-                            .id("queue-status")
-                            .role(Role::Status)
-                            .aria_label(status.clone())
+                        status_text("queue-status", status)
                             .min_w_0()
                             .truncate()
                             .text_caption(theme.typography)
                             .font_features(tabular())
-                            .text_color(color)
-                            .child(status),
+                            .text_color(color),
                     )
                 },
             ))
@@ -1365,16 +1362,12 @@ fn composer(
                 .gap(layout.space(2.0))
                 .child(target.small())
                 .child(
-                    div()
-                        .id("packet-status")
-                        .role(Role::Status)
-                        .aria_label(note.clone())
+                    status_text("packet-status", note)
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_caption(theme.typography)
-                        .text_color(color)
-                        .child(note),
+                        .text_color(color),
                 )
                 .child(actions.flex_none()),
         )
@@ -1557,6 +1550,7 @@ impl Render for Packets {
             .id("packets")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &CloseSession, window, _| window.remove_window()))
+            .on_action(cx.listener(Self::toggle_tab_menu))
             .when(automation.is_some() && self.log.is_some(), |root| {
                 root.on_action(Find::route(move |cx| {
                     this.update(cx, |this, cx| {
@@ -1811,30 +1805,8 @@ mod tests {
                 })
             };
             let interact = |cx: &mut gpui::HeadlessAppContext, window: gpui::AnyWindowHandle| {
-                let Some((x, y)) = click else {
-                    return;
-                };
-                let position = gpui::point(px(x), px(y));
-                for event in [
-                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                        position,
-                        button: gpui::MouseButton::Left,
-                        click_count: 1,
-                        first_mouse: false,
-                        modifiers: Default::default(),
-                    }),
-                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                        position,
-                        button: gpui::MouseButton::Left,
-                        click_count: 1,
-                        modifiers: Default::default(),
-                    }),
-                ] {
-                    cx.update_window(window, |_, window, cx| {
-                        window.dispatch_event(event, cx);
-                    })
-                    .unwrap();
-                    cx.run_until_parked();
+                if let Some((x, y)) = click {
+                    mira_ui::click(cx, window, gpui::MouseButton::Left, x, y);
                 }
             };
             for written in mira_ui::snapshot_with(name, size(px(w), px(h)), build, interact) {
