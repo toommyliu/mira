@@ -506,16 +506,15 @@ impl Invite {
 }
 
 pub(crate) fn invite(cx: &App) -> Option<Invite> {
-    let origin: SharedString = match &cx.try_global::<RemoteService>()?.running.as_ref()?.reach {
-        Reach::Connected(origin) => origin.clone(),
-        Reach::Off | Reach::Checking | Reach::Failed(_) => LOOPBACK.into(),
-    };
-    invite_on(origin, cx)
-}
-
-pub(crate) fn invite_here(cx: &App) -> Option<Invite> {
     cx.try_global::<RemoteService>()?.running.as_ref()?;
     invite_on(LOOPBACK.into(), cx)
+}
+
+pub(crate) fn invite_over_tailscale(cx: &App) -> Option<Invite> {
+    match reach(cx)? {
+        Reach::Connected(origin) => invite_on(origin, cx),
+        Reach::Off | Reach::Checking | Reach::Failed(_) => None,
+    }
 }
 
 fn invite_on(origin: SharedString, cx: &App) -> Option<Invite> {
@@ -738,7 +737,7 @@ mod tests {
         let connected = || Reach::Connected(origin.into());
         cx.update(|cx| fake(&folder, &[], Some(connected()), None, cx));
 
-        let link = cx.update(|cx| invite(cx)).unwrap();
+        let link = cx.update(|cx| invite_over_tailscale(cx)).unwrap();
         assert!(cx.update(|cx| waiting(&link, cx)));
         cx.update(|cx| fail(Problem::Stopped(String::new()), cx));
         reach(connected(), cx);

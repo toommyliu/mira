@@ -73,8 +73,8 @@ function PasteLink(props: { onLink: (link: string) => void }) {
   return (
     <>
       <p>
-        In Mira on your Mac, open Settings → Remote access, press Pair… and Copy link, then paste
-        the link here.
+        In Mira on your Mac, open Settings → Remote access, press Pair and copy the link, then paste
+        it here.
       </p>
       <input
         class="input"
@@ -97,7 +97,10 @@ function Unpaired(props: { notice: string | null; onLink: (link: string) => void
     <PasteLink onLink={props.onLink} />
   ) : (
     <p>
-      In Mira on your Mac, open Settings → Remote access, press Pair… and open the link it shows.
+      In Mira on your Mac, open Settings → Remote access, press Pair
+      {location.hostname === "127.0.0.1"
+        ? " and open the link for this Mac."
+        : ", choose On another device, and open the link it shows."}
     </p>
   );
   return (
