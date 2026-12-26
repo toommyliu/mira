@@ -124,6 +124,24 @@ class PackageAppTest(unittest.TestCase):
         subprocess.run(["scripts/build-skua", local], env=self.env, check=True)
         self.assertTrue(link.samefile(local))
 
+    def test_release_build_restores_a_pruned_target_without_replacing_the_link(self):
+        target = Path("target")
+        target.rename("fixtures")
+        cache = Path("cache/build")
+        target.symlink_to(cache)
+        self.command("bin/curl", f'cp "fixtures/{self.runtime}" "$6"')
+        self.command("bin/cargo", '''
+            case "$1" in
+                build) cp -R fixtures/release target/ ;;
+                pkgid) echo "mira@$CARGO_PKG_VERSION" ;;
+            esac
+        ''')
+
+        subprocess.run(["scripts/build-app", "--release"], env=self.env, check=True)
+        self.assertEqual(target.readlink(), cache)
+        self.assertEqual((cache / self.runtime).read_bytes(), b"private runtime")
+        self.assertTrue((cache / "Mira.app/Contents/MacOS/mira").is_file())
+
     def test_packages_embed_a_fresh_runner_for_both_channels(self):
         subprocess.run(["scripts/build-skua"], env=self.env, check=True)
         Path("THIRD_PARTY_LICENSES.md").write_text("cached\n")

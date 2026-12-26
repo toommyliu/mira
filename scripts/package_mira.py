@@ -69,7 +69,8 @@ def capture(command, **options):
 def workspace(output):
     global interruptible
     interruptible = False
-    output.mkdir(parents=True, exist_ok=True)
+    # Cargo cache managers can prune the directory behind the target symlink.
+    output.resolve().mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output, prefix=".build-") as directory:
         try:
             allow_interrupts()
