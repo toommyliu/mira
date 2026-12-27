@@ -610,11 +610,13 @@ fn processes_with_different_temp_folders_share_the_creation_lock() {
     let folder = tempfile::tempdir().unwrap();
     let parent = folder.path();
     let lock = mutation::creation_lock(parent).unwrap();
+    assert_eq!(lock.metadata().unwrap().mode() & 0o077, 0);
     lock.lock().unwrap();
     let child = Command::new(env::current_exe().unwrap())
         .args(["--exact", thread::current().name().unwrap()])
         .env(PARENT, parent)
         .env("TMPDIR", parent)
+        .env("HOME", parent)
         .status()
         .unwrap();
     assert!(child.success());
