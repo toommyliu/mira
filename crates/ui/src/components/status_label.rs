@@ -89,6 +89,7 @@ impl RenderOnce for StatusLabel {
                     Some(card) => card
                         .child(
                             label
+                                .id("details")
                                 .border_b_1()
                                 .border_dashed()
                                 .border_color(text.opacity(0.5))

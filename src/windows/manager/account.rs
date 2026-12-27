@@ -316,6 +316,7 @@ fn script_name(theme: &Theme, name: SharedString, path: &std::path::Path) -> Pop
         .font_weight(FontWeight::NORMAL)
         .child(
             div()
+                .id("name")
                 .min_w_0()
                 .truncate()
                 .border_b_1()
