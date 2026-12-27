@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
+    pin::pin,
     rc::Rc,
 };
 
@@ -439,11 +440,22 @@ async fn settle(
         let done = match action {
             DropAction::Accept => {
                 let (mut changes, mut quest_changes) = (live.clone(), live_quests.clone());
-                tokio::select! {
-                    biased;
-                    _ = changes.changed() => return Ok(DropCheck::Done),
-                    _ = quest_changes.changed() => return Ok(DropCheck::Done),
-                    done = drops::accept(loader, &listener.subscribe, &query) => done?,
+                let awaiting_reply = Cell::new(false);
+                let subscribe = |wants| {
+                    awaiting_reply.set(true);
+                    (listener.subscribe)(wants)
+                };
+                let mut pickup = pin!(drops::accept(loader, subscribe, &query));
+                loop {
+                    let changed = tokio::select! {
+                        biased;
+                        changed = changes.changed() => changed,
+                        changed = quest_changes.changed() => changed,
+                        done = &mut pickup => break done?,
+                    };
+                    if changed.is_err() || !awaiting_reply.get() || !live.borrow().config.enabled {
+                        return Ok(DropCheck::Done);
+                    }
                 }
             }
             DropAction::Reject => drops::reject(loader, &query)?,
@@ -512,6 +524,7 @@ pub(crate) async fn newly_taken(
 mod tests {
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
+    use mira_protocol::packet::inventory::REPLY_TIMEOUT;
     use serde_json::json;
     use tokio::time::sleep;
 
@@ -862,6 +875,56 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
+    async fn restoring_drop_rules_keeps_the_pending_pickup_until_its_reply() {
+        let (list, events, rules, _quests) = start(vec![GEM, CAPE]);
+        list.borrow_mut().delay_pickup = true;
+        rules.send_modify(|state| state.config.reject_others = true);
+        register(&rules, "Gem");
+        let saved = rules.borrow().clone();
+        register(&rules, "Cape");
+        settle().await;
+        assert_eq!(events.loader.count("drops.accept"), 1);
+
+        rules.send_replace(saved);
+        settle().await;
+        assert_eq!(events.loader.count("drops.accept"), 1);
+
+        list.borrow_mut().waiting.retain(|drop| drop.id != GEM.id);
+        list.borrow_mut().delay_pickup = false;
+        events.reply(&GEM, true);
+        settle().await;
+        assert_eq!(events.loader.count("drops.accept"), 1);
+        assert_eq!(list.borrow().rejected, ["Cape"]);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_quest_edit_does_not_restart_the_pickup_deadline_or_mask_disconnects() {
+        for disconnect in [false, true] {
+            let (list, events, rules, quests) = start(vec![GEM]);
+            list.borrow_mut().delay_pickup = true;
+            register(&rules, "Gem");
+            sleep(REPLY_TIMEOUT / 2).await;
+            assert_eq!(events.loader.count("drops.accept"), 1);
+
+            accept_rewards(&quests);
+            settle().await;
+            assert_eq!(events.loader.count("drops.accept"), 1);
+            assert!(list.borrow().quest_items.is_empty());
+
+            list.borrow_mut().waiting.clear();
+            if disconnect {
+                events.publish(&Event::Connection {
+                    status: "OnConnectionLost".into(),
+                });
+            } else {
+                sleep(REPLY_TIMEOUT / 2).await;
+            }
+            settle().await;
+            assert_eq!(list.borrow().quest_items, ["Prize"]);
+        }
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_late_failure_after_cancellation_retries_on_the_next_drop() {
         let (list, events, rules, _quests) = start(vec![GEM]);
         list.borrow_mut().delay_pickup = true;
@@ -869,7 +932,10 @@ mod tests {
         settle().await;
         assert_eq!(events.loader.count("drops.accept"), 1);
         list.borrow_mut().waiting.clear();
-        register(&rules, "Cape");
+        rules.send_modify(|state| state.config.enabled = false);
+        settle().await;
+        assert_eq!(events.source.subscribers(), 0);
+        rules.send_modify(|state| state.config.enabled = true);
         settle().await;
         assert_eq!(events.loader.count("drops.getItems"), 2);
         list.borrow_mut().delay_pickup = false;
