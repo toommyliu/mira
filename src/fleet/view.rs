@@ -335,7 +335,7 @@ mod tests {
         cx.update(|cx| {
             std::fs::write(
                 dir.path().join("accounts.json"),
-                r#"{"accounts":[{"username":"main","name":"Main","password":"private"}]}"#,
+                r#"{"version":2,"setups":[],"accounts":[{"username":"main","name":"Main","password":"private"}]}"#,
             )
             .unwrap();
             AccountsStore::reload(cx);

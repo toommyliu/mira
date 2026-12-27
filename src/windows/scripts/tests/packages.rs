@@ -191,7 +191,7 @@ fn installing_a_package_selects_its_first_script_in_the_library(cx: &mut gpui::T
 fn dotnet_retry_resumes_automatic_skua_options(cx: &mut gpui::TestAppContext) {
     use crate::{packages::dotnet::RuntimeState, windows::dotnet::test_runtime};
     let progress = cx.update(|cx| test_runtime(RuntimeState::Failed("Offline".into()), cx));
-    let (temp, _, scripts, cx) = skua_fixture(cx, "{}");
+    let (temp, _, scripts, cx) = skua_fixture(cx, false);
     assert!(enabled("Try again", cx));
     tab_to(&scripts, "Try again", cx);
     press(cx, "enter");

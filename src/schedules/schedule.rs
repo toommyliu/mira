@@ -11,12 +11,21 @@ use serde::{
 
 use crate::accounts::setups::SetupId;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Schedule {
     pub(super) trigger: ScheduleTrigger,
     pub(super) through: DateTime<Utc>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) last: Option<ScheduleOutcome>,
+}
+
+fn readable<'de, D: Deserializer<'de>>(saved: D) -> Result<Option<ScheduleOutcome>, D::Error> {
+    Ok(ScheduleOutcome::deserialize(serde_json::Value::deserialize(saved)?).ok())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -135,7 +144,7 @@ impl ScheduleTrigger {
         }
     }
 
-    pub(super) fn on(self, day: NaiveDate, local: &impl TimeZone) -> Option<DateTime<Utc>> {
+    fn on(self, day: NaiveDate, local: &impl TimeZone) -> Option<DateTime<Utc>> {
         if !self.days.0.contains(day.weekday()) {
             return None;
         }
@@ -143,7 +152,7 @@ impl ScheduleTrigger {
     }
 
     // A local date can differ from UTC by one day.
-    pub(super) fn latest(self, now: DateTime<Utc>, local: &impl TimeZone) -> Option<DateTime<Utc>> {
+    fn latest(self, now: DateTime<Utc>, local: &impl TimeZone) -> Option<DateTime<Utc>> {
         let day = now.date_naive();
         iter::successors(Some(day.succ_opt().unwrap_or(day)), NaiveDate::pred_opt)
             .filter_map(|day| self.on(day, local))

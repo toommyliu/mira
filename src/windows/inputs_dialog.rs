@@ -162,7 +162,7 @@ impl InputsDialog {
     fn field_row(&self, field: usize, cx: &gpui::App) -> usize {
         let recovery = cx
             .global::<script_inputs::ScriptInputStore>()
-            .recovery_path()
+            .open_error()
             .is_some();
         usize::from(recovery) + self.form.read(cx).item_of(field, cx)
     }
@@ -366,7 +366,7 @@ mod tests {
         let script = folder.join("hunt.ts");
         fs::write(&script, source).unwrap();
         cx.update(mira_ui::init);
-        let inputs = folder.join("inputs.json");
+        let inputs = folder.join("inputs");
         let window = cx.open_window(gpui::size(px(960.0), px(588.0)), |window, cx| {
             script_inputs::init(inputs, cx);
             window.activate_window();
@@ -542,7 +542,7 @@ mod tests {
     #[gpui::test]
     fn recovery_banner_does_not_hide_the_focused_field(cx: &mut TestAppContext) {
         let folder = scratch("reveal-recovery");
-        fs::write(folder.join("inputs.json"), "{").unwrap();
+        fs::write(folder.join("inputs"), "{").unwrap();
         let switches = (0..12)
             .map(|i| format!("s{i}: {{type: 'boolean', label: 'Option {i}', default: true}},"))
             .collect::<String>();
@@ -591,9 +591,11 @@ mod tests {
         };"#;
         let script = folder.join("hunt.ts");
         fs::write(&script, source).unwrap();
-        let key = fs::canonicalize(&script).unwrap();
-        let saved = json!({ key.to_str().unwrap(): { "loot": "yes", "buy": ["Axe"] } });
-        fs::write(folder.join("inputs.json"), saved.to_string()).unwrap();
+        script_inputs::write_inputs(
+            &folder.join("inputs"),
+            &script,
+            json!({"loot": "yes", "buy": ["Axe"]}),
+        );
         let (cx, host, script) = host(cx, &folder, source, Purpose::Edit);
         let focused_field = |field: usize, cx: &mut VisualTestContext| {
             let handle = form(&host, cx)
@@ -656,7 +658,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let folder = scratch("reveal-shift");
-        fs::write(folder.join("inputs.json"), "{}").unwrap();
         let numbers = |prefix: &str| {
             (0..12)
                 .map(|index| {
@@ -706,12 +707,12 @@ mod tests {
                 dialog.reveal = Some(12);
             })
         });
-        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(folder.join("inputs"), fs::Permissions::from_mode(0o555)).unwrap();
         cx.update(|_, cx| {
             script_inputs::save(&folder.join("other.ts"), values(json!({ "kills": 1 })), cx)
         });
         cx.run_until_parked();
-        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(folder.join("inputs"), fs::Permissions::from_mode(0o755)).unwrap();
         settle(cx);
 
         let (viewport, last, offset) = laid_out(13, cx);
@@ -776,7 +777,6 @@ mod tests {
     #[gpui::test]
     fn escape_closes_and_keeps_what_was_saved(cx: &mut TestAppContext) {
         let folder = scratch("escape");
-        fs::write(folder.join("inputs.json"), "{}").unwrap();
         let (cx, host, script) = host(cx, &folder, HUNT, Purpose::Edit);
         assert!(
             focused(&text(&host, 1, cx), cx),
@@ -809,11 +809,11 @@ mod tests {
 
         let folder = scratch("unwritable");
         let (cx, host, script) = host(cx, &folder, HUNT, Purpose::Start);
-        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(folder.join("inputs"), fs::Permissions::from_mode(0o555)).unwrap();
         text(&host, 1, cx).update(cx, |input, cx| input.set_text("Frogzard", cx));
         cx.run_until_parked();
         press(cx, "enter");
-        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(folder.join("inputs"), fs::Permissions::from_mode(0o755)).unwrap();
 
         assert_eq!(state(&host, cx), (false, vec!["start", "closed"]));
         assert_eq!(
@@ -832,7 +832,10 @@ mod tests {
     #[gpui::test]
     fn start_waits_for_unreadable_inputs_to_start_fresh(cx: &mut TestAppContext) {
         let folder = scratch("unreadable");
-        fs::write(folder.join("inputs.json"), "{ \"oops\": ").unwrap();
+        let script = folder.join("hunt.ts");
+        fs::write(&script, "").unwrap();
+        let file = script_inputs::write_inputs(&folder.join("inputs"), &script, json!({}));
+        fs::write(file, "{").unwrap();
         let (cx, host, script) = host(
             cx,
             &folder,
@@ -868,9 +871,10 @@ mod tests {
         let script = folder.join("hunt.ts");
         fs::write(&script, source).unwrap();
         if let Some(saved) = saved {
-            fs::write(folder.join("inputs.json"), saved).unwrap();
+            let file = script_inputs::write_inputs(&folder.join("inputs"), &script, json!({}));
+            fs::write(file, saved).unwrap();
         }
-        let inputs = folder.join("inputs.json");
+        let inputs = folder.join("inputs");
         mira_ui::snapshot(
             &format!("script-inputs-{name}"),
             gpui::size(px(width), px(height)),
@@ -922,33 +926,24 @@ mod tests {
             let folder = scratch(name);
             let script = folder.join("hunt.ts");
             fs::write(&script, HUNT).unwrap();
-            let legacy = folder.join("inputs.json");
+            let inputs = folder.join("inputs");
             match name {
-                "retry" => fs::create_dir(&legacy).unwrap(),
-                "unsupported" => fs::write(&legacy, r#"{"version":2}"#).unwrap(),
+                "retry" => fs::write(&inputs, "blocked").unwrap(),
+                "unsupported" => {
+                    let file = script_inputs::write_inputs(&inputs, &script, json!({}));
+                    fs::write(file, r#"{"version":2}"#).unwrap();
+                }
                 _ => {
-                    let write = |count| {
-                        fs::write(
-                            &legacy,
-                            json!({(script.display().to_string()):{"kills":count}}).to_string(),
-                        )
-                        .unwrap()
-                    };
-                    write(7);
-                    let inputs = legacy.with_extension("d");
-                    drop(script_inputs::ScriptInputStore::open(
-                        legacy.clone(),
-                        inputs.clone(),
-                    ));
-                    fs::remove_dir_all(inputs).unwrap();
-                    write(9);
+                    let file = script_inputs::write_inputs(&inputs, &script, json!({"kills":7}));
+                    fs::rename(&file, file.with_extension("conflict-example.json")).unwrap();
+                    script_inputs::write_inputs(&inputs, &script, json!({"kills":9}));
                 }
             }
             mira_ui::snapshot(
                 &format!("script-inputs-{name}"),
                 gpui::size(px(920.), px(566.)),
                 move |window, cx| {
-                    script_inputs::init(legacy.clone(), cx);
+                    script_inputs::init(inputs.clone(), cx);
                     let script = script.clone();
                     cx.new(|cx| {
                         shown(
@@ -966,23 +961,15 @@ mod tests {
         }
     }
 
-    fn other_copy_saves(legacy: &Path, script: &Path) {
-        fs::write(
-            legacy,
-            json!({(script.display().to_string()): {"monster": "Slime"}}).to_string(),
-        )
-        .unwrap();
-        drop(script_inputs::ScriptInputStore::open(
-            legacy.to_owned(),
-            legacy.with_extension("d"),
-        ));
+    fn other_copy_saves(inputs: &Path, script: &Path) {
+        script_inputs::write_inputs(inputs, script, json!({"monster":"Slime"}));
     }
 
     #[gpui::test]
     fn reload_replaces_the_visible_draft(cx: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
         let (cx, host, script) = host(cx, folder.path(), HUNT, Purpose::Edit);
-        other_copy_saves(&folder.path().join("inputs.json"), &script);
+        other_copy_saves(&folder.path().join("inputs"), &script);
         let monster = text(&host, 1, cx);
         monster.update(cx, |input, cx| input.set_text("Frogzard", cx));
         cx.run_until_parked();
@@ -1010,9 +997,9 @@ mod tests {
             "script-inputs-reload",
             gpui::size(px(920.), px(566.)),
             |window, cx| {
-                let legacy = folder.path().join(format!("{}.json", uuid::Uuid::new_v4()));
-                script_inputs::init(legacy.clone(), cx);
-                other_copy_saves(&legacy, &script);
+                let inputs = folder.path().join(uuid::Uuid::new_v4().to_string());
+                script_inputs::init(inputs.clone(), cx);
+                other_copy_saves(&inputs, &script);
                 script_inputs::edit(&script, cx, |i| {
                     i.create(
                         "Daily hunt with a long name",
@@ -1040,9 +1027,9 @@ mod tests {
         let folder = scratch("unsaved");
         let script = folder.join("hunt.ts");
         fs::write(&script, HUNT).unwrap();
-        fs::create_dir(folder.join("inputs.d")).unwrap();
-        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o555)).unwrap();
-        let inputs = folder.join("inputs.json");
+        fs::create_dir(folder.join("inputs")).unwrap();
+        fs::set_permissions(folder.join("inputs"), fs::Permissions::from_mode(0o555)).unwrap();
+        let inputs = folder.join("inputs");
         mira_ui::snapshot(
             "script-inputs-unsaved",
             gpui::size(px(960.0), px(588.0)),
@@ -1063,7 +1050,7 @@ mod tests {
                 })
             },
         );
-        fs::set_permissions(folder.join("inputs.d"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(folder.join("inputs"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1083,7 +1070,7 @@ mod tests {
             ),
         ] {
             mira_ui::snapshot(name, gpui::size(px(920.0), px(566.0)), |window, cx| {
-                script_inputs::init(folder.join("inputs.json"), cx);
+                script_inputs::init(folder.join("inputs"), cx);
                 let inspected = inspector::skua_read(Ok(options.clone()));
                 cx.new(|cx| {
                     shown(
@@ -1136,7 +1123,7 @@ mod tests {
             960.0,
             588.0,
             HUNT,
-            Some("{}"),
+            None,
             Purpose::Edit,
             true,
         );

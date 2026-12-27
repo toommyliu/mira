@@ -796,12 +796,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_scripts_trigger_setup_without_modifying_their_receipt() {
+    async fn startup_detects_installed_scripts_without_modifying_their_receipt() {
         let home = tempfile::tempdir().unwrap();
         let scripts = home.path().join("Scripts");
         fs::create_dir(&scripts).unwrap();
         let receipt = scripts.join(".mira-install.json");
-        fs::write(&receipt, "legacy record").unwrap();
+        let record = crate::packages::store::tests::receipt(Default::default());
+        let original = serde_json::to_vec(&record).unwrap();
+        fs::write(&receipt, &original).unwrap();
         let api = Fake::start();
         let data = archive(&PIN.version);
         let runtime = DotnetProgress::from_source(
@@ -826,7 +828,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(runtime.executable.exists());
-        assert_eq!(fs::read_to_string(&receipt).unwrap(), "legacy record");
+        assert_eq!(fs::read(&receipt).unwrap(), original);
         assert_eq!(api.requests().len(), 1);
     }
 

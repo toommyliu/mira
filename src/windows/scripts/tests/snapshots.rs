@@ -559,7 +559,7 @@ fn snapshot_empty_library_input_recovery() {
         "scripts-empty-damaged-inputs",
         (MIN_WIDTH, MIN_HEIGHT),
         "Alt 1",
-        &[("inputs.json", "{")],
+        &[("inputs", "{")],
         |_| {},
     );
 }
@@ -595,7 +595,7 @@ fn snapshot_skua_input_recovery() {
         },
     );
     let mut files = SKUA.to_vec();
-    files.push(("inputs.json", "{"));
+    files.push(("inputs", "{"));
     for (name, size) in [
         ("scripts-skua-store", (MIN_WIDTH, MIN_HEIGHT)),
         ("scripts-skua-store-full", (WIDTH, HEIGHT)),

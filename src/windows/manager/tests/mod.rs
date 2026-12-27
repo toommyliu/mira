@@ -322,7 +322,7 @@ fn write_accounts(dir: &std::path::Path, scripts: &std::path::Path) {
         .collect();
     std::fs::write(
         dir.join("accounts.json"),
-        serde_json::json!({ "accounts": accounts }).to_string(),
+        serde_json::json!({ "version": 2, "accounts": accounts, "setups": [] }).to_string(),
     )
     .unwrap();
     let daily = Setup::new(
@@ -375,7 +375,7 @@ fn open_manager<'a>(
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), cx);
-        crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+        crate::script_inputs::init(dir.join("inputs"), cx);
         let executor = cx.background_executor().clone();
         let since = executor.now();
         crate::accounts::install_from(&dir, cx);
@@ -848,7 +848,7 @@ fn open_with_schedules(
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), cx);
-        crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+        crate::script_inputs::init(dir.join("inputs"), cx);
         client::init(
             dir.clone(),
             HeaderValue::from_static("test"),

@@ -580,7 +580,7 @@ mod tests {
 export default function* () {}"#,
         )
         .unwrap();
-        cx.update(|cx| script_inputs::init(scripts.with_file_name("inputs.json"), cx));
+        cx.update(|cx| script_inputs::init(scripts.with_file_name("inputs"), cx));
         let listing = listed(&request(cx));
         let id = listing[0]["id"].as_str().unwrap();
         assert_eq!(listing[0]["presets"], json!([]));
@@ -675,7 +675,7 @@ esac
         let hunt = scripts.join("Hunt.cs");
         let saved = json!({"Count": 4}).as_object().unwrap().clone();
         cx.update(|cx| {
-            script_inputs::init(root.join("inputs.json"), cx);
+            script_inputs::init(root.join("inputs"), cx);
             script_inputs::save(&hunt, saved, cx);
         });
         let rows = listed(&request(cx));

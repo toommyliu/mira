@@ -19,7 +19,6 @@ mod loader_grabber;
 mod log_page;
 mod manager;
 mod menu;
-pub(crate) mod migrations;
 mod notices;
 mod package_dialogs;
 mod packet_lines;
@@ -38,6 +37,7 @@ pub(crate) mod settings;
 pub(crate) mod shortcuts;
 mod shown_tab;
 mod single_window;
+pub(crate) mod startup;
 mod stats;
 mod text_input;
 mod tools;
@@ -105,10 +105,11 @@ use ruffle_core::backend::ui::MouseCursor;
 pub(crate) use client::driver;
 use client::{
     Client, CloseSession, MoveToNewWindow, ToggleGrid, ToggleSidebar, bar_title, drag_area,
-    open_launch_window, window_bar,
+    window_bar,
 };
 pub(crate) use client::{
-    OpenClient, bind_keys, open_initial_window, register as register_client, show as show_client,
+    OpenClient, bind_keys, open_initial_window, open_launch_window, register as register_client,
+    show as show_client,
 };
 use display::Display;
 #[cfg(test)]

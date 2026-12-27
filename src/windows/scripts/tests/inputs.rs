@@ -45,24 +45,8 @@ fn each_source_keeps_its_own_inspector_scroll() {
     );
 }
 
-fn damage_inputs(temp: &Path, script: &Path) -> PathBuf {
-    let legacy = temp.join("inputs.json");
-    fs::write(
-        &legacy,
-        serde_json::json!({(script.to_str().unwrap()): {"Count": 42}}).to_string(),
-    )
-    .unwrap();
-    let folder = temp.join("inputs.d");
-    drop(script_inputs::ScriptInputStore::open(
-        legacy,
-        folder.clone(),
-    ));
-    let file = fs::read_dir(folder)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+pub(super) fn damage_inputs(temp: &Path, script: &Path) -> PathBuf {
+    let file = script_inputs::write_inputs(&temp.join("inputs"), script, serde_json::json!({}));
     fs::write(&file, "{").unwrap();
     file
 }
@@ -148,7 +132,7 @@ fn skua_reactivation_cannot_launch_queue_or_save_a_retargeted_form(cx: &mut gpui
 
 #[gpui::test]
 fn preset_names_stop_at_32_characters(cx: &mut gpui::TestAppContext) {
-    let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+    let (temp, path, scripts, cx) = skua_fixture(cx, false);
     insert_options(&scripts, &path, count_options(&path), cx);
     tab_to(&scripts, "Save as preset", cx);
     press(cx, "enter");
@@ -193,7 +177,7 @@ fn skua_retargeting_while_naming_a_preset_does_not_save_it(cx: &mut gpui::TestAp
 
 #[gpui::test]
 fn unreadable_skua_inputs_can_be_recovered_before_loading_options(cx: &mut gpui::TestAppContext) {
-    let (temp, path, scripts, cx) = skua_fixture(cx, "{");
+    let (temp, path, scripts, cx) = skua_fixture(cx, true);
     assert!(
         tree(cx)
             .to_string()
@@ -225,7 +209,7 @@ fn skua_drafts_survive_store_recovery_unless_newer_values_are_saved(cx: &mut gpu
         let path = dir.join("scripts/daily.cs");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "// ScriptMain(").unwrap();
-        fs::write(dir.join("inputs.json"), "{").unwrap();
+        damage_inputs(&dir, &path);
         let (scripts, cx) = open_skua(&dir, &path, cx);
         settle_options(cx);
         let field = form_of(&scripts, &path, cx).read_with(cx, |form, _| form.text(0).unwrap());
@@ -238,7 +222,7 @@ fn skua_drafts_survive_store_recovery_unless_newer_values_are_saved(cx: &mut gpu
         cx.run_until_parked();
         if repaired {
             // Another copy repaired the file while the options were detached.
-            fs::write(dir.join("inputs.json"), "{}").unwrap();
+            script_inputs::write_inputs(&dir.join("inputs"), &path, serde_json::json!({}));
         }
         tab_to(&scripts, "Start fresh", cx);
         press(cx, "enter");
@@ -275,7 +259,7 @@ fn skua_drafts_survive_store_recovery_unless_newer_values_are_saved(cx: &mut gpu
 
 #[gpui::test]
 fn skua_drafts_survive_matching_options_but_follow_changed_includes(cx: &mut gpui::TestAppContext) {
-    let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+    let (temp, path, scripts, cx) = skua_fixture(cx, false);
     let include = temp.join("scripts/common.cs");
     fs::write(&include, "").unwrap();
     let load = |mut options: Arc<SkuaOptions>, cx: &mut gpui::VisualTestContext| {
@@ -505,14 +489,11 @@ fn the_window_and_saved_inputs_stay_in_step(cx: &mut gpui::TestAppContext) {
             };"#,
     )
     .unwrap();
-    fs::write(
-        temp.join("inputs.json"),
-        serde_json::to_vec(&serde_json::json!({
-            fs::canonicalize(&script).unwrap().to_str().unwrap(): { "bankRewards": true, "spins": 1 }
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    script_inputs::write_inputs(
+        &temp.join("inputs"),
+        &script,
+        serde_json::json!({"bankRewards":true,"spins":1}),
+    );
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
         init_stores(&temp, cx);
@@ -578,11 +559,10 @@ fn the_window_and_saved_inputs_stay_in_step(cx: &mut gpui::TestAppContext) {
     fs::remove_dir_all(temp).unwrap();
 }
 
-fn open_damaged_library<'a>(
+fn open_library<'a>(
     temp: &Path,
     cx: &'a mut gpui::TestAppContext,
 ) -> (Entity<ScriptsWindow>, &'a mut gpui::VisualTestContext) {
-    fs::write(temp.join("inputs.json"), "{").unwrap();
     cx.update(mira_ui::init);
     let (scripts, cx) = cx.add_window_view(|window, cx| {
         init_stores(temp, cx);
@@ -610,11 +590,18 @@ fn saved_inputs_can_be_recovered_without_a_working_input_form() {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, source).unwrap();
         }
-        let (scripts, cx) = open_damaged_library(temp.path(), &mut app);
+        let inputs = temp.path().join("inputs");
+        fs::write(&inputs, "blocked").unwrap();
+        let (scripts, cx) = open_library(temp.path(), &mut app);
         assert!(cx.read(|cx| script_inputs::unreadable(&path, cx)));
-        tab_to(&scripts, "Start fresh", cx);
+        fs::remove_file(inputs).unwrap();
+        tab_to(&scripts, "Try again", cx);
         press(cx, "enter");
-        assert!(!tree(cx).to_string().contains("Start fresh"));
+        assert!(
+            !tree(cx)
+                .to_string()
+                .contains("Mira can't open your saved script inputs")
+        );
         assert!(cx.read(|cx| script_inputs::values(&path, cx).unwrap().is_empty()));
     }
 }
@@ -637,11 +624,13 @@ fn starting_fresh_saves_inputs_edited_while_they_were_unreadable(cx: &mut gpui::
         r#"export const inputs = { kills: { type: "number", label: "Kills", default: 5 } };"#,
     )
     .unwrap();
-    let (scripts, cx) = open_damaged_library(&temp, cx);
+    damage_inputs(&temp, &wheel);
+    let (scripts, cx) = open_library(&temp, cx);
     pick(&scripts, &wheel, cx);
     form_of(&scripts, &wheel, cx)
         .update(cx, |form, cx| form.set_draft(0, Draft::Toggle(false), cx));
     pick(&scripts, &hunt, cx);
+    pick(&scripts, &wheel, cx);
 
     assert_eq!(
         tree(cx)["nodes"]
@@ -664,13 +653,7 @@ fn starting_fresh_saves_inputs_edited_while_they_were_unreadable(cx: &mut gpui::
             .unwrap()
             .clone()
     );
-    assert_eq!(
-        saved(&hunt, cx),
-        serde_json::json!({ "kills": 5 })
-            .as_object()
-            .unwrap()
-            .clone()
-    );
+    assert_eq!(saved(&hunt, cx), Values::new());
     fs::remove_dir_all(temp).unwrap();
 }
 

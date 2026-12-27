@@ -963,7 +963,7 @@ mod tests {
         });
         std::fs::write(
             folder.join("accounts.json"),
-            json!({ "accounts": [{ "name": "Main", "username": "main", "password": "saved" }] })
+            json!({ "version": 2, "setups": [], "accounts": [{ "name": "Main", "username": "main", "password": "saved" }] })
                 .to_string(),
         )
         .unwrap();
@@ -1076,7 +1076,7 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(ScriptCatalog::new(scripts));
             crate::settings::init(folder.join("settings.json"), cx);
-            script_inputs::init(folder.join("inputs.json"), cx);
+            script_inputs::init(folder.join("inputs"), cx);
             crate::remote::watch(folder, cx);
         });
         publish(cx);
@@ -1329,7 +1329,7 @@ mod tests {
                 folder.join("skua"),
                 cx,
             );
-            script_inputs::init(folder.join("inputs.json"), cx);
+            script_inputs::init(folder.join("inputs"), cx);
             crate::remote::fake(&folder, &[], Some(crate::remote::Reach::Checking), None, cx);
             let (reply, _) = oneshot::channel();
             handle(Request::Attach(reply), cx);
@@ -1568,7 +1568,7 @@ mod tests {
             .collect();
         let (script, preset, rows) = cx.update(|cx| {
             accounts::install_from(&folder, cx);
-            script_inputs::init(folder.join("inputs.json"), cx);
+            script_inputs::init(folder.join("inputs"), cx);
             script_inputs::edit(&hunt, cx, |inputs| {
                 inputs.create("Bones", Default::default());
             });

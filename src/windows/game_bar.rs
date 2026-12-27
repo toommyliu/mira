@@ -1946,7 +1946,7 @@ mod tests {
         cx.update(|cx| {
             mira_ui::init(cx);
             account_settings::init(folder.join("characters"), cx);
-            crate::script_inputs::init(folder.join("inputs.json"), cx);
+            crate::script_inputs::init(folder.join("inputs"), cx);
         });
         let (tab, cx) = cx.add_window_view(PlayerView::detached);
         tab.update(cx, |tab, cx| tab.load_script(hunt, true, cx));

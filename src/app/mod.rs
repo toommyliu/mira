@@ -1,5 +1,6 @@
 mod logging;
 mod restart;
+mod startup;
 
 use std::{iter, path::PathBuf, sync::Arc};
 
@@ -20,7 +21,7 @@ use crate::{
     schedules, script_inputs, scripting, settings,
     tabs::{registry::TabRegistry, script_catalog::ScriptCatalog},
     updates::{self, UpdateController},
-    windows::{self, app_menu, migrations, quit, shortcuts},
+    windows::{self, app_menu, quit, shortcuts},
     worker::AppIoRuntime,
 };
 
@@ -73,7 +74,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
     let logging = logging::init();
     let startup = Startup::open().inspect_err(startup_error)?;
     let app = mira_platform::application();
-    app.on_reopen(migrations::reopen);
+    app.on_reopen(startup::reopen);
     app.with_quit_mode(gpui::QuitMode::Explicit)
         .with_assets(mira_ui::Assets)
         .run(move |cx| {
@@ -96,10 +97,10 @@ pub(crate) fn run() -> anyhow::Result<()> {
                     settings::load(startup.data.join("settings.json"), settings_changed, cx);
                     quit::init(cx);
                     windows::bind_keys(cx);
-                    migrations::start(
+                    startup::start(
                         startup.data.clone(),
                         startup.files.join("inputs"),
-                        move |stores, cx| start(startup, stores, cx),
+                        move |schedules, cx| start(startup, schedules, cx),
                         cx,
                     );
                 });
@@ -109,7 +110,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn start(startup: Startup, stores: migrations::Stores, cx: &mut App) -> Task<bool> {
+fn start(startup: Startup, schedules: schedules::ScheduleDriver, cx: &mut App) -> Task<bool> {
     let Startup {
         data,
         files,
@@ -157,9 +158,7 @@ fn start(startup: Startup, stores: migrations::Stores, cx: &mut App) -> Task<boo
 
     account_settings.install(cx);
     cx.set_global(profiles);
-    script_inputs::install(stores.inputs, cx);
     cx.set_global(catalog);
-    stores.accounts.install(cx);
     windows::register_client(tabs, cx);
     scripting::init_files(files.join("data"));
     if let Some(runtime) = dotnet {
@@ -171,7 +170,7 @@ fn start(startup: Startup, stores: migrations::Stores, cx: &mut App) -> Task<boo
     let types = data.join("types");
     let prepared = packages.start(cx);
     link_scripts(scripts.clone(), types.clone(), files.join("packages"), cx);
-    let restart = Restart::prepare(&data, stores.schedules, cx);
+    let restart = Restart::prepare(&data, schedules, cx);
     schedules::wake_on_system_changes(cx);
     remote.start(cx);
     updates.start(prepared, cx);

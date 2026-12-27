@@ -17,8 +17,7 @@ use super::{
     single_window::{self, Spec},
 };
 
-mod startup;
-pub(crate) use startup::{Stores, reopen, start};
+use crate::script_inputs::ScriptInputStore;
 
 static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
@@ -31,6 +30,8 @@ fn window_size() -> Size<Pixels> {
     size(px(360.0), px(232.0))
 }
 
+// Keep determinate progress available for future startup migrations. The snapshot
+// exercises it between migrations, when retries only need the spinner.
 struct Counts {
     completed: usize,
     total: usize,
@@ -56,7 +57,7 @@ enum Choice {
 
 impl EventEmitter<Choice> for State {}
 
-struct MigrationWindow {
+struct StartupWindow {
     state: Entity<State>,
     focus: FocusHandle,
 }
@@ -64,15 +65,15 @@ struct MigrationWindow {
 fn open(
     state: &Entity<State>,
     cx: &mut App,
-) -> gpui::Task<Option<gpui::WindowHandle<MigrationWindow>>> {
+) -> gpui::Task<Option<gpui::WindowHandle<StartupWindow>>> {
     let initial = state.clone();
     single_window::open(
         Spec {
-            name: "the migration window",
+            name: "the startup window",
             title: "Mira",
             size: window_size(),
             min_size: window_size(),
-            root: |view: &MigrationWindow| &view.focus,
+            root: |view: &StartupWindow| &view.focus,
         },
         |view, _, cx| {
             if view.state != *state {
@@ -80,13 +81,13 @@ fn open(
                 cx.notify();
             }
         },
-        move |_, cx| cx.new(|cx| MigrationWindow::new(initial, cx)),
+        move |_, cx| cx.new(|cx| StartupWindow::new(initial, cx)),
         cx,
     )
 }
 
 fn close(cx: &mut App) {
-    single_window::when_open::<MigrationWindow>(cx, |handle, cx| {
+    single_window::when_open::<StartupWindow>(cx, |handle, cx| {
         handle
             .update(cx, |_, window, _| window.remove_window())
             .ok();
@@ -97,7 +98,7 @@ fn mark() -> gpui::Img {
     img(APP_ICON.clone()).size(px(64.0))
 }
 
-impl MigrationWindow {
+impl StartupWindow {
     fn new(state: Entity<State>, cx: &mut Context<Self>) -> Self {
         Self {
             state,
@@ -131,7 +132,7 @@ impl MigrationWindow {
                 let indicator = match counts {
                     Some(Counts { completed, total }) => indicator.child(
                         SegmentedProgress::new(
-                            "migration-progress",
+                            "startup-progress",
                             format!("{step}, {completed} of {total}"),
                             *total,
                         )
@@ -181,7 +182,7 @@ impl MigrationWindow {
     }
 }
 
-impl Render for MigrationWindow {
+impl Render for StartupWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let details = match self.state.read(cx) {
@@ -238,6 +239,41 @@ impl Render for MigrationWindow {
     }
 }
 
+fn failure(details: String) -> State {
+    State::Failed {
+        title: "Can't open saved script inputs".into(),
+        message: "Schedules are paused until saved inputs load.".into(),
+        details: details.into(),
+    }
+}
+
+pub(crate) fn show_failure(details: String, cx: &mut App) {
+    let state = cx.new(|cx| {
+        cx.observe_global::<ScriptInputStore>(|state, cx| {
+            let store = cx.global::<ScriptInputStore>();
+            *state = if store.recovering() {
+                State::Working {
+                    step: "Loading saved inputs".into(),
+                    counts: None,
+                }
+            } else if let Some(details) = store.open_error_details() {
+                failure(details)
+            } else {
+                return close(cx);
+            };
+            cx.notify();
+        })
+        .detach();
+        failure(details)
+    });
+    cx.subscribe(&state, |_, choice, cx| match choice {
+        Choice::Continue => cx.defer(close),
+        Choice::Retry => ScriptInputStore::retry(cx),
+    })
+    .detach();
+    open(&state, cx).detach();
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
@@ -255,13 +291,7 @@ mod tests {
         }
     }
 
-    fn failure() -> State {
-        State::Failed {
-            title: "Saved script inputs unavailable".into(),
-            message: "Schedules are paused.".into(),
-            details: "Permission denied\nSource: script-inputs.json\nDestination: inputs/hunt.json\nTry again after granting access.".into(),
-        }
-    }
+    const DETAILS: &str = "Permission denied\nFolder: /Users/example/Mira/inputs";
 
     #[gpui::test]
     async fn reopening_shows_current_progress_and_routes_choices_to_the_new_state(
@@ -288,14 +318,14 @@ mod tests {
         window.simulate_accessibility_activation();
         window.update(|window, _| window.activate_window());
         assert!(screen(&mut window).contains("19 of 24"));
-        let replacement = cx.new(|_| failure());
+        let replacement = cx.new(|_| failure(DETAILS.into()));
         let mut choices = cx.events(&replacement);
         let reused = cx.update(|cx| open(&replacement, cx)).await.unwrap();
         assert_eq!(second.window_id(), reused.window_id());
         let failed = screen(&mut window);
         assert!(failed.contains("Continue"));
-        assert!(failed.contains("Saved script inputs unavailable"));
-        assert!(failed.contains("Schedules are paused."));
+        assert!(failed.contains("Can't open saved script inputs"));
+        assert!(failed.contains("Schedules are paused until saved inputs load."));
         press(&mut window, "tab tab space");
         assert_eq!(choices.try_recv(), Ok(Choice::Continue));
         assert!(choices.try_recv().is_err());
@@ -308,11 +338,11 @@ mod tests {
     #[gpui::test]
     fn enter_retries_and_the_copy_button_copies_the_full_details(cx: &mut TestAppContext) {
         cx.update(mira_ui::init);
-        let state = cx.new(|_| failure());
+        let state = cx.new(|_| failure(DETAILS.into()));
         let mut choices = cx.events(&state);
         let (_, cx) = cx.add_window_view(|window, cx| {
             window.activate_window();
-            let view = MigrationWindow::new(state, cx);
+            let view = StartupWindow::new(state, cx);
             window.focus(&view.focus, cx);
             view
         });
@@ -322,19 +352,20 @@ mod tests {
         press(cx, "tab space");
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()),
-            Some(
-                "Permission denied\nSource: script-inputs.json\nDestination: inputs/hunt.json\nTry again after granting access."
-                    .into()
-            )
+            Some(DETAILS.into())
         );
         assert!(choices.try_recv().is_err());
     }
 
     #[test]
-    fn snapshot_startup_migration_progress() {
-        mira_ui::snapshot("startup-migration-progress", window_size(), |_, cx| {
+    fn snapshot_startup_inputs() {
+        mira_ui::snapshot("startup-inputs-unavailable", window_size(), |_, cx| {
+            let state = cx.new(|_| failure(DETAILS.into()));
+            cx.new(|cx| StartupWindow::new(state, cx))
+        });
+        mira_ui::snapshot("startup-progress", window_size(), |_, cx| {
             let state = cx.new(|_| progress(17));
-            cx.new(|cx| MigrationWindow::new(state, cx))
+            cx.new(|cx| StartupWindow::new(state, cx))
         });
     }
 }

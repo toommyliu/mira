@@ -192,12 +192,47 @@ fn open_with_due_schedules(name: &str, cx: &mut gpui::TestAppContext) -> Schedul
 }
 
 #[gpui::test]
+fn reloading_accounts_also_picks_up_restored_schedules(cx: &mut gpui::TestAppContext) {
+    let scheduled = open_with_schedules("restored", serde_json::json!({}), cx);
+    assert_warlord_farm_never_starts(&scheduled, cx);
+
+    let setups = serde_json::json!({ (schedule_key(scheduled.farm)): due_schedule() });
+    crate::data_file::write_json(
+        &scheduled.schedules,
+        &serde_json::json!({ "setups": setups }),
+    )
+    .unwrap();
+    cx.update(AccountsStore::reload);
+    cx.run_until_parked();
+    assert_eq!(scheduled.saved(scheduled.farm, "last")["result"], "started");
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
+#[gpui::test]
+fn a_due_schedule_waits_for_accounts_to_be_readable(cx: &mut gpui::TestAppContext) {
+    let scheduled = open_with_due_schedules("account-recovery", cx);
+    let path = scheduled.dir.join("accounts.json");
+    let accounts = std::fs::read(&path).unwrap();
+    let before = std::fs::read(&scheduled.schedules).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    cx.update(AccountsStore::reload);
+    assert_warlord_farm_never_starts(&scheduled, cx);
+    assert_eq!(std::fs::read(&scheduled.schedules).unwrap(), before);
+
+    std::fs::write(path, accounts).unwrap();
+    cx.update(AccountsStore::reload);
+    cx.run_until_parked();
+    assert_eq!(scheduled.saved(scheduled.farm, "last")["result"], "started");
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
+#[gpui::test]
 fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppContext) {
     let scheduled = open_with_due_schedules("input-recovery", cx);
     let before = std::fs::read(&scheduled.schedules).unwrap();
-    let legacy = scheduled.dir.join("script-inputs.json");
-    std::fs::write(&legacy, "{").unwrap();
-    cx.update(|cx| crate::script_inputs::init(legacy.clone(), cx));
+    let inputs = scheduled.dir.join("blocked-inputs");
+    std::fs::write(&inputs, "blocked").unwrap();
+    cx.update(|cx| crate::script_inputs::init(inputs.clone(), cx));
 
     assert_warlord_farm_never_starts(&scheduled, cx);
     assert_eq!(std::fs::read(&scheduled.schedules).unwrap(), before);
@@ -213,7 +248,7 @@ fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppCon
     recovery.simulate_accessibility_activation();
     recovery.run_until_parked();
     let alert = accessibility_tree(recovery).to_string();
-    assert!(alert.contains("Start fresh"));
+    assert!(alert.contains("Try again"));
     assert!(alert.contains("missed runs start right away"));
 
     let (_manager, cx) = cx.add_window_view(|_, cx| Manager::new(cx));
@@ -231,10 +266,8 @@ fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppCon
     assert!(screen.contains("missed runs start right away"));
     assert_eq!(next(cx), "Overdue");
 
-    std::fs::write(&legacy, "{}").unwrap();
-    cx.update(|_, cx| {
-        crate::script_inputs::Recovery::shown(&scheduled.warlord, cx).run(&scheduled.warlord, cx);
-    });
+    std::fs::remove_file(&inputs).unwrap();
+    cx.update(|_, cx| crate::script_inputs::ScriptInputStore::retry(cx));
     cx.run_until_parked();
     assert!(
         !accessibility_tree(cx)
@@ -267,23 +300,15 @@ fn a_schedule_records_why_a_later_step_could_not_start() {
             AccountsStore::edit_setup(scheduled.farm, edit, cx).unwrap()
         });
         if reason == "inputsUnreadable" {
-            let legacy = scheduled.dir.join("script-inputs.json");
-            let folder = legacy.with_extension("d");
+            let inputs = scheduled.dir.join("inputs");
             let script = scheduled.dir.join("second.ts");
-            std::fs::write(
-                &legacy,
-                serde_json::json!({(script.to_str().unwrap()): {"kills": 5}}).to_string(),
-            )
-            .unwrap();
-            cx.update(|cx| crate::script_inputs::init(legacy.clone(), cx));
-            let file = std::fs::read_dir(folder)
-                .unwrap()
-                .next()
-                .unwrap()
-                .unwrap()
-                .path();
+            let file = crate::script_inputs::write_inputs(
+                &inputs,
+                &script,
+                serde_json::json!({"kills": 5}),
+            );
             std::fs::write(file, "{").unwrap();
-            cx.update(|cx| crate::script_inputs::init(legacy, cx));
+            cx.update(|cx| crate::script_inputs::init(inputs, cx));
         }
         assert_warlord_farm_never_starts(&scheduled, &mut cx);
         assert_eq!(scheduled.saved(scheduled.farm, "last")["result"], reason);
@@ -1119,8 +1144,8 @@ fn saving_refuses_a_setup_whose_saved_inputs_cannot_be_read(cx: &mut gpui::TestA
         "schedule-inputs-unreadable",
         "Warlord farm",
         |dir, cx| {
-            let saved = dir.join("unreadable-inputs.json");
-            std::fs::write(&saved, "{ not json").unwrap();
+            let saved = dir.join("blocked-inputs");
+            std::fs::write(&saved, "blocked").unwrap();
             crate::script_inputs::init(saved, cx);
         },
         cx,

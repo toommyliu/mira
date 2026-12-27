@@ -1,17 +1,17 @@
+mod adoption;
 mod definition;
-mod migration;
 mod recovery;
 
+pub(crate) use adoption::dismiss_conflict;
 pub(crate) use definition::{
     Declared, Definition, ExtractError, InputField, InputKind, Meta, Supplied, Values,
     check_number, describe, extract, number, position, prepare, read_meta, resolve,
 };
-pub(crate) use migration::dismiss_conflict;
 pub(crate) use recovery::{Recovery, RecoveryProblem, started_fresh};
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -140,7 +140,13 @@ impl File {
     }
 
     fn parse(path: &Path, bytes: &[u8]) -> Result<Self, RecoveryProblem> {
-        let mut file: Self = recovery::decode(bytes)?;
+        let json: serde_json::Value =
+            serde_json::from_slice(bytes).map_err(|_| RecoveryProblem::corrupt(bytes))?;
+        if json.get("version").is_some_and(|v| v.is_number() && v != 1) {
+            return Err(RecoveryProblem::Unsupported);
+        }
+        let mut file: Self =
+            serde_json::from_value(json).map_err(|_| RecoveryProblem::corrupt(bytes))?;
         let mut ids = HashSet::new();
         if path.file_name() != file.script.filename()?.file_name()
             || !file
@@ -294,11 +300,6 @@ struct Adoption {
     file: Arc<File>,
 }
 
-enum Publication {
-    Published(Vec<u8>),
-    AlreadyAdopted(File),
-}
-
 impl Adoption {
     fn new(
         old: PathBuf,
@@ -322,34 +323,6 @@ impl Adoption {
             file,
         }
     }
-
-    fn publish(&self, folder: &Path) -> io::Result<Publication> {
-        let changed = || io::Error::other("Saved package inputs changed. Reopen Mira.");
-        let source = folder.join(&self.old);
-        let target = folder.join(&self.key);
-        let saved = read_saved(&target).map_err(io::Error::other)?;
-        if let Some(SaveFailure::Retry(expected)) = &self.failure
-            && (saved.is_none() || source.try_exists()?)
-            && read_saved(&source).map_err(io::Error::other)?.as_ref() != Some(&self.loose)
-        {
-            save_if_unchanged(&source, expected.clone(), self.loose.clone())
-                .map_err(|_| changed())?;
-        }
-        let Some(bytes) = read_optional(&source)? else {
-            return saved.map(Publication::AlreadyAdopted).ok_or_else(changed);
-        };
-        if File::parse(&source, &bytes).as_ref().ok() != Some(&self.loose) {
-            return Err(changed());
-        }
-        match saved {
-            Some(file) if file == *self.file => {}
-            None if self.loose.inputs == self.file.inputs => {
-                migration::publish_file(&target, &self.file, None)?;
-            }
-            _ => return Err(changed()),
-        }
-        Ok(Publication::Published(bytes))
-    }
 }
 
 // Remember a blocked package too. Rendering its warning must not resolve the path again.
@@ -368,17 +341,15 @@ enum RetryState {
 }
 
 pub(crate) struct ScriptInputStore {
-    legacy: PathBuf,
     folder: PathBuf,
     packages: Packages,
     keys: RefCell<HashMap<PathBuf, CachedKey>>,
     files: HashMap<PathBuf, Arc<File>>,
     damaged: HashMap<PathBuf, Arc<RecoveryProblem>>,
-    conflicts: HashMap<PathBuf, PathBuf>,
+    conflicts: HashMap<PathBuf, BTreeSet<PathBuf>>,
     failed: HashMap<PathBuf, SaveFailure>,
-    unavailable: Option<Arc<RecoveryProblem>>,
+    unavailable: Option<io::Error>,
     retry: RetryState,
-    fresh: bool,
     reset: HashSet<PathBuf>,
     writes: RefCell<HashMap<PathBuf, Write>>,
     presets_generation: u64,
@@ -388,30 +359,18 @@ pub(crate) struct ScriptInputStore {
 impl Global for ScriptInputStore {}
 
 impl ScriptInputStore {
-    pub(crate) fn open(legacy: PathBuf, folder: PathBuf) -> Self {
-        Self::open_with_progress(legacy, folder, |_, _| {})
-    }
-
-    pub(crate) fn open_with_progress(
-        legacy: PathBuf,
-        folder: PathBuf,
-        progress: impl FnMut(usize, usize),
-    ) -> Self {
-        let result = lock(&folder)
-            .map_err(RecoveryProblem::from)
-            .and_then(|_lock| Self::load(legacy.clone(), folder.clone(), progress));
-        result.unwrap_or_else(|error| {
-            tracing::error!(%error, "couldn't open script inputs");
+    pub(crate) fn open(folder: PathBuf) -> Self {
+        Self::load(folder.clone()).unwrap_or_else(|error| {
+            tracing::error!(%error, path = %folder.display(), "couldn't open script inputs");
             Self {
-                unavailable: Some(Arc::new(error)),
-                ..Self::empty(legacy, folder)
+                unavailable: Some(error),
+                ..Self::empty(folder)
             }
         })
     }
 
-    fn empty(legacy: PathBuf, folder: PathBuf) -> Self {
+    fn empty(folder: PathBuf) -> Self {
         Self {
-            legacy,
             folder,
             packages: Packages::default(),
             keys: RefCell::default(),
@@ -421,7 +380,6 @@ impl ScriptInputStore {
             failed: HashMap::new(),
             unavailable: None,
             retry: RetryState::Idle,
-            fresh: false,
             reset: HashSet::new(),
             writes: RefCell::default(),
             presets_generation: 0,
@@ -471,16 +429,21 @@ impl ScriptInputStore {
             .collect()
     }
 
-    pub(crate) fn open_error(&self) -> Option<&RecoveryProblem> {
-        self.unavailable.as_deref()
+    pub(crate) fn open_error(&self) -> Option<&io::Error> {
+        self.unavailable.as_ref()
     }
 
-    fn load(
-        legacy: PathBuf,
-        folder: PathBuf,
-        progress: impl FnMut(usize, usize),
-    ) -> Result<Self, RecoveryProblem> {
-        let mut store = Self::empty(legacy, folder);
+    pub(crate) fn open_error_details(&self) -> Option<String> {
+        Some(format!(
+            "{}\nFolder: {}",
+            self.open_error()?,
+            self.folder.display()
+        ))
+    }
+
+    fn load(folder: PathBuf) -> io::Result<Self> {
+        let _lock = lock(&folder)?;
+        let mut store = Self::empty(folder);
         store.packages = Packages::read(store.folder.parent().unwrap());
         fs::create_dir_all(&store.folder)?;
         for entry in fs::read_dir(&store.folder)? {
@@ -489,6 +452,10 @@ impl ScriptInputStore {
                 continue;
             }
             let key = PathBuf::from(path.file_name().unwrap());
+            if let Some(name) = adoption::conflict_key(&key) {
+                store.conflicts.entry(name).or_default().insert(path);
+                continue;
+            }
             match File::read(&path) {
                 Ok(file) => {
                     store.files.insert(key, Arc::new(file));
@@ -499,7 +466,14 @@ impl ScriptInputStore {
                 }
             }
         }
-        store.migrate(progress)?;
+        if store.packages.0.is_empty() {
+            return Ok(store);
+        }
+        let moves = store.adoptions(None);
+        if !moves.is_empty() {
+            let adopted = adoption::adopt(&store.folder, &moves)?;
+            store.finish_adoptions(&moves, Ok(adopted));
+        }
         Ok(store)
     }
 
@@ -556,14 +530,10 @@ impl ScriptInputStore {
         moves
     }
 
-    fn finish_adoptions(
-        &mut self,
-        moves: &[Adoption],
-        result: Result<migration::Adopted, RecoveryProblem>,
-    ) {
+    fn finish_adoptions(&mut self, moves: &[Adoption], result: io::Result<adoption::Adopted>) {
         let mut adopted = result.unwrap_or_else(|error| {
             tracing::error!(%error, "couldn't move saved package inputs");
-            migration::Adopted {
+            adoption::Adopted {
                 errors: moves
                     .iter()
                     .map(|item| (item.old.clone(), io::Error::other(error.to_string())))
@@ -595,7 +565,6 @@ impl ScriptInputStore {
             }
             self.files.remove(&item.old);
             self.failed.remove(&item.old);
-            self.conflicts.remove(&item.old);
             let file = self
                 .files
                 .entry(item.key.clone())
@@ -609,7 +578,9 @@ impl ScriptInputStore {
                 changed.insert(item.key.clone());
             }
         }
-        self.conflicts.extend(adopted.conflicts);
+        for (key, path) in adopted.conflicts {
+            self.conflicts.entry(key).or_default().insert(path);
+        }
         self.presets_changed(changed);
     }
 
@@ -766,7 +737,6 @@ fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task
         store.presets_changed(restored);
         return Task::ready(());
     }
-    let legacy = store.legacy.clone();
     let folder = store.folder.clone();
     let writes: Vec<_> = moves
         .iter()
@@ -795,9 +765,6 @@ fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task
                 .and_modify(|current| *current = (*current).max(revision))
                 .or_insert(revision);
         }
-        if let Some(backup) = store.conflicts.get(&item.old) {
-            store.conflicts.insert(item.key.clone(), backup.clone());
-        }
         let write = executor
             .spawn(async move {
                 pending
@@ -816,9 +783,7 @@ fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task
                 let _ = write.await;
             }
         }
-        let result = lock(&folder)
-            .map_err(RecoveryProblem::from)
-            .and_then(|_lock| migration::adopt(&legacy, &folder, &moves));
+        let result = lock(&folder).and_then(|_lock| adoption::adopt(&folder, &moves));
         for (group, done) in moves
             .chunk_by(|left, right| left.key == right.key)
             .zip(completions)
@@ -895,9 +860,19 @@ pub(crate) fn install(store: ScriptInputStore, cx: &mut App) {
 }
 
 #[cfg(test)]
-pub(crate) fn init(path: PathBuf, cx: &mut App) {
-    let folder = path.with_extension("d");
-    cx.set_global(ScriptInputStore::open(path, folder));
+pub(crate) fn init(folder: PathBuf, cx: &mut App) {
+    cx.set_global(ScriptInputStore::open(folder));
+}
+
+#[cfg(test)]
+pub(crate) fn write_inputs(folder: &Path, script: &Path, current: serde_json::Value) -> PathBuf {
+    let script = Packages::read(folder.parent().unwrap())
+        .identify(script)
+        .unwrap();
+    let path = folder.join(script.filename().unwrap());
+    let saved = serde_json::json!({ "version": 1, "script": script, "current": current });
+    data_file::write_json(&path, &saved).unwrap();
+    path
 }
 
 pub(crate) fn inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a ScriptInputs> {
@@ -933,7 +908,8 @@ pub(crate) fn conflict<'a>(script: &Path, cx: &'a App) -> Option<&'a Path> {
     let store = cx.global::<ScriptInputStore>();
     store
         .conflicts
-        .get(&store.key(script)?.filename)
+        .get(&store.key(script)?.filename)?
+        .first()
         .map(PathBuf::as_path)
 }
 
