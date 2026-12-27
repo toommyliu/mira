@@ -67,6 +67,12 @@ fn sparse_changes_address_the_character_stack_and_keep_matching_order() {
         bag.by_name("gEm").map(|i| i.qty).collect::<Vec<_>>(),
         [1, 9]
     );
+    let first = bag.by_char_id(CharItemId(51)).unwrap();
+    assert_eq!(
+        bag.by_name(first.name()).map(|i| i.qty).collect::<Vec<_>>(),
+        [1]
+    );
+    assert!(bag.by_name(" gem").next().is_none());
     let second = bag.by_char_id(CharItemId(52)).unwrap();
     assert_eq!(second.wire()["extra"]["kept"], 1);
     assert_eq!(second.wire()["iQty"], 9);
