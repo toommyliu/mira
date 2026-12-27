@@ -15,6 +15,7 @@ use crate::bridge::{
     self, BridgeError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
     Value,
     packets::{disconnected, wire},
+    paths,
 };
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
@@ -139,9 +140,9 @@ pub(crate) fn cell_state(loader: &impl Loader) -> String {
     let mut state = Vec::new();
     for path in [
         "world.mapEntered",
-        "world.mapLoadInProgress",
-        "world.strFrame",
-        "world.strPad",
+        paths::MAP_LOADING,
+        paths::CELL,
+        paths::PAD,
         "world.bitWalk",
         "world.map.currentLabel",
         "world.map.isPlaying",

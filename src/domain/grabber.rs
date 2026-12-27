@@ -16,6 +16,7 @@ use super::{
 use crate::bridge::{
     self, BridgeError, Event, Loader, Packets, Subscription, Value,
     packets::{Format, wire},
+    paths,
 };
 
 const MAX_QUESTS: usize = 100;
@@ -105,11 +106,11 @@ impl GrabSource {
 
     fn game_path(self) -> Option<&'static str> {
         match self {
-            GrabSource::Shop => Some("world.shopinfo"),
-            GrabSource::Quests => Some("world.questTree"),
-            GrabSource::Inventory => Some("world.myAvatar.items"),
-            GrabSource::TempInventory => Some("world.myAvatar.tempitems"),
-            GrabSource::Bank => Some("world.bankinfo.BankArray"),
+            GrabSource::Shop => Some(paths::SHOP),
+            GrabSource::Quests => Some(paths::QUESTS),
+            GrabSource::Inventory => Some(paths::BAG),
+            GrabSource::TempInventory => Some(paths::TEMP),
+            GrabSource::Bank => Some(paths::BANK_ARRAY),
             GrabSource::Monsters => None,
         }
     }
