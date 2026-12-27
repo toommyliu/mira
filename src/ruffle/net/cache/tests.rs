@@ -113,6 +113,31 @@ async fn tabs_share_downloads_and_revalidate_changed_versions_without_sharing_co
 }
 
 #[tokio::test]
+async fn map_reloads_use_the_cache_unless_another_download_is_in_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::new(dir.path().into(), 4096);
+    let origin = Origin::new([
+        ok(PUBLIC, "first"),
+        format!("304 Not Modified\r\n{PUBLIC}\r\n"),
+        ok(PUBLIC, "fresh"),
+    ])
+    .await;
+    let net = origin.client(cache.clone());
+    let original = || origin.request("maps/town.swf?v=1");
+    let reload = origin.request("maps/town.swf?0.54321&v=1");
+    fetch(&net, reload).await.unwrap();
+    assert_eq!(fetch(&net, original()).await.unwrap(), b"first");
+
+    let _stalled = cache.lookup(&original()).await.unwrap();
+    let reload = origin.request("maps/town.swf?0.12345&v=1");
+    let bytes = tokio::time::timeout(Duration::from_secs(2), fetch(&net, reload))
+        .await
+        .expect("the retry waited for the original map")
+        .unwrap();
+    assert_eq!(bytes, b"fresh");
+}
+
+#[tokio::test]
 async fn a_waiting_tab_retries_an_interrupted_download() {
     let dir = tempfile::tempdir().unwrap();
     let origin = Origin::new([

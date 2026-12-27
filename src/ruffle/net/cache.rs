@@ -151,7 +151,17 @@ impl Cache {
                 lock
             })
         };
-        let guard = lock.lock_owned().await;
+        // AQW's reloadCurrentMap adds a random number. A retry must not queue behind a stuck download.
+        let guard = if url.path().starts_with("/game/gamefiles/maps/")
+            && url
+                .query_pairs()
+                .next()
+                .is_some_and(|(key, value)| value.is_empty() && key.parse::<f64>().is_ok())
+        {
+            lock.try_lock_owned().ok()?
+        } else {
+            lock.lock_owned().await
+        };
         let slot = Slot {
             cache: self,
             path,
