@@ -1,5 +1,4 @@
 /** @module mira */
-import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -7,12 +6,12 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 
-import { drive, type Yielded } from "./drive.ts";
+import { checkBackground, failingTheScript, listen, run } from "./listener.ts";
 import { millis, waitMillis } from "./duration.ts";
 import { inputs } from "./inputs.ts";
 import { finite, snapshotJson } from "./json.ts";
 import { connected, publishStatus } from "./native.ts";
-import { background, exited, exiting, failed, stopping } from "./run.ts";
+import { background, exited, exiting, stopping } from "./run.ts";
 import { ask, callDomain, callPatch, prepared } from "./call.ts";
 import { eventFields, type WireArgs, type WireReply } from "./wire.generated.ts";
 
@@ -1410,43 +1409,11 @@ const skipLost = <A>({ take, close }: Subscription<A | Lost>): Subscription<A> =
   close,
 });
 
-const run = <A, RunScope extends Scope.Scope>(work: Work<A, RunScope>): Yielded<A, RunScope> =>
-  Effect.isEffect(work) ? work : drive(work);
-
 export type Body<A, RunScope extends Scope.Scope = Scope.Scope> = () => Work<A, RunScope>;
 
 const perform = <A, RunScope extends Scope.Scope>(
   body: Body<A, RunScope>,
 ): Effect.Effect<A, never, RunScope> => Effect.orDie(Effect.suspend(() => run(body())));
-
-const failingTheScript = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-  Effect.onExit(effect, (exit) =>
-    Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
-      ? Deferred.failCause(failed, exit.cause)
-      : Effect.void,
-  );
-
-const listen = <A>(
-  subscribe: Effect.Effect<Subscription<A>, never, Scope.Scope>,
-  handler: Handler<A>,
-): Effect.Effect<Listener> =>
-  Effect.gen(function* () {
-    yield* requireBackground;
-    const { take, close } = yield* subscribe;
-    const listener: Listener = {
-      stop: () =>
-        Effect.withFiber((current) =>
-          Effect.ensuring(current === fiber ? Effect.interrupt : Fiber.interrupt(fiber), close()),
-        ),
-    };
-    const loop = Effect.forever(
-      Effect.flatMap(take(), (value) =>
-        Effect.scoped(Effect.suspend(() => run(handler(value, listener)))),
-      ),
-    );
-    const fiber = yield* Effect.forkScoped(failingTheScript(loop));
-    return listener;
-  }).pipe(Scope.provide(background));
 
 export type ForOptions = {
   /** Maximum wait time after `trigger` finishes; waits indefinitely when omitted. */
@@ -2122,13 +2089,6 @@ const equipSet = (name: string, { timeout }: ArmyStepOptions = {}): Effect.Effec
     });
     return results.every(Boolean);
   });
-
-const checkBackground = () => {
-  if (stopping.signal.aborted || background.state._tag === "Closed")
-    throw new Error("Cannot start background work during script cleanup.");
-};
-
-const requireBackground = Effect.sync(checkBackground);
 
 const requireMembership = Effect.sync(() => {
   // A rotation must not outlive a cancelled Army.start whose reply is still in flight.
