@@ -266,8 +266,7 @@ pub(crate) fn sweep(root: &Path) {
             };
             if kind.is_dir() && !name.starts_with('.') {
                 folders.push(item.path());
-            } else if kind.is_file() && ((name == "device-id" && folder == root) || abandoned(name))
-            {
+            } else if kind.is_file() && abandoned(name) {
                 let _ = fs::remove_file(item.path());
             }
         }
@@ -390,24 +389,6 @@ mod tests {
     }
 
     #[test]
-    fn startup_removes_the_old_device_id_only_at_the_root() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = dir.path().join("device-id");
-        let nested = dir.path().join("data/device-id");
-        fs::create_dir(dir.path().join("data")).unwrap();
-        fs::write(&nested, "keep").unwrap();
-        fs::write(&id, "0123456789abcdef0123456789abcdef\n").unwrap();
-
-        sweep(dir.path());
-        assert!(!id.exists());
-        assert_eq!(fs::read(&nested).unwrap(), b"keep");
-
-        std::os::unix::fs::symlink(&nested, &id).unwrap();
-        sweep(dir.path());
-        assert_eq!(fs::read_link(id).unwrap(), nested);
-    }
-
-    #[test]
     fn only_abandoned_saves_are_removed_on_startup() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("accounts.json");
@@ -418,11 +399,13 @@ mod tests {
         let abandoned = dir.path().join("farm/logs").join(&name);
         let hidden = dir.path().join(".git").join(&name);
         let neighbor = dir.path().join(".mira-unrelated.tmp");
+        let script_file = dir.path().join("device-id");
         fs::create_dir_all(abandoned.parent().unwrap()).unwrap();
         fs::create_dir_all(hidden.parent().unwrap()).unwrap();
         fs::write(&abandoned, "partial").unwrap();
         fs::write(&hidden, "hidden").unwrap();
         fs::write(&neighbor, "other").unwrap();
+        fs::write(&script_file, "saved by a script").unwrap();
 
         sweep(dir.path());
 
@@ -431,6 +414,7 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), b"new");
         assert_eq!(fs::read(hidden).unwrap(), b"hidden");
         assert_eq!(fs::read(neighbor).unwrap(), b"other");
+        assert_eq!(fs::read(script_file).unwrap(), b"saved by a script");
     }
 
     #[test]

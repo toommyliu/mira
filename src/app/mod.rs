@@ -2,7 +2,11 @@ mod logging;
 mod restart;
 mod startup;
 
-use std::{iter, path::PathBuf, sync::Arc};
+use std::{
+    iter,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::Context as _;
 use gpui::{App, AppContext as _, Task};
@@ -42,6 +46,14 @@ impl Startup {
     }
 }
 
+fn sweep_app_data(data: &Path) {
+    let id = data.join("device-id");
+    if id.symlink_metadata().is_ok_and(|entry| entry.is_file()) {
+        let _ = std::fs::remove_file(id);
+    }
+    data_file::sweep(data);
+}
+
 fn startup_error(error: &anyhow::Error) {
     tracing::error!(error = %format_args!("{error:#}"), "Mira couldn’t start");
     let Some(main) = MainThreadMarker::new() else {
@@ -76,7 +88,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
                 drop(logging);
             });
             let folder = startup.data.clone();
-            cx.background_spawn(async move { data_file::sweep(&folder) })
+            cx.background_spawn(async move { sweep_app_data(&folder) })
                 .detach();
             mira_ui::init(cx);
             app_menu::init(cx);
@@ -260,6 +272,26 @@ mod tests {
             assert_eq!(bank(cx).as_deref(), Some("⌘K"));
         });
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn app_cleanup_removes_only_the_old_device_id_file() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let id = dir.path().join("device-id");
+        let nested = dir.path().join("data/device-id");
+        fs::create_dir(dir.path().join("data")).unwrap();
+        fs::write(&nested, "keep").unwrap();
+        fs::write(&id, "0123456789abcdef0123456789abcdef\n").unwrap();
+
+        super::sweep_app_data(dir.path());
+        assert!(!id.exists());
+        assert_eq!(fs::read(&nested).unwrap(), b"keep");
+
+        std::os::unix::fs::symlink(&nested, &id).unwrap();
+        super::sweep_app_data(dir.path());
+        assert_eq!(fs::read_link(id).unwrap(), nested);
     }
 
     #[test]
