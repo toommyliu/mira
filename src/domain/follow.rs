@@ -74,11 +74,12 @@ pub(crate) fn sight(
         return Ok(Sighting::Tab(place));
     }
     Ok(match players::get(loader, username)? {
-        Some(player) => Sighting::Room {
+        // Lite can receive uER before the first uotls supplies the player's cell.
+        Some(player) if !player.cell.is_empty() => Sighting::Room {
             cell: player.cell,
             pad: player.pad,
         },
-        None => Sighting::Unseen,
+        _ => Sighting::Unseen,
     })
 }
 
@@ -897,6 +898,21 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_room_player_without_a_cell_needs_goto_until_their_first_cell_update() {
+        let scene = scene(at("battleon", 1, "Enter"), at("battleon", 1, ""));
+        scene.world.borrow_mut().answer = Answer::Refuse("Leader is ignoring goto requests.");
+        let following = scene.follow();
+        settle().await;
+        assert_eq!(scene.moves(), ["goto"]);
+        assert_eq!(lost(&following), [Lost::IgnoringGoto]);
+        assert_eq!(scene.loader.count("players.get"), 1);
+
+        scene.leader_to(at("battleon", 1, "r2"));
+        settle().await;
+        assert_eq!(scene.moves(), ["jump r2"]);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_leader_in_another_tab_is_joined_switched_to_or_reached_by_goto() {
         let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "r2"));
         scene.logins.connected(&*scene.loader);
@@ -1481,9 +1497,9 @@ pub(crate) mod tests {
         };
         let cases = [
             (room("enter"), FollowStep::Stay),
-            (room(""), FollowStep::Stay),
             (room("r2"), jump("r2")),
             (Sighting::Unseen, FollowStep::Goto),
+            (tab("Twilly", "battleon", Some(1234), ""), FollowStep::Stay),
             (
                 tab("twilly", "Battleon", Some(1234), "ENTER"),
                 FollowStep::Stay,
