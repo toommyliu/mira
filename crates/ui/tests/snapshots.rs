@@ -259,6 +259,41 @@ fn a_disabled_primary_button_is_no_louder_than_a_secondary_one() {
 }
 
 #[test]
+fn a_pressed_button_moves_its_label_and_icon_with_its_face() {
+    let assert_moves = |name: &str, button: fn() -> Button| {
+        mira_ui::snapshot_with(
+            name,
+            size(px(160.0), px(64.0)),
+            move |window, cx| {
+                Scene::open(
+                    move |_, _| button().on_click(|_, _, _| {}).into_any_element(),
+                    window,
+                    cx,
+                )
+            },
+            |cx, owner| {
+                cx.update(|cx| cx.set_reduce_motion(false));
+                hover(cx, owner, 26.0, 30.0);
+                let raised = cx.capture_screenshot(owner).unwrap();
+                mouse_down(cx, owner, MouseButton::Left, 26.0, 30.0);
+                let pressed = cx.capture_screenshot(owner).unwrap();
+                let nudge = raised.width() / 160;
+                assert!(raised != pressed, "{name} ignored the press");
+                let stray = pressed
+                    .enumerate_pixels()
+                    .filter(|&(x, y, pixel)| pixel != raised.get_pixel(x, y.saturating_sub(nudge)))
+                    .count();
+                assert_eq!(stray, 0, "{name} pixels that did not move 1 px down");
+            },
+        );
+    };
+    assert_moves("button-pressed-label", || Button::new("install", "Install"));
+    assert_moves("button-pressed-icon", || {
+        Button::icon("close", Icon::X, "Close").variant(Variant::Outline)
+    });
+}
+
+#[test]
 fn a_clicked_switch_animates_for_the_travel_time_then_rests_on() {
     use mira_ui::{FRAME, motion::TRAVEL};
     use std::{cell::Cell, rc::Rc};
