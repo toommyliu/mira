@@ -47,46 +47,41 @@ fn open_for_mutation(path: &Path) -> io::Result<File> {
     }
 }
 
+fn persist_new(
+    staged: tempfile::NamedTempFile,
+    target: &Path,
+) -> Result<File, tempfile::PersistError> {
+    #[cfg(test)]
+    if let Some(before_fallback) = super::tests::NO_EXCLUSIVE_RENAME.take() {
+        before_fallback();
+        return Err(tempfile::PersistError {
+            file: staged,
+            error: io::ErrorKind::Unsupported.into(),
+        });
+    }
+    staged.persist_noclobber(target)
+}
+
 fn write_new(target: &Path, text: &str) -> io::Result<bool> {
     let staged = data_file::stage(target, text.as_bytes(), 0o666)?;
-    match staged.persist_noclobber(target) {
+    match persist_new(staged, target) {
         Ok(_) => Ok(true),
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        // Some network volumes support hard links but not exclusive renames.
         Err(error) if error.error.kind() == io::ErrorKind::Unsupported => {
-            match fs::hard_link(error.file.path(), target) {
-                Ok(()) => Ok(true),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                    publish_locked(target, error.file)
-                }
-                Err(e) => Err(e),
-            }
+            publish_locked(target, error.file)
         }
         Err(error) => Err(error.error),
     }
 }
 
-// Filesystems such as FAT have neither exclusive rename nor hard links.
-// Serialize only the final name check and publication, never the data transfer.
-pub(super) fn publish_locked(target: &Path, staged: tempfile::NamedTempFile) -> io::Result<bool> {
-    let mut folder = File::open(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-    if let Err(error) = lock(&folder) {
-        if !matches!(
-            error.kind(),
-            io::ErrorKind::IsADirectory | io::ErrorKind::Unsupported
-        ) {
-            return Err(error);
-        }
-        // SMB may reject locks on directories. Coordinate local Mira processes
-        // by the mounted folder's identity without leaving files on the share.
-        let parent = folder.metadata()?;
-        let local =
-            std::env::temp_dir().join(format!("mira-create-{}-{}", parent.dev(), parent.ino()));
-        fs::create_dir_all(&local)?;
-        folder = File::open(local)?;
-        lock(&folder)?;
-    }
+// FAT and some shares lack exclusive rename. Directory locks on a share can
+// silently do nothing, so coordinate local Mira processes by folder identity.
+fn publish_locked(target: &Path, staged: tempfile::NamedTempFile) -> io::Result<bool> {
+    let parent = fs::metadata(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let local = std::env::temp_dir().join(format!("mira-create-{}-{}", parent.dev(), parent.ino()));
+    fs::create_dir_all(&local)?;
+    let folder = File::open(local)?;
+    lock(&folder)?;
     match fs::symlink_metadata(target) {
         Ok(_) => return Ok(false),
         Err(error) if missing(&error) => {}

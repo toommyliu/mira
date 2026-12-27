@@ -17,6 +17,7 @@ use super::read::MAX_ENTRIES;
 use super::*;
 
 thread_local! {
+    pub(super) static NO_EXCLUSIVE_RENAME: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub(super) static AFTER_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
@@ -557,23 +558,40 @@ fn replacement_and_removal_wait_for_an_append_to_the_same_file() {
 }
 
 #[test]
-fn the_fat_fallback_checks_for_a_competing_creator_under_the_folder_lock() {
-    let folder = Folder::new();
-    let target = folder.data().join("log");
-    let staged = data_file::stage(&target, b"mine", 0o666).unwrap();
-    let winner = target.clone();
-    AFTER_LOCK.set(Some(Box::new(move || {
-        assert!(matches!(
-            File::open(winner.parent().unwrap()).unwrap().try_lock(),
-            Err(fs::TryLockError::WouldBlock)
-        ));
-        fs::write(winner, "theirs").unwrap();
-    })));
-    assert!(!mutation::publish_locked(&target, staged).unwrap());
-    assert_eq!(folder.value(read("log")), "theirs");
+fn a_losing_creator_retries_under_the_append_lock_without_exclusive_rename() {
+    for (request, expected) in [(append("save", "b"), "a!b"), (write("save", "new"), "new")] {
+        let folder = Folder::new();
+        let root = folder.data();
+        let (staged, ready) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel();
+        let (checking, checked) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let loser = thread::spawn(move || {
+            NO_EXCLUSIVE_RENAME.set(Some(Box::new(move || {
+                staged.send(()).unwrap();
+                resume_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            })));
+            AFTER_LOCK.set(Some(Box::new(move || checking.send(()).unwrap())));
+            let reply = serve_now(&root, request);
+            let _ = finished.send(());
+            assert_eq!(reply["ok"], true, "{reply}");
+        });
 
-    let other = folder.data().join("new");
-    let staged = data_file::stage(&other, b"mine", 0o666).unwrap();
-    assert!(mutation::publish_locked(&other, staged).unwrap());
-    assert_eq!(folder.value(read("new")), "mine");
+        // Both creators saw a missing file. Let the first append publish,
+        // then resume the loser while another append owns that file.
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        NO_EXCLUSIVE_RENAME.set(Some(Box::new(|| {})));
+        folder.value(append("save", "a"));
+        AFTER_LOCK.set(Some(Box::new(move || {
+            resume.send(()).unwrap();
+            checked.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(matches!(
+                done.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+        })));
+        folder.value(append("save", "!"));
+        loser.join().unwrap();
+        assert_eq!(folder.value(read("save")), expected);
+    }
 }
