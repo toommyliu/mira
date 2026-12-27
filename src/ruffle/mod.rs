@@ -83,6 +83,7 @@ pub(crate) enum Output {
     AutoRelogin(auto_relogin::Report),
     FrameClock(bool),
     Cursor(MouseCursor),
+    TextFieldFocused(bool),
     FullScreen(bool),
     Loading(u8),
     Loaded,

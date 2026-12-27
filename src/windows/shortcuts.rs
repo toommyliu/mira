@@ -1,4 +1,6 @@
-use gpui::{Action, App, KeyBinding, Keystroke};
+use std::rc::Rc;
+
+use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, NoAction};
 use mira_ui::{components::format_keystroke, keyboard};
 
 use super::{
@@ -145,7 +147,21 @@ impl Shortcut {
     }
 }
 
+pub(super) const GAME_TEXT: &str = "GameText";
+
+const GAME_TEXT_PREDICATE: KeyBindingContextPredicate =
+    KeyBindingContextPredicate::Identifier(gpui::SharedString::new_static(GAME_TEXT));
+
+pub(super) fn blocks_menu_key(key: &Keystroke, cx: &App) -> bool {
+    (key.modifiers.platform || key.modifiers.control || key.key_char.is_none())
+        && cx.key_bindings().borrow().bindings().any(|binding| {
+            binding.match_keystrokes(std::slice::from_ref(key)) == Some(false)
+                && binding.predicate().as_deref() == Some(&GAME_TEXT_PREDICATE)
+        })
+}
+
 pub(crate) fn apply(cx: &mut App) {
+    let game_text = Rc::new(GAME_TEXT_PREDICATE);
     let os = cx.platform_info().os;
     let overrides = settings::shortcuts(cx);
     let bindings: Vec<_> = Shortcut::ALL
@@ -155,16 +171,24 @@ pub(crate) fn apply(cx: &mut App) {
             let typed = Keystroke::parse_with_os(keys, os)
                 .map(|keys| keyboard::typed(&keys).unparse(os))
                 .unwrap_or_else(|_| keys.to_owned());
-            KeyBinding::load(&typed, shortcut.action(), None, false, None, cx)
-                .inspect_err(|error| tracing::warn!(%error, keys, "couldn't bind a shortcut"))
-                .ok()
+            let bind = |action, context| {
+                KeyBinding::load(&typed, action, context, false, None, cx)
+                    .inspect_err(|error| tracing::warn!(%error, keys, "couldn't bind a shortcut"))
+                    .ok()
+            };
+            Some([
+                bind(shortcut.action(), None)?,
+                bind(Box::new(NoAction), Some(game_text.clone()))?,
+            ])
         })
+        .flatten()
         .collect();
     let keymap = cx.key_bindings();
     {
         let mut keymap = keymap.borrow_mut();
         let fixed: Vec<_> = keymap
             .bindings()
+            .filter(|binding| binding.predicate().as_deref() != Some(&GAME_TEXT_PREDICATE))
             .filter(|binding| !Shortcut::ALL.iter().any(|shortcut| shortcut.owns(binding)))
             .cloned()
             .collect();

@@ -944,6 +944,46 @@ fn changing_the_account_in_a_tab_retires_both_its_picture_and_pending_frames(
 }
 
 #[gpui::test]
+fn game_text_fields_receive_keys_bound_to_shortcuts(cx: &mut gpui::TestAppContext) {
+    use crate::ruffle::{Msg, Output, view::ViewEvent};
+
+    let (client, cx) = client_window(cx);
+    cx.update(|_, cx| {
+        settings::set_shortcuts([(settings::Shortcut::Sidebar, Some("b".into()))].into(), cx);
+        crate::windows::shortcuts::apply(cx);
+    });
+    let [(tab, messages)] = players(&client, Layout::Single, 0, cx);
+    let (_exit, send, _stats) = super::shutdown::player_channels(&tab, cx);
+    let wanted =
+        |cx: &mut gpui::VisualTestContext| client.read_with(cx, |client, _| client.wanted());
+    let before = wanted(cx);
+    send.try_send(Output::TextFieldFocused(true)).unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes("b");
+    let handled = cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-cmd-g").unwrap(), cx)
+    });
+    assert!(
+        handled,
+        "the key must not reach the native Grid View menu item"
+    );
+    assert!(wanted(cx) == before);
+    let typed: String = messages
+        .try_iter()
+        .filter_map(|msg| match msg {
+            Msg::View(ViewEvent::Text(text)) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(typed, "b");
+
+    send.try_send(Output::TextFieldFocused(false)).unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes("b");
+    assert_ne!(wanted(cx).sidebar.open, before.sidebar.open);
+}
+
+#[gpui::test]
 fn game_shortcuts_follow_the_requested_tab_before_its_first_frame(cx: &mut gpui::TestAppContext) {
     use crate::{
         domain::world::{Arrival, Location},

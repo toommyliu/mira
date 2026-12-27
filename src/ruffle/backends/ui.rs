@@ -3,7 +3,7 @@ use ruffle_core::backend::ui::{
     MouseCursor, MultiDialogResultFuture, NullUiBackend, UiBackend,
 };
 use ruffle_core::{Player, font::FontQuery};
-use std::any::Any;
+use std::{any::Any, cell::Cell};
 use url::Url;
 
 use crate::ruffle::Output;
@@ -12,6 +12,7 @@ pub(crate) struct Ui {
     clipboard: arboard::Clipboard,
     outputs: async_channel::Sender<Output>,
     window_full_screen: bool,
+    text_field_focused: Cell<bool>,
     rest: NullUiBackend,
 }
 
@@ -25,7 +26,14 @@ impl Ui {
             clipboard,
             outputs,
             window_full_screen,
+            text_field_focused: Cell::new(false),
             rest: NullUiBackend::new(),
+        }
+    }
+
+    fn text_field_focus(&self, focused: bool) {
+        if self.text_field_focused.replace(focused) != focused {
+            let _ = self.outputs.try_send(Output::TextFieldFocused(focused));
         }
     }
 
@@ -75,11 +83,11 @@ impl UiBackend for Ui {
     }
 
     fn open_virtual_keyboard(&self) {
-        self.rest.open_virtual_keyboard();
+        self.text_field_focus(true);
     }
 
     fn close_virtual_keyboard(&self) {
-        self.rest.close_virtual_keyboard();
+        self.text_field_focus(false);
     }
 
     fn language(&self) -> LanguageIdentifier {
