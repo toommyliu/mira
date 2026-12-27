@@ -272,6 +272,17 @@ impl Stacks {
     }
 
     pub fn by_name<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a Stack> + use<'a> {
+        let trimmed = name.trim();
+        let exact = (trimmed != name).then(|| name.to_lowercase());
+        self.by_trimmed_name(trimmed).filter(move |item| {
+            exact
+                .as_ref()
+                .is_none_or(|name| item.name().to_lowercase() == *name)
+        })
+    }
+
+    /// Skua trims the stored label only. A padded query cannot match it.
+    pub fn by_trimmed_name<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a Stack> + use<'a> {
         self.names
             .get(&name.to_lowercase())
             .into_iter()
