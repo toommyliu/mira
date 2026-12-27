@@ -13,13 +13,13 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
 
     public string Runner { get; init; } = typeof(Compiler).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
     public string Runtime { get; init; } = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
-    public Dictionary<string, string> Assemblies { get; init; } = [];
+    [JsonRequired] public Dictionary<string, string> Assemblies { get; init; } = [];
     public int Listed => Entries.Count;
     public int Compiled => Entries.Values.Count(entry => entry.Error is null);
     public int Failed => Listed - Compiled;
     public List<string> Excluded { get; init; } = [];
     [JsonRequired] public Dictionary<string, Result> Entries { get; init; } = new(StringComparer.Ordinal);
-    public HashSet<string>? CompiledSources { get; init; }
+    [JsonRequired] public HashSet<string> CompiledSources { get; init; } = [];
     [JsonRequired] public ApiUsage Usage { get; init; } = new();
 
     public (List<string> Regressions, List<string> Notes) Compare(Compatibility previous)
@@ -35,15 +35,10 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
 
         if (Runtime != previous.Runtime)
             notes.Add($"Runtime changed from {previous.Runtime} to {Runtime}.");
-        if (previous.Assemblies.Count == 0)
-            notes.Add("The baseline has no assembly hashes.");
-        else
+        foreach (var name in previous.Assemblies.Keys.Union(Assemblies.Keys))
         {
-            foreach (var name in previous.Assemblies.Keys.Union(Assemblies.Keys))
-            {
-                if (previous.Assemblies.GetValueOrDefault(name) != Assemblies.GetValueOrDefault(name))
-                    notes.Add($"Assembly {name} changed.");
-            }
+            if (previous.Assemblies.GetValueOrDefault(name) != Assemblies.GetValueOrDefault(name))
+                notes.Add($"Assembly {name} changed.");
         }
 
         foreach (var (path, result) in Entries)
@@ -60,59 +55,34 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
 
         bool ReviewGain(string signature, string call)
         {
-            if (previous.Usage.ImplicitCalls is null && Usage.ImplicitCalls?.GetValueOrDefault(signature)?.Contains(call) == true)
-            {
-                notes.Add($"{call} is a newly tracked implicit call to {signature}.");
-                return true;
-            }
-            if (previous.Usage.Initializers is null && Usage.Initializers?.Contains(call) == true)
-            {
-                notes.Add($"{call} is a newly tracked initializer for {signature}.");
-                return true;
-            }
             var source = call[..call.LastIndexOf(':', call.LastIndexOf(':') - 1)];
-            var failed = previous.CompiledSources is { } sources
-                ? !sources.Contains(source)
-                : previous.Entries.GetValueOrDefault(source)?.Error is not null;
+            var failed = !previous.CompiledSources.Contains(source);
             (failed ? notes : regressions).Add($"{call} now binds to {signature}.");
             return failed;
         }
 
         foreach (var (signature, old) in previous.Usage.Members)
         {
-            if (ApiUsage.IsRunnerHelper(signature))
-                notes.Add($"Ignored runner binding {signature}.");
-            else if (!Usage.Members.TryGetValue(signature, out var current))
+            if (!Usage.Members.TryGetValue(signature, out var current))
                 regressions.Add($"Lost binding {signature} (previously at {old.Example}).");
             else
             {
-                if (old.Kind != current.Kind || (old.Results.Count == 0 && old.Type != current.Type))
-                    regressions.Add($"{signature} changed from {old.Kind} {old.Type} to {current.Kind} {current.Type}.");
+                if (old.Kind != current.Kind)
+                    regressions.Add($"{signature} changed from {old.Kind} to {current.Kind}.");
                 foreach (var name in old.Named.Except(current.Named))
                     regressions.Add($"{signature} lost named argument {name}.");
-                var currentLocations = current.Locations() ?? [];
-                if (old.LegacyCalls is { Length: > 0 } legacy)
-                {
-                    foreach (var call in legacy.Except(currentLocations))
-                        regressions.Add($"{call} no longer binds to {signature}.");
-                }
                 var gainedForReview = false;
-                if (old.Locations() is { } locations)
-                {
-                    foreach (var call in currentLocations.Except(locations))
-                        gainedForReview |= ReviewGain(signature, call);
-                }
-                else if (previous.Usage.ImplicitCalls is null && Usage.ImplicitCalls?.ContainsKey(signature) == true)
-                    gainedForReview = true;
+                foreach (var call in current.Locations().Except(old.Locations()))
+                    gainedForReview |= ReviewGain(signature, call);
 
                 var bindingChanged = false;
-                foreach (var (binding, calls) in old.Bindings ?? [])
+                foreach (var (binding, calls) in old.Bindings)
                 {
-                    var sites = current.Bindings?.GetValueOrDefault(binding);
+                    var sites = current.Bindings.GetValueOrDefault(binding);
                     var lost = calls.FirstOrDefault(call => sites?.Contains(call) != true);
                     if (lost is null)
                         continue;
-                    var replacement = current.Bindings?.FirstOrDefault(pair => pair.Value.Contains(lost)).Key;
+                    var replacement = current.Bindings.FirstOrDefault(pair => pair.Value.Contains(lost)).Key;
                     regressions.Add($"{lost} changed binding for {signature} from {binding} to {replacement ?? "none"}.");
                     bindingChanged = true;
                 }
@@ -134,13 +104,12 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
                 }
             }
         }
-        var tracksCalls = previous.Usage.Initializers is not null || previous.Usage.Members.Values.Any(use => use.Locations() is not null);
         foreach (var signature in Usage.Members.Keys.Except(previous.Usage.Members.Keys))
         {
             var added = Usage.Members[signature];
-            if (tracksCalls && added.Locations() is { } calls && calls.Any())
+            if (added.Bindings.Count > 0)
             {
-                foreach (var call in calls.Distinct())
+                foreach (var call in added.Locations().Distinct())
                     ReviewGain(signature, call);
             }
             else
@@ -178,7 +147,7 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
         }
         var fingerprint = Convert.ToHexStringLower(hash.GetHashAndReset());
         var unlisted = snapshot.Keys.Except(rows.Select(row => row.Path), snapshot.Comparer).ToArray();
-        var report = new Compatibility(commit, fingerprint, snapshot.Count, rows.Length, unlisted) { CompiledSources = [] };
+        var report = new Compatibility(commit, fingerprint, snapshot.Count, rows.Length, unlisted);
         foreach (var name in RunContext.Private)
         {
             using var assembly = File.OpenRead(Path.Combine(AppContext.BaseDirectory, name + ".dll"));
@@ -223,7 +192,7 @@ sealed record Compatibility(string? ReceiptCommit, string Fingerprint, int Files
         try
         {
             var (entry, _, sources) = compiler.CompileOnly(path);
-            CompiledSources!.UnionWith(sources);
+            CompiledSources.UnionWith(sources);
             // Keep only the shared helpers on disk between entries.
             Directory.Delete(entry.Folder, recursive: true);
             return new Result(entry.Class, null, []);

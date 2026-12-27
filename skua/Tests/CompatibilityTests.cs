@@ -25,7 +25,8 @@ public class CompatibilityTests(ITestOutputHelper output)
             Assert.NotEqual(0, report.Compiled);
             return;
         }
-        var previous = JsonSerializer.Deserialize<Compatibility>(File.ReadAllBytes(baseline))!;
+        var previous = JsonSerializer.Deserialize<Compatibility>(File.ReadAllBytes(baseline),
+            new JsonSerializerOptions { RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true })!;
         var (regressions, notes) = report.Compare(previous);
         foreach (var note in notes)
             output.WriteLine($"[note] {note}");
@@ -112,21 +113,14 @@ public class CompatibilityTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void A_legacy_report_still_checks_call_locations_and_aggregate_defaults()
+    public void A_baseline_requires_per_call_bindings_and_result_types()
     {
-        var current = WaitReport("bool ForDrop(string name, int timeout = 5);");
-        var baseline = current with
-        {
-            Usage = JsonSerializer.Deserialize<ApiUsage>("""
-                {"Members": {"Skua.Core.Interfaces.IScriptWait.ForDrop(string, int)": {
-                    "Kind": "Method", "Type": "bool", "Named": [], "Defaults": ["timeout=10"],
-                    "Calls": ["Probe.cs:9:12"]
-                }}}
-                """)!,
-        };
-        var (regressions, _) = current.Compare(baseline);
-        Assert.Contains(regressions, change => change.Contains("Probe.cs:9:12"));
-        Assert.Contains(regressions, change => change.Contains("timeout=10") && change.Contains("timeout=5"));
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<ApiUsage>("""
+            {"Members": {"IScriptWait.ForDrop(string)": {
+                "Assembly": "Skua.Core.Interfaces", "Kind": "Method", "Example": "Probe.cs:2:7",
+                "Named": [], "Defaults": []
+            }}}
+            """));
     }
 
     [Fact]
@@ -250,10 +244,10 @@ public class CompatibilityTests(ITestOutputHelper output)
         Assert.Equal(1, current.Compiled);
         Assert.Contains("ScriptMain", current.Entries["Listed.cs"].Error);
         var previous = JsonSerializer.Deserialize<Compatibility>(JsonSerializer.Serialize(current))!;
-        Assert.Equal(["CoreFarms.cs", "Good.cs", "Listed.cs", "Shared.cs"], previous.CompiledSources!.Order());
+        Assert.Equal(["CoreFarms.cs", "Good.cs", "Listed.cs", "Shared.cs"], previous.CompiledSources.Order());
         var wait = Assert.Single(previous.Usage.Members, pair => pair.Key.Contains(".ForDrop("));
         if (knownMember)
-            wait.Value.Bindings!.Clear();
+            wait.Value.Bindings.Clear();
         else
             previous.Usage.Members.Remove(wait.Key);
 
@@ -281,27 +275,6 @@ public class CompatibilityTests(ITestOutputHelper output)
         Assert.Empty(regressions);
         Assert.Contains(notes, note => note.Contains("Probe.cs:3:"));
         Assert.Contains(notes, note => note.Contains("timeout=10"));
-    }
-
-    [Fact]
-    public void A_baseline_without_call_locations_only_compares_aggregate_usage()
-    {
-        var current = WaitReport("bool ForDrop(string name);");
-        var baseline = current with
-        {
-            Usage = JsonSerializer.Deserialize<ApiUsage>("""
-                {"Members": {"Skua.Core.Interfaces.IScriptWait.ForDrop(string)": {
-                    "Kind": "Method", "Type": "bool", "Named": [], "Defaults": []
-                }}}
-                """)!,
-        };
-        Assert.Empty(current.Compare(baseline).Regressions);
-        var extra = WaitReport("bool ForDrop(string name); bool Ready();", calls: """wait.ForDrop("item"); wait.Ready();""");
-        var (regressions, notes) = extra.Compare(baseline);
-        Assert.Empty(regressions);
-        Assert.Contains(notes, note => note.Contains("Ready()"));
-        var changed = WaitReport("int ForDrop(string name);");
-        Assert.Contains("int", Assert.Single(changed.Compare(baseline).Regressions));
     }
 
     [Fact]
@@ -377,7 +350,7 @@ public class CompatibilityTests(ITestOutputHelper output)
         Assert.Contains("0:seconds=9", regression);
         Assert.Contains("0:seconds=7", regression);
         var constructor = Assert.Single(baseline.Usage.Members, pair => pair.Key.Contains(".TimerBase("));
-        Assert.Single(constructor.Value.Locations()!);
+        Assert.Single(constructor.Value.Locations());
     }
 
     [Fact]
@@ -395,7 +368,7 @@ public class CompatibilityTests(ITestOutputHelper output)
             """);
         var constructor = Assert.Single(timers.Usage.Members, pair => pair.Key.Contains(".TimerBase(")).Value;
         Assert.Equal(["line=5", "line=9"], constructor.Defaults);
-        Assert.Equal(3, constructor.Locations()!.Count());
+        Assert.Equal(3, constructor.Locations().Count());
     }
 
     [Theory]
@@ -438,56 +411,8 @@ public class CompatibilityTests(ITestOutputHelper output)
         Assert.Contains("seconds=7", regression);
     }
 
-    [Theory]
-    [InlineData("{}")]
-    [InlineData("null")]
-    public void Older_reports_can_gain_an_implicit_call_and_its_first_default(string bindings)
-    {
-        var current = Report("public class TimerBase { public TimerBase(int seconds = 9) { } }",
-            "", "", helpers: "class Derived : TimerBase { }");
-        var previous = current with
-        {
-            Usage = JsonSerializer.Deserialize<ApiUsage>($$"""
-                {
-                    "Initializers": [],
-                    "Members": {
-                        "Skua.Core.Interfaces.TimerBase.TimerBase(int)": {
-                            "Kind": "Method", "Type": "void", "Named": [], "Defaults": [], "Bindings": {{bindings}}
-                        }
-                    }
-                }
-                """)!,
-        };
-
-        var (regressions, notes) = current.Compare(previous);
-        Assert.Empty(regressions);
-        Assert.Contains(notes, note => note.Contains("seconds=9"));
-    }
-
     [Fact]
-    public void An_older_report_still_flags_an_explicit_call_inside_a_newly_tracked_collection_element()
-    {
-        var current = Report("""
-            public class Delays : System.Collections.IEnumerable
-            {
-                public System.Collections.IEnumerator GetEnumerator() => null;
-                public void Add(int seconds) { }
-                public static int Read() => 1;
-            }
-            """, "", "new Delays { Delays.Read() };");
-        var previous = current with
-        {
-            Usage = JsonSerializer.Deserialize<ApiUsage>("""{"Initializers": [], "Members": {}}""")!,
-        };
-
-        var (regressions, notes) = current.Compare(previous);
-        Assert.Contains(regressions, change => change.Contains(".Read()"));
-        Assert.Contains(notes, note => note.Contains(".Add(int)"));
-        Assert.DoesNotContain(regressions, change => change.Contains(".Add(int)"));
-    }
-
-    [Fact]
-    public void Older_reports_still_flag_indexer_gains_outside_initializers()
+    public void Gained_indexer_calls_are_detected_inside_and_outside_initializers()
     {
         var current = Report(
             "public class Options { public string this[string key] { set { } } }", "Options options", """
@@ -497,13 +422,8 @@ public class CompatibilityTests(ITestOutputHelper output)
 
         var previous = JsonSerializer.Deserialize<Compatibility>(JsonSerializer.Serialize(current))!;
         var indexer = Assert.Single(previous.Usage.Members, pair => pair.Key.Contains(".this[")).Value;
-        indexer.Bindings!.Clear();
+        indexer.Bindings.Clear();
         Assert.Equal(2, current.Compare(previous).Regressions.Count);
-
-        var legacy = previous with { Usage = new ApiUsage { Members = previous.Usage.Members } };
-        var (regressions, notes) = current.Compare(legacy);
-        Assert.StartsWith("Probe.cs:2:", Assert.Single(regressions));
-        Assert.StartsWith("Probe.cs:3:", Assert.Single(notes));
     }
 
     [Fact]
@@ -582,6 +502,7 @@ public class CompatibilityTests(ITestOutputHelper output)
         {
             Entries = { ["Probe.cs"] = error is null ? new("Probe", null, []) : new(null, "failed", [error]) },
             Assemblies = { [assembly] = "hash" },
+            CompiledSources = error is null ? ["Probe.cs"] : [],
         };
         report.Usage.Inspect(compilation);
         return report;
@@ -663,9 +584,8 @@ public class CompatibilityTests(ITestOutputHelper output)
 
         var swap = Assert.Single(usage.Members, item => item.Key.Contains(".Swap"));
         Assert.StartsWith("Skua.Core.Utils.EnumerableExtensions.Swap<int>(", swap.Key);
-        Assert.Equal("System.Collections.Generic.IList<int>", swap.Value.Type);
+        Assert.Equal("System.Collections.Generic.IList<int>", Assert.Single(swap.Value.Results).Value);
         Assert.Equal(["indexA", "indexB"], swap.Value.Named);
-        Assert.NotNull(swap.Value.Bindings);
         Assert.Equal(2, Assert.Single(swap.Value.Bindings).Value.Count);
     }
 
