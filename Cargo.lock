@@ -3557,6 +3557,7 @@ dependencies = [
  "libc",
  "lru",
  "mira-platform",
+ "mira-protocol",
  "mira-ui",
  "notify",
  "objc2 0.6.5",
@@ -3582,6 +3583,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
+ "serde_path_to_error",
  "sha2",
  "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=e968671d2461b551f94605ba3a167ac87524efe8)",
  "tempfile",
@@ -3615,6 +3617,20 @@ dependencies = [
  "serde_json",
  "smallvec",
  "zed-font-kit",
+]
+
+[[package]]
+name = "mira-protocol"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "quick-xml",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -6226,6 +6242,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "serde_path_to_error"
+version = "0.1.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
+dependencies = [
+ "itoa",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]

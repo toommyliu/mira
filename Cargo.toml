@@ -8,7 +8,7 @@ repository = "https://github.com/toommyliu/mira"
 
 [workspace]
 exclude = ["crates/gpui"]
-members = ["crates/platform", "crates/ui", "crates/gpui-apple", "crates/quickjs"]
+members = ["crates/protocol", "crates/platform", "crates/ui", "crates/gpui-apple", "crates/quickjs"]
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"
@@ -48,6 +48,7 @@ gpui_platform_apple.workspace = true
 libc = "0.2"
 lru = "0.18"
 mira-platform.workspace = true
+mira-protocol = { path = "crates/protocol" }
 mira-ui.workspace = true
 notify = "9"
 objc2 = "0.6"
@@ -73,6 +74,7 @@ serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize"] }
 semver = { version = "1", features = ["serde"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_path_to_error = "0.1"
 sha2 = "0.10"
 tempfile = "3.27"
 thiserror = "2"
