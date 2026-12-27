@@ -420,6 +420,8 @@ impl ConnectionController {
                             self.set(if automatic {
                                 ConnectionStatus::Disconnected(Relogin::GaveUp(error))
                             } else {
+                                // A refusal can leave Lite at server selection with a valid login.
+                                self.report_server_choices(&loader);
                                 ConnectionStatus::Failed(error)
                             });
                         }
@@ -427,6 +429,7 @@ impl ConnectionController {
                             dialog = None;
                             aborted_target = None;
                             if !self.connected() {
+                                self.report_server_choices(&loader);
                                 self.set(ConnectionStatus::ChooseServer);
                             }
                             action = Action::Observe;
@@ -768,6 +771,17 @@ impl ConnectionController {
     fn adopt(&self, loader: &impl Loader, desired_server: Option<&str>) -> bool {
         bridge::auth::is_logged_in(loader).unwrap_or(false)
             && (self.connected() || self.join(loader, desired_server))
+    }
+
+    fn report_server_choices(&self, loader: &impl Loader) {
+        if let Some(servers) = loader.servers() {
+            let names = if auth::server_selection_shown(loader) == Ok(true) {
+                servers.into_iter().map(|server| server.name).collect()
+            } else {
+                Vec::new()
+            };
+            (self.report)(Report::Servers(names));
+        }
     }
 
     fn join(&self, loader: &impl Loader, desired_server: Option<&str>) -> bool {

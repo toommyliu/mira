@@ -576,6 +576,16 @@ impl Session {
                                 ))
                         ) => {}
                 Ok(Command::Stop) => stop(&mut stopping),
+                // Skua's typed Flash accessors catch exceptions and substitute defaults.
+                // An unsupported action must reach the user even through one of those accessors.
+                Ok(Command::Reply {
+                    reply: Err(error @ OperationError::Bridge(bridge::BridgeError::Unsupported(_))),
+                    ..
+                }) => {
+                    clock.finish();
+                    self.abandon(stopping.unwrap_or_else(Instant::now));
+                    return finalize(failed(error.to_string()), stopping.is_some(), &*self.log);
+                }
                 Ok(Command::Reply { id, reply }) => self.reply(id, reply),
                 Ok(Command::Skua(Event::Frame(frame))) => {
                     if let Some(outcome) = self.handle(frame) {

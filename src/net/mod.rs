@@ -21,6 +21,8 @@ use mira_protocol::model::auth::GameHost;
 pub(crate) use mira_protocol::model::auth::Server;
 
 pub(crate) struct PlayerNetwork {
+    #[cfg(test)]
+    loopback: Option<std::net::SocketAddr>,
     pub(crate) io: Arc<AppIoRuntime>,
     http: OnceCell<reqwest::Client>,
 }
@@ -28,9 +30,23 @@ pub(crate) struct PlayerNetwork {
 impl PlayerNetwork {
     pub(crate) fn new(io: Arc<AppIoRuntime>) -> Self {
         Self {
+            #[cfg(test)]
+            loopback: None,
             io,
             http: OnceCell::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn offline(addr: std::net::SocketAddr) -> Self {
+        assert!(addr.ip().is_loopback());
+        let mut network = Self::new(Arc::default());
+        network.loopback = Some(addr);
+        let builder = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("game.aq.com", addr);
+        network.http.set(http_client(builder).unwrap()).unwrap();
+        network
     }
 
     pub(crate) fn open(&self, rt: tokio::runtime::Handle) -> Result<Net, NetError> {
@@ -38,6 +54,8 @@ impl PlayerNetwork {
             .http
             .get_or_try_init(|| http_client(reqwest::Client::builder()))?;
         Ok(Net {
+            #[cfg(test)]
+            loopback: self.loopback,
             rt,
             http: http.clone(),
             cookies: Default::default(),
@@ -61,6 +79,8 @@ fn http_client(builder: reqwest::ClientBuilder) -> reqwest::Result<reqwest::Clie
 }
 
 pub(crate) struct Net {
+    #[cfg(test)]
+    loopback: Option<std::net::SocketAddr>,
     rt: tokio::runtime::Handle,
     http: reqwest::Client,
     cookies: Arc<reqwest::cookie::Jar>,
@@ -131,34 +151,42 @@ pub(crate) enum SocketEvent {
 }
 
 impl Net {
-    pub(crate) fn connect(
+    pub(crate) fn connect<F: Future<Output = bool> + Send>(
         &self,
         host: String,
         port: u16,
         timeout: Duration,
         outgoing: async_channel::Receiver<Vec<u8>>,
-        mut deliver: impl FnMut(SocketEvent) -> bool + Send + 'static,
+        mut deliver: impl FnMut(SocketEvent) -> F + Send + 'static,
     ) {
-        let Some(host) = GameHost::parse(&host) else {
-            tracing::warn!(%host, port, "socket host rejected");
-            deliver(SocketEvent::Failed);
-            return;
-        };
+        #[cfg(test)]
+        let loopback = self.loopback;
         self.spawn(async move {
-            let connecting = dial(&host, port);
+            let Some(host) = GameHost::parse(&host) else {
+                tracing::warn!(%host, port, "socket host rejected");
+                deliver(SocketEvent::Failed).await;
+                return;
+            };
+            let connecting = async {
+                #[cfg(test)]
+                if let Some(addr) = loopback {
+                    return tokio::net::TcpStream::connect(addr).await;
+                }
+                dial(&host, port).await
+            };
             let stream = match tokio::time::timeout(timeout, connecting).await {
                 Ok(Ok(stream)) => stream,
                 Ok(Err(error)) => {
                     tracing::warn!(host = %host.as_str(), port, %error, "socket connection failed");
-                    deliver(SocketEvent::Failed);
+                    deliver(SocketEvent::Failed).await;
                     return;
                 }
                 Err(_) => {
-                    deliver(SocketEvent::TimedOut);
+                    deliver(SocketEvent::TimedOut).await;
                     return;
                 }
             };
-            if !deliver(SocketEvent::Connected) {
+            if !deliver(SocketEvent::Connected).await {
                 return;
             }
             let (mut read, mut write) = stream.into_split();
@@ -168,7 +196,7 @@ impl Net {
                     match read.read(&mut bytes).await {
                         Ok(0) | Err(_) => break,
                         Ok(count) => {
-                            if !deliver(SocketEvent::Data(bytes[..count].to_vec())) {
+                            if !deliver(SocketEvent::Data(bytes[..count].to_vec())).await {
                                 break;
                             }
                         }
@@ -184,11 +212,35 @@ impl Net {
                 let _ = write.shutdown().await;
             };
             tokio::select! { _ = reading => {}, _ = writing => {} }
-            deliver(SocketEvent::Closed);
+            deliver(SocketEvent::Closed).await;
         });
     }
 
-    fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+    pub(crate) fn game_url(&self, path: &str) -> Result<Url, url::ParseError> {
+        #[cfg(test)]
+        if let Some(addr) = self.loopback {
+            return Url::parse(&format!("http://game.aq.com:{}/game/{path}", addr.port()));
+        }
+        Url::parse(&format!("https://game.aq.com/game/{path}"))
+    }
+
+    pub(crate) fn game_post(&self, path: &str) -> reqwest::RequestBuilder {
+        let url = self.game_url(&format!("api/{path}")).unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        aqw::set_player_headers(&mut headers);
+        self.http
+            .post(url)
+            .headers(headers)
+            .timeout(Duration::from_secs(12))
+    }
+
+    pub(crate) fn cancel(&self) {
+        for task in self.tasks.lock().unwrap().drain(..) {
+            task.abort();
+        }
+    }
+
+    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
         let task = self.rt.spawn(task.in_current_span());
         let mut tasks = self.tasks.lock().unwrap();
         tasks.retain(|task| !task.is_finished());
@@ -198,9 +250,7 @@ impl Net {
 
 impl Drop for Net {
     fn drop(&mut self) {
-        for task in self.tasks.get_mut().unwrap().drain(..) {
-            task.abort();
-        }
+        self.cancel();
     }
 }
 

@@ -1,6 +1,7 @@
 mod api;
 mod dialogs;
 mod events;
+mod farm;
 mod files;
 mod inputs;
 mod lifecycle;

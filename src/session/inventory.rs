@@ -4,15 +4,16 @@ mod skua;
 mod tests;
 
 use mira_protocol::{
-    ItemId,
+    AreaId, ItemId,
     state::inventory::{
         Inventory,
         Place::{self, *},
         Pool, Stack, Stacks,
     },
+    wire::encode,
 };
 
-use crate::bridge::{Value, packets::wire, rows::object};
+use crate::bridge::{BridgeError, Value, packets::wire, rows::object};
 use rows::number;
 
 #[derive(Clone, Copy)]
@@ -244,6 +245,161 @@ fn holdings(inventory: &Inventory, op: &str, args: &[Value], lite: bool) -> Opti
         }
         _ => return None,
     })
+}
+
+pub(super) fn action(
+    inventory: &mut Inventory,
+    area: AreaId,
+    callback: &str,
+    args: &[Value],
+    gear_locked: bool,
+    send: impl FnOnce(String) -> Result<(), BridgeError>,
+) -> Option<Result<Value, BridgeError>> {
+    let refused = Some(Ok(Value::Bool(false)));
+    let packet = match (callback, args) {
+        ("drops.reject", [arg]) => {
+            let id = Selector::parse(arg)?
+                .find(inventory.get(Drops)?)
+                .map(|item| item.id);
+            return Some(Ok(Value::Bool(
+                id.is_some_and(|id| inventory.reject_drop(id)),
+            )));
+        }
+        ("skua.rejectExcept", [Value::String(keep)]) => {
+            inventory.get(Drops)?;
+            reject_except(inventory, keep);
+            return Some(Ok(Value::String("true".into())));
+        }
+        ("drops.accept", [arg]) => {
+            let Some(drop) = Selector::parse(arg)?.find(inventory.get(Drops)?) else {
+                return Some(Ok(number(0)));
+            };
+            if inventory.has_space_for(drop.wire(), None, None) == Some(false) {
+                return Some(Ok(number(0)));
+            }
+            return Some(send(encode::get_drop(area, drop.id)).map(|()| number(drop.id.0)));
+        }
+        ("bank.deposit", [arg]) | ("bank.swap", [arg, _]) => {
+            let pick = Selector::parse(arg)?;
+            let bag = inventory.get(Bag)?;
+            let mut carried = pick.find(bag);
+            if carried.is_none() && callback == "bank.deposit" {
+                carried = pick.find(inventory.get(House)?);
+            }
+            let Some(item) = carried else { return refused };
+            let Some(character) = item.char_id else {
+                return refused;
+            };
+            if item.pool == Pool::Class || item.flag("bEquip") {
+                return refused;
+            }
+            let needs_room = !item.flag("bCoins")
+                && inventory
+                    .bank_count()
+                    .zip(inventory.slots(Bank))
+                    .is_some_and(|(used, slots)| used >= slots);
+            if callback == "bank.swap" {
+                let Some(banked) = inventory
+                    .get(Bank)
+                    .and_then(|bank| Selector::parse(&args[1])?.find(bank))
+                else {
+                    return refused;
+                };
+                let Some(bank_character) = banked.char_id else {
+                    return refused;
+                };
+                let full = match banked.pool {
+                    Pool::Misc if item.pool != Pool::Misc => {
+                        inventory.has_space_for(banked.wire(), None, None) == Some(false)
+                    }
+                    Pool::Bag if item.pool != Pool::Bag => inventory
+                        .slots(Bag)
+                        .is_some_and(|slots| bag.count(Pool::Bag) as i64 >= slots),
+                    _ => false,
+                };
+                if needs_room && banked.flag("bCoins") || full {
+                    return refused;
+                }
+                encode::bank_swap_inv(area, item.id, character, banked.id, bank_character)
+            } else {
+                if needs_room {
+                    return refused;
+                }
+                encode::bank_from_inv(area, item.id, character)
+            }
+        }
+        ("bank.withdraw", [arg]) => {
+            let Some(item) = inventory
+                .get(Bank)
+                .and_then(|bank| Selector::parse(arg)?.find(bank))
+            else {
+                return refused;
+            };
+            let Some(character) = item.char_id else {
+                return refused;
+            };
+            if inventory.has_space_for(item.wire(), None, None) == Some(false) {
+                return refused;
+            }
+            encode::bank_to_inv(area, item.id, character)
+        }
+        ("inventory.equip" | "inventory.unequip" | "inventory.use" | "inventory.wear", [arg]) => {
+            let Some(item) = Selector::parse(arg)?.find(inventory.get(Bag)?) else {
+                return refused;
+            };
+            if gear_locked && !item.usable() {
+                return refused;
+            }
+            let equipped = item.flag("bEquip");
+            let slot = item.slot();
+            let link = item.text("sLink");
+            match callback {
+                "inventory.use" if item.server_use() => encode::use_item(area, item.id),
+                "inventory.wear"
+                    if item.wire().get("bWear").is_some()
+                        && !item.flag("bWear")
+                        && inventory.can_wear(item) =>
+                {
+                    encode::wear_item(area, item.id)
+                }
+                "inventory.equip" if inventory.can_equip(item) => {
+                    if item.usable() {
+                        if link.is_empty() || link.eq_ignore_ascii_case("none") {
+                            return refused;
+                        }
+                        let id = item.id;
+                        let numeric = item.wire()["sMeta"].as_i64().map(|value| value.to_string());
+                        let meta = numeric.as_deref().unwrap_or_else(|| item.text("sMeta"));
+                        if link.contains(['%', '\0']) || meta.contains(['%', '\0']) {
+                            return refused;
+                        }
+                        let packet = encode::geia(area, link, meta, id);
+                        return Some(send(packet).map(|()| {
+                            inventory.set_consumable(Some(id));
+                            Value::Bool(true)
+                        }));
+                    }
+                    if equipped
+                        || (slot.needs_enhancement()
+                            && item.number("EnhID").unwrap_or_default() <= 0)
+                    {
+                        return refused;
+                    }
+                    encode::equip_item(area, item.id)
+                }
+                "inventory.unequip" if equipped && slot.can_unequip() => {
+                    if item.usable() {
+                        inventory.set_consumable(None);
+                        return Some(Ok(Value::Bool(true)));
+                    }
+                    encode::unequip_item(area, item.id)
+                }
+                _ => return refused,
+            }
+        }
+        _ => return None,
+    };
+    Some(send(packet).map(|()| Value::Bool(true)))
 }
 
 pub(super) fn observe_local(

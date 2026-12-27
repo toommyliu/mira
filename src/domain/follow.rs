@@ -345,7 +345,7 @@ impl Follow {
                     Attempt::Stayed
                 })
             }
-            Err(SwitchError::Call(error)) => Err(error),
+            Err(SwitchError::Call(error)) if !matches!(error, BridgeError::Native(_)) => Err(error),
             Err(error) => Ok(Attempt::Failed(Lost::Server {
                 server: server.to_owned(),
                 message: error.to_string(),
@@ -481,7 +481,7 @@ pub(crate) mod tests {
         pub(crate) online: bool,
         selection: Option<Instant>,
         pub(crate) login_takes: Duration,
-        login_throws: bool,
+        login_error: Option<BridgeError>,
         idle_checks: Option<usize>,
         answer: Answer,
         connect: Option<&'static str>,
@@ -537,7 +537,7 @@ pub(crate) mod tests {
             online: true,
             selection: None,
             login_takes: Duration::ZERO,
-            login_throws: false,
+            login_error: None,
             idle_checks: None,
             answer: Answer::Move,
             connect: None,
@@ -670,13 +670,10 @@ pub(crate) mod tests {
                         Value::Null
                     }
                     "auth.isTemporarilyKicked" => Value::Bool(false),
-                    "auth.login" if world.login_throws => {
-                        return Err(BridgeError::Threw {
-                            callback,
-                            message: "login is not a function".into(),
-                        });
-                    }
                     "auth.login" => {
+                        if let Some(error) = world.login_error.take() {
+                            return Err(error);
+                        }
                         world.moves.push("login".into());
                         world.selection = Some(Instant::now() + world.login_takes);
                         Value::Null
@@ -1243,7 +1240,10 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_game_error_during_a_switch_ends_the_follow() {
         let scene = leader_on_yorumi();
-        scene.world.borrow_mut().login_throws = true;
+        scene.world.borrow_mut().login_error = Some(BridgeError::Threw {
+            callback: "auth.login",
+            message: "login is not a function".into(),
+        });
         let subscribe = |wants| scene.events.subscribe(wants);
         let mut follow = Follow::new("Leader", "Follower", subscribe);
         let (_stop, mut stopped) = watch::channel(false);
@@ -1272,6 +1272,24 @@ pub(crate) mod tests {
             ),
             "{ended:?}"
         );
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_failed_lite_login_during_a_switch_is_reported_and_retried() {
+        let scene = leader_on_yorumi();
+        scene.world.borrow_mut().login_error = Some(BridgeError::Native("Login failed.".into()));
+        let following = scene.follow();
+        settle().await;
+        assert_eq!(scene.moves(), ["logout"]);
+        assert_eq!(
+            lost(&following),
+            [Lost::Server {
+                server: "Yorumi".into(),
+                message: "Login failed.".into()
+            }]
+        );
+        sleep(Duration::from_secs(5)).await;
+        assert_eq!(scene.moves(), ["login", "connect Yorumi", "join yulgar-5"]);
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]

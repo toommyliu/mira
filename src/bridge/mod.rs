@@ -7,7 +7,6 @@ mod game_action;
 mod generated;
 mod moves;
 pub(crate) mod packets;
-#[expect(dead_code, reason = "Some paths are only read by the Skua generator")]
 pub(crate) mod paths;
 pub(crate) mod rows;
 #[cfg(test)]
@@ -77,6 +76,10 @@ pub(crate) enum BridgeError {
     },
     #[error("{0} was called while the player was running")]
     Reentrant(&'static str),
+    #[error("Lite doesn’t support {0}. Switch to regular Mira to use it.")]
+    Unsupported(String),
+    #[error("{0}")]
+    Native(String),
     #[error("the player has stopped")]
     Stopped,
     #[error(transparent)]
@@ -91,6 +94,26 @@ pub(crate) trait Loader {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError>;
 
     fn moves(&self) -> &Moves;
+
+    fn progress(&self) -> Option<tokio::sync::watch::Receiver<Result<(), BridgeError>>> {
+        None
+    }
+
+    fn bank_error(&self) -> Option<BridgeError> {
+        None
+    }
+
+    fn servers(&self) -> Option<Vec<mira_protocol::model::auth::Server>> {
+        None
+    }
+
+    fn credentials(&self) -> Option<mira_protocol::model::auth::Credentials> {
+        None
+    }
+
+    fn action_deadline(&self, _action: GameAction) -> Option<tokio::time::Instant> {
+        None
+    }
 }
 
 #[derive(Default)]

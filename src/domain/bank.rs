@@ -22,10 +22,17 @@ pub(crate) async fn load(loader: &impl Loader) -> Result<bool, BridgeError> {
         return Ok(true);
     }
     bridge::bank::load_items(loader)?;
-    arrive(loader, LOAD_TIMEOUT, |_| {
+    Ok(super::on_progress(loader, super::POLL, LOAD_TIMEOUT, || {
+        if super::readiness(loader)? == super::Readiness::Offline {
+            return Ok(Some(false));
+        }
+        if let Some(error) = loader.bank_error() {
+            return Err(error);
+        }
         Ok(bridge::bank::is_loaded(loader)?.then_some(true))
     })
-    .await
+    .await?
+    .unwrap_or(false))
 }
 
 #[expect(clippy::disallowed_methods, reason = "lists every banked item")]

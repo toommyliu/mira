@@ -164,6 +164,19 @@ impl Response {
             .copied()
     }
 
+    pub(crate) fn native(format: Format, command: String, body: serde_json::Value) -> Self {
+        Self(Rc::new(ResponseData {
+            format: Some(format),
+            command: Some(command),
+            text: OnceCell::new(),
+            body: OnceCell::from(Some(body)),
+            decoded: OnceCell::new(),
+            identity: OnceCell::new(),
+            username_failed: Cell::new(false),
+            user_id_failed: Cell::new(false),
+        }))
+    }
+
     pub(crate) fn body(&self) -> Option<&serde_json::Value> {
         #[derive(Deserialize)]
         struct Envelope {

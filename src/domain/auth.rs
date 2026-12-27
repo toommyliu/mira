@@ -9,7 +9,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use super::{Readiness, inventory, poll, same_name};
+use super::{Readiness, inventory, on_progress, same_name};
 use crate::bridge::{self, BridgeError, Loader, Value, paths};
 
 const POLL: Duration = Duration::from_millis(500);
@@ -96,6 +96,9 @@ impl ConnectError {
 }
 
 pub(crate) fn servers(loader: &impl Loader) -> Result<Vec<Server>, BridgeError> {
+    if let Some(servers) = loader.servers() {
+        return Ok(servers);
+    }
     #[expect(
         clippy::disallowed_methods,
         reason = "server selection needs the full roster"
@@ -124,12 +127,15 @@ pub(crate) fn connected_username(loader: &impl Loader) -> Result<Option<String>,
 }
 
 pub(crate) fn credentials(loader: &impl Loader) -> Result<Option<Credentials>, BridgeError> {
-    let username = username(loader)?;
+    if let Some(credentials) = loader.credentials() {
+        return Ok(Some(credentials));
+    }
+    let Some(username) = username(loader)? else {
+        return Ok(None);
+    };
     let password =
         game_class_string(loader, paths::PASSWORD)?.filter(|password| !password.is_empty());
-    Ok(username
-        .zip(password)
-        .map(|(username, password)| Credentials { username, password }))
+    Ok(password.map(|password| Credentials { username, password }))
 }
 
 pub(crate) fn current_server(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
@@ -151,7 +157,7 @@ pub(crate) async fn login(
 ) -> Result<LoginOutcome, LoginError> {
     wait_out_kick(loader).await?;
     bridge::auth::login(loader, &credentials.username, &credentials.password)?;
-    poll(POLL, LOGIN_OUTCOME, || {
+    on_progress(loader, POLL, LOGIN_OUTCOME, || {
         if in_game(loader)? {
             return Ok(Some(LoginOutcome::InGame));
         }
@@ -217,9 +223,11 @@ async fn connect_tracked(
 }
 
 pub(crate) async fn player_ready(loader: &impl Loader) -> Result<(), ConnectError> {
-    poll(POLL, PLAYER_READY, || Ok(in_game(loader)?.then_some(())))
-        .await?
-        .ok_or(ConnectError::PlayerUnready)
+    on_progress(loader, POLL, PLAYER_READY, || {
+        Ok(in_game(loader)?.then_some(()))
+    })
+    .await?
+    .ok_or(ConnectError::PlayerUnready)
 }
 
 pub(crate) fn random_below(limit: u64) -> u64 {
@@ -481,6 +489,7 @@ impl Logins {
         }
         match login(loader, &last.credentials).await {
             Ok(_) => Ok(true),
+            Err(LoginError::Call(BridgeError::Native(_))) => Ok(false),
             Err(LoginError::Call(error)) => Err(error),
             Err(LoginError::StillKicked | LoginError::NoServerSelection) => Ok(false),
         }

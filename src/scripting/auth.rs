@@ -87,6 +87,9 @@ fn connected(
 ) -> Result<Answer<(), ConnectReason>, OperationError> {
     let (reason, message) = match result {
         Ok(()) => return Ok(Answer::success(())),
+        Err(ConnectError::Call(bridge::BridgeError::Native(message))) => {
+            (ConnectReason::Refused(auth::Refusal::Other), message)
+        }
         Err(ConnectError::Call(error)) => return Err(error.into()),
         Err(ConnectError::Refused { refusal, message }) => {
             (ConnectReason::Refused(refusal), message)

@@ -5,6 +5,7 @@ import { test } from "node:test";
 const HEADLESS = new Set([
   "bridge",
   "session",
+  "lite",
   "net",
   "domain",
   "automation",
@@ -22,6 +23,7 @@ const TIMER_OWNERS = new Set([
   "automation/auto_zone.rs::follow_zones",
   "automation/boosts.rs::run",
   "automation/game_settings.rs::run",
+  "automation/game_settings.rs::run_lite",
   "automation/quests.rs::run",
   "automation/sign_in.rs::online",
   "automation/spammer.rs::run",

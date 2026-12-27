@@ -1,16 +1,19 @@
 mod skua;
+#[cfg(test)]
+mod tests;
 
 use mira_protocol::{
-    FactionId, ItemId, QuestId, ShopId, ShopItemId,
+    AreaId, FactionId, ItemId, QuestId, ShopId, ShopItemId,
     state::{
         inventory::Inventory,
         quests::{Listing, Purchase, PurchaseError, QuestDefinition, Quests, Status},
         world::World,
     },
+    wire::encode,
 };
 use serde_json::json;
 
-use crate::bridge::{Value, from_json, packets::wire};
+use crate::bridge::{BridgeError, Value, from_json, packets::wire};
 
 fn integer(value: &Value) -> Option<i64> {
     let Value::Number(n) = value else {
@@ -277,4 +280,112 @@ pub(super) fn read(
         }
         _ => return None,
     })
+}
+
+pub(super) fn action(
+    quests: &mut Quests,
+    area: AreaId,
+    callback: &str,
+    args: &[Value],
+    inventory: &Inventory,
+    world: &World,
+    send: impl FnOnce(String) -> Result<(), BridgeError>,
+) -> Option<Result<Value, BridgeError>> {
+    let refused = Some(Ok(Value::Bool(false)));
+    let ready = world.character.initialized && inventory.loaded();
+    let (packet, result) = match (callback, args) {
+        ("quests.load", [Value::String(ids), Value::Bool(_)]) => {
+            let Some(batch) = ids
+                .split(',')
+                .map(|id| {
+                    id.parse::<i32>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .map(|n| QuestId(i64::from(n)))
+                })
+                .collect::<Option<Vec<_>>>()
+            else {
+                return Some(Ok(Value::String("blocked".into())));
+            };
+            (
+                encode::get_quests(area, &batch),
+                Value::String("sent".into()),
+            )
+        }
+        ("quests.accept", [arg]) => {
+            let id = quest_id(arg)?;
+            if !ready
+                || !quests
+                    .get(id)
+                    .is_some_and(|q| quests.status(q, inventory, world) == Status::Available)
+            {
+                return refused;
+            }
+            (encode::accept_quest(area, id), Value::Bool(true))
+        }
+        ("quests.complete", [arg, _, reward]) | ("quests.completeMax", [arg, reward]) => {
+            let id = quest_id(arg)?;
+            let maximum = callback == "quests.completeMax";
+            let answer = |code: &str| {
+                if maximum {
+                    Value::String(code.to_owned())
+                } else {
+                    Value::Bool(code == "sent")
+                }
+            };
+            let Some(quest) = quests.get(id).filter(|_| ready && quests.accepted(id)) else {
+                return Some(Ok(answer("ineligible")));
+            };
+            let limit = quests.max_turn_ins(quest, inventory);
+            let times = if maximum { limit } else { integer(&args[1])? };
+            if !(1..=limit).contains(&times) {
+                return Some(Ok(answer("ineligible")));
+            }
+            let choice = if quest.needs_choice() {
+                let item = ItemId(integer(reward)?);
+                if !quest.offers(item) {
+                    return Some(Ok(answer("blocked")));
+                }
+                Some(item)
+            } else {
+                None
+            };
+            (
+                encode::try_quest_complete(area, id, choice, times),
+                answer("sent"),
+            )
+        }
+        ("quests.abandon", [arg]) => return Some(Ok(Value::Bool(quests.abandon(quest_id(arg)?)))),
+        ("quests.fakeComplete", [arg]) => {
+            return Some(Ok(Value::Bool(quests.fake_complete(quest_id(arg)?))));
+        }
+        ("shops.close", [arg]) => {
+            return Some(Ok(Value::Bool(quests.close_shop(shop_id(integer(arg)?)))));
+        }
+        ("shops.load", [arg]) => {
+            let Some(id) = shop_id(integer(arg)?) else {
+                return Some(Ok(Value::Undefined));
+            };
+            (encode::load_shop(area, id), Value::Undefined)
+        }
+        ("shops.buy", [selector, qty]) => {
+            let purchase = match purchase(quests, selector, qty, inventory, world) {
+                Ok(purchase) => purchase,
+                Err(PurchaseError::Ineligible) => return refused,
+                Err(PurchaseError::Unsupported) => return None,
+            };
+            (
+                encode::buy_item(
+                    area,
+                    purchase.item,
+                    purchase.shop,
+                    purchase.listing,
+                    purchase.quantity,
+                ),
+                Value::Bool(true),
+            )
+        }
+        _ => return None,
+    };
+    Some(send(packet).map(|()| result))
 }

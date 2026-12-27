@@ -85,7 +85,7 @@ mod tests {
         let mut player = || {
             let storage = folders.storage(folder.clone(), None, |_| Vec::new());
             let (mut session, _) = Runtime::observed();
-            session.writes = storage.writes.clone();
+            session.writes = Some(storage.writes.clone());
             (session, Storage::new(storage.folder, storage.writes))
         };
         let (mut first, mut delayed) = player();

@@ -217,7 +217,7 @@ impl PlayerView {
         let folder = storage.folder.clone();
         let launch = PlayerLaunch {
             preferences,
-            storage,
+            storage: Some(storage),
             network,
             outputs: outputs_tx,
             captured: captured_tx,

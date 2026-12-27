@@ -71,22 +71,29 @@ pub(crate) async fn wait_until_ready(loader: &impl Loader) -> Result<bool, Bridg
     if first == Some(Readiness::Offline) {
         return Ok(false);
     }
-    Ok(poll(POLL, READY_TIMEOUT, || {
+    let result = on_progress(loader, POLL, READY_TIMEOUT, || {
         let readiness = match first.take() {
             Some(readiness) => readiness,
             None => readiness(loader)?,
         };
         Ok((readiness == Readiness::Ready).then_some(()))
     })
-    .await?
-    .is_some())
+    .await;
+    match result {
+        Err(BridgeError::Native(_)) if readiness(loader)? == Readiness::Offline => Ok(false),
+        other => Ok(other?.is_some()),
+    }
 }
 
 pub(crate) async fn wait_for_action(
     loader: &impl Loader,
     action: GameAction,
 ) -> Result<bool, BridgeError> {
-    Ok(poll(POLL, ACTION_TIMEOUT, || {
+    let interval = loader.action_deadline(action).map_or(POLL, |at| {
+        at.saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1))
+    });
+    Ok(poll(interval, ACTION_TIMEOUT, || {
         Ok(bridge::world::is_action_available(loader, action)?.then_some(()))
     })
     .await?
@@ -173,6 +180,31 @@ pub(crate) async fn arrive(
     })
     .await?;
     Ok(ended.unwrap_or(false))
+}
+
+/// Flash reports readiness through callbacks. Native sessions publish each phase change.
+async fn on_progress<T>(
+    loader: &impl Loader,
+    every: Duration,
+    within: Duration,
+    mut check: impl FnMut() -> Result<Option<T>, BridgeError>,
+) -> Result<Option<T>, BridgeError> {
+    let Some(mut changes) = loader.progress() else {
+        return poll(every, within, check).await;
+    };
+    let deadline = Instant::now() + within;
+    loop {
+        let progress = changes.borrow_and_update().clone();
+        if let Some(value) = check()? {
+            return Ok(Some(value));
+        }
+        progress?;
+        match tokio::time::timeout_at(deadline, changes.changed()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return Err(BridgeError::Stopped),
+            Err(_) => return Ok(None),
+        }
+    }
 }
 
 pub(crate) async fn poll<T>(

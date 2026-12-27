@@ -10,6 +10,7 @@ mod data_file;
 mod domain;
 mod fleet;
 mod ids;
+mod lite;
 mod native_alert;
 mod net;
 mod packages;

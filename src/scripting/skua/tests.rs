@@ -307,6 +307,23 @@ fn a_run_that_fails_after_its_stop_is_stopped_and_logs_the_failure() {
 }
 
 #[test]
+fn an_unsupported_lite_call_during_skua_cleanup_keeps_the_stop_and_logs_the_error() {
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let harness = harness(Worker::connected(ours), STOP_GRACE);
+    harness.inbox.send(Command::Stop).unwrap();
+    harness
+        .inbox
+        .send(Command::Reply {
+            id: CallId(3),
+            reply: Err(bridge::BridgeError::Unsupported("client packet".into()).into()),
+        })
+        .unwrap();
+    let outcome = run(harness.session, &Clock::new(), &harness.commands);
+    assert_eq!(outcome, Outcome::Stopped);
+    assert!(harness.logs.try_recv().unwrap().contains("client packet"));
+}
+
+#[test]
 fn a_run_that_ignores_stop_is_abandoned_and_its_worker_retired() {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
     theirs

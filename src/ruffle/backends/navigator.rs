@@ -153,7 +153,7 @@ impl NavigatorBackend for Navigator {
                 };
                 let delivered = sender.try_send(action).is_ok();
                 inbox.post(Msg::Wake);
-                delivered
+                std::future::ready(delivered)
             });
     }
 }

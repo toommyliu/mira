@@ -46,6 +46,24 @@ fn text_json(state: &Inventory, callback: &str, arguments: Json) -> Json {
     serde_json::from_str(&text).unwrap()
 }
 
+fn act(state: &mut Inventory, callback: &str, arguments: Json) -> (Value, Option<String>) {
+    let mut output = None;
+    let result = action(
+        state,
+        AreaId(77),
+        callback,
+        &args(arguments),
+        false,
+        |packet| {
+            output = Some(packet);
+            Ok(())
+        },
+    )
+    .unwrap()
+    .unwrap();
+    (result, output)
+}
+
 #[test]
 fn known_absence_and_unavailable_data_have_different_replies() {
     let mut state = Inventory::default();
@@ -82,6 +100,10 @@ fn known_absence_and_unavailable_data_have_different_replies() {
             Some(Value::String(expected.into()))
         );
     }
+    assert_eq!(
+        act(&mut state, "bank.withdraw", json!([{"itemId":23}])),
+        (Value::Bool(false), None)
+    );
     assert_eq!(
         read(
             &state,
@@ -218,5 +240,211 @@ fn item_rows_keep_enhancements_boosts_and_class_points() {
     assert_eq!(
         call(&state, "inventory.bestEnhancedItem", wanted),
         number(3)
+    );
+}
+
+#[test]
+fn lite_actions_send_the_selected_stack_and_wait_for_receipts() {
+    let mut state = fixture();
+    state.load_bank(&[json!({"ItemID":7,"CharItemID":17,"sName":"Ore","iQty":8})]);
+    for (callback, arguments, packet) in [
+        (
+            "bank.deposit",
+            json!([{"name":"Gem"}]),
+            "%xt%zm%bankFromInv%77%1%11%",
+        ),
+        (
+            "bank.deposit",
+            json!([{"name":"Chair"}]),
+            "%xt%zm%bankFromInv%77%4%15%",
+        ),
+        (
+            "bank.withdraw",
+            json!([{"name":"Ore"}]),
+            "%xt%zm%bankToInv%77%7%17%",
+        ),
+        (
+            "bank.swap",
+            json!([{"itemId":1},{"itemId":7}]),
+            "%xt%zm%bankSwapInv%77%1%11%7%17%",
+        ),
+        (
+            "inventory.equip",
+            json!([{"name":"gem cap"}]),
+            "%xt%zm%equipItem%77%3%",
+        ),
+        (
+            "inventory.wear",
+            json!([{"name":"gem cap"}]),
+            "%xt%zm%wearItem%77%3%",
+        ),
+    ] {
+        assert_eq!(
+            act(&mut state, callback, arguments),
+            (Value::Bool(true), Some(packet.into()))
+        );
+    }
+    assert_eq!(state.held_quantity(1), 1);
+    assert_eq!(
+        act(&mut state, "bank.deposit", json!([{"itemId":2}])),
+        (Value::Bool(false), None)
+    );
+    assert_eq!(
+        act(&mut state, "inventory.unequip", json!([{"itemId":3}])),
+        (Value::Bool(false), None)
+    );
+    state.apply("equipItem", &json!({"uid":7,"ItemID":3}));
+    assert_eq!(
+        act(&mut state, "inventory.unequip", json!([{"itemId":3}])),
+        (Value::Bool(true), Some("%xt%zm%unequipItem%77%3%".into()))
+    );
+}
+
+#[test]
+fn slot_reads_and_lite_refusals_respect_the_incoming_pool_and_membership() {
+    let mut state = fixture();
+    state.apply(
+        "initUserData",
+        &json!({"data":{"iBagSlots":1,"iBankSlots":1}}),
+    );
+    state.load_bank(&[
+        json!({"ItemID":40,"CharItemID":90,"sName":"Ash","sType":"Resource","iQty":1}),
+        json!({"ItemID":41,"CharItemID":91,"sName":"Coins","sType":"Resource","iQty":1,"bCoins":1}),
+    ]);
+    assert_eq!(
+        call(&state, "inventory.getAvailableSlots", json!(["misc"])),
+        number(0)
+    );
+    assert_eq!(call(&state, "skua.freeSlots", json!(["misc"])), number(-1));
+    assert_eq!(call(&state, "bank.getUsedSlots", json!([])), number(1));
+    assert_eq!(
+        act(&mut state, "bank.withdraw", json!([{"itemId":40}])),
+        (Value::Bool(false), None)
+    );
+    assert_eq!(
+        act(&mut state, "bank.swap", json!([{"itemId":1},{"itemId":41}])),
+        (Value::Bool(false), None)
+    );
+    assert_eq!(
+        act(&mut state, "bank.swap", json!([{"itemId":1},{"itemId":40}]))
+            .1
+            .as_deref(),
+        Some("%xt%zm%bankSwapInv%77%1%11%40%90%")
+    );
+    let cap = json!([{"itemId":3}]);
+    state.apply("enhanceItemShop", &json!({"ItemID":3,"EnhLvl":26}));
+    assert_eq!(
+        act(&mut state, "inventory.equip", cap.clone()),
+        (Value::Bool(false), None)
+    );
+    assert_eq!(
+        act(&mut state, "inventory.wear", cap.clone()).0,
+        Value::Bool(true)
+    );
+    state.apply(
+        "addItems",
+        &json!({"items":{"3":{"bUpg":1,"CharItemID":14}}}),
+    );
+    assert_eq!(
+        act(&mut state, "inventory.wear", cap),
+        (Value::Bool(false), None)
+    );
+}
+
+#[test]
+fn failed_sends_leave_consumables_alone_and_rejections_are_local() {
+    let mut state = fixture();
+    state.apply("addItems", &json!({"items":{
+        "10":{"sType":"Item","sName":"Scroll","sLink":"scroll","sMeta":"42","iQty":2,"CharItemID":110},
+        "11":{"sType":"ServerUse","sName":"Gold Boost","sLink":"gboost::1","iQty":1,"CharItemID":111}
+    }}));
+    let scroll = json!([{"itemId":10}]);
+    let failed = action(
+        &mut state,
+        AreaId(77),
+        "inventory.equip",
+        &args(scroll.clone()),
+        true,
+        |_| Err(BridgeError::Stopped),
+    );
+    assert_eq!(failed, Some(Err(BridgeError::Stopped)));
+    assert_eq!(
+        call(&state, "inventory.isEquipped", scroll.clone()),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        act(&mut state, "inventory.equip", scroll.clone()),
+        (
+            Value::Bool(true),
+            Some("%xt%zm%geia%77%scroll%42%10%".into())
+        )
+    );
+    assert_eq!(
+        call(&state, "inventory.isEquipped", scroll.clone()),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        act(&mut state, "inventory.unequip", scroll.clone()),
+        (Value::Bool(true), None)
+    );
+    assert_eq!(
+        call(&state, "inventory.isEquipped", scroll),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        act(&mut state, "inventory.use", json!([{"itemId":11}])),
+        (
+            Value::Bool(true),
+            Some("%xt%zm%serverUseItem%77%+%11%".into())
+        )
+    );
+    state.apply(
+        "dropItem",
+        &json!({"items":{"12":{"sName":"Prize","iQty":3},"14":{"sName":"Dust","iQty":1}}}),
+    );
+    assert_eq!(
+        call(&state, "drops.contains", json!([null, 3])),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        act(&mut state, "drops.accept", json!([{"name":"prize"}])),
+        (number(0), None)
+    );
+    state.apply("turnIn", &json!({"sItems":"11:1"}));
+    assert_eq!(
+        act(&mut state, "drops.accept", json!([{"name":"prize"}])),
+        (number(12), Some("%xt%zm%getDrop%77%12%".into()))
+    );
+    assert_eq!(
+        act(&mut state, "drops.reject", json!([{"itemId":14}])),
+        (Value::Bool(true), None)
+    );
+    state.apply(
+        "dropItem",
+        &json!({"items":{"16":{"sName":"Extra","iQty":1}}}),
+    );
+    observe_local(
+        &mut state,
+        "skua.rejectExcept",
+        &args(json!(["prize"])),
+        &Value::String("true".into()),
+    );
+    assert_eq!(
+        call(&state, "skua.dropReady", json!(["Extra", false])),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        call(&state, "skua.dropReady", json!([12, true])),
+        Value::Bool(true)
+    );
+    observe_local(
+        &mut state,
+        "drops.reject",
+        &args(json!([{"itemId":12}])),
+        &Value::Bool(true),
+    );
+    assert_eq!(
+        call(&state, "drops.contains", json!([null, 1])),
+        Value::Bool(false)
     );
 }

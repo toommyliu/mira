@@ -2,6 +2,8 @@ mod backends;
 pub(crate) mod context_menu;
 mod executor;
 pub(crate) mod extras;
+#[cfg(test)]
+mod lite_tests;
 mod pacing;
 pub(crate) mod shared_objects;
 pub(crate) mod stats;
@@ -219,7 +221,7 @@ impl Drop for PlayerCalls<'_> {
 
 pub(crate) struct PlayerLaunch {
     pub(crate) preferences: crate::settings::Player,
-    pub(crate) storage: shared_objects::PlayerStorage,
+    pub(crate) storage: Option<shared_objects::PlayerStorage>,
     pub(crate) network: Arc<net::PlayerNetwork>,
     pub(crate) outputs: async_channel::Sender<Output>,
     pub(crate) captured: PacketOutbox,
@@ -236,7 +238,7 @@ pub(crate) struct Runtime {
     inbox: Inbox,
     pub(crate) exit: PlayerExit,
     running: Option<tokio::sync::watch::Sender<()>>,
-    writes: shared_objects::SaveOrder,
+    writes: Option<shared_objects::SaveOrder>,
     viewport: Option<Viewport>,
 }
 
@@ -254,7 +256,10 @@ impl Runtime {
         let exit = PlayerExit::default();
         let worker_exit = exit.clone();
         let (running, active) = tokio::sync::watch::channel(());
-        let writes = launch.storage.writes.clone();
+        let writes = launch
+            .storage
+            .as_ref()
+            .map(|storage| storage.writes.clone());
         let worker = crate::worker::Worker::spawn("mira-player", move || {
             let _session = launch.span.clone().entered();
             let result = run(launch, active, &rx, &worker_exit, outbox);
@@ -279,7 +284,9 @@ impl Runtime {
     pub(crate) fn stop(&mut self) {
         if let Some(running) = self.running.take() {
             self.exit.shutdown();
-            self.writes.close();
+            if let Some(writes) = &self.writes {
+                writes.close();
+            }
             drop(running);
             self.inbox.post(Msg::Stop);
         }
@@ -381,7 +388,7 @@ impl Runtime {
                 shown_at: Arc::default(),
             },
             running: Some(tokio::sync::watch::channel(()).0),
-            writes: Default::default(),
+            writes: Some(Default::default()),
             viewport: None,
         };
         (runtime, received)
@@ -415,34 +422,38 @@ fn run(
         roster,
         span: _,
     } = launch;
-    let writes = storage.writes.clone();
-    let Some(folder) = futures::executor::block_on(storage.open(active))? else {
-        return Ok(Shutdown);
-    };
-    let storage = Storage::new(folder, writes);
-    let mut pacing = pacing::Pacing::new(Instant::now());
-    let mut full_screen = false;
-    let (viewport, mut frames) = loop {
-        match rx.recv()? {
-            Msg::Resize(viewport, presented) => break (viewport, presented),
-            Msg::View(ViewEvent::Visible(visible)) => pacing.visible = visible,
-            Msg::Stop => return Ok(Shutdown),
-            Msg::FullScreen(full) => full_screen = full,
-            _ => {}
-        }
+    let mut initial_login = None;
+    let graphics = if let Some(storage) = storage {
+        let writes = storage.writes.clone();
+        let Some(folder) = futures::executor::block_on(storage.open(active))? else {
+            return Ok(Shutdown);
+        };
+        let storage = Storage::new(folder, writes);
+        let mut pacing = pacing::Pacing::new(Instant::now());
+        let mut full_screen = false;
+        let (viewport, frames) = loop {
+            match rx.recv()? {
+                Msg::Resize(viewport, presented) => break (viewport, presented),
+                Msg::View(ViewEvent::Visible(visible)) => pacing.visible = visible,
+                login @ Msg::SignIn { .. } => initial_login = Some(login),
+                Msg::Stop => return Ok(Shutdown),
+                Msg::FullScreen(full) => full_screen = full,
+                _ => {}
+            }
+        };
+        Some((storage, pacing, full_screen, viewport, frames))
+    } else {
+        None
     };
     let runtime = network.io.handle()?;
     let _timers = runtime.enter();
     let net = network.open(runtime.clone())?;
     let executor = Executor::new(inbox.clone());
     let shutdown = executor.cancel_on_drop(rx);
-    let movie = SwfMovie::from_data(
-        include_bytes!("../../assets/loader.swf"),
-        "file:///mira/loader.swf".into(),
-        None,
-        None,
-    )?;
-    let bridge = Session::default();
+    let (bridge, regular) = match graphics {
+        Some(graphics) => (Session::default(), Some((graphics, net))),
+        None => (Session::lite(net), None),
+    };
     let (anti_afk, refresh_afk) = anti_afk::run(
         bridge.clone(),
         subscribe(&bridge),
@@ -485,6 +496,88 @@ fn run(
             move |names: &[String]| automation.report_quest_items(names.to_vec())
         },
     );
+    let session = Rc::new(GameSession {
+        bridge: bridge.clone(),
+        logins: Rc::new(Logins::gated(&LOGIN_GATE)),
+        armies,
+        roster,
+        counter_attacks,
+        cooldown: CombatCooldown::default(),
+        profiles,
+    });
+    executor.spawn_local(anti_afk);
+    executor.spawn_local(auto_zone);
+    executor.spawn_local(anti_counter);
+    executor.spawn_local(drops);
+    let mut calls = PlayerCalls {
+        exit,
+        bridge: &bridge,
+        scripts: Calls::new(executor.local.clone(), automation.clone()),
+    };
+    let before_dispatch = move || {
+        refresh_afk();
+        refresh_zones();
+        refresh_counters();
+        refresh_drops();
+    };
+    let mut handle = |message: Msg| {
+        match message {
+            Msg::Poll(task) => {
+                task.run();
+            }
+            Msg::Script(message) => calls.scripts.handle(message, |call, state| {
+                scripting::answer(session.clone(), state, call)
+            }),
+            Msg::SignIn {
+                credentials,
+                server,
+            } => session.logins.request(AuthRequest::SignIn {
+                credentials,
+                server,
+            }),
+            Msg::Relog => session.logins.request(AuthRequest::Relog),
+            Msg::Command(command) => executor.spawn_local(run_command(
+                bridge.clone(),
+                automation.clone(),
+                session.cooldown.clone(),
+                command,
+            )),
+            other => return Some(other),
+        }
+        None
+    };
+
+    if let Some(login) = initial_login {
+        handle(login);
+    }
+
+    let Some(((storage, mut pacing, full_screen, viewport, mut frames), net)) = regular else {
+        install_background_tasks(&executor, None, &session, &automation, &outputs, captured);
+        let driver = bridge.clone();
+        executor.spawn_local(async move {
+            driver.drive(before_dispatch).await;
+        });
+        let result = loop {
+            match rx.recv() {
+                Ok(message) => {
+                    if matches!(handle(message), Some(Msg::Stop)) {
+                        break Ok(Shutdown);
+                    }
+                }
+                Err(error) => break Err(error.into()),
+            }
+        };
+        bridge.detach();
+        calls.finish(&result);
+        drop(shutdown);
+        return result;
+    };
+    let movie = SwfMovie::from_data(
+        include_bytes!("../../assets/loader.swf"),
+        "file:///mira/loader.swf".into(),
+        None,
+        None,
+    )?;
     pacing.minimal = automation.minimal_rendering();
     let output = Rc::new(surface::Output::default());
     let player = PlayerBuilder::new()
@@ -498,12 +591,7 @@ fn run(
         .with_boxed_audio(Box::new(backends::audio::audio()))
         .with_external_interface(Box::new(PlayerEvents {
             bridge: bridge.clone(),
-            before_dispatch: move || {
-                refresh_afk();
-                refresh_zones();
-                refresh_counters();
-                refresh_drops();
-            },
+            before_dispatch,
         }))
         .with_ui(Ui::new(
             arboard::Clipboard::new()?,
@@ -524,19 +612,6 @@ fn run(
         player.set_mouse_in_stage(false);
     }
     bridge.attach(&player);
-    let session = Rc::new(GameSession {
-        bridge: bridge.clone(),
-        logins: Rc::new(Logins::gated(&LOGIN_GATE)),
-        armies,
-        roster,
-        counter_attacks,
-        cooldown: CombatCooldown::default(),
-        profiles,
-    });
-    executor.spawn_local(anti_afk);
-    executor.spawn_local(auto_zone);
-    executor.spawn_local(anti_counter);
-    executor.spawn_local(drops);
     let listeners = extras::Listeners::new(bridge.clone());
     executor.spawn_local(
         listeners
@@ -545,7 +620,7 @@ fn run(
     );
     let world = install_background_tasks(
         &executor,
-        &player,
+        Some(&player),
         &session,
         &automation,
         &outputs,
@@ -556,11 +631,6 @@ fn run(
         .unwrap()
         .set_frame_interpolation(preferences.smooth_motion);
     let mut open_menu = None;
-    let mut calls = PlayerCalls {
-        exit,
-        bridge: &bridge,
-        scripts: Calls::new(executor.local.clone(), automation.clone()),
-    };
     let mut input = PlayerInput::new(bridge.clone());
     let mut stats = stats::Collector::new(stats, preferences.performance_stats);
     let mut last_tick = Instant::now();
@@ -583,28 +653,8 @@ fn run(
         };
         let mut message = message;
         loop {
-            match message {
+            match message.and_then(&mut handle) {
                 Some(Msg::Stop) => break 'running Ok(Shutdown),
-                Some(Msg::Poll(task)) => {
-                    task.run();
-                }
-                Some(Msg::Script(message)) => calls.scripts.handle(message, |call, state| {
-                    scripting::answer(session.clone(), state, call)
-                }),
-                Some(Msg::SignIn {
-                    credentials,
-                    server,
-                }) => session.logins.request(AuthRequest::SignIn {
-                    credentials,
-                    server,
-                }),
-                Some(Msg::Relog) => session.logins.request(AuthRequest::Relog),
-                Some(Msg::Command(command)) => executor.spawn_local(run_command(
-                    bridge.clone(),
-                    automation.clone(),
-                    session.cooldown.clone(),
-                    command,
-                )),
                 Some(Msg::FullScreen(full)) => Ui::follow_window(&mut player.lock().unwrap(), full),
                 Some(Msg::Hide) => {
                     pacing.shown = false;
@@ -809,7 +859,7 @@ fn subscribe<F: Fn(&Event) -> bool + 'static>(
 
 fn install_background_tasks(
     executor: &Executor,
-    player: &Arc<Mutex<Player>>,
+    player: Option<&Arc<Mutex<Player>>>,
     session: &GameSession,
     automation: &Automation,
     outputs: &async_channel::Sender<Output>,
@@ -890,30 +940,38 @@ fn install_background_tasks(
         },
     ));
     let world = game_settings::World::new(bridge.clone());
-    let settings = game_settings::run(
-        world.clone(),
-        automation.watch_game_settings(),
-        {
-            let player = Arc::downgrade(player);
-            move || {
-                let player = player.upgrade()?;
-                let rate = player.try_lock().ok()?.frame_rate();
-                Some(rate.round() as u32)
-            }
-        },
-        automation.watch_stage_frame_rate(),
-        automation.watch_frame_rate_requests(),
-        automation.watch_presentation(),
-        {
-            let automation = automation.clone();
-            move |fps| automation.settle_frame_rate(fps)
-        },
-    );
-    let settings_ready = bridge.clone();
-    executor.spawn_local(async move {
-        settings_ready.ready().await;
-        settings.await
-    });
+    if let Some(player) = player {
+        let settings = game_settings::run(
+            world.clone(),
+            automation.watch_game_settings(),
+            {
+                let player = Arc::downgrade(player);
+                move || {
+                    let player = player.upgrade()?;
+                    let rate = player.try_lock().ok()?.frame_rate();
+                    Some(rate.round() as u32)
+                }
+            },
+            automation.watch_stage_frame_rate(),
+            automation.watch_frame_rate_requests(),
+            automation.watch_presentation(),
+            {
+                let automation = automation.clone();
+                move |fps| automation.settle_frame_rate(fps)
+            },
+        );
+        let settings_ready = bridge.clone();
+        executor.spawn_local(async move {
+            settings_ready.ready().await;
+            settings.await
+        });
+    } else {
+        executor.spawn_local(game_settings::run_lite(
+            world.clone(),
+            automation.watch_game_settings(),
+            automation.watch_presentation(),
+        ));
+    }
     let spammer_reports = automation.clone();
     let spammer_stops = automation.clone();
     executor.spawn_local(spammer::run(

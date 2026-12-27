@@ -240,6 +240,39 @@ impl<L: Loader> World<L> {
     }
 }
 
+pub(crate) async fn run_lite(
+    world: Rc<World<impl Loader>>,
+    mut settings: watch::Receiver<Settings>,
+    mut presentation: watch::Receiver<Presentation>,
+) {
+    let mut speed = Settings::default().walk_speed;
+    let mut next = None;
+    loop {
+        let (desired, provoke) = {
+            let options = settings.borrow_and_update();
+            (options.walk_speed, options.provoke_cell)
+        };
+        if speed != desired {
+            if let Err(error) = settings::set_walk_speed(&world.loader, whole(desired)) {
+                tracing::debug!(%error, "couldn't change walk speed");
+            }
+            speed = desired;
+        }
+        let active = presentation.borrow_and_update().online && provoke;
+        next = active.then(|| next.unwrap_or_else(|| Instant::now() + TICK));
+        tokio::select! {
+            changed = settings.changed() => if changed.is_err() { return; },
+            changed = presentation.changed() => if changed.is_err() { return; },
+            () = sleep_until(next.unwrap_or_else(Instant::now)), if active => {
+                next = None;
+                if let Err(error) = settings::provoke_cell(&world.loader) {
+                    tracing::debug!(%error, "couldn't provoke monsters");
+                }
+            }
+        }
+    }
+}
+
 pub(crate) async fn run(
     world: Rc<World<impl Loader>>,
     mut settings: watch::Receiver<Settings>,
@@ -661,6 +694,27 @@ pub(crate) mod tests {
                 Value::Bool(magnet),
             ],
         )
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn lite_provokes_once_per_tick_only_while_online_and_enabled() {
+        let (settings, updates) = watch::channel(Settings::default());
+        let (display, presentation) = watch::channel(Presentation::default());
+        let world = World::new(FakeLoader::new(|_, _| Ok(Value::Undefined)));
+        tokio::task::spawn_local(run_lite(world.clone(), updates, presentation));
+        settings.send_modify(|s| s.provoke_cell = true);
+        ticks(2).await;
+        assert_eq!(world.loader.total_calls(), 0);
+        display.send_modify(|d| d.online = true);
+        ticks(2).await;
+        assert_eq!(world.loader.calls(), ["settings.provokeCell"; 2]);
+        settings.send_modify(|s| {
+            s.provoke_cell = false;
+            s.walk_speed = 20;
+        });
+        ticks(3).await;
+        assert_eq!(world.loader.total_calls(), 3);
+        assert_eq!(world.loader.count("settings.setWalkSpeed"), 1);
     }
 
     #[test]

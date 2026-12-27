@@ -405,3 +405,73 @@ fn a_waiting_subscriber_is_woken_when_its_event_arrives() {
         Poll::Ready(Ok(connection("OnConnectionLost")))
     );
 }
+
+#[tokio::test]
+async fn lite_answers_supported_calls_during_login_and_disconnect() {
+    use serde_json::json;
+    let network = crate::net::PlayerNetwork::offline("127.0.0.1:1".parse().unwrap());
+    let session = Session::lite(network.open(tokio::runtime::Handle::current()).unwrap());
+    let check = || {
+        for (callback, args, expected) in [
+            ("player.getHp", json!([]), json!(0.0)),
+            ("player.getGold", json!([]), json!(0.0)),
+            ("player.getAvatarState", json!([]), json!(null)),
+            ("player.getCell", json!([]), json!(null)),
+            ("player.getMap", json!([]), json!(null)),
+            ("player.isAfk", json!([]), json!(false)),
+            ("player.getAuras", json!([]), json!([])),
+            ("player.getData", json!([]), json!(null)),
+            ("players.getAll", json!([]), json!([])),
+            ("world.getLocation", json!([]), json!(null)),
+            ("world.getMonsters", json!([]), json!([])),
+            ("world.getCells", json!([]), json!([])),
+            ("combat.getTarget", json!([]), json!(null)),
+            ("inventory.getItem", json!([{"itemId":1}]), json!(null)),
+            ("items.locate", json!([{"name":"Gem"}]), json!(null)),
+            ("drops.getItems", json!([]), json!([])),
+            ("bank.getItems", json!([]), json!([])),
+            ("skua.freeSlots", json!(["bank"]), json!(0.0)),
+            ("skua.cellPlayers", json!([]), json!("[]")),
+            ("skua.getMonsters", json!([]), json!("[]")),
+            (
+                "flash.getGameObject",
+                json!(["world.strFrame"]),
+                json!("null"),
+            ),
+            ("flash.getGameObjectS", json!(["serverIP"]), json!(null)),
+            ("player.joinMap", json!(["cave", null, null]), json!(null)),
+            ("player.jump", json!(["Enter", "Spawn"]), json!(null)),
+        ] {
+            let Value::List(args) = from_json(args) else {
+                unreachable!()
+            };
+            assert_eq!(
+                session.call(callback, args).map(to_json),
+                Ok(expected),
+                "{callback}"
+            );
+        }
+        assert!(matches!(
+            session.call(
+                "flash.getGameObject",
+                vec![Value::String("world.unknown".into())]
+            ),
+            Err(BridgeError::Unsupported(_))
+        ));
+    };
+    check();
+    session.publish_for_test(crate::bridge::testing::packet(json!([
+        "loginResponse",
+        "-1",
+        "1",
+        "7",
+        "Hero"
+    ])));
+    session.publish_for_test(crate::bridge::testing::packet(
+        json!({"cmd":"loadInventoryBig","items":[{"ItemID":1,"iQty":1}]}),
+    ));
+    session.publish_for_test(Event::Connection {
+        status: "OnConnectionLost".to_owned(),
+    });
+    check();
+}
