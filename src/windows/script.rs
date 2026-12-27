@@ -1520,8 +1520,8 @@ export default function* () {
         blocked_list(&tab, &kills, cx);
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
-            assert_eq!(readers.sidebar, "Queued · kills.ts");
-            assert_eq!(readers.manager, "Queued · kills.ts");
+            assert_eq!(readers.sidebar, "Starting · kills.ts");
+            assert_eq!(readers.manager, "Starting · kills.ts");
             assert!(readers.stops);
             assert_eq!(
                 readers.header,
@@ -1545,7 +1545,7 @@ export default function* () {
         blocked_list(&tab, &kills, cx);
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
-            assert_eq!(readers.sidebar, "Queued · kills.ts");
+            assert_eq!(readers.sidebar, "Starting · kills.ts");
             assert!(offers(&readers.dashboard, "run"), "the dashboard refuses");
             assert!(offers_stop(&readers.dashboard));
             assert_eq!(readers.bar, "Stop kills.ts");
@@ -3296,7 +3296,7 @@ export default function* () {
                 queue.play();
             });
             let queued = readers(tab, cx);
-            assert_eq!(queued.manager, "Queued · kills.ts");
+            assert_eq!(queued.manager, "Starting · kills.ts");
             assert!(queued.stops);
             assert_eq!(stoppable(tab, cx), Some(kills));
             tab.stop_script(cx);
@@ -3307,7 +3307,7 @@ export default function* () {
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             tab.watchdog_fired(fired(tab, WatchdogAction::Restart), cx);
             let restarting = readers(tab, cx);
-            assert!(restarting.manager.starts_with("Stopping"));
+            assert!(restarting.manager.ends_with(" · Stopping"));
             assert!(restarting.stops);
             assert_eq!(stoppable(tab, cx), Some("hunt.ts".into()));
             tab.stop_script(cx);
@@ -3444,7 +3444,7 @@ export default function* () {
                 queue.play();
             });
             let queued = readers(tab, cx);
-            assert_eq!(queued.manager, "Queued · kills.ts");
+            assert_eq!(queued.manager, "Starting · kills.ts");
             assert!(queued.stops && !restarts(tab));
             tab.retry_script(cx);
             assert_eq!(logged(tab, cx, "broken.ts started"), 2, "it ran again");
@@ -3464,8 +3464,8 @@ export default function* () {
             assert_eq!(readers(tab, cx).queue, [Some("Running".to_owned())]);
             tab.stop_script(cx);
             let readers = readers(tab, cx);
-            assert_eq!(readers.sidebar, "Stopping · forever.ts");
-            assert_eq!(readers.manager, "Stopping · forever.ts");
+            assert_eq!(readers.sidebar, "Running <1m · forever.ts · Stopping");
+            assert_eq!(readers.manager, "Running <1m · forever.ts · Stopping");
             assert!(!readers.stops);
             assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
             assert_eq!(readers.bar, "Stopping forever.ts");
@@ -3496,8 +3496,8 @@ export default function* () {
         let can_run = tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
             assert!(!walk.is_closed(), "the player has arrived");
-            assert_eq!(readers.sidebar, "Stopping · forever.ts");
-            assert_eq!(readers.manager, "Stopping · forever.ts");
+            assert_eq!(readers.sidebar, "Running <1m · forever.ts · Stopping");
+            assert_eq!(readers.manager, "Running <1m · forever.ts · Stopping");
             assert!(!readers.stops);
             assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
             assert_eq!(readers.dashboard["script"]["phase"], "stopping");
@@ -3531,7 +3531,7 @@ export default function* () {
             let readers = readers(tab, cx);
             assert_eq!(
                 readers.sidebar,
-                "Auto relogin is off · forever.ts · Disconnected"
+                "Needs you · forever.ts · Disconnected · Auto relogin is off"
             );
             assert_eq!(readers.manager, readers.sidebar);
             assert!(readers.stops);
@@ -3637,7 +3637,7 @@ export default function* () {
         tab.update(cx, |tab, cx| {
             tab.load_script(quick, false, cx);
             let readers = readers(tab, cx);
-            assert_eq!(readers.sidebar, "Online · quick.ts");
+            assert_eq!(readers.sidebar, "Idle · quick.ts");
             assert_eq!(readers.manager, readers.sidebar);
             assert!(!readers.stops);
             assert_eq!(readers.bar, "Run quick.ts");

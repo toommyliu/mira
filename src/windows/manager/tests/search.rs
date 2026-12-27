@@ -93,6 +93,19 @@ fn a_closed_account_is_found_by_its_login_server(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
+fn an_account_is_found_by_why_it_stopped_logging_back_in(cx: &mut gpui::TestAppContext) {
+    let (_, cx, dir) = open_search("search-relogin", None, cx);
+    cx.update(|_, cx| {
+        let gave_up = Login::Disconnected(Relogin::GaveUp("no server".into()));
+        set_presence(id("alt4"), signing_in(gave_up), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("relogin gave up");
+    assert_eq!(options(cx), ["[alt4]"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn accounts_that_need_you_lead_until_something_is_typed(cx: &mut gpui::TestAppContext) {
     let (_, cx, dir) = open_search("search-needs-you", None, cx);
     assert_eq!(
@@ -125,7 +138,7 @@ fn an_account_found_by_name_says_what_its_script_asks(cx: &mut gpui::TestAppCont
         .find(|node| node["aria"]["role"] == "ListBoxOption" && node["aria"]["label"] == "alt1");
     assert_eq!(
         row.unwrap()["aria"]["description"],
-        "Waiting for you · daily.ts · Which quest first?"
+        "Needs you · daily.ts · Which quest first?"
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

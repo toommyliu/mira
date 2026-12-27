@@ -461,7 +461,7 @@ fn long_rows(view: EntityId) -> Vec<TabRow> {
             ),
         ],
     );
-    rows[1].glance.queued = 12;
+    rows[1].glance.behind = 12;
     rows
 }
 

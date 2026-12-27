@@ -240,8 +240,7 @@ impl Presence {
     pub(crate) fn step(&self) -> Option<SharedString> {
         match self {
             Self::Open(summary) => summary.step(),
-            Self::Waiting(_) => Some(QUEUED.into()),
-            Self::Unopened(_) | Self::Closed(_) => None,
+            Self::Waiting(_) | Self::Unopened(_) | Self::Closed(_) => None,
         }
     }
 
@@ -352,7 +351,6 @@ impl Presence {
     }
 }
 
-pub(crate) const QUEUED: &str = "Queued";
 pub(crate) const NOT_LOGGED_IN: &str = "Not logged in";
 
 impl Summary {
@@ -380,7 +378,6 @@ impl Summary {
     pub(crate) fn step(&self) -> Option<SharedString> {
         if let Some(script) = self.leading_script() {
             return match script.phase {
-                ScriptPhase::Queued => Some(QUEUED.into()),
                 ScriptPhase::Held => Some("Waiting to restart".into()),
                 ScriptPhase::Stopping => Some("Stopping".into()),
                 ScriptPhase::Finished if self.login == Login::LoggedOut => {
@@ -396,7 +393,6 @@ impl Summary {
             }
             Login::LoggingIn { .. } | Login::Joining => Some("Logging in".into()),
             Login::Reconnecting => Some("Lost connection, logging back in".into()),
-            Login::LoggedOut => Some(NOT_LOGGED_IN.into()),
             _ => None,
         }
     }

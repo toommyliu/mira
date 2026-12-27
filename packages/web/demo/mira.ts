@@ -116,7 +116,6 @@ const LOGIN_STEP: Partial<Record<typeof Login.Type, string>> = {
   loading: "Loading",
   loggingIn: "Logging in, attempt 2 of 5",
   reconnecting: "Lost connection, logging back in",
-  loggedOut: "Not logged in",
 };
 
 const ACTIVITY = ["Joining battleon", "Killing a Staff of Inversion", "Waiting for the party"];

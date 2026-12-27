@@ -302,7 +302,7 @@ fn the_sheets_hold_every_way_a_tab_can_read(cx: &mut gpui::TestAppContext) {
                     glance.script.clone(),
                     glance.line_detail(),
                 ];
-                (words, glance.says, news)
+                (words, glance.full_detail(), news)
             })
             .collect()
     };

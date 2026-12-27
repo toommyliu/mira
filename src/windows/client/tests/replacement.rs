@@ -79,7 +79,7 @@ fn shown_by(
         let sidebar = tab.map(|tab| {
             let glance = tab.glance(Instant::now(), cx);
             let script = glance.script.map(|script| script.to_string());
-            script.unwrap_or_else(|| format!("{} queued", glance.queued))
+            script.unwrap_or_else(|| format!("{} queued", glance.behind))
         });
         let dashboard = tab.and_then(|tab| {
             let name = &crate::remote::sent(tab, cx)["script"]["name"];
