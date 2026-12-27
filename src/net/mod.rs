@@ -270,6 +270,19 @@ impl Drop for Net {
 }
 
 #[cfg(test)]
+pub(crate) fn sample_server(name: &str, players: u32, capacity: u32, ping: u64) -> Server {
+    Server {
+        name: name.into(),
+        players,
+        capacity,
+        online: true,
+        members: false,
+        ping: Some(std::time::Duration::from_millis(ping)),
+        ..Server::default()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -328,18 +341,5 @@ mod tests {
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty)
             );
         });
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn sample_server(name: &str, players: u32, capacity: u32, ping: u64) -> Server {
-    Server {
-        name: name.into(),
-        players,
-        capacity,
-        online: true,
-        members: false,
-        ping: Some(std::time::Duration::from_millis(ping)),
-        ..Server::default()
     }
 }
