@@ -94,11 +94,15 @@ impl Start<'_> {
         window: &Window,
         cx: &mut App,
     ) -> anyhow::Result<Started> {
-        let mut native = self
-            .storage
-            .as_ref()
-            .map(|_| NativeView::attach(window))
-            .transpose()?;
+        let attach = self.storage.is_some();
+        // A GPUI test window can render a Metal frame but has no AppKit display link.
+        #[cfg(test)]
+        let attach = attach
+            && !matches!(
+                raw_window_handle::HasWindowHandle::window_handle(window),
+                Err(raw_window_handle::HandleError::NotSupported)
+            );
+        let mut native = attach.then(|| NativeView::attach(window)).transpose()?;
         let (exit, exited) = oneshot::channel();
         let (outputs_tx, outputs) = async_channel::unbounded();
         let (captured_tx, captured) = packets::pending();

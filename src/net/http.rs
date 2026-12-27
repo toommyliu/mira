@@ -37,7 +37,18 @@ impl Net {
         let cache = self.cache.clone();
         let deadline = tokio::time::Instant::now() + DEADLINE;
         let (tx, rx) = tokio::sync::oneshot::channel();
+        #[cfg(test)]
+        let external = self.loopback.is_some_and(|addr| {
+            request.url.host_str() != Some("game.aq.com")
+                || request.url.scheme() != "http"
+                || request.url.port() != Some(addr.port())
+        });
         self.spawn(async move {
+            #[cfg(test)]
+            if external {
+                let _ = tx.send(Err(NetError::Http("offline test network".into())));
+                return;
+            }
             let load = load(&http, &cookies, cache, request);
             let (mut response, mut download) = match tokio::time::timeout_at(deadline, load).await {
                 Ok(Ok(Source::Network(response, download))) => (response, download),

@@ -1752,6 +1752,77 @@ export default function* () {
     }
 
     #[gpui::test]
+    async fn switching_a_live_player_to_lite_and_back_restores_rendering(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::domain::auth::LastLogin;
+
+        let (game, folder) = live_client(cx).await;
+        let (network, server) = crate::ruffle::lite_tests::switching_server(0);
+        cx.update(|cx| {
+            crate::accounts::combat_profiles::init(folder.join("profiles"), cx);
+            cx.global_mut::<TabRegistry>().use_test_network(network);
+        });
+        let mut hero = account("Hero");
+        hero.password = "fixture".into();
+        let id = hero.id();
+        let tab = game
+            .update(cx, |client, window, cx| {
+                client
+                    .open_account(&hero, Queue::default(), None, Attention::Front, window, cx)
+                    .unwrap();
+                client.sessions()[0].view.clone()
+            })
+            .unwrap();
+
+        let switch = |lite, login, cx: &mut gpui::TestAppContext| {
+            game.update(cx, |_, window, cx| {
+                tab.update(cx, |tab, cx| {
+                    let previous = tab.session.finished();
+                    assert!(!tab.session.closing());
+                    assert_ne!(tab.session.is_lite(), lite);
+                    tab.switch_mode(&id, lite, Some(login), window, cx).unwrap();
+                    previous
+                })
+            })
+            .unwrap()
+        };
+        let draw = |cx: &mut gpui::TestAppContext| {
+            // No game assets are loaded from the web. Present the bundled loader.
+            tab.update(cx, |tab, cx| {
+                assert!(!tab.session.is_lite());
+                tab.loading = super::super::Loading::Done;
+                cx.notify();
+            });
+            until(cx, |cx| tab.read_with(cx, |tab, _| tab.pointer_ready()));
+        };
+        draw(cx);
+        let regular = switch(
+            true,
+            LastLogin {
+                credentials: hero.credentials(),
+                server: "Twilly".into(),
+            },
+            cx,
+        );
+        until(cx, |cx| tab.read_with(cx, |tab, _| tab.online()));
+        assert!(regular.has_changed().is_err());
+        let login = tab
+            .read_with(cx, |tab, _| {
+                assert!(tab.picture().is_none());
+                tab.session.current_login()
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let lite = switch(false, login, cx);
+        draw(cx);
+        assert!(lite.has_changed().is_err());
+        server.await.unwrap();
+        tab.update(cx, |tab, _| tab.session.stop());
+    }
+
+    #[gpui::test]
     async fn switching_to_lite_reconnects_and_restarts_only_the_current_job(
         cx: &mut gpui::TestAppContext,
     ) {
