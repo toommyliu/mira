@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::auth;
-use crate::bridge::{self, BridgeError, Loader, Value};
+use crate::bridge::{self, BridgeError, Loader, Value, paths};
 
 pub(crate) fn send_to_server(loader: &impl Loader, packet: &str) -> Result<bool, BridgeError> {
     if !bridge::auth::is_logged_in(loader)? {
@@ -9,7 +9,7 @@ pub(crate) fn send_to_server(loader: &impl Loader, packet: &str) -> Result<bool,
     }
     bridge::flash::call_game_function(
         loader,
-        "sfc.sendString",
+        paths::SEND_STRING,
         vec![Value::String(packet.to_owned())],
     )?;
     Ok(true)
@@ -96,7 +96,7 @@ pub(crate) fn send(
         _ => {
             bridge::flash::call_game_function(
                 loader,
-                "sfc.sendString",
+                paths::SEND_STRING,
                 vec![Value::String(filled)],
             )?;
         }
@@ -120,7 +120,7 @@ fn fill(loader: &impl Loader, packet: &str) -> Result<String, BridgeError> {
         )
     };
     if packet.contains(ROOM) {
-        packet = packet.replace(ROOM, &game_object("world.curRoom")?);
+        packet = packet.replace(ROOM, &game_object(paths::ROOM_ID)?);
     }
     if packet.contains("{map}") {
         packet = packet.replace("{map}", &game_object("world.strAreaName")?);

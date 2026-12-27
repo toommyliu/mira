@@ -683,7 +683,7 @@ async fn move_and_correct(
     }
     if !auto_correct
         || pad.eq_ignore_ascii_case("none")
-        || !bridge::flash::is_null(loader, &format!("world.map.{pad}"))?
+        || !bridge::flash::is_null(loader, &format!("{}{pad}", bridge::paths::MAP_OBJECT))?
     {
         return Ok(true);
     }

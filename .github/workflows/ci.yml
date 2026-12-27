@@ -46,6 +46,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm check:bridge
+      - run: pnpm check:skua
       - name: Identify the release docs
         id: docs
         run: |
