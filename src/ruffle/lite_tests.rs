@@ -14,16 +14,28 @@ use tokio::{
 
 struct Server(TcpListener);
 
+pub(crate) enum LoginReply {
+    Full,
+    Unavailable,
+}
+
 pub(crate) fn switching_server(
-    full_rosters: usize,
+    before_join: &'static [LoginReply],
 ) -> (Arc<net::PlayerNetwork>, tokio::task::JoinHandle<()>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let network = Arc::new(net::PlayerNetwork::offline(listener.local_addr().unwrap()));
     let worker = network.io.handle().unwrap().spawn(async move {
         let server = Server(TcpListener::from_std(listener).unwrap());
-        for _ in 0..full_rosters {
-            server.login(1000).await;
+        for reply in before_join {
+            match reply {
+                LoginReply::Full => server.login(1000).await,
+                LoginReply::Unavailable => {
+                    server
+                        .reply("login/now", "503 Service Unavailable", Value::Null)
+                        .await
+                }
+            }
         }
         let mut socket = server.join().await;
         socket.0.read_to_end(&mut Vec::new()).await.unwrap();
@@ -32,7 +44,7 @@ pub(crate) fn switching_server(
 }
 
 impl Server {
-    async fn reply(&self, endpoint: &str, response: Value) {
+    async fn reply(&self, endpoint: &str, status: &str, response: Value) {
         let mut stream = BufReader::new(self.0.accept().await.unwrap().0);
         let mut headers = String::new();
         while !headers.ends_with("\r\n\r\n") {
@@ -56,7 +68,7 @@ impl Server {
         }
         let body = response.to_string();
         let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
@@ -91,7 +103,7 @@ impl Server {
     }
 
     async fn login(&self, busy_players: u32) {
-        self.reply("login/now", json!({
+        self.reply("login/now", "200 OK", json!({
             "login":{"bSuccess":1,"unm":"Hero","sToken":"grant","iAge":18,"iUpgDays":-1},
             "servers":[
                 {"sName":"Twilly","sIP":"one.aq.com","iPort":5588,"iCount":5,"iMax":1000,"bOnline":1},
@@ -366,7 +378,7 @@ public class Unsupported {
     };
     let game = async {
         let mut socket = server.join().await;
-        server.reply("char/bank", json!([])).await;
+        server.reply("char/bank", "200 OK", json!([])).await;
         assert_eq!(
             socket.read().await,
             encode::move_to_cell(AreaId(42), "Vault", "Spawn")

@@ -1688,9 +1688,10 @@ export default function* () {
     async fn lite_can_choose_a_server_without_a_saved_password_or_player_view(
         cx: &mut gpui::TestAppContext,
     ) {
+        use crate::ruffle::lite_tests::{LoginReply::{Full, Unavailable}, switching_server};
+
         let folder = init_client(cx);
-        // Busy is full on the first two lists. A spot opens on the third.
-        let (network, server) = crate::ruffle::lite_tests::switching_server(2);
+        let (network, server) = switching_server(&[Full, Full, Unavailable]);
         let mut hero = account("Hero");
         hero.password = "fixture".into();
         let id = hero.id();
@@ -1724,7 +1725,7 @@ export default function* () {
             tab.automation
                 .update_auto_relogin(|settings| settings.retries = 0);
         });
-        for (server, reason) in [("Members", "membership"), ("Busy", "full")] {
+        for (server, reason) in [("Members", "membership"), ("Busy", "full"), ("Busy", "HTTP 503")] {
             tab.read_with(cx, |tab, _| {
                 assert!(tab.can_choose_server());
                 tab.session.inbox().post(Msg::ChooseServer(server.into()));
@@ -1735,12 +1736,11 @@ export default function* () {
                 })
             });
         }
-        tab.read_with(cx, |tab, _| {
-            assert!(
-                tab.can_choose_server(),
-                "a refused server leaves the roster open"
-            );
-            tab.session.inbox().post(Msg::ChooseServer("Busy".into()));
+        tab.read_with(cx, |tab, cx| {
+            assert!(!tab.can_choose_server());
+            assert!(AccountsStore::read(cx).account(&id).is_none());
+            assert_eq!(tab.switch_character(cx), Some(&id), "retry must still be available");
+            tab.session.relog();
         });
         until(cx, |cx| tab.read_with(cx, |tab, _| tab.online()));
         tab.update(cx, |tab, cx| {
@@ -1758,7 +1758,7 @@ export default function* () {
         use crate::domain::auth::LastLogin;
 
         let (game, folder) = live_client(cx).await;
-        let (network, server) = crate::ruffle::lite_tests::switching_server(0);
+        let (network, server) = crate::ruffle::lite_tests::switching_server(&[]);
         cx.update(|cx| {
             crate::accounts::combat_profiles::init(folder.join("profiles"), cx);
             cx.global_mut::<TabRegistry>().use_test_network(network);
@@ -1839,7 +1839,7 @@ export default function* () {
     async fn switch_while_running(restart: bool, cx: &mut gpui::TestAppContext) {
         use crate::domain::auth::LastLogin;
         let (game, folder) = live_client(cx).await;
-        let (network, server) = crate::ruffle::lite_tests::switching_server(0);
+        let (network, server) = crate::ruffle::lite_tests::switching_server(&[]);
         cx.update(|cx| {
             crate::accounts::combat_profiles::init(folder.join("profiles"), cx);
             cx.global_mut::<TabRegistry>().use_test_network(network);

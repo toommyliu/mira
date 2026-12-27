@@ -367,8 +367,8 @@ impl Logins {
         }
     }
 
-    // A mode switch replaces the worker. Keep the previous verified login
-    // available for retry even if the replacement fails before joining.
+    // A mode switch or a server choice can require another HTTP login.
+    // Keep the verified credentials in this session if that attempt fails.
     pub(crate) fn resume(&self, login: LastLogin) {
         self.last.replace(Some(login.clone()));
         self.request(Request::SignIn {
