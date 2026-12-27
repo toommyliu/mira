@@ -210,18 +210,19 @@ impl TabRow {
         } else {
             "Activity"
         };
-        let queue = match glance.queued {
+        let queue = match glance.behind {
             0 => None,
-            queued => Some(format!("{queued} queued").into()),
+            1 => Some("1 script".into()),
+            behind => Some(format!("{behind} scripts").into()),
         };
         let card = HoverCard::new(("tab-card", self.number), self.title.clone())
             .placement(Placement::new(Side::Right, Align::Start))
-            .row("Status", glance.says.clone(), Tone::Neutral)
+            .row("Status", glance.label(), Tone::Neutral)
             .when_some(glance.path.clone(), |card, path| {
                 card.path_row("Script", path)
             });
         [
-            (detail, glance.detail.clone()),
+            (detail, glance.full_detail()),
             ("Queue", queue),
             ("Server", glance.server.clone()),
         ]

@@ -1492,7 +1492,7 @@ mod tests {
             Some(last),
         ))));
         assert_eq!(waiting["script"], Value::Null);
-        assert_eq!(waiting["step"], "Queued");
+        assert_eq!(waiting["step"], Value::Null);
     }
 
     #[test]

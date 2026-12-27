@@ -923,7 +923,6 @@ test("closing an account keeps the last script's outcome beside its name", async
     presence: "waitingToOpen",
     status: "starting",
     statusLabel: "Starting",
-    step: "Queued",
     script: { ...row().script, phase: "queued", activity: null, time: null },
   };
   update(fleet({ accounts: [account("ruby", queued)] }));

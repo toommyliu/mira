@@ -51,7 +51,7 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
             let presence = &states[&account.id()];
             let row = Glance::of(presence, None, Instant::now());
             (
-                (row.standing, row.says, row.script),
+                (row.standing, row.full_detail(), row.script),
                 presence.queued().map(Path::to_path_buf),
                 presence.busy_with().map(Path::to_path_buf),
                 presence.has_work(),
@@ -68,7 +68,7 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
     });
     assert_eq!(dashboard["script"]["name"], "hunt.ts");
     assert_eq!(dashboard["script"]["phase"], "queued");
-    assert_eq!(sidebar.queued, 1);
+    assert_eq!(sidebar.behind, 0);
     let (row, tally) = client.read_with(cx, |client, cx| {
         let row = client.rows(cx)[0].glance.standing;
         (row, client.standing(&client.sessions[0], cx))
@@ -83,8 +83,8 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
     client.read_with(cx, |client, cx| {
         let row = &client.rows(cx)[0].glance;
         assert_eq!(
-            (row.standing, &row.says, &row.script),
-            (manager.0, &manager.1, &manager.2)
+            (row.standing, row.full_detail(), &row.script),
+            (manager.0, manager.1, &manager.2)
         );
     });
 
