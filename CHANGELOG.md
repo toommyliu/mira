@@ -2,6 +2,48 @@
 
 # Changelog
 
+## 0.7.2
+
+December 27, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.7.2)
+
+### Breaking changes
+
+- Class items have a quantity of 1 in scripts, and their class points are in Item.classPoints.
+- Skua scripts that subscribe to Bot.Events.ReloginTriggered fail with an error, since it never fired.
+
+### New
+
+- **Restart scripts at launch.** Turn it on in Settings → General to restart scripts and queues after quitting.
+- Assistive apps and Computer Use agents can open menus, edit searches and use dialogs.
+
+### Bugfixes and improvements
+
+- Switching tabs or layouts keeps the current picture on screen until the next game is ready.
+- Hidden tabs use less memory.
+- Auto attack, hunts and Skua scripts do less work, most of all in rooms with many monsters.
+- Queued scripts with missing inputs ask for them instead of staying on Starting.
+- Offline and starting tabs show one status instead of two.
+- Account rows in Manager highlight under the pointer.
+- Farming starts each fight at the first step of the rotation.
+- Army taunts stay in turn after a missed cast or a respawn.
+- /goto no longer waits 20 seconds when the other player enters the room before travel starts.
+- Skua scripts that turn on EnableCounterHandler pause attacks until the last counterattack fades.
+- CoreBots can jump to cells that aren't in the map's current scene.
+- Skua message boxes show the buttons the script asked for, such as Retry or Cancel.
+- Skua scripts that are slow to stop no longer hold up scripts in other tabs.
+- Skua script options keep their decimals on Macs that use a decimal comma.
+- CoreBots settings mark out-of-range numbers while typing.
+- Starting Skua scripts from the dashboard no longer times out while they compile.
+- Loader/grabber counts house items and updates Owned after a pickup.
+- Item events in scripts also fire for repeat pickups of the same item.
+- Movement and skill keys no longer stick when released with Option held.
+- Tabs show sign-ins and disconnects while the game's right-click menu is open.
+- Switching accounts in a tab no longer keeps the previous character's frame rate.
+- Performance stats stay inside their game after a resize or layout change.
+- New windows focus their first game, so Enter works without a click.
+- Closing a dialog with Escape returns typing to the field that opened it.
+- App and package downloads can run past five minutes on slow connections.
+
 ## 0.7.1
 
 December 26, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.7.1)
