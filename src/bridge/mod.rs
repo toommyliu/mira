@@ -139,6 +139,13 @@ impl Bridge {
         self.0.dialog.subscribe()
     }
 
+    pub(crate) fn pending_map_load(&self) -> Result<Option<String>, BridgeError> {
+        if !*self.0.dialog.borrow() {
+            return Ok(None);
+        }
+        world::get_pending_map_load(self)
+    }
+
     pub(crate) async fn ready(&self) {
         if self.loaded() {
             return;

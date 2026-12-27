@@ -91,6 +91,15 @@ fn track(
         menu.addItem(&native_item);
         mira_items.push(selection);
     };
+    if context.can_retry_map {
+        add(
+            "Retry map load",
+            false,
+            Some("Reload the map without leaving the room."),
+            MenuSelection::RetryMapLoad,
+        );
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+    }
     add(
         "Smooth motion",
         context.smooth_motion,

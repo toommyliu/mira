@@ -253,12 +253,14 @@ pub(crate) const EXPORTS: &[&str] = &[
     "world.getMapItem",
     "world.getMonster",
     "world.getMonsters",
+    "world.getPendingMapLoad",
     "world.isActionAvailable",
     "world.isCellReady",
     "world.isMonsterAvailable",
     "world.loadSwf",
     "world.reload",
     "world.requestMonsterDrops",
+    "world.retryMapLoad",
     "world.setSpawnPoint",
 ];
 
@@ -2346,6 +2348,14 @@ pub(crate) mod world {
         Ok(decode("world.getMonsters", reply)?)
     }
 
+    pub(crate) fn get_pending_map_load(
+        loader: &impl Loader,
+    ) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("world.getPendingMapLoad", call_args)?;
+        Ok(decode("world.getPendingMapLoad", reply)?)
+    }
+
     pub(crate) fn is_action_available(
         loader: &impl Loader,
         game_action: crate::bridge::GameAction,
@@ -2396,6 +2406,15 @@ pub(crate) mod world {
         let call_args = vec![Value::Number(monster_map_id)];
         let reply = loader.call("world.requestMonsterDrops", call_args)?;
         Ok(decode("world.requestMonsterDrops", reply)?)
+    }
+
+    pub(crate) fn retry_map_load(
+        loader: &impl Loader,
+        loader_name: &str,
+    ) -> Result<(), BridgeError> {
+        let call_args = vec![Value::String(loader_name.to_owned())];
+        let reply = loader.call("world.retryMapLoad", call_args)?;
+        Ok(decode("world.retryMapLoad", reply)?)
     }
 
     pub(crate) fn set_spawn_point(

@@ -1,4 +1,5 @@
 package {
+  import flash.display.Loader;
   import flash.display.MovieClip;
   import flash.events.Event;
   import flash.events.KeyboardEvent;
@@ -156,6 +157,19 @@ package {
     }
 
     public function isHouseItem(item:Object):Boolean { return item.sType == "House"; }
+
+    public function startMapLoad():void {
+      world.strMapFileName = "town.swf";
+      world.ldr_map = new Loader();
+      world.mapEntered = false;
+      world.mapLoadInProgress = true;
+      world.reloadCurrentMap = function():void {
+        history.push("reload");
+        startMapLoad();
+      };
+      mcConnDetail.txtDetail.text = "Loading Map Files...";
+      if (!mcConnDetail.stage) showDialog(true);
+    }
 
     public function showDialog(shown:Boolean):void {
       if (shown) addChild(mcConnDetail);

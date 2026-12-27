@@ -277,12 +277,14 @@ package mira.generated
       external.externalize("world.getMapItem", World.getMapItem);
       external.externalize("world.getMonster", World.getMonster);
       external.externalize("world.getMonsters", World.getMonsters);
+      external.externalize("world.getPendingMapLoad", World.getPendingMapLoad);
       external.externalize("world.isActionAvailable", World.isActionAvailable);
       external.externalize("world.isCellReady", World.isCellReady);
       external.externalize("world.isMonsterAvailable", World.isMonsterAvailable);
       external.externalize("world.loadSwf", World.loadSwf);
       external.externalize("world.reload", World.reload);
       external.externalize("world.requestMonsterDrops", World.requestMonsterDrops);
+      external.externalize("world.retryMapLoad", World.retryMapLoad);
       external.externalize("world.setSpawnPoint", World.setSpawnPoint);
     }
   }
