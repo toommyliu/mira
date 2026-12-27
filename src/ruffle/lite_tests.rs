@@ -153,7 +153,9 @@ impl Server {
             ]}}))
             .await;
         socket.send(json!({"cmd":"loadInventoryBig","items":[
-            {"ItemID":8,"CharItemID":53,"sName":"Warrior","sType":"Class","sES":"ar","bEquip":1,"iQty":0}
+            {"ItemID":8,"CharItemID":53,"sName":"Warrior","sType":"Class","sES":"ar","bEquip":1,"iQty":0},
+            {"ItemID":78457,"CharItemID":55,"sName":"Sword","sType":"Sword","sES":"Weapon","iQty":1,
+             "ProcID":"419","iEnh":9}
         ]})).await;
         self.map().await;
         socket
@@ -346,8 +348,13 @@ using Skua.Core.Interfaces;
 public class CheckInventory {
     public void ScriptMain(IScriptInterface bot) {
         var core = CoreBots.Instance;
+        var weapon = bot.Inventory.GetItem(78457) ?? throw new System.Exception("Missing weapon");
+        if (core.GetItemProperty<int>(weapon, "ProcID") != 419 || core.GetItemProperty<int>(weapon, "iEnh") != 9)
+            throw new System.Exception("Wrong weapon enhancement");
         if (!core.CheckInventory("Bone Dust", 5))
             throw new System.Exception("The farmed stack is missing");
+        if (!core.CheckInventory("Silver Ore") || !bot.Inventory.Contains("Silver Ore"))
+            throw new System.Exception("Missing bank withdrawal");
         for (int i = 0; i < 10; ++i)
             if (core.CheckInventory("Voucher of Nulgath (non-mem)"))
                 throw new System.Exception("Unexpected voucher");
@@ -378,7 +385,9 @@ public class Unsupported {
     };
     let game = async {
         let mut socket = server.join().await;
-        server.reply("char/bank", "200 OK", json!([])).await;
+        server.reply("char/bank", "200 OK", json!([
+            {"ItemID":51,"CharItemID":56,"sName":"Silver Ore","sType":"Resource","iQty":1,"iStk":50,"bBank":1}
+        ])).await;
         assert_eq!(
             socket.read().await,
             encode::move_to_cell(AreaId(42), "Vault", "Spawn")
@@ -405,6 +414,14 @@ public class Unsupported {
                 if request.starts_with("%xt%zm%mailList%") {
                     socket
                         .send(json!({"cmd":"mailList","mails":[],"next":0}))
+                        .await;
+                } else if request.starts_with("%xt%zm%bankToInv%") {
+                    assert_eq!(
+                        request,
+                        encode::bank_to_inv(AreaId(42), ItemId(51), mira_protocol::CharItemId(56))
+                    );
+                    socket
+                        .send(json!({"cmd":"bankToInv","ItemID":51,"CharItemID":56,"bSuccess":1}))
                         .await;
                     break;
                 }

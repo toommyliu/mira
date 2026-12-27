@@ -218,6 +218,71 @@ fn skua_sees_raw_rows_substring_candidates_and_all_qualifying_stacks() {
 }
 
 #[test]
+fn skua_reads_live_item_properties_by_item_id() {
+    let mut state = fixture();
+    let property = |state: &Inventory, path: &str| {
+        read(state, "flash.getGameObject", &args(json!([path])), true)
+    };
+    assert_eq!(
+        property(&state, "world.invTree.1.CharItemID"),
+        Some(Value::String("12".into()))
+    );
+    assert_eq!(
+        property(&state, "world.invTree.3.sName"),
+        Some(Value::String(r#""Gem Cap""#.into()))
+    );
+    assert_eq!(
+        property(&state, "world.invTree.3.ProcID"),
+        Some(Value::String("1".into()))
+    );
+    state.apply("enhanceItemShop", &json!({"ItemIDs":[3],"EnhID":99}));
+    assert_eq!(
+        property(&state, "world.invTree.3.iEnh"),
+        Some(Value::String("99".into()))
+    );
+    assert_eq!(
+        property(&state, "world.invTree.3.ProcID"),
+        Some(Value::String("null".into()))
+    );
+    assert_eq!(property(&state, "world.invTree.3.sName.length"), None);
+    for path in ["world.invTree.3.sName", "world.invTree.3.ProcID"] {
+        assert_eq!(
+            read(&state, "flash.getGameObject", &args(json!([path])), false),
+            None
+        );
+    }
+}
+
+#[test]
+fn only_lite_exposes_the_inventory_category_definition() {
+    let state = fixture();
+    let definition = |method: &str, class: &str, lite| {
+        let path = format!("loaderInfo.applicationDomain.{method}");
+        read(
+            &state,
+            "flash.callGameFunction",
+            &args(json!([path, class])),
+            lite,
+        )
+    };
+    for method in ["hasDefinition", "getDefinition"] {
+        assert_eq!(definition(method, "InvCat", false), None);
+        assert_eq!(definition(method, "Other", true), None);
+    }
+    assert_eq!(
+        definition("hasDefinition", "InvCat", true),
+        Some(Value::from("true"))
+    );
+    let Some(Value::String(settings)) = definition("getDefinition", "InvCat", true) else {
+        panic!("missing inventory categories");
+    };
+    assert_eq!(
+        serde_json::from_str::<Json>(&settings).unwrap()["MISC_TYPES"],
+        json!(["Item", "Note", "Quest Item", "Resource"])
+    );
+}
+
+#[test]
 fn item_rows_keep_enhancements_boosts_and_class_points() {
     let state = fixture();
     let mage = to_json(call(&state, "inventory.getItem", json!([{"itemId":2}])));

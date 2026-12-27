@@ -15,6 +15,8 @@ internal static class GamePath
     internal const string ServerName = "objServerInfo.sName";
     internal const string KickSeconds = "mcLogin.warning.n";
     internal const string ServerList = "mcLogin.sl.iList";
+    internal const string HasDefinition = "loaderInfo.applicationDomain.hasDefinition";
+    internal const string GetDefinition = "loaderInfo.applicationDomain.getDefinition";
     internal const string SendString = "sfc.sendString";
     internal const string ActionLocks = "world.lock.";
     internal const string IsMyHouse = "world.isMyHouse";
@@ -49,6 +51,7 @@ internal static class GamePath
     internal const string PositionY = "world.myAvatar.pMC.y";
     internal const string ActiveSkills = "world.actions.active";
     internal const string Bag = "world.myAvatar.items";
+    internal const string InventoryTree = "world.invTree.";
     internal const string Temp = "world.myAvatar.tempitems";
     internal const string House = "world.myAvatar.houseitems";
     internal const string Bank = "world.bankinfo.items";

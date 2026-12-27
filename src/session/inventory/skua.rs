@@ -3,6 +3,7 @@ use serde_json::Value as Json;
 use std::collections::BTreeMap;
 
 use super::{
+    ItemId,
     Place::{self, *},
     Pool, Selector, Stack, Value, View, has_drop, integer, item_id, number,
 };
@@ -23,6 +24,21 @@ fn raw_rows<'a>(items: impl IntoIterator<Item = &'a Stack>) -> Option<Value> {
 }
 
 fn game_object(inventory: &View<'_>, path: &str) -> Option<Value> {
+    if inventory.lite
+        && let Some(key) = path.strip_prefix(paths::INVENTORY_TREE)
+    {
+        let (id, field) = key.split_once('.')?;
+        if field.is_empty() || field.contains('.') {
+            return None;
+        }
+        let id = ItemId(id.parse().ok()?);
+        // The game assigns each row to invTree[ItemID] in inventory order.
+        let row = [Bag, House, Temp]
+            .into_iter()
+            .find_map(|place| inventory.get(place)?.by_id(id).next_back());
+        let value = row.map_or(&Json::Null, |item| &item.wire()[field]);
+        return Some(Value::String(value.to_string()));
+    }
     let count = match path {
         paths::BAG_SLOTS => inventory.slots(Bag)?,
         paths::BANK_SLOTS => inventory.slots(Bank)?,
@@ -42,6 +58,16 @@ fn game_object(inventory: &View<'_>, path: &str) -> Option<Value> {
 pub(super) fn read(inventory: &View<'_>, callback: &str, args: &[Value]) -> Option<Value> {
     Some(match (callback, args) {
         ("flash.getGameObject", [Value::String(path)]) => return game_object(inventory, path),
+        ("flash.callGameFunction", [Value::String(function), Value::String(class)])
+            if inventory.lite && class == "InvCat" =>
+        {
+            let definition = match function.as_str() {
+                paths::HAS_DEFINITION => Json::Bool(true),
+                paths::GET_DEFINITION => serde_json::json!({"MISC_TYPES":Pool::MISC_TYPES}),
+                _ => return None,
+            };
+            Value::String(definition.to_string())
+        }
         ("skua.findItemsById", [Value::String(path), id]) => {
             return raw_rows(inventory.get(path_place(path)?)?.by_id(item_id(id)?));
         }

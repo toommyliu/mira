@@ -8,13 +8,15 @@ use crate::{EquipmentSlot, diagnostic::RowErrors, state::RANK_THRESHOLDS};
 pub use crate::model::inventory::ItemPool as Pool;
 
 impl Pool {
+    pub const MISC_TYPES: [&'static str; 4] = ["Item", "Note", "Quest Item", "Resource"];
+
     pub fn of(row: &Value) -> Self {
         match row["sType"].as_str().unwrap_or_default() {
             "Class" => Self::Class,
             "House" | "Floor Item" | "Wall Item" | "Guild" => Self::House,
             _ if flag(row, "bHouse") => Self::House,
             "Item" if numeric_meta(&row["sMeta"]) => Self::Bag,
-            "Item" | "Quest Item" | "Resource" | "Note" => Self::Misc,
+            kind if Self::MISC_TYPES.contains(&kind) => Self::Misc,
             _ => Self::Bag,
         }
     }
@@ -230,7 +232,7 @@ impl Stacks {
         self.counts[pool as usize]
     }
 
-    pub fn by_id(&self, id: ItemId) -> impl Iterator<Item = &Stack> {
+    pub fn by_id(&self, id: ItemId) -> impl DoubleEndedIterator<Item = &Stack> {
         self.ids
             .get(&id)
             .into_iter()
