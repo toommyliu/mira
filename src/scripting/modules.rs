@@ -10,7 +10,6 @@ use std::{
 
 use oxc::{
     allocator::Allocator,
-    ast_visit::VisitMut as _,
     codegen::{Codegen, CodegenOptions},
     parser::Parser,
     semantic::SemanticBuilder,
@@ -269,14 +268,15 @@ impl Modules {
             path.extension().and_then(|s| s.to_str()),
             Some("ts" | "mts")
         );
-        let cleanup = text.contains("finally") && text.contains("yield");
-        if !typescript && !cleanup {
-            return Ok((text, false));
-        }
         let source_type = SourceType::mjs().with_typescript(typescript);
-        let (code, map) = compile(&display, &text, source_type, cleanup)?;
-        self.0.maps.borrow_mut().insert(name.to_owned(), map);
-        Ok((code, cleanup))
+        let Some(compiled) = compile(&display, &text, source_type)? else {
+            return Ok((text, false));
+        };
+        self.0
+            .maps
+            .borrow_mut()
+            .insert(name.to_owned(), compiled.map);
+        Ok((compiled.code, compiled.needs_preserve_throw))
     }
 
     pub(super) fn rewrite_stack(&self, stack: &str) -> String {
@@ -382,12 +382,21 @@ impl LineMap {
     }
 }
 
+struct Compiled {
+    code: String,
+    map: LineMap,
+    needs_preserve_throw: bool,
+}
+
 fn compile(
     display: &str,
     text: &str,
     source_type: SourceType,
-    cleanup: bool,
-) -> std::result::Result<(String, LineMap), String> {
+) -> std::result::Result<Option<Compiled>, String> {
+    let may_yield_in_finally = text.contains("finally") && text.contains("yield");
+    if source_type.is_javascript() && !may_yield_in_finally {
+        return Ok(None);
+    }
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, text, source_type).parse();
     if let Some(diagnostic) = parsed.diagnostics.first() {
@@ -413,8 +422,10 @@ fn compile(
     if let Some(diagnostic) = transformed.diagnostics.first() {
         return Err(format!("{display}: {}", diagnostic.message));
     }
-    if cleanup {
-        finally::PreserveThrows::new(&allocator, &transformed.scoping).visit_program(&mut program);
+    let needs_preserve_throw = may_yield_in_finally
+        && finally::preserve_throws(&mut program, &allocator, &transformed.scoping);
+    if source_type.is_javascript() && !needs_preserve_throw {
+        return Ok(None);
     }
     let generated = Codegen::new()
         .with_options(CodegenOptions {
@@ -436,7 +447,11 @@ fn compile(
         })
         .collect();
     tokens.sort_unstable();
-    Ok((generated.code, LineMap(tokens)))
+    Ok(Some(Compiled {
+        code: generated.code,
+        map: LineMap(tokens),
+        needs_preserve_throw,
+    }))
 }
 
 pub(super) struct ModuleResolver(pub(super) Modules);
@@ -464,12 +479,12 @@ impl Loader for ModuleLoader {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> Result<Module<'js, Declared>> {
-        let (source, cleanup) = self
+        let (source, needs_preserve_throw) = self
             .0
             .source(name)
             .map_err(|message| Exception::throw_message(ctx, &message))?;
         let module = Module::declare(ctx.clone(), name, source)?;
-        if cleanup {
+        if needs_preserve_throw {
             let preserve = ctx
                 .userdata::<Function>()
                 .expect("bootstrap precedes user modules");

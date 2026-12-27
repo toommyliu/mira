@@ -61,6 +61,44 @@ fn plain_javascript_modules_run_as_written() {
 }
 
 #[test]
+fn cleanup_keywords_in_strings_leave_javascript_untouched() {
+    let finished = run(&[(
+        "main.js",
+        r#"function words(){return "finally yield"}
+
+export default function* () {
+  console.log(words.toString());
+  console.log("preserveThrow" in import.meta);
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        [r#"function words(){return "finally yield"}"#, "false"]
+    );
+}
+
+#[test]
+fn yielding_only_in_try_does_not_install_the_throw_helper() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  try {
+    yield* Script.sleep(1);
+  } finally {
+    console.log("preserveThrow" in import.meta);
+  }
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["false"]);
+}
+
+#[test]
 fn effect_logs_reach_the_log_at_the_same_levels_as_console_calls() {
     let finished = run(&[(
         "main.ts",

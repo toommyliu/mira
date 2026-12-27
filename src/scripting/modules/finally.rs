@@ -1,7 +1,7 @@
 use oxc::{
     allocator::{Allocator, CloneIn, TakeIn},
     ast::{
-        ast::{Expression, Function, Statement, YieldExpression},
+        ast::{Expression, Function, Program, Statement, YieldExpression},
         builder::AstBuilder,
     },
     ast_visit::{VisitMut, walk_mut},
@@ -16,27 +16,35 @@ struct Template<'a> {
     guard: Expression<'a>,
 }
 
-pub(super) struct PreserveThrows<'a, 's> {
+struct PreserveThrows<'a, 's> {
     allocator: &'a Allocator,
     scoping: &'s Scoping,
     templates: Vec<Template<'a>>,
     depth: usize,
     synchronous: bool,
     yields: usize,
+    rewritten: bool,
 }
 
-impl<'a, 's> PreserveThrows<'a, 's> {
-    pub(super) fn new(allocator: &'a Allocator, scoping: &'s Scoping) -> Self {
-        Self {
-            allocator,
-            scoping,
-            templates: Vec::new(),
-            depth: 0,
-            synchronous: false,
-            yields: 0,
-        }
-    }
+pub(super) fn preserve_throws<'a>(
+    program: &mut Program<'a>,
+    allocator: &'a Allocator,
+    scoping: &Scoping,
+) -> bool {
+    let mut visitor = PreserveThrows {
+        allocator,
+        scoping,
+        templates: Vec::new(),
+        depth: 0,
+        synchronous: false,
+        yields: 0,
+        rewritten: false,
+    };
+    visitor.visit_program(program);
+    visitor.rewritten
+}
 
+impl<'a> PreserveThrows<'a, '_> {
     fn template(&mut self, level: usize) -> &Template<'a> {
         while self.templates.len() <= level {
             let mut name = format!("__pending{}", self.templates.len());
@@ -149,5 +157,6 @@ impl<'a> VisitMut<'a> for PreserveThrows<'a, '_> {
             std::mem::swap(&mut guard.block, &mut original.block);
         }
         *statement = wrapper;
+        self.rewritten = true;
     }
 }
