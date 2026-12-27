@@ -1172,6 +1172,8 @@ mod tests {
         fs::write(
             dir.join("accounts.json"),
             serde_json::json!({
+                "version": 2,
+                "setups": [],
                 "accounts": [{ "name": "Main", "username": "main", "password": "saved" }],
             })
             .to_string(),
@@ -1180,7 +1182,7 @@ mod tests {
         let id = write_setup(dir, vec![Step::of(script)]);
         cx.update(|cx| {
             install(cx);
-            script_inputs::init(dir.join("inputs.json"), cx);
+            script_inputs::init(dir.join("inputs"), cx);
             accounts::install_from(dir, cx);
             cx.set_global(ScheduleDriver::open(
                 dir.join("schedules.json"),

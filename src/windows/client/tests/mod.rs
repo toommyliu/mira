@@ -94,7 +94,7 @@ fn launching<'a>(
         cx.default_global::<TabRegistry>().detached = true;
         crate::accounts::install_from(&folder, cx);
         account_settings::init(folder.join("characters"), cx);
-        script_inputs::init(folder.join("inputs.json"), cx);
+        script_inputs::init(folder.join("inputs"), cx);
     });
     client.update(cx, |client, _| {
         client.data = folder.clone();

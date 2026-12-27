@@ -55,8 +55,8 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
 ) {
     let (manager, cx, dir) = open_manager("run-held", None, cx);
     init_client(&dir, cx);
-    let damaged = dir.join("broken-inputs.json");
-    std::fs::write(&damaged, "{ not json").unwrap();
+    let damaged = dir.join("blocked-inputs");
+    std::fs::write(&damaged, "blocked").unwrap();
     manager.update(cx, |manager, cx| {
         crate::script_inputs::init(damaged, cx);
         let hunt = script("hunt.ts");

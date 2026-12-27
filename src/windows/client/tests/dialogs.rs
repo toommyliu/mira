@@ -154,7 +154,7 @@ fn using_another_tab_leaves_the_choices_in_script_inputs_alone(cx: &mut gpui::Te
         buy: { type: "select", label: "Buy", options: ["Sword", "Helm"], multiple: true },
     };"#;
     std::fs::write(&shop, buy).unwrap();
-    cx.update(|_, cx| script_inputs::init(folder.join("inputs.json"), cx));
+    cx.update(|_, cx| script_inputs::init(folder.join("inputs"), cx));
     first.update(cx, |tab, cx| tab.load_script(shop.clone(), false, cx));
     cx.run_until_parked();
     first.update(cx, |tab, cx| tab.edit_inputs(cx));
@@ -244,7 +244,7 @@ fn script_inputs_and_a_replacement_stay_with_their_tabs(cx: &mut gpui::TestAppCo
     let hunt = folder.join("hunt.ts");
     let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
     std::fs::write(&hunt, kills).unwrap();
-    cx.update(|_, cx| script_inputs::init(folder.join("inputs.json"), cx));
+    cx.update(|_, cx| script_inputs::init(folder.join("inputs"), cx));
     first.update(cx, |tab, cx| tab.load_script(hunt, true, cx));
     cx.run_until_parked();
     let asks_inputs =
@@ -331,7 +331,7 @@ fn inputs_and_long_choices_cover_the_grid_when_a_tile_only_holds_a_question(
     let hunt = folder.join("hunt.ts");
     let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
     std::fs::write(&hunt, kills).unwrap();
-    cx.update(|_, cx| script_inputs::init(folder.join("inputs.json"), cx));
+    cx.update(|_, cx| script_inputs::init(folder.join("inputs"), cx));
     first.update(cx, |tab, cx| tab.load_script(hunt, true, cx));
     cx.run_until_parked();
     let grid = cx.update(|window, cx| client.read(cx).games_area(window, cx));
@@ -403,7 +403,7 @@ fn snapshot_tab_dialogs() {
             gpui::size(px(960.0), px(588.0)),
             |window, cx| {
                 crate::settings::init(folder.join("settings.json"), cx);
-                script_inputs::init(folder.join("inputs.json"), cx);
+                script_inputs::init(folder.join("inputs"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
                     client.sidebar.open = true;

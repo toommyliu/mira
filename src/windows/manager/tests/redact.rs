@@ -65,7 +65,7 @@ impl Cast {
                 })
             })
             .collect();
-        let saved = serde_json::json!({ "accounts": saved });
+        let saved = serde_json::json!({ "version": 2, "accounts": saved, "setups": [] });
         std::fs::write(dir.join("accounts.json"), saved.to_string()).unwrap();
         let setup = |number: u32, name: &str, members: &[usize], file: &str| {
             let members = members.iter().map(|member| self.id(*member)).collect();
@@ -84,7 +84,7 @@ impl Cast {
             ],
         );
         crate::settings::init(dir.join("settings.json"), cx);
-        crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+        crate::script_inputs::init(dir.join("inputs"), cx);
         crate::accounts::install_from(dir, cx);
         init_schedules(dir, fixed_now, cx);
         supply_catalog(cx);

@@ -444,7 +444,7 @@ export default function* () {
         cx.update(|cx| {
             mira_ui::init(cx);
             account_settings::init(folder.join("characters"), cx);
-            script_inputs::init(folder.join("inputs.json"), cx);
+            script_inputs::init(folder.join("inputs"), cx);
             packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
         });
         let (tab, cx) = cx.add_window_view(PlayerView::detached);
@@ -1639,7 +1639,7 @@ export default function* () {
             mira_ui::init(cx);
             crate::settings::init(folder.join("settings.json"), cx);
             account_settings::init(folder.join("characters"), cx);
-            script_inputs::init(folder.join("inputs.json"), cx);
+            script_inputs::init(folder.join("inputs"), cx);
             packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
             client::init(
                 folder.clone(),
@@ -3154,7 +3154,7 @@ export default function* () {
         let (hunt, farm) = (folder.join("hunt.ts"), folder.join("farm.ts"));
         let accounts = ["first", "main", "alt"]
             .map(|name| json!({ "name": name, "username": name, "password": "hunter2" }));
-        let saved = json!({ "accounts": accounts });
+        let saved = json!({ "version": 2, "accounts": accounts, "setups": [] });
         std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
         cx.update(crate::accounts::AccountsStore::reload);
         let tabs = ["main", "alt"].map(|name| {

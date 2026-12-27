@@ -33,7 +33,7 @@ use crate::{
     domain::grabber::grouped,
     fleet::view::FleetSnapshot,
     ruffle::net,
-    schedules, script_inputs, settings,
+    schedules, settings,
     tabs::script_catalog,
     windows::{
         capitalized,
@@ -368,13 +368,11 @@ impl Manager {
                 .into_any_element()
         };
         let schedules_shown = self.page.account().is_none();
-        let paused = schedules::paused_by(cx).filter(|_| schedules_shown);
-        let paused = paused.map(|problem| {
-            let fix = match problem {
-                script_inputs::RecoveryProblem::Unsupported => "Update Mira to fix this.",
-                _ => "Open Scripts to fix this.",
-            };
-            let message = [Some(fix), schedules::missed_runs(cx)];
+        let paused = (schedules_shown && schedules::paused(cx)).then(|| {
+            let message = [
+                Some("Open Scripts to fix this."),
+                schedules::missed_runs(cx),
+            ];
             let message = message.into_iter().flatten().collect::<Vec<_>>();
             Alert::new(
                 "paused-schedules",

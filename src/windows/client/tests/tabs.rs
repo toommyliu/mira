@@ -340,7 +340,7 @@ pub(super) fn init_tool_windows(cx: &mut gpui::TestAppContext) -> PathBuf {
             folder.join("github-token"),
             cx,
         );
-        crate::script_inputs::init(folder.join("inputs.json"), cx);
+        crate::script_inputs::init(folder.join("inputs"), cx);
         init(
             folder.clone(),
             reqwest::header::HeaderValue::from_static("test"),

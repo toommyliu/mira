@@ -632,7 +632,7 @@ async fn syncing_a_store_that_stays_unreadable_changes_nothing(cx: &mut gpui::Te
     }
     assert_eq!(generation(cx), before);
 
-    fs::write(&path, r#"{"accounts":[]}"#).unwrap();
+    fs::write(&path, r#"{"version":2,"accounts":[],"setups":[]}"#).unwrap();
     AccountsStore::sync(&mut cx.to_async()).await.unwrap();
     cx.read(|cx| assert_eq!(AccountsStore::read(cx).open_error(), None));
 }

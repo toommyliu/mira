@@ -69,7 +69,7 @@ fn refusal<T>(result: Result<T, Unstarted>) -> String {
 fn steps_resolve_in_order_and_a_repeated_script_is_read_once(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     cx.update(|cx| {
-        script_inputs::init(dir.path().join("inputs.json"), cx);
+        script_inputs::init(dir.path().join("inputs"), cx);
         let preset = save_preset("/s/hunt.ts", 300, cx);
         script_inputs::save("/s/hunt.ts".as_ref(), kills(5), cx);
         let queue = vec![
@@ -113,7 +113,7 @@ fn steps_resolve_in_order_and_a_repeated_script_is_read_once(cx: &mut TestAppCon
 fn a_refused_start_names_the_step_that_failed(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     cx.update(|cx| {
-        script_inputs::init(dir.path().join("inputs.json"), cx);
+        script_inputs::init(dir.path().join("inputs"), cx);
         script_inputs::save("/s/hunt.ts".as_ref(), kills(5), cx);
         let missing = Step {
             script: "/s/boss.ts".into(),
@@ -304,7 +304,7 @@ fn a_setup_whose_accounts_are_all_gone_refuses_but_skipping_every_busy_one_does_
 fn a_dotnet_failure_names_the_step_only_when_there_are_several(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     cx.update(|cx| {
-        script_inputs::init(dir.path().join("inputs.json"), cx);
+        script_inputs::init(dir.path().join("inputs"), cx);
         let step = |queue: Vec<Step>, cx: &App| {
             let setup = setup(&["main"], queue);
             let (mut definitions, _) = read_all(&setup, |_| "");

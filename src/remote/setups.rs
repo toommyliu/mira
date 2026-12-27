@@ -287,7 +287,7 @@ export default function* () {}"#;
                     },
                     cx,
                 );
-                crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+                crate::script_inputs::init(folder.join("inputs"), cx);
                 let paired = [PHONE[0], ("Tablet", "https://tablet.test", 0)];
                 remote::fake(&folder, &paired, None, None, cx);
             });
@@ -656,7 +656,7 @@ export default function* () {}"#;
             ],
         );
         cx.update(|cx| {
-            crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+            crate::script_inputs::init(folder.join("inputs"), cx);
             remote::fake(&folder, &PHONE, None, None, cx);
         });
         let start = |id, name: &str, cx: &mut TestAppContext| {
@@ -697,7 +697,7 @@ export default function* () {}"#;
             std::fs::write(&hunt, "export default function* () {}").unwrap();
             save_setups(&folder, &[(1, "Hunt", vec![hunt])]);
             let mut sent = cx.update(|cx| {
-                crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+                crate::script_inputs::init(folder.join("inputs"), cx);
                 remote::fake(&folder, &PHONE, None, None, cx);
                 start_setup(SetupId::numbered(1), "Hunt", cx)
             });

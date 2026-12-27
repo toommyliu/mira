@@ -739,7 +739,7 @@ fn snapshot_sidebar_in_a_window() {
                 crate::settings::init(folder.join("settings.json"), cx);
                 crate::accounts::install_from(&folder, cx);
                 account_settings::init(folder.join("characters"), cx);
-                script_inputs::init(folder.join("inputs.json"), cx);
+                script_inputs::init(folder.join("inputs"), cx);
                 bind_keys(cx);
                 crate::windows::shortcuts::apply(cx);
                 if full_screen {

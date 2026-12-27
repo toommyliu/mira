@@ -228,8 +228,8 @@ fn a_screen_reader_hears_only_the_tab_strip_that_holds_focus(cx: &mut gpui::Test
 #[gpui::test]
 fn an_action_that_finishes_fine_keeps_an_error_shown_while_it_ran(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("notice-while-acting", None, cx);
-    std::fs::write(dir.join("broken-inputs.json"), "{ not json").unwrap();
-    cx.update(|_, cx| crate::script_inputs::init(dir.join("broken-inputs.json"), cx));
+    std::fs::write(dir.join("blocked-inputs"), "blocked").unwrap();
+    cx.update(|_, cx| crate::script_inputs::init(dir.join("blocked-inputs"), cx));
     manager.update(cx, |manager, cx| {
         manager.launch(Vec::new(), cx);
         let alt8 = accounts(cx, &["alt8"]);

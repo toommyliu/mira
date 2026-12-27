@@ -248,24 +248,25 @@ fn a_file_is_read_only_in_a_format_this_mira_knows() {
             "Bosses has the same id as another setup".into()
         ))
     );
-    assert_eq!(
-        parse(serde_json::json!({ "version": 3, "people": [] })).err(),
-        Some(Unparsed::OtherVersion(3))
-    );
-    for plain in [
+    for damaged in [
+        serde_json::json!({ "version": 2, "accounts": [], "setups": [], "other": 1 }),
+        serde_json::json!({ "version": 2, "accounts": [{"name":"Main","username":"main"}], "setups": [] }),
+    ] {
+        assert!(
+            matches!(parse(damaged.clone()), Err(Unparsed::Damaged(_))),
+            "{damaged}"
+        );
+    }
+    for refused in [
+        serde_json::json!({ "version": 3, "people": [] }),
+        serde_json::json!({ "version": 1, "accounts": [], "setups": [] }),
         serde_json::json!({ "accounts": [] }),
         serde_json::json!({ "accounts": [], "setups": [] }),
     ] {
-        assert!(parse(plain).unwrap().setups().list().is_empty());
-    }
-    for refused in [
-        serde_json::json!({ "version": 2, "accounts": [], "setups": [], "nextSetupId": 1 }),
-        serde_json::json!({ "accounts": [], "other": [] }),
-        serde_json::json!({ "accounts": [], "setups": [], "nextSetupId": 1 }),
-        serde_json::json!({ "accounts": [], "setups": [{ "name": "Old", "members": [] }] }),
-        serde_json::json!({ "accounts": [], "setups": [setup(farm, "Farm")] }),
-    ] {
-        assert!(parse(refused.clone()).is_err(), "{refused}");
+        assert!(
+            matches!(parse(refused.clone()), Err(Unparsed::Unsupported(_))),
+            "{refused}"
+        );
     }
 }
 
@@ -329,9 +330,15 @@ fn a_file_that_cant_be_read_is_reported_and_left_alone() {
         "accounts.json is damaged. Restore it from a backup, then try again."
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
-    fs::write(&path, r#"{ "version": 3, "accounts": [] }"#).unwrap();
-    assert_eq!(
-        Accounts::open(&path).err().unwrap(),
-        "A newer Mira saved accounts.json. Update Mira to open your accounts."
-    );
+    for file in [
+        r#"{ "accounts": [], "setups": [{ "id": 1, "name": "Daily", "members": [] }] }"#,
+        r#"{ "version": 3, "accounts": [] }"#,
+    ] {
+        fs::write(&path, file).unwrap();
+        assert_eq!(
+            Accounts::open(&path).err().unwrap(),
+            "Mira can't read this accounts.json format. Restore a backup saved by this version of Mira."
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), file);
+    }
 }

@@ -961,7 +961,7 @@ export default function* () {}"#;
             .map(|name| json!({"name":name,"username":name.to_lowercase(),"password":"secret"}));
         std::fs::write(
             folder.join("accounts.json"),
-            json!({ "accounts": accounts }).to_string(),
+            json!({ "version": 2, "accounts": accounts, "setups": [] }).to_string(),
         )
         .unwrap();
         crate::accounts::install_from(folder, cx);
@@ -969,7 +969,7 @@ export default function* () {}"#;
             folder.join("schedules.json"),
             chrono::Utc::now,
         ));
-        crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+        crate::script_inputs::init(folder.join("inputs"), cx);
         crate::settings::init(folder.join("settings.json"), cx);
         crate::packages::init_against(
             String::new(),

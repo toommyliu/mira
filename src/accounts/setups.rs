@@ -15,14 +15,6 @@ impl SetupId {
         Self(Uuid::new_v4())
     }
 
-    pub(super) fn from_random(bytes: [u8; 16]) -> Self {
-        Self(uuid::Builder::from_random_bytes(bytes).into_uuid())
-    }
-
-    pub(super) fn key(self) -> String {
-        self.0.to_string()
-    }
-
     #[cfg(test)]
     pub(crate) const fn numbered(number: u128) -> Self {
         Self(Uuid::from_u128(0x4000_8000_0000_0000_0000 | number))
@@ -93,6 +85,7 @@ impl Setup {
         setup
     }
 
+    #[cfg(test)]
     pub(crate) fn with_id(self, id: SetupId) -> Self {
         Self { id, ..self }
     }
@@ -146,7 +139,7 @@ pub(crate) enum SetupError {
     Io(#[from] io::Error),
 }
 
-pub(super) fn unused_name<'a>(name: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+fn unused_name<'a>(name: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
     (1..)
         .map(|number| match number {
             1 => name.to_owned(),

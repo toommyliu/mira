@@ -8,7 +8,7 @@ use std::{
 use futures::{FutureExt as _, future::Shared};
 use gpui::{App, AppContext as _, AsyncApp, Global, SharedString, Task};
 
-use super::{Accounts, Unparsed, migration};
+use super::{Accounts, Unparsed};
 use crate::data_file::{self, FileRevision};
 
 #[cfg(test)]
@@ -17,7 +17,8 @@ thread_local! {
 }
 
 const DAMAGED: &str = "accounts.json is damaged. Restore it from a backup, then try again.";
-const OTHER_VERSION: &str = "A newer Mira saved accounts.json. Update Mira to open your accounts.";
+const UNSUPPORTED: &str =
+    "Mira can't read this accounts.json format. Restore a backup saved by this version of Mira.";
 const UNREADABLE: &str =
     "Mira can't read accounts.json. Check the file's permissions, then try again.";
 
@@ -26,9 +27,9 @@ pub(super) fn read(path: &Path) -> Result<Accounts, String> {
     READS.set(READS.get() + 1);
     match fs::read(path) {
         Ok(bytes) => Accounts::parse(&bytes).map_err(|error| match error {
-            Unparsed::OtherVersion(_) => {
+            Unparsed::Unsupported(_) => {
                 tracing::error!(%error, path = %path.display(), "couldn't read the accounts");
-                OTHER_VERSION.to_owned()
+                UNSUPPORTED.to_owned()
             }
             Unparsed::Damaged(error) => damaged(path, &error),
         }),
@@ -37,12 +38,12 @@ pub(super) fn read(path: &Path) -> Result<Accounts, String> {
     }
 }
 
-pub(super) fn damaged(path: &Path, error: &str) -> String {
+fn damaged(path: &Path, error: &str) -> String {
     tracing::error!(%error, path = %path.display(), "the accounts file is damaged");
     DAMAGED.to_owned()
 }
 
-pub(super) fn unread(path: &Path, error: &io::Error) -> String {
+fn unread(path: &Path, error: &io::Error) -> String {
     if data_file::is_damaged(error) {
         return damaged(path, &error.to_string());
     }
@@ -57,14 +58,14 @@ pub(super) fn persist(path: &Path, accounts: &Accounts) -> io::Result<()> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum WriteError {
+enum WriteError {
     #[error("accounts.json changed outside Mira")]
     ChangedOutside,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
 
-pub(super) fn write(
+fn write(
     path: &Path,
     expected: Option<FileRevision>,
     next: &Accounts,
@@ -106,27 +107,13 @@ pub(crate) struct Loaded {
     path: PathBuf,
     accounts: Result<Arc<Accounts>, SharedString>,
     revision: Option<FileRevision>,
-    migrated: bool,
 }
 
-fn load(path: PathBuf) -> Loaded {
-    let migration = path
-        .parent()
-        .map_or(Ok(false), migration::migrate_if_needed);
-    after_migration(path, migration.map(|_| ()))
-}
-
-fn after_migration(path: PathBuf, migration: Result<(), String>) -> Loaded {
-    let migrated = migration.is_ok();
-    let revision = FileRevision::of(&path).ok().flatten();
+pub(crate) fn load(path: PathBuf) -> Loaded {
     Loaded {
-        accounts: migration
-            .and_then(|()| read(&path))
-            .map(Arc::new)
-            .map_err(SharedString::from),
+        revision: FileRevision::of(&path).ok().flatten(),
+        accounts: read(&path).map(Arc::new).map_err(SharedString::from),
         path,
-        revision,
-        migrated,
     }
 }
 
@@ -143,19 +130,6 @@ impl AccountsStore {
     #[cfg(test)]
     pub(crate) fn open(path: PathBuf) -> Self {
         Self::from_loaded(load(path))
-    }
-
-    pub(crate) fn load_with_schedules<T>(
-        folder: &Path,
-        read_schedules: impl FnOnce(PathBuf) -> T,
-    ) -> (Loaded, Option<T>) {
-        let path = folder.join("accounts.json");
-        let schedules = folder.join("schedules.json");
-        migration::with_migrated_schedules(&schedules, || {
-            let accounts = after_migration(path.clone(), Ok(()));
-            (accounts, Some(read_schedules(schedules.clone())))
-        })
-        .unwrap_or_else(|error| (after_migration(path, Err(error)), None))
     }
 
     pub(crate) fn from_loaded(loaded: Loaded) -> Self {
@@ -190,10 +164,6 @@ impl AccountsStore {
 
     pub(crate) fn open_error(&self) -> Option<&SharedString> {
         self.loaded.accounts.as_ref().err()
-    }
-
-    pub(crate) fn unmigrated(&self) -> bool {
-        !self.loaded.migrated
     }
 
     pub(crate) fn save_error(&self) -> Option<SharedString> {
@@ -351,10 +321,6 @@ impl AccountsStore {
         store.generation += 1;
     }
 
-    fn reads_the_same(&self, loaded: &Loaded) -> bool {
-        self.loaded.migrated == loaded.migrated && self.loaded.accounts == loaded.accounts
-    }
-
     fn sync_soon(cx: &App) {
         cx.spawn(async move |cx| {
             let _ = Self::sync(cx).await;
@@ -372,8 +338,7 @@ impl AccountsStore {
             }
             let (path, revision, known) = cx.update(|cx| {
                 let loaded = &Self::read(cx).loaded;
-                let known =
-                    loaded.migrated && (loaded.accounts.is_ok() || loaded.revision.is_some());
+                let known = loaded.accounts.is_ok() || loaded.revision.is_some();
                 (loaded.path.clone(), loaded.revision, known)
             });
             let changed = cx
@@ -390,7 +355,7 @@ impl AccountsStore {
                     return false;
                 }
                 if let Some(changed) = changed {
-                    if !store.reads_the_same(&changed) {
+                    if store.loaded.accounts != changed.accounts {
                         Self::replace(changed, cx);
                     } else if store.loaded.revision != changed.revision {
                         cx.global_mut::<Self>().loaded.revision = changed.revision;

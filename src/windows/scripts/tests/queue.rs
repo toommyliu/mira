@@ -70,7 +70,7 @@ fn skua_queue_rejects_defaults_and_edits_from_a_retargeted_form(cx: &mut gpui::T
 fn skua_unread_queue_options_keep_the_draft_until_defaults_are_accepted(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+    let (temp, path, scripts, cx) = skua_fixture(cx, false);
     scripts.update(cx, |scripts, cx| {
         scripts.edit_queue(cx, |queue| {
             queue.add(path.clone(), Values::new());
@@ -121,7 +121,7 @@ fn skua_unread_queue_options_keep_the_draft_until_defaults_are_accepted(
 fn reopening_the_queue_requires_accepting_defaults_for_an_incomplete_entry(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+    let (temp, path, scripts, cx) = skua_fixture(cx, false);
     let saved =
         serde_json::from_value::<Values>(serde_json::json!({"Count":7,"Other":true})).unwrap();
     scripts.update(cx, |scripts, cx| {
@@ -166,7 +166,7 @@ fn reopening_the_queue_requires_accepting_defaults_for_an_incomplete_entry(
 fn empty_queue_values_distinguish_skua_defaults_from_scripts_with_no_inputs(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+    let (temp, path, scripts, cx) = skua_fixture(cx, false);
     let plain = path.with_extension("ts");
     fs::write(&plain, "export default function* () {}").unwrap();
     let entries = scripts.update(cx, |scripts, cx| {
@@ -208,7 +208,7 @@ fn empty_queue_values_distinguish_skua_defaults_from_scripts_with_no_inputs(
 fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+    let (temp, path, scripts, cx) = skua_fixture(cx, false);
     let (page, cx) = cx.add_window_view(|_, _| QueuePage {
         scripts: scripts.clone(),
         entries: vec![QueuedJob {

@@ -76,7 +76,7 @@ fn local_skua_options_load_on_selection_in_library_and_queue(cx: &mut gpui::Test
 
 #[gpui::test]
 fn skua_options_do_not_take_focus_from_another_control_or_selection(cx: &mut gpui::TestAppContext) {
-    let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+    let (temp, path, scripts, cx) = skua_fixture(cx, false);
     assert!(tree(cx).to_string().contains("Loading inputs"));
     let search = scripts.read_with(cx, |scripts, cx| scripts.search.focus_handle(cx));
     cx.update(|window, cx| window.focus(&search, cx));

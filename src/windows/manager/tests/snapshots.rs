@@ -87,7 +87,7 @@ pub(super) fn shoot_with(
         |window, cx| {
             write_accounts(&dir, &shown_scripts());
             crate::settings::init(dir.join("settings.json"), cx);
-            crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+            crate::script_inputs::init(dir.join("inputs"), cx);
             crate::accounts::install_from(&dir, cx);
             init_schedules(&dir, fixed_now, cx);
             let presences = scene_presences(scene, Instant::now(), &shown_scripts());
@@ -567,7 +567,7 @@ fn shoot_states(name: &str, window_size: Size<gpui::Pixels>, states: &[(&str, Pr
         .collect();
     std::fs::write(
         dir.join("accounts.json"),
-        serde_json::json!({ "accounts": accounts }).to_string(),
+        serde_json::json!({ "version": 2, "accounts": accounts, "setups": [] }).to_string(),
     )
     .unwrap();
     let every_state = Setup::new(
@@ -706,7 +706,7 @@ fn snapshot_accounts_that_fail_to_load() {
         size(px(720.0), px(420.0)),
         |_, cx| {
             crate::settings::init(dir.join("settings.json"), cx);
-            crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+            crate::script_inputs::init(dir.join("inputs"), cx);
             crate::accounts::install_from(path.parent().unwrap(), cx);
             init_schedules(&dir, fixed_now, cx);
             cx.new(Manager::new)
@@ -806,7 +806,7 @@ fn snapshot_stress() {
         .collect();
     std::fs::write(
         dir.join("accounts.json"),
-        serde_json::json!({ "accounts": accounts }).to_string(),
+        serde_json::json!({ "version": 2, "accounts": accounts, "setups": [] }).to_string(),
     )
     .unwrap();
     let long_setup = "Daily quests, weekly bosses and the seasonal event farm";
@@ -867,7 +867,7 @@ fn snapshot_stress() {
         let view = view.map(str::to_owned);
         for written in mira_ui::snapshot(name, size(px(w), px(h)), |window, cx| {
             crate::settings::init(dir.join("settings.json"), cx);
-            crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+            crate::script_inputs::init(dir.join("inputs"), cx);
             crate::accounts::install_from(&dir, cx);
             init_schedules(&dir, fixed_now, cx);
             let presences = states
