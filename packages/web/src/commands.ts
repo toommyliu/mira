@@ -47,6 +47,7 @@ export type Order =
   | { type: "close" | "stop"; target: Target }
   | ({ type: "login" | "restart" } & TabTarget)
   | { type: "run" | "replace" | "enqueue"; target: Target; scriptId: ScriptId; inputs: RunInputs }
+  | ({ type: "answer_inputs"; jobId: JobId; scriptId: ScriptId; values: Values } & TabTarget)
   | { type: "reply_dialog"; tabId: TabId; dialogId: DialogId; reply: Answer }
   | ({ type: "select_server"; server: string } & TabTarget)
   | ({ type: "pause_queue" | "resume_queue" | "skip_current" | "clear_queue" } & TabTarget)

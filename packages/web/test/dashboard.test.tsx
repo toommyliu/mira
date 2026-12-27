@@ -824,6 +824,47 @@ test("the queue's buttons and focus stay put when it pauses and shrinks", async 
   expect(orders).toMatchObject([{ type: "pause_queue" }, { type: "resume_queue" }]);
 });
 
+test("a queued script gets only the inputs entered for its own turn", async () => {
+  serve(() => ({ ...INPUTS, fields: INPUTS.fields.slice(0, 1) }));
+  const waiting = (jobId: number, revision: number) =>
+    fleet({
+      accounts: [
+        account("ruby", {
+          revision,
+          status: "needsYou",
+          statusLabel: "Needs you",
+          script: { ...row().script, phase: "needsInput", time: null, activity: null },
+          blocker: { kind: "missingInput", label: "Missing input", jobId },
+          queue: {
+            paused: false,
+            waiting: [{ id: jobId, index: 0, scriptId: "hunt", name: "Hunt" }],
+          },
+          actions: ["run", "stop", "remove_queued"],
+        }),
+      ],
+    });
+  const { update, orders } = show(waiting(0, 1), page);
+  const boss = () => find<HTMLInputElement>(".blocker-inputs input");
+  await vi.waitFor(() => expect(boss().value).toBe(""));
+  await act(["Boss", "setValue", "Binky"]);
+  update(waiting(0, 2));
+  await settle();
+  expect(boss().value).toBe("Binky");
+  update(waiting(1, 3));
+  await vi.waitFor(() => expect(boss().value).toBe(""));
+  await act(["Boss", "setValue", "Nulgath"], ["Run with these inputs", "press"]);
+  expect(orders).toEqual([
+    {
+      type: "answer_inputs",
+      tabId: 1,
+      revision: 3,
+      jobId: 1,
+      scriptId: "hunt",
+      values: { boss: "Nulgath" },
+    },
+  ]);
+});
+
 test("stopping says that a playing queue pauses", async () => {
   show(queued("#1"), page);
   await settle();

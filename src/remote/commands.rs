@@ -37,7 +37,11 @@ impl Command {
     pub(super) fn reads_script_inputs(&self) -> bool {
         matches!(
             self.action,
-            Action::Run(_) | Action::Replace(_) | Action::Enqueue(_) | Action::StartSetup { .. }
+            Action::Run(_)
+                | Action::Replace(_)
+                | Action::Enqueue(_)
+                | Action::AnswerInputs { .. }
+                | Action::StartSetup { .. }
         )
     }
 }
@@ -71,6 +75,13 @@ enum Action {
     Run(Script),
     Replace(Script),
     Enqueue(Script),
+    AnswerInputs {
+        tab_id: u64,
+        revision: u64,
+        job_id: QueuedJobId,
+        script_id: String,
+        values: Values,
+    },
     ReplyDialog {
         tab_id: u64,
         dialog_id: DialogId,
@@ -584,6 +595,23 @@ impl Action {
             Run(script) => script.run(RunMode::Run, cx).await?,
             Replace(script) => script.run(RunMode::Replace, cx).await?,
             Enqueue(script) => script.run(RunMode::Enqueue, cx).await?,
+            AnswerInputs {
+                tab_id,
+                revision,
+                job_id,
+                script_id,
+                values,
+            } => {
+                cx.update(|cx| fleet::check_tab(tab_id, revision, cx))?;
+                fleet::run_script(
+                    ScriptTarget::Tab(tab_id),
+                    RunMode::AnswerInputs(job_id),
+                    ScriptRef::CatalogId(script_id),
+                    RunInputs::Overrides(values),
+                    cx,
+                )
+                .await?;
+            }
             ReplyDialog {
                 tab_id,
                 dialog_id,
@@ -1218,7 +1246,11 @@ export default function* () {}"#;
         use gpui::{AppContext as _, Entity, Global};
         struct Received(Entity<ScriptLog>, Vec<TabCommand>);
         impl Global for Received {}
-        cx.update(|cx| {
+        let dir = tempfile::tempdir().unwrap();
+        let hunt = dir.path().join("hunt.ts");
+        std::fs::write(&hunt, NEEDS_KILLS).unwrap();
+        let script = cx.update(|cx| {
+            install_library(dir.path(), cx);
             let log = cx.new(ScriptLog::new);
             cx.set_global(Received(log, vec![]));
             TabRegistry::bind_commands(
@@ -1243,6 +1275,7 @@ export default function* () {}"#;
                 |_, _| unreachable!(),
                 cx,
             );
+            ScriptCatalog::list_only(&hunt, cx)
         });
         for mut body in [
             json!({"type":"pause_queue"}),
@@ -1255,6 +1288,7 @@ export default function* () {}"#;
             json!({"type":"login"}),
             json!({"type":"close"}),
             json!({"type":"stop"}),
+            json!({"type":"answer_inputs","jobId":42,"scriptId":script,"values":{"kills":5}}),
         ] {
             for revision in [3, 4] {
                 let target = json!({"tabId":0,"revision":revision});
@@ -1277,6 +1311,21 @@ export default function* () {}"#;
                 );
             }
         }
+        cx.update(|cx| {
+            let Some(TabCommand::AnswerInputs { job, launch }) =
+                cx.global_mut::<Received>().1.pop()
+            else {
+                panic!("the queued script did not receive its inputs")
+            };
+            assert_eq!(json!(job), 42);
+            assert_eq!(launch.entry, hunt);
+            assert_eq!(
+                launch.inputs,
+                crate::script_inputs::Supplied::Values(
+                    json!({"kills":5}).as_object().unwrap().clone()
+                )
+            );
+        });
         let reply:Action=serde_json::from_value(json!({"type":"reply_dialog","tabId":0,"dialogId":5,"reply":{"kind":"accept","text":"Go"}})).unwrap();
         run(reply, &mut cx.to_async()).await.unwrap();
         cx.read(|cx|{

@@ -1536,6 +1536,10 @@ export default function* () {
             assert_eq!(readers.dashboard["script"]["name"], "kills.ts");
             assert_eq!(readers.dashboard["script"]["phase"], "needsInput");
             assert_eq!(readers.dashboard["blocker"]["kind"], "missingInput");
+            assert_eq!(
+                readers.dashboard["blocker"]["jobId"],
+                json!(tab.script.entries()[0].id)
+            );
             assert!(offers_stop(&readers.dashboard));
             tab.signed_in(ConnectionStatus::Joining { server: None }, cx);
             let joining = crate::remote::sent(tab, cx);

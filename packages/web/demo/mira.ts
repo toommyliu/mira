@@ -570,6 +570,10 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
       case "skip_current":
         advance(on);
         return OK;
+      case "answer_inputs":
+        if (on.queue[0]?.id !== order.jobId) return refused("The queue changed.");
+        advance(on);
+        return OK;
       case "clear_queue":
         on.queue = [];
         on.paused = false;

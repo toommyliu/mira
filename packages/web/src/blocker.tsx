@@ -37,6 +37,7 @@ import {
   runOrder,
   serverOf,
   simpleOrder,
+  tabTarget,
 } from "./fleet.ts";
 import { recoverFocus } from "./focus.ts";
 import { InputFields } from "./inputs.tsx";
@@ -182,10 +183,13 @@ export function BlockerCard(props: { member: Member }) {
     const current = fix();
     return current.kind === "retry" ? current.scriptId : null;
   };
-  const missing = () => {
-    const current = fix();
-    return current.kind === "inputs" ? current.scriptId : null;
-  };
+  const missing = createMemo(
+    () => {
+      const current = fix();
+      return current.kind === "inputs" ? current : null;
+    },
+    { equals: (a, b) => a?.scriptId === b?.scriptId && a?.jobId === b?.jobId },
+  );
   const { repair: runRepair, retry: runRetry } = useFix(() => props.member);
   const heading = (current: Blocker) =>
     current.kind === "dialog"
@@ -201,7 +205,7 @@ export function BlockerCard(props: { member: Member }) {
           <Switch>
             <Match when={reply()}>{(fix) => <Reply fix={fix()} />}</Match>
             <Match when={missing()} keyed>
-              {(scriptId) => <MissingInputs member={props.member} scriptId={scriptId} />}
+              {(request) => <MissingInputs member={props.member} request={request} />}
             </Match>
             <Match when={fix().kind === "server"}>
               <ServerPicker members={[props.member]} />
@@ -318,10 +322,11 @@ function PromptReply(props: {
   );
 }
 
-function MissingInputs(props: { member: Member; scriptId: ScriptId }) {
+function MissingInputs(props: { member: Member; request: Extract<Fix, { kind: "inputs" }> }) {
   const remote = useRemote();
+  const { scriptId, jobId } = props.request;
   const load = createLoad(
-    () => props.scriptId,
+    () => scriptId,
     (id, signal) => inputs(remote.token, id, signal),
   );
   const [values, setValues] = createSignal<Values>({});
@@ -340,9 +345,15 @@ function MissingInputs(props: { member: Member; scriptId: ScriptId }) {
   const run = () => {
     const current = form();
     if (current === null) return undefined;
-    const order = runOrder(props.member, remote.fleet(), props.scriptId, {
+    const edited = cleanValues(current.fields, values());
+    if (jobId !== undefined) {
+      const tab = tabTarget(props.member.row);
+      if (tab === null) return undefined;
+      return remote.act({ type: "answer_inputs", ...tab, jobId, scriptId, values: edited });
+    }
+    const order = runOrder(props.member, remote.fleet(), scriptId, {
       kind: "overrides",
-      values: cleanValues(current.fields, values()),
+      values: edited,
     });
     return order === null ? undefined : remote.act(order);
   };
