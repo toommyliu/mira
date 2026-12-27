@@ -266,7 +266,8 @@ pub(crate) fn sweep(root: &Path) {
             };
             if kind.is_dir() && !name.starts_with('.') {
                 folders.push(item.path());
-            } else if kind.is_file() && abandoned(name) {
+            } else if kind.is_file() && ((name == "device-id" && folder == root) || abandoned(name))
+            {
                 let _ = fs::remove_file(item.path());
             }
         }
@@ -386,6 +387,24 @@ mod tests {
         assert_eq!(fs::read(second).unwrap(), b"second");
         assert_eq!(fs::read(third).unwrap(), b"third");
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn startup_removes_the_old_device_id_only_at_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = dir.path().join("device-id");
+        let nested = dir.path().join("data/device-id");
+        fs::create_dir(dir.path().join("data")).unwrap();
+        fs::write(&nested, "keep").unwrap();
+        fs::write(&id, "0123456789abcdef0123456789abcdef\n").unwrap();
+
+        sweep(dir.path());
+        assert!(!id.exists());
+        assert_eq!(fs::read(&nested).unwrap(), b"keep");
+
+        std::os::unix::fs::symlink(&nested, &id).unwrap();
+        sweep(dir.path());
+        assert_eq!(fs::read_link(id).unwrap(), nested);
     }
 
     #[test]

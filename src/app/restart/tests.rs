@@ -188,7 +188,6 @@ fn open(data: &Path, schedules: ScheduleDriver, cx: &mut App) -> Task<bool> {
     cx.set_global(ScriptCatalog::new(data.join("scripts")));
     let mut tabs = TabRegistry::new(
         data.to_owned(),
-        reqwest::header::HeaderValue::from_static("test"),
         Armies::new(data.join("armies")),
         Default::default(),
         cx,

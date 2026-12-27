@@ -1643,7 +1643,6 @@ export default function* () {
             packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
             client::init(
                 folder.clone(),
-                reqwest::header::HeaderValue::from_static("test"),
                 crate::army::Armies::new(folder.join("armies")),
                 cx,
             );

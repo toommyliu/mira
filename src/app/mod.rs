@@ -8,14 +8,12 @@ use anyhow::Context as _;
 use gpui::{App, AppContext as _, Task};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlertStyle, NSApplication};
-use reqwest::header::HeaderValue;
 
 use self::restart::Restart;
 use crate::{
     accounts::{account_settings::AccountSettingsStore, combat_profiles::CombatProfileStore},
     army::Armies,
     data_file,
-    net::load_device_id,
     packages::{self, PackageManager, github::Account},
     remote::RemoteService,
     schedules, script_inputs, scripting, settings,
@@ -28,7 +26,6 @@ use crate::{
 struct Startup {
     data: PathBuf,
     files: PathBuf,
-    device: HeaderValue,
 }
 
 impl Startup {
@@ -41,12 +38,7 @@ impl Startup {
         let files = dirs::home_dir()
             .ok_or_else(|| anyhow::anyhow!("No home directory"))?
             .join("Mira");
-        let device = load_device_id(&data.join("device-id"))?;
-        Ok(Self {
-            data,
-            files,
-            device,
-        })
+        Ok(Self { data, files })
     }
 }
 
@@ -111,11 +103,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
 }
 
 fn start(startup: Startup, schedules: schedules::ScheduleDriver, cx: &mut App) -> Task<bool> {
-    let Startup {
-        data,
-        files,
-        device,
-    } = startup;
+    let Startup { data, files } = startup;
     let account_settings = AccountSettingsStore::open(data.join("characters"));
     let profiles = CombatProfileStore::open(data.join("combat-profiles.json"));
 
@@ -142,13 +130,9 @@ fn start(startup: Startup, schedules: schedules::ScheduleDriver, cx: &mut App) -
         runtime
     });
     let catalog = ScriptCatalog::new(files.join("scripts"));
-    cx.set_global(crate::fleet::servers::ServerDirectory::new(
-        io.clone(),
-        device.clone(),
-    ));
+    cx.set_global(crate::fleet::servers::ServerDirectory::new(io.clone()));
     let tabs = TabRegistry::new(
         data.clone(),
-        device,
         Armies::new(files.join("armies")),
         io.clone(),
         cx,
@@ -292,8 +276,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let data = home.join("Library/Application Support/Mira");
-        fs::create_dir_all(&data).unwrap();
-        fs::write(data.join("device-id"), "").unwrap();
+        fs::create_dir_all(data.parent().unwrap()).unwrap();
+        fs::write(&data, "").unwrap();
         let launch = process::Command::new(env::current_exe().unwrap())
             .args(["--exact", "--nocapture"])
             .arg(std::thread::current().name().unwrap())
@@ -303,6 +287,7 @@ mod tests {
             .unwrap();
         assert!(launch.status.success());
         let log = fs::read_to_string(home.join("Library/Logs/Mira/mira.log")).unwrap();
-        assert!(log.contains("Invalid device ID"), "{log}");
+        assert!(log.contains("Mira couldn’t start"), "{log}");
+        assert!(log.contains(&data.display().to_string()), "{log}");
     }
 }
