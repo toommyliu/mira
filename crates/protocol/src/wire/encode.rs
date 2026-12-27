@@ -24,7 +24,7 @@ pub fn transfer_to(room: AreaId, username: &str, map: &str, cell: &str, pad: &st
     zm("cmd", room, &["tfer", username, map, cell, pad])
 }
 
-pub fn walk(room: AreaId, x: i32, y: i32, speed: u32) -> String {
+pub fn walk(room: AreaId, x: i32, y: i32, speed: f64) -> String {
     zm(
         "mv",
         room,
@@ -315,7 +315,7 @@ mod tests {
             "%xt%zm%tryQuestComplete%42%3%900%false%5%wvz%"
         );
         assert_eq!(goto("player2"), "%xt%zm%cmd%1%goto%player2%");
-        assert_eq!(walk(room, 667, 453, 8), "%xt%zm%mv%42%667%453%8%");
+        assert_eq!(walk(room, 667, 453, 8.0), "%xt%zm%mv%42%667%453%8%");
         assert_eq!(
             transfer_to(room, "player1", "xantown", "r7", "Left"),
             "%xt%zm%cmd%42%tfer%player1%xantown%r7%Left%"
