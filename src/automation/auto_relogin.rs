@@ -1804,6 +1804,29 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
+    async fn retrying_a_map_gets_a_fresh_timeout_even_at_the_same_percentage() {
+        let running = start(enabled());
+        running.world.connect();
+        after(1).await;
+        let progress = Some("Loading Map... 100%");
+        running.world.show_dialog(progress);
+        after(25).await;
+        running.world.show_dialog(progress);
+        after(10).await;
+        assert_eq!(running.world.game.borrow().logouts, 0);
+        after(21).await;
+        assert!(matches!(
+            last(&running),
+            Some(ConnectionStatus::Reconnecting(Recovery::Waiting(_)))
+        ));
+        running.world.show_dialog(progress);
+        after(5).await;
+        assert_eq!(running.world.game.borrow().logouts, 0);
+        after(30).await;
+        assert_eq!(running.world.game.borrow().logins.len(), 1);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_brief_loading_dialog_is_left_alone() {
         let running = start(enabled());
         running.world.connect();

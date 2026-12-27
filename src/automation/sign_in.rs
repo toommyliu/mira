@@ -209,6 +209,8 @@ impl ConnectionController {
         let mut settings = self.settings.clone();
         settings.mark_unchanged();
         let mut dialog: Option<DialogWatch<'_>> = None;
+        let mut mounted = self.mounted.clone();
+        let mut before_timeout = None;
         let mut aborted_target: Option<String> = None;
         let mut resume_reconnect = false;
         let mut action = self
@@ -233,6 +235,7 @@ impl ConnectionController {
         'outer: loop {
             match action {
                 Action::Attempt(attempt) => {
+                    let mut resume_on_retry = before_timeout.take();
                     let mut current = settings.borrow().clone();
                     let automatic = matches!(attempt, Attempt::Reconnect(_));
                     let signing_in = matches!(attempt, Attempt::SignIn(..));
@@ -271,6 +274,11 @@ impl ConnectionController {
                             .attempt(&loader, attempt, &current, countdown, &progress, &working);
                         tokio::pin!(work);
                         loop {
+                            let waiting_on_dialog = resume_on_retry.is_some()
+                                && matches!(
+                                    *self.status.borrow(),
+                                    Some(ConnectionStatus::Reconnecting(Recovery::Waiting(_)))
+                                );
                             tokio::select! {
                                 biased;
                                 request = self.logins.next() => {
@@ -342,6 +350,7 @@ impl ConnectionController {
                                     continue 'outer;
                                 }
                                 event = self.connections.next() => {
+                                    resume_on_retry = None;
                                     let opened = is_opening(&event);
                                     if opened && progress.get().pending() {
                                         progress.set(ConnectProgress::Landed);
@@ -371,6 +380,13 @@ impl ConnectionController {
                                     );
                                     if !self.connected() {
                                         dialog = None;
+                                    }
+                                }
+                                Ok(()) = mounted.changed(), if waiting_on_dialog => {
+                                    if *mounted.borrow() && bridge::auth::is_logged_in(&loader).unwrap_or(false) {
+                                        self.set(resume_on_retry.unwrap());
+                                        action = Action::Observe;
+                                        continue 'outer;
                                     }
                                 }
                                 result = &mut work => break result,
@@ -534,6 +550,10 @@ impl ConnectionController {
                                 }
                                 dialog = None;
                                 action = self.reconnect();
+                                if matches!(action, Action::Attempt(_)) {
+                                    mounted.mark_unchanged();
+                                    before_timeout = self.status.borrow().clone();
+                                }
                                 continue 'outer;
                             }
                             player = online(&loader), if self.joining() => {
