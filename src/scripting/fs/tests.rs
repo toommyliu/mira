@@ -17,6 +17,7 @@ use super::read::MAX_ENTRIES;
 use super::*;
 
 thread_local! {
+    pub(super) static NO_EXCLUSIVE_RENAME: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub(super) static AFTER_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
@@ -401,6 +402,12 @@ fn a_link_placed_in_the_data_folder_is_followed() {
     assert_eq!(folder.reason(write("gone.json", "x")), "io");
     assert!(folder.data().join("gone.json").is_symlink());
     assert!(!outside.join("gone.json").exists());
+    folder.value(append("gone.json", "first"));
+    assert!(folder.data().join("gone.json").is_symlink());
+    assert_eq!(
+        fs::read_to_string(outside.join("gone.json")).unwrap(),
+        "first"
+    );
 
     folder.value(remove("save.json"));
     assert_eq!(folder.value(read("save.json")), Value::Null);
@@ -510,4 +517,107 @@ fn a_stalled_append_does_not_hold_up_a_neighbor() {
     })));
     folder.value(append("log", "b"));
     assert_eq!(folder.value(read("save")), "new");
+}
+
+#[test]
+fn replacement_and_removal_wait_for_an_append_to_the_same_file() {
+    for other in [write("save", "new"), remove("save")] {
+        let folder = Folder::new();
+        folder.value(write("save", "old"));
+        let root = folder.data();
+        let (locked, ready) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let append = thread::spawn(move || {
+            AFTER_LOCK.set(Some(Box::new(move || {
+                locked.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            })));
+            serve_now(&root, append("save", "!"))
+        });
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (entered, started) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let root = folder.data();
+        let competing = thread::spawn(move || {
+            entered.send(()).unwrap();
+            finished.send(serve_now(&root, other)).unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            done.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        release.send(()).unwrap();
+        assert_eq!(append.join().unwrap()["ok"], true);
+        assert_eq!(
+            done.recv_timeout(Duration::from_secs(2)).unwrap()["ok"],
+            true
+        );
+        competing.join().unwrap();
+    }
+}
+
+#[test]
+fn a_losing_creator_retries_under_the_append_lock_without_exclusive_rename() {
+    for (request, expected) in [(append("save", "b"), "a!b"), (write("save", "new"), "new")] {
+        let folder = Folder::new();
+        let root = folder.data();
+        let (staged, ready) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel();
+        let (checking, checked) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let loser = thread::spawn(move || {
+            NO_EXCLUSIVE_RENAME.set(Some(Box::new(move || {
+                staged.send(()).unwrap();
+                resume_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            })));
+            AFTER_LOCK.set(Some(Box::new(move || checking.send(()).unwrap())));
+            let reply = serve_now(&root, request);
+            let _ = finished.send(());
+            assert_eq!(reply["ok"], true, "{reply}");
+        });
+
+        // Both creators saw a missing file. Let the first append publish,
+        // then resume the loser while another append owns that file.
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        NO_EXCLUSIVE_RENAME.set(Some(Box::new(|| {})));
+        folder.value(append("save", "a"));
+        AFTER_LOCK.set(Some(Box::new(move || {
+            resume.send(()).unwrap();
+            checked.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(matches!(
+                done.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+        })));
+        folder.value(append("save", "!"));
+        loser.join().unwrap();
+        assert_eq!(folder.value(read("save")), expected);
+    }
+}
+
+#[test]
+fn processes_with_different_temp_folders_share_the_creation_lock() {
+    use std::{env, process::Command};
+
+    const PARENT: &str = "MIRA_CREATION_TEST_FOLDER";
+    if let Some(parent) = env::var_os(PARENT) {
+        let file = mutation::creation_lock(Path::new(&parent)).unwrap();
+        assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        return;
+    }
+
+    let folder = tempfile::tempdir().unwrap();
+    let parent = folder.path();
+    let lock = mutation::creation_lock(parent).unwrap();
+    assert_eq!(lock.metadata().unwrap().mode() & 0o077, 0);
+    lock.lock().unwrap();
+    let child = Command::new(env::current_exe().unwrap())
+        .args(["--exact", thread::current().name().unwrap()])
+        .env(PARENT, parent)
+        .env("TMPDIR", parent)
+        .env("HOME", parent)
+        .status()
+        .unwrap();
+    assert!(child.success());
 }
