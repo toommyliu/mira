@@ -4,7 +4,7 @@ use std::{
     os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     sync::LazyLock,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Serialize, de::DeserializeOwned};
@@ -266,39 +266,29 @@ pub(crate) fn sweep(root: &Path) {
             };
             if kind.is_dir() && !name.starts_with('.') {
                 folders.push(item.path());
-            } else if kind.is_file() && abandoned(name, &item) {
+            } else if kind.is_file() && abandoned(name) {
                 let _ = fs::remove_file(item.path());
             }
         }
     }
 }
 
-fn abandoned(name: &str, item: &fs::DirEntry) -> bool {
-    let Some(id) = name
+fn abandoned(name: &str) -> bool {
+    let Some((pid, random)) = name
         .strip_prefix(TEMPORARY_PREFIX)
         .and_then(|name| name.strip_suffix(TEMPORARY_SUFFIX))
+        .and_then(|id| id.split_once('.'))
     else {
         return false;
     };
-    if let Some((pid, random)) = id.split_once('.') {
-        let Ok(pid) = pid.parse::<libc::pid_t>() else {
-            return false;
-        };
-        return pid > 0
-            && random.len() == RANDOM_CHARS
-            && random.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            && unsafe { libc::kill(pid, 0) } == -1
-            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-    }
-    // Older script writers used .mira-<pid>-<counter>.tmp.
-    id.split_once('-')
-        .is_some_and(|(pid, counter)| pid.parse::<u32>().is_ok() && counter.parse::<u64>().is_ok())
-        && item
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age > Duration::from_secs(60))
+    let Ok(pid) = pid.parse::<libc::pid_t>() else {
+        return false;
+    };
+    pid > 0
+        && random.len() == RANDOM_CHARS
+        && random.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        && unsafe { libc::kill(pid, 0) } == -1
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 #[cfg(test)]
@@ -341,7 +331,7 @@ mod tests {
     #[test]
     fn recovery_moves_an_unexpected_directory_with_its_contents() {
         let folder = crate::test_support::scratch("backup-directory");
-        let path = folder.join("script-inputs.json");
+        let path = folder.join("settings.json");
         fs::create_dir(&path).unwrap();
         fs::write(path.join("keep"), "original").unwrap();
         let backup = move_aside(&path).unwrap();
@@ -405,11 +395,14 @@ mod tests {
         let active = stage(&path, b"new", 0o600).unwrap();
         let mut exited = std::process::Command::new("/usr/bin/true").spawn().unwrap();
         exited.wait().unwrap();
-        let abandoned = dir
-            .path()
-            .join(format!(".mira-{}.AbCdEf123456.tmp", exited.id()));
+        let name = format!(".mira-{}.AbCdEf123456.tmp", exited.id());
+        let abandoned = dir.path().join("farm/logs").join(&name);
+        let hidden = dir.path().join(".git").join(&name);
         let neighbor = dir.path().join(".mira-unrelated.tmp");
+        fs::create_dir_all(abandoned.parent().unwrap()).unwrap();
+        fs::create_dir_all(hidden.parent().unwrap()).unwrap();
         fs::write(&abandoned, "partial").unwrap();
+        fs::write(&hidden, "hidden").unwrap();
         fs::write(&neighbor, "other").unwrap();
 
         sweep(dir.path());
@@ -417,6 +410,7 @@ mod tests {
         assert!(!abandoned.exists());
         active.persist(&path).unwrap();
         assert_eq!(fs::read(path).unwrap(), b"new");
+        assert_eq!(fs::read(hidden).unwrap(), b"hidden");
         assert_eq!(fs::read(neighbor).unwrap(), b"other");
     }
 

@@ -7,7 +7,7 @@ use std::{
     },
     sync::mpsc,
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use serde_json::json;
@@ -191,38 +191,6 @@ fn removing_takes_a_file_or_an_empty_folder_and_ignores_what_is_missing() {
 }
 
 #[test]
-fn what_an_interrupted_write_left_is_swept_once_it_is_stale() {
-    let folder = Folder::new();
-    folder.value(write("farm/logs/save.json", "{}"));
-    let stale = folder.data().join("farm/logs/.mira-1-1.tmp");
-    let in_flight = folder.data().join("farm/.mira-2-2.tmp");
-    let hidden = folder.data().join("farm/.DS_Store");
-    let named_alike = folder.data().join(".git/.mira-3-3.tmp");
-    fs::create_dir_all(named_alike.parent().unwrap()).unwrap();
-    let long_ago = SystemTime::now() - Duration::from_secs(120);
-    for (path, modified) in [
-        (&stale, long_ago),
-        (&in_flight, SystemTime::now()),
-        (&hidden, long_ago),
-        (&named_alike, long_ago),
-    ] {
-        fs::write(path, "half").unwrap();
-        File::options()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_modified(modified)
-            .unwrap();
-    }
-
-    data_file::sweep(&folder.data());
-
-    assert!(!stale.exists());
-    assert!(in_flight.exists() && hidden.exists() && named_alike.exists());
-    assert_eq!(folder.value(read("farm/logs/save.json")), "{}");
-}
-
-#[test]
 fn paths_that_leave_the_data_folder_are_refused() {
     let folder = Folder::new();
     fs::write(folder.0.path().join("secret.txt"), "token").unwrap();
@@ -237,7 +205,7 @@ fn paths_that_leave_the_data_folder_are_refused() {
         "farm/",
         "./save.json",
         ".hidden",
-        "farm/.mira-1-1.tmp",
+        "farm/.mira-1.AbCdEf123456.tmp",
         "farm\\save.json",
         "farm/sa\0ve.json",
         long.as_str(),
