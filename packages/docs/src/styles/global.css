@@ -700,6 +700,12 @@ main:focus {
   margin: 0 0 16px;
 }
 
+.prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
 .prose a {
   text-decoration-color: color-mix(in oklch, currentColor 35%, transparent);
   text-underline-offset: 3px;

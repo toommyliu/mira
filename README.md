@@ -21,7 +21,7 @@ Download `Mira.dmg` from the
 [latest release](https://github.com/toommyliu/mira/releases/latest) and drag
 Mira into Applications.
 
-Mira runs the game in a [fork of Ruffle](https://github.com/toommyliu/ruffle)
+By default, Mira runs the game in a [fork of Ruffle](https://github.com/toommyliu/ruffle)
 embedded in the app. That fork is optimized for Apple silicon, so Mira won't
 support other platforms.
 
@@ -29,6 +29,13 @@ Releases aren't notarized, so macOS blocks the first launch. Open Mira once,
 then go to System Settings > Privacy & Security and click Open Anyway.
 
 After that, Mira can update itself without macOS blocking it again.
+
+## Mira Lite
+
+Lite runs scripts without showing the game. Click the eye button on a signed-in
+tab to switch modes, or choose **Launch in Lite** from an account’s menu in
+**Manager**. [Switching modes](https://usemira.pages.dev/docs/app/getting-started/#mira-lite)
+reconnects the character and can restart the running script.
 
 ## Scripts
 
