@@ -576,9 +576,10 @@ impl TabTool for ScriptsWindow {
     }
 
     fn show(&mut self, cx: &mut Context<Self>) {
-        let switched = shown_tab::refresh(self, |_, _| Vec::new(), cx);
-        if switched {
-            self.switched(cx);
+        match shown_tab::refresh(self, |_, _| Vec::new(), cx) {
+            shown_tab::Change::Unchanged => {}
+            shown_tab::Change::Player => self.refresh_core_bots(cx),
+            shown_tab::Change::Tab => self.switched(cx),
         }
     }
 

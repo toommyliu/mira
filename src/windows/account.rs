@@ -323,6 +323,7 @@ impl TabPlayer for PlayerView {
 
     fn could_not_sign_in(&mut self, error: String, cx: &mut Context<Self>) {
         if self.signed_out() {
+            self.servers.clear();
             self.signed_in(ConnectionStatus::Failed(error), cx);
         }
     }

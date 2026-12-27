@@ -181,6 +181,9 @@ impl PlayerView {
     pub(super) fn throttle(&self, window: &Window) {
         let focused = self.selected && window.is_window_active();
         self.automation.set_unfocused(!focused);
+        if self.session.is_lite() {
+            return;
+        }
         self.session
             .send(ViewEvent::Throttle((!focused).then_some(UNFOCUSED_FRAME)));
     }
@@ -202,7 +205,7 @@ impl PlayerView {
     }
 
     pub(super) fn sync_minimal_state(&mut self) {
-        if self.automation.minimal_rendering() {
+        if self.session.is_lite() || self.automation.minimal_rendering() {
             self.clear_display();
             self.covering_minimal = true;
         } else if self.covering_minimal
@@ -238,6 +241,9 @@ impl PlayerView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.session.is_lite() {
+            return true;
+        }
         let Some(slot) = input::viewport(area, window.scale_factor()) else {
             self.hide();
             return true;
@@ -303,7 +309,9 @@ impl PlayerView {
 
     pub(super) fn seed_layout(&mut self, area: Bounds<Pixels>, window: &Window) {
         self.layout(area, window);
-        if let Some(slot) = input::viewport(area, window.scale_factor()) {
+        if !self.session.is_lite()
+            && let Some(slot) = input::viewport(area, window.scale_factor())
+        {
             self.session.resize(slot);
         }
     }

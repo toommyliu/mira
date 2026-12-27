@@ -3,7 +3,7 @@ pub(crate) mod context_menu;
 mod executor;
 pub(crate) mod extras;
 #[cfg(test)]
-mod lite_tests;
+pub(crate) mod lite_tests;
 mod pacing;
 pub(crate) mod shared_objects;
 pub(crate) mod stats;
@@ -39,7 +39,7 @@ use crate::{
     bridge::{self, BridgeError, Event, Packets},
     domain::{
         CombatCooldown,
-        auth::{Credentials, LOGIN_GATE, Logins, Request as AuthRequest},
+        auth::{Credentials, LOGIN_GATE, LastLogin, Logins, Request as AuthRequest},
         bank,
         counter_attack::{self, CounterAttacks},
         grabber::{self, GrabJob},
@@ -76,7 +76,10 @@ pub(crate) enum Msg {
         credentials: Credentials,
         server: Option<String>,
     },
+    ChooseServer(String),
     Relog,
+    Resume(LastLogin),
+    CurrentLogin(tokio::sync::oneshot::Sender<Option<LastLogin>>),
     Wake,
     Stop,
 }
@@ -232,6 +235,7 @@ pub(crate) struct PlayerLaunch {
     pub(crate) armies: Armies,
     pub(crate) roster: Viewer,
     pub(crate) span: tracing::Span,
+    pub(crate) previous: Option<tokio::sync::watch::Receiver<()>>,
 }
 
 pub(crate) struct Runtime {
@@ -239,12 +243,13 @@ pub(crate) struct Runtime {
     pub(crate) exit: PlayerExit,
     running: Option<tokio::sync::watch::Sender<()>>,
     writes: Option<shared_objects::SaveOrder>,
+    finished: tokio::sync::watch::Receiver<()>,
     viewport: Option<Viewport>,
 }
 
 impl Runtime {
     pub(crate) fn spawn(
-        launch: PlayerLaunch,
+        mut launch: PlayerLaunch,
         exited: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
     ) -> std::io::Result<(Self, crate::worker::Worker)> {
         let (tx, rx) = mpsc::channel();
@@ -260,7 +265,13 @@ impl Runtime {
             .storage
             .as_ref()
             .map(|storage| storage.writes.clone());
+        let (finishing, finished) = tokio::sync::watch::channel(());
         let worker = crate::worker::Worker::spawn("mira-player", move || {
+            let _finishing = finishing;
+            // Login must follow the previous socket closing, even after a rapid second switch.
+            if let Some(mut previous) = launch.previous.take() {
+                let _ = futures::executor::block_on(previous.changed());
+            }
             let _session = launch.span.clone().entered();
             let result = run(launch, active, &rx, &worker_exit, outbox);
             if let Err(error) = &result {
@@ -275,10 +286,25 @@ impl Runtime {
                 exit,
                 running: Some(running),
                 writes,
+                finished,
                 viewport: None,
             },
             worker,
         ))
+    }
+
+    pub(crate) fn finished(&self) -> tokio::sync::watch::Receiver<()> {
+        self.finished.clone()
+    }
+
+    pub(crate) fn current_login(&self) -> tokio::sync::oneshot::Receiver<Option<LastLogin>> {
+        let (send, recv) = tokio::sync::oneshot::channel();
+        self.inbox.post(Msg::CurrentLogin(send));
+        recv
+    }
+
+    pub(crate) fn is_lite(&self) -> bool {
+        self.writes.is_none()
     }
 
     pub(crate) fn stop(&mut self) {
@@ -379,6 +405,12 @@ impl Runtime {
         runtime
     }
 
+    pub(crate) fn detached_lite() -> Self {
+        let mut runtime = Self::detached();
+        runtime.writes = None;
+        runtime
+    }
+
     pub(crate) fn observed() -> (Self, mpsc::Receiver<Msg>) {
         let (messages, received) = mpsc::channel();
         let runtime = Self {
@@ -389,6 +421,7 @@ impl Runtime {
             },
             running: Some(tokio::sync::watch::channel(()).0),
             writes: Some(Default::default()),
+            finished: tokio::sync::watch::channel(()).1,
             viewport: None,
         };
         (runtime, received)
@@ -421,6 +454,7 @@ fn run(
         armies,
         roster,
         span: _,
+        previous: _,
     } = launch;
     let mut initial_login = None;
     let graphics = if let Some(storage) = storage {
@@ -435,7 +469,7 @@ fn run(
             match rx.recv()? {
                 Msg::Resize(viewport, presented) => break (viewport, presented),
                 Msg::View(ViewEvent::Visible(visible)) => pacing.visible = visible,
-                login @ Msg::SignIn { .. } => initial_login = Some(login),
+                login @ (Msg::SignIn { .. } | Msg::Resume(_)) => initial_login = Some(login),
                 Msg::Stop => return Ok(Shutdown),
                 Msg::FullScreen(full) => full_screen = full,
                 _ => {}
@@ -535,7 +569,22 @@ fn run(
                 credentials,
                 server,
             }),
+            Msg::ChooseServer(server) => {
+                // Use the login that produced this roster, including manual sign-ins.
+                if let Some(credentials) = bridge::Loader::credentials(&bridge)
+                    && crate::domain::auth::server_selection_shown(&bridge) == Ok(true)
+                {
+                    session.logins.request(AuthRequest::SignIn {
+                        credentials,
+                        server: Some(server),
+                    });
+                }
+            }
+            Msg::Resume(login) => session.logins.resume(login),
             Msg::Relog => session.logins.request(AuthRequest::Relog),
+            Msg::CurrentLogin(reply) => {
+                let _ = reply.send(session.logins.last());
+            }
             Msg::Command(command) => executor.spawn_local(run_command(
                 bridge.clone(),
                 automation.clone(),

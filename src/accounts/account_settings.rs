@@ -54,6 +54,8 @@ impl AccountSettings {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct GameOptions {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) lite: bool,
     pub(crate) game: game_settings::Settings,
     pub(crate) frame_rate: Option<u32>,
     pub(crate) relogin: auto_relogin::Settings,
@@ -101,6 +103,7 @@ struct FolderMove {
 struct Saved {
     root: PathBuf,
     settings: Mutex<HashMap<AccountId, AccountSettings>>,
+    pending_lite: Mutex<HashMap<AccountId, Arc<bool>>>,
 }
 
 impl Saved {
@@ -181,6 +184,7 @@ impl AccountSettingsStore {
             saved: Arc::new(Saved {
                 root,
                 settings: Mutex::new(settings),
+                pending_lite: Mutex::default(),
             }),
             failed: HashMap::new(),
             moves: Vec::new(),
@@ -454,6 +458,39 @@ pub(crate) fn folder(account_id: &AccountId, cx: &App) -> io::Result<PathBuf> {
 
 pub(crate) fn get(account: &AccountId, cx: &App) -> AccountSettings {
     cx.global::<AccountSettingsStore>().saved.get(account)
+}
+
+pub(crate) fn launch_in_lite(account: &AccountId, cx: &App) -> Option<bool> {
+    let store = cx.try_global::<AccountSettingsStore>()?;
+    if let Some(mode) = store.saved.pending_lite.lock().unwrap().get(account) {
+        return Some(**mode);
+    }
+    let settings = store.saved.settings.lock().unwrap();
+    Some(settings.get(account).is_some_and(|s| s.options.lite))
+}
+
+// Launch can happen in the same turn as a menu click, before the writer runs.
+pub(crate) fn set_launch_in_lite(account: &AccountId, lite: bool, cx: &App) {
+    let mode = Arc::new(lite);
+    let account = account.clone();
+    cx.global::<AccountSettingsStore>()
+        .saved
+        .pending_lite
+        .lock()
+        .unwrap()
+        .insert(account.clone(), mode.clone());
+    submit(cx, move |files| {
+        if let Err(error) = files.change(&account, move |settings| settings.options.lite = lite) {
+            tracing::error!(%error, "couldn't save account settings");
+        }
+        let mut pending = files.saved.pending_lite.lock().unwrap();
+        if pending
+            .get(&account)
+            .is_some_and(|latest| Arc::ptr_eq(latest, &mode))
+        {
+            pending.remove(&account);
+        }
+    });
 }
 
 pub(crate) fn save_state(cx: &App) -> SaveState {

@@ -129,7 +129,9 @@ fn loading_another_file_while_the_run_stops_replaces_the_status() {
 fn a_tab_set_to_start_and_stop_safely_retreats_around_a_run() {
     let mut tab = Scene::online("main");
     tab.tab.safe = true;
-    tab.run("hunt.ts");
+    tab.send(load("hunt.ts", true));
+    assert!(!tab.jobs.can_switch_mode());
+    tab.answer_check(Some(given()));
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
     assert_eq!(tab.runs, 0);
 
@@ -139,8 +141,10 @@ fn a_tab_set_to_start_and_stop_safely_retreats_around_a_run() {
     tab.end(Outcome::Completed);
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Stopping)));
     assert!(tab.jobs.status.can_run);
+    assert!(!tab.jobs.can_switch_mode());
 
     tab.arrive();
+    assert!(tab.jobs.can_switch_mode());
     assert_eq!(
         tab.shows(),
         Some(("hunt.ts", ScriptPhase::ended(&Outcome::Completed)))

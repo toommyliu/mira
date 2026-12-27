@@ -81,6 +81,31 @@ fn snapshot_hotkey_status() {
 }
 
 #[test]
+fn snapshot_mode_switch() {
+    let folder = crate::test_support::scratch("client-switch-mode");
+    mira_ui::snapshot(
+        "client-switch-mode",
+        size(px(920.0), px(568.0)),
+        move |_, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            let client = Client::empty_for_tests(&folder, cx);
+            client.update(cx, |client, cx| {
+                client.closing = Some(Closing {
+                    open: true,
+                    target: CloseTarget::Switch {
+                        view: cx.entity_id(),
+                        account: AccountId::of("Artix"),
+                        lite: true,
+                        script: SwitchScript::Restart,
+                    },
+                });
+            });
+            cx.new(|_| Shown(client))
+        },
+    );
+}
+
+#[test]
 fn snapshot_close_running_scripts() {
     for (name, window) in [
         ("client-close-running-tab", false),

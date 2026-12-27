@@ -280,6 +280,13 @@ pub(crate) enum GameOption {
 }
 
 impl GameOption {
+    fn available_in_lite(self) -> bool {
+        matches!(
+            self,
+            Self::ProvokeCell | Self::AntiCounter | Self::AntiAfk | Self::AutoZone
+        )
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             GameOption::InfiniteRange => "Infinite range",
@@ -432,6 +439,7 @@ impl BarState {
 }
 
 struct Options {
+    lite: bool,
     automation: Automation,
     live: bool,
     name: SharedString,
@@ -515,7 +523,7 @@ impl PlayerView {
     }
 
     fn open_bank(&mut self, _: &mut Context<Self>) {
-        if self.in_game() {
+        if !self.session.is_lite() && self.in_game() {
             self.command(Command::OpenBank);
         }
     }
@@ -527,14 +535,17 @@ impl PlayerView {
 
     fn toggle_option(&mut self, option: GameOption, cx: &mut Context<Self>) {
         let mut settings = self.automation.game_settings();
-        if self.in_game() && !option.held_on(&settings) {
+        if self.in_game()
+            && (!self.session.is_lite() || option.available_in_lite())
+            && !option.held_on(&settings)
+        {
             let on = !*option.field(&mut settings);
             self.change_game_settings(move |settings| *option.field(settings) = on, cx);
         }
     }
 
     fn toggle_rendering(&mut self, mode: RenderingMode, cx: &mut Context<Self>) {
-        if self.in_game() {
+        if !self.session.is_lite() && self.in_game() {
             let mut rendering = self.automation.game_settings().rendering;
             rendering.toggle(mode);
             self.change_game_settings(move |settings| settings.rendering.set(rendering.mode()), cx);
@@ -588,6 +599,7 @@ impl PlayerView {
         };
         let guild = identity.and_then(|identity| identity.guild.clone());
         Options {
+            lite: self.session.is_lite(),
             automation: self.automation.clone(),
             live: self.in_game(),
             name: name.unwrap_or_default().into(),
@@ -923,6 +935,8 @@ pub(super) fn script_control(view: &PlayerView, cx: &App) -> ScriptControl {
 }
 
 struct Bar {
+    lite: bool,
+    switchable: bool,
     inset: Pixels,
     available: bool,
     live: bool,
@@ -942,13 +956,18 @@ struct Bar {
 pub(super) fn min_width(window: &Window, theme: &Theme) -> Pixels {
     let labels = "WindowsOptionsAuto reloginOffAuto attackOffStoppingJumpBank";
     let size = theme.typography.body;
-    px(204.0) + super::text_width(labels, size, FontWeight::MEDIUM, window, theme).ceil()
+    px(204.0)
+        + theme.layout.control_sm
+        + theme.layout.space(0.5)
+        + super::text_width(labels, size, FontWeight::MEDIUM, window, theme).ceil()
 }
 
 pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl IntoElement {
     let script = script_control(view, cx);
     let available = view.player_running();
     let bar = Bar {
+        lite: view.session.is_lite(),
+        switchable: view.switch_character(cx).is_some(),
         inset: view.bar_layout.inset,
         activity: if !super::redacted::on(cx) && (view.tiled || view.bar_layout.sidebar_hidden) {
             view.script_activity()
@@ -1078,11 +1097,25 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
                 }
             },
         )
-        .child(super::client::bar_separator(cx))
-        .button(bar_button("bank", "Bank").disabled(!bar.live).on_click({
+        .when(!bar.lite, |menu| {
+            menu.child(super::client::bar_separator(cx)).button(
+                bar_button("bank", "Bank").disabled(!bar.live).on_click({
+                    let this = this.clone();
+                    move |_, _, cx| update(&this, cx, PlayerView::open_bank)
+                }),
+            )
+        })
+        .when(bar.switchable, |menu| {
             let this = this.clone();
-            move |_, _, cx| update(&this, cx, PlayerView::open_bank)
-        }))
+            let icon = if bar.lite { Icon::Eye } else { Icon::EyeOff };
+            menu.button(
+                Button::icon("switch-mode", icon, super::mode::switch_label(bar.lite))
+                    .size(Size::Small)
+                    .on_click(move |_, _, cx| {
+                        update(&this, cx, |_, cx| cx.emit(super::TabRequest::SwitchMode))
+                    }),
+            )
+        })
         .on_dismiss(move |event, window, cx| {
             update(&this, cx, |view, cx| view.bar_dismissed(event, window, cx))
         });
@@ -1095,6 +1128,8 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
 #[cfg(test)]
 pub(super) fn preview(inset: Pixels, cx: &App) -> Menubar {
     let bar = Bar {
+        lite: false,
+        switchable: true,
         inset,
         available: true,
         live: true,
@@ -1333,6 +1368,7 @@ fn options_panel(
 ) -> AnyElement {
     let layout = cx.theme().layout;
     let Options {
+        lite,
         automation,
         live,
         name,
@@ -1462,7 +1498,18 @@ fn options_panel(
             .children(frame_rate.take())
             .into_any_element(),
     };
-    let cells = GAMEPLAY.map(|each| cell(each, cx));
+    let cells: Vec<_> = GAMEPLAY
+        .into_iter()
+        .filter(|item| {
+            !lite
+                || match item {
+                    Gameplay::Option(option) => option.available_in_lite(),
+                    Gameplay::WalkSpeed => true,
+                    Gameplay::Rendering | Gameplay::FrameRate => false,
+                }
+        })
+        .map(|each| cell(each, cx))
+        .collect();
     let command = |id: &'static str, label: &'static str, command: Command| {
         let this = this.clone();
         let close = close.clone();
@@ -1492,12 +1539,14 @@ fn options_panel(
                         .children(cells),
                 ),
         )
-        .child(
-            v_flex()
-                .gap(layout.space(2.0))
-                .child(heading("Identity", cx))
-                .child(identity),
-        )
+        .when(!lite, |panel| {
+            panel.child(
+                v_flex()
+                    .gap(layout.space(2.0))
+                    .child(heading("Identity", cx))
+                    .child(identity),
+            )
+        })
         .child(
             v_flex()
                 .gap(layout.space(2.0))
@@ -1505,7 +1554,9 @@ fn options_panel(
                 .child(
                     h_flex()
                         .gap(layout.space(1.5))
-                        .child(command("reload-map", "Reload map", Command::ReloadMap))
+                        .when(!lite, |row| {
+                            row.child(command("reload-map", "Reload map", Command::ReloadMap))
+                        })
                         .child(command(
                             "set-spawnpoint",
                             "Set spawnpoint",
@@ -2177,6 +2228,7 @@ mod tests {
 
     fn in_game_options(automation: &Automation, inputs: &GameBarInputs) -> Options {
         Options {
+            lite: false,
             automation: automation.clone(),
             live: true,
             name: "Artix".into(),
@@ -2187,16 +2239,22 @@ mod tests {
     }
 
     fn options_scene(automation: Automation, inputs: GameBarInputs) -> Scene {
-        options_scene_with(automation, inputs, true)
+        options_scene_with(automation, inputs, true, false)
     }
 
-    fn options_scene_with(automation: Automation, inputs: GameBarInputs, live: bool) -> Scene {
+    fn options_scene_with(
+        automation: Automation,
+        inputs: GameBarInputs,
+        live: bool,
+        lite: bool,
+    ) -> Scene {
         Scene {
             title: "Options",
             rows: false,
             panel: Rc::new(move |close, window, cx| {
                 let options = Options {
                     live,
+                    lite,
                     ..in_game_options(&automation, &inputs)
                 };
                 options_panel(options, &WeakEntity::new_invalid(), close, window, cx)
@@ -2638,11 +2696,19 @@ mod tests {
             settings.walk_speed = 12;
             settings.rendering.set(rendering);
         });
-        options_scene_with(automation, GameBarInputs::new(cx), live)
+        options_scene_with(automation, GameBarInputs::new(cx), live, false)
     }
 
     #[test]
     fn snapshot_options() {
+        snapshot("game-options-lite", 300.0, |cx| {
+            crate::settings::init(
+                std::env::temp_dir().join("mira-lite-options-snapshot.json"),
+                cx,
+            );
+            shortcuts::apply(cx);
+            options_scene_with(Automation::default(), GameBarInputs::new(cx), true, true)
+        });
         snapshot("game-options", 520.0, |cx| {
             options_fixture(RenderingMode::Full, cx)
         });
@@ -2980,6 +3046,8 @@ mod tests {
                         shown.font_family = font;
                         shown.typography = mira_ui::theme::Typography::sized(f32::from(body));
                         let bar = Bar {
+                            lite: false,
+                            switchable: true,
                             inset: px(6.0),
                             activity: None,
                             available: true,
@@ -3023,6 +3091,8 @@ mod tests {
                 Bars(
                     || {
                         let bar = |relogin, relogin_detail, attack, script| Bar {
+                            lite: false,
+                            switchable: true,
                             inset: px(84.0),
                             available: true,
                             live: true,
@@ -3061,12 +3131,15 @@ mod tests {
                                 true,
                                 ScriptControl::Stop("hunt.ts".into()),
                             ),
-                            bar(
-                                true,
-                                Some(Detail::Working("Attempt 2 of 3".into())),
-                                true,
-                                ScriptControl::Stop("hunt.ts".into()),
-                            ),
+                            Bar {
+                                lite: true,
+                                ..bar(
+                                    true,
+                                    Some(Detail::Working("Attempt 2 of 3".into())),
+                                    true,
+                                    ScriptControl::Stop("hunt.ts".into()),
+                                )
+                            },
                             bar(
                                 true,
                                 Some(Detail::Stopped),
@@ -3076,6 +3149,7 @@ mod tests {
                             bar(true, None, true, ScriptControl::Stopping("hunt.ts".into())),
                             Bar {
                                 live: false,
+                                switchable: false,
                                 login_captured: false,
                                 ..bar(false, None, false, ScriptControl::Start(None))
                             },

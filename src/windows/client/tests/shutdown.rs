@@ -6,7 +6,7 @@ async fn relaunch_waits_for_final_saves_but_can_share_storage_with_a_live_player
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::{
-        ruffle::{Msg, Runtime},
+        ruffle::{Msg, Runtime, shared_objects},
         worker::Worker,
     };
     use std::{fs, sync::mpsc};

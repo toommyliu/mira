@@ -34,6 +34,7 @@ use super::{
     display::FrameRequest,
     file_panel::{self, Pick},
     glance::Glance,
+    mode::SwitchScript,
     script::DialogArea,
     shortcuts::keys_for,
 };
@@ -53,7 +54,7 @@ use crate::{
     army::Armies,
     domain::roster::Roster,
     net::PlayerNetwork,
-    ruffle::{extras::ExtrasStore, shared_objects},
+    ruffle::extras::ExtrasStore,
     settings,
     tabs::{
         access::PendingRuns,
@@ -162,6 +163,12 @@ struct Closing {
 }
 
 enum CloseTarget {
+    Switch {
+        view: EntityId,
+        account: AccountId,
+        lite: bool,
+        script: SwitchScript,
+    },
     Tabs {
         views: Vec<EntityId>,
         description: SharedString,
@@ -252,6 +259,21 @@ fn row_menu(
     };
     let mut items = if tabs.len() == 1 {
         let mut tools = tool_menu(client, view, title);
+        if let Some(owner) = client.upgrade()
+            && let Some(session) = owner
+                .read(cx)
+                .sessions
+                .iter()
+                .find(|s| s.view.entity_id() == view)
+            && session.view.read(cx).switch_character(cx).is_some()
+        {
+            let label = super::mode::switch_label(session.view.read(cx).session.is_lite());
+            tools.push(MenuItem::separator());
+            tools.push(MenuItem::action(
+                label,
+                on_client(client, move |client, _, cx| client.request_switch(view, cx)),
+            ));
+        }
         tools.push(MenuItem::separator());
         tools
     } else {
@@ -809,6 +831,7 @@ impl Client {
                 cx.subscribe_in(&view, window, |this, view, request, window, cx| {
                     if let Some(index) = this.sessions.iter().position(|s| &s.view == view) {
                         match request {
+                            TabRequest::SwitchMode => this.request_switch(view.entity_id(), cx),
                             TabRequest::Select => this.select(index, window, cx),
                             TabRequest::ShowSingle => this.show_single(index, window, cx),
                             TabRequest::Close => this.close_session(index, window, cx),
@@ -854,11 +877,13 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Entity<PlayerView>> {
-        let character = account
-            .filter(|_| settings::separate_aqw_settings(cx))
-            .map(|account| account_settings::folder(&account.id(), cx))
-            .transpose()?;
-        let storage = TabRegistry::storage(shared_objects::seed(&self.data), character, cx);
+        let id = account.map(Account::id);
+        let lite = account.is_some_and(Account::has_credentials)
+            && id
+                .as_ref()
+                .and_then(|id| account_settings::launch_in_lite(id, cx))
+                == Some(true);
+        let storage = super::mode::storage(lite, &self.data, id.as_ref(), cx)?;
         let view = PlayerView::new(
             storage,
             self.network.clone(),
@@ -867,13 +892,7 @@ impl Client {
             Rc::clone(&self.extras),
             window,
             cx,
-        );
-        #[cfg(test)]
-        let view = match cx.default_global::<TabRegistry>().detached {
-            true => Ok(cx.new(|cx| PlayerView::detached(window, cx))),
-            false => view,
-        };
-        let view = view?;
+        )?;
         let player = self.games_area(window, cx);
         let bar = bar_layout(window, self.sidebar, cx.theme());
         view.update(cx, |view, _| {
@@ -1060,6 +1079,109 @@ impl Client {
         }
     }
 
+    fn request_switch(&mut self, view: EntityId, cx: &mut Context<Self>) {
+        if self.asking() {
+            return;
+        }
+        let Some(tab) = self
+            .sessions
+            .iter()
+            .find(|tab| tab.view.entity_id() == view)
+        else {
+            return;
+        };
+        let player = tab.view.read(cx);
+        let Some(account) = player.switch_character(cx).cloned() else {
+            return;
+        };
+        self.closing = Some(Closing {
+            open: true,
+            target: CloseTarget::Switch {
+                view,
+                account,
+                lite: !player.session.is_lite(),
+                script: player.switch_script(),
+            },
+        });
+        cx.notify();
+    }
+
+    fn switch_mode(
+        &mut self,
+        view: EntityId,
+        account: AccountId,
+        lite: bool,
+        script: SwitchScript,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self
+            .sessions
+            .iter()
+            .find(|tab| tab.view.entity_id() == view)
+        else {
+            return;
+        };
+        let login = tab.view.read(cx).session.current_login();
+        cx.spawn_in(window, async move |this, cx| {
+            let last = login.await.ok().flatten();
+            let _ = cx.update(|window, cx| {
+                this.update(cx, |client, cx| {
+                    let Some(tab) = client
+                        .sessions
+                        .iter()
+                        .find(|tab| tab.view.entity_id() == view)
+                    else {
+                        return;
+                    };
+                    if client.asking() {
+                        return;
+                    }
+                    // A scheduled or remote job can start while the confirmation is open.
+                    let player = tab.view.read(cx);
+                    if player.session.is_lite() == lite {
+                        return;
+                    }
+                    if player.switch_character(cx) != Some(&account) {
+                        client.notices.show(
+                            None,
+                            mira_ui::primitives::Toast::new(
+                                "This tab can’t switch modes right now. Try again in a moment.",
+                            ),
+                            window,
+                            cx,
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    let current = player.switch_script();
+                    if current != script && current != SwitchScript::Idle {
+                        return client.request_switch(view, cx);
+                    }
+                    let result = tab.view.update(cx, |player, cx| {
+                        player.switch_mode(&account, lite, last, window, cx)
+                    });
+                    if let Err(error) = result {
+                        tracing::warn!(%error,"couldn't switch the game client");
+                        client.notices.show(
+                            None,
+                            mira_ui::primitives::Toast::new(
+                                "Couldn't switch modes. Sign in again and retry.",
+                            )
+                            .tone(mira_ui::Tone::Danger),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        client.prepare_players(window, cx);
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+    }
+
     fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(closing) = self.closing.as_mut().filter(|closing| closing.open) else {
             return;
@@ -1067,6 +1189,15 @@ impl Client {
         closing.open = false;
         cx.notify();
         match &closing.target {
+            CloseTarget::Switch {
+                view,
+                account,
+                lite,
+                script,
+            } => {
+                let (view, account, lite, script) = (*view, account.clone(), *lite, *script);
+                self.switch_mode(view, account, lite, script, window, cx);
+            }
             CloseTarget::Tabs { views, .. } => {
                 let views = views.clone();
                 self.close_tabs(&views, window, cx);
@@ -1102,6 +1233,31 @@ impl Client {
     fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
         let closing = self.closing.as_ref()?;
         let (title, description, action) = match &closing.target {
+            CloseTarget::Switch { lite, script, .. } => {
+                let (title, action, switch) = if *lite {
+                    (
+                        "Switch to Lite?",
+                        "Switch to Lite",
+                        "Lite runs scripts without showing the game. This tab will reconnect.",
+                    )
+                } else {
+                    (
+                        "Switch to regular Mira?",
+                        "Switch to regular Mira",
+                        "This tab will reconnect and show the game.",
+                    )
+                };
+                let effect = match script {
+                    SwitchScript::Idle => "Mira will remember your choice for this character.",
+                    SwitchScript::Restart => "Your script will start over.",
+                    SwitchScript::Stop => "Your script will stop and the queue will pause.",
+                };
+                (
+                    title.into(),
+                    format!("{switch} {effect} You may lose temporary items.").into(),
+                    action,
+                )
+            }
             CloseTarget::Tabs { views, description } => {
                 let action = if views.len() == 1 {
                     "Close tab"
@@ -1126,7 +1282,11 @@ impl Client {
                 )
                 .action(
                     Button::new("close-session-confirm", action)
-                        .variant(Variant::Danger)
+                        .variant(if matches!(closing.target, CloseTarget::Switch { .. }) {
+                            Variant::Primary
+                        } else {
+                            Variant::Danger
+                        })
                         .on_click(
                             cx.listener(|this, _, window, cx| this.confirm_close(window, cx)),
                         ),
@@ -1143,14 +1303,17 @@ impl Client {
         }
         let session = self.sessions.remove(index);
         cx.emit(TabsChanged);
-        if let Some(Closing {
-            target: CloseTarget::Tabs { views, .. },
-            ..
-        }) = &self.closing
-            && !self
-                .sessions
-                .iter()
-                .any(|session| views.contains(&session.view.entity_id()))
+        if self
+            .closing
+            .as_ref()
+            .is_some_and(|closing| match &closing.target {
+                CloseTarget::Switch { view, .. } => *view == session.view.entity_id(),
+                CloseTarget::Tabs { views, .. } => !self
+                    .sessions
+                    .iter()
+                    .any(|tab| views.contains(&tab.view.entity_id())),
+                CloseTarget::Window { .. } => false,
+            })
         {
             self.dismiss_close(cx);
         }

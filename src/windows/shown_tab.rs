@@ -207,11 +207,18 @@ fn resolve(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Change {
+    Unchanged,
+    Player,
+    Tab,
+}
+
 pub(super) fn refresh<W: TabTool>(
     tool: &mut W,
     watch: impl FnOnce(&Automation, &mut Context<W>) -> Vec<Task<()>>,
     cx: &mut Context<W>,
-) -> bool {
+) -> Change {
     let TabBinding {
         client,
         target,
@@ -241,21 +248,27 @@ pub(super) fn refresh<W: TabTool>(
     let Some((view, title, numbered)) = found else {
         *shown = None;
         cx.notify();
-        return true;
+        return Change::Tab;
     };
-    // Losing the player invalidates outstanding requests just like switching tabs.
+    // A mode switch replaces the player while keeping the tab and its drafts.
     let available = view.read(cx).player_running();
     if let Some(current) = shown
         && current.id == view.entity_id()
         && current.watching.is_some() == available
+        && current.available() == available
     {
         if current.title != title || current.numbered != numbered {
             current.title = title;
             current.numbered = numbered;
             cx.notify();
         }
-        return false;
+        return Change::Unchanged;
     }
+    let change = if shown.as_ref().is_some_and(|tab| tab.id == view.entity_id()) {
+        Change::Player
+    } else {
+        Change::Tab
+    };
     let automation = view.read(cx).automation.clone();
     *shown = Some(ShownTab {
         id: view.entity_id(),
@@ -268,7 +281,7 @@ pub(super) fn refresh<W: TabTool>(
         _renamed: cx.observe(&view, |tool, _, cx| tool.show(cx)),
     });
     cx.notify();
-    true
+    change
 }
 
 pub(super) fn unavailable(shown: Option<&ShownTab>, hint: &'static str) -> Div {

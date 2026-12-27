@@ -144,7 +144,7 @@ impl NativeView {
         self.connect_visibility(move |visible| on_visible(visible));
     }
 
-    pub(super) fn detach(&mut self) {
+    fn detach(&mut self) {
         if let Some(clock) = self.frame_clock.take() {
             clock.invalidate();
         }
@@ -204,22 +204,6 @@ impl NativeView {
 
     pub(super) fn input_view(&self) -> Retained<NSView> {
         self.view.clone()
-    }
-}
-
-#[cfg(test)]
-impl NativeView {
-    pub(super) fn detached() -> NativeView {
-        use objc2::{MainThreadMarker, MainThreadOnly};
-        use objc2_foundation::NSRect;
-        // SAFETY: Tests run off the main thread, and this view never joins a window.
-        let mtm = unsafe { MainThreadMarker::new_unchecked() };
-        NativeView {
-            view: NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO),
-            signals: None,
-            frame_clock: None,
-            occlusion_observer: None,
-        }
     }
 }
 

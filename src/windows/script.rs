@@ -1685,6 +1685,155 @@ export default function* () {
     }
 
     #[gpui::test]
+    async fn lite_can_choose_a_server_without_a_saved_password_or_player_view(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = init_client(cx);
+        let (network, server) = crate::ruffle::lite_tests::switching_server();
+        let mut hero = account("Hero");
+        hero.password = "fixture".into();
+        let id = hero.id();
+        cx.update(|cx| {
+            crate::accounts::combat_profiles::init(folder.join("profiles"), cx);
+            cx.global_mut::<TabRegistry>().use_test_network(network);
+            assert!(AccountsStore::read(cx).account(&id).is_none());
+            account_settings::set_launch_in_lite(&id, true, cx);
+            assert_eq!(account_settings::launch_in_lite(&id, cx), Some(true));
+        });
+        let game = cx
+            .update(|cx| Client::open(Home::Shared, false, Attention::Front, cx))
+            .await
+            .unwrap();
+        let tab = game
+            .update(cx, |client, window, cx| {
+                client
+                    .open_account(&hero, Queue::default(), None, Attention::Front, window, cx)
+                    .unwrap();
+                client.sessions()[0].view.clone()
+            })
+            .unwrap();
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| {
+                assert!(tab.native.is_none() && tab.session.is_lite());
+                matches!(tab.login_status(), Ok(Some(ConnectionStatus::ChooseServer)))
+            })
+        });
+        tab.read_with(cx, |tab, _| {
+            assert_eq!(tab.servers, ["Twilly", "Members", "Busy"]);
+            tab.automation
+                .update_auto_relogin(|settings| settings.retries = 0);
+        });
+        for (server, reason) in [("Members", "membership"), ("Busy", "full")] {
+            tab.read_with(cx, |tab, _| {
+                assert!(tab.can_choose_server());
+                tab.session.inbox().post(Msg::ChooseServer(server.into()));
+            });
+            until(cx, |cx| {
+                tab.read_with(cx, |tab, _| {
+                    matches!(tab.login_status(), Ok(Some(ConnectionStatus::Failed(message))) if message.contains(reason))
+                })
+            });
+        }
+        tab.read_with(cx, |tab, _| {
+            assert!(
+                tab.can_choose_server(),
+                "a refused server leaves the roster open"
+            );
+            tab.session
+                .inbox()
+                .post(Msg::ChooseServer(tab.servers[0].clone()));
+        });
+        until(cx, |cx| tab.read_with(cx, |tab, _| tab.online()));
+        tab.update(cx, |tab, cx| {
+            assert_eq!(tab.switch_character(cx), Some(&id));
+            tab.session.stop();
+        });
+        server.await.unwrap();
+    }
+
+    #[gpui::test]
+    async fn switching_to_lite_reconnects_and_restarts_only_the_current_job(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        switch_while_running(true, cx).await;
+    }
+
+    #[gpui::test]
+    async fn switching_to_lite_reconnects_and_keeps_the_queue_paused_without_restart(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        switch_while_running(false, cx).await;
+    }
+
+    async fn switch_while_running(restart: bool, cx: &mut gpui::TestAppContext) {
+        use crate::domain::auth::LastLogin;
+        let (game, folder) = live_client(cx).await;
+        let (network, server) = crate::ruffle::lite_tests::switching_server();
+        cx.update(|cx| {
+            crate::accounts::combat_profiles::init(folder.join("profiles"), cx);
+            cx.global_mut::<TabRegistry>().use_test_network(network);
+        });
+        let id = AccountId::of("Hero");
+        let tab = held_tab(game, "Hero", online_as("Hero"), cx);
+        let (first, next) = (folder.join("hunt.ts"), folder.join("next.ts"));
+        std::fs::write(&first, FOREVER).unwrap();
+        std::fs::write(&next, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.automation
+                .update_scripts(|s| s.restart_after_reconnect = restart);
+            tab.login_captured = true;
+            tab.queue_script(first.clone(), Values::new(), false, cx);
+            tab.queue_script(next.clone(), Values::new(), false, cx);
+        });
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_some())
+        });
+        let expected = if restart {
+            &["hunt.ts", "hunt.ts"][..]
+        } else {
+            &["hunt.ts"][..]
+        };
+        game.update(cx, |_, window, cx| {
+            tab.update(cx, |tab, cx| {
+                let mut login = account("Hero").credentials();
+                login.password = "fixture".into();
+                tab.switch_mode(
+                    &id,
+                    true,
+                    Some(LastLogin {
+                        credentials: login,
+                        server: "Twilly".into(),
+                    }),
+                    window,
+                    cx,
+                )
+                .unwrap();
+                assert!(tab.session.is_lite());
+                assert!(!tab.online());
+            });
+        })
+        .unwrap();
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, cx| {
+                tab.online()
+                    && tab.script.jobs.run().is_some() == restart
+                    && started(tab, cx) == expected
+                    && account_settings::get(&id, cx).options.lite
+            })
+        });
+        assert_eq!(queued_scripts(&tab, cx), [first, next]);
+        tab.update(cx, |tab, cx| {
+            assert_eq!(tab.script.status().waiting, 1);
+            assert_eq!(tab.script.status().playing, restart);
+            assert_eq!(tab.switch_character(cx), Some(&id));
+            tab.stop_script(cx);
+        });
+        idle(&tab, cx);
+        tab.update(cx, |tab, _| tab.session.stop());
+        server.await.unwrap();
+    }
+
+    #[gpui::test]
     async fn fleet_server_selection_distinguishes_preference_sign_in_and_switching(
         cx: &mut gpui::TestAppContext,
     ) {

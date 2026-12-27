@@ -52,6 +52,20 @@ impl PacketLog {
         exit: crate::ruffle::PlayerExit,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut log = Self::default();
+        log.listen(inbox, exit, cx);
+        log
+    }
+
+    pub(super) fn listen(
+        &mut self,
+        inbox: PacketInbox,
+        exit: crate::ruffle::PlayerExit,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((old, _)) = self.capture.take() {
+            self.append_pending(old.take());
+        }
         let receiver = inbox.clone();
         let drain = cx.spawn(async move |log, cx| {
             while let Some(batch) = receiver.recv().await {
@@ -71,10 +85,7 @@ impl PacketLog {
                 cx.background_executor().timer(FRAME).await;
             }
         });
-        Self {
-            capture: Some((inbox, drain)),
-            ..Self::default()
-        }
+        self.capture = Some((inbox, drain));
     }
 
     fn append_pending(&mut self, pending: CaptureBuffer) {

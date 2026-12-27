@@ -204,7 +204,7 @@ pub(crate) async fn recover(
             sleep(queued).await;
         }
         progress(Recovery::Attempt { attempt, of });
-        let result = attempt_once(loader, credentials, desired_server).await;
+        let result = attempt_once(loader, credentials, desired_server, attempt < of).await;
         match result {
             Ok(outcome) => return Ok(outcome),
             Err(error) if error.retryable() && attempt < of => {
@@ -222,6 +222,7 @@ async fn attempt_once(
     loader: &impl Loader,
     credentials: &Credentials,
     desired_server: Option<&str>,
+    will_retry: bool,
 ) -> Result<LoginOutcome, AttemptError> {
     let reached = || -> Result<bool, BridgeError> {
         Ok(auth::matches_server(
@@ -262,7 +263,14 @@ async fn attempt_once(
             }
             | ConnectError::PlayerUnready),
         ) => {
-            bridge::auth::logout(loader)?;
+            // A retry needs fresh server counts. After the last local refusal,
+            // Lite can still use this login to choose another server.
+            if will_retry
+                || matches!(error, ConnectError::PlayerUnready)
+                || loader.servers().is_none()
+            {
+                bridge::auth::logout(loader)?;
+            }
             Err(error.into())
         }
         Err(error) => Err(error.into()),
@@ -481,7 +489,7 @@ pub(crate) mod tests {
                 username: username.into(),
                 password: "pw".into(),
             };
-            let outcome = attempt_once(&loader, &credentials, Some("Twilly"))
+            let outcome = attempt_once(&loader, &credentials, Some("Twilly"), false)
                 .await
                 .unwrap();
             assert_eq!(outcome, LoginOutcome::InGame);

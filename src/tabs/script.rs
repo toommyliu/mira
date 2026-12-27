@@ -39,6 +39,7 @@ pub(crate) const UNLAUNCHABLE: &str = "unlaunchable.ts";
 pub(crate) struct Finished;
 
 pub(crate) enum TabRequest {
+    SwitchMode,
     Select,
     ShowSingle,
     Close,

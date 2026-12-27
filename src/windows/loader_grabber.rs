@@ -248,7 +248,7 @@ impl TabTool for LoaderGrabber {
             .as_ref()
             .and_then(ShownTab::player)
             .and_then(|view| view.read(cx).bar.location().cloned());
-        if !switched {
+        if switched == shown_tab::Change::Unchanged {
             self.follow(location, cx);
             return;
         }

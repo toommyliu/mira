@@ -28,7 +28,7 @@ use super::{
     view::{Items, back_link, list_fade, targets_item, title},
 };
 use crate::{
-    accounts::{Account, AccountId},
+    accounts::{Account, AccountId, account_settings},
     fleet::view::{FleetSnapshot, SetupView},
     settings,
     tabs::{
@@ -851,6 +851,17 @@ fn account_menu(this: WeakEntity<Manager>, account: Account) -> Items {
             })
             .collect();
         let select = if checked { "Deselect" } else { "Select" };
+        if account.has_credentials()
+            && let Some(lite) = account_settings::launch_in_lite(&id, cx)
+        {
+            let account = id.clone();
+            items.push(
+                MenuItem::action("Launch in Lite", move |_, cx| {
+                    account_settings::set_launch_in_lite(&account, !lite, cx);
+                })
+                .checked(lite),
+            );
+        }
         items.extend([
             MenuItem::separator(),
             targets_item(&this, &[], select, move |manager, _, _, cx| {

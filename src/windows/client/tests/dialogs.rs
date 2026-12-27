@@ -78,6 +78,53 @@ fn game_focused(tab: &Entity<PlayerView>, cx: &mut gpui::VisualTestContext) -> b
 }
 
 #[gpui::test]
+fn switching_modes_checks_again_if_a_job_started_during_confirmation(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ruffle::{Msg, Runtime};
+
+    let (client, cx, _) = launching("switch-with-job", cx);
+    let tab = opened_by_hand(&client, cx);
+    let (runtime, messages) = Runtime::observed();
+    tab.update(cx, |tab, cx| {
+        tab.session = runtime;
+        tab.signed_in(online_as("main"), cx);
+        tab.login_captured = true;
+        tab.automation
+            .update_scripts(|s| s.restart_after_reconnect = false);
+    });
+    cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            client.request_switch(tab.entity_id(), cx);
+            client.confirm_close(window, cx);
+        });
+        showing(&tab, "hunt.ts", ScriptPhase::Running, cx);
+    });
+    let reply = messages
+        .try_iter()
+        .find_map(|message| match message {
+            Msg::CurrentLogin(reply) => Some(reply),
+            _ => None,
+        })
+        .unwrap();
+    assert!(reply.send(None).is_ok());
+    cx.run_until_parked();
+    client.read_with(cx, |client, cx| {
+        assert!(matches!(
+            &client.closing,
+            Some(Closing {
+                open: true,
+                target: CloseTarget::Switch {
+                    script: SwitchScript::Stop,
+                    ..
+                },
+            })
+        ));
+        assert!(!tab.read(cx).session.is_lite());
+    });
+}
+
+#[gpui::test]
 fn a_prompt_waits_with_what_was_typed_while_another_tab_is_used(cx: &mut gpui::TestAppContext) {
     let (client, [first, second], cx) = two_tabs(cx);
     let monster = cx.update(|_, cx| ask(&first, prompt("Monster?"), cx));

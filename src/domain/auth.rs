@@ -367,6 +367,16 @@ impl Logins {
         }
     }
 
+    // A mode switch replaces the worker. Keep the previous verified login
+    // available for retry even if the replacement fails before joining.
+    pub(crate) fn resume(&self, login: LastLogin) {
+        self.last.replace(Some(login.clone()));
+        self.request(Request::SignIn {
+            credentials: login.credentials,
+            server: Some(login.server),
+        });
+    }
+
     pub(crate) fn request(&self, request: Request) {
         match request {
             Request::Script(script) => self.script.set(Some(script)),

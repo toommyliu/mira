@@ -169,10 +169,13 @@ impl TabTool for Packets {
             },
             cx,
         );
-        if !switched {
+        if switched == shown_tab::Change::Unchanged {
             return;
         }
         self.sending = None;
+        if switched == shown_tab::Change::Player {
+            return;
+        }
         self.log = self
             .shown
             .as_ref()

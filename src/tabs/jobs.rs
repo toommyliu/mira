@@ -835,6 +835,15 @@ impl<R> Jobs<R> {
         stopped
     }
 
+    // Input discovery and safe retreats depend on the current player's reply.
+    pub(crate) fn can_switch_mode(&self) -> bool {
+        self.leaving.is_none()
+            && !matches!(
+                self.current,
+                Some(JobState::Starting { .. } | JobState::Stopping { .. })
+            )
+    }
+
     pub(crate) fn ready_to_close(&self, tab: &Tab) -> bool {
         self.closing && (!tab.online || (self.run().is_none() && self.leaving.is_none()))
     }

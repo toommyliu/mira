@@ -174,6 +174,11 @@ impl TabRegistry {
         cx.try_global::<Self>()?.resources.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn use_test_network(&mut self, network: Arc<PlayerNetwork>) {
+        self.resources.as_mut().unwrap().network = network;
+    }
+
     pub(crate) fn unopened(account: &AccountId, cx: &App) -> Option<SharedString> {
         cx.try_global::<Self>()?.unopened.get(account).cloned()
     }

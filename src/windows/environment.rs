@@ -246,8 +246,10 @@ impl TabTool for Environment {
             },
             cx,
         );
-        if switched {
-            self.reset(cx);
+        match switched {
+            shown_tab::Change::Unchanged => {}
+            shown_tab::Change::Player => self.cancel_requests(),
+            shown_tab::Change::Tab => self.reset(cx),
         }
     }
 }
@@ -314,13 +316,17 @@ impl Environment {
         for input in &self.inputs {
             input.update(cx, |input, cx| input.set_text("", cx));
         }
+        self.cancel_requests();
+        self.unlisted = self
+            .automation()
+            .is_some_and(|automation| automation.drops().config.acts_on_unregistered());
+    }
+
+    fn cancel_requests(&mut self) {
         self.unreadable = None;
         self.fetch = Fetch::Idle;
         self.pickup = Pickup::Idle;
         self.confirm = None;
-        self.unlisted = self
-            .automation()
-            .is_some_and(|automation| automation.drops().config.acts_on_unregistered());
     }
 
     fn automation(&self) -> Option<&Automation> {
@@ -1714,6 +1720,44 @@ mod tests {
         };
         assert!(!confirm(Some(Confirm::ClearAll), cx));
         assert!(confirm(None, cx));
+    }
+
+    #[gpui::test]
+    fn a_pinned_tool_keeps_drafts_and_rebinds_after_replacing_the_player(cx: &mut TestAppContext) {
+        use crate::ruffle::Runtime;
+
+        let (environment, _, cx) = open(cx);
+        let tab = cx.update(|window, cx| {
+            let tab = cx.new(|cx| super::super::PlayerView::detached(window, cx));
+            environment.update(cx, |env, cx| {
+                env.client
+                    .update(cx, |client, cx| client.hold(tab.clone(), window, cx));
+                env.target = ToolTarget::Pinned(tab.entity_id());
+                env.show(cx);
+                env.input(List::Quests)
+                    .update(cx, |input, cx| input.set_text("123", cx));
+                env.change_quests(QuestChange::Take(Taken::Rewards), cx);
+            });
+            tab
+        });
+        let (replacement, messages) = Runtime::observed();
+        tab.update(cx, |tab, cx| {
+            tab.session.stop();
+            tab.session = replacement;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(field(&environment, List::Quests, cx), "123");
+        environment.update(cx, |env, cx| {
+            assert_eq!(env.target, ToolTarget::Pinned(tab.entity_id()));
+            assert!(env.shown.as_ref().unwrap().available());
+            assert!(matches!(env.pickup, Pickup::Idle));
+            env.change_quests(QuestChange::Take(Taken::Rewards), cx);
+        });
+        assert!(messages.try_iter().any(|msg| matches!(
+            msg,
+            crate::ruffle::Msg::Command(Command::QuestPickups { .. })
+        )));
     }
 
     #[gpui::test]
