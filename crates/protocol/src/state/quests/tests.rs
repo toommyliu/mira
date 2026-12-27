@@ -568,8 +568,7 @@ fn closing_and_replacing_a_shop_keeps_the_original_purchase_until_its_receipt() 
     assert_eq!(game.world.character.gold, Some(490));
 }
 
-#[test]
-fn sparse_receipts_consume_sent_orders_in_order_and_named_replies_can_arrive_first() {
+fn shop_with_two_listings() -> GameState {
     let mut game = session();
     game.world.character.gold = Some(500);
     packet(&mut game, json!({"cmd":"loadInventoryBig","items":[]}));
@@ -580,11 +579,63 @@ fn sparse_receipts_consume_sent_orders_in_order_and_named_replies_can_arrive_fir
             {"ItemID":23,"ShopItemID":4,"iCost":80,"bCoins":0,"sName":"Bar"}
         ]}}),
     );
+    game
+}
+
+const ORE: &str = "%xt%zm%buyItem%42%22%30%3%1%";
+const BAR: &str = "%xt%zm%buyItem%42%23%30%4%1%";
+
+#[test]
+fn an_existing_character_stack_identifies_a_receipt_before_fifo() {
+    let mut game = shop_with_two_listings();
+    packet(
+        &mut game,
+        json!({"cmd":"loadInventoryBig","items":[
+            {"ItemID":23,"CharItemID":51,"iQty":2,"sName":"Bar"}
+        ]}),
+    );
     let now = Instant::now();
-    let ore = "%xt%zm%buyItem%42%22%30%3%1%";
-    let bar = "%xt%zm%buyItem%42%23%30%4%1%";
-    game.sent(ore, now);
-    game.sent(bar, now);
+    game.sent(ORE, now);
+    game.sent(BAR, now);
+    packet(
+        &mut game,
+        json!({"cmd":"buyItem","bitSuccess":1,"CharItemID":51,"iQty":1}),
+    );
+    assert_eq!(game.inventory.held_quantity(23), 3);
+    assert_eq!(game.world.character.gold, Some(420));
+    packet(
+        &mut game,
+        json!({"cmd":"buyItem","bitSuccess":1,"CharItemID":50,"iQty":1}),
+    );
+    assert_eq!(game.inventory.held_quantity(22), 1);
+    assert_eq!(game.world.character.gold, Some(410));
+}
+
+#[test]
+fn a_new_purchase_after_timeout_cannot_settle_an_unanswered_order() {
+    for unanswered in [1, 100] {
+        let mut game = shop_with_two_listings();
+        let now = Instant::now();
+        for _ in 0..unanswered {
+            game.sent(ORE, now);
+        }
+        game.sent(BAR, now + crate::packet::inventory::REPLY_TIMEOUT);
+        packet(
+            &mut game,
+            json!({"cmd":"buyItem","bitSuccess":1,"CharItemID":51,"iQty":1}),
+        );
+        assert_eq!(game.inventory.held_quantity(22), -1);
+        assert_eq!(game.inventory.held_quantity(23), 1);
+        assert_eq!(game.world.character.gold, Some(420));
+    }
+}
+
+#[test]
+fn sparse_receipts_consume_sent_orders_in_order_and_named_replies_can_arrive_first() {
+    let mut game = shop_with_two_listings();
+    let now = Instant::now();
+    game.sent(ORE, now);
+    game.sent(BAR, now);
     packet(
         &mut game,
         json!({"cmd":"buyItem","bitSuccess":1,"CharItemID":50,"iQty":1}),
@@ -592,8 +643,8 @@ fn sparse_receipts_consume_sent_orders_in_order_and_named_replies_can_arrive_fir
     assert_eq!(game.inventory.held_quantity(22), 1);
     assert_eq!(game.world.character.gold, Some(490));
     packet(&mut game, json!({"cmd":"buyItem","bitSuccess":0}));
-    game.sent(ore, now);
-    game.sent(bar, now);
+    game.sent(ORE, now);
+    game.sent(BAR, now);
     packet(
         &mut game,
         json!({"cmd":"buyItem","bitSuccess":0,"ItemID":23}),

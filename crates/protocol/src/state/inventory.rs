@@ -610,19 +610,23 @@ impl Inventory {
         }
     }
 
-    fn remove(&mut self, body: &Value) {
-        if failed(body) {
-            return;
-        }
-        let character = char_id(body);
-        let id = item_id(body).or_else(|| {
-            let key = character?;
+    pub(super) fn receipt_item(&self, body: &Value) -> Option<ItemId> {
+        item_id(body).or_else(|| {
+            let key = char_id(body)?;
             [Bag, House, Bank, Temp].into_iter().find_map(|place| {
                 self.stacks[place as usize]
                     .by_char_id(key)
                     .map(|item| item.id)
             })
-        });
+        })
+    }
+
+    fn remove(&mut self, body: &Value) {
+        if failed(body) {
+            return;
+        }
+        let character = char_id(body);
+        let id = self.receipt_item(body);
         let Some((mut place, mut pos)) = id.and_then(|id| self.locate_update(id, body)) else {
             if !self.bank_loaded
                 && (flag(body, "bBank") || (character.is_some() && body.get("bBank").is_none()))
@@ -898,7 +902,11 @@ impl Inventory {
         if !flag(body, "bitSuccess") || flag(body, "virtual") {
             return;
         }
-        let Some(id) = item_id(body).or_else(|| order.as_ref().map(|item| item.id)) else {
+        let Some(id) = order
+            .as_ref()
+            .map(|item| item.id)
+            .or_else(|| self.receipt_item(body))
+        else {
             return;
         };
         let listing = order.and_then(|item| item.listing);
