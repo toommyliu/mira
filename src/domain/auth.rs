@@ -5,8 +5,8 @@ use std::{
 
 pub(crate) use mira_protocol::model::auth::{Credentials, LastLogin, Refusal, Server};
 use tokio::{
-    sync::{Notify, oneshot, watch},
-    time::{Instant, sleep},
+    sync::{Mutex, MutexGuard, Notify, oneshot, watch},
+    time::{Instant, sleep, sleep_until},
 };
 
 use super::{Readiness, inventory, on_progress, same_name};
@@ -151,20 +151,30 @@ pub(crate) fn server_selection_shown(loader: &impl Loader) -> Result<bool, Bridg
     Ok(!bridge::flash::is_null(loader, paths::SERVER_LIST)?)
 }
 
-pub(crate) async fn login(
-    loader: &impl Loader,
-    credentials: &Credentials,
-) -> Result<LoginOutcome, LoginError> {
-    wait_out_kick(loader).await?;
-    bridge::auth::login(loader, &credentials.username, &credentials.password)?;
-    on_progress(loader, POLL, LOGIN_OUTCOME, || {
-        if in_game(loader)? {
-            return Ok(Some(LoginOutcome::InGame));
+pub(crate) struct LoginSlot {
+    last_submission: Option<MutexGuard<'static, Option<Instant>>>,
+    waited: bool,
+}
+
+impl LoginSlot {
+    pub(crate) async fn submit(
+        self,
+        loader: &impl Loader,
+        credentials: &Credentials,
+    ) -> Result<LoginOutcome, LoginError> {
+        if let Some(mut last) = self.last_submission {
+            *last = Some(Instant::now());
         }
-        Ok(server_selection_shown(loader)?.then_some(LoginOutcome::ServerSelection))
-    })
-    .await?
-    .ok_or(LoginError::NoServerSelection)
+        bridge::auth::login(loader, &credentials.username, &credentials.password)?;
+        on_progress(loader, POLL, LOGIN_OUTCOME, || {
+            if in_game(loader)? {
+                return Ok(Some(LoginOutcome::InGame));
+            }
+            Ok(server_selection_shown(loader)?.then_some(LoginOutcome::ServerSelection))
+        })
+        .await?
+        .ok_or(LoginError::NoServerSelection)
+    }
 }
 
 pub(crate) fn matches_server(desired: Option<&str>, actual: Option<&str>) -> bool {
@@ -251,12 +261,14 @@ pub(crate) static LOGIN_GATE: LoginGate = LoginGate::new();
 
 pub(crate) struct LoginGate {
     next: std::sync::Mutex<Option<Instant>>,
+    last_submission: Mutex<Option<Instant>>,
 }
 
 impl LoginGate {
     pub(crate) const fn new() -> Self {
         Self {
             next: std::sync::Mutex::new(None),
+            last_submission: Mutex::const_new(None),
         }
     }
 
@@ -419,12 +431,50 @@ impl Logins {
         })
     }
 
-    async fn space_out(&self) -> bool {
+    async fn space_out(&self, waiting: impl Fn(Duration)) -> LoginSlot {
+        let Some(gate) = self.gate else {
+            return LoginSlot {
+                last_submission: None,
+                waited: false,
+            };
+        };
         let wait = self.reserve_slot();
+        let planned = Instant::now() + wait;
         if !wait.is_zero() {
-            sleep(wait).await;
+            waiting(wait);
         }
-        !wait.is_zero()
+        // A late wakeup can put several reservations in the past.
+        let last = gate.last_submission.lock().await;
+        let due = last.map_or(planned, |at| planned.max(at + LOGIN_GAP));
+        if due > planned {
+            waiting(due.saturating_duration_since(Instant::now()));
+        }
+        if due > Instant::now() {
+            sleep_until(due).await;
+        }
+        LoginSlot {
+            last_submission: Some(last),
+            waited: !wait.is_zero() || due > planned,
+        }
+    }
+
+    pub(crate) async fn login_slot(
+        &self,
+        loader: &impl Loader,
+        waiting: impl Fn(Duration),
+    ) -> Result<LoginSlot, LoginError> {
+        let mut was_kicked = kicked(loader);
+        loop {
+            if was_kicked {
+                wait_out_kick(loader, &waiting).await?;
+            }
+            let mut slot = self.space_out(&waiting).await;
+            if !slot.waited || !kicked(loader) {
+                slot.waited |= was_kicked;
+                return Ok(slot);
+            }
+            was_kicked = true;
+        }
     }
 
     #[cfg(test)]
@@ -494,10 +544,12 @@ impl Logins {
         let Some(last) = self.last() else {
             return Ok(false);
         };
-        if self.space_out().await && ready()? {
-            return Ok(true);
-        }
-        match login(loader, &last.credentials).await {
+        let result = match self.login_slot(loader, |_| {}).await {
+            Ok(slot) if slot.waited && ready()? => return Ok(true),
+            Ok(slot) => slot.submit(loader, &last.credentials).await,
+            Err(error) => Err(error),
+        };
+        match result {
             Ok(_) => Ok(true),
             Err(LoginError::Call(BridgeError::Native(_))) => Ok(false),
             Err(LoginError::Call(error)) => Err(error),
@@ -521,16 +573,22 @@ impl Logins {
         }
         if connected || !server_selection_shown(loader)? {
             let last = self.last().ok_or(SwitchError::NoLogin)?;
-            tokio::select! {
+            let slot = tokio::select! {
                 biased;
                 _ = stop.changed() => return Ok(false),
-                _ = self.space_out() => {}
-            }
-            if connected {
-                self.log_out_now(loader)?;
-            }
+                slot = self.login_slot(loader, |_| {}), if !connected => slot?,
+                slot = self.space_out(|_| {}), if connected => {
+                    self.log_out_now(loader)?;
+                    if kicked(loader) {
+                        drop(slot);
+                        self.login_slot(loader, |_| {}).await?
+                    } else {
+                        slot
+                    }
+                }
+            };
             progress.set(ConnectProgress::Selected);
-            let logged_in = login(loader, &last.credentials).await;
+            let logged_in = slot.submit(loader, &last.credentials).await;
             progress.set(ConnectProgress::Idle);
             if logged_in? == LoginOutcome::InGame {
                 if matches_server(Some(server), current_server(loader)?.as_deref()) {
@@ -545,18 +603,17 @@ impl Logins {
     }
 }
 
-async fn wait_out_kick(loader: &impl Loader) -> Result<(), LoginError> {
-    if !kicked(loader) {
-        return Ok(());
-    }
+async fn wait_out_kick(loader: &impl Loader, waiting: impl Fn(Duration)) -> Result<(), LoginError> {
     let until = Instant::now() + KICK_LIMIT;
     let remaining = json_number(bridge::flash::get_game_object(loader, paths::KICK_SECONDS)?)
         .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
         .map_or(KICK_DEFAULT, |seconds| {
             Duration::from_secs_f64(seconds.ceil())
         });
-    sleep((remaining + Duration::from_secs(1)).min(KICK_LIMIT)).await;
+    let mut wait = (remaining + Duration::from_secs(1)).min(KICK_LIMIT);
     loop {
+        waiting(wait);
+        sleep(wait).await;
         if !kicked(loader) {
             return Ok(());
         }
@@ -564,7 +621,7 @@ async fn wait_out_kick(loader: &impl Loader) -> Result<(), LoginError> {
         if now >= until {
             return Err(LoginError::StillKicked);
         }
-        sleep(KICK_RECHECK.min(until - now)).await;
+        wait = KICK_RECHECK.min(until - now);
     }
 }
 
@@ -702,8 +759,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn login_submits_and_waits_for_the_server_list() {
         let (loader, screen) = LoginScreen::loader(Duration::ZERO, Some(Duration::from_secs(3)));
+        let slot = Logins::default().login_slot(&loader, |_| {}).await.unwrap();
         assert_eq!(
-            login(&loader, &credentials()).await,
+            slot.submit(&loader, &credentials()).await,
             Ok(LoginOutcome::ServerSelection)
         );
         assert_eq!(*screen.submitted_at.borrow(), Some(Duration::ZERO));
@@ -712,8 +770,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn login_waits_out_a_temporary_kick_before_submitting() {
         let (loader, screen) = LoginScreen::loader(Duration::from_secs(30), Some(Duration::ZERO));
+        let slot = Logins::default().login_slot(&loader, |_| {}).await.unwrap();
         assert_eq!(
-            login(&loader, &credentials()).await,
+            slot.submit(&loader, &credentials()).await,
             Ok(LoginOutcome::ServerSelection)
         );
         let submitted = screen.submitted_at.borrow().unwrap();
@@ -726,10 +785,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn login_gives_up_when_the_kick_outlasts_its_limit() {
         let (loader, screen) = LoginScreen::loader(Duration::from_secs(600), Some(Duration::ZERO));
-        assert_eq!(
-            login(&loader, &credentials()).await,
+        assert!(matches!(
+            Logins::default().login_slot(&loader, |_| {}).await,
             Err(LoginError::StillKicked)
-        );
+        ));
         assert_eq!(*screen.submitted_at.borrow(), None);
     }
 
@@ -737,8 +796,9 @@ mod tests {
     async fn login_fails_when_server_selection_never_appears() {
         let (loader, _) = LoginScreen::loader(Duration::ZERO, None);
         let started = Instant::now();
+        let slot = Logins::default().login_slot(&loader, |_| {}).await.unwrap();
         assert_eq!(
-            login(&loader, &credentials()).await,
+            slot.submit(&loader, &credentials()).await,
             Err(LoginError::NoServerSelection)
         );
         assert!(started.elapsed() >= LOGIN_OUTCOME);

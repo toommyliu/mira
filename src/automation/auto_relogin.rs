@@ -198,13 +198,15 @@ pub(crate) async fn recover(
         };
         progress(waiting(countdown));
         sleep_until(countdown.until.into()).await;
-        let queued = logins.reserve_slot();
-        if !queued.is_zero() {
-            progress(waiting(countdown.extended(queued)));
-            sleep(queued).await;
-        }
-        progress(Recovery::Attempt { attempt, of });
-        let result = attempt_once(loader, credentials, desired_server).await;
+        let result = attempt_once(
+            loader,
+            logins,
+            credentials,
+            desired_server,
+            |wait| progress(waiting(countdown.extended(wait))),
+            || progress(Recovery::Attempt { attempt, of }),
+        )
+        .await;
         match result {
             Ok(outcome) => return Ok(outcome),
             Err(error) if error.retryable() && attempt < of => {
@@ -218,38 +220,62 @@ pub(crate) async fn recover(
     }
 }
 
-async fn attempt_once(
+fn prepare_login(
     loader: &impl Loader,
     credentials: &Credentials,
     desired_server: Option<&str>,
-) -> Result<LoginOutcome, AttemptError> {
-    let reached = || -> Result<bool, BridgeError> {
-        Ok(auth::matches_server(
-            desired_server,
-            auth::current_server(loader)?.as_deref(),
-        ))
-    };
-    if auth::in_game(loader)? && reached()? {
-        return Ok(LoginOutcome::InGame);
+) -> Result<Option<LoginOutcome>, BridgeError> {
+    if auth::in_game(loader)?
+        && auth::matches_server(desired_server, auth::current_server(loader)?.as_deref())
+    {
+        return Ok(Some(LoginOutcome::InGame));
     }
     if bridge::auth::is_logged_in(loader)? || auth::connection_dialog(loader)?.is_some() {
         bridge::auth::logout(loader)?;
     }
-    let listed = auth::server_selection_shown(loader)?;
-    let mut reuse_list = listed
-        && auth::username(loader)?
-            .is_some_and(|name| crate::domain::same_name(&name, &credentials.username));
-    if listed && !reuse_list {
+    if auth::server_selection_shown(loader)? {
+        if auth::username(loader)?
+            .is_some_and(|name| crate::domain::same_name(&name, &credentials.username))
+        {
+            return Ok(Some(LoginOutcome::ServerSelection));
+        }
         bridge::auth::logout(loader)?;
     }
+    Ok(None)
+}
+
+async fn attempt_once(
+    loader: &impl Loader,
+    logins: &Logins,
+    credentials: &Credentials,
+    desired_server: Option<&str>,
+    waiting: impl Fn(Duration),
+    attempting: impl Fn(),
+) -> Result<LoginOutcome, AttemptError> {
+    let current = prepare_login(loader, credentials, desired_server);
+    if !matches!(current, Ok(None)) {
+        attempting();
+    }
+    let mut reuse_list = match current? {
+        Some(LoginOutcome::InGame) => return Ok(LoginOutcome::InGame),
+        Some(LoginOutcome::ServerSelection) => true,
+        None => false,
+    };
     loop {
-        if !reuse_list && auth::login(loader, credentials).await? == LoginOutcome::InGame {
-            return if reached()? {
-                Ok(LoginOutcome::InGame)
-            } else {
-                bridge::auth::logout(loader)?;
-                Err(ConnectError::WrongServer.into())
-            };
+        if !reuse_list {
+            let slot = logins.login_slot(loader, &waiting).await;
+            attempting();
+            if slot?.submit(loader, credentials).await? == LoginOutcome::InGame {
+                return if auth::matches_server(
+                    desired_server,
+                    auth::current_server(loader)?.as_deref(),
+                ) {
+                    Ok(LoginOutcome::InGame)
+                } else {
+                    bridge::auth::logout(loader)?;
+                    Err(ConnectError::WrongServer.into())
+                };
+            }
         }
         let Some(server) = desired_server else {
             return Ok(LoginOutcome::ServerSelection);
@@ -297,6 +323,7 @@ pub(crate) mod tests {
         server: Option<String>,
         pub(crate) listed: bool,
         pub(crate) dialog: Option<String>,
+        kicked_until: Option<Instant>,
         pub(crate) failing_logins: u32,
         pub(crate) nameless: bool,
         missing_login: bool,
@@ -360,7 +387,14 @@ pub(crate) mod tests {
                         }
                         reply
                     }
-                    "auth.isTemporarilyKicked" => Value::Bool(false),
+                    "auth.isTemporarilyKicked" => Value::Bool(
+                        game.kicked_until
+                            .is_some_and(|until| Instant::now() < until),
+                    ),
+                    "flash.getGameObject" if args == [text("mcLogin.warning.n")] => {
+                        let remaining = game.kicked_until.unwrap() - Instant::now();
+                        text(&remaining.as_secs_f64().to_string())
+                    }
                     "flash.isNull" => {
                         let listed = game.listed;
                         game.listed |= std::mem::take(&mut game.listing);
@@ -491,9 +525,17 @@ pub(crate) mod tests {
                 username: username.into(),
                 password: "pw".into(),
             };
-            let outcome = attempt_once(&loader, &credentials, Some("Twilly"))
-                .await
-                .unwrap();
+            let outcome = recover(
+                &loader,
+                &Logins::default(),
+                &credentials,
+                Some("Twilly"),
+                &Settings::default(),
+                Countdown::starting(Duration::ZERO),
+                |_| {},
+            )
+            .await
+            .unwrap();
             assert_eq!(outcome, LoginOutcome::InGame);
             let game = world.game.borrow();
             assert_eq!(game.logins.len(), logins);
@@ -842,28 +884,114 @@ pub(crate) mod tests {
         assert_eq!(running.world.game.borrow().connects, ["Twilly"]);
     }
 
-    #[tokio::test(flavor = "local", start_paused = true)]
-    async fn a_login_queued_behind_another_tab_extends_its_countdown() {
-        let gate: &'static _ = Box::leak(Box::new(crate::domain::auth::LoginGate::new()));
-        let tabs = [
-            start_with(enabled(), Logins::gated(gate)),
-            start_with(enabled(), Logins::gated(gate)),
-        ];
+    async fn connected_tabs<const N: usize>(
+        gate: &'static auth::LoginGate,
+        delays: [u32; N],
+    ) -> [Running; N] {
+        let tabs = delays.map(|delay_seconds| {
+            start_with(
+                Settings {
+                    delay_seconds,
+                    ..enabled()
+                },
+                Logins::gated(gate),
+            )
+        });
         for tab in &tabs {
             tab.world.connect();
         }
         after(1).await;
+        tabs
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_login_queued_behind_another_tab_extends_its_countdown() {
+        static GATE: auth::LoginGate = auth::LoginGate::new();
+        let tabs = connected_tabs(&GATE, [3, 3]).await;
         for tab in &tabs {
             tab.world.lose_connection();
         }
-        after(30).await;
+        after(10).await;
         let [first, second] = tabs.map(|tab| {
             let login = tab.world.game.borrow().logins[0];
-            (countdown_ends(&tab), login)
+            assert_eq!(countdown_ends(&tab), [login]);
+            login
         });
-        assert_eq!(first.0, [first.1]);
-        assert_eq!(second.0, [second.1]);
-        assert_ne!(first.1, second.1);
+        assert!(first.abs_diff(second) >= Duration::from_secs(1));
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_kick_ending_as_another_tab_reconnects_keeps_the_logins_a_second_apart() {
+        static GATE: auth::LoginGate = auth::LoginGate::new();
+        let [kicked, regular] = connected_tabs(&GATE, [0, 5]).await;
+        kicked.world.game.borrow_mut().kicked_until =
+            Some(Instant::now() + Duration::from_millis(3_500));
+        kicked.world.lose_connection();
+        regular.world.lose_connection();
+        after(10).await;
+
+        let first = kicked.world.game.borrow().logins[0];
+        let second = regular.world.game.borrow().logins[0];
+        assert!(first >= Duration::from_secs(6));
+        assert!(
+            first.abs_diff(second) >= Duration::from_secs(1),
+            "{first:?}, {second:?}"
+        );
+        assert_eq!(countdown_ends(&kicked), [first]);
+        assert_eq!(countdown_ends(&regular), [second]);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn cancelling_a_kick_wait_leaves_the_next_login_slot_free() {
+        static GATE: auth::LoginGate = auth::LoginGate::new();
+        let [kicked, ready] = connected_tabs(&GATE, [0, 0]).await;
+        kicked.world.game.borrow_mut().kicked_until = Some(Instant::now() + Duration::from_secs(4));
+        kicked.world.lose_connection();
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(countdown_ends(&kicked), [Duration::from_secs(6)]);
+        kicked.settings.send(Settings::default()).unwrap();
+        let now = ready.world.since_start();
+        ready.world.lose_connection();
+        after(10).await;
+        assert!(kicked.world.game.borrow().logins.is_empty());
+        assert_eq!(ready.world.game.borrow().logins, [now]);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_kick_that_starts_in_the_login_queue_still_delays_submission() {
+        static GATE: auth::LoginGate = auth::LoginGate::new();
+        let [first, queued] = connected_tabs(&GATE, [0, 0]).await;
+        first.world.lose_connection();
+        sleep(Duration::from_millis(100)).await;
+        queued.world.lose_connection();
+        sleep(Duration::from_millis(100)).await;
+        queued.world.game.borrow_mut().kicked_until = Some(Instant::now() + Duration::from_secs(4));
+        after(10).await;
+
+        let login = queued.world.game.borrow().logins[0];
+        assert!(login >= Duration::from_secs(6), "{login:?}");
+        assert_eq!(countdown_ends(&queued), [login]);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn overdue_logins_keep_their_order_and_spacing() {
+        static GATE: auth::LoginGate = auth::LoginGate::new();
+        let mut tabs = connected_tabs(&GATE, [0; 3]).await;
+        for tab in &tabs {
+            tab.world.lose_connection();
+        }
+        sleep(Duration::from_millis(100)).await;
+        tabs.sort_by_key(|tab| countdown_ends(tab)[0]);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        after(5).await;
+
+        let logins = tabs.map(|tab| tab.world.game.borrow().logins[0]);
+        assert!(
+            logins
+                .windows(2)
+                .all(|pair| pair[1] >= pair[0] + Duration::from_secs(1)),
+            "{logins:?}"
+        );
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
