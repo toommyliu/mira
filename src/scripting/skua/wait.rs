@@ -1,3 +1,4 @@
+use crate::bridge::paths;
 use std::{collections::HashMap, time::Duration};
 
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
@@ -197,7 +198,7 @@ fn playing(loader: &impl Loader) -> bool {
 }
 
 fn available(loader: &impl Loader, action: &str) -> bool {
-    let path = format!("world.lock.{action}");
+    let path = format!("{}{action}", paths::ACTION_LOCKS);
     let Some(lock) = read::<ActionLock>(bridge::flash::get_game_object(loader, &path)) else {
         return false;
     };
@@ -258,11 +259,7 @@ impl NameOrId {
                 && read::<Vec<Item>>(bridge::skua::house_item_stacks(loader, name))
                     .is_some_and(|items| items.into_iter().any(Item::held));
         }
-        let path = if house {
-            "world.myAvatar.houseitems"
-        } else {
-            "world.myAvatar.items"
-        };
+        let path = if house { paths::HOUSE } else { paths::BAG };
         self.items(loader, path).any(Item::held)
     }
 }
@@ -434,7 +431,7 @@ impl Condition {
                 }
                 let tree = read::<HashMap<i32, Quest>>(bridge::flash::get_game_object(
                     loader,
-                    "world.questTree",
+                    paths::QUESTS,
                 ))
                 .unwrap_or_default();
                 Ok(tree.len() > *initial
@@ -459,12 +456,10 @@ impl Condition {
                     return Ok(ready);
                 }
                 // Keep the wire decoder's rules for noncanonical mana values.
-                let mana: i32 = read::<serde_json::Value>(bridge::flash::get_game_object(
-                    loader,
-                    "world.myAvatar.objData.intMP",
-                ))
-                .and_then(|value| integer(value).ok())
-                .unwrap_or_default();
+                let mana: i32 =
+                    read::<serde_json::Value>(bridge::flash::get_game_object(loader, paths::MANA))
+                        .and_then(|value| integer(value).ok())
+                        .unwrap_or_default();
                 Ok(mana >= bridge::player::get_max_mp(loader)?)
             }
             _ if !playing(loader) => Ok(true),
@@ -484,12 +479,12 @@ impl Condition {
                 .eq_ignore_ascii_case(name)),
             Self::MapLoaded { .. } => bridge::skua::map_loaded(loader),
             Self::QuestLoad { quest_id } => {
-                let path = format!("world.questTree.{quest_id}");
+                let path = format!("{}.{quest_id}", paths::QUESTS);
                 Ok(read::<Quest>(bridge::flash::get_game_object(loader, &path))
                     .is_some_and(|q| q.id == *quest_id))
             }
             Self::ItemEquip { query } => Ok(query
-                .items(loader, "world.myAvatar.items")
+                .items(loader, paths::BAG)
                 .next()
                 .map_or(matches!(query, NameOrId::Name(_)), |item| item.equipped)),
             Self::Transfer {

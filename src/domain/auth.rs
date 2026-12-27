@@ -10,7 +10,7 @@ use tokio::{
 };
 
 use super::{Readiness, inventory, poll, same_name};
-use crate::bridge::{self, BridgeError, Loader, Value};
+use crate::bridge::{self, BridgeError, Loader, Value, paths};
 
 const POLL: Duration = Duration::from_millis(500);
 const KICK_DEFAULT: Duration = Duration::from_secs(60);
@@ -177,7 +177,7 @@ pub(crate) fn connection_dialog(loader: &impl Loader) -> Result<Option<String>, 
 }
 
 pub(crate) fn username(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
-    Ok(game_class_string(loader, "loginInfo.strUsername")?
+    Ok(game_class_string(loader, paths::USERNAME)?
         .map(|username| username.trim().to_owned())
         .filter(|username| !username.is_empty()))
 }
@@ -192,14 +192,14 @@ pub(crate) fn connected_username(loader: &impl Loader) -> Result<Option<String>,
 pub(crate) fn credentials(loader: &impl Loader) -> Result<Option<Credentials>, BridgeError> {
     let username = username(loader)?;
     let password =
-        game_class_string(loader, "loginInfo.strPassword")?.filter(|password| !password.is_empty());
+        game_class_string(loader, paths::PASSWORD)?.filter(|password| !password.is_empty());
     Ok(username
         .zip(password)
         .map(|(username, password)| Credentials { username, password }))
 }
 
 pub(crate) fn current_server(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
-    let json = bridge::flash::get_game_object(loader, "objServerInfo.sName")?;
+    let json = bridge::flash::get_game_object(loader, paths::SERVER_NAME)?;
     Ok(json_string(json).filter(|server| !server.is_empty()))
 }
 
@@ -208,7 +208,7 @@ pub(crate) fn in_game(loader: &impl Loader) -> Result<bool, BridgeError> {
 }
 
 pub(crate) fn server_selection_shown(loader: &impl Loader) -> Result<bool, BridgeError> {
-    Ok(!bridge::flash::is_null(loader, "mcLogin.sl.iList")?)
+    Ok(!bridge::flash::is_null(loader, paths::SERVER_LIST)?)
 }
 
 pub(crate) async fn login(
@@ -603,7 +603,7 @@ async fn wait_out_kick(loader: &impl Loader) -> Result<(), LoginError> {
         return Ok(());
     }
     let until = Instant::now() + KICK_LIMIT;
-    let remaining = json_number(bridge::flash::get_game_object(loader, "mcLogin.warning.n")?)
+    let remaining = json_number(bridge::flash::get_game_object(loader, paths::KICK_SECONDS)?)
         .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
         .map_or(KICK_DEFAULT, |seconds| {
             Duration::from_secs_f64(seconds.ceil())

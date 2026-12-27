@@ -3,11 +3,13 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 use super::{POLL, auth, house, packets, player, poll, ready, rooms::Rooms};
-use crate::bridge::{self, BridgeError, Event, Loader, Subscription};
+use crate::bridge::{
+    self, BridgeError, Event, Loader, Subscription,
+    paths::{IS_MY_HOUSE, RETURN_INFO},
+};
 
 const ATTEMPTS: u32 = 3;
 const ARRIVAL_TIMEOUT: Duration = Duration::from_secs(5);
-const RETURN_INFO: &str = "world.returnInfo";
 
 enum Spot {
     House { username: String },
@@ -65,7 +67,7 @@ fn has_house(loader: &impl Loader) -> Result<bool, BridgeError> {
 }
 
 fn in_own_house(loader: &impl Loader) -> Result<bool, BridgeError> {
-    Ok(bridge::flash::call_game_function0(loader, "world.isMyHouse")?.as_deref() == Some("true"))
+    Ok(bridge::flash::call_game_function0(loader, IS_MY_HOUSE)?.as_deref() == Some("true"))
 }
 
 async fn visit_house(
