@@ -555,3 +555,25 @@ fn replacement_and_removal_wait_for_an_append_to_the_same_file() {
         competing.join().unwrap();
     }
 }
+
+#[test]
+fn the_fat_fallback_checks_for_a_competing_creator_under_the_folder_lock() {
+    let folder = Folder::new();
+    let target = folder.data().join("log");
+    let staged = data_file::stage(&target, b"mine", 0o666).unwrap();
+    let winner = target.clone();
+    AFTER_LOCK.set(Some(Box::new(move || {
+        assert!(matches!(
+            File::open(winner.parent().unwrap()).unwrap().try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        fs::write(winner, "theirs").unwrap();
+    })));
+    assert!(!mutation::publish_locked(&target, staged).unwrap());
+    assert_eq!(folder.value(read("log")), "theirs");
+
+    let other = folder.data().join("new");
+    let staged = data_file::stage(&other, b"mine", 0o666).unwrap();
+    assert!(mutation::publish_locked(&other, staged).unwrap());
+    assert_eq!(folder.value(read("new")), "mine");
+}

@@ -10,16 +10,21 @@ use crate::data_file;
 
 const FINDER_METADATA: &str = ".DS_Store";
 
+fn lock(file: &File) -> io::Result<()> {
+    file.lock()?;
+    #[cfg(test)]
+    if let Some(pause) = super::tests::AFTER_LOCK.take() {
+        pause();
+    }
+    Ok(())
+}
+
 // Locking the open file also coordinates aliases and other Mira processes.
 // A rename while waiting may have detached it from the requested path.
 fn lock_current(file: &File, path: &Path) -> io::Result<Option<Metadata>> {
     let opened = file.metadata()?;
     if opened.is_file() {
-        file.lock()?;
-        #[cfg(test)]
-        if let Some(pause) = super::tests::AFTER_LOCK.take() {
-            pause();
-        }
+        lock(file)?;
     }
     match fs::metadata(path) {
         Ok(current) if (current.dev(), current.ino()) == (opened.dev(), opened.ino()) => {
@@ -47,24 +52,50 @@ fn write_new(target: &Path, text: &str) -> io::Result<bool> {
     match staged.persist_noclobber(target) {
         Ok(_) => Ok(true),
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        // FAT volumes have neither exclusive rename nor hard links. All Mira
-        // creators take this directory lock for just the name check and rename.
+        // Some network volumes support hard links but not exclusive renames.
         Err(error) if error.error.kind() == io::ErrorKind::Unsupported => {
-            let folder = File::open(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-            folder.lock()?;
-            match fs::symlink_metadata(target) {
-                Ok(_) => return Ok(false),
-                Err(error) if missing(&error) => {}
-                Err(error) => return Err(error),
+            match fs::hard_link(error.file.path(), target) {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                    publish_locked(target, error.file)
+                }
+                Err(e) => Err(e),
             }
-            error
-                .file
-                .persist(target)
-                .map(|_| true)
-                .map_err(|error| error.error)
         }
         Err(error) => Err(error.error),
     }
+}
+
+// Filesystems such as FAT have neither exclusive rename nor hard links.
+// Serialize only the final name check and publication, never the data transfer.
+pub(super) fn publish_locked(target: &Path, staged: tempfile::NamedTempFile) -> io::Result<bool> {
+    let mut folder = File::open(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    if let Err(error) = lock(&folder) {
+        if !matches!(
+            error.kind(),
+            io::ErrorKind::IsADirectory | io::ErrorKind::Unsupported
+        ) {
+            return Err(error);
+        }
+        // SMB may reject locks on directories. Coordinate local Mira processes
+        // by the mounted folder's identity without leaving files on the share.
+        let parent = folder.metadata()?;
+        let local =
+            std::env::temp_dir().join(format!("mira-create-{}-{}", parent.dev(), parent.ino()));
+        fs::create_dir_all(&local)?;
+        folder = File::open(local)?;
+        lock(&folder)?;
+    }
+    match fs::symlink_metadata(target) {
+        Ok(_) => return Ok(false),
+        Err(error) if missing(&error) => {}
+        Err(error) => return Err(error),
+    }
+    staged
+        .persist(target)
+        .map(|_| true)
+        .map_err(|error| error.error)
 }
 
 pub(super) fn write(root: &Path, path: &str, text: &str) -> Result<(), Failure> {
@@ -150,7 +181,13 @@ fn append_new(target: &Path, text: &str) -> io::Result<bool> {
         if destination.try_exists()? {
             return Ok(false);
         }
-        let link = fs::read_link(&destination)?;
+        let link = match fs::read_link(&destination) {
+            Ok(link) => link,
+            Err(error) if missing(&error) || error.kind() == io::ErrorKind::InvalidInput => {
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        };
         destination = destination.with_file_name(link);
         fs::metadata(destination.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     }
