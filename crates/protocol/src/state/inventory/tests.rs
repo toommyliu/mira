@@ -357,14 +357,20 @@ fn first_bank_snapshot_supplies_the_baseline_for_receipts_in_flight() {
 
 #[test]
 fn an_old_bank_request_cannot_finish_or_cancel_the_next_characters_load() {
-    let old = Inventory::default().begin_bank_load();
-    let mut inventory = Inventory::default();
-    let current = inventory.begin_bank_load();
-    inventory.finish_bank_load(old, &[json!({"ItemID":7,"iQty":5})]);
-    assert!(!inventory.bank_loaded());
-    inventory.cancel_bank_load(old);
-    inventory.finish_bank_load(current, &[]);
-    assert!(inventory.get(Bank).unwrap().is_empty());
+    let mut game = crate::state::GameState::default();
+    let old = game.inventory.begin_bank_load();
+    game.apply(
+        "loginResponse",
+        &json!(["loginResponse", "-1", "true", "27", "another"]),
+        std::time::Instant::now(),
+    );
+    let current = game.inventory.begin_bank_load();
+    game.inventory
+        .finish_bank_load(old, &[json!({"ItemID":7,"iQty":5})]);
+    assert!(!game.inventory.bank_loaded());
+    game.inventory.cancel_bank_load(old);
+    game.inventory.finish_bank_load(current, &[]);
+    assert!(game.inventory.get(Bank).unwrap().is_empty());
 }
 
 #[test]
@@ -614,4 +620,32 @@ fn a_plain_enhancement_replaces_the_proc_on_every_matching_stack() {
         assert_eq!(item.number("EnhID"), Some(10));
         assert_eq!(item.number("ProcID"), None);
     }
+}
+
+#[test]
+fn spending_the_last_scroll_clears_the_item_action() {
+    let mut game = crate::state::GameState::default();
+    let now = std::time::Instant::now();
+    game.apply(
+        "loadInventoryBig",
+        &json!({"items":[{
+            "ItemID":10, "CharItemID":110, "sName":"Scroll of Enrage",
+            "sType":"Item", "sLink":"scroll", "sMeta":"42", "iQty":2
+        },{
+            "ItemID":10, "CharItemID":111, "sName":"Scroll of Enrage",
+            "sType":"Item", "sLink":"scroll", "sMeta":"42", "iQty":1
+        }]}),
+        now,
+    );
+    game.sent("%xt%zm%geia%77%scroll%42%10%", now);
+    let used = json!({"CharItemID":110, "iQty":1});
+    game.apply("removeItem", &used, now);
+    assert_eq!(game.world.character.item, Some(ItemId(10)));
+    assert!(game.inventory.consumable_equipped());
+    game.apply("removeItem", &used, now);
+    assert_eq!(game.world.character.item, Some(ItemId(10)));
+    assert!(game.inventory.consumable_equipped());
+    game.apply("removeItem", &json!({"CharItemID":111,"iQty":1}), now);
+    assert_eq!(game.world.character.item, None);
+    assert!(!game.inventory.consumable_equipped());
 }

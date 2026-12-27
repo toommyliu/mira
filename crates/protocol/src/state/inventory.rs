@@ -884,7 +884,7 @@ impl Inventory {
         }
     }
 
-    pub fn remove_temp(&mut self, id: ItemId, quantity: i64) {
+    pub(super) fn remove_temp(&mut self, id: ItemId, quantity: i64) {
         if quantity > 0
             && let Some(pos) = self.stacks[Temp as usize].position(id, None)
         {
@@ -892,7 +892,7 @@ impl Inventory {
         }
     }
 
-    pub fn buy(&mut self, body: &Value, listing: Option<Value>) {
+    pub(super) fn buy(&mut self, body: &Value, listing: Option<Value>) {
         if !flag(body, "bitSuccess") || flag(body, "virtual") {
             return;
         }
