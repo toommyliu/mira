@@ -49,7 +49,16 @@ impl PlayerNetwork {
         network
     }
 
+    #[cfg(test)]
     pub(crate) fn open(&self, rt: tokio::runtime::Handle) -> Result<Net, NetError> {
+        self.open_player(rt, tokio::sync::watch::channel(()).0)
+    }
+
+    pub(crate) fn open_player(
+        &self,
+        rt: tokio::runtime::Handle,
+        finishing: tokio::sync::watch::Sender<()>,
+    ) -> Result<Net, NetError> {
         let http = self
             .http
             .get_or_try_init(|| http_client(reqwest::Client::builder()))?;
@@ -57,6 +66,7 @@ impl PlayerNetwork {
             #[cfg(test)]
             loopback: self.loopback,
             rt,
+            finishing,
             http: http.clone(),
             cookies: Default::default(),
             cache: cache::Cache::shared(),
@@ -82,6 +92,7 @@ pub(crate) struct Net {
     #[cfg(test)]
     loopback: Option<std::net::SocketAddr>,
     rt: tokio::runtime::Handle,
+    finishing: tokio::sync::watch::Sender<()>,
     http: reqwest::Client,
     cookies: Arc<reqwest::cookie::Jar>,
     cache: Option<Arc<cache::Cache>>,
@@ -161,7 +172,11 @@ impl Net {
     ) {
         #[cfg(test)]
         let loopback = self.loopback;
+        // Aborting a socket task is asynchronous. Keep the next player waiting
+        // until the stream itself has been dropped on the I/O runtime.
+        let finishing = self.finishing.clone();
         self.spawn(async move {
+            let _finishing = finishing;
             let Some(host) = GameHost::parse(&host) else {
                 tracing::warn!(%host, port, "socket host rejected");
                 deliver(SocketEvent::Failed).await;
@@ -257,6 +272,33 @@ impl Drop for Net {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_replacement_waits_for_the_old_socket_to_close() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let network = PlayerNetwork::offline(listener.local_addr().unwrap());
+        let (finishing, mut finished) = tokio::sync::watch::channel(());
+        let net = network
+            .open_player(tokio::runtime::Handle::current(), finishing)
+            .unwrap();
+        let (_send, outgoing) = async_channel::bounded(1);
+        let (opened, connected) = async_channel::bounded(1);
+        net.connect(
+            "one.aq.com".into(),
+            5588,
+            Duration::from_secs(5),
+            outgoing,
+            move |event| std::future::ready(opened.try_send(event).is_ok()),
+        );
+        assert_eq!(connected.recv().await.unwrap(), SocketEvent::Connected);
+        let (mut peer, _) = listener.accept().await.unwrap();
+
+        // Aborting a task only schedules cancellation on this single-thread runtime.
+        drop(net);
+        assert!(finished.has_changed().is_ok(), "the socket is still open");
+        assert!(finished.changed().await.is_err());
+        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+    }
 
     #[test]
     fn closing_one_tab_cancels_only_its_tasks_on_the_app_runtime() {

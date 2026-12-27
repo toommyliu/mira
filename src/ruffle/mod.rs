@@ -267,13 +267,12 @@ impl Runtime {
             .map(|storage| storage.writes.clone());
         let (finishing, finished) = tokio::sync::watch::channel(());
         let worker = crate::worker::Worker::spawn("mira-player", move || {
-            let _finishing = finishing;
             // Login must follow the previous socket closing, even after a rapid second switch.
             if let Some(mut previous) = launch.previous.take() {
                 let _ = futures::executor::block_on(previous.changed());
             }
             let _session = launch.span.clone().entered();
-            let result = run(launch, active, &rx, &worker_exit, outbox);
+            let result = run(launch, active, &rx, &worker_exit, outbox, finishing.clone());
             if let Err(error) = &result {
                 worker_exit.fail(error);
                 tracing::error!(%error, "player failed");
@@ -440,6 +439,7 @@ fn run(
     rx: &mpsc::Receiver<Msg>,
     exit: &PlayerExit,
     inbox: Inbox,
+    finishing: tokio::sync::watch::Sender<()>,
 ) -> anyhow::Result<Shutdown> {
     let PlayerLaunch {
         preferences,
@@ -481,7 +481,7 @@ fn run(
     };
     let runtime = network.io.handle()?;
     let _timers = runtime.enter();
-    let net = network.open(runtime.clone())?;
+    let net = network.open_player(runtime.clone(), finishing)?;
     let executor = Executor::new(inbox.clone());
     let shutdown = executor.cancel_on_drop(rx);
     let (bridge, regular) = match graphics {
