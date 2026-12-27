@@ -1689,7 +1689,8 @@ export default function* () {
         cx: &mut gpui::TestAppContext,
     ) {
         let folder = init_client(cx);
-        let (network, server) = crate::ruffle::lite_tests::switching_server();
+        // Busy is full on the first two lists. A spot opens on the third.
+        let (network, server) = crate::ruffle::lite_tests::switching_server(2);
         let mut hero = account("Hero");
         hero.password = "fixture".into();
         let id = hero.id();
@@ -1739,12 +1740,11 @@ export default function* () {
                 tab.can_choose_server(),
                 "a refused server leaves the roster open"
             );
-            tab.session
-                .inbox()
-                .post(Msg::ChooseServer(tab.servers[0].clone()));
+            tab.session.inbox().post(Msg::ChooseServer("Busy".into()));
         });
         until(cx, |cx| tab.read_with(cx, |tab, _| tab.online()));
         tab.update(cx, |tab, cx| {
+            assert!(matches!(tab.login_status(), Ok(Some(ConnectionStatus::Online {server: Some(name), ..})) if name == "Busy"));
             assert_eq!(tab.switch_character(cx), Some(&id));
             tab.session.stop();
         });
@@ -1768,7 +1768,7 @@ export default function* () {
     async fn switch_while_running(restart: bool, cx: &mut gpui::TestAppContext) {
         use crate::domain::auth::LastLogin;
         let (game, folder) = live_client(cx).await;
-        let (network, server) = crate::ruffle::lite_tests::switching_server();
+        let (network, server) = crate::ruffle::lite_tests::switching_server(0);
         cx.update(|cx| {
             crate::accounts::combat_profiles::init(folder.join("profiles"), cx);
             cx.global_mut::<TabRegistry>().use_test_network(network);

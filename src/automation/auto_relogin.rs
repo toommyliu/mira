@@ -204,7 +204,7 @@ pub(crate) async fn recover(
             sleep(queued).await;
         }
         progress(Recovery::Attempt { attempt, of });
-        let result = attempt_once(loader, credentials, desired_server, attempt < of).await;
+        let result = attempt_once(loader, credentials, desired_server).await;
         match result {
             Ok(outcome) => return Ok(outcome),
             Err(error) if error.retryable() && attempt < of => {
@@ -222,7 +222,6 @@ async fn attempt_once(
     loader: &impl Loader,
     credentials: &Credentials,
     desired_server: Option<&str>,
-    will_retry: bool,
 ) -> Result<LoginOutcome, AttemptError> {
     let reached = || -> Result<bool, BridgeError> {
         Ok(auth::matches_server(
@@ -237,43 +236,46 @@ async fn attempt_once(
         bridge::auth::logout(loader)?;
     }
     let listed = auth::server_selection_shown(loader)?;
-    let reuse_list = listed
+    let mut reuse_list = listed
         && auth::username(loader)?
             .is_some_and(|name| crate::domain::same_name(&name, &credentials.username));
     if listed && !reuse_list {
         bridge::auth::logout(loader)?;
     }
-    if !reuse_list && auth::login(loader, credentials).await? == LoginOutcome::InGame {
-        return if reached()? {
-            Ok(LoginOutcome::InGame)
-        } else {
-            bridge::auth::logout(loader)?;
-            Err(ConnectError::WrongServer.into())
+    loop {
+        if !reuse_list && auth::login(loader, credentials).await? == LoginOutcome::InGame {
+            return if reached()? {
+                Ok(LoginOutcome::InGame)
+            } else {
+                bridge::auth::logout(loader)?;
+                Err(ConnectError::WrongServer.into())
+            };
+        }
+        let Some(server) = desired_server else {
+            return Ok(LoginOutcome::ServerSelection);
         };
-    }
-    let Some(server) = desired_server else {
-        return Ok(LoginOutcome::ServerSelection);
-    };
-    match auth::connect(loader, server).await {
-        Ok(()) => Ok(LoginOutcome::InGame),
-        Err(
-            error @ (ConnectError::Refused {
+        let error = match auth::connect(loader, server).await {
+            Ok(()) => return Ok(LoginOutcome::InGame),
+            Err(error) => error,
+        };
+        match error {
+            ConnectError::Refused {
                 refusal: Refusal::Full | Refusal::Offline,
                 ..
+            } => {
+                // Lite checks population locally. Refresh a cached refusal once,
+                // then keep the fresh list open so another server can be chosen.
+                if loader.servers().is_none() {
+                    bridge::auth::logout(loader)?;
+                } else if reuse_list {
+                    reuse_list = false;
+                    continue;
+                }
             }
-            | ConnectError::PlayerUnready),
-        ) => {
-            // A retry needs fresh server counts. After the last local refusal,
-            // Lite can still use this login to choose another server.
-            if will_retry
-                || matches!(error, ConnectError::PlayerUnready)
-                || loader.servers().is_none()
-            {
-                bridge::auth::logout(loader)?;
-            }
-            Err(error.into())
+            ConnectError::PlayerUnready => bridge::auth::logout(loader)?,
+            _ => {}
         }
-        Err(error) => Err(error.into()),
+        return Err(error.into());
     }
 }
 
@@ -489,7 +491,7 @@ pub(crate) mod tests {
                 username: username.into(),
                 password: "pw".into(),
             };
-            let outcome = attempt_once(&loader, &credentials, Some("Twilly"), false)
+            let outcome = attempt_once(&loader, &credentials, Some("Twilly"))
                 .await
                 .unwrap();
             assert_eq!(outcome, LoginOutcome::InGame);

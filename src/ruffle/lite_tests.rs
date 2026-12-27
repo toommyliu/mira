@@ -14,12 +14,17 @@ use tokio::{
 
 struct Server(TcpListener);
 
-pub(crate) fn switching_server() -> (Arc<net::PlayerNetwork>, tokio::task::JoinHandle<()>) {
+pub(crate) fn switching_server(
+    full_rosters: usize,
+) -> (Arc<net::PlayerNetwork>, tokio::task::JoinHandle<()>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let network = Arc::new(net::PlayerNetwork::offline(listener.local_addr().unwrap()));
     let worker = network.io.handle().unwrap().spawn(async move {
         let server = Server(TcpListener::from_std(listener).unwrap());
+        for _ in 0..full_rosters {
+            server.login(1000).await;
+        }
         let mut socket = server.join().await;
         socket.0.read_to_end(&mut Vec::new()).await.unwrap();
     });
@@ -85,15 +90,19 @@ impl Server {
         stream.get_mut().write_all(&swf).await.unwrap();
     }
 
-    async fn join(&self) -> Socket {
+    async fn login(&self, busy_players: u32) {
         self.reply("login/now", json!({
             "login":{"bSuccess":1,"unm":"Hero","sToken":"grant","iAge":18,"iUpgDays":-1},
             "servers":[
                 {"sName":"Twilly","sIP":"one.aq.com","iPort":5588,"iCount":5,"iMax":1000,"bOnline":1},
                 {"sName":"Members","sIP":"two.aq.com","iPort":5588,"iCount":1,"iMax":1000,"bOnline":1,"bUpg":1},
-                {"sName":"Busy","sIP":"three.aq.com","iPort":5588,"iCount":1000,"iMax":1000,"bOnline":1}
+                {"sName":"Busy","sIP":"three.aq.com","iPort":5588,"iCount":busy_players,"iMax":1000,"bOnline":1}
             ]
         })).await;
+    }
+
+    async fn join(&self) -> Socket {
+        self.login(1).await;
         let mut socket = Socket(BufReader::new(self.0.accept().await.unwrap().0));
         assert_eq!(socket.read().await, encode::VERSION_CHECK);
         socket
