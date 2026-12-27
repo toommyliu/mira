@@ -1,18 +1,21 @@
 pub mod inventory;
+pub mod quests;
 pub mod world;
 
 use std::time::Instant;
 
 use serde_json::Value;
 
-use crate::{EntityId, ItemId};
+use crate::{EntityId, ItemId, ShopId, ShopItemId};
 use inventory::Inventory;
+use quests::Quests;
 use world::World;
 
 #[derive(Default)]
 pub struct GameState {
     pub world: World,
     pub inventory: Inventory,
+    pub quests: Quests,
 }
 
 fn id(value: &Value) -> Option<EntityId> {
@@ -27,6 +30,7 @@ impl GameState {
         matches!(cmd, "loginResponse" | "initUserDatas" | "buyItem")
             || inventory::observes(cmd)
             || world::observes(cmd)
+            || quests::observes(cmd)
     }
 
     pub fn apply(&mut self, cmd: &str, body: &Value, now: Instant) {
@@ -41,7 +45,8 @@ impl GameState {
             return;
         }
         if cmd == "buyItem" {
-            self.inventory.buy(body, None);
+            let listing = self.quests.settle_purchase(body, &mut self.world.character);
+            self.inventory.buy(body, listing);
             return;
         }
         self.world.apply(cmd, body, now);
@@ -53,6 +58,7 @@ impl GameState {
                 .and_then(|rows| rows.iter().find(|row| mine(row)))
             {
                 self.inventory.apply("initUserData", row);
+                self.quests.apply("initUserData", row);
             }
             return;
         }
@@ -77,6 +83,7 @@ impl GameState {
         {
             self.world.character.set_consumable(None, now);
         }
+        self.quests.apply(cmd, body);
     }
 
     pub fn sent(&mut self, text: &str, now: Instant) {
@@ -88,6 +95,13 @@ impl GameState {
             return;
         };
         match command {
+            "cmd" if fields.next() == Some("uopref") => {
+                if let (Some(key), Some(value)) =
+                    (fields.next(), fields.next().and_then(|s| s.parse().ok()))
+                {
+                    self.quests.set_preference(key, value);
+                }
+            }
             "moveToCell" => {
                 if let (Some(cell), Some(pad)) = (fields.next(), fields.next()) {
                     self.world.move_to_cell(cell, pad);
@@ -99,6 +113,13 @@ impl GameState {
                     fields.next().and_then(|y| y.parse().ok()),
                 ) {
                     self.world.walk(x, y);
+                }
+            }
+            "buyItem" => {
+                let mut next_id = || fields.next()?.parse().ok();
+                if let (Some(item), Some(shop), Some(listing)) = (next_id(), next_id(), next_id()) {
+                    self.quests
+                        .start_purchase(ItemId(item), ShopId(shop), ShopItemId(listing));
                 }
             }
             "geia" => {

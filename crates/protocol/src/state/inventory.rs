@@ -1,4 +1,5 @@
 mod space;
+pub(super) use space::Materials;
 mod stacks;
 #[cfg(test)]
 mod tests;
