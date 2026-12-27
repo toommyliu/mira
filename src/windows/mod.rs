@@ -163,6 +163,7 @@ pub struct PlayerView {
     hovered: bool,
     mouse: input::Mouse,
     cursor: MouseCursor,
+    text_field_focused: bool,
     marked: Option<Range<usize>>,
     modifiers: gpui::Modifiers,
     automation: Automation,
@@ -296,6 +297,7 @@ impl PlayerView {
                 hovered: false,
                 mouse: input::Mouse::default(),
                 cursor: MouseCursor::Arrow,
+                text_field_focused: false,
                 marked: None,
                 modifiers: Default::default(),
                 automation,
@@ -473,6 +475,10 @@ impl PlayerView {
                             this.cursor = cursor;
                             cx.notify();
                         }),
+                        Output::TextFieldFocused(focused) => this.update(cx, |this, cx| {
+                            this.text_field_focused = focused;
+                            cx.notify();
+                        }),
                         Output::FullScreen(full) => {
                             let Ok(window) = this.read_with(cx, |this, _| this.window) else {
                                 break;
@@ -572,6 +578,7 @@ impl PlayerView {
         self.display = Display::default();
         self.stats = None;
         self.cursor = MouseCursor::Arrow;
+        self.text_field_focused = false;
         cx.emit(TabRequest::CancelLogin);
         if self.closing() {
             cx.emit(TabRequest::Close);
@@ -624,6 +631,7 @@ impl PlayerView {
             hovered: false,
             mouse: input::Mouse::default(),
             cursor: MouseCursor::Arrow,
+            text_field_focused: false,
             marked: None,
             modifiers: Default::default(),
             automation: Automation::default(),
@@ -805,7 +813,10 @@ impl PlayerView {
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(key) = input::key(&event.keystroke) {
-            if Edit::of(key).is_some() {
+            // AppKit can still run a menu equivalent after GPUI skips a binding.
+            if Edit::of(key).is_some()
+                || self.text_field_focused && shortcuts::blocks_menu_key(&event.keystroke, cx)
+            {
                 cx.stop_propagation();
             }
             self.session.send(ViewEvent::KeyDown(key));
@@ -1122,6 +1133,9 @@ impl Render for PlayerView {
                     .child(format!("Couldn't start AQW: {error}"))
             })
             .track_focus(&self.focus)
+            .when(self.text_field_focused, |game| {
+                game.key_context(shortcuts::GAME_TEXT)
+            })
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(|this, _: &text_field::Copy, _, _| this.edit(Edit::Copy)))
             .on_action(cx.listener(|this, _: &text_field::Cut, _, _| this.edit(Edit::Cut)))

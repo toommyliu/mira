@@ -84,7 +84,6 @@ package mira.generated
       external.externalize("flash.hideConnMc", Main.hideConnMc);
       external.externalize("flash.isConnMcBackButtonVisible", Main.isConnMcBackButtonVisible);
       external.externalize("flash.isNull", Main.isNull);
-      external.externalize("flash.isTextFieldFocused", Main.isTextFieldFocused);
       external.externalize("flash.selectArrayObjects", Main.selectArrayObjects);
       external.externalize("flash.sendClientPacket", Main.sendClientPacket);
       external.externalize("flash.setArrayObject", Main.setArrayObject);
