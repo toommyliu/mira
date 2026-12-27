@@ -1,7 +1,12 @@
+use std::time::Duration;
+
 use serde::Deserialize;
 
 use super::{Format, Packet};
 use crate::fields;
+
+/// How long scripts wait for a reply to an inventory action, including a purchase.
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
 pub struct AddItemsPacket {

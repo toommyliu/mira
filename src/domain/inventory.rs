@@ -1,9 +1,10 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 
 pub(crate) use mira_protocol::model::inventory::{BoostItem, Item, ItemCount, TempItem};
 use mira_protocol::model::inventory::{
     DamageTarget, Enhancement, GearBoost, GearEffect, ItemPool, boost_kind,
 };
+use mira_protocol::packet::inventory::REPLY_TIMEOUT;
 pub(crate) use mira_protocol::packet::inventory::{
     AddItemsPacket, AddedItem, EquipItemPacket, SeiaPacket, TurnInPacket, UnequipItemPacket,
     WearItemPacket,
@@ -21,8 +22,6 @@ use crate::bridge::{
     self, BridgeError, Event, GameAction, Loader, Packet, Packets, Subscription, Value,
     packets::wire,
 };
-
-const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
