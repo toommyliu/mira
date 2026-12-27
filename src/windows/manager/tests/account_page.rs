@@ -822,7 +822,10 @@ fn skip_and_clear_ask_first_and_refuse_when_the_queue_changed_since(cx: &mut gpu
 
 #[gpui::test]
 fn missing_inputs_keep_the_queue_playing_or_paused(cx: &mut gpui::TestAppContext) {
-    use crate::{automation::sign_in::ConnectionStatus, domain::player::Identity};
+    use crate::{
+        automation::sign_in::ConnectionStatus, domain::player::Identity, scripting::Outcome,
+        tabs::queue::QueueState,
+    };
 
     cx.executor().allow_parking();
     let (manager, cx, dir) = open_page("account-input-queue", cx);
@@ -885,6 +888,41 @@ fn missing_inputs_keep_the_queue_playing_or_paused(cx: &mut gpui::TestAppContext
             assert_eq!(tab.script.status().waiting, usize::from(!playing));
         });
     }
+    let first = tab.update(cx, |tab, cx| {
+        tab.edit_queue(cx, |queue| {
+            queue.clear();
+            let first = queue.add(hunt.clone(), Default::default());
+            queue.set_values(first, None);
+            queue.add(next.clone(), Default::default());
+            queue.play();
+        });
+        tab.script.entries()[0].id
+    });
+    wait_for("Run with these inputs", cx);
+    assert!(tab_to("Kills", cx));
+    cx.simulate_input("7");
+    press("Run with these inputs", cx);
+    until(|| {
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, _| !tab.script.status().playing)
+    });
+    tab.read_with(cx, |tab, _| {
+        let rows = tab.script.entries();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, first);
+        assert_eq!(rows[0].script, hunt);
+        assert_eq!(rows[0].values.as_deref(), Some(&kills(7)));
+        assert_eq!(rows[1].script, next);
+        for row in rows {
+            assert!(matches!(
+                row.state,
+                QueueState::Ended {
+                    outcome: Outcome::Completed,
+                    ..
+                }
+            ));
+        }
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 

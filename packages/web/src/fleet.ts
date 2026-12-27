@@ -5,6 +5,7 @@ import type {
   DialogId,
   DialogRequest,
   Fleet,
+  JobId,
   Row,
   ScriptId,
   Setup,
@@ -114,7 +115,7 @@ export type Repair = "launch" | "login" | "restart";
 
 export type Fix =
   | { kind: "reply"; tabId: TabId; dialogId: DialogId; request: DialogRequest }
-  | { kind: "inputs"; scriptId: ScriptId }
+  | { kind: "inputs"; scriptId: ScriptId; jobId: JobId | undefined }
   | { kind: "server" }
   | { kind: "repair"; action: Repair }
   | { kind: "retry"; scriptId: ScriptId }
@@ -144,7 +145,7 @@ export function fixOf(row: Row): Fix {
         : { kind: "reply", tabId: row.tabId, dialogId: blocker.dialogId, request: blocker.request };
     case "missingInput":
       return scriptId !== null && (can(row, "run") || can(row, "replace"))
-        ? { kind: "inputs", scriptId }
+        ? { kind: "inputs", scriptId, jobId: blocker.jobId }
         : none;
     case "chooseServer":
       return can(row, "select_server") ? { kind: "server" } : none;

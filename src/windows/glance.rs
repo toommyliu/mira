@@ -11,7 +11,7 @@ use crate::{
     automation::auto_relogin::Relogin,
     tabs::{
         jobs::{ScriptPhase, ScriptSummary, ScriptTime},
-        presence::{Login, NOT_LOGGED_IN, Presence, ScriptFact, Standing, Summary, Waits},
+        presence::{Login, NOT_LOGGED_IN, Presence, Standing, Summary, Waits},
     },
 };
 
@@ -60,7 +60,7 @@ impl Glance {
                 Self {
                     script: fact.map(|script| script.name.clone()),
                     path: fact.map(|script| home_relative(&script.shown.entry)),
-                    behind: behind(waiting, fact),
+                    behind: behind(waiting, wait.queued().is_some()),
                     playing,
                     server: presence
                         .live()
@@ -134,7 +134,7 @@ impl Glance {
             script: script.map(|s| s.name.clone()),
             path: script.map(|s| home_relative(&s.shown.entry)),
             detail,
-            behind: behind(summary.script.waiting, script),
+            behind: behind(summary.script.waiting, summary.script.queued.is_some()),
             playing: summary.script.playing,
             server: summary
                 .place
@@ -192,9 +192,8 @@ fn joined(parts: [Option<SharedString>; 3]) -> Option<SharedString> {
     Some(parts.fold(first, |line, part| format!("{line} · {part}").into()))
 }
 
-fn behind(waiting: usize, script: Option<ScriptFact<'_>>) -> usize {
-    let named = script.is_some_and(|script| script.shown.phase == ScriptPhase::Queued);
-    waiting.saturating_sub(usize::from(named))
+fn behind(waiting: usize, showing_first: bool) -> usize {
+    waiting.saturating_sub(usize::from(showing_first))
 }
 
 pub(super) fn ended(last: &ScriptSummary, now: Instant) -> String {

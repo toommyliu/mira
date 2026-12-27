@@ -521,6 +521,8 @@ enum Blocker<'a> {
     },
     MissingInput {
         label: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        job_id: Option<QueuedJobId>,
     },
     ChooseServer {
         label: &'static str,
@@ -873,6 +875,7 @@ fn blocker<'a>(presence: &Presence, tab: Option<&'a TabSummary>) -> Option<Block
             | Login::LoggedOut => match summary.leading_script().map(|script| &script.phase) {
                 Some(ScriptPhase::NeedsInput) => Blocker::MissingInput {
                     label: "Missing input",
+                    job_id: summary.script.queued,
                 },
                 Some(ScriptPhase::Failed(_)) => Blocker::ScriptError {
                     label: "Script error",

@@ -809,13 +809,13 @@ impl ScriptsWindow {
             .is_none_or(|view| view.read(cx).script.status().can_run)
     }
 
-    fn run_status(&self, next: Option<QueuedJobId>, cx: &App) -> Option<(u64, RunStatus)> {
+    fn run_status(&self, cx: &App) -> Option<(u64, RunStatus)> {
         let tab = self.view()?;
         let view = tab.read(cx);
         let status = status_of(view, cx)?;
         let shown = view.script.status().shown.as_ref()?;
         // The queue may advance to a different job with the same name or path.
-        let queued = next.filter(|_| shown.phase == ScriptPhase::Queued);
+        let queued = view.script.status().queued;
         let id =
             self.picks
                 .hasher()
@@ -3036,7 +3036,7 @@ impl Render for ScriptsWindow {
         let finished = queue.len() > unfinished;
         let underway = queue.iter().any(QueuedJob::underway);
         let tab_id = self.shown.as_ref().map_or(0, |shown| shown.id.as_u64());
-        let status = self.run_status(waiting.map(|entry| entry.id), cx);
+        let status = self.run_status(cx);
         let private = matches!(
             self.options(cx).map(|options| options.rooms),
             Some(Rooms::Private { .. })

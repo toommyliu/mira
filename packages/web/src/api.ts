@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 5;
+export const API = 6;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -126,8 +126,12 @@ const Blocker = Schema.Union([
     request: DialogRequest,
   }),
   Schema.Struct({
+    kind: Schema.Literal("missingInput"),
+    label: Schema.String,
+    jobId: Schema.optionalKey(JobId),
+  }),
+  Schema.Struct({
     kind: Schema.Literals([
-      "missingInput",
       "chooseServer",
       "loginFailed",
       "disconnected",

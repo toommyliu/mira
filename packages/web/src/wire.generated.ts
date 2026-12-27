@@ -1,4 +1,4 @@
-export type API = 5;
+export type API = 6;
 export type Values = Readonly<Record<string, unknown>>;
 export type AccountId = string;
 export type SetupId = string;
@@ -89,9 +89,9 @@ export type Blocker =
       readonly dialogId: DialogId;
       readonly request: Request;
     })
+  | ({ readonly kind: "missingInput" } & { readonly label: string; readonly jobId?: QueuedJobId })
   | ({
       readonly kind:
-        | "missingInput"
         | "chooseServer"
         | "loginFailed"
         | "disconnected"
@@ -321,6 +321,13 @@ export type Action =
         | "clear_queue";
     } & { readonly tabId: number; readonly revision: number })
   | ({ readonly type: "run" | "replace" | "enqueue" } & Script)
+  | ({ readonly type: "answer_inputs" } & {
+      readonly tabId: number;
+      readonly revision: number;
+      readonly jobId: QueuedJobId;
+      readonly scriptId: string;
+      readonly values: Values;
+    })
   | ({ readonly type: "reply_dialog" } & {
       readonly tabId: number;
       readonly dialogId: DialogId;

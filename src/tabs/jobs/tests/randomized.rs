@@ -1098,8 +1098,7 @@ impl World {
             self.fail(format!("a list entry started after {why}"));
         }
 
-        let queued = matches!(&status.shown, Some(shown) if shown.phase == ScriptPhase::Queued);
-        let (can_stop, next) = (status.can_stop, queued);
+        let can_stop = status.can_stop;
         let mut stopped = self.jobs.clone();
         let effects = stopped.handle(JobEvent::Stop, &self.tab);
         let waits = |jobs: &Jobs<u32>| jobs.queue.playing && !jobs.queue.waiting.is_empty();
@@ -1183,6 +1182,7 @@ impl World {
             (Some(JobState::Ended(_)), Some((_, Some(last))))
                 if matches!(last.outcome, Outcome::Failed { .. } | Outcome::Killed(_))
         );
+        let queued = waits(&self.jobs) && !self.jobs.busy();
         let retries = restarts && failed && !queued;
         if status.can_retry != retries {
             let can_retry = status.can_retry;
@@ -1192,15 +1192,15 @@ impl World {
                 failed && !queued
             ));
         }
-        let waits = matches!(
-            status.shown.as_ref().map(|shown| &shown.phase),
-            Some(ScriptPhase::NeedsInput)
-        );
-        if status.asks != waits {
-            self.fail("the status and the phase differ on whether the script asks");
-        }
-        if next && self.jobs.busy() {
-            self.fail("the tab shows the next in its list over the job it holds");
+        if queued {
+            let next = &self.jobs.queue.waiting[0];
+            let phase = match self.inputs.get(&next.id) {
+                Some(_) => ScriptPhase::Queued,
+                None => ScriptPhase::NeedsInput,
+            };
+            if status.shown.as_ref().map(|s| (&s.entry, &s.phase)) != Some((&next.script, &phase)) {
+                self.fail("the tab does not show the next script and whether it needs inputs");
+            }
         }
 
         if let (Some(who), Some(id)) = (self.who().cloned(), self.started_job()) {
