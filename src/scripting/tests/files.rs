@@ -288,6 +288,31 @@ export default function* () {
 }
 
 #[test]
+fn undefined_record_values_cannot_erase_a_saved_entry() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import * as Fs from "mira/fs";
+import * as S from "mira/schema";
+
+export default function* () {
+  const counts = Fs.json("counts.json", S.record(S.number()));
+  yield* counts.write({ gold: 5 });
+  try {
+    yield* counts.update(s => ({ ...s, gold: s.silver }));
+  } catch (error) {
+    if (!(error instanceof Fs.FileError)) throw error;
+    console.log(error.reason);
+  }
+  console.log((yield* counts.read()).gold);
+}
+"#,
+    )]);
+    let finished = run_files(&folder);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["invalidShape", "5"]);
+}
+
+#[test]
 fn carrying_an_absent_optional_field_keeps_it_absent() {
     let folder = Folder::new(&[(
         "main.ts",
@@ -354,8 +379,10 @@ export default function* () {
   const schema = S.array(S.object({
     id: S.number(), name: S.string(), count: S.number(), last: S.string().optional(),
   }));
-  const rows = Array.from({ length: 80000 }, (_, id) => ({ id, name: "log entry " + id, count: 1 }));
-  rows[0] = Object.freeze({ ...rows[0], last: undefined });
+  const rows = Array.from({ length: 80000 }, (_, id) => ({
+    id, name: "log entry " + id, count: 1, last: undefined,
+  }));
+  Object.freeze(rows[0]);
   Object.freeze(rows);
   yield* Fs.json("rows.json", schema).write(rows);
   console.log(yield* Fs.json("copy.json", schema).create(rows));

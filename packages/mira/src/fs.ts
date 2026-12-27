@@ -163,8 +163,7 @@ export function readJson(
 export const write = (path: string, text: string): Effect.Effect<void, FileError> =>
   run(path, fs("write", { path, text })).pipe(Effect.asVoid);
 
-// Treat undefined object fields as absent before validating. Copy only the
-// branches that change, so an optional field doesn't duplicate a large save.
+// Copy only branches with omitted fields so one optional field doesn't duplicate a large save.
 function omitUndefined(input: unknown): unknown {
   if (input === null || typeof input !== "object") return input;
   if (Array.isArray(input)) {
@@ -304,7 +303,13 @@ export function json<A>(path: string, schema: FileSchema<A>, fallback?: A): Json
       try: () => omitUndefined(input),
       catch: (cause) => invalidJson(path, cause),
     }).pipe(
-      Effect.flatMap(check),
+      // Check supplied entries before accepting an omission. Defer the second
+      // decode so a large save doesn't keep both validation results alive.
+      Effect.flatMap((value) =>
+        Object.is(value, input)
+          ? check(value)
+          : check(input).pipe(Effect.andThen(Effect.suspend(() => check(value)))),
+      ),
       Effect.flatMap((value) => encodeJson(path, value, true)),
     );
   const parse = (text: string) => decodeJson(path, text).pipe(Effect.flatMap(check));
