@@ -4,7 +4,7 @@ use std::{env, fs, path::PathBuf, process::Command};
 mod upstream;
 
 // Compile the same pinned GPUI sources as the platform crates, with the
-// accessibility changes applied only to a private copy in Cargo's build dir.
+// patches applied only to a private copy in Cargo's build dir.
 fn main() {
     let src = upstream::package_dir("gpui_util")
         .parent()
@@ -39,4 +39,5 @@ fn main() {
         .join("\n");
     fs::write(out.join("gpui.rs"), root).unwrap();
     upstream::apply_patch(&out, "accessibility.patch");
+    upstream::apply_patch(&out, "group-active.patch");
 }
