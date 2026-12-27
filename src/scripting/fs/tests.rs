@@ -621,3 +621,148 @@ fn processes_with_different_temp_folders_share_the_creation_lock() {
         .unwrap();
     assert!(child.success());
 }
+
+#[test]
+fn concurrent_processes_keep_every_committed_increment() {
+    use std::{env, process::Command};
+
+    const CHILD_ROOT: &str = "MIRA_INCREMENT_TEST_ROOT";
+    const INCREMENTS: usize = 100;
+    if let Some(root) = env::var_os(CHILD_ROOT) {
+        let root = Path::new(&root);
+        for _ in 0..INCREMENTS {
+            let committed = (0..=INCREMENTS).any(|_| {
+                let snapshot = super::read::snapshot(root, "count").unwrap().unwrap();
+                let count: usize = snapshot.text.parse().unwrap();
+                let version = snapshot.version;
+                let next = (count + 1).to_string();
+                mutation::commit(root, "count", &next, Some(&version)).unwrap()
+            });
+            assert!(committed);
+        }
+        return;
+    }
+
+    let folder = Folder::new();
+    folder.value(write("count", "0"));
+    let start = || {
+        Command::new(env::current_exe().unwrap())
+            .args(["--exact", thread::current().name().unwrap()])
+            .env(CHILD_ROOT, folder.data())
+            .spawn()
+            .unwrap()
+    };
+    let mut first = start();
+    let mut second = start();
+    let statuses = [first.wait().unwrap(), second.wait().unwrap()];
+    assert!(statuses.iter().all(std::process::ExitStatus::success));
+    assert_eq!(folder.value(read("count")), (2 * INCREMENTS).to_string());
+}
+
+#[test]
+fn only_one_writer_can_commit_the_same_snapshot() {
+    let folder = Folder::new();
+    let path = "farm/save.json";
+    fs::create_dir_all(folder.data().join("farm")).unwrap();
+    std::os::unix::fs::symlink(folder.data().join("farm"), folder.data().join("alias")).unwrap();
+    for _ in 0..3 {
+        let snapshot = folder.value(Request::Snapshot { path: path.into() });
+        let version = snapshot["version"].as_str();
+        let ready = std::sync::Barrier::new(4);
+        let winners = thread::scope(|scope| {
+            let writers: Vec<_> = (0..4)
+                .map(|i| {
+                    let path = if i % 2 == 0 { path } else { "alias/save.json" }.to_owned();
+                    let text = i.to_string();
+                    let request = match version {
+                        None => Request::Create { path, text },
+                        Some(version) => Request::Commit {
+                            path,
+                            text,
+                            version: Some(version.into()),
+                        },
+                    };
+                    let ready = &ready;
+                    let folder = &folder;
+                    scope.spawn(move || {
+                        ready.wait();
+                        (folder.value(request) == true).then(|| i.to_string())
+                    })
+                })
+                .collect();
+            writers
+                .into_iter()
+                .filter_map(|w| w.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(winners.len(), 1);
+        assert_eq!(folder.value(read(path)), winners[0]);
+    }
+}
+
+#[test]
+fn a_stale_update_cannot_undo_an_append_or_recreate_a_removed_file() {
+    let folder = Folder::new();
+    let path = "save.json";
+    let update = || {
+        let snapshot = folder.value(Request::Snapshot { path: path.into() });
+        Request::Commit {
+            path: path.into(),
+            text: "2".into(),
+            version: Some(snapshot["version"].as_str().unwrap().into()),
+        }
+    };
+    folder.value(write(path, "1"));
+    let stale = update();
+    fs::hard_link(folder.data().join(path), folder.data().join("linked")).unwrap();
+    folder.value(append("linked", "0"));
+    assert_eq!(folder.value(stale), false);
+    assert_eq!(folder.value(read(path)), "10");
+    let stale = update();
+    folder.value(remove(path));
+    assert_eq!(folder.value(stale), false);
+    assert_eq!(folder.value(read(path)), Value::Null);
+}
+
+#[test]
+fn chunks_reach_past_the_whole_file_limit_and_reject_partial_characters() {
+    let folder = Folder::new();
+    folder.value(write("log", &"a".repeat(MAX_BYTES)));
+    folder.value(append("log", "🌍"));
+    assert_eq!(folder.reason(read("log")), "tooLarge");
+    let chunk = |offset| Request::ReadChunk {
+        path: "log".into(),
+        offset,
+        max_bytes: 4,
+    };
+    let end = MAX_BYTES as u64;
+    assert_eq!(
+        folder.value(chunk(end - 1)),
+        json!({"text":"a","nextOffset":end,"eof":false})
+    );
+    assert_eq!(
+        folder.value(chunk(end)),
+        json!({"text":"🌍","nextOffset":end+4,"eof":true})
+    );
+    assert_eq!(folder.reason(chunk(end + 1)), "invalidUtf8");
+}
+
+#[test]
+fn exclusive_creation_never_falls_back_to_a_replacing_rename() {
+    let folder = Folder::new();
+    for request in [
+        Request::Create {
+            path: "save".into(),
+            text: "new".into(),
+        },
+        Request::Commit {
+            path: "save".into(),
+            text: "new".into(),
+            version: None,
+        },
+    ] {
+        NO_EXCLUSIVE_RENAME.set(Some(Box::new(|| {})));
+        assert_eq!(folder.reason(request), "io");
+        assert_eq!(folder.value(read("save")), Value::Null);
+    }
+}

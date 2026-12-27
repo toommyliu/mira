@@ -5,7 +5,7 @@ export const parseJson = (text: string): unknown =>
 
 type JsonObject = Record<string, Json>;
 
-const { isRawJSON } = JSON as {
+export const { isRawJSON } = JSON as {
   isRawJSON?: (value: unknown) => value is { readonly rawJSON: string };
 };
 
