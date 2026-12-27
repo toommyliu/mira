@@ -74,13 +74,24 @@ fn write_new(target: &Path, text: &str) -> io::Result<bool> {
     }
 }
 
-// FAT and some shares lack exclusive rename. Directory locks on a share can
-// silently do nothing, so coordinate local Mira processes by folder identity.
+// Some shares ignore directory locks and each process can have a different
+// TMPDIR. Use the same local directory for every alias of this mounted folder.
+pub(super) fn creation_lock(parent: &Path) -> io::Result<File> {
+    let parent = fs::metadata(parent)?;
+    let local = format!("/private/tmp/mira-create-{}-{}", parent.dev(), parent.ino());
+    if let Err(error) = fs::create_dir(&local)
+        && error.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(error);
+    }
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(local)
+}
+
 fn publish_locked(target: &Path, staged: tempfile::NamedTempFile) -> io::Result<bool> {
-    let parent = fs::metadata(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-    let local = std::env::temp_dir().join(format!("mira-create-{}-{}", parent.dev(), parent.ino()));
-    fs::create_dir_all(&local)?;
-    let folder = File::open(local)?;
+    let folder = creation_lock(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     lock(&folder)?;
     match fs::symlink_metadata(target) {
         Ok(_) => return Ok(false),

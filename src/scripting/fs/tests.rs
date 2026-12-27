@@ -595,3 +595,27 @@ fn a_losing_creator_retries_under_the_append_lock_without_exclusive_rename() {
         assert_eq!(folder.value(read("save")), expected);
     }
 }
+
+#[test]
+fn processes_with_different_temp_folders_share_the_creation_lock() {
+    use std::{env, process::Command};
+
+    const PARENT: &str = "MIRA_CREATION_TEST_FOLDER";
+    if let Some(parent) = env::var_os(PARENT) {
+        let file = mutation::creation_lock(Path::new(&parent)).unwrap();
+        assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        return;
+    }
+
+    let folder = tempfile::tempdir().unwrap();
+    let parent = folder.path();
+    let lock = mutation::creation_lock(parent).unwrap();
+    lock.lock().unwrap();
+    let child = Command::new(env::current_exe().unwrap())
+        .args(["--exact", thread::current().name().unwrap()])
+        .env(PARENT, parent)
+        .env("TMPDIR", parent)
+        .status()
+        .unwrap();
+    assert!(child.success());
+}
