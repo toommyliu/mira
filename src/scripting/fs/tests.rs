@@ -401,6 +401,12 @@ fn a_link_placed_in_the_data_folder_is_followed() {
     assert_eq!(folder.reason(write("gone.json", "x")), "io");
     assert!(folder.data().join("gone.json").is_symlink());
     assert!(!outside.join("gone.json").exists());
+    folder.value(append("gone.json", "first"));
+    assert!(folder.data().join("gone.json").is_symlink());
+    assert_eq!(
+        fs::read_to_string(outside.join("gone.json")).unwrap(),
+        "first"
+    );
 
     folder.value(remove("save.json"));
     assert_eq!(folder.value(read("save.json")), Value::Null);
@@ -510,4 +516,42 @@ fn a_stalled_append_does_not_hold_up_a_neighbor() {
     })));
     folder.value(append("log", "b"));
     assert_eq!(folder.value(read("save")), "new");
+}
+
+#[test]
+fn replacement_and_removal_wait_for_an_append_to_the_same_file() {
+    for other in [write("save", "new"), remove("save")] {
+        let folder = Folder::new();
+        folder.value(write("save", "old"));
+        let root = folder.data();
+        let (locked, ready) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let append = thread::spawn(move || {
+            AFTER_LOCK.set(Some(Box::new(move || {
+                locked.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            })));
+            serve_now(&root, append("save", "!"))
+        });
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (entered, started) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let root = folder.data();
+        let competing = thread::spawn(move || {
+            entered.send(()).unwrap();
+            finished.send(serve_now(&root, other)).unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            done.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        release.send(()).unwrap();
+        assert_eq!(append.join().unwrap()["ok"], true);
+        assert_eq!(
+            done.recv_timeout(Duration::from_secs(2)).unwrap()["ok"],
+            true
+        );
+        competing.join().unwrap();
+    }
 }

@@ -47,13 +47,22 @@ fn write_new(target: &Path, text: &str) -> io::Result<bool> {
     match staged.persist_noclobber(target) {
         Ok(_) => Ok(true),
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        // FAT volumes don't support exclusive renames or hard links. An
-        // unconditional write can still publish the staged file by renaming it.
-        Err(error) if error.error.kind() == io::ErrorKind::Unsupported => error
-            .file
-            .persist(target)
-            .map(|_| true)
-            .map_err(|error| error.error),
+        // FAT volumes have neither exclusive rename nor hard links. All Mira
+        // creators take this directory lock for just the name check and rename.
+        Err(error) if error.error.kind() == io::ErrorKind::Unsupported => {
+            let folder = File::open(target.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+            folder.lock()?;
+            match fs::symlink_metadata(target) {
+                Ok(_) => return Ok(false),
+                Err(error) if missing(&error) => {}
+                Err(error) => return Err(error),
+            }
+            error
+                .file
+                .persist(target)
+                .map(|_| true)
+                .map_err(|error| error.error)
+        }
         Err(error) => Err(error.error),
     }
 }
@@ -117,18 +126,35 @@ pub(super) fn append(root: &Path, path: &str, text: &str) -> Result<(), Failure>
     let target = locate(root, "append to", path)?;
     let failed = |error: io::Error| Failure::io("append to", path, &error);
     loop {
-        if let Some(folder) = target.parent() {
-            fs::create_dir_all(folder).map_err(failed)?;
-        }
-        let mut file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&target)
-            .map_err(failed)?;
+        let mut file = match OpenOptions::new().append(true).open(&target) {
+            Ok(file) => file,
+            Err(error) if missing(&error) => {
+                if append_new(&target, text).map_err(failed)? {
+                    return Ok(());
+                }
+                continue;
+            }
+            Err(error) => return Err(failed(error)),
+        };
         if lock_current(&file, &target).map_err(failed)?.is_some() {
             return file.write_all(text.as_bytes()).map_err(failed);
         }
     }
+}
+
+// Publish the first append just like a new write. Unlike write, append follows
+// a dangling final link, but does not create missing folders beyond that link.
+fn append_new(target: &Path, text: &str) -> io::Result<bool> {
+    let mut destination = target.to_owned();
+    while destination.is_symlink() {
+        if destination.try_exists()? {
+            return Ok(false);
+        }
+        let link = fs::read_link(&destination)?;
+        destination = destination.with_file_name(link);
+        fs::metadata(destination.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    }
+    write_new(&destination, text)
 }
 
 pub(super) fn remove(root: &Path, path: &str) -> Result<(), Failure> {
