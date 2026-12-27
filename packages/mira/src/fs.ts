@@ -163,10 +163,48 @@ export function readJson(
 export const write = (path: string, text: string): Effect.Effect<void, FileError> =>
   run(path, fs("write", { path, text })).pipe(Effect.asVoid);
 
+// Treat undefined object fields as absent before validating. Copy only the
+// branches that change, so an optional field doesn't duplicate a large save.
+function omitUndefined(input: unknown): unknown {
+  if (input === null || typeof input !== "object") return input;
+  if (Array.isArray(input)) {
+    let result: unknown[] | undefined;
+    for (let index = 0; index < input.length; index++) {
+      const item: unknown = input[index];
+      const next = omitUndefined(item);
+      if (!Object.is(next, item)) (result ??= input.slice())[index] = next;
+    }
+    return result ?? input;
+  }
+  const prototype = Object.getPrototypeOf(input);
+  if (prototype !== Object.prototype && prototype !== null) return input;
+  const fields = input as Record<string, unknown>;
+  let result: Record<string, unknown> | undefined;
+  for (const key in fields) {
+    if (!Object.hasOwn(fields, key)) continue;
+    const field = fields[key];
+    if (field === undefined) {
+      result ??= { ...fields };
+      delete result[key];
+    } else {
+      const next = omitUndefined(field);
+      if (!Object.is(next, field)) (result ??= { ...fields })[key] = next;
+    }
+  }
+  return result ?? input;
+}
+
+const invalidJson = (path: string, cause: unknown) =>
+  new FileError({
+    reason: "invalidJson",
+    path,
+    message: `couldn't write ${path}: ${cause instanceof Error ? cause.message : String(cause)}`,
+    cause,
+  });
+
 const encodeJson = (path: string, value: unknown, strict = false) =>
   Effect.try({
     try: () => {
-      let omitted = false;
       // JSON.stringify normally changes non-finite numbers to null and silently drops
       // some values. Check them as they are encoded without copying the entire save.
       function jsonField(this: Record<string, unknown>, key: string, value: unknown): unknown {
@@ -174,7 +212,7 @@ const encodeJson = (path: string, value: unknown, strict = false) =>
         if (
           typeof value === "function" ||
           typeof value === "symbol" ||
-          (value === undefined && Array.isArray(this)) ||
+          value === undefined ||
           isRawJSON?.(value)
         )
           throw new TypeError(`${key} isn't a JSON value`);
@@ -184,24 +222,17 @@ const encodeJson = (path: string, value: unknown, strict = false) =>
           if (prototype !== null && prototype !== Object.prototype)
             throw new TypeError(`${key} isn't a plain object`);
         }
-        if (value === undefined) omitted = true;
         return value;
       }
       const text: string | undefined = JSON.stringify(value, strict ? jsonField : undefined, 2);
       if (text === undefined) throw new TypeError("the value has no JSON form");
-      return { text: `${text}\n`, omitted };
+      return `${text}\n`;
     },
-    catch: (cause) =>
-      new FileError({
-        reason: "invalidJson",
-        path,
-        message: `couldn't write ${path}: ${cause instanceof Error ? cause.message : String(cause)}`,
-        cause,
-      }),
+    catch: (cause) => invalidJson(path, cause),
   });
 
 export const writeJson = (path: string, value: unknown): Effect.Effect<void, FileError> =>
-  encodeJson(path, value).pipe(Effect.flatMap(({ text }) => write(path, text)));
+  encodeJson(path, value).pipe(Effect.flatMap((text) => write(path, text)));
 
 /**
  * Creates a file atomically. Returns false if the name is already taken.
@@ -269,33 +300,31 @@ export function json<A>(path: string, schema: FileSchema<A>, fallback?: A): Json
       ),
     );
   const encode = (input: A) =>
-    check(input).pipe(Effect.flatMap((value) => encodeJson(path, value, true)));
-  const parse = (text: string) => decodeJson(path, text).pipe(Effect.flatMap(check));
-  // A required unknown field can accept undefined, but disappear on disk.
-  // Only validate a second time if JSON.stringify actually omitted a key.
-  const forWrite = (input: A) =>
-    encode(input).pipe(
-      Effect.flatMap(({ text, omitted }) =>
-        omitted ? parse(text).pipe(Effect.as(text)) : Effect.succeed(text),
-      ),
+    Effect.try({
+      try: () => omitUndefined(input),
+      catch: (cause) => invalidJson(path, cause),
+    }).pipe(
+      Effect.flatMap(check),
+      Effect.flatMap((value) => encodeJson(path, value, true)),
     );
+  const parse = (text: string) => decodeJson(path, text).pipe(Effect.flatMap(check));
   const current = (text: string | undefined) => {
     if (text !== undefined) return parse(text);
     if (fallback === undefined) return Effect.succeed(fallback);
-    return encode(fallback).pipe(Effect.flatMap(({ text }) => parse(text)));
+    return encode(fallback).pipe(Effect.flatMap(parse));
   };
   return {
     path,
     read: () => read(path).pipe(Effect.flatMap(current)),
-    write: (input) => forWrite(input).pipe(Effect.flatMap((text) => write(path, text))),
-    create: (input) => forWrite(input).pipe(Effect.flatMap((text) => create(path, text))),
+    write: (input) => encode(input).pipe(Effect.flatMap((text) => write(path, text))),
+    create: (input) => encode(input).pipe(Effect.flatMap((text) => create(path, text))),
     update: (change) =>
       Effect.gen(function* () {
         for (let attempt = 0; attempt < 32; attempt++) {
           if (attempt > 1) yield* Effect.sleep(1 + Math.random() * attempt);
           const snapshot = yield* run(path, fs("snapshot", { path }));
           const before = yield* current(snapshot?.text);
-          const { text } = yield* encode(change(before));
+          const text = yield* encode(change(before));
           // Avoid parsing oversized output. The host checks the exact UTF-8 byte length.
           if (text.length > 1 << 20)
             return yield* new FileError({

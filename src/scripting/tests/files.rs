@@ -318,12 +318,14 @@ fn a_large_schema_mismatch_returns_a_catchable_error() {
 import * as S from "mira/schema";
 
 export default function* () {
-  const rows = Fs.json("rows.json", S.array(S.object({ id: S.number() })));
-  try {
-    yield* rows.read();
-  } catch (error) {
-    if (!(error instanceof Fs.FileError)) throw error;
-    console.log(error.reason, error.message.length < 512);
+  const row = S.object({ id: S.number() });
+  for (const schema of [S.array(row), row]) {
+    try {
+      yield* Fs.json("rows.json", schema).read();
+    } catch (error) {
+      if (!(error instanceof Fs.FileError)) throw error;
+      console.log(error.reason, error.message.length < 512);
+    }
   }
 }
 "#,
@@ -338,7 +340,7 @@ export default function* () {
     .unwrap();
     let finished = run_files(&folder);
     assert_eq!(finished.outcome, Outcome::Completed);
-    assert_eq!(finished.logs, ["invalidShape true"]);
+    assert_eq!(finished.logs, ["invalidShape true", "invalidShape true"]);
 }
 
 #[test]
@@ -349,8 +351,12 @@ fn large_bound_writes_fit_the_default_script_heap() {
 import * as S from "mira/schema";
 
 export default function* () {
-  const schema = S.array(S.object({ id: S.number(), name: S.string(), count: S.number() }));
+  const schema = S.array(S.object({
+    id: S.number(), name: S.string(), count: S.number(), last: S.string().optional(),
+  }));
   const rows = Array.from({ length: 80000 }, (_, id) => ({ id, name: "log entry " + id, count: 1 }));
+  rows[0] = Object.freeze({ ...rows[0], last: undefined });
+  Object.freeze(rows);
   yield* Fs.json("rows.json", schema).write(rows);
   console.log(yield* Fs.json("copy.json", schema).create(rows));
 }
