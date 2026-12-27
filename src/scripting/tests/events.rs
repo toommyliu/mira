@@ -480,11 +480,13 @@ fn stopping_during_subscribe_cancels_the_call_and_runs_cleanup() {
     for listen in [
         r#"Events.on({ type: "message" }, function* () {})"#,
         "Packets.on({}, function* () {})",
+        r#"Fs.watch("save", function* () {})"#,
     ] {
         let folder = Folder::new(&[(
             "main.ts",
             &format!(
                 r#"import {{ Events, Packets }} from "mira";
+import * as Fs from "mira/fs";
 
 export default function* () {{
   try {{

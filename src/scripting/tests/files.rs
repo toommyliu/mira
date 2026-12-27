@@ -397,3 +397,67 @@ export default function* () {
     assert!(size > 5 * 1024 * 1024);
     assert_eq!(fs::metadata(data.join("copy.json")).unwrap().len(), size);
 }
+
+#[test]
+fn a_watch_can_read_its_file_and_stop_with_a_change_pending() {
+    use files::watch::Request as Watch;
+    let player = FakePlayer::default();
+    let finished = play(
+        r#"import { Deferred } from "effect";
+import * as Fs from "mira/fs";
+
+export default function* () {
+  const seen = yield* Deferred.make();
+  const listener = yield* Fs.watch("save", function* (entry) {
+    if (!entry) {
+      console.log("missing");
+      return;
+    }
+    console.log(entry.name, yield* Fs.read("save"));
+    yield* Deferred.succeed(seen, undefined);
+  });
+  yield* Deferred.await(seen);
+  yield* Fs.write("save", "next");
+  yield* listener.stop();
+  yield* listener.stop();
+  console.log("stopped");
+}
+"#,
+        {
+            let first = std::cell::Cell::new(true);
+            player.answering(move |request, held| {
+                let value = match request {
+                    Request::FileWatch(Watch::Open { .. }) => json!(null),
+                    Request::FileWatch(Watch::Next { .. }) if first.replace(false) => {
+                        json!({"name":"save","kind":"file","size":3,"modified":1})
+                    }
+                    Request::FileWatch(Watch::Next { .. }) => {
+                        if let Some(write) = held.pop() {
+                            write.reply.send(Ok(json!({"ok":true,"value":null})));
+                        }
+                        return None;
+                    }
+                    Request::FileWatch(Watch::Close { .. }) => return Some(Ok(json!(null))),
+                    Request::Fs(files::Request::Read { .. }) => json!("one"),
+                    // Finish the write only while the listener is waiting on the host.
+                    Request::Fs(files::Request::Write { .. }) if held.is_empty() => return None,
+                    Request::Fs(files::Request::Write { .. }) => json!(null),
+                    _ => panic!("unexpected request: {request:?}"),
+                };
+                Some(Ok(json!({"ok":true,"value":value})))
+            })
+        },
+    );
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["missing", "save one", "stopped"]);
+    let cleanup = player
+        .seen()
+        .into_iter()
+        .filter_map(|event| match event {
+            Seen::Cancel(_) => Some("cancel"),
+            Seen::Call(_, Request::FileWatch(Watch::Close { .. })) => Some("close"),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(cleanup, ["cancel", "close"]);
+}

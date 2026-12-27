@@ -49,6 +49,7 @@ libc = "0.2"
 lru = "0.18"
 mira-platform.workspace = true
 mira-ui.workspace = true
+notify = "9"
 objc2 = "0.6"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFDictionary", "CFNumber", "CFBase", "std"] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVPixelBuffer", "CVPixelBufferPool", "CVReturn"] }

@@ -401,6 +401,11 @@ export const wireFields: {
     stat: { path: "scalar" },
     remove: { path: "scalar" },
   },
+  fileWatch: {
+    open: { id: "scalar", path: "scalar" },
+    next: { id: "scalar" },
+    close: { id: "scalar" },
+  },
   script: { beep: { times: "scalar" } },
   session: { get: { username: "scalar" }, watch: { username: "scalar", after: "scalar" } },
 };
@@ -1250,6 +1255,41 @@ export type WireReply = {
           readonly message: string;
         };
   };
+  fileWatch: {
+    open:
+      | ({ readonly ok: true } & { readonly value: import("./fs.ts").Entry | null })
+      | {
+          readonly ok: false;
+          readonly reason:
+            | "invalidPath"
+            | "notFile"
+            | "notFolder"
+            | "folderNotEmpty"
+            | "tooLarge"
+            | "tooManyEntries"
+            | "invalidUtf8"
+            | "denied"
+            | "io";
+          readonly message: string;
+        };
+    next:
+      | ({ readonly ok: true } & { readonly value: import("./fs.ts").Entry | null })
+      | {
+          readonly ok: false;
+          readonly reason:
+            | "invalidPath"
+            | "notFile"
+            | "notFolder"
+            | "folderNotEmpty"
+            | "tooLarge"
+            | "tooManyEntries"
+            | "invalidUtf8"
+            | "denied"
+            | "io";
+          readonly message: string;
+        };
+    close: null;
+  };
   http:
     | ({ readonly ok: true } & Omit<import("./http.ts").Response, "ok">)
     | {
@@ -1619,6 +1659,10 @@ export type WireArgs = {
     | [op: "list", args?: { path?: string | null | undefined }]
     | [op: "stat", args: { path: string }]
     | [op: "remove", args: { path: string }];
+  fileWatch:
+    | [op: "open", args: { id: number; path: string }]
+    | [op: "next", args: { id: number }]
+    | [op: "close", args: { id: number }];
   http: {
     domain: "http";
     url: string;

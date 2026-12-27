@@ -8,11 +8,16 @@
  */
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Native from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import { callDomain } from "./call.ts";
 import { finite, isRawJSON, parseJson } from "./json.ts";
+import { listen } from "./listener.ts";
+import type { Handler, Listener } from "./mira.ts";
+import { stopping } from "./run.ts";
 import type { Field, ParseError } from "./schema.ts";
 import type { WireReply } from "./wire.generated.ts";
 
@@ -53,11 +58,11 @@ const files = Semaphore.makeUnsafe(1);
 
 type Failure = Extract<WireReply["fs"]["read"], { ok: false }>;
 
-const run = <A>(
+const result = <A>(
   path: string,
   request: Effect.Effect<Failure | { readonly ok: true; readonly value: A }>,
 ): Effect.Effect<A, FileError> =>
-  files.withPermit(request).pipe(
+  request.pipe(
     Effect.flatMap((reply) =>
       reply.ok
         ? Effect.succeed(reply.value)
@@ -70,6 +75,11 @@ const run = <A>(
           ),
     ),
   );
+
+const run = <A>(
+  path: string,
+  request: Effect.Effect<Failure | { readonly ok: true; readonly value: A }>,
+): Effect.Effect<A, FileError> => result(path, files.withPermit(request));
 
 const found = <A>(value: A | null): A | undefined => value ?? undefined;
 
@@ -366,3 +376,60 @@ export const exists = (path: string): Effect.Effect<boolean, FileError> =>
 /** Removes a file or an empty folder. */
 export const remove = (path: string): Effect.Effect<void, FileError> =>
   run(path, fs("remove", { path })).pipe(Effect.asVoid);
+
+const fileWatch = callDomain("fileWatch");
+let lastWatch = 0;
+
+/**
+ * Calls the handler with the current entry, then the latest state when file metadata changes.
+ * Missing files give `undefined`. Multiple edits can coalesce into one notification.
+ * Only changes under the data folder trigger notifications. Watching stops when the script ends
+ * or you call `stop()`. A watch that fails after it starts fails the script.
+ *
+ * @example
+ * ```ts
+ * import { Script } from "mira";
+ * import * as Fs from "mira/fs";
+ *
+ * export default function* () {
+ *   const listener = yield* Fs.watch("settings.json", function* (entry) {
+ *     if (entry) console.log(yield* Fs.readJson("settings.json"));
+ *   });
+ *   yield* Script.sleep("30 seconds");
+ *   yield* listener.stop();
+ * }
+ * ```
+ */
+export const watch = (
+  path: string,
+  handler: Handler<Entry | undefined>,
+): Effect.Effect<Listener, FileError> =>
+  listen(
+    Effect.gen(function* () {
+      const id = ++lastWatch;
+      const release = Effect.suspend(() =>
+        stopping.signal.aborted ? Effect.void : fileWatch("close", { id }).pipe(Effect.asVoid),
+      );
+      const { initial, scope } = yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const entry = yield* Effect.onInterrupt(
+            restore(result(path, fileWatch("open", { id, path }))),
+            () => release,
+          );
+          const scope = yield* Scope.fork(yield* Effect.scope);
+          yield* Scope.addFinalizer(scope, release);
+          return { initial: found(entry), scope };
+        }),
+      );
+      const close = Scope.close(scope, Exit.void);
+      let first = true;
+      const next = result(path, fileWatch("next", { id })).pipe(Effect.map(found), Effect.orDie);
+      const take = Effect.suspend(() => {
+        if (!first) return next;
+        first = false;
+        return Effect.succeed(initial);
+      });
+      return { take: () => take, close: () => close };
+    }),
+    handler,
+  );
