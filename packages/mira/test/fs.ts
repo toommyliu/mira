@@ -43,3 +43,11 @@ export const shared = Effect.gen(function* () {
   const chunk: Fs.Chunk | undefined = yield* Fs.read(path, { maxBytes: 16 });
   return [previous, first, last, full, chunk?.nextOffset];
 });
+
+export const watching = Effect.gen(function* () {
+  const listener = yield* Fs.watch("config", function* (entry, self) {
+    const size: number | undefined = entry?.size;
+    if (size === 0) yield* self.stop();
+  });
+  yield* listener.stop();
+});

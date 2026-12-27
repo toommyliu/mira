@@ -207,7 +207,7 @@ export class RustRequests {
         if (domains.has(domain)) throw new Error(`Duplicate ScriptRequest::${domain}`);
         domains.add(domain);
         const origin = calls.resolve(path[2]);
-        if (!/^scripting::\w+$/.test(origin))
+        if (!/^scripting(?:::\w+)+$/.test(origin))
           throw new Error(`Unsupported ScriptRequest module ${origin}`);
         return { domain, origin, name: path[3], skua };
       });

@@ -20,3 +20,9 @@ license = "BSD-3-Clause"
 path = "LICENSE.md"
 license = "BSD-3-Clause"
 checksum = "97e4d3aa7a9e8ac31979c16ca8bb2b628a9cb72c3362185ad2bf4ad77f43551f"
+
+[notify]
+accepted = ["CC0-1.0"]
+
+[xxhash-rust]
+accepted = ["BSL-1.0"]

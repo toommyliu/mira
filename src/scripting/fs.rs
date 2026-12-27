@@ -3,6 +3,7 @@ mod path;
 mod read;
 #[cfg(test)]
 mod tests;
+pub(crate) mod watch;
 
 use std::{
     fs::Metadata,
@@ -22,6 +23,8 @@ use tokio::{
 use self::path::locate;
 use super::reply::Answer;
 use crate::data_file;
+#[cfg(test)]
+pub(crate) use watch::Request as WatchRequest;
 
 const MAX_UPDATE_BYTES: usize = 1024 * 1024;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -29,6 +32,7 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 struct Files {
     root: PathBuf,
     workers: Runtime,
+    watches: watch::Hub,
 }
 
 static FILES: OnceLock<Files> = OnceLock::new();
@@ -44,7 +48,11 @@ pub(crate) fn init(root: PathBuf) {
             return;
         }
     };
-    let files = FILES.get_or_init(|| Files { root, workers });
+    let files = FILES.get_or_init(|| Files {
+        root,
+        workers,
+        watches: watch::Hub::default(),
+    });
     files
         .workers
         .spawn_blocking(|| data_file::sweep(&files.root));
@@ -114,7 +122,7 @@ enum Reason {
     Io,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Failure {
     reason: Reason,
     message: String,
@@ -162,7 +170,7 @@ struct Snapshot {
     version: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 struct Entry {
     name: String,
     kind: Kind,

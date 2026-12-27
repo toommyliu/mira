@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use super::{
     army, auth, automation, bank, combat, drops, environment, events,
     feeds::{self, Feeds},
-    flash, follow, fs, house, http, inventory, items, packets, player, players, quests,
+    flash, follow, fs,
+    fs::watch as file_watch,
+    house, http, inventory, items, packets, player, players, quests,
     runtime::Command,
     script, session, shops, skua, world,
 };
@@ -60,6 +62,7 @@ pub(crate) enum ScriptRequest {
     Feeds(feeds::Request),
     Flash(flash::Request),
     Fs(fs::Request),
+    FileWatch(file_watch::Request),
     Http(http::Request),
     Script(script::Request),
     Session(session::Request),
@@ -162,6 +165,7 @@ pub(crate) struct RunState {
     army: army::Membership,
     following: follow::Following,
     files: fs::Queue,
+    file_watches: file_watch::Listeners,
     http: http::Client,
 }
 
@@ -190,6 +194,7 @@ impl Calls {
                         army: army::Membership::default(),
                         following: follow::Following::default(),
                         files: fs::Queue::default(),
+                        file_watches: file_watch::Listeners::default(),
                         http: http::Client::default(),
                     }),
                 });
@@ -236,7 +241,11 @@ pub(crate) async fn answer(session: Rc<GameSession>, state: Rc<RunState>, call: 
     let Call {
         id, request, reply, ..
     } = call;
-    if !matches!(request, ScriptRequest::Feeds(feeds::Request::Close { .. })) {
+    if !matches!(
+        request,
+        ScriptRequest::Feeds(feeds::Request::Close { .. })
+            | ScriptRequest::FileWatch(file_watch::Request::Close { .. })
+    ) {
         session.bridge.ready().await;
     }
     reply.send(serve(&session, &state, id, request).await);
@@ -294,6 +303,9 @@ async fn serve(
         ScriptRequest::Feeds(request) => feeds::serve(feeds, request).await,
         ScriptRequest::Flash(request) => flash::serve(bridge, request),
         ScriptRequest::Fs(request) => Ok(fs::serve(&state.files, request).await),
+        ScriptRequest::FileWatch(request) => {
+            Ok(file_watch::serve(&state.file_watches, request).await)
+        }
         ScriptRequest::Http(request) => Ok(http::serve(&state.http, request).await),
         ScriptRequest::Script(request) => Ok(script::serve(request).await),
         ScriptRequest::Session(request) => Ok(session::serve(roster, request).await),
