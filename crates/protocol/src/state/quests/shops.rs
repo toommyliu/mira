@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Instant};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -8,6 +8,7 @@ use crate::{
     diagnostic::RowErrors,
     flex,
     model::{inventory::ItemCount, shops::FactionRequirement},
+    packet::inventory::REPLY_TIMEOUT,
     state::{
         OrderedItem,
         inventory::{Inventory, Materials, Place},
@@ -91,12 +92,23 @@ struct Order {
 
 #[derive(Debug, Default)]
 pub(super) struct Orders {
-    pending: VecDeque<Order>,
+    pending: VecDeque<(Instant, Order)>,
     unmatched: usize,
+    last_send: Option<Instant>,
 }
 
 impl Orders {
-    fn send(&mut self, order: impl FnOnce() -> Order) {
+    fn send(&mut self, now: Instant, order: impl FnOnce() -> Order) {
+        // Expire on send so a lone late receipt can still settle. Once the caller
+        // has timed out, its missing reply must not consume a new purchase.
+        let expired = |sent| now.saturating_duration_since(sent) >= REPLY_TIMEOUT;
+        if self.last_send.replace(now).is_some_and(expired) {
+            self.unmatched = 0;
+        }
+        while self.pending.front().is_some_and(|&(sent, _)| expired(sent)) {
+            self.pending.pop_front();
+        }
+
         // Raw sends can bypass the purchase cooldown. If replies stop, bound retained
         // listings and wait for the backlog to drain before matching sparse receipts.
         const MAX_PENDING: usize = 64;
@@ -105,25 +117,24 @@ impl Orders {
             self.pending.clear();
             return;
         }
-        self.pending.push_back(order());
+        self.pending.push_back((now, order()));
     }
 
-    fn receive(&mut self, body: &Value) -> Option<Order> {
+    fn receive(&mut self, body: &Value, item: Option<ItemId>) -> Option<Order> {
         if self.unmatched > 0 {
             self.unmatched -= 1;
             return None;
         }
-        let item = int(&body["ItemID"]).filter(|&id| id > 0).map(ItemId);
         let listing = int(&body["ShopItemID"])
             .filter(|&id| id > 0)
             .map(ShopItemId);
         let shop = int(&body["ShopID"]).filter(|&id| id > 0).map(ShopId);
-        let index = self.pending.iter().position(|order| {
+        let index = self.pending.iter().position(|(_, order)| {
             item.is_none_or(|id| id == order.item.id)
                 && listing.is_none_or(|id| id == order.listing)
                 && shop.is_none_or(|id| id == order.shop)
         })?;
-        self.pending.remove(index)
+        self.pending.remove(index).map(|(_, order)| order)
     }
 }
 
@@ -262,6 +273,7 @@ impl Quests {
         item: ItemId,
         shop_id: ShopId,
         listing: ShopItemId,
+        now: Instant,
     ) {
         let row = self
             .shop
@@ -274,7 +286,7 @@ impl Quests {
             });
         // Raw packet sends may refer to a listing we never saw. They still occupy
         // a place in the response stream.
-        self.orders.send(|| Order {
+        self.orders.send(now, || Order {
             shop: shop_id,
             listing,
             item: OrderedItem {
@@ -390,9 +402,10 @@ impl Quests {
     pub(in crate::state) fn settle_purchase(
         &mut self,
         body: &Value,
+        item: Option<ItemId>,
         character: &mut Character,
     ) -> Option<OrderedItem> {
-        let bought = self.orders.receive(body)?;
+        let bought = self.orders.receive(body, item)?;
         let success = flag(&body["bitSuccess"]);
         let quantity = int(&body["iQty"]).filter(|&qty| qty > 0);
         if let Some(shop) = self

@@ -51,7 +51,10 @@ impl GameState {
             return;
         }
         if cmd == "buyItem" {
-            let order = self.quests.settle_purchase(body, &mut self.world.character);
+            let item = self.inventory.receipt_item(body);
+            let order = self
+                .quests
+                .settle_purchase(body, item, &mut self.world.character);
             self.inventory.buy(body, order);
             return;
         }
@@ -124,8 +127,12 @@ impl GameState {
             "buyItem" => {
                 let mut next_id = || fields.next()?.parse().ok();
                 if let (Some(item), Some(shop), Some(listing)) = (next_id(), next_id(), next_id()) {
-                    self.quests
-                        .start_purchase(ItemId(item), ShopId(shop), ShopItemId(listing));
+                    self.quests.start_purchase(
+                        ItemId(item),
+                        ShopId(shop),
+                        ShopItemId(listing),
+                        now,
+                    );
                 }
             }
             "geia" => {
