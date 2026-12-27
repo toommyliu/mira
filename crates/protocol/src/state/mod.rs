@@ -11,6 +11,12 @@ use inventory::Inventory;
 use quests::Quests;
 use world::World;
 
+#[derive(Debug)]
+struct OrderedItem {
+    id: ItemId,
+    listing: Option<Value>,
+}
+
 #[derive(Default)]
 pub struct GameState {
     pub world: World,
@@ -45,8 +51,8 @@ impl GameState {
             return;
         }
         if cmd == "buyItem" {
-            let listing = self.quests.settle_purchase(body, &mut self.world.character);
-            self.inventory.buy(body, listing);
+            let order = self.quests.settle_purchase(body, &mut self.world.character);
+            self.inventory.buy(body, order);
             return;
         }
         self.world.apply(cmd, body, now);

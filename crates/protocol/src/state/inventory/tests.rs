@@ -579,7 +579,10 @@ fn a_sparse_purchase_inherits_the_exact_listing() {
     let mut state = loaded();
     state.buy(
         &json!({"cmd":"buyItem","bitSuccess":1,"CharItemID":201,"iQty":4}),
-        Some(json!({"ItemID":44,"ShopItemID":91,"sName":"Limited Poster","sType":"Wall Item","iQty":2})),
+        Some(OrderedItem {
+            id: ItemId(44),
+            listing: Some(json!({"ItemID":44,"ShopItemID":91,"sName":"Limited Poster","sType":"Wall Item","iQty":2})),
+        }),
     );
     let poster = state
         .get(House)

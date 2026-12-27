@@ -9,6 +9,7 @@ use crate::{
     flex,
     model::{inventory::ItemCount, shops::FactionRequirement},
     state::{
+        OrderedItem,
         inventory::{Inventory, Materials, Place},
         world::{Character, World},
     },
@@ -84,9 +85,8 @@ pub struct Purchase {
 struct Order {
     shop: ShopId,
     listing: ShopItemId,
-    item: ItemId,
+    item: OrderedItem,
     price: Option<(i64, bool)>,
-    wire: Option<Value>,
 }
 
 #[derive(Debug, Default)]
@@ -119,7 +119,7 @@ impl Orders {
             .map(ShopItemId);
         let shop = int(&body["ShopID"]).filter(|&id| id > 0).map(ShopId);
         let index = self.pending.iter().position(|order| {
-            item.is_none_or(|id| id == order.item)
+            item.is_none_or(|id| id == order.item.id)
                 && listing.is_none_or(|id| id == order.listing)
                 && shop.is_none_or(|id| id == order.shop)
         })?;
@@ -175,14 +175,15 @@ impl Listing {
     }
 
     pub fn max_buy_quantity(&self, inventory: &Inventory, character: &Character) -> Option<i64> {
-        if EquipmentSlot(&self.slot) == EquipmentSlot::CLASS {
-            return Some(1);
-        }
         if !inventory.loaded() {
             return None;
         }
         let owned = |id| owned_quantity(inventory, id).unwrap_or(0);
-        let room = self.max_stack.saturating_sub(owned(self.item_id)).max(0);
+        let room = if EquipmentSlot(&self.slot) == EquipmentSlot::CLASS {
+            1
+        } else {
+            self.max_stack.saturating_sub(owned(self.item_id)).max(0)
+        };
         if room == 0 {
             return Some(0);
         }
@@ -276,9 +277,11 @@ impl Quests {
         self.orders.send(|| Order {
             shop: shop_id,
             listing,
-            item,
+            item: OrderedItem {
+                id: item,
+                listing: row.map(|row| row.wire.clone()),
+            },
             price: row.and_then(|row| row.cost.zip(row.coins)),
-            wire: row.map(|row| row.wire.clone()),
         });
     }
 
@@ -388,7 +391,7 @@ impl Quests {
         &mut self,
         body: &Value,
         character: &mut Character,
-    ) -> Option<Value> {
+    ) -> Option<OrderedItem> {
         let bought = self.orders.receive(body)?;
         let success = flag(&body["bitSuccess"]);
         let quantity = int(&body["iQty"]).filter(|&qty| qty > 0);
@@ -399,7 +402,7 @@ impl Quests {
             && let Some(listing) = shop
                 .items
                 .iter_mut()
-                .find(|row| row.shop_item_id == bought.listing && row.item_id == bought.item)
+                .find(|row| row.shop_item_id == bought.listing && row.item_id == bought.item.id)
         {
             if flag(&body["bSoldOut"]) {
                 listing.gates.remaining = Some(0);
@@ -421,6 +424,6 @@ impl Quests {
                 .zip(quantity)
                 .map(|(money, qty)| money.saturating_sub(cost.saturating_mul(qty)).max(0));
         }
-        bought.wire
+        Some(bought.item)
     }
 }

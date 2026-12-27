@@ -11,6 +11,7 @@ use std::{
 
 use serde_json::Value;
 
+use super::OrderedItem;
 use crate::{CharItemId, EquipmentSlot, ItemId, diagnostic::RowErrors, flex};
 use Place::*;
 pub use stacks::{Pool, Stack, Stacks};
@@ -893,13 +894,14 @@ impl Inventory {
         }
     }
 
-    pub(super) fn buy(&mut self, body: &Value, listing: Option<Value>) {
+    pub(super) fn buy(&mut self, body: &Value, order: Option<OrderedItem>) {
         if !flag(body, "bitSuccess") || flag(body, "virtual") {
             return;
         }
-        let Some(id) = item_id(body).or_else(|| listing.as_ref().and_then(item_id)) else {
+        let Some(id) = item_id(body).or_else(|| order.as_ref().map(|item| item.id)) else {
             return;
         };
+        let listing = order.and_then(|item| item.listing);
         self.add(id, body, listing.map(|row| Stack::new(id, row)));
     }
 }

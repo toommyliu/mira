@@ -330,7 +330,11 @@ fn purchases_check_both_currencies_membership_and_slots_freed_by_merges() {
                 {"ShopItemID":76,"ItemID":905,"iCost":20,"bCoins":1,"iStk":4},
                 {"ShopItemID":77,"ItemID":906,"iCost":10},
                 {"ShopItemID":78,"ItemID":907,"iCost":0,"iStk":9,"TokID":101,"TokQty":2,
-                 "turnin":[{"ItemID":101,"iQty":2}]}
+                 "turnin":[{"ItemID":101,"iQty":2}]},
+                {"ShopItemID":79,"ItemID":908,"sES":"ar","sType":"Class","iCost":0,
+                 "TokID":101,"TokQty":7},
+                {"ShopItemID":80,"ItemID":909,"sES":"ar","sType":"Class","iCost":0,
+                 "turnin":[{"ItemID":101,"iQty":6}]}
             ]
         }}),
     );
@@ -356,6 +360,9 @@ fn purchases_check_both_currencies_membership_and_slots_freed_by_merges() {
     };
     use PurchaseError::*;
     assert_eq!(purchase(&game, 7, 2).unwrap_err(), Ineligible);
+    assert_eq!(purchase(&game, 8, 1).unwrap_err(), Ineligible);
+    assert!(purchase(&game, 9, 1).is_ok());
+    assert_eq!(purchase(&game, 9, 2).unwrap_err(), Ineligible);
     assert!(purchase(&game, 0, 2).is_ok());
     for (index, qty) in [(0, 3), (1, 1), (2, 1), (3, 2), (4, 1), (5, 2)] {
         assert_eq!(purchase(&game, index, qty).unwrap_err(), Ineligible);
@@ -598,4 +605,16 @@ fn sparse_receipts_consume_sent_orders_in_order_and_named_replies_can_arrive_fir
     assert_eq!(game.inventory.held_quantity(22), 2);
     assert_eq!(game.inventory.held_quantity(23), -1);
     assert_eq!(game.world.character.gold, Some(480));
+}
+
+#[test]
+fn a_raw_order_provides_the_item_id_when_both_listing_and_receipt_lack_it() {
+    let mut game = session();
+    packet(&mut game, json!({"cmd":"loadInventoryBig","items":[]}));
+    game.sent("%xt%zm%buyItem%42%22%30%3%2%", Instant::now());
+    packet(
+        &mut game,
+        json!({"cmd":"buyItem","bitSuccess":1,"CharItemID":50,"iQty":2}),
+    );
+    assert_eq!(game.inventory.held_quantity(22), 2);
 }
