@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use mira_protocol::diagnostic;
 pub(crate) use mira_protocol::fields as wire;
 pub(crate) use mira_protocol::packet::{Format, Packet};
 use serde::Deserialize;
@@ -75,7 +76,8 @@ pub(crate) struct Response(Rc<ResponseData>);
 struct ResponseData {
     format: Option<Format>,
     command: Option<String>,
-    text: String,
+    text: OnceCell<String>,
+    body: OnceCell<Option<serde_json::Value>>,
     decoded: OnceCell<Option<Rc<dyn Any>>>,
     identity: OnceCell<Rc<SessionIdentity>>,
     username_failed: Cell<bool>,
@@ -83,14 +85,19 @@ struct ResponseData {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct SessionIdentity {
+pub(crate) struct SessionIdentity {
     retired: Cell<bool>,
     username: OnceCell<String>,
     user_id: OnceCell<i32>,
 }
 
 impl SessionIdentity {
-    pub(super) fn retire(&self) {
+    pub(crate) fn identify(&self, id: i32, name: &str) {
+        self.user_id.get_or_init(|| id);
+        self.username.get_or_init(|| name.to_owned());
+    }
+
+    pub(crate) fn retire(&self) {
         self.retired.set(true);
     }
 
@@ -117,17 +124,21 @@ impl SessionIdentity {
 impl PartialEq for Response {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
-            || (self.0.format, &self.0.command, &self.0.text)
-                == (other.0.format, &other.0.command, &other.0.text)
+            || (self.0.format, &self.0.command, self.text())
+                == (other.0.format, &other.0.command, other.text())
     }
 }
 
 impl Response {
     fn new(format: Option<Format>, command: Option<String>, text: String) -> Self {
+        if format.is_none() || command.as_deref().is_none_or(str::is_empty) {
+            diagnostic::text("missing extension format or command", &text);
+        }
         Self(Rc::new(ResponseData {
             format,
             command,
-            text,
+            text: OnceCell::from(text),
+            body: OnceCell::new(),
             decoded: OnceCell::new(),
             identity: OnceCell::new(),
             username_failed: Cell::new(false),
@@ -135,7 +146,7 @@ impl Response {
         }))
     }
 
-    pub(super) fn set_identity(&self, identity: Rc<SessionIdentity>) {
+    pub(crate) fn set_identity(&self, identity: Rc<SessionIdentity>) {
         self.0.identity.set(identity).unwrap();
     }
 
@@ -153,8 +164,64 @@ impl Response {
             .copied()
     }
 
+    pub(crate) fn body(&self) -> Option<&serde_json::Value> {
+        #[derive(Deserialize)]
+        struct Envelope {
+            #[serde(rename = "dataObj")]
+            data: serde_json::Value,
+        }
+        self.0
+            .body
+            .get_or_init(|| {
+                let text = self.0.text.get()?;
+                let expected = self.command()?;
+                let data = match serde_json::from_str::<Envelope>(text) {
+                    Ok(envelope) => envelope.data,
+                    Err(error) => {
+                        diagnostic::text(
+                            format_args!(
+                                "invalid extension envelope at {}:{}",
+                                error.line(),
+                                error.column()
+                            ),
+                            text,
+                        );
+                        return None;
+                    }
+                };
+                let command = match self.0.format? {
+                    Format::Json => data.get("cmd"),
+                    Format::Str => data.get(0),
+                };
+                if command.and_then(serde_json::Value::as_str) != Some(expected) {
+                    diagnostic::text("extension command doesn't match body", text);
+                    return None;
+                }
+                Some(data)
+            })
+            .as_ref()
+    }
+
     pub(crate) fn text(&self) -> &str {
-        &self.0.text
+        self.0.text.get_or_init(|| {
+            #[derive(serde::Serialize)]
+            struct Envelope<'a> {
+                #[serde(rename = "type")]
+                kind: &'static str,
+                #[serde(rename = "dataObj")]
+                data: &'a serde_json::Value,
+            }
+            let kind = if self.0.format == Some(Format::Json) {
+                "json"
+            } else {
+                "str"
+            };
+            serde_json::to_string(&Envelope {
+                kind,
+                data: self.body().expect("a native response has a body"),
+            })
+            .unwrap()
+        })
     }
 
     pub(crate) fn command(&self) -> Option<&str> {
@@ -174,22 +241,29 @@ impl Response {
             return None;
         }
 
-        #[derive(Deserialize)]
-        struct Envelope<T> {
-            #[serde(rename = "dataObj")]
-            data: T,
-        }
-
-        let decoded =
-            self.0
-                .decoded
-                .get_or_init(|| match serde_json::from_str::<Envelope<T>>(self.text()) {
-                    Ok(envelope) => Some(Rc::new(envelope.data)),
-                    Err(error) => {
-                        tracing::debug!(cmd = T::CMD, %error, "skipped an unreadable packet");
-                        None
+        let decoded = self.0.decoded.get_or_init(|| {
+            let body = self.body()?;
+            match T::deserialize(body) {
+                Ok(packet) => Some(Rc::new(packet) as Rc<dyn Any>),
+                Err(_) => {
+                    // Track field paths only on failures. A serde error can quote private values.
+                    if let Err(error) = serde_path_to_error::deserialize::<_, T>(body) {
+                        let path = error.path().to_string();
+                        // A map key can be arbitrary server data, including a player name.
+                        if path.len() <= 96
+                            && path
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"_.$[]".contains(&c))
+                        {
+                            diagnostic::body(T::CMD, format_args!("invalid field {path}"), body);
+                        } else {
+                            diagnostic::body(T::CMD, "invalid packet field", body);
+                        }
                     }
-                });
+                    None
+                }
+            }
+        });
         decoded.as_ref().map(|packet| {
             packet.clone().downcast::<T>().unwrap_or_else(|_| {
                 panic!(
@@ -368,14 +442,10 @@ mod tests {
             read("[Sending - STR]: %xt%zm%afk%1%true%, (len: 24)\n"),
             Some((Sender::Client, "%xt%zm%afk%1%true%".into()))
         );
+        let check = mira_protocol::wire::encode::VERSION_CHECK;
         assert_eq!(
-            read(
-                "[Sending]: <msg t='sys'><body action='verChk' r='0'><ver v='157' /></body></msg>\n"
-            ),
-            Some((
-                Sender::Client,
-                "<msg t='sys'><body action='verChk' r='0'><ver v='157' /></body></msg>".into()
-            ))
+            read(&format!("[Sending]: {check}\n")),
+            Some((Sender::Client, check.into()))
         );
         assert_eq!(
             read(r#"[Sending - JSON]: {"t":"sys","b":{"o":{"cmd":"joinOK"}}}"#),

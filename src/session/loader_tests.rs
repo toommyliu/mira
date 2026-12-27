@@ -1,4 +1,5 @@
-use super::{Bridge, EXPORTS, Loader, from_json, to_json};
+use super::Session;
+use crate::bridge::{EXPORTS, Loader, from_json, to_json};
 use async_channel::{Receiver, Sender};
 use ruffle_core::{
     PlayerBuilder,
@@ -177,6 +178,16 @@ fn loader_callbacks() {
         game.check_cell_players();
         game.check_current_class();
         game.check_added_items();
+        game.0
+            .publish_for_test(crate::bridge::testing::packet(json!({
+                "cmd":"loadInventoryBig","items":[
+                    {"ItemID":42,"sType":"Item","sLink":"Potion","bEquip":1,"iQty":1}
+                ]
+            })));
+        let equipped = || game.call("inventory.isEquipped", json!([{"itemId":42}]));
+        assert_eq!(equipped(), json!(true));
+        game.call("flash.callGameFunction0", json!(["clearConsumable"]));
+        assert_eq!(equipped(), json!(false));
     });
     with_game(&root, |game, _| {
         game.check_house_item_stacks();
@@ -244,7 +255,7 @@ const LOADER: &[u8] = include_bytes!("../../assets/loader.swf");
 
 fn with_game(root: &Path, check: impl FnOnce(&Callbacks, &mut dyn FnMut(u32))) {
     let mut executor = NullExecutor::new();
-    let bridge = Bridge::default();
+    let bridge = Session::default();
     let movie = SwfMovie::from_data(LOADER, "file:///mira/loader.swf".into(), None, None).unwrap();
     let player = PlayerBuilder::new()
         .with_movie(movie)
@@ -298,7 +309,7 @@ fn verify_callbacks(game: &Callbacks, advance: &mut dyn FnMut(u32)) {
     assert_eq!(game.get("world.arrSolid"), json!([3]));
 }
 
-struct Callbacks<'a>(&'a Bridge);
+struct Callbacks<'a>(&'a Session);
 
 impl Callbacks<'_> {
     fn call(&self, name: &'static str, args: Json) -> Json {
@@ -331,7 +342,7 @@ impl Callbacks<'_> {
 
     fn check_map_retry(&self) {
         let pending = || self.0.pending_map_load().unwrap();
-        let retry = |load: &str| super::world::retry_map_load(self.0, load).unwrap();
+        let retry = |load: &str| crate::bridge::world::retry_map_load(self.0, load).unwrap();
         let message = |text| self.set("mcConnDetail.txtDetail.text", json!(text));
         self.call("flash.callGameFunction0", json!(["startMapLoad"]));
         let first = pending().unwrap();
@@ -373,8 +384,8 @@ impl Callbacks<'_> {
 
     fn check_extras(&self, advance: &mut dyn FnMut(u32)) {
         self.call("flash.callGameFunction0", json!(["setupExtras"]));
-        let Bridge(shared) = self.0;
-        let player = shared.player.borrow().upgrade().unwrap();
+        let Session(shared) = self.0;
+        let player = shared.player().unwrap();
         for enabled in [true, false, true] {
             for setter in [
                 "extras.setCopyMenusEnabled",
@@ -666,8 +677,8 @@ impl Callbacks<'_> {
             assert_eq!(self.call("player.getAura", json!([missing])), Json::Null);
         }
 
-        let Bridge(shared) = self.0;
-        let player = shared.player.borrow().upgrade().unwrap();
+        let Session(shared) = self.0;
+        let player = shared.player().unwrap();
         player
             .lock()
             .unwrap()
@@ -1632,8 +1643,8 @@ impl Callbacks<'_> {
         self.call("flash.callGameFunction0", json!(["setupNames"]));
         self.call("settings.setCustomName", json!(["Hero"]));
         self.call("settings.setCustomGuild", json!(["Test"]));
-        let Bridge(shared) = self.0;
-        let player = shared.player.borrow().upgrade().unwrap();
+        let Session(shared) = self.0;
+        let player = shared.player().unwrap();
         for _ in 0..10 {
             advance(1);
             player.lock().unwrap().render();
@@ -1752,8 +1763,8 @@ impl Callbacks<'_> {
     fn check_redact(&self, advance: &mut dyn FnMut(u32)) {
         self.call("flash.callGameFunction0", json!(["setupRedact"]));
         self.call("extras.setChatRecallEnabled", json!([true]));
-        let Bridge(shared) = self.0;
-        let player = shared.player.borrow().upgrade().unwrap();
+        let Session(shared) = self.0;
+        let player = shared.player().unwrap();
         let mut frame = || {
             advance(1);
             player.lock().unwrap().render();
@@ -2200,4 +2211,50 @@ impl Callbacks<'_> {
         assert_eq!(self.get("world.visible"), true);
         assert_eq!(self.get("ui.visible"), true);
     }
+}
+
+#[test]
+fn warm_skua_voucher_checks_never_call_flash_and_late_bank_replies_are_ignored() {
+    use crate::bridge::{
+        Event, Value, paths,
+        testing::{FakeLoader, packet},
+    };
+    use std::rc::Rc;
+
+    let flash = Rc::new(FakeLoader::new(|_, _| Ok(Value::String("[]".into()))));
+    let session = Session::with_loader(flash.clone());
+    let game = Callbacks(&session);
+    let login = || {
+        session.publish_for_test(packet(json!(["loginResponse", "-1", "1", "7", "Hero"])));
+        session.publish_for_test(packet(
+            json!({"cmd":"initUserData","uid":7,"data":{"CharID":42}}),
+        ));
+        session.publish_for_test(packet(
+            json!({"cmd":"loadInventoryBig","items":[],"hitems":[],"titems":[]}),
+        ));
+    };
+    login();
+    let bank = session.bank_request(42).unwrap();
+    bank.receive(b"[]");
+    let name = "Voucher of Nulgath (non-mem)";
+    let find = |path: &str| game.json_text("skua.findItemsByName", json!([path, name]));
+    for _ in 0..10 {
+        assert_eq!(game.get(paths::TEMP), json!([]));
+        assert_eq!(find(paths::BAG), json!([]));
+        assert_eq!(game.get(paths::HOUSE), json!([]));
+        assert_eq!(find(paths::BANK), json!([]));
+    }
+    session.publish_for_test(packet(
+        json!({"cmd":"addItems","items":{"17":{"sName":name,"iQty":1}}}),
+    ));
+    assert_eq!(find(paths::BAG)[0]["sName"], name);
+    assert_eq!(flash.total_calls(), 0);
+
+    session.publish_for_test(Event::Connection {
+        status: "OnConnectionLost".into(),
+    });
+    login();
+    bank.receive(br#"[{"ItemID":17,"sName":"Voucher of Nulgath (non-mem)","iQty":1}]"#);
+    assert_eq!(find(paths::BANK), json!([]));
+    assert_eq!(flash.calls(), ["skua.findItemsByName"]);
 }

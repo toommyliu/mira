@@ -34,7 +34,7 @@ use crate::{
         sign_in::{self, ConnectionStatus},
         spammer, watchdog,
     },
-    bridge::{self, Bridge, BridgeError, Event, Packets},
+    bridge::{self, BridgeError, Event, Packets},
     domain::{
         CombatCooldown,
         auth::{Credentials, LOGIN_GATE, Logins, Request as AuthRequest},
@@ -51,6 +51,7 @@ use crate::{
     },
     net,
     scripting::{self, Calls, GameSession, ToPlayer},
+    session::Session,
 };
 use backends::{Headless, Navigator, Storage, Ui};
 use context_menu::{ContextMenu, MenuSelection, PlayerInput};
@@ -190,7 +191,7 @@ impl PlayerExit {
 // the UI receives the player exit. Publish the reason before freeing calls.
 struct PlayerCalls<'a> {
     exit: &'a PlayerExit,
-    bridge: &'a Bridge,
+    bridge: &'a Session,
     scripts: Calls,
 }
 
@@ -350,7 +351,7 @@ impl Runtime {
     pub(crate) fn fail_with_pending_call(&self, message: ToPlayer, error: anyhow::Error) {
         let mut calls = PlayerCalls {
             exit: &self.exit,
-            bridge: &Bridge::default(),
+            bridge: &Session::default(),
             scripts: Calls::new(
                 crate::worker::LocalTasks::new(|task| {
                     task.run();
@@ -441,7 +442,7 @@ fn run(
         None,
         None,
     )?;
-    let bridge = Bridge::default();
+    let bridge = Session::default();
     let (anti_afk, refresh_afk) = anti_afk::run(
         bridge.clone(),
         subscribe(&bridge),
@@ -488,7 +489,12 @@ fn run(
     let output = Rc::new(surface::Output::default());
     let player = PlayerBuilder::new()
         .with_boxed_renderer(renderer(&output, viewport, pacing.minimal)?)
-        .with_navigator(Navigator::new(net, executor.clone(), outputs.clone()))
+        .with_navigator(Navigator::new(
+            bridge.clone(),
+            net,
+            executor.clone(),
+            outputs.clone(),
+        ))
         .with_boxed_audio(Box::new(backends::audio::audio()))
         .with_external_interface(Box::new(PlayerEvents {
             bridge: bridge.clone(),
@@ -770,7 +776,7 @@ fn run(
 }
 
 struct PlayerEvents<F> {
-    bridge: Bridge,
+    bridge: Session,
     before_dispatch: F,
 }
 
@@ -795,7 +801,7 @@ impl<F: Fn()> ExternalInterfaceProvider for PlayerEvents<F> {
 }
 
 fn subscribe<F: Fn(&Event) -> bool + 'static>(
-    bridge: &Bridge,
+    bridge: &Session,
 ) -> impl Fn(F) -> bridge::Subscription + 'static {
     let bridge = bridge.clone();
     move |wants| bridge.subscribe(wants)
@@ -808,7 +814,7 @@ fn install_background_tasks(
     automation: &Automation,
     outputs: &async_channel::Sender<Output>,
     captured: PacketOutbox,
-) -> Rc<game_settings::World<Bridge>> {
+) -> Rc<game_settings::World<Session>> {
     let GameSession {
         bridge,
         logins,
@@ -962,7 +968,7 @@ fn renderer(
 }
 
 async fn run_command(
-    bridge: Bridge,
+    bridge: Session,
     automation: Automation,
     cooldown: CombatCooldown,
     command: Command,
@@ -1061,7 +1067,7 @@ mod tests {
         use crate::{bridge::Value, domain::testing::FakeLoader};
 
         let automation = Automation::default();
-        let bridge = Bridge::default();
+        let bridge = Session::default();
         let loader = Rc::new(FakeLoader::new(|callback, _| {
             assert_eq!(callback, "player.getMap");
             Ok(Value::String("battleon".into()))
@@ -1142,7 +1148,7 @@ mod tests {
     fn player_failure_blocks_cleanup_calls_while_the_player_is_still_alive() {
         use crate::bridge::{Loader, Value};
 
-        struct Cleanup(Bridge, mpsc::Sender<Result<Value, BridgeError>>);
+        struct Cleanup(Session, mpsc::Sender<Result<Value, BridgeError>>);
 
         impl Drop for Cleanup {
             fn drop(&mut self) {
@@ -1152,7 +1158,7 @@ mod tests {
             }
         }
 
-        let (_player, bridge) = bridge::tests::fixture();
+        let (_player, bridge) = crate::session::tests::fixture();
         let (session, rx) = Runtime::observed();
         let executor = Executor::new(session.inbox.clone());
         let calls = PlayerCalls {

@@ -20,12 +20,13 @@ use super::{
 use crate::{
     army::Armies,
     automation::settings::Automation,
-    bridge::{Bridge, BridgeError},
+    bridge::BridgeError,
     domain::{
         CombatCooldown, auth::Logins, counter_attack::CounterAttacks, profiles::ProfileLibrary,
         roster::Viewer,
     },
     ids::RunId,
+    session::Session,
     worker::LocalTasks,
 };
 use tokio::sync::watch;
@@ -228,7 +229,7 @@ impl Calls {
 }
 
 pub(crate) struct GameSession {
-    pub(crate) bridge: Bridge,
+    pub(crate) bridge: Session,
     pub(crate) logins: Rc<Logins>,
     pub(crate) armies: Armies,
     pub(crate) roster: Viewer,

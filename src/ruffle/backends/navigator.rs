@@ -1,5 +1,5 @@
-use std::borrow::Cow;
 use std::time::Duration;
+use std::{borrow::Cow, cell::RefCell, rc::Rc};
 
 use async_channel::{Receiver, Sender};
 use reqwest::Method;
@@ -15,8 +15,10 @@ use url::{ParseError, Url};
 use crate::net::{HttpBody, HttpRequest, HttpResponse, Net, SocketEvent};
 use crate::ruffle::executor::Executor;
 use crate::ruffle::{Msg, Output};
+use crate::session::{BankRequest, Session};
 
 pub(crate) struct Navigator {
+    session: Session,
     net: Net,
     executor: Executor,
     outputs: async_channel::Sender<Output>,
@@ -24,11 +26,13 @@ pub(crate) struct Navigator {
 
 impl Navigator {
     pub(crate) fn new(
+        session: Session,
         net: Net,
         executor: Executor,
         outputs: async_channel::Sender<Output>,
     ) -> Navigator {
         Navigator {
+            session,
             net,
             executor,
             outputs,
@@ -74,6 +78,7 @@ impl NavigatorBackend for Navigator {
                 });
             }
         };
+        let bank = bank_character(&url, &request).and_then(|id| self.session.bank_request(id));
         let response = self.net.fetch(HttpRequest {
             method: match request.method() {
                 NavigationMethod::Get => Method::GET,
@@ -103,7 +108,7 @@ impl NavigatorBackend for Navigator {
                     ),
                 });
             }
-            Ok(Box::new(Response::new(&url, head)) as Box<dyn SuccessResponse>)
+            Ok(Box::new(Response::new(&url, head, bank)) as Box<dyn SuccessResponse>)
         })
     }
 
@@ -153,7 +158,39 @@ impl NavigatorBackend for Navigator {
     }
 }
 
+fn bank_character(url: &Url, request: &Request) -> Option<i64> {
+    if url.scheme() != "https"
+        || url.host_str() != Some("game.aq.com")
+        || url.path() != "/game/api/char/bank"
+        || !matches!(request.method(), NavigationMethod::Post)
+    {
+        return None;
+    }
+    let (body, _) = request.body().as_ref()?;
+    let full = url::form_urlencoded::parse(body).any(|(key, value)| {
+        key == "layout"
+            && serde_json::from_str::<serde_json::Value>(&value)
+                .is_ok_and(|layout| layout["cat"] == "all")
+    });
+    if !full {
+        return None;
+    }
+    request
+        .headers()
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("ccid"))?
+        .1
+        .parse()
+        .ok()
+}
+
+struct BankBody {
+    request: BankRequest,
+    bytes: Vec<u8>,
+}
+
 struct Response {
+    bank: Option<Rc<RefCell<BankBody>>>,
     url: String,
     status: u16,
     redirected: bool,
@@ -163,8 +200,14 @@ struct Response {
 }
 
 impl Response {
-    fn new(requested: &Url, response: HttpResponse) -> Response {
+    fn new(requested: &Url, response: HttpResponse, bank: Option<BankRequest>) -> Response {
         Response {
+            bank: bank.filter(|_| requested == &response.url).map(|request| {
+                Rc::new(RefCell::new(BankBody {
+                    request,
+                    bytes: Vec::new(),
+                }))
+            }),
             redirected: response.url != *requested,
             url: response.url.to_string(),
             status: response.status,
@@ -193,6 +236,9 @@ impl SuccessResponse for Response {
             {
                 body.extend(chunk);
             }
+            if let Some(bank) = self.bank {
+                bank.borrow().request.receive(&body);
+            }
             Ok(body)
         })
     }
@@ -207,10 +253,23 @@ impl SuccessResponse for Response {
     }
     fn next_chunk(&mut self) -> OwnedFuture<Option<Vec<u8>>, Error> {
         let body = self.body.clone();
+        let bank = self.bank.clone();
         Box::pin(async move {
-            body.next_chunk()
+            let chunk = body
+                .next_chunk()
                 .await
-                .map_err(|error| Error::FetchError(error.to_string()))
+                .map_err(|error| Error::FetchError(error.to_string()))?;
+            if let Some(bank) = bank {
+                let mut bank = bank.borrow_mut();
+                if let Some(bytes) = &chunk {
+                    if bank.bytes.len() <= mira_protocol::wire::MAX_MESSAGE_BYTES {
+                        bank.bytes.extend_from_slice(bytes);
+                    }
+                } else {
+                    bank.request.receive(&bank.bytes);
+                }
+            }
+            Ok(chunk)
         })
     }
     fn expected_length(&self) -> Result<Option<u64>, Error> {

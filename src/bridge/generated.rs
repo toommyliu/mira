@@ -267,6 +267,7 @@ pub(crate) const EXPORTS: &[&str] = &[
 pub(crate) enum Event {
     Connection { status: String },
     ConnectionDialog { mounted: bool },
+    ConsumableCleared,
     Debug { message: String },
     ExtensionResponse { packet: crate::bridge::Response },
     Loaded,
@@ -283,6 +284,7 @@ impl Event {
             "onConnectionDialog" => Self::ConnectionDialog {
                 mounted: decode("onConnectionDialog", arg(args, 0))?,
             },
+            "onConsumableCleared" => Self::ConsumableCleared,
             "onDebug" => Self::Debug {
                 message: decode("onDebug", arg(args, 0))?,
             },

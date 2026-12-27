@@ -7,7 +7,7 @@ use super::{
     extras::Extra,
     view::{StagePoint, Viewport},
 };
-use crate::bridge::Bridge;
+use crate::session::Session;
 
 pub(crate) struct ContextMenu {
     pub(crate) items: Vec<ContextMenuItem>,
@@ -33,12 +33,12 @@ pub(super) struct OpenMenu {
 }
 
 pub(super) struct PlayerInput {
-    bridge: Bridge,
+    bridge: Session,
     keys: Vec<KeyDescriptor>,
 }
 
 impl PlayerInput {
-    pub(super) fn new(bridge: Bridge) -> Self {
+    pub(super) fn new(bridge: Session) -> Self {
         Self {
             bridge,
             keys: Vec::new(),
@@ -139,7 +139,7 @@ impl OpenMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::tests::unloaded_fixture;
+    use crate::session::tests::unloaded_fixture;
     use ruffle_core::{
         events::{KeyCode, KeyDescriptor, KeyLocation, LogicalKey, NamedKey, PhysicalKey},
         external::ExternalInterfaceProvider,

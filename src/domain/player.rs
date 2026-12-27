@@ -854,9 +854,9 @@ mod tests {
 
     use super::Rooms::Public;
     use super::*;
-    use crate::bridge::tests::{as3_fixture, fixture};
     use crate::bridge::{Event, Events, Value, from_json};
     use crate::domain::testing::{FakeLoader, debug_logs, packet, readiness, text};
+    use crate::session::tests::{as3_fixture, fixture};
 
     fn player(hp: i32) -> (FakeLoader, Rc<RefCell<Vec<(f64, f64)>>>) {
         let walks = Rc::new(RefCell::new(Vec::new()));

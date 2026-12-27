@@ -1,0 +1,280 @@
+mod skua;
+
+use mira_protocol::{
+    FactionId, ItemId, QuestId, ShopId, ShopItemId,
+    state::{
+        inventory::Inventory,
+        quests::{Listing, Purchase, PurchaseError, QuestDefinition, Quests, Status},
+        world::World,
+    },
+};
+use serde_json::json;
+
+use crate::bridge::{Value, from_json, packets::wire};
+
+fn integer(value: &Value) -> Option<i64> {
+    let Value::Number(n) = value else {
+        return None;
+    };
+    wire::whole::<i32>(*n).map(i64::from)
+}
+
+fn quest_id(value: &Value) -> Option<QuestId> {
+    integer(value).map(QuestId)
+}
+
+fn shop_id(id: i64) -> Option<ShopId> {
+    (id > 0).then_some(ShopId(id))
+}
+
+fn name_matches(stored: &str, wanted: &str) -> bool {
+    let stored = if wanted == wanted.trim() {
+        stored.trim()
+    } else {
+        stored
+    };
+    if stored.is_ascii() && wanted.is_ascii() {
+        stored.eq_ignore_ascii_case(wanted)
+    } else {
+        stored.to_lowercase() == wanted.to_lowercase()
+    }
+}
+
+fn faction<'a>(quests: &'a Quests, query: &Value) -> Option<&'a serde_json::Value> {
+    match query {
+        Value::String(name) if !name.is_empty() => quests
+            .factions()
+            .iter()
+            .find(|row| row["sName"].as_str().is_some_and(|s| name_matches(s, name))),
+        _ => quests
+            .faction(FactionId(integer(query)?))
+            .filter(|row| row["sName"].is_string()),
+    }
+}
+
+fn listing<'a>(quests: &'a Quests, selector: &Value) -> Option<&'a Listing> {
+    let Value::Object(fields) = selector else {
+        return None;
+    };
+    let items = &quests.shop()?.items;
+    if let Some(value) = fields.get("shopItemId") {
+        let id = ShopItemId(integer(value)?);
+        return items.iter().find(|item| item.shop_item_id == id);
+    }
+    if let Some(Value::String(name)) = fields.get("name") {
+        return items.iter().find(|item| name_matches(&item.name, name));
+    }
+    let id = ItemId(integer(fields.get("itemId")?)?);
+    items.iter().find(|item| item.item_id == id)
+}
+
+fn purchase(
+    quests: &Quests,
+    selector: &Value,
+    qty: &Value,
+    inventory: &Inventory,
+    world: &World,
+) -> Result<Purchase, PurchaseError> {
+    let item = listing(quests, selector).ok_or(PurchaseError::Ineligible)?;
+    let quantity = integer(qty)
+        .and_then(|qty| u32::try_from(qty).ok())
+        .ok_or(PurchaseError::Ineligible)?;
+    quests.purchase(item, quantity, inventory, world)
+}
+
+fn row(quest: &QuestDefinition, status: Status) -> Value {
+    let (slot, value) = quest.record.unzip();
+    from_json(json!({
+        "id":quest.id, "name":quest.name, "status":status,
+        "cadence":quest.cadence(), "once":quest.once,
+        "slot":slot, "value":value,
+        "requirements":quest.requirements, "rewards":quest.rewards
+    }))
+}
+
+pub(super) fn read(
+    quests: &Quests,
+    callback: &str,
+    args: &[Value],
+    lite: bool,
+    inventory: &Inventory,
+    world: &World,
+) -> Option<Value> {
+    let ready = world.character.initialized && inventory.loaded();
+    if !lite && !ready {
+        return None;
+    }
+    let current = |quest: &QuestDefinition| row(quest, quests.status(quest, inventory, world));
+    Some(match (callback, args) {
+        ("player.getFactions", []) => {
+            Value::List(quests.factions().iter().cloned().map(from_json).collect())
+        }
+        ("player.getFaction", [query]) => faction(quests, query)
+            .cloned()
+            .map_or(Value::Null, from_json),
+        ("player.getFactionRank" | "player.getFactionRep", [query]) => {
+            let key = if callback == "player.getFactionRank" {
+                "iRank"
+            } else {
+                "iRep"
+            };
+            Value::Number(
+                faction(quests, query)
+                    .and_then(|row| row[key].as_f64())
+                    .unwrap_or(0.),
+            )
+        }
+        ("quests.getPresence", [Value::List(ids)]) => {
+            let mut result = Vec::with_capacity(ids.len());
+            for id in ids {
+                let present = quests.get(quest_id(id)?).is_some();
+                if !present && !lite {
+                    return None;
+                }
+                result.push(Value::Bool(present));
+            }
+            Value::List(result)
+        }
+        (
+            "quests.getDropNames",
+            [
+                Value::List(ids),
+                Value::Bool(rewards),
+                Value::Bool(requirements),
+            ],
+        ) => {
+            let mut names = Vec::new();
+            for id in ids {
+                let Some(quest) = quests.get(quest_id(id)?) else {
+                    if !lite {
+                        return None;
+                    }
+                    continue;
+                };
+                if *rewards {
+                    names.extend(
+                        quest
+                            .rewards
+                            .iter()
+                            .map(|reward| Value::String(reward.item.name.clone())),
+                    );
+                }
+                if *requirements {
+                    names.extend(
+                        quest
+                            .requirements
+                            .iter()
+                            .map(|item| Value::String(item.name.clone())),
+                    );
+                }
+            }
+            Value::List(names)
+        }
+        ("quests.getHistory" | "quests.isAvailable" | "quests.getMaxTurnIns", [arg]) => {
+            let quest = quests.get(quest_id(arg)?);
+            if !lite && quest.is_none() {
+                return None;
+            }
+            match callback {
+                "quests.getHistory" => {
+                    quest.map_or(Value::Null, |q| from_json(json!(quests.history(q))))
+                }
+                "quests.isAvailable" => Value::Bool(
+                    ready
+                        && quest.is_some_and(|q| {
+                            quests.availability(q, inventory, world) == Status::Available
+                        }),
+                ),
+                _ => Value::Number(
+                    quest
+                        .filter(|_| ready)
+                        .map_or(0, |q| quests.max_turn_ins(q, inventory))
+                        as f64,
+                ),
+            }
+        }
+        ("shops.getShop", []) if lite || quests.shop().is_some() => from_json(json!(quests.shop())),
+        ("shops.getItem", [selector]) if lite || quests.shop().is_some() => {
+            from_json(json!(listing(quests, selector)))
+        }
+        // Flash can abandon a quest or dismiss a popup without sending a packet.
+        _ if !lite => return None,
+        _ if callback.starts_with("flash.")
+            || matches!(callback, "skua.activeQuests" | "skua.completedQuests") =>
+        {
+            return skua::read(quests, inventory, callback, args);
+        }
+        ("quests.get", [arg]) => quests.get(quest_id(arg)?).map_or(Value::Null, current),
+        ("quests.getLoaded", []) => Value::List(quests.loaded().map(current).collect()),
+        ("quests.getAccepted", []) => Value::List(
+            quests
+                .accepted_quests()
+                .map(|q| row(q, Status::InProgress))
+                .collect(),
+        ),
+        ("quests.isInProgress", [arg]) => Value::Bool(quests.accepted(quest_id(arg)?)),
+        ("quests.canComplete", [arg]) => {
+            let id = quest_id(arg)?;
+            Value::Bool(
+                ready
+                    && quests.accepted(id)
+                    && quests
+                        .get(id)
+                        .is_some_and(|q| quests.max_turn_ins(q, inventory) > 0),
+            )
+        }
+        ("quests.getEligibility", [Value::List(ids)]) => {
+            let mut actions = Vec::new();
+            if ready {
+                for arg in ids {
+                    let id = quest_id(arg)?;
+                    if id.0 <= 0 {
+                        continue;
+                    }
+                    let (action, choice) = match quests.get(id) {
+                        None => ("load", None),
+                        Some(quest) => match quests.status(quest, inventory, world) {
+                            Status::Available => ("accept", None),
+                            Status::InProgress if quests.max_turn_ins(quest, inventory) > 0 => {
+                                ("complete", Some(quest.needs_choice()))
+                            }
+                            _ => continue,
+                        },
+                    };
+                    let mut fields = std::collections::BTreeMap::from([
+                        ("id".into(), arg.clone()),
+                        ("action".into(), Value::from(action)),
+                    ]);
+                    if let Some(choice) = choice {
+                        fields.insert("needsChoice".into(), Value::Bool(choice));
+                    }
+                    actions.push(Value::Object(fields));
+                }
+            }
+            Value::List(actions)
+        }
+        ("skua.questReady", [id, Value::Bool(expected)]) => {
+            Value::Bool(!world.playing() || quests.accepted(quest_id(id)?) == *expected)
+        }
+        ("skua.questRangeReady", [start, end, initial]) => Value::Bool(
+            !world.playing()
+                || quests.loaded().len() as i64 > integer(initial)?
+                || quests.loaded_in_range(QuestId(integer(start)?), QuestId(integer(end)?)),
+        ),
+        ("shops.isOpen", [id]) => Value::Bool(quests.shop_open(shop_id(integer(id)?))),
+        ("shops.getMaxBuyQuantity", [selector]) => {
+            let Some(item) = listing(quests, selector) else {
+                return Some(Value::Number(0.0));
+            };
+            Value::Number(item.max_buy_quantity(inventory, &world.character)? as f64)
+        }
+        ("shops.canBuyItem", [selector, qty]) => {
+            Value::Bool(match purchase(quests, selector, qty, inventory, world) {
+                Ok(_) => true,
+                Err(PurchaseError::Ineligible) => false,
+                Err(PurchaseError::Unsupported) => return None,
+            })
+        }
+        _ => return None,
+    })
+}

@@ -1386,8 +1386,8 @@ mod tests {
     #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
     fn monster_rows_cross_the_bridge_only_for_the_requested_cell() {
         use crate::{
-            bridge::tests::as3_fixture,
             bridge::{from_json, to_json},
+            session::tests::as3_fixture,
         };
 
         let (_player, bridge) = as3_fixture("as3/tests/reads", "target/monsters.swf");

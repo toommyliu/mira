@@ -324,6 +324,77 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_packets_report_the_bad_field_once_and_keep_private_data_out_of_the_file() {
+        use crate::bridge::{Format, Packet, Response};
+        use mira_protocol::{diagnostic, state::GameState};
+        use serde_json::json;
+
+        #[derive(serde::Deserialize)]
+        struct Count {
+            #[serde(rename = "count")]
+            _count: i32,
+        }
+        impl Packet for Count {
+            const FORMAT: Format = Format::Json;
+            const CMD: &'static str = "countItems";
+        }
+
+        let (_, console) = shared();
+        let (file, sink) = shared();
+        let subscriber = subscriber(console, EnvFilter::new("info"), Some(sink));
+        tracing::subscriber::with_default(subscriber, || {
+            let response = Response::from(
+                r#"{"type":"json","dataObj":{"cmd":"countItems","count":"bad-quantity"}}"#,
+            );
+            assert!(response.read::<Count>().is_none());
+            assert!(response.read::<Count>().is_none());
+            let mut game = GameState::default();
+            let mut items = vec![json!({"ItemID":"bad-id"}); 100];
+            items.push(json!({"ItemID":7,"iQty":4,"sName":"Dust"}));
+            game.apply(
+                "loadInventoryBig",
+                &json!({"items":items,"hitems":[null],"titems":[null]}),
+                std::time::Instant::now(),
+            );
+            assert_eq!(game.inventory.held_quantity(7), 4);
+            game.apply(
+                "getQuests",
+                &json!({"quests":{"1":{"QuestID":3}}}),
+                std::time::Instant::now(),
+            );
+            diagnostic::text("missing command", r#"{"nested":{"sToken":"private-login""#);
+            diagnostic::text("bad chat", "%xt%chatm%-1%private-message%");
+            diagnostic::text("bad reply", r#"{"sMsg":"private-notice"}"#);
+            diagnostic::text("bad IP", r#"{"strIP":"private-ip"}"#);
+            diagnostic::body(
+                "initUserData",
+                "invalid uid",
+                &json!({"strEmail":"private-email"}),
+            );
+            diagnostic::body(
+                "moveToArea",
+                "bad area",
+                &json!({"unknown":"🎲".repeat(4000),"z":"tail"}),
+            );
+        });
+        let log = text(&file);
+        assert_eq!(log.matches("invalid field count").count(), 1, "{log}");
+        assert_eq!(log.matches("invalid ItemID").count(), 1, "{log}");
+        for snippet in [
+            "rejected=102",
+            "countItems",
+            "bad-quantity",
+            "loadInventoryBig",
+            "bad-id",
+            "invalid quest 1",
+            "clipped=true",
+        ] {
+            assert!(log.contains(snippet), "{log}");
+        }
+        assert!(!log.contains("private-") && !log.contains("tail"), "{log}");
+    }
+
+    #[test]
     fn panics_reach_the_log_file() {
         let (_, console) = shared();
         let (file, sink) = shared();

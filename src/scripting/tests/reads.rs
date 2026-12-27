@@ -9,7 +9,7 @@ use super::super::{
 };
 use crate::{
     army::Armies,
-    bridge::{Bridge, from_json},
+    bridge::from_json,
     domain::{
         inventory::ItemQuery,
         player::{Boost, FactionQuery},
@@ -19,6 +19,7 @@ use crate::{
         world::MonsterQuery,
     },
     ids::RunId,
+    session::Session,
     worker::LocalTasks,
 };
 
@@ -35,7 +36,7 @@ fn check_read(
         Ok(from_json(reply))
     }));
     let session = Rc::new(GameSession {
-        bridge: Bridge::with_loader(loader.clone()),
+        bridge: Session::with_loader(loader.clone()),
         logins: Default::default(),
         armies: Armies::new(Default::default()),
         roster: Roster::default().seat().viewer(),

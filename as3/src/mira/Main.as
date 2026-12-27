@@ -129,6 +129,34 @@ package mira {
 				this.dropUncastSpellEffects();
 			}
 			this.emitExtensionResponse([format, command is String ? command : null, JSON.stringify(params)]);
+			if (command == "seia") {
+				watchConsumableIcon();
+			}
+		}
+
+		// Unequipping in the inventory replaces the icon without sending a packet.
+		private function watchConsumableIcon():void {
+			var world:* = game.world;
+			if (!world || !world.actions) return;
+			var skill:* = world.getActionByRef("i1");
+			if (!skill) return;
+			if (!skill.sArg1) {
+				emitConsumableCleared();
+				return;
+			}
+			for each (var icon:MovieClip in world.getActIcons(skill)) {
+				icon.cnt.addEventListener(Event.ADDED, onConsumableIcon);
+				break;
+			}
+		}
+
+		private function onConsumableIcon(event:Event):void {
+			var contents:* = event.currentTarget;
+			if (event.target.parent != contents) return;
+			contents.removeEventListener(Event.ADDED, onConsumableIcon);
+			if (contents.parent && contents.parent.item == null) {
+				emitConsumableCleared();
+			}
 		}
 
 		// Game.doAnim queues the attack's spell effect before AvatarMC.queueAnim, which returns early
@@ -165,6 +193,11 @@ package mira {
 		[BridgeEvent("onConnectionDialog")]
 		public function emitConnectionDialog(mounted:Boolean):void {
 			this.external.call("onConnectionDialog", mounted);
+		}
+
+		[BridgeEvent("onConsumableCleared")]
+		public function emitConsumableCleared():void {
+			this.external.call("onConsumableCleared");
 		}
 
 		[BridgeEvent("onDebug")]

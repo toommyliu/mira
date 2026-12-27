@@ -33,7 +33,7 @@ use crate::domain::inventory::ItemQuery;
 struct Active<T>(Weak<T>);
 
 impl<T> Active<T> {
-    // Bridge queues retain the waker. A pending read must let dispatch drop the mailbox.
+    // Session queues retain the waker. A pending read must let dispatch drop the mailbox.
     async fn next<E>(&self, read: impl AsyncFn(&T) -> E) -> E {
         poll_fn(|cx| {
             let Some(events) = self.0.upgrade() else {
@@ -134,8 +134,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        bridge::{Bridge, Event, Events},
+        bridge::{Event, Events},
         domain::testing::packet,
+        session::Session,
     };
     use settings::Automation;
 
@@ -162,9 +163,9 @@ mod tests {
         };
         let settings = Automation::default();
         let (afk, refresh_afk) =
-            anti_afk::run(Bridge::default(), subscribe, settings.watch_anti_afk());
+            anti_afk::run(Session::default(), subscribe, settings.watch_anti_afk());
         let (zones, refresh_zones) = auto_zone::run(
-            Bridge::default(),
+            Session::default(),
             subscribe,
             settings.watch_auto_zone(),
             auto_zone::random_point,

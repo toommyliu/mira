@@ -194,6 +194,19 @@ package {
       sfc.dispatchEvent(new CombatPacket());
     }
 
+    public function clearConsumable():void {
+      var skill:Object = {ref: "i1", sArg1: "42"};
+      var icon:MovieClip = new MovieClip();
+      icon.cnt = icon.addChild(new MovieClip());
+      icon.item = {ItemID: 42};
+      world.getActionByRef = function(ref:String):Object { return skill; };
+      world.getActIcons = function(action:Object):Array { return [icon]; };
+      sfc.dispatchEvent(new CombatPacket("seia"));
+      skill.sArg1 = "";
+      icon.item = null;
+      icon.cnt.addChild(new MovieClip());
+    }
+
     public function setupNames():void {
       world.myAvatar.pMC.pname = {ti: new NameField(), tg: new NameField()};
       ui.mcPortrait = {strName: new NameField()};
@@ -686,7 +699,10 @@ dynamic class CharMC extends flash.display.MovieClip {
 class CombatPacket extends flash.events.Event {
   public var params:Object = {type: "json", dataObj: {cmd: "ct"}};
 
-  public function CombatPacket() { super("onExtensionResponse"); }
+  public function CombatPacket(command:String = "ct") {
+    super("onExtensionResponse");
+    params.dataObj.cmd = command;
+  }
 }
 
 class LPFListFooter extends flash.display.Sprite {}

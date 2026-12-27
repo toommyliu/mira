@@ -317,7 +317,9 @@ pub(super) async fn serve(
             let events = subscribe(Box::new(|event| {
                 !matches!(
                     event,
-                    LoaderEvent::Debug { .. } | LoaderEvent::Progress { .. }
+                    LoaderEvent::Debug { .. }
+                        | LoaderEvent::Progress { .. }
+                        | LoaderEvent::ConsumableCleared
                 )
             }));
             let primed = loaded
@@ -402,6 +404,7 @@ fn item(event: LoaderEvent) -> Option<Json> {
         LoaderEvent::Loaded => return Some(json!({ "event": "loaded" })),
         LoaderEvent::Connection { status } => ("connection", "status", status),
         LoaderEvent::ConnectionDialog { .. }
+        | LoaderEvent::ConsumableCleared
         | LoaderEvent::Debug { .. }
         | LoaderEvent::Progress { .. } => return None,
     };

@@ -277,8 +277,9 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::automation::sign_in::{self, ConnectionStatus};
-    use crate::bridge::{Events, Value, tests::connection};
+    use crate::bridge::{Events, Value};
     use crate::domain::testing::{FakeLoader, readiness};
+    use crate::session::tests::connection;
 
     #[derive(Default)]
     pub(crate) struct Game {

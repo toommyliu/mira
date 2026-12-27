@@ -1,4 +1,5 @@
 pub(crate) use mira_protocol::packet::combat::{TargetType, targets};
+use mira_protocol::packet::world::{DUNGEON_MOVE, dungeon_move};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -206,7 +207,10 @@ impl GameEventKind {
             }
             GameEventKind::ItemDrop => packet.is::<DropItemPacket>(),
             GameEventKind::Afk | GameEventKind::CellChanged => {
-                packet.is::<PlayerUpdatePacket>() || packet.is::<PlayerUpdateLine>()
+                packet.is::<PlayerUpdatePacket>()
+                    || packet.is::<PlayerUpdateLine>()
+                    || (self == GameEventKind::CellChanged
+                        && packet.matches(bridge::Format::Str, DUNGEON_MOVE))
             }
             GameEventKind::PlayerJoined => packet.is::<PlayerUpdatePacket>(),
             GameEventKind::Zone => packet.is::<EventPacket>(),
@@ -320,6 +324,16 @@ impl GameEventKind {
                         username,
                         cell,
                         pad,
+                    });
+                } else if packet.matches(bridge::Format::Str, DUNGEON_MOVE)
+                    && let Some((cell, pad)) = packet.body().and_then(dungeon_move)
+                    && let Some(username) = me.username(packet)
+                {
+                    events.push(GameEvent::CellChanged {
+                        username: username.into(),
+                        is_self: true,
+                        cell: cell.into(),
+                        pad: pad.into(),
                     });
                 }
             }
@@ -563,7 +577,7 @@ mod tests {
     fn packets_share_successful_identity_reads_until_connection_changes_or_detach() {
         use ruffle_core::external::ExternalInterface;
 
-        let (player, bridge) = crate::bridge::tests::fixture();
+        let (player, bridge) = crate::session::tests::fixture();
         let events = bridge.subscribe(|event| matches!(event, Event::ExtensionResponse { .. }));
         let packet = || {
             player.lock().unwrap().mutate_with_update_context(|cx| {
@@ -780,6 +794,17 @@ mod tests {
             [cell("player2", false, "r2", "Right")]
         );
         assert_eq!(read(GameEventKind::CellChanged, walked), []);
+        let dungeon = |success| {
+            json!({
+                "type": "str", "dataObj": ["dungeonMTC", "-1", success, "r3,Left"]
+            })
+        };
+        assert!(crate::domain::world::moves(&server(dungeon("true"))));
+        assert_eq!(
+            read(GameEventKind::CellChanged, dungeon("true")),
+            [cell("Player1", true, "r3", "Left")]
+        );
+        assert_eq!(read(GameEventKind::CellChanged, dungeon("false")), []);
         assert_eq!(
             read(GameEventKind::CellChanged, respawned.clone()),
             [cell("player1", true, "Enter", "Spawn")]
