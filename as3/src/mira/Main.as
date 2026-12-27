@@ -9,7 +9,6 @@ package mira {
 	import flash.net.URLRequest;
 	import flash.system.ApplicationDomain;
 	import flash.system.Security;
-	import flash.text.TextField;
 	import flash.utils.getQualifiedClassName;
 
 	import mira.ui.ChatRecall;
@@ -346,20 +345,6 @@ package mira {
 		[BridgeExport]
 		public static function hideConnMc():void {
 			_instance.game.mcConnDetail.hideConn();
-		}
-
-		[BridgeExport]
-		public static function isTextFieldFocused():Boolean {
-			var game:* = Main.Game;
-
-			try {
-				return game.stage.focus is TextField;
-			}
-			catch (e:Error) {
-				return false;
-			}
-
-			return false;
 		}
 	}
 }

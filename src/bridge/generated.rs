@@ -60,7 +60,6 @@ pub(crate) const EXPORTS: &[&str] = &[
     "flash.hideConnMc",
     "flash.isConnMcBackButtonVisible",
     "flash.isNull",
-    "flash.isTextFieldFocused",
     "flash.selectArrayObjects",
     "flash.sendClientPacket",
     "flash.setArrayObject",
@@ -775,12 +774,6 @@ pub(crate) mod flash {
         let call_args = vec![Value::String(path.to_owned())];
         let reply = loader.call("flash.isNull", call_args)?;
         Ok(decode("flash.isNull", reply)?)
-    }
-
-    pub(crate) fn is_text_field_focused(loader: &impl Loader) -> Result<bool, BridgeError> {
-        let call_args = vec![];
-        let reply = loader.call("flash.isTextFieldFocused", call_args)?;
-        Ok(decode("flash.isTextFieldFocused", reply)?)
     }
 
     pub(crate) fn select_array_objects(
