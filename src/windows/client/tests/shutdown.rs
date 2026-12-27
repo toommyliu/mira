@@ -199,6 +199,7 @@ fn a_connection_change_reaches_the_tab_while_its_context_menu_is_open(
     send.try_send(Output::Menu(ContextMenu {
         items: Vec::new(),
         at: StagePoint { x: 0.5, y: 0.5 },
+        can_retry_map: false,
         smooth_motion: false,
         stats: false,
     }))

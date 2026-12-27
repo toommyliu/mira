@@ -12,6 +12,7 @@ use crate::bridge::Bridge;
 pub(crate) struct ContextMenu {
     pub(crate) items: Vec<ContextMenuItem>,
     pub(crate) at: StagePoint,
+    pub(crate) can_retry_map: bool,
     pub(crate) smooth_motion: bool,
     pub(crate) stats: bool,
 }
@@ -19,6 +20,7 @@ pub(crate) struct ContextMenu {
 #[derive(Clone, Copy)]
 pub(crate) enum MenuSelection {
     Ruffle(usize),
+    RetryMapLoad,
     SmoothMotion,
     Stats,
     Extra(Extra),

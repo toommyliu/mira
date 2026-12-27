@@ -219,6 +219,7 @@ fn loader_callbacks() {
     with_game(&root, |game, advance| {
         game.check_cutscenes(advance);
     });
+    with_game(&root, |game, _| game.check_map_retry());
     with_game(&root, |game, advance| {
         game.check_redact(advance);
     });
@@ -326,6 +327,48 @@ impl Callbacks<'_> {
 
     fn set(&self, path: &str, value: Json) {
         self.call("flash.setGameObject", json!([path, value]));
+    }
+
+    fn check_map_retry(&self) {
+        let pending = || self.0.pending_map_load().unwrap();
+        let retry = |load: &str| super::world::retry_map_load(self.0, load).unwrap();
+        let message = |text| self.set("mcConnDetail.txtDetail.text", json!(text));
+        self.call("flash.callGameFunction0", json!(["startMapLoad"]));
+        let first = pending().unwrap();
+        let mounted = self.0.watch_connection_dialog();
+        message("Loading Map... 100%");
+        self.set("world.mapLoadInProgress", json!(false));
+        assert_eq!(pending().as_deref(), Some(first.as_str()));
+        retry(&first);
+        assert_eq!(self.history(), json!(["reload"]));
+        assert!(mounted.has_changed().unwrap());
+
+        self.set("world.mapLoadInProgress", json!(false));
+        message("Loading Map Files... Failed!");
+        let second = pending().unwrap();
+        retry(&first);
+        assert_eq!(self.history(), json!([]));
+        retry(&second);
+        assert_eq!(self.history(), json!(["reload"]));
+        assert_eq!(self.call("auth.isLoggedIn", json!([])), true);
+
+        let third = pending().unwrap();
+        message("Connecting to game server...");
+        assert_eq!(pending(), None);
+        retry(&third);
+        message("Loading Map... 100%");
+        self.set("sfc.isConnected", json!(false));
+        assert_eq!(pending(), None);
+        retry(&third);
+        self.set("sfc.isConnected", json!(true));
+        self.set("world.mapEntered", json!(true));
+        assert_eq!(pending(), None);
+        retry(&third);
+        self.set("world.mapEntered", json!(false));
+        self.call("flash.callGameFunction", json!(["showDialog", false]));
+        assert_eq!(pending(), None);
+        retry(&third);
+        assert_eq!(self.history(), json!([]));
     }
 
     fn check_extras(&self, advance: &mut dyn FnMut(u32)) {

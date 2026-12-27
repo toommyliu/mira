@@ -53,7 +53,7 @@ use crate::{
     scripting::{self, Calls, GameSession, ToPlayer},
 };
 use backends::{Headless, Navigator, Storage, Ui};
-use context_menu::{ContextMenu, MenuSelection, OpenMenu, PlayerInput};
+use context_menu::{ContextMenu, MenuSelection, PlayerInput};
 use executor::Executor;
 pub(crate) use surface::Surface;
 use view::{Effect, FrameLayout, ViewEvent, Viewport};
@@ -548,7 +548,7 @@ fn run(
         .lock()
         .unwrap()
         .set_frame_interpolation(preferences.smooth_motion);
-    let mut open_menu: Option<OpenMenu> = None;
+    let mut open_menu = None;
     let mut calls = PlayerCalls {
         exit,
         bridge: &bridge,
@@ -617,26 +617,35 @@ fn run(
                             ViewEvent::Focus(_) | ViewEvent::Visible(_) | ViewEvent::Throttle(_)
                         ) => {}
                 Some(Msg::View(event)) => {
-                    let mut player = player.lock().unwrap();
+                    let mut locked = player.lock().unwrap();
                     view::translate(event, layout.viewport, &mut effects);
                     for effect in effects.drain(..) {
                         match effect {
                             Effect::Event(event) => {
-                                if let Some(menu) = input.handle_event(&mut player, event) {
+                                if let Some(menu) = input.handle_event(&mut locked, event) {
+                                    let smooth_motion = locked.frame_interpolation();
+                                    drop(locked);
+                                    let map_load =
+                                        bridge.pending_map_load().unwrap_or_else(|error| {
+                                            tracing::warn!(%error, "couldn't check the map load");
+                                            None
+                                        });
                                     let context_menu = ContextMenu {
                                         items: menu.items.clone(),
                                         at: menu.position(layout.viewport),
-                                        smooth_motion: player.frame_interpolation(),
+                                        can_retry_map: map_load.is_some(),
+                                        smooth_motion,
                                         stats: stats.enabled,
                                     };
                                     if outputs.try_send(Output::Menu(context_menu)).is_ok() {
-                                        open_menu = Some(menu);
+                                        open_menu = Some((menu, map_load));
                                     } else {
-                                        menu.close(&mut player, None);
+                                        menu.close(&mut player.lock().unwrap(), None);
                                     }
+                                    break;
                                 }
                             }
-                            Effect::MouseInStage(inside) => player.set_mouse_in_stage(inside),
+                            Effect::MouseInStage(inside) => locked.set_mouse_in_stage(inside),
                             Effect::Visible(visible) => pacing.visible = visible,
                             Effect::Throttle(throttle) => {
                                 pacing.set_throttle(throttle, Instant::now())
@@ -646,11 +655,16 @@ fn run(
                 }
                 Some(Msg::ReleaseKeys) => input.release_keys(&mut player.lock().unwrap()),
                 Some(Msg::MenuClosed(selection)) => {
-                    if let Some(menu) = open_menu.take() {
-                        let mut player = player.lock().unwrap();
-                        menu.close(&mut player, selection);
-                        if matches!(selection, Some(MenuSelection::Stats)) {
-                            stats.enabled = !stats.enabled;
+                    if let Some((menu, map_load)) = open_menu.take() {
+                        menu.close(&mut player.lock().unwrap(), selection);
+                        match (selection, map_load) {
+                            (Some(MenuSelection::Stats), _) => stats.enabled = !stats.enabled,
+                            (Some(MenuSelection::RetryMapLoad), Some(load)) => {
+                                if let Err(error) = bridge::world::retry_map_load(&bridge, &load) {
+                                    tracing::warn!(%error, "couldn't retry map load");
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }

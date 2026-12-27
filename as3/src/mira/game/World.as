@@ -533,6 +533,41 @@ public class World
       game.world.reloadCurrentMap();
     }
 
+    [BridgeExport]
+    public static function getPendingMapLoad():String
+    {
+      if (!Auth.isLoggedIn())
+      {
+        return null;
+      }
+
+      var world:Object = Main.Game.world;
+      if (!world || !world.strMapFileName || !world.ldr_map || world.mapEntered)
+      {
+        return null;
+      }
+
+      // AQW clears mapLoadInProgress on failure and before the last monsters load.
+      var text:String = Main.getConnMcText();
+      if (text.indexOf("Loading Map") != 0 && text.indexOf("Map File: ") != 0)
+      {
+        return null;
+      }
+
+      return world.ldr_map.name;
+    }
+
+    [BridgeExport]
+    public static function retryMapLoad(loaderName:String):void
+    {
+      if (loaderName && loaderName == getPendingMapLoad())
+      {
+        reload();
+        // AQW reuses the mounted dialog. Give the retry a fresh auto-relogin timeout.
+        Main.getInstance().emitConnectionDialog(true);
+      }
+    }
+
 
     [BridgeExport]
     public static function loadSwf(swf:String):void
