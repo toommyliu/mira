@@ -21,7 +21,7 @@ import {
   Shops,
   TempInventory,
 } from "../packages/mira/src/mira.ts";
-import { connect, deliver } from "../packages/mira/src/native.ts";
+import { connect, takePending } from "../packages/mira/src/native.ts";
 import type { WireArgs } from "../packages/mira/src/wire.generated.ts";
 import { eventFields } from "./event-fields.ts";
 import { generateWire, requestTuples } from "./gen-wire.ts";
@@ -478,9 +478,11 @@ function captureRequests(reply = '{"ok":{"ok":true,"status":200}}') {
   connect({
     beginExit: () => assert.fail(),
     beginLogout: () => assert.fail(),
-    call(id, request) {
-      requests.push(JSON.parse(request));
-      queueMicrotask(() => deliver(id, reply));
+    call(id, request, text) {
+      const fields = JSON.parse(request);
+      if (text !== undefined) fields.text = text;
+      requests.push(fields);
+      queueMicrotask(() => takePending(id)?.(JSON.parse(reply)));
     },
     cancel: () => assert.fail(),
     ask: () => assert.fail(),

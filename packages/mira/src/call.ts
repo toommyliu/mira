@@ -34,7 +34,6 @@ type Reply<R> = R extends { domain: infer D extends Domain; op: infer Op }
       ? DialogReply[R["op"]]
       : never;
 
-const parse = JSON.parse;
 const hasOwn = Object.hasOwn;
 const succeeded = <A>(settled: Settled<A>): settled is { readonly ok: A } => hasOwn(settled, "ok");
 
@@ -46,7 +45,7 @@ const over =
       try {
         const payload = typeof request === "function" ? request() : request;
         const cancel = send(channel, payload, (reply) => {
-          const settled: Settled<Reply<R>> = parse(reply);
+          const settled = reply as Settled<Reply<R>>;
           resume(
             succeeded(settled)
               ? Effect.succeed(settled.ok)
