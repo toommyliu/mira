@@ -836,6 +836,7 @@ fn a_notice_that_left_by_itself_stays_gone_in_the_next_window() {
     assert!(mira.text().contains("No scripts restarted"));
     mira.cx.executor().advance_clock(Duration::from_secs(6));
     mira.cx.run_until_parked();
+    assert!(!mira.text().contains("No scripts restarted"));
     let first = mira.front();
     mira.cx
         .update(|cx| first.update(cx, |_, window, _| window.remove_window()))

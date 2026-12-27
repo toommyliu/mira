@@ -2838,6 +2838,33 @@ fn toast_action_returns_keyboard_focus_to_the_originating_control(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_toast_with_an_action_leaves_later_than_one_without(cx: &mut TestAppContext) {
+    use mira_ui::primitives::{Toast, Toaster};
+    let (host, cx) = toast_host(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let stack = host.read_with(cx, |host, _| host.stack.clone());
+    cx.update(|_, cx| {
+        Toaster::push(&stack, Toast::new("Saved"), cx);
+        Toaster::push(&stack, Toast::new("Removed").action("Undo", |_, _| {}), cx);
+        let failed = Toast::new("Failed").tone(mira_ui::Tone::Danger);
+        Toaster::push(&stack, failed.action("Try again", |_, _| {}), cx);
+    });
+    let mut shown = |seconds| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(seconds));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        ["toast: Saved", "toast: Removed", "toast: Failed"]
+            .map(|toast| cx.debug_bounds(toast).is_some())
+    };
+    assert_eq!(shown(4), [true, true, true]);
+    assert_eq!(shown(2), [false, true, true]);
+    assert_eq!(shown(5), [false, false, true]);
+    assert_eq!(shown(60), [false, false, true]);
+}
+
+#[gpui::test]
 fn a_loading_toast_stays_until_its_result_replaces_it(cx: &mut TestAppContext) {
     use mira_ui::primitives::{Toast, Toaster};
     let (host, cx) = toast_host(cx);

@@ -2328,13 +2328,7 @@ impl Client {
             .children(over)
             .child(self.bar_start(tally, window, cx))
             .children(self.sidebar_drag(cx))
-            .children(if self.save_toast.is_some() {
-                self.notices.layer(window, cx)
-            } else {
-                self.dotnet
-                    .as_ref()
-                    .and_then(|notice| notice.layer(window, cx))
-            })
+            .children(self.notices.layer(window, cx))
             .children(dialogs)
             .children(self.close_dialog(cx))
     }

@@ -15,6 +15,7 @@ use super::{Button, Icon, Spinner, button::Size, icon};
 use crate::{ActiveTheme as _, StyledExt as _, Tone, motion, nav, style::probe, text_width};
 
 const LINGER: Duration = Duration::from_secs(5);
+const ACTION_LINGER: Duration = Duration::from_secs(10);
 const LIMIT: usize = 3;
 const GAP: Pixels = px(14.0);
 const PEEK: Pixels = px(14.0);
@@ -35,6 +36,7 @@ pub struct Toast {
     loading: bool,
     action: Option<(SharedString, ActionHandler)>,
     on_dismiss: Option<ActionHandler>,
+    at_back: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -52,6 +54,7 @@ impl Toast {
             loading: false,
             action: None,
             on_dismiss: None,
+            at_back: false,
         }
     }
 
@@ -84,8 +87,19 @@ impl Toast {
         self
     }
 
-    fn stays(&self) -> bool {
-        self.loading || self.action.is_some() || self.tone == Tone::Danger
+    pub fn at_back(mut self) -> Self {
+        self.at_back = true;
+        self
+    }
+
+    fn linger(&self) -> Option<Duration> {
+        if self.loading || self.tone == Tone::Danger {
+            None
+        } else if self.action.is_some() {
+            Some(ACTION_LINGER)
+        } else {
+            Some(LINGER)
+        }
     }
 
     fn lead(&self) -> Option<Lead> {
@@ -291,9 +305,10 @@ impl Toaster {
             toasts.prune(reduce, cx.background_executor().now());
             let id = toasts.next;
             toasts.next += 1;
-            let stays = toast.stays();
+            let linger = toast.linger();
+            let place = if toast.at_back { toasts.shown.len() } else { 0 };
             toasts.shown.insert(
-                0,
+                place,
                 Shown {
                     focus: cx.focus_handle(),
                     action_focus: cx.focus_handle(),
@@ -303,15 +318,15 @@ impl Toaster {
                     left: None,
                 },
             );
-            if !stays {
-                toasts.linger(id, cx);
+            if let Some(linger) = linger {
+                toasts.expire(id, linger, cx);
             }
             cx.notify();
             ToastId(id)
         })
     }
 
-    pub fn shows(&self, id: ToastId) -> bool {
+    fn shows(&self, id: ToastId) -> bool {
         self.present().any(|shown| shown.id == id.0)
     }
 
@@ -325,8 +340,8 @@ impl Toaster {
         }
         stack.update(cx, |toasts, cx| {
             toasts.timers.remove(&id.0);
-            if !toast.stays() {
-                toasts.linger(id.0, cx);
+            if let Some(linger) = toast.linger() {
+                toasts.expire(id.0, linger, cx);
             }
             if let Some(shown) = toasts.shown.iter_mut().find(|shown| shown.id == id.0) {
                 shown.toast = toast;
@@ -336,11 +351,11 @@ impl Toaster {
         id
     }
 
-    fn linger(&mut self, id: u64, cx: &mut Context<Self>) {
+    fn expire(&mut self, id: u64, after: Duration, cx: &mut Context<Self>) {
         if self.paused {
-            self.timers.insert(id, Timer::Paused(LINGER));
+            self.timers.insert(id, Timer::Paused(after));
         } else {
-            self.start(id, LINGER, cx);
+            self.start(id, after, cx);
         }
     }
 
