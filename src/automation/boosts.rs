@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use serde::Serialize;
-use tokio::{sync::watch, time::sleep};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep},
+};
 
 use crate::{
     bridge::{BridgeError, Event, Loader, Subscription},
@@ -103,26 +106,39 @@ pub(crate) async fn take(
     Ok(taken)
 }
 
+#[derive(Default)]
+struct Renewals {
+    warned: Vec<ItemQuery>,
+    pending: Vec<(player::Boost, Instant)>,
+    connections: Option<Subscription>,
+}
+
 pub(crate) async fn run(
     loader: impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     mut state: watch::Receiver<BoostRegistryState>,
 ) {
-    let mut warned = Vec::new();
+    let mut renewals = Renewals::default();
     loop {
+        renewals
+            .pending
+            .retain(|(_, at)| at.elapsed() < CHECK_EVERY);
         let current = state.borrow_and_update().clone();
         let active = current.config.enabled && !current.items.is_empty();
         if active
             && let Err(error) =
-                settle(&loader, &subscribe, &state, &current.items, &mut warned).await
+                settle(&loader, &subscribe, &state, &current.items, &mut renewals).await
         {
             tracing::debug!(%error, "registered boosts skipped a check");
+        }
+        if renewals.pending.is_empty() {
+            renewals.connections = None;
         }
         tokio::select! {
             changed = state.changed() => if changed.is_err() {
                 return;
             },
-            () = sleep(CHECK_EVERY), if active => {}
+            () = sleep(CHECK_EVERY), if active || !renewals.pending.is_empty() => {}
         }
     }
 }
@@ -132,12 +148,17 @@ async fn settle(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     state: &watch::Receiver<BoostRegistryState>,
     items: &[ItemQuery],
-    warned: &mut Vec<ItemQuery>,
+    renewals: &mut Renewals,
 ) -> Result<(), BridgeError> {
     let mut check_readiness = true;
     let mut checked = Vec::new();
     for query in items {
         if check_readiness {
+            if let Some(connections) = &renewals.connections
+                && connections.try_drain().is_some()
+            {
+                renewals.pending.clear();
+            }
             if state.has_changed().unwrap_or(true) || !domain::ready(loader)? {
                 return Ok(());
             }
@@ -147,18 +168,24 @@ async fn settle(
             continue;
         };
         let Some(kind) = item.boost() else {
-            if !warned.iter().any(|known| known.same(query)) {
+            if !renewals.warned.iter().any(|known| known.same(query)) {
                 tracing::warn!(?query, "a registered boost isn't a boost item");
-                warned.push(query.clone());
+                renewals.warned.push(query.clone());
             }
             continue;
         };
-        if checked.contains(&kind) {
+        if checked.contains(&kind) || renewals.pending.iter().any(|(used, _)| *used == kind) {
             continue;
         }
         checked.push(kind);
         if !player::has_boost(loader, kind)? {
-            inventory::use_ready_item(loader, subscribe, &item).await?;
+            renewals.connections.get_or_insert_with(|| {
+                subscribe(|event| matches!(event, Event::Connection { .. }))
+            });
+            // turnIn confirms consumption. Activation can arrive in a later packet.
+            if inventory::use_ready_item(loader, subscribe, &item).await? {
+                renewals.pending.push((kind, Instant::now()));
+            }
             check_readiness = true;
         }
     }
@@ -169,14 +196,18 @@ async fn settle(
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
+    use mira_protocol::packet::inventory::REPLY_TIMEOUT;
     use serde_json::json;
     use tokio::task::LocalSet;
 
     use super::*;
     use crate::{
-        automation::register_items,
+        automation::{register_items, settings::Automation},
         bridge::{Events, Value},
         domain::testing::{FakeLoader, packet, readiness, selects, value},
+        ids::RunId,
+        net::PlayerNetwork,
+        session::{Session, tests::connection},
     };
 
     const ITEMS: [(f64, &str, &str, &str); 4] = [
@@ -188,6 +219,7 @@ mod tests {
 
     #[derive(Default)]
     struct Avatar {
+        events: Rc<Events>,
         active: Vec<String>,
         used: Vec<&'static str>,
         reply_delay: Duration,
@@ -200,7 +232,7 @@ mod tests {
             active: active.iter().map(|kind| (*kind).to_owned()).collect(),
             ..Avatar::default()
         }));
-        let events = Rc::new(Events::default());
+        let events = avatar.borrow().events.clone();
         let (state, publisher) = (avatar.clone(), events.clone());
         let loader = FakeLoader::new(move |callback, args| {
             let mut avatar = state.borrow_mut();
@@ -301,6 +333,95 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn ending_a_run_during_renewal_spends_only_one_boost_before_activation() {
+        let network = PlayerNetwork::offline("127.0.0.1:1".parse().unwrap());
+        let session = Session::lite(network.open(tokio::runtime::Handle::current()).unwrap());
+        session.publish_for_test(packet(json!({"cmd": "loadInventoryBig", "items": [
+            {"ItemID": 1, "sName": "XP", "sType": "ServerUse", "sLink": "xpboost::20", "iQty": 2},
+            {"ItemID": 2, "sName": "Gold", "sType": "ServerUse", "sLink": "gboost::20", "iQty": 1}
+        ]})));
+        let game = session.clone();
+        let loader = Rc::new(FakeLoader::new(move |callback, args| match callback {
+            "player.getReadiness" => Ok(readiness(true, true, true)),
+            "inventory.use" => {
+                assert!(selects(&args[0], 1.0, "XP"));
+                Ok(Value::Bool(true))
+            }
+            _ => game.call(callback, args.to_vec()),
+        }));
+        let settings = Automation::default();
+        let run_id = RunId(1);
+        settings.update_boosts(|state| state.items.push(ItemQuery::Name("XP".into())));
+        settings.edit_boosts(Some(run_id), |state| {
+            state.items.push(ItemQuery::Name("Gold".into()))
+        });
+        let events = session.clone();
+        let task = tokio::task::spawn_local(run(
+            loader.clone(),
+            move |wants| events.subscribe(wants),
+            settings.watch_boosts(),
+        ));
+        sleep(Duration::from_millis(10)).await;
+        assert_eq!(loader.count("inventory.use"), 1);
+        settings.end_run(run_id);
+        session.publish_for_test(packet(json!({"cmd": "turnIn", "sItems": "1:1"})));
+        sleep(Duration::from_millis(10)).await;
+        assert_eq!(loader.count("inventory.use"), 1);
+        assert_eq!(
+            inventory::quantity(&session, &ItemQuery::ItemId { item_id: 1 }),
+            Ok(1)
+        );
+        session.publish_for_test(packet(
+            json!({"cmd": "xpboost", "op": "+", "iSecsLeft": 1200}),
+        ));
+        sleep(CHECK_EVERY * 2).await;
+        drop(settings);
+        task.await.unwrap();
+        assert_eq!(loader.count("inventory.use"), 1);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn changing_items_defers_only_the_consumed_kind_until_the_next_check() {
+        let (avatar, state) = start(&[]);
+        register(&state, &["Short XP Boost"]);
+        sleep(Duration::from_millis(10)).await;
+        avatar.borrow_mut().active.clear();
+        state.send_modify(|state| state.items.clear());
+        sleep(Duration::from_millis(10)).await;
+        register(&state, &["Long XP Boost", "Gold Boost"]);
+        sleep(Duration::from_millis(10)).await;
+        assert_eq!(avatar.borrow().used, ["Short XP Boost", "Gold Boost"]);
+        sleep(CHECK_EVERY).await;
+        assert_eq!(
+            avatar.borrow().used,
+            ["Short XP Boost", "Gold Boost", "Long XP Boost"]
+        );
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_new_session_can_renew_the_same_kind_immediately() {
+        let (avatar, state) = start(&[]);
+        register(&state, &["Short XP Boost"]);
+        sleep(Duration::from_millis(10)).await;
+        avatar.borrow_mut().active.clear();
+        avatar.borrow().events.publish(&connection("OnConnection"));
+        register(&state, &["Long XP Boost"]);
+        sleep(Duration::from_millis(10)).await;
+        assert_eq!(avatar.borrow().used, ["Short XP Boost", "Short XP Boost"]);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_timed_out_use_can_retry_on_an_edit_without_an_extra_delay() {
+        let (avatar, state) = start(&[]);
+        avatar.borrow_mut().reply_delay = REPLY_TIMEOUT * 2;
+        register(&state, &["Short XP Boost"]);
+        sleep(Duration::from_millis(10)).await;
+        register(&state, &["Long XP Boost"]);
+        sleep(REPLY_TIMEOUT).await;
+        assert_eq!(avatar.borrow().used, ["Short XP Boost", "Short XP Boost"]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn changing_boosts_during_a_use_finishes_only_the_pending_use() {
         for disable in [true, false] {
@@ -320,6 +441,10 @@ mod tests {
                     });
                     sleep(CHECK_EVERY * 2).await;
                     assert_eq!(avatar.borrow().used, ["Long XP Boost"]);
+                    if disable {
+                        assert_eq!(avatar.borrow().calls, 4);
+                        assert_eq!(avatar.borrow().events.subscribers(), 0);
+                    }
                 })
                 .await;
         }
