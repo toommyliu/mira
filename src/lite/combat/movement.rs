@@ -80,25 +80,21 @@ impl Combat {
             }
             "player.walkTo" | "skua.walkTo" => {
                 let (x, y) = (integer(args.first()?)?, integer(args.get(1)?)?);
-                let speed = args
-                    .get(2)
-                    .and_then(integer)
-                    .and_then(|n| u32::try_from(n).ok())
-                    .filter(|&n| {
-                        if callback == "skua.walkTo" {
-                            n != 8
-                        } else {
-                            n != 0
-                        }
-                    })
-                    .or(self.walk_speed)
-                    .unwrap_or(8);
+                let skua = callback == "skua.walkTo";
+                let saved = f64::from(self.walk_speed.unwrap_or(8));
+                let speed = match args.get(2) {
+                    Some(value) if skua => integer(value)
+                        .filter(|&n| n >= 0 && n != 8)
+                        .map_or(saved, f64::from),
+                    Some(Value::Number(n)) if *n > 0.0 && n.is_finite() => *n,
+                    _ => saved,
+                };
                 if world.dead() {
                     return Some(Ok(Value::Bool(false)));
                 }
                 Some(send(encode::walk(area, x, y, speed)).map(|()| {
                     world.walk(x, y);
-                    if callback == "skua.walkTo" {
+                    if skua {
                         Value::Undefined
                     } else {
                         Value::Bool(true)
