@@ -95,13 +95,21 @@ impl Start<'_> {
         cx: &mut App,
     ) -> anyhow::Result<Started> {
         let attach = self.storage.is_some();
-        // A GPUI test window can render a Metal frame but has no AppKit display link.
+        // A GPUI test window has no AppKit display link. Only start a worker
+        // there when the test has supplied its own game server.
         #[cfg(test)]
-        let attach = attach
-            && !matches!(
-                raw_window_handle::HasWindowHandle::window_handle(window),
-                Err(raw_window_handle::HandleError::NotSupported)
+        let attach = if matches!(
+            raw_window_handle::HasWindowHandle::window_handle(window),
+            Err(raw_window_handle::HandleError::NotSupported)
+        ) {
+            anyhow::ensure!(
+                self.network.is_offline(),
+                "test players need a local server"
             );
+            false
+        } else {
+            attach
+        };
         let mut native = attach.then(|| NativeView::attach(window)).transpose()?;
         let (exit, exited) = oneshot::channel();
         let (outputs_tx, outputs) = async_channel::unbounded();

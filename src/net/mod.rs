@@ -50,6 +50,11 @@ impl PlayerNetwork {
     }
 
     #[cfg(test)]
+    pub(crate) fn is_offline(&self) -> bool {
+        self.loopback.is_some()
+    }
+
+    #[cfg(test)]
     pub(crate) fn open(&self, rt: tokio::runtime::Handle) -> Result<Net, NetError> {
         self.open_player(rt, tokio::sync::watch::channel(()).0)
     }

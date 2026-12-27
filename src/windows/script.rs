@@ -388,7 +388,10 @@ mod tests {
         bridge::BridgeError,
         domain::player::Identity,
         packages,
-        ruffle::{Command, Msg},
+        ruffle::{
+            Command, Msg,
+            lite_tests::{LoginReply, switching_server},
+        },
         script_inputs::{self, Values},
         scripting::{self, SkuaDiscovery},
         tabs::{
@@ -1684,28 +1687,40 @@ export default function* () {
         tab
     }
 
+    async fn offline_client(
+        cx: &mut gpui::TestAppContext,
+        before_join: &'static [LoginReply],
+    ) -> (
+        gpui::WindowHandle<Client>,
+        PathBuf,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let folder = init_client(cx);
+        let (network, server) = switching_server(before_join);
+        // Client copies the tab resources when the window opens.
+        let game = cx.update(|cx| {
+            crate::accounts::combat_profiles::init(folder.join("profiles"), cx);
+            cx.global_mut::<TabRegistry>().use_test_network(network);
+            Client::open(Home::Shared, false, Attention::Front, cx)
+        });
+        (game.await.unwrap(), folder, server)
+    }
+
     #[gpui::test]
     async fn lite_can_choose_a_server_without_a_saved_password_or_player_view(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle::lite_tests::{LoginReply::{Full, Unavailable}, switching_server};
+        use LoginReply::{Full, Unavailable};
 
-        let folder = init_client(cx);
-        let (network, server) = switching_server(&[Full, Full, Unavailable]);
+        let (game, _, server) = offline_client(cx, &[Full, Full, Unavailable]).await;
         let mut hero = account("Hero");
         hero.password = "fixture".into();
         let id = hero.id();
         cx.update(|cx| {
-            crate::accounts::combat_profiles::init(folder.join("profiles"), cx);
-            cx.global_mut::<TabRegistry>().use_test_network(network);
             assert!(AccountsStore::read(cx).account(&id).is_none());
             account_settings::set_launch_in_lite(&id, true, cx);
             assert_eq!(account_settings::launch_in_lite(&id, cx), Some(true));
         });
-        let game = cx
-            .update(|cx| Client::open(Home::Shared, false, Attention::Front, cx))
-            .await
-            .unwrap();
         let tab = game
             .update(cx, |client, window, cx| {
                 client
@@ -1725,7 +1740,11 @@ export default function* () {
             tab.automation
                 .update_auto_relogin(|settings| settings.retries = 0);
         });
-        for (server, reason) in [("Members", "membership"), ("Busy", "full"), ("Busy", "HTTP 503")] {
+        for (server, reason) in [
+            ("Members", "membership"),
+            ("Busy", "full"),
+            ("Busy", "HTTP 503"),
+        ] {
             tab.read_with(cx, |tab, _| {
                 assert!(tab.can_choose_server());
                 tab.session.inbox().post(Msg::ChooseServer(server.into()));
@@ -1739,7 +1758,11 @@ export default function* () {
         tab.read_with(cx, |tab, cx| {
             assert!(!tab.can_choose_server());
             assert!(AccountsStore::read(cx).account(&id).is_none());
-            assert_eq!(tab.switch_character(cx), Some(&id), "retry must still be available");
+            assert_eq!(
+                tab.switch_character(cx),
+                Some(&id),
+                "retry must still be available"
+            );
             tab.session.relog();
         });
         until(cx, |cx| tab.read_with(cx, |tab, _| tab.online()));
@@ -1757,12 +1780,7 @@ export default function* () {
     ) {
         use crate::domain::auth::LastLogin;
 
-        let (game, folder) = live_client(cx).await;
-        let (network, server) = crate::ruffle::lite_tests::switching_server(&[]);
-        cx.update(|cx| {
-            crate::accounts::combat_profiles::init(folder.join("profiles"), cx);
-            cx.global_mut::<TabRegistry>().use_test_network(network);
-        });
+        let (game, _, server) = offline_client(cx, &[]).await;
         let mut hero = account("Hero");
         hero.password = "fixture".into();
         let id = hero.id();
@@ -1838,12 +1856,7 @@ export default function* () {
 
     async fn switch_while_running(restart: bool, cx: &mut gpui::TestAppContext) {
         use crate::domain::auth::LastLogin;
-        let (game, folder) = live_client(cx).await;
-        let (network, server) = crate::ruffle::lite_tests::switching_server(&[]);
-        cx.update(|cx| {
-            crate::accounts::combat_profiles::init(folder.join("profiles"), cx);
-            cx.global_mut::<TabRegistry>().use_test_network(network);
-        });
+        let (game, folder, server) = offline_client(cx, &[]).await;
         let id = AccountId::of("Hero");
         let tab = held_tab(game, "Hero", online_as("Hero"), cx);
         let (first, next) = (folder.join("hunt.ts"), folder.join("next.ts"));
