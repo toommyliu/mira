@@ -5,14 +5,13 @@ const FOLDER = "examples";
 
 const Save = S.object({ runs: S.number(), last: S.string().optional() });
 
-export default function* () {
-  const path = `${FOLDER}/save.json`;
-  const save = (yield* Fs.readJson(path, Save)) ?? { runs: 0 };
-  console.log(save.last ? `run ${save.runs + 1}, last ran ${save.last}` : "first run");
+const save = Fs.json(`${FOLDER}/save.json`, Save, { runs: 0 });
 
+export default function* () {
   const now = new Date().toISOString();
-  yield* Fs.writeJson(path, { runs: save.runs + 1, last: now });
-  yield* Fs.append(`${FOLDER}/log.txt`, `${now} run ${save.runs + 1}\n`);
+  const { before, after } = yield* save.update((s) => ({ runs: s.runs + 1, last: now }));
+  console.log(before.last ? `run ${after.runs}, last ran ${before.last}` : "first run");
+  yield* Fs.append(`${FOLDER}/log.txt`, `${now} run ${after.runs}\n`);
 
   for (const entry of yield* Fs.list(FOLDER)) {
     const changed = new Date(entry.modified).toISOString();

@@ -30,18 +30,37 @@ pub(crate) struct FileRevision {
 }
 
 impl FileRevision {
+    pub(crate) fn from_metadata(file: &fs::Metadata) -> Self {
+        Self {
+            contents: Contents {
+                device: file.dev(),
+                inode: file.ino(),
+                size: file.len(),
+                modified: (file.mtime(), file.mtime_nsec()),
+            },
+            mode: file.mode(),
+            changed: (file.ctime(), file.ctime_nsec()),
+        }
+    }
+
+    pub(crate) fn token(self) -> String {
+        let c = self.contents;
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}:{}",
+            c.device,
+            c.inode,
+            c.size,
+            c.modified.0,
+            c.modified.1,
+            self.mode,
+            self.changed.0,
+            self.changed.1
+        )
+    }
+
     pub(crate) fn of(path: &Path) -> io::Result<Option<Self>> {
         match fs::metadata(path) {
-            Ok(file) => Ok(Some(Self {
-                contents: Contents {
-                    device: file.dev(),
-                    inode: file.ino(),
-                    size: file.len(),
-                    modified: (file.mtime(), file.mtime_nsec()),
-                },
-                mode: file.mode(),
-                changed: (file.ctime(), file.ctime_nsec()),
-            })),
+            Ok(file) => Ok(Some(Self::from_metadata(&file))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
