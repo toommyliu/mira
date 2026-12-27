@@ -6,7 +6,7 @@ namespace Mira.Skua.Bot.Members;
 
 public sealed class Bank(Game game, Paths paths, Func<IScriptInterface> bot) : IScriptBank
 {
-    internal ItemList Stock { get; } = new(game, paths, "world.bankinfo.items");
+    internal ItemList Stock { get; } = new(game, paths, GamePath.Bank);
 
     private IScriptBank Self => this;
 
@@ -15,8 +15,8 @@ public sealed class Bank(Game game, Paths paths, Func<IScriptInterface> bot) : I
     public InventoryItem? GetItem(int id) => Stock.Get(id);
     public bool Contains(string name, int quantity = 1) => Stock.Contains(name, quantity);
     public bool Contains(int id, int quantity = 1) => Stock.Contains(id, quantity);
-    public int Slots => paths.Get<int>("world.myAvatar.objData.iBankSlots");
-    public int UsedSlots => paths.Get<int>("world.myAvatar.iBankCount");
+    public int Slots => paths.Get<int>(GamePath.BankSlots);
+    public int UsedSlots => paths.Get<int>(GamePath.BankCount);
     int ILimitedInventory.FreeSlots => game.TryRead(Request.SkuaBankFreeSlots())?.GetValue<int>() ?? 0;
 
     public bool Loaded { get; set; }

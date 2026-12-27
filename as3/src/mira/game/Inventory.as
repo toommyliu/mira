@@ -1,11 +1,12 @@
 package mira.game {
   import mira.Main;
+  import mira.generated.EquipmentSlot;
 
   [BridgeNamespace("inventory")]
   public class Inventory {
     private static const SERVER_USE:String = "serveruse";
-    private static const UNEQUIPPABLE_SLOTS:Array = ["Weapon", "ar"];
-    private static const UNENHANCED_SLOTS:Array = ["mi", "co", "pe", "am"];
+    private static const UNEQUIPPABLE_SLOTS:Array = [EquipmentSlot.WEAPON, EquipmentSlot.CLASS];
+    private static const UNENHANCED_SLOTS:Array = [EquipmentSlot.MISC, EquipmentSlot.ARMOR, EquipmentSlot.PET, EquipmentSlot.AMULET];
 
     [BridgeIgnore]
     public static function categories():Object {

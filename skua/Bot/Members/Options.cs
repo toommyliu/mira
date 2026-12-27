@@ -12,9 +12,9 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
 {
     private static readonly Dictionary<string, string> GamePaths = new()
     {
-        [nameof(ShowFPS)] = "ui.mcFPS.visible",
-        [nameof(NameColor)] = "world.myAvatar.pMC.pname.ti.textColor",
-        [nameof(GuildColor)] = "world.myAvatar.pMC.pname.tg.textColor",
+        [nameof(ShowFPS)] = GamePath.ShowFps,
+        [nameof(NameColor)] = GamePath.NameColor,
+        [nameof(GuildColor)] = GamePath.GuildColor,
     };
 
     private static readonly Dictionary<string, object> Defaults = new()
@@ -140,7 +140,7 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
                 if (current == "minimal" && !scriptSetMinimal)
                     return;
                 var rendering = !value ? RenderingMode.Full
-                    : CoreBotOptions.AntiLagRendersMinimal(paths.Static<string>("loginInfo.strUsername")) ? RenderingMode.Minimal
+                    : CoreBotOptions.AntiLagRendersMinimal(paths.Static<string>(GamePath.Username)) ? RenderingMode.Minimal
                     : RenderingMode.InterfaceOnly;
                 game.Send(new Patch.SettingsUpdate { Rendering = rendering, Temporary = true });
                 scriptSetMinimal = rendering == RenderingMode.Minimal;

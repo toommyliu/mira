@@ -4,7 +4,7 @@ namespace Mira.Skua.Bot.Members;
 
 public sealed class Lite(Paths paths) : IScriptLite
 {
-    private const string Data = "litePreference.data.";
+    private const string Data = GamePath.LitePreferences;
 
     public T? Get<T>(string optionName) => paths.Get<T>(Data + optionName);
 

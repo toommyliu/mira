@@ -5,5 +5,5 @@ namespace Mira.Skua.Bot.Members;
 
 public sealed class Reputation(Paths paths) : IScriptFaction
 {
-    public List<Faction> FactionList => paths.Get<List<Faction>?>("world.myAvatar.factions") ?? [];
+    public List<Faction> FactionList => paths.Get<List<Faction>?>(GamePath.Factions) ?? [];
 }

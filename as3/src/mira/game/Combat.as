@@ -1,5 +1,6 @@
 package mira.game {
   import mira.Main;
+  import mira.generated.EquipmentSlot;
 
   [BridgeNamespace("combat")]
   public class Combat {
@@ -246,7 +247,7 @@ package mira.game {
       }
 
       if (skill.pet == null && skill.checkPet != null) {
-        var pet:Object = self.getItemByEquipSlot("pe");
+        var pet:Object = self.getItemByEquipSlot(EquipmentSlot.PET);
         if (pet == null || pet.sMeta == null || pet.sMeta.indexOf(skill.checkPet) == -1) {
           return false;
         }

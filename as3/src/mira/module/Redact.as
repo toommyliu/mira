@@ -16,6 +16,7 @@ package mira.module {
   import flash.utils.getQualifiedClassName;
   import flash.utils.getTimer;
   import mira.Main;
+  import mira.generated.EquipmentSlot;
 
   public class Redact extends FrameEffect {
     public static const instance:Redact = new Redact();
@@ -1020,13 +1021,14 @@ package mira.module {
       if (avatar.pMC.isRasterized && avatar.pMC.mcChar) {
         thaw(avatar);
       }
-      if (eqp.co) {
-        avatar.loadMovieAtES("co", eqp.co.sFile, eqp.co.sLink);
-      } else if (eqp.ar) {
-        avatar.loadMovieAtES("ar", eqp.ar.sFile, eqp.ar.sLink);
+      var armorSlot:String = eqp[EquipmentSlot.ARMOR] ? EquipmentSlot.ARMOR : EquipmentSlot.CLASS;
+      var armor:* = eqp[armorSlot];
+      if (armor) {
+        avatar.loadMovieAtES(armorSlot, armor.sFile, armor.sLink);
       }
-      if (eqp.Weapon) {
-        avatar.loadMovieAtES("Weapon", eqp.Weapon.sFile, eqp.Weapon.sLink);
+      var weapon:* = eqp[EquipmentSlot.WEAPON];
+      if (weapon) {
+        avatar.loadMovieAtES(EquipmentSlot.WEAPON, weapon.sFile, weapon.sLink);
       }
     }
 

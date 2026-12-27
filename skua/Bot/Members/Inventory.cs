@@ -7,7 +7,7 @@ namespace Mira.Skua.Bot.Members;
 
 public sealed class Inventory(Game game, Paths paths, Func<IScriptInterface> bot) : IScriptInventory
 {
-    private readonly ItemList items = new(game, paths, "world.myAvatar.items");
+    private readonly ItemList items = new(game, paths, GamePath.Bag);
 
     private IScriptInventory Self => this;
 
@@ -16,7 +16,7 @@ public sealed class Inventory(Game game, Paths paths, Func<IScriptInterface> bot
     public InventoryItem? GetItem(int id) => items.Get(id);
     public bool Contains(string name, int quantity = 1) => items.Contains(name, quantity);
     public bool Contains(int id, int quantity = 1) => items.Contains(id, quantity);
-    public int Slots => paths.Get<int>("world.myAvatar.objData.iBagSlots");
+    public int Slots => paths.Get<int>(GamePath.BagSlots);
 
     public int UsedSlots => game.Send<int>(Request.CallbackInventoryBagUsedSlots());
     int ILimitedInventory.FreeSlots => game.Send(Request.SkuaBagFreeSlots())?.GetValue<int>() ?? 0;

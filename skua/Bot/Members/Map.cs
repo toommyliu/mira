@@ -9,17 +9,17 @@ public sealed class Map(Game game, Paths paths, IFlashUtil flash, Func<IScriptIn
     private IScriptOption Options => bot().Options;
 
     public string LastMap { get; set; } = string.Empty;
-    public bool Loading => paths.Get("world.mapLoadInProgress", false);
+    public bool Loading => paths.Get(GamePath.MapLoading, false);
     public string FilePath { get; set; } = string.Empty;
     public string FileName => string.IsNullOrEmpty(FilePath) ? string.Empty : FilePath.Split('/', '\\').Last();
     public string Name => game.Send(Request.SkuaMapName())?.GetValue<string>() ?? string.Empty;
     public string FullName => game.Send(Request.SkuaMapTitle())?.GetValue<string>()?.Split(' ').Last().Replace("\"", string.Empty) ?? string.Empty;
     public bool Loaded => game.Send(Request.SkuaMapLoaded())?.GetValue<bool>() ?? false;
-    public int RoomID => paths.Get<int>("world.curRoom");
-    public int PlayerCount => paths.Get<int>("world.areaUsers.length");
-    public List<string> Cells => flash.SelectArrayObjects<string>("world.map.currentScene.labels", "name");
-    public List<string>? PlayerNames => paths.Get<List<string>>("world.areaUsers", []);
-    public List<PlayerInfo>? Players => paths.Get<Dictionary<string, PlayerInfo>?>("world.uoTree", null)?.Values.ToList();
+    public int RoomID => paths.Get<int>(GamePath.RoomId);
+    public int PlayerCount => paths.Get<int>(GamePath.PlayerCount);
+    public List<string> Cells => flash.SelectArrayObjects<string>(GamePath.MapLabels, "name");
+    public List<string>? PlayerNames => paths.Get<List<string>>(GamePath.PlayerNames, []);
+    public List<PlayerInfo>? Players => paths.Get<Dictionary<string, PlayerInfo>?>(GamePath.Players, null)?.Values.ToList();
 
     public List<PlayerInfo>? CellPlayers
     {

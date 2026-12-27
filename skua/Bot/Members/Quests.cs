@@ -18,7 +18,7 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
 
     public int RegisterCompleteInterval { get; set; } = 2000;
-    public List<Quest> Tree => paths.Get<Dictionary<int, Quest>>("world.questTree", []).Values.ToList();
+    public List<Quest> Tree => paths.Get<Dictionary<int, Quest>>(GamePath.Quests, []).Values.ToList();
     public List<Quest> Active => Read(Request.CallbackActiveQuests());
     public List<Quest> Completed => Read(Request.CallbackCompletedQuests());
     public Dictionary<int, QuestData> CachedDictionary { get; set; } = [];
@@ -107,7 +107,7 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
 
     public bool TryGetQuest(int id, out Quest? quest) => (quest = Loaded(id)) is not null;
 
-    private Quest? Loaded(int id) => paths.Get<Quest?>($"world.questTree.{id}", null);
+    private Quest? Loaded(int id) => paths.Get<Quest?>($"{GamePath.Quests}.{id}", null);
 
     public bool Accept(int id) => game.Send(Request.QuestsAccept(id))?.GetValue<bool>() == true || IsInProgress(id);
 
@@ -138,15 +138,15 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
 
     public bool IsDailyComplete(int id) => EnsureLoad(id) is { } quest && IsDailyComplete(quest);
 
-    public bool IsDailyComplete(Quest quest) => paths.Call<int>("world.getAchievement", quest.Field, quest.Index) > 0;
+    public bool IsDailyComplete(Quest quest) => paths.Call<int>(GamePath.Achievement, quest.Field, quest.Index) > 0;
 
     public bool IsUnlocked(int id) => EnsureLoad(id) is { } quest && IsUnlocked(quest);
 
-    public bool IsUnlocked(Quest quest) => quest.Slot < 0 || paths.Call<int>("world.getQuestValue", quest.Slot) >= quest.Value - 1;
+    public bool IsUnlocked(Quest quest) => quest.Slot < 0 || paths.Call<int>(GamePath.QuestValue, quest.Slot) >= quest.Value - 1;
 
     public bool HasBeenCompleted(int id) => EnsureLoad(id) is { } quest && HasBeenCompleted(quest);
 
-    public bool HasBeenCompleted(Quest quest) => quest.Slot < 0 || paths.Call<int>("world.getQuestValue", quest.Slot) >= quest.Value;
+    public bool HasBeenCompleted(Quest quest) => quest.Slot < 0 || paths.Call<int>(GamePath.QuestValue, quest.Slot) >= quest.Value;
 
     public bool UpdateQuest(int id)
     {

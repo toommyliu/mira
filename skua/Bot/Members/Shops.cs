@@ -24,9 +24,9 @@ public sealed class Shops : IScriptShop
         };
     }
 
-    public int ID => paths.Get<int>("world.shopinfo.ShopID");
-    public string Name => paths.Get("world.shopinfo.sName", string.Empty);
-    public List<ShopItem> Items => paths.Get<List<ShopItem>>("world.shopinfo.items", []);
+    public int ID => paths.Get<int>(GamePath.ShopId);
+    public string Name => paths.Get(GamePath.ShopName, string.Empty);
+    public List<ShopItem> Items => paths.Get<List<ShopItem>>(GamePath.ShopItems, []);
 
     public bool IsLoaded => game.Send(Request.ShopsIsOpen())?.GetValue<bool>() == true;
 

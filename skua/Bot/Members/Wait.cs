@@ -148,7 +148,7 @@ public sealed class Wait(Game game, MiraBot bot) : IScriptWait
     public bool IsActionAvailable(GameActions action) => IsActionAvailable(ActionKey(action));
 
     public bool IsActionAvailable(string action) =>
-        bot.Player.Playing && bot.Flash.GetGameObject<GameActionLock?>($"world.lock.{action}") is { } actionLock
+        bot.Player.Playing && bot.Flash.GetGameObject<GameActionLock?>(GamePath.ActionLocks + action) is { } actionLock
         && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - actionLock.TS >= actionLock.CD;
 
     public bool ForActionCooldown(GameActions action, int timeout = 40) => ForActionCooldown(ActionKey(action), timeout);

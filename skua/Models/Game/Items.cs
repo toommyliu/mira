@@ -79,11 +79,11 @@ public class ItemBase
     {
         var slot = ItemGroup switch
         {
-            "Weapon" => "Weapon",
-            "he" => "Helm",
-            "co" => "Armor",
-            "ba" => "Cape",
-            "pe" => "Pet",
+            EquipmentSlot.Weapon => nameof(EquipmentSlot.Weapon),
+            EquipmentSlot.Helm => nameof(EquipmentSlot.Helm),
+            EquipmentSlot.Armor => nameof(EquipmentSlot.Armor),
+            EquipmentSlot.Cape => nameof(EquipmentSlot.Cape),
+            EquipmentSlot.Pet => nameof(EquipmentSlot.Pet),
             _ => "Item",
         };
         return $"[{ID}]\t({slot}) {Name} x{Quantity} {(Coins ? "AC " : "")}{(Upgrade ? "Member" : "")}";

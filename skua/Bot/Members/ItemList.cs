@@ -77,4 +77,4 @@ internal abstract class AvatarItems<T>(Game game, Paths paths, string path) : IC
     }
 }
 
-internal sealed class TempInventory(Game game, Paths paths) : AvatarItems<ItemBase>(game, paths, "world.myAvatar.tempitems"), IScriptTempInv;
+internal sealed class TempInventory(Game game, Paths paths) : AvatarItems<ItemBase>(game, paths, GamePath.Temp), IScriptTempInv;

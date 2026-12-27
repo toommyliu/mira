@@ -5,6 +5,76 @@ using System.Text.Json.Nodes;
 
 namespace Mira.Skua.Bot;
 
+internal static class GamePath
+{
+    internal const string Username = "loginInfo.strUsername";
+    internal const string Password = "loginInfo.strPassword";
+    internal const string ServerHost = "serverIP";
+    internal const string PlayerName = "sfc.myUserName";
+    internal const string MembershipDays = "world.myAvatar.objData.iUpgDays";
+    internal const string ServerName = "objServerInfo.sName";
+    internal const string KickSeconds = "mcLogin.warning.n";
+    internal const string ServerList = "mcLogin.sl.iList";
+    internal const string SendString = "sfc.sendString";
+    internal const string ActionLocks = "world.lock.";
+    internal const string IsMyHouse = "world.isMyHouse";
+    internal const string ReturnInfo = "world.returnInfo";
+    internal const string MapObject = "world.map.";
+    internal const string MapLoading = "world.mapLoadInProgress";
+    internal const string MapLabels = "world.map.currentScene.labels";
+    internal const string RoomId = "world.curRoom";
+    internal const string Cell = "world.strFrame";
+    internal const string Pad = "world.strPad";
+    internal const string PlayerNames = "world.areaUsers";
+    internal const string PlayerCount = "world.areaUsers.length";
+    internal const string Players = "world.uoTree";
+    internal const string WalkSpeed = "world.WALKSPEED";
+    internal const string Scale = "world.SCALE";
+    internal const string PlayerId = "world.myAvatar.uid";
+    internal const string Guild = "world.myAvatar.objData.guild.Name";
+    internal const string Experience = "world.myAvatar.objData.intExp";
+    internal const string ExperienceToLevel = "world.myAvatar.objData.intExpToLevel";
+    internal const string AccessLevel = "world.myAvatar.objData.intAccessLevel";
+    internal const string Health = "world.myAvatar.dataLeaf.intHP";
+    internal const string MaxHealth = "world.myAvatar.dataLeaf.intHPMax";
+    internal const string Mana = "world.myAvatar.objData.intMP";
+    internal const string MaxMana = "world.myAvatar.dataLeaf.intMPMax";
+    internal const string Level = "world.myAvatar.dataLeaf.intLevel";
+    internal const string Gold = "world.myAvatar.objData.intGold";
+    internal const string Coins = "world.myAvatar.objData.intCoins";
+    internal const string ClassRank = "world.myAvatar.objData.iRank";
+    internal const string Stats = "world.myAvatar.dataLeaf.sta";
+    internal const string Afk = "world.myAvatar.dataLeaf.afk";
+    internal const string PositionX = "world.myAvatar.pMC.x";
+    internal const string PositionY = "world.myAvatar.pMC.y";
+    internal const string ActiveSkills = "world.actions.active";
+    internal const string Bag = "world.myAvatar.items";
+    internal const string Temp = "world.myAvatar.tempitems";
+    internal const string House = "world.myAvatar.houseitems";
+    internal const string Bank = "world.bankinfo.items";
+    internal const string BagSlots = "world.myAvatar.objData.iBagSlots";
+    internal const string BankSlots = "world.myAvatar.objData.iBankSlots";
+    internal const string BankCount = "world.myAvatar.iBankCount";
+    internal const string HouseSlots = "world.myAvatar.objData.iHouseSlots";
+    internal const string Factions = "world.myAvatar.factions";
+    internal const string Quests = "world.questTree";
+    internal const string ShopId = "world.shopinfo.ShopID";
+    internal const string ShopName = "world.shopinfo.sName";
+    internal const string ShopItems = "world.shopinfo.items";
+    internal const string BankArray = "world.bankinfo.BankArray";
+    internal const string Shop = "world.shopinfo";
+    internal const string QuestValue = "world.getQuestValue";
+    internal const string Achievement = "world.getAchievement";
+    internal const string ShowFps = "ui.mcFPS.visible";
+    internal const string NameColor = "world.myAvatar.pMC.pname.ti.textColor";
+    internal const string GuildColor = "world.myAvatar.pMC.pname.tg.textColor";
+    internal const string LitePreferences = "litePreference.data.";
+    internal const string StageRate = "stage.frameRate";
+    internal const string PopupLabel = "ui.mcPopup.currentLabel";
+    internal const string ToggleMonsters = "world.toggleMonsters";
+    internal const string RedCross = "ui.monsterIcon.redX.visible";
+}
+
 internal sealed class RenderingMode
 {
     internal object Value { get; }

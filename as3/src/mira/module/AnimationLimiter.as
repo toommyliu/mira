@@ -5,6 +5,7 @@ package mira.module {
 	import flash.utils.getQualifiedClassName;
 
 	import mira.Main;
+	import mira.generated.EquipmentSlot;
 
 	public class AnimationLimiter extends FrameEffect {
 		private static const CATEGORY_COSMETIC:String = "cosmetic";
@@ -179,7 +180,7 @@ package mira.module {
 
 		private function hasGroundItem(avatar:*):Boolean {
 			try {
-				return Boolean(avatar.getItemByEquipSlot("mi"));
+				return Boolean(avatar.getItemByEquipSlot(EquipmentSlot.MISC));
 			}
 			catch (e:Error) {
 				return false;
