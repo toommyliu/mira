@@ -8,6 +8,7 @@
  */
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Semaphore from "effect/Semaphore";
 
 import { callDomain } from "./call.ts";
 import { parseJson } from "./json.ts";
@@ -46,6 +47,8 @@ export class FileError extends Data.TaggedError("FileError")<{
 }> {}
 
 const fs = callDomain("fs");
+// Wait here before copying a queued request into the host.
+const files = Semaphore.makeUnsafe(1);
 
 type Failure = Extract<WireReply["fs"]["read"], { ok: false }>;
 
@@ -53,7 +56,7 @@ const run = <A>(
   path: string,
   request: Effect.Effect<Failure | { readonly ok: true; readonly value: A }>,
 ): Effect.Effect<A, FileError> =>
-  request.pipe(
+  files.withPermit(request).pipe(
     Effect.flatMap((reply) =>
       reply.ok
         ? Effect.succeed(reply.value)
