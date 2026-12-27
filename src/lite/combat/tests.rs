@@ -356,6 +356,9 @@ async fn an_item_swap_keeps_the_accepted_scroll_cooldown_and_matches_the_action_
 async fn movement_uses_the_saved_speed_and_applies_the_requested_landing_only_on_arrival() {
     let mut game = Game::ready();
     game.combat.set_walk_speed(13);
+    assert_eq!(game.call("player.walkTo", json!([1, 2, 2.5])), true);
+    assert_eq!(game.call("player.walkTo", json!([2, 3, 0.5])), true);
+    game.call("player.walkTo", json!([3, 4, 0]));
     game.call("skua.walkTo", json!([5, 6, 0]));
     game.call("skua.walkTo", json!([7, 8, 8]));
     game.call("player.walkTo", json!([9, 10, 8]));
@@ -368,6 +371,9 @@ async fn movement_uses_the_saved_speed_and_applies_the_requested_landing_only_on
     assert_eq!(
         game.tick(),
         [
+            "%xt%zm%mv%42%1%2%2.5%",
+            "%xt%zm%mv%42%2%3%0.5%",
+            "%xt%zm%mv%42%3%4%13%",
             "%xt%zm%mv%42%5%6%0%",
             "%xt%zm%mv%42%7%8%13%",
             "%xt%zm%mv%42%9%10%8%",
