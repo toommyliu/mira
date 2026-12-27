@@ -1,8 +1,10 @@
+import type { Settled } from "./wire.generated.ts";
+
 export type Native = {
   readonly beginExit: (logout: boolean, closeTab: boolean) => boolean;
   readonly beginLogout: () => boolean;
   readonly status: (message: string | null) => void;
-  readonly call: (id: number, request: string) => void;
+  readonly call: (id: number, request: string, text?: string) => void;
   readonly cancel: (id: number) => void;
   readonly ask: (id: number, request: string) => void;
   readonly dismiss: (id: number) => void;
@@ -14,7 +16,7 @@ const MAX_OPEN_DIALOGS = 100;
 
 let native: Native | undefined;
 let lastId = 0;
-const pending = new Map<number, (reply: string) => void>();
+const pending = new Map<number, (reply: Settled<unknown>) => void>();
 const dialogs = new Set<number>();
 
 export const connect = (host: Native): void => {
@@ -29,12 +31,11 @@ export const connected = (): Native => {
 export const publishStatus = (message: unknown): void =>
   connected().status(message == null ? null : String(message).toWellFormed());
 
-export const deliver = (id: number, reply: string): void => {
+export const takePending = (id: number) => {
   const settle = pending.get(id);
-  if (settle === undefined) return;
   pending.delete(id);
   dialogs.delete(id);
-  settle(reply);
+  return settle;
 };
 
 const stringify = JSON.stringify;
@@ -50,13 +51,25 @@ const encodeRequest = (request: object): string => {
 export const send = (
   channel: Channel,
   request: object,
-  settle: (reply: string) => void,
+  settle: (reply: Settled<unknown>) => void,
 ): (() => void) => {
   const host = connected();
   if (channel === "ask" && dialogs.size >= MAX_OPEN_DIALOGS)
     throw new Error(`A script can have at most ${MAX_OPEN_DIALOGS} dialogs open at once`);
   const id = ++lastId;
-  host[channel](id, encodeRequest(request));
+  // Escaping an 8 MiB file into a JSON request can exceed the script heap.
+  if (
+    channel === "call" &&
+    "domain" in request &&
+    request.domain === "fs" &&
+    Object.hasOwn(request, "text") &&
+    "text" in request &&
+    typeof request.text === "string"
+  ) {
+    host.call(id, encodeRequest({ ...request, text: "" }), request.text);
+  } else {
+    host[channel](id, encodeRequest(request));
+  }
   pending.set(id, settle);
   if (channel === "ask") dialogs.add(id);
   return () => {

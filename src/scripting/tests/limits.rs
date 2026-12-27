@@ -301,3 +301,68 @@ fn an_endless_promise_chain_is_killed_at_the_turn_limit() {
     assert_eq!(finished.outcome, Outcome::Killed(Limit::Turn));
     assert!(finished.elapsed < Duration::from_secs(5));
 }
+
+#[test]
+fn a_canceled_read_does_not_spend_the_script_heap_on_its_late_reply() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import * as Fs from "mira/fs";
+
+export default function* () {
+  const kept = new Uint8Array(42 << 20);
+  const result = yield* Fs.read("large").pipe(Effect.timeoutOption("50 millis"));
+  const next = yield* Fs.read("next");
+  console.log(result._tag, next, kept.length);
+}
+"#,
+    )]);
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|_, held| {
+            let late = held.pop()?;
+            let text = "日".to_owned() + &"x".repeat((8 << 20) - 3);
+            late.reply.send(Ok(json!({ "ok": true, "value": text })));
+            Some(Ok(json!({ "ok": true, "value": "done" })))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["None done 44040192"]);
+}
+
+#[test]
+fn large_file_calls_fit_the_script_heap() {
+    let finished = play(
+        r#"import * as Fs from "mira/fs";
+
+export default function* () {
+  const text = yield* Fs.read("log");
+  console.log(text.length, text.startsWith("日"), text.endsWith("\0"));
+  yield* Fs.write("log", text);
+  yield* Fs.write("slashes", "\\".repeat(1 << 20) + "ud800\ud800");
+}
+"#,
+        FakePlayer::default().answering(|request, _| {
+            let value = match request {
+                Request::Fs(crate::scripting::fs::Request::Read { .. }) => {
+                    json!("日".to_owned() + &"\0".repeat((8 << 20) - 3))
+                }
+                Request::Fs(crate::scripting::fs::Request::Write { path, text }) => {
+                    if path == "log" {
+                        assert_eq!(*text, "日".to_owned() + &"\0".repeat((8 << 20) - 3));
+                    } else {
+                        assert_eq!(*text, "\\".repeat(1 << 20) + "ud800�");
+                    }
+                    json!(null)
+                }
+                _ => panic!("unexpected request"),
+            };
+            Some(Ok(json!({ "ok": true, "value": value })))
+        }),
+    );
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["8388606 true true"]);
+}

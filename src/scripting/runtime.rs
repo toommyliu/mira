@@ -469,21 +469,24 @@ fn run(
             }
             Ok(Command::Reply { id, reply }) => {
                 clock.replied(id, stopping);
-                call_hook(
-                    &hooks.deliver,
-                    context,
-                    clock,
-                    modules,
-                    (id.0, calls::encode(reply)),
-                )
+                call_hook(&hooks.take_pending, context, clock, modules, |take| {
+                    let Some(settle) = take.call::<_, Option<Function>>((id.0,))? else {
+                        return Ok(());
+                    };
+                    let value = settle.ctx().json_parse(calls::encode(reply))?;
+                    settle.call((value,))
+                })
             }
             Ok(Command::Stop | Command::Skua(_)) | Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
             Ok(Command::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Outcome::Stopped;
             }
         };
-        let fired =
-            delivered.and_then(|()| call_hook(&hooks.run_timers, context, clock, modules, ()));
+        let fired = delivered.and_then(|()| {
+            call_hook(&hooks.run_timers, context, clock, modules, |run| {
+                run.call(())
+            })
+        });
         if let Err(outcome) = fired {
             return settle(stopping)
                 .unwrap_or_else(|| interrupted(clock, finalize(outcome, stopping, &**log)));
@@ -494,15 +497,15 @@ fn run(
 struct Hooks {
     next_timer: Persistent<Function<'static>>,
     run_timers: Persistent<Function<'static>>,
-    deliver: Persistent<Function<'static>>,
+    take_pending: Persistent<Function<'static>>,
 }
 
-fn call_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(
+fn call_hook(
     hook: &Persistent<Function<'static>>,
     context: &Context,
     clock: &Deadlines,
     modules: &Modules,
-    args: A,
+    invoke: impl FnOnce(Function<'_>) -> rquickjs::Result<()>,
 ) -> Result<(), Outcome> {
     context.with(|ctx| {
         let function = hook
@@ -510,7 +513,7 @@ fn call_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(
             .restore(&ctx)
             .map_err(|_| failed("lost the runtime hooks".into()))?;
         clock
-            .turn(|| function.call::<_, ()>(args))
+            .turn(|| invoke(function))
             .catch(&ctx)
             .map_err(|error| describe(error, modules))
     })
@@ -658,10 +661,27 @@ fn setup<'js>(
         "call",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, id: u64, request: String| -> rquickjs::Result<()> {
-                let request: ScriptRequest = serde_json::from_str(&request).map_err(|error| {
-                    Exception::throw_type(&ctx, &format!("Mira can't send this request: {error}"))
-                })?;
+            move |ctx: Ctx<'js>,
+                  id: u64,
+                  request: String,
+                  text: Opt<rquickjs::String<'js>>|
+                  -> rquickjs::Result<()> {
+                let mut request: ScriptRequest =
+                    serde_json::from_str(&request).map_err(|error| {
+                        Exception::throw_type(
+                            &ctx,
+                            &format!("Mira can't send this request: {error}"),
+                        )
+                    })?;
+                if let Some(text) = text.0 {
+                    use super::fs::Request::{Append, Write};
+                    match &mut request {
+                        ScriptRequest::Fs(Write { text: body, .. } | Append { text: body, .. }) => {
+                            *body = string_lossy(text).ok_or(rquickjs::Error::Exception)?
+                        }
+                        _ => return Err(Exception::throw_type(&ctx, "Unexpected file contents")),
+                    }
+                }
                 let id = CallId(id);
                 if matches!(request, ScriptRequest::Follow(super::follow::Request::Stop)) {
                     call_clock.stopping_follow(id);
@@ -716,7 +736,7 @@ fn setup<'js>(
     let hooks: Object = install.call((host,)).catch(ctx)?;
     let next: Function = hooks.get("nextTimer").catch(ctx)?;
     let run: Function = hooks.get("runTimers").catch(ctx)?;
-    let deliver: Function = hooks.get("deliver").catch(ctx)?;
+    let take_pending: Function = hooks.get("takePending").catch(ctx)?;
     let bootstrap: Object = Module::import(ctx, BOOTSTRAP)
         .catch(ctx)?
         .finish()
@@ -731,7 +751,7 @@ fn setup<'js>(
         Hooks {
             next_timer: Persistent::save(ctx, next),
             run_timers: Persistent::save(ctx, run),
-            deliver: Persistent::save(ctx, deliver),
+            take_pending: Persistent::save(ctx, take_pending),
         },
         Persistent::save(ctx, start),
         Persistent::save(ctx, import),
@@ -769,12 +789,12 @@ fn settle_function<'js>(
                     message: detail
                         .0
                         .and_then(|detail| detail.into_string())
-                        .and_then(error_text)
+                        .and_then(string_lossy)
                         .unwrap_or_default(),
                     stack: stack
                         .0
                         .and_then(|stack| stack.into_string())
-                        .and_then(error_text)
+                        .and_then(string_lossy)
                         .map(|stack| modules.rewrite_stack(&stack)),
                 },
             };
@@ -784,8 +804,8 @@ fn settle_function<'js>(
 }
 
 // A JavaScript string can end halfway through a surrogate pair. Read its code units
-// so one broken character doesn't discard the whole message or stack.
-fn error_text(text: rquickjs::String<'_>) -> Option<String> {
+// so one broken character doesn't discard the whole string.
+fn string_lossy(text: rquickjs::String<'_>) -> Option<String> {
     let ctx = text.ctx().as_raw().as_ptr();
     let mut len = 0;
     // SAFETY: QuickJS retains the string for this context until the matching free.
@@ -811,7 +831,7 @@ fn describe(error: CaughtError<'_>, modules: &Modules) -> Outcome {
                 let text = exception
                     .get::<_, Option<Coerced<rquickjs::String>>>(name)
                     .ok()??;
-                error_text(text.0)
+                string_lossy(text.0)
             };
             Outcome::Failed {
                 message: field("message").unwrap_or_default(),
