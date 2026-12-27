@@ -13,6 +13,7 @@ struct Notice {
     body: Option<SharedString>,
     tone: Tone,
     restarted: HashSet<QueuedJobId>,
+    claimed: bool,
 }
 
 impl Global for LaunchNotice {}
@@ -34,6 +35,7 @@ impl LaunchNotice {
             body: skipped.map(Into::into),
             tone: Tone::Neutral,
             restarted,
+            claimed: false,
         })));
     }
 
@@ -43,11 +45,21 @@ impl LaunchNotice {
             body: body.map(Into::into),
             tone: Tone::Danger,
             restarted: HashSet::new(),
+            claimed: false,
         })));
     }
 
-    pub(super) fn toast(cx: &App) -> Option<Toast> {
-        let notice = cx.try_global::<Self>()?.0.as_ref()?;
+    pub(super) fn is_live(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|notice| notice.0.is_some())
+    }
+
+    pub(super) fn claim(cx: &mut App) -> Option<Toast> {
+        if cx.try_global::<Self>()?.0.as_ref()?.claimed {
+            return None;
+        }
+        let notice = cx.global_mut::<Self>().0.as_mut()?;
+        notice.claimed = true;
         let mut toast = Toast::new(notice.title.clone()).tone(notice.tone);
         if let Some(body) = &notice.body {
             toast = toast.body(body.clone());
