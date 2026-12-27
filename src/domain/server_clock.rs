@@ -2,33 +2,11 @@ use std::ops::Range;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, TimeZone as _, Utc};
 use chrono_tz::America::New_York;
-use serde::Deserialize;
+pub(crate) use mira_protocol::packet::world::LoginResponse;
 
-use crate::bridge::{Format, Packet, Packets};
+use crate::bridge::Packets;
 
 const TOLERANCE: TimeDelta = TimeDelta::minutes(5);
-
-#[derive(Deserialize)]
-#[serde(from = "Vec<serde_json::Value>")]
-pub(crate) struct LoginResponse {
-    success: bool,
-    server_time: Option<NaiveDateTime>,
-}
-
-impl Packet for LoginResponse {
-    const FORMAT: Format = Format::Str;
-    const CMD: &'static str = "loginResponse";
-}
-
-impl From<Vec<serde_json::Value>> for LoginResponse {
-    fn from(fields: Vec<serde_json::Value>) -> Self {
-        let field = |index: usize| fields.get(index).and_then(serde_json::Value::as_str);
-        Self {
-            success: matches!(field(2), Some("1" | "true" | "True")),
-            server_time: field(6).and_then(parse),
-        }
-    }
-}
 
 fn parse(text: &str) -> Option<NaiveDateTime> {
     let field = |range: Range<usize>| text.get(range)?.parse().ok();
@@ -57,7 +35,7 @@ pub(crate) async fn watch(logins: Packets<LoginResponse>, clock: impl Fn() -> Da
         if !login.success {
             continue;
         }
-        let Some(server) = login.server_time else {
+        let Some(server) = login.server_time.as_deref().and_then(parse) else {
             tracing::debug!("couldn't read the server's clock from the login response");
             continue;
         };
@@ -216,6 +194,8 @@ mod tests {
             .read::<LoginResponse>()
             .expect("a login response")
             .server_time
+            .as_deref()
+            .and_then(parse)
     }
 
     fn utc(text: &str) -> DateTime<Utc> {

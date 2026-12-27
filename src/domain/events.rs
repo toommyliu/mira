@@ -1,9 +1,8 @@
+pub(crate) use mira_protocol::packet::combat::{TargetType, targets};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    State,
-    auras::AuraEntry,
-    auth,
+    State, auth,
     combat::{CbPacket, CtPacket, UserMessagePacket},
     drops::DropItemPacket,
     inventory::{self, AddItemsPacket, AddedItem, ItemQuery},
@@ -35,13 +34,6 @@ pub(crate) enum GameEventKind {
     Message,
     ItemAdded,
     QuestCompleted,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum TargetType {
-    Monster,
-    Player,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -481,43 +473,6 @@ fn added_item(item: &AddedItem, me: &impl LocalPlayerIdentity) -> Option<GameEve
     })
 }
 
-impl CtPacket {
-    pub(super) fn auras(&self, added: bool) -> impl Iterator<Item = (TargetType, i32, &AuraEntry)> {
-        self.changes
-            .iter()
-            .flatten()
-            .filter(move |change| match change.cmd.as_str() {
-                "aura+" | "aura++" => added,
-                "aura-" | "aura--" => !added,
-                _ => false,
-            })
-            .flat_map(move |change| {
-                targets(&change.targets).flat_map(move |(kind, id)| {
-                    change
-                        .auras
-                        .iter()
-                        .chain(&change.aura)
-                        .filter(move |aura| added || !aura.stack.is_some_and(|stack| stack > 0.0))
-                        .map(move |aura| (kind, id, aura))
-                })
-            })
-    }
-
-    pub(super) fn messages(&self) -> impl Iterator<Item = (&str, Option<MonMapId>)> {
-        self.anims
-            .iter()
-            .flatten()
-            .filter(|anim| !anim.msg.is_empty())
-            .map(|anim| {
-                let mon_map_id = targets(&anim.caster)
-                    .chain(targets(&anim.target))
-                    .find(|(target_type, _)| *target_type == TargetType::Monster)
-                    .map(|(_, id)| MonMapId(id));
-                (anim.msg.as_str(), mon_map_id)
-            })
-    }
-}
-
 pub(crate) fn own_state(event: &Event, me: &impl LocalPlayerIdentity) -> Option<State> {
     own_change(event, me, Vitals::state)
 }
@@ -573,18 +528,6 @@ fn player_update(packet: &Response) -> Option<PlayerUpdate> {
         })
 }
 
-pub(crate) fn targets(references: &str) -> impl Iterator<Item = (TargetType, i32)> + '_ {
-    references.split(',').filter_map(|reference| {
-        let (kind, id) = reference.trim().split_once(':')?;
-        let kind = match kind {
-            "m" => TargetType::Monster,
-            "p" => TargetType::Player,
-            _ => return None,
-        };
-        Some((kind, id.parse().ok()?))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -620,7 +563,7 @@ mod tests {
     fn packets_share_successful_identity_reads_until_connection_changes_or_detach() {
         use ruffle_core::external::ExternalInterface;
 
-        let (player, bridge) = bridge::tests::fixture();
+        let (player, bridge) = crate::bridge::tests::fixture();
         let events = bridge.subscribe(|event| matches!(event, Event::ExtensionResponse { .. }));
         let packet = || {
             player.lock().unwrap().mutate_with_update_context(|cx| {

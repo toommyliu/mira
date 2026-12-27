@@ -170,12 +170,17 @@ class WireTypes extends RustRequests {
     const inner = this.primitive(path);
     if (inner) {
       const module = this.module(owner);
-      if (path === "domain::combat::Skill") {
-        const conversion = module.implementation("TryFrom<u8> for Skill");
-        const maximum = conversion.match(
-          /^type Error=String;fn try_from\((\w+):u8\)->Result<Self,Self::Error>\{if \1<=(\d+)\{Ok\(Skill\(\1\)\)\}else\{Err\(format!\(".*"\)\)\}\}$/,
-        )?.[2];
-        if (!maximum || Number(maximum) > 255)
+      if (path === "domain::combat::Skill" || path === "mira_protocol::model::combat::Skill") {
+        const source = this.module("mira_protocol::model::combat");
+        const conversion = source.implementation("TryFrom<u8> for Skill");
+        const checked =
+          /^type Error=String;fn try_from\((\w+):u8\)->Result<Self,Self::Error>\{if usize::from\(\1\)<=Self::ITEM_SLOT\{Ok\(Skill\(\1\)\)\}else\{Err\(format!\(".*"\)\)\}\}$/.test(
+            conversion,
+          );
+        const maximum = source
+          .implementation("Skill")
+          .match(/pub const ITEM_SLOT:usize=(\d+);/)?.[1];
+        if (!checked || !maximum || Number(maximum) > 255)
           throw new Error(`Unsupported Skill conversion: ${conversion}`);
         this.definitions.set(
           path,

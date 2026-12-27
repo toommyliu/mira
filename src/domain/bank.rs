@@ -1,15 +1,15 @@
 use std::time::Duration;
 
-use serde::Deserialize;
+pub(crate) use mira_protocol::packet::inventory::{
+    BankFromInvPacket, BankSwapInvPacket, BankToInvPacket,
+};
 
 use super::{
     arrive, house,
     inventory::{self, BoostItem, Item, ItemQuery, boost_item_from, by_id, item_from, reply, rows},
     wait_until_ready,
 };
-use crate::bridge::{
-    self, BridgeError, Event, Format, Loader, Packet, Packets, Subscription, packets::wire,
-};
+use crate::bridge::{self, BridgeError, Event, Loader, Packets, Subscription};
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -70,43 +70,6 @@ pub(crate) async fn open(loader: &impl Loader) -> Result<bool, BridgeError> {
         Ok(bridge::bank::is_open(loader)?.then_some(true))
     })
     .await
-}
-
-#[derive(Deserialize)]
-pub(crate) struct BankFromInvPacket {
-    #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
-    item_id: Option<i32>,
-    #[serde(rename = "bSuccess", default, deserialize_with = "wire::flag")]
-    success: bool,
-}
-
-impl Packet for BankFromInvPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "bankFromInv";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct BankToInvPacket {
-    #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
-    item_id: Option<i32>,
-}
-
-impl Packet for BankToInvPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "bankToInv";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct BankSwapInvPacket {
-    #[serde(rename = "invItemID", default, deserialize_with = "wire::integer")]
-    inventory_item_id: Option<i32>,
-    #[serde(rename = "bankItemID", default, deserialize_with = "wire::integer")]
-    bank_item_id: Option<i32>,
-}
-
-impl Packet for BankSwapInvPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "bankSwapInv";
 }
 
 pub(crate) async fn deposit(

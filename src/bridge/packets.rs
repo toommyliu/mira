@@ -6,10 +6,9 @@ use std::{
     time::Duration,
 };
 
-use serde::{
-    Deserialize, Deserializer,
-    de::{DeserializeOwned, IgnoredAny},
-};
+pub(crate) use mira_protocol::fields as wire;
+pub(crate) use mira_protocol::packet::{Format, Packet};
+use serde::Deserialize;
 use tokio::time::{Instant, timeout_at};
 
 use super::{Event, Lagged, Subscription, Value, decode::Decode};
@@ -67,22 +66,6 @@ fn without_length(text: &str) -> &str {
             })
         })
         .map_or(text, |(text, _)| text)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Format {
-    Json,
-    Str,
-}
-
-impl Format {
-    fn read(format: &str) -> Option<Self> {
-        match format {
-            "json" => Some(Self::Json),
-            "str" => Some(Self::Str),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -265,11 +248,6 @@ impl From<&str> for Response {
     }
 }
 
-pub(crate) trait Packet: DeserializeOwned + 'static {
-    const FORMAT: Format;
-    const CMD: &'static str;
-}
-
 pub(crate) struct Packets<T> {
     events: Subscription,
     packet: PhantomData<fn() -> T>,
@@ -327,88 +305,6 @@ impl<T: Packet> Packets<T> {
 
     pub(crate) fn clear(&self) {
         self.events.clear();
-    }
-}
-
-pub(crate) mod wire {
-    use super::*;
-
-    pub(crate) fn number<'de, D: Deserializer<'de>>(input: D) -> Result<Option<f64>, D::Error> {
-        Ok(match serde_json::Value::deserialize(input)? {
-            serde_json::Value::Number(number) => number.as_f64(),
-            serde_json::Value::String(text) => text.trim().parse().ok(),
-            _ => None,
-        }
-        .filter(|number: &f64| number.is_finite()))
-    }
-
-    pub(crate) fn integer<'de, D: Deserializer<'de>, T: TryFrom<i64>>(
-        input: D,
-    ) -> Result<Option<T>, D::Error> {
-        Ok(number(input)?.and_then(whole))
-    }
-
-    pub(crate) fn whole<T: TryFrom<i64>>(number: f64) -> Option<T> {
-        if !(i64::MIN as f64..i64::MAX as f64).contains(&number) || number.fract() != 0.0 {
-            return None;
-        }
-        T::try_from(number as i64).ok()
-    }
-
-    pub(crate) fn flag<'de, D: Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
-        Ok(match serde_json::Value::deserialize(input)? {
-            serde_json::Value::Bool(flag) => flag,
-            serde_json::Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
-            serde_json::Value::String(text) => matches!(text.trim(), "1" | "true"),
-            _ => false,
-        })
-    }
-
-    pub(crate) fn keyed<'de, D: Deserializer<'de>, K: Deserialize<'de>, T: Deserialize<'de>>(
-        input: D,
-    ) -> Result<Vec<(K, T)>, D::Error> {
-        struct Keyed<K, T>(PhantomData<(K, T)>);
-
-        impl<'de, K: Deserialize<'de>, T: Deserialize<'de>> serde::de::Visitor<'de> for Keyed<K, T> {
-            type Value = Vec<(K, T)>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("an object")
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Vec<(K, T)>, A::Error> {
-                let mut entries = Vec::new();
-                while let Some(entry) = map.next_entry()? {
-                    entries.push(entry);
-                }
-                Ok(entries)
-            }
-        }
-
-        input.deserialize_map(Keyed(PhantomData))
-    }
-
-    pub(crate) fn values<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-        input: D,
-    ) -> Result<Vec<T>, D::Error> {
-        Ok(keyed::<_, IgnoredAny, T>(input)?
-            .into_iter()
-            .map(|(_, value)| value)
-            .collect())
-    }
-
-    pub(crate) fn text<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-        Ok(match serde_json::Value::deserialize(input)? {
-            serde_json::Value::String(text) => text,
-            _ => String::new(),
-        })
-    }
-
-    pub(crate) fn present<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
-        Ok(Some(text(input)?).filter(|text| !text.is_empty()))
     }
 }
 

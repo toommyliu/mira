@@ -1,6 +1,9 @@
 use std::{collections::HashMap, time::Duration};
 
-use serde::{Deserialize, Serialize};
+pub(crate) use mira_protocol::model::combat::{CombatTarget, DEFAULT_ROTATION, Skill};
+use mira_protocol::packet::combat::MonsterState;
+pub(crate) use mira_protocol::packet::combat::{CbPacket, CtPacket, UserMessagePacket};
+use serde::Serialize;
 use tokio::{
     pin, select,
     time::{Instant, sleep, timeout_at},
@@ -9,8 +12,7 @@ use tokio::{
 use super::{
     POLL, State,
     arguments::Wanted,
-    auras::{self, AuraChange},
-    auth,
+    auras, auth,
     counter_attack::CounterAttacks,
     drops::{self, DropItemPacket, GetDropPacket},
     events::{LoaderIdentity, own_change, updates_players},
@@ -18,17 +20,15 @@ use super::{
     inventory::{self, AddItemsPacket, ItemQuery, TurnInPacket},
     items::{self, Ensured},
     player,
-    players::{self, RoomPlayer, Vitals},
+    players::{self, Vitals},
     rotation::Fighter,
-    taunt::{Acknowledged, Applied},
     wait::{self, Waited},
     world::{
         self, MonMapId, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine,
     },
 };
 use crate::bridge::{
-    self, BridgeError, Event, Format, Interruption, Lagged, Loader, Packet, Packets, Subscription,
-    Value, packets::wire,
+    self, BridgeError, Event, Interruption, Lagged, Loader, Packets, Subscription, Value,
 };
 
 pub(crate) const TICK: Duration = Duration::from_millis(200);
@@ -37,46 +37,6 @@ const CONSUMED_TIMEOUT: Duration = Duration::from_secs(5);
 const EXIT_TIMEOUT: Duration = Duration::from_millis(2_500);
 const EXIT_DEADLINE: Duration = Duration::from_secs(10);
 const STAY_IDLE: Duration = Duration::from_millis(500);
-pub(crate) const DEFAULT_ROTATION: [Skill; 4] = [Skill(1), Skill(2), Skill(3), Skill(4)];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u8", into = "u8")]
-pub(crate) struct Skill(u8);
-
-impl Skill {
-    pub(crate) fn index(self) -> i32 {
-        i32::from(self.0)
-    }
-
-    fn consumable(self) -> bool {
-        self.0 == 5
-    }
-}
-
-impl From<Skill> for u8 {
-    fn from(skill: Skill) -> Self {
-        skill.0
-    }
-}
-
-impl TryFrom<u8> for Skill {
-    type Error = String;
-
-    fn try_from(slot: u8) -> Result<Self, Self::Error> {
-        if slot <= 5 {
-            Ok(Skill(slot))
-        } else {
-            Err(format!("skill {slot} is not a slot from 0 to 5"))
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub(crate) enum CombatTarget {
-    Monster(Monster),
-    Player(RoomPlayer),
-}
 
 pub(crate) fn target(loader: &impl Loader) -> Result<Option<CombatTarget>, BridgeError> {
     let target = bridge::combat::get_target(loader)?;
@@ -193,14 +153,12 @@ fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<
     }
 }
 
-impl MonMapId {
-    pub(super) fn selector(self) -> Value {
-        selector("monsterMapId", Value::Number(f64::from(self.0)))
-    }
+pub(super) fn monster_selector(id: MonMapId) -> Value {
+    selector("monsterMapId", Value::Number(f64::from(id.0)))
 }
 
 pub(super) fn attack_id(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
-    bridge::combat::attack_monster(loader, id.selector())
+    bridge::combat::attack_monster(loader, monster_selector(id))
 }
 
 pub(crate) async fn hunt(
@@ -506,7 +464,7 @@ pub(crate) async fn use_skill(
         None if targets_countering(loader, counter_attacks)? => return Ok(false),
         None => None,
         Some(query) => match world::available_mon_map_id(loader, query)? {
-            Some(id) if !counter_attacks.countering(id) => Some(id.selector()),
+            Some(id) if !counter_attacks.countering(id) => Some(monster_selector(id)),
             _ => return Ok(false),
         },
     };
@@ -550,114 +508,6 @@ async fn ready(loader: &impl Loader, skill: Skill) -> Result<bool, BridgeError> 
             return Ok(true);
         }
         sleep(Duration::from_millis(u64::from(left.unsigned_abs()))).await;
-    }
-}
-
-#[derive(Deserialize)]
-pub(crate) struct CtPacket {
-    #[serde(rename = "m", default, deserialize_with = "section")]
-    monsters: HashMap<String, MonsterState>,
-    #[serde(default, deserialize_with = "section")]
-    pub(super) anims: Vec<Option<Animation>>,
-    #[serde(rename = "a", default, deserialize_with = "section")]
-    pub(super) changes: Vec<Option<AuraChange>>,
-    #[serde(rename = "p", default, deserialize_with = "section")]
-    pub(super) players: HashMap<String, Option<Vitals>>,
-    #[serde(default, deserialize_with = "section")]
-    pub(super) sara: Vec<Option<Acknowledged>>,
-    #[serde(default, deserialize_with = "section")]
-    pub(super) sarsa: Vec<Option<Applied>>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct CbPacket {
-    #[serde(rename = "m", default, deserialize_with = "section")]
-    monsters: HashMap<String, MonsterState>,
-    #[serde(rename = "p", default, deserialize_with = "section")]
-    pub(super) players: HashMap<String, Option<Vitals>>,
-}
-
-impl Packet for CbPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "cb";
-}
-
-#[derive(Deserialize)]
-struct MonsterState {
-    #[serde(rename = "intState", default, deserialize_with = "wire::number")]
-    state: Option<f64>,
-}
-
-impl Packet for CtPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "ct";
-}
-
-fn section<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
-    input: D,
-) -> Result<T, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum CombatSection<T> {
-        Valid(T),
-        Invalid(serde::de::IgnoredAny),
-    }
-
-    Ok(match CombatSection::deserialize(input)? {
-        CombatSection::Valid(section) => section,
-        CombatSection::Invalid(_) => T::default(),
-    })
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Animation {
-    #[serde(default, deserialize_with = "message")]
-    pub(crate) msg: String,
-    #[serde(rename = "cInf", default, deserialize_with = "wire::text")]
-    pub(crate) caster: String,
-    #[serde(rename = "tInf", default, deserialize_with = "wire::text")]
-    pub(crate) target: String,
-}
-
-fn message<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-    Ok(match serde_json::Value::deserialize(input)? {
-        serde_json::Value::String(text) => text,
-        serde_json::Value::Array(lines) => lines
-            .iter()
-            .map(|line| line.as_str().unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join(","),
-        _ => String::new(),
-    })
-}
-
-#[derive(Deserialize)]
-pub(crate) struct UserMessagePacket {
-    #[serde(rename = "s", default, deserialize_with = "wire::text")]
-    pub(crate) text: String,
-}
-
-impl Packet for UserMessagePacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "umsg";
-}
-
-impl CtPacket {
-    fn dead_monsters(&self) -> impl Iterator<Item = MonMapId> {
-        self.monsters
-            .iter()
-            .filter(|(_, monster)| monster.state == Some(0.0))
-            .filter_map(|(id, _)| id.parse().ok().map(MonMapId))
-    }
-
-    pub(crate) fn deaths(&self) -> Vec<MonMapId> {
-        let mut deaths: Vec<_> = self.dead_monsters().collect();
-        deaths.sort_unstable();
-        deaths
-    }
-
-    fn killed(&self, id: MonMapId) -> bool {
-        self.dead_monsters().any(|dead| dead == id)
     }
 }
 
@@ -1483,7 +1333,10 @@ mod tests {
                 |wants| events.subscribe(wants),
                 &CounterAttacks::default(),
                 &named("Frogzard"),
-                Fighter::fixed(Profile::from_skills(&[Skill(3), Skill(1)])),
+                Fighter::fixed(Profile::from_skills(&[
+                    Skill::try_from(3).unwrap(),
+                    Skill::try_from(1).unwrap()
+                ])),
                 TICK,
                 &[named("Dragon"), named("Slime")],
             )
@@ -1749,7 +1602,7 @@ mod tests {
             cooling_until: Some(Instant::now() + cooldown),
             ..Fight::default()
         });
-        let skill = Skill(2);
+        let skill = Skill::try_from(2).unwrap();
         assert_eq!(
             cast(&loader, &CounterAttacks::default(), skill, None, false).await,
             Ok(false)
@@ -1774,7 +1627,14 @@ mod tests {
             ..Fight::default()
         });
         assert_eq!(
-            cast(&loader, &CounterAttacks::default(), Skill(1), None, true).await,
+            cast(
+                &loader,
+                &CounterAttacks::default(),
+                Skill::try_from(1).unwrap(),
+                None,
+                true
+            )
+            .await,
             Ok(false)
         );
         assert!(fight.borrow().cast.is_empty());
@@ -1791,12 +1651,26 @@ mod tests {
         let dragon = named("Dragon");
         let counter_attacks = CounterAttacks::default();
         assert_eq!(
-            cast(&loader, &counter_attacks, Skill(1), Some(&dragon), false).await,
+            cast(
+                &loader,
+                &counter_attacks,
+                Skill::try_from(1).unwrap(),
+                Some(&dragon),
+                false
+            )
+            .await,
             Ok(false)
         );
         assert!(fight.borrow().cast.is_empty());
         assert_eq!(
-            cast(&loader, &counter_attacks, Skill(1), Some(&frogzard), false).await,
+            cast(
+                &loader,
+                &counter_attacks,
+                Skill::try_from(1).unwrap(),
+                Some(&frogzard),
+                false
+            )
+            .await,
             Ok(true)
         );
         assert_eq!(fight.borrow().target, Some(2.0));
@@ -1820,7 +1694,7 @@ mod tests {
                     &loader,
                     Packets::subscribe(|wants| events.subscribe(wants)),
                     (&CounterAttacks::default()).into(),
-                    Skill(5),
+                    Skill::try_from(5).unwrap(),
                     None,
                     false,
                     false
@@ -2323,11 +2197,25 @@ mod tests {
             Ok(false)
         );
         assert_eq!(
-            cast(&loader, &counter_attacks, Skill(1), None, false).await,
+            cast(
+                &loader,
+                &counter_attacks,
+                Skill::try_from(1).unwrap(),
+                None,
+                false
+            )
+            .await,
             Ok(false)
         );
         assert_eq!(
-            cast(&loader, &counter_attacks, Skill(1), Some(&frogzard), false).await,
+            cast(
+                &loader,
+                &counter_attacks,
+                Skill::try_from(1).unwrap(),
+                Some(&frogzard),
+                false
+            )
+            .await,
             Ok(false)
         );
         let fight = fight.borrow();
@@ -2699,7 +2587,13 @@ mod tests {
         let started = Instant::now();
         let moving = loader.moves().begin();
         let (cast, ()) = tokio::join!(
-            cast(&loader, &counter_attacks, Skill(2), None, true),
+            cast(
+                &loader,
+                &counter_attacks,
+                Skill::try_from(2).unwrap(),
+                None,
+                true
+            ),
             async {
                 sleep(Duration::from_secs(4)).await;
                 assert!(fight.borrow().cast.is_empty());
@@ -2988,7 +2882,11 @@ mod tests {
         });
         let profile = |skill| {
             let mut library = ProfileLibrary::default();
-            library.put(None, "Solo".into(), Profile::from_skills(&[Skill(skill)]));
+            library.put(
+                None,
+                "Solo".into(),
+                Profile::from_skills(&[Skill::try_from(skill).unwrap()]),
+            );
             Arc::new(library)
         };
         let (edits, library) = tokio::sync::watch::channel(profile(1));

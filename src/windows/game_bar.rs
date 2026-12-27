@@ -1876,8 +1876,8 @@ mod tests {
     use crate::{
         accounts::account_settings::{self, GameOptions},
         automation::game_settings::RenderingMode,
+        domain::testing::located,
         tabs::{jobs::ScriptPhase, registry::TabPlayer},
-        test_support::located,
     };
 
     #[gpui::test]

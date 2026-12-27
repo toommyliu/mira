@@ -31,12 +31,11 @@ pub(crate) mod world;
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+pub(crate) use mira_protocol::model::auth::Readiness;
+pub(crate) use mira_protocol::model::world::{State, name_key, same_name};
 use tokio::time::{Instant, sleep, sleep_until};
 
-use crate::bridge::{
-    self, BridgeError, Event, Format, GameAction, Loader, Packet, Packets, Subscription,
-};
+use crate::bridge::{self, BridgeError, Event, GameAction, Loader, Packets, Subscription};
 use events::{GameEventKind, LoaderIdentity, own_state};
 
 const POLL: Duration = Duration::from_millis(100);
@@ -50,73 +49,32 @@ pub(crate) fn positive_id(text: &str) -> Option<i32> {
     text.trim().parse().ok().filter(|id| *id > 0)
 }
 
-pub(crate) fn same_name(a: &str, b: &str) -> bool {
-    if a.is_ascii() && b.is_ascii() {
-        a.trim().eq_ignore_ascii_case(b.trim())
-    } else {
-        name_key(a) == name_key(b)
-    }
-}
-
-pub(crate) fn name_key(name: &str) -> String {
-    name.trim().to_lowercase()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum State {
-    Dead,
-    Idle,
-    Combat,
-}
-
-impl State {
-    pub(crate) fn from_game(state: i32) -> Option<Self> {
-        match state {
-            0 => Some(State::Dead),
-            1 => Some(State::Idle),
-            2 => Some(State::Combat),
-            _ => None,
-        }
-    }
-}
-
 pub(crate) fn has_avatar(loader: &impl Loader) -> Result<bool, BridgeError> {
     bridge::player::has_avatar(loader)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Readiness {
-    Offline,
-    Connected,
-    InWorld,
-    Ready,
-}
-
-impl Readiness {
-    pub(crate) fn read(loader: &impl Loader) -> Result<Self, BridgeError> {
-        Ok(match bridge::player::get_readiness(loader)? {
-            ..=0 => Readiness::Offline,
-            1 => Readiness::Connected,
-            2 => Readiness::InWorld,
-            3.. => Readiness::Ready,
-        })
-    }
+pub(crate) fn readiness(loader: &impl Loader) -> Result<Readiness, BridgeError> {
+    Ok(match bridge::player::get_readiness(loader)? {
+        ..=0 => Readiness::Offline,
+        1 => Readiness::Connected,
+        2 => Readiness::InWorld,
+        3.. => Readiness::Ready,
+    })
 }
 
 pub(crate) fn ready(loader: &impl Loader) -> Result<bool, BridgeError> {
-    Ok(Readiness::read(loader)? == Readiness::Ready)
+    Ok(readiness(loader)? == Readiness::Ready)
 }
 
 pub(crate) async fn wait_until_ready(loader: &impl Loader) -> Result<bool, BridgeError> {
-    let mut first = Some(Readiness::read(loader)?);
+    let mut first = Some(readiness(loader)?);
     if first == Some(Readiness::Offline) {
         return Ok(false);
     }
     Ok(poll(POLL, READY_TIMEOUT, || {
         let readiness = match first.take() {
             Some(readiness) => readiness,
-            None => Readiness::read(loader)?,
+            None => readiness(loader)?,
         };
         Ok((readiness == Readiness::Ready).then_some(()))
     })
@@ -135,17 +93,7 @@ pub(crate) async fn wait_for_action(
     .is_some())
 }
 
-#[derive(Deserialize)]
-struct WarningLine {
-    _cmd: IgnoredAny,
-    _room: IgnoredAny,
-    message: String,
-}
-
-impl Packet for WarningLine {
-    const FORMAT: Format = Format::Str;
-    const CMD: &'static str = "warning";
-}
+use mira_protocol::packet::world::WarningLine;
 
 #[derive(Clone, Default)]
 pub(crate) struct CombatCooldown(Rc<Cell<Fight>>);
@@ -219,7 +167,7 @@ pub(crate) async fn arrive(
     within: Duration,
     mut arrived: impl FnMut(Readiness) -> Result<Option<bool>, BridgeError>,
 ) -> Result<bool, BridgeError> {
-    let ended = poll(POLL, within, || match Readiness::read(loader)? {
+    let ended = poll(POLL, within, || match readiness(loader)? {
         Readiness::Offline => Ok(Some(false)),
         readiness => arrived(readiness),
     })

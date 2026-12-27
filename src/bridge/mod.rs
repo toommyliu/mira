@@ -11,6 +11,8 @@ mod moves;
 pub(crate) mod packets;
 #[expect(dead_code, reason = "Some paths are only read by the Skua generator")]
 pub(crate) mod paths;
+#[cfg(test)]
+pub(crate) mod testing;
 
 use std::{
     cell::{Cell, RefCell},

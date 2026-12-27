@@ -108,22 +108,19 @@ const ROOM: &str = "{room}";
 
 fn fill(loader: &impl Loader, packet: &str) -> Result<String, BridgeError> {
     let mut packet = packet.to_owned();
-    let game_object = |path| -> Result<String, BridgeError> {
-        Ok(
-            match bridge::flash::get_game_object(loader, path)?
-                .and_then(|json| serde_json::from_str(&json).ok())
-            {
-                Some(serde_json::Value::String(text)) => text,
-                Some(serde_json::Value::Number(number)) => number.to_string(),
-                _ => String::new(),
-            },
-        )
-    };
     if packet.contains(ROOM) {
-        packet = packet.replace(ROOM, &game_object(paths::ROOM_ID)?);
+        let room = bridge::flash::get_game_object(loader, paths::ROOM_ID)?
+            .and_then(|json| serde_json::from_str(&json).ok());
+        let room = match room {
+            Some(serde_json::Value::String(text)) => text,
+            Some(serde_json::Value::Number(number)) => number.to_string(),
+            _ => String::new(),
+        };
+        packet = packet.replace(ROOM, &room);
     }
     if packet.contains("{map}") {
-        packet = packet.replace("{map}", &game_object("world.strAreaName")?);
+        let area = bridge::world::get_area_name(loader)?.unwrap_or_default();
+        packet = packet.replace("{map}", &area);
     }
     if packet.contains("{player}") {
         let name = super::player::identity(loader)?.map(|identity| identity.name);
@@ -206,14 +203,10 @@ mod tests {
     fn placeholders_take_the_tabs_room_map_and_player_when_sent() {
         let (loader, sent) = sending(true);
         let loader = FakeLoader::new(move |callback, args| match (callback, args) {
-            ("flash.getGameObject", [Value::String(path)]) => Ok(Value::String(
-                match path.as_str() {
-                    "world.curRoom" => "16842",
-                    "world.strAreaName" => "\"battleon-1234\"",
-                    other => panic!("unexpected {other}"),
-                }
-                .into(),
-            )),
+            ("flash.getGameObject", [Value::String(path)]) if path == "world.curRoom" => {
+                Ok(Value::String("16842".into()))
+            }
+            ("world.getAreaName", []) => Ok(Value::String("battleon-1234".into())),
             ("player.getData", _) => Ok(Value::Object(
                 [("strUsername".to_owned(), Value::String("Artix".into()))].into(),
             )),

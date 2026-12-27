@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use mira_protocol::EquipmentSlot;
 use serde::de::IgnoredAny;
 
 use crate::{accounts::AccountId, data_file};
@@ -316,7 +317,7 @@ impl Role {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Gear {
     Helm,
     Armor,
@@ -354,19 +355,17 @@ impl Gear {
         }
     }
 
-    pub(crate) fn slot(self) -> &'static str {
+    pub(crate) fn slot(self) -> EquipmentSlot<'static> {
         match self {
-            Gear::Helm => "he",
-            Gear::Armor => "co",
-            Gear::Cape => "ba",
-            Gear::Weapon => "Weapon",
-            Gear::Pet => "pe",
-            Gear::GroundItem => "mi",
+            Gear::Helm => EquipmentSlot::HELM,
+            Gear::Armor => EquipmentSlot::ARMOR,
+            Gear::Cape => EquipmentSlot::CAPE,
+            Gear::Weapon => EquipmentSlot::WEAPON,
+            Gear::Pet => EquipmentSlot::PET,
+            Gear::GroundItem => EquipmentSlot::MISC,
         }
     }
 }
-
-pub(crate) const CLASS_SLOT: &str = "ar";
 
 pub(crate) const MODES: [&str; 8] = [
     "Base", "Atk", "Def", "Farm", "Solo", "Supp", "Dodge", "Ultra",

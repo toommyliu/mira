@@ -13,11 +13,13 @@ const newtypes = new Map<string, readonly [string, ...string[]]>([
   ["scripting::feeds::FeedId", ["u64", "transparent"]],
   ["army::loop_taunt::Lease", ["u64", "transparent"]],
   ["domain::world::MonMapId", ["i32", "transparent"]],
+  ["mira_protocol::ids::MonMapId", ["i32", "transparent"]],
   ["domain::profiles::Count", ["f64", 'try_from="f64"']],
   ["domain::profiles::Text", ["String", 'try_from="String"', 'into="String"']],
   ["domain::arguments::Name", ["String", 'from="String"', 'into="String"']],
   ["domain::arguments::Wanted", ["i32", 'from="i32"']],
   ["domain::arguments::Millis", ["u64", 'try_from="f64"', 'into="u64"']],
+  ["mira_protocol::model::combat::Skill", ["u8", 'try_from="u8"', 'into="u8"']],
   ["domain::combat::Skill", ["u8", 'try_from="u8"', 'into="u8"']],
   ["domain::rooms::PrivateRoom", ["u32", 'try_from="u32"', 'into="u32"']],
 ]);
@@ -92,7 +94,7 @@ function fieldType(
       if (module.resolve(type) === "domain::arguments::Millis") return type;
       break;
     case 'deserialize_with="MonMapId::deserialize_query"':
-      if (module.resolve(type) === "domain::world::MonMapId") return type;
+      if (module.resolve(type) === "mira_protocol::ids::MonMapId") return type;
       break;
     case 'default,skip_serializing_if="Measure::is_stacks"':
       if (module.resolve(type) === "domain::profiles::Measure") return type;
@@ -142,9 +144,11 @@ export class RustRequests {
   module(path: string): RustModule {
     const cached = this.modules.get(path);
     if (cached) return cached;
-    const file = path.startsWith("scripting::")
-      ? path.slice("scripting::".length).replaceAll("::", "/")
-      : "../" + path.replaceAll("::", "/");
+    const file = path.startsWith("mira_protocol::")
+      ? "../../crates/protocol/src/" + path.slice("mira_protocol::".length).replaceAll("::", "/")
+      : path.startsWith("scripting::")
+        ? path.slice("scripting::".length).replaceAll("::", "/")
+        : "../" + path.replaceAll("::", "/");
     const module = new RustModule(
       path,
       this.read(
@@ -153,6 +157,15 @@ export class RustRequests {
     );
     this.modules.set(path, module);
     return module;
+  }
+
+  private declaration(path: string) {
+    const owner = this.module(path.slice(0, path.lastIndexOf("::")));
+    const source = owner.resolve(path.slice(path.lastIndexOf("::") + 2));
+    return {
+      module: this.module(source.slice(0, source.lastIndexOf("::"))),
+      name: source.slice(source.lastIndexOf("::") + 2),
+    };
   }
 
   primitive(path: string): string | undefined {
@@ -168,8 +181,8 @@ export class RustRequests {
     const wrapped = newtypes.get(path);
     if (!wrapped) return;
     const [inner, ...rules] = wrapped;
-    const module = this.module(path.slice(0, path.lastIndexOf("::")));
-    const members = module.members("newtype", path.slice(path.lastIndexOf("::") + 2), rules);
+    const { module, name } = this.declaration(path);
+    const members = module.members("newtype", name, rules);
     if (
       members.length !== 1 ||
       members[0]?.replace(visibility, "") !== inner ||
@@ -182,8 +195,7 @@ export class RustRequests {
   enumValues(path: string) {
     const casing = enums.get(path);
     if (!casing) return;
-    const module = this.module(path.slice(0, path.lastIndexOf("::")));
-    const name = path.slice(path.lastIndexOf("::") + 2);
+    const { module, name } = this.declaration(path);
     return module.members("enum", name, [`rename_all="${casing}"`]).map((variant) => {
       const member = variant.replace(/^#\[default\]/, "");
       if (!/^[A-Z]\w*$/.test(member)) throw new Error(`Unsupported ${name}::${variant}`);

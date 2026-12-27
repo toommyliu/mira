@@ -1,62 +1,17 @@
-use std::{
-    cell::RefCell,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use tracing_subscriber::{Layer, layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
 use super::roster::{PlayerPlace, PlayerPresence};
-use crate::bridge::{BridgeError, Loader, Moves, Value};
+use crate::bridge::Value;
 
-type Handler = Box<dyn FnMut(&'static str, &[Value]) -> Result<Value, BridgeError>>;
-
-pub(crate) struct FakeLoader {
-    handler: RefCell<Handler>,
-    calls: RefCell<Vec<&'static str>>,
-    moves: Moves,
-}
-
-impl FakeLoader {
-    pub(crate) fn new(
-        handler: impl FnMut(&'static str, &[Value]) -> Result<Value, BridgeError> + 'static,
-    ) -> Self {
-        Self {
-            handler: RefCell::new(Box::new(handler)),
-            calls: RefCell::default(),
-            moves: Moves::default(),
-        }
-    }
-
-    pub(crate) fn count(&self, callback: &str) -> usize {
-        self.calls
-            .borrow()
-            .iter()
-            .filter(|called| **called == callback)
-            .count()
-    }
-
-    pub(crate) fn total_calls(&self) -> usize {
-        self.calls.borrow().len()
-    }
-
-    pub(crate) fn calls(&self) -> Vec<&'static str> {
-        self.calls.borrow().clone()
-    }
-}
-
-pub(crate) use crate::bridge::from_json as value;
-
-pub(crate) fn packet(data: serde_json::Value) -> crate::bridge::Event {
-    let format = if data.is_array() { "str" } else { "json" };
-    crate::bridge::Event::ExtensionResponse {
-        packet: serde_json::json!({ "type": format, "dataObj": data })
-            .to_string()
-            .into(),
-    }
-}
+pub(crate) use crate::bridge::{
+    from_json as value,
+    testing::{FakeLoader, packet},
+};
 
 pub(crate) fn selects(selector: &Value, id: f64, name: &str) -> bool {
     let Value::Object(selector) = selector else {
@@ -67,27 +22,6 @@ pub(crate) fn selects(selector: &Value, id: f64, name: &str) -> bool {
         _ => {
             matches!(selector.get("name"), Some(Value::String(wanted)) if wanted.eq_ignore_ascii_case(name))
         }
-    }
-}
-
-impl<L: Loader> Loader for std::rc::Rc<L> {
-    fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
-        (**self).call(callback, args)
-    }
-
-    fn moves(&self) -> &Moves {
-        (**self).moves()
-    }
-}
-
-impl Loader for FakeLoader {
-    fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
-        self.calls.borrow_mut().push(callback);
-        (self.handler.borrow_mut())(callback, &args)
-    }
-
-    fn moves(&self) -> &Moves {
-        &self.moves
     }
 }
 
@@ -175,4 +109,14 @@ pub(crate) fn text(value: &Value) -> String {
 pub(crate) fn readiness(logged_in: bool, world_loaded: bool, avatar_loaded: bool) -> Value {
     let facts = [logged_in, world_loaded, avatar_loaded];
     Value::Number(facts.iter().take_while(|fact| **fact).count() as f64)
+}
+
+pub(crate) fn located(map: &str) -> crate::domain::world::Location {
+    crate::domain::world::Location {
+        map: map.into(),
+        room: None,
+        house: None,
+        cell: "Enter".into(),
+        pad: "Spawn".into(),
+    }
 }

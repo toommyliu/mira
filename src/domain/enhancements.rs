@@ -1,4 +1,4 @@
-use serde::Deserialize;
+pub(crate) use mira_protocol::model::inventory::{EnhancementKind, Slot};
 
 const HIGH_TIER_LEVEL: i32 = 50;
 
@@ -10,45 +10,6 @@ const DEPTHS: i32 = 23;
 const FORGE_WEAPON_SHOP: i32 = 2142;
 const FORGE_CAPE_SHOP: i32 = 2143;
 const FORGE_HELM_SHOP: i32 = 2164;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Slot {
-    Weapon,
-    Class,
-    Helm,
-    Cape,
-}
-
-impl Slot {
-    pub(super) const EQUIPMENT: [(&'static str, Self); 4] = [
-        ("Weapon", Self::Weapon),
-        ("ar", Self::Class),
-        ("he", Self::Helm),
-        ("ba", Self::Cape),
-    ];
-
-    pub(super) fn of(equipment_slot: &str) -> Option<Self> {
-        Self::EQUIPMENT
-            .into_iter()
-            .find_map(|(key, slot)| (key == equipment_slot).then_some(slot))
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct EnhancementKind {
-    pub(super) pattern_id: i32,
-    pub(super) proc_id: i32,
-}
-
-impl EnhancementKind {
-    const fn pattern(pattern_id: i32) -> Self {
-        EnhancementKind {
-            pattern_id,
-            proc_id: 0,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shop {

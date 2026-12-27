@@ -19,8 +19,26 @@ export function eventFields(read: (module: string) => string) {
     ["i32", "integer"],
     ["f64", "number"],
     ["domain::world::MonMapId", "integer"],
-    ["domain::State", choices(new RustModule("domain", read("../domain/mod")), "State")],
-    ["domain::events::TargetType", choices(events, "TargetType")],
+    [
+      "domain::State",
+      choices(
+        new RustModule(
+          "mira_protocol::model::world",
+          read("../../crates/protocol/src/model/world"),
+        ),
+        "State",
+      ),
+    ],
+    [
+      "mira_protocol::packet::combat::TargetType",
+      choices(
+        new RustModule(
+          "mira_protocol::packet::combat",
+          read("../../crates/protocol/src/packet/combat"),
+        ),
+        "TargetType",
+      ),
+    ],
   ]);
   const fields = new Map<string, { entry: string; variants: string[] }>();
   const schema: Record<string, Record<string, string | string[]>> = {};

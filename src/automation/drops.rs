@@ -433,7 +433,9 @@ async fn settle(
         if live.has_changed().unwrap_or(true) || live_quests.has_changed().unwrap_or(true) {
             return Ok(DropCheck::Done);
         }
-        let query = item.query();
+        let query = ItemQuery::ItemId {
+            item_id: item.item_id(),
+        };
         let done = match action {
             DropAction::Accept => {
                 let (mut changes, mut quest_changes) = (live.clone(), live_quests.clone());
@@ -487,7 +489,11 @@ pub(crate) async fn newly_taken(
     Ok(drops::items(loader)?
         .into_iter()
         .filter(|item| {
-            let taken = |queries: &[ItemQuery]| queries.iter().any(|query| item.matches(query));
+            let taken = |queries: &[ItemQuery]| {
+                queries
+                    .iter()
+                    .any(|query| query.picks(Some(item.item_id()), item.name()))
+            };
             taken(&after)
                 && !taken(&before)
                 && !taken(&drops.items)

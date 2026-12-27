@@ -126,7 +126,7 @@ export class RustModule {
     }
 
     const roots = new Map([
-      ["crate", ""],
+      ["crate", path.startsWith("mira_protocol::") ? "mira_protocol" : ""],
       ["super", path.split("::").slice(0, -1).join("::")],
       ["self", path],
     ]);

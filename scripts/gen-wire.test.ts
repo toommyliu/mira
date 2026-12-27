@@ -271,7 +271,11 @@ test("event filters follow the Rust event fields, nullability and choice values"
   );
   const required = await mutate("../domain/events", "icon: Option<String>", "icon: String");
   assert.match(required, /duration: "number\?",\s+icon: "string"/);
-  const added = await mutate("../domain/mod", "Dead,\n    Idle,", "Dead, Away, Idle,");
+  const added = await mutate(
+    "../../crates/protocol/src/model/world",
+    "Dead,\n    Idle,",
+    "Dead, Away, Idle,",
+  );
   assert.match(added, /state: \["dead", "away", "idle", "combat"\]/);
   await assert.rejects(
     mutate("../domain/events", "icon: Option<String>", "icon: Vec<String>"),
@@ -361,7 +365,11 @@ test("chained imports resolve through their roots in either order", () => {
 });
 
 test("nested Rust field changes alter the generated contract", async () => {
-  const slots = await mutate("../domain/combat", "if slot <= 5", "if slot <= 6");
+  const slots = await mutate(
+    "../../crates/protocol/src/model/combat",
+    "ITEM_SLOT: usize = 5",
+    "ITEM_SLOT: usize = 6",
+  );
   assert.match(slots, /type Skill = 0 \| 1 \| 2 \| 3 \| 4 \| 5 \| 6;/);
   const faction = await mutate("../domain/player", 'rename = "factionId"', 'rename = "groupId"');
   assert.match(faction, /type FactionQuery = string \| \{ groupId: number \}/);
@@ -401,8 +409,8 @@ test("newtype and custom serde mappings reject incompatible Rust declarations", 
     ["feeds", "FeedId(pub(super) u64)", "FeedId(pub(super) String)", /FeedId/],
     ["../army/loop_taunt", "struct Lease(u64)", "struct Lease(u32)", /Lease/],
     ["../army/mod", "use loop_taunt::", "use other::", /Lease re-export/],
-    ["../domain/combat", "if slot <= 5", "if slot < 5", /Skill/],
-    ["../domain/combat", 'try_from = "u8"', 'try_from = "String"', /Skill/],
+    ["../../crates/protocol/src/model/combat", "<= Self::ITEM_SLOT", "< Self::ITEM_SLOT", /Skill/],
+    ["../../crates/protocol/src/model/combat", 'try_from = "u8"', 'try_from = "String"', /Skill/],
     ["../domain/profiles", "struct Text(String)", "struct Text(u32)", /Text/],
     ["../domain/quests", 'from = "i32"', 'from = "String"', /TurnIns/],
     [
@@ -420,7 +428,7 @@ test("reply types follow the value Rust serializes and required nullable record 
   const hp = await mutate("player", "Hp => reply!(i32,", "Hp => reply!(Option<i32>,");
   assert.match(hp, /hp: number \| null;/);
   const item = await mutate(
-    "../domain/inventory",
+    "../../crates/protocol/src/model/inventory",
     "class_rank: Option<i32>,",
     "class_rank: Option<i32>, required_level: Option<i32>,",
   );
@@ -432,7 +440,7 @@ test("reply types follow the value Rust serializes and required nullable record 
   );
   assert.match(prompt, /prompt: string;/);
   const reason = await mutate(
-    "../domain/auth",
+    "../../crates/protocol/src/model/auth",
     "    ChatRestricted,",
     "    ChatRestricted, ServerBusy,",
   );
@@ -455,17 +463,17 @@ test("handlers cannot silently drop, bypass or erase a reply contract", async ()
 test("unsupported reply serialization and duplicate flattened fields fail generation", async () => {
   for (const [file, before, after, error] of [
     [
-      "../domain/inventory",
+      "../../crates/protocol/src/model/inventory",
       "class_rank: Option<i32>,",
       'class_rank: Option<i32>, #[serde(skip_serializing_if="Option::is_none")] other: Option<i32>,',
       /Unsupported reply serde/,
     ],
     ["../domain/roster", 'rename = "self"', 'rename = "username"', /Duplicate reply field/],
-    ["../domain/players", "x: f64,", "x: Unknown,", /Unresolved Unknown/],
+    ["../../crates/protocol/src/model/world", "x: f64,", "x: Unknown,", /Unresolved Unknown/],
     [
-      "../domain/world",
-      "pub(crate) mon_map_id: MonMapId,",
-      '#[serde(serialize_with = "MonMapId::as_text")] pub(crate) mon_map_id: MonMapId,',
+      "../../crates/protocol/src/model/world",
+      "pub mon_map_id: MonMapId,",
+      '#[serde(serialize_with = "MonMapId::as_text")] pub mon_map_id: MonMapId,',
       /Unsupported reply serde rule/,
     ],
     ["reply", "serializer.serialize_bool(OK)", "serializer.serialize_bool(!OK)", /success flag/],

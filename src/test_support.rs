@@ -13,16 +13,6 @@ pub(crate) fn scratch(name: &str) -> PathBuf {
         .keep()
 }
 
-pub(crate) fn located(map: &str) -> crate::domain::world::Location {
-    crate::domain::world::Location {
-        map: map.into(),
-        room: None,
-        house: None,
-        cell: "Enter".into(),
-        pad: "Spawn".into(),
-    }
-}
-
 // Skua's runtime and home are process-wide, so a test that sets them runs alone in a child process.
 pub(crate) fn in_own_process() -> bool {
     const CHILD: &str = "MIRA_TEST_OWN_PROCESS";

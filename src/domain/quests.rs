@@ -1,90 +1,27 @@
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+pub(crate) use mira_protocol::model::quests::{
+    Cadence, History, Quest, QuestReward, QuestStatus, RewardKind,
+};
+pub(crate) use mira_protocol::packet::inventory::{AcceptQuestPacket, CompleteQuestPacket};
+use serde::Deserialize;
 
 use super::{
     arrive, has_avatar,
-    inventory::{ItemCount, Row, item_count, list, reply, row, rows, texts},
+    inventory::{Row, item_count, list, reply, row, rows, texts},
     wait_for_action, wait_until_ready,
 };
-use crate::bridge::{
-    self, BridgeError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,
-    packets::wire,
-};
+use crate::bridge::{self, BridgeError, Event, GameAction, Loader, Packets, Subscription, Value};
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const BATCH: usize = 30;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Cadence {
-    None,
-    Daily,
-    Weekly,
-    Monthly,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum RewardKind {
-    Guaranteed,
-    Choice,
-    Roll,
-    Random,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct QuestReward {
-    #[serde(flatten)]
-    pub(super) item: ItemCount,
-    max_stack: i32,
-    pub(super) kind: RewardKind,
-    pub(super) drop_chance: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct History {
-    completed: bool,
-    on_cooldown: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Quest {
-    pub(super) id: i32,
-    pub(super) name: String,
-    pub(super) status: QuestStatus,
-    pub(super) cadence: Cadence,
-    pub(super) once: bool,
-    slot: Option<i32>,
-    value: Option<i32>,
-    pub(super) requirements: Vec<ItemCount>,
-    pub(super) rewards: Vec<QuestReward>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum QuestStatus {
-    Available,
-    InProgress,
-    Done,
-    WaitingForReset,
-    Locked,
-}
 
 fn reward_from(value: Value) -> Option<QuestReward> {
     let row = row(value)?;
     Some(QuestReward {
         item: item_count(&row)?,
         max_stack: row.integer("maxStack").unwrap_or(1),
-        kind: match row.text("kind").as_str() {
-            "choice" => RewardKind::Choice,
-            "roll" => RewardKind::Roll,
-            "random" => RewardKind::Random,
-            _ => RewardKind::Guaranteed,
-        },
+        kind: row.variant("kind").unwrap_or(RewardKind::Guaranteed),
         drop_chance: row.number("dropChance").unwrap_or(100.0),
     })
 }
@@ -105,19 +42,8 @@ fn quest_from(value: Value) -> Option<Quest> {
     Some(Quest {
         id: quest.positive("id")?,
         name: quest.text("name"),
-        status: match quest.text("status").as_str() {
-            "available" => QuestStatus::Available,
-            "inProgress" => QuestStatus::InProgress,
-            "done" => QuestStatus::Done,
-            "waitingForReset" => QuestStatus::WaitingForReset,
-            _ => QuestStatus::Locked,
-        },
-        cadence: match quest.text("cadence").as_str() {
-            "daily" => Cadence::Daily,
-            "weekly" => Cadence::Weekly,
-            "monthly" => Cadence::Monthly,
-            _ => Cadence::None,
-        },
+        status: quest.variant("status").unwrap_or(QuestStatus::Locked),
+        cadence: quest.variant("cadence").unwrap_or(Cadence::None),
         once: quest.flag("once"),
         slot: quest.integer("slot"),
         value: quest.integer("value"),
@@ -347,34 +273,6 @@ pub(crate) async fn load_missing(
 
 async fn load(loader: &impl Loader, quest_id: i32, silent: bool) -> Result<bool, BridgeError> {
     Ok(load_batch(loader, &[quest_id], silent).await?[0])
-}
-
-#[derive(Deserialize)]
-pub(crate) struct AcceptQuestPacket {
-    #[serde(rename = "QuestID", default, deserialize_with = "wire::integer")]
-    quest_id: Option<i32>,
-    #[serde(rename = "bSuccess", default, deserialize_with = "wire::flag")]
-    success: bool,
-}
-
-impl Packet for AcceptQuestPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "acceptQuest";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct CompleteQuestPacket {
-    #[serde(rename = "QuestID", default, deserialize_with = "wire::integer")]
-    pub(crate) quest_id: Option<i32>,
-    #[serde(rename = "sName", default, deserialize_with = "wire::text")]
-    pub(crate) name: String,
-    #[serde(rename = "bSuccess", default, deserialize_with = "wire::flag")]
-    pub(crate) success: bool,
-}
-
-impl Packet for CompleteQuestPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "ccqr";
 }
 
 pub(crate) async fn accept(

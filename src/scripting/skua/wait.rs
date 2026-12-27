@@ -1,4 +1,5 @@
 use crate::bridge::paths;
+use mira_protocol::packet::world::DUNGEON_MOVE;
 use std::{collections::HashMap, time::Duration};
 
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
@@ -266,7 +267,7 @@ impl NameOrId {
 
 fn moved(packet: &bridge::Response) -> bool {
     match packet.command() {
-        Some("moveToArea" | "gtc" | "mtcid" | "dungeonMTC" | "initUserDatas") => true,
+        Some("moveToArea" | "gtc" | "mtcid" | DUNGEON_MOVE | "initUserDatas") => true,
         Some("uotls" | "ct" | "cb") => packet.text().contains("strFrame"),
         _ => false,
     }
@@ -302,7 +303,7 @@ fn holdings_changed(packet: &bridge::Response) -> bool {
 fn target_changed(packet: &bridge::Response) -> bool {
     match packet.command() {
         Some(
-            "mtls" | "exitArea" | "cb" | "spcs" | "moveToArea" | "gtc" | "mtcid" | "dungeonMTC",
+            "mtls" | "exitArea" | "cb" | "spcs" | "moveToArea" | "gtc" | "mtcid" | DUNGEON_MOVE,
         ) => true,
         Some("ct" | "uotls") => {
             let text = packet.text();

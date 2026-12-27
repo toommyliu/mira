@@ -9,6 +9,7 @@ use gpui::{
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
+use mira_protocol::EquipmentSlot;
 use mira_ui::{
     ActiveTheme as _, Theme, Tone,
     components::{Empty, Group},
@@ -39,7 +40,7 @@ const NARROW: gpui::Pixels = px(96.0);
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Wardrobe {
     classes: Vec<SharedString>,
-    gear: HashMap<&'static str, Vec<SharedString>>,
+    gear: HashMap<Gear, Vec<SharedString>>,
 }
 
 impl Wardrobe {
@@ -55,13 +56,13 @@ impl Wardrobe {
             classes: names(classes),
             gear: gear
                 .iter()
-                .map(|(gear, owned)| (gear.slot(), names(owned)))
+                .map(|(gear, owned)| (*gear, names(owned)))
                 .collect(),
         }
     }
 
     pub(super) fn of(items: &[Item]) -> Self {
-        let names = |slot: &str| {
+        let names = |slot: EquipmentSlot| {
             let mut names: Vec<SharedString> = items
                 .iter()
                 .filter(|item| item.slot() == slot)
@@ -72,10 +73,10 @@ impl Wardrobe {
             names
         };
         Self {
-            classes: names(core_bots::CLASS_SLOT),
+            classes: names(EquipmentSlot::CLASS),
             gear: Gear::ALL
                 .into_iter()
-                .map(|gear| (gear.slot(), names(gear.slot())))
+                .map(|gear| (gear, names(gear.slot())))
                 .collect(),
         }
     }
@@ -484,7 +485,7 @@ impl CoreBotsPage {
             );
         Gear::ALL.into_iter().fold(group, |group, gear| {
             let owned = wardrobe
-                .and_then(|wardrobe| wardrobe.gear.get(gear.slot()))
+                .and_then(|wardrobe| wardrobe.gear.get(&gear))
                 .map(Vec::as_slice);
             group.row(
                 gear.label(),

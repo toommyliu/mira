@@ -1,6 +1,11 @@
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use mira_protocol::EquipmentSlot;
+pub(crate) use mira_protocol::model::inventory::Boost;
+pub(crate) use mira_protocol::model::world::{Faction, Identity};
+use mira_protocol::packet::world::ServerLine;
+pub(crate) use mira_protocol::packet::world::{GoldExpPacket, MoveToAreaPacket, WearLoadoutPacket};
+use serde::Deserialize;
 use tokio::time::{Instant, sleep, timeout_at};
 
 use super::{
@@ -16,8 +21,7 @@ use super::{
     wait_for_action, wait_until_ready, world,
 };
 use crate::bridge::{
-    self, BridgeError, Event, Format, GameAction, Interruption, Loader, Packet, Packets,
-    Subscription, Value,
+    self, BridgeError, Event, GameAction, Interruption, Loader, Packets, Subscription, Value,
     packets::{disconnected, wire},
 };
 
@@ -29,16 +33,6 @@ const RESPAWN_TIMEOUT: Duration = Duration::from_secs(12);
 const OUTFIT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_CELL: &str = "Enter";
 const DEFAULT_PAD: &str = "Spawn";
-const OUTFIT_SLOTS: [&str; 9] = ["Weapon", "ar", "ba", "co", "he", "mi", "pe", "am", "None"];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Boost {
-    Gold,
-    Xp,
-    Rep,
-    ClassPoints,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
@@ -57,15 +51,6 @@ impl FactionQuery {
             Self::FactionId { faction_id } => Value::Number(f64::from(faction_id)),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Faction {
-    faction_id: i32,
-    name: String,
-    rank: i32,
-    rep: i32,
 }
 
 pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, BridgeError> {
@@ -160,14 +145,6 @@ pub(crate) fn faction(
     )?))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Identity {
-    pub(crate) name: String,
-    pub(crate) guild: Option<String>,
-    pub(crate) level: Option<u32>,
-    pub(crate) class: Option<String>,
-}
-
 pub(crate) fn identity(loader: &impl Loader) -> Result<Option<Identity>, BridgeError> {
     Ok(identity_of(&bridge::player::get_data(loader)?))
 }
@@ -206,25 +183,6 @@ pub(super) fn identity_of(data: &Value) -> Option<Identity> {
 pub(crate) fn outfit_names(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
     #[expect(clippy::disallowed_methods, reason = "collects every outfit name")]
     Ok(inventory::texts(bridge::outfits::get_names(loader)?))
-}
-
-#[derive(Deserialize)]
-pub(crate) struct MoveToAreaPacket {
-    #[serde(rename = "strMapName", default, deserialize_with = "wire::text")]
-    pub(crate) map: String,
-}
-
-impl Packet for MoveToAreaPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "moveToArea";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct GoldExpPacket {}
-
-impl Packet for GoldExpPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "addGoldExp";
 }
 
 pub(crate) async fn join(
@@ -359,18 +317,6 @@ fn refused(message: &str) -> Option<Refusal> {
     } else {
         None
     }
-}
-
-#[derive(Deserialize)]
-struct ServerLine {
-    _cmd: IgnoredAny,
-    _room: IgnoredAny,
-    message: String,
-}
-
-impl Packet for ServerLine {
-    const FORMAT: Format = Format::Str;
-    const CMD: &'static str = "server";
 }
 
 pub(crate) async fn go_to(
@@ -842,9 +788,9 @@ pub(crate) async fn equip_outfit(
         return Ok(false);
     };
     let outfit = Row(outfit);
-    let items: Vec<i32> = OUTFIT_SLOTS
+    let items: Vec<i32> = EquipmentSlot::OUTFIT
         .iter()
-        .filter_map(|slot| outfit.positive(slot))
+        .filter_map(|slot| outfit.positive(slot.0))
         .collect();
     for id in &items {
         let item = ItemQuery::ItemId { item_id: *id };
@@ -874,18 +820,6 @@ pub(crate) async fn equip_outfit(
         return Ok(false);
     }
     wear_outfit(loader, Packets::subscribe(&subscribe), name, keep_colors).await
-}
-
-#[derive(Deserialize)]
-pub(crate) struct WearLoadoutPacket {
-    uid: i64,
-    #[serde(default)]
-    success: bool,
-}
-
-impl Packet for WearLoadoutPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "wearLoadout";
 }
 
 pub(crate) async fn wear_outfit(
@@ -920,10 +854,8 @@ mod tests {
 
     use super::Rooms::Public;
     use super::*;
-    use crate::bridge::{
-        Event, Events, Value, from_json,
-        tests::{as3_fixture, fixture},
-    };
+    use crate::bridge::tests::{as3_fixture, fixture};
+    use crate::bridge::{Event, Events, Value, from_json};
     use crate::domain::testing::{FakeLoader, debug_logs, packet, readiness, text};
 
     fn player(hp: i32) -> (FakeLoader, Rc<RefCell<Vec<(f64, f64)>>>) {

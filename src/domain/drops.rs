@@ -1,13 +1,11 @@
-use serde::Deserialize;
+pub(crate) use mira_protocol::packet::inventory::{DropItemPacket, DroppedItem, GetDropPacket};
 
 use super::{
     arguments::Wanted,
     inventory::{Item, ItemQuery, item_from, reply, rows},
     wait_until_ready,
 };
-use crate::bridge::{
-    self, BridgeError, Event, Format, Loader, Packet, Packets, Subscription, packets::wire,
-};
+use crate::bridge::{self, BridgeError, Event, Loader, Packets, Subscription};
 
 #[expect(clippy::disallowed_methods, reason = "lists all pending drops")]
 pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
@@ -38,40 +36,6 @@ pub(crate) fn contains(
 
 pub(crate) fn reject(loader: &impl Loader, query: &ItemQuery) -> Result<bool, BridgeError> {
     bridge::drops::reject(loader, query.selector())
-}
-
-#[derive(Deserialize)]
-pub(crate) struct GetDropPacket {
-    #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
-    pub(crate) item_id: Option<i32>,
-    #[serde(rename = "bSuccess", default, deserialize_with = "wire::flag")]
-    pub(crate) success: bool,
-}
-
-impl Packet for GetDropPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "getDrop";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct DropItemPacket {
-    #[serde(default, deserialize_with = "wire::values")]
-    pub(crate) items: Vec<DroppedItem>,
-}
-
-impl Packet for DropItemPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "dropItem";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct DroppedItem {
-    #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
-    pub(crate) item_id: Option<i32>,
-    #[serde(rename = "sName", default, deserialize_with = "wire::text")]
-    pub(crate) name: String,
-    #[serde(rename = "iQty", default, deserialize_with = "wire::integer")]
-    pub(crate) quantity: Option<i32>,
 }
 
 pub(crate) async fn accept(

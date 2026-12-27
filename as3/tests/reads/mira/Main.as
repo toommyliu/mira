@@ -13,6 +13,10 @@ package mira {
 		public static var resolvePath:Function;
 		public static var getInstance:Function;
 
+		public static function getConnMcText():String {
+			return "";
+		}
+
 		public function Main() {
 			ExternalInterface.addCallback("setWorld", function(world:Object):void {
 				if (world) {

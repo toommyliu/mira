@@ -1,5 +1,6 @@
 use std::{future::pending, sync::Arc, time::Duration};
 
+use mira_protocol::model::combat::{CombatSnapshot, ResourceLevels, SkillState};
 use tokio::{sync::watch, time::Instant};
 
 use super::{
@@ -13,79 +14,46 @@ use super::{
 };
 use crate::bridge::{self, BridgeError, Event, Loader, Subscription, Value};
 
-const SLOTS: usize = 6;
+const SLOTS: usize = Skill::COUNT;
 const TRIGGER_WINDOW: Duration = Duration::from_secs(3);
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct Vitals {
-    pub(crate) hp: f64,
-    pub(crate) max_hp: f64,
-    pub(crate) mp: f64,
-    pub(crate) max_mp: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct SkillState {
-    pub(crate) cooldown: Duration,
-    pub(crate) castable: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CombatSnapshot {
-    pub(crate) me: Vitals,
-    pub(crate) auras: Vec<Aura>,
-    pub(crate) target_auras: Vec<Aura>,
-    pub(crate) allies: Vec<Vitals>,
-    pub(crate) skills: [Option<SkillState>; SLOTS],
-}
-
-impl CombatSnapshot {
-    fn from_value(value: Value) -> Option<Self> {
-        let mut fields = row(value)?;
-        let auras = auras::from_rows(fields.0.remove("auras").unwrap_or(Value::Null));
-        let target_auras = fields
-            .0
-            .remove("target")
-            .and_then(row)
-            .and_then(|mut target| target.0.remove("auras"))
-            .map(auras::from_rows)
-            .unwrap_or_default();
-        let allies = list(&mut fields.0, "allies")
-            .into_iter()
-            .filter_map(row)
-            .map(|ally| vitals(&ally))
-            .collect();
-        let mut skills = [None; SLOTS];
-        for (slot, state) in skills.iter_mut().zip(list(&mut fields.0, "skills")) {
-            *slot = row(state).map(|state| SkillState {
+fn parse_snapshot(value: Value) -> Option<CombatSnapshot> {
+    let mut fields = row(value)?;
+    let auras = auras::from_rows(fields.0.remove("auras").unwrap_or(Value::Null));
+    let target_auras = fields
+        .0
+        .remove("target")
+        .and_then(row)
+        .and_then(|mut target| target.0.remove("auras"))
+        .map(auras::from_rows)
+        .unwrap_or_default();
+    let allies = list(&mut fields.0, "allies")
+        .into_iter()
+        .filter_map(row)
+        .map(|ally| vitals(&ally))
+        .collect();
+    let mut skills = [None; SLOTS];
+    for (slot, state) in skills.iter_mut().zip(list(&mut fields.0, "skills")) {
+        *slot =
+            row(state).map(|state| SkillState {
                 cooldown: Duration::from_millis(
                     state.number("cooldown").unwrap_or(0.0).max(0.0) as u64
                 ),
                 castable: state.flag("castable"),
             });
-        }
-        Some(CombatSnapshot {
-            me: vitals(&fields),
-            auras,
-            target_auras,
-            allies,
-            skills,
-        })
     }
-
-    fn skill(&self, skill: Skill) -> Option<SkillState> {
-        self.skills[usize::from(u8::from(skill))]
-    }
-
-    fn ready(&self, skill: Skill) -> bool {
-        self.skill(skill)
-            .is_some_and(|state| state.castable && state.cooldown.is_zero())
-    }
+    Some(CombatSnapshot {
+        me: vitals(&fields),
+        auras,
+        target_auras,
+        allies,
+        skills,
+    })
 }
 
-fn vitals(row: &Row) -> Vitals {
+fn vitals(row: &Row) -> ResourceLevels {
     let number = |key: &str| row.number(key).unwrap_or(0.0);
-    Vitals {
+    ResourceLevels {
         hp: number("hp"),
         max_hp: number("maxHp"),
         mp: number("mp"),
@@ -430,7 +398,7 @@ impl Fighter {
         {
             return Ok(false);
         }
-        if let Some(snapshot) = CombatSnapshot::from_value(value)
+        if let Some(snapshot) = parse_snapshot(value)
             && !counters.held_by(&snapshot.auras)
         {
             self.cast(loader, &snapshot)?;
@@ -459,7 +427,7 @@ impl Fighter {
             needs.allies,
             needs.skill_mask,
         )?;
-        if let Some(mut snapshot) = CombatSnapshot::from_value(value) {
+        if let Some(mut snapshot) = parse_snapshot(value) {
             if let Some(auras) = player_auras {
                 snapshot.auras = auras;
             }
@@ -553,7 +521,7 @@ mod tests {
             fields["skills"] = (0..SLOTS)
                 .map(|slot| json!({ "cooldown": self.cooling[slot], "castable": !self.blocked.contains(&slot) }))
                 .collect();
-            CombatSnapshot::from_value(value(fields)).unwrap()
+            parse_snapshot(value(fields)).unwrap()
         }
     }
 
@@ -576,7 +544,7 @@ mod tests {
 
     #[test]
     fn the_snapshot_reads_vitals_target_allies_and_each_slot() {
-        let snapshot = CombatSnapshot::from_value(value(json!({
+        let snapshot = parse_snapshot(value(json!({
             "hp": 300, "maxHp": 1000, "mp": 20, "maxMp": 100,
             "auras": [{ "name": "Spirit Power", "value": 40, "stack": 2 }],
             "target": { "auras": [{ "name": "Burn", "stack": 3 }] },
@@ -586,7 +554,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             snapshot.me,
-            Vitals {
+            ResourceLevels {
                 hp: 300.0,
                 max_hp: 1000.0,
                 mp: 20.0,
@@ -597,10 +565,10 @@ mod tests {
         assert_eq!(snapshot.target_auras[0].stack(), 3);
         assert_eq!(
             snapshot.allies,
-            [Vitals {
+            [ResourceLevels {
                 hp: 50.0,
                 max_hp: 200.0,
-                ..Vitals::default()
+                ..ResourceLevels::default()
             }]
         );
         assert_eq!(snapshot.skills[0], None);
@@ -618,7 +586,7 @@ mod tests {
                 castable: false
             })
         );
-        assert_eq!(CombatSnapshot::from_value(Value::Null), None);
+        assert_eq!(parse_snapshot(Value::Null), None);
     }
 
     #[test]

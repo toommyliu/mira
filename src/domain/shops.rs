@@ -1,21 +1,21 @@
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+pub(crate) use mira_protocol::model::shops::{FactionRequirement, Shop, ShopItem};
+use mira_protocol::packet::shops::LoadShopPacket;
+pub(crate) use mira_protocol::packet::shops::{BuyItemPacket, EnhanceItemPacket, SellItemPacket};
+use serde::Deserialize;
 
 use super::{
     POLL, Readiness,
     combat::selector,
     enhancements::{self, EnhancementKind, Slot},
-    inventory::{ItemCount, ItemQuery, by_id, item_count, list, ready_item, reply, row},
+    inventory::{ItemQuery, by_id, item_count, list, ready_item, reply, row},
     player,
     rooms::{self, Rooms},
     wait::{self, Waited},
     wait_for_action, wait_until_ready,
 };
-use crate::bridge::{
-    self, BridgeError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,
-    packets::wire,
-};
+use crate::bridge::{self, BridgeError, Event, GameAction, Loader, Packets, Subscription, Value};
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -38,44 +38,6 @@ impl ShopItemQuery {
             ShopItemQuery::Item(query) => query.selector(),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ShopItem {
-    pub(super) shop_item_id: i32,
-    pub(super) item_id: i32,
-    pub(super) name: String,
-    description: String,
-    pub(super) category: String,
-    pub(super) quantity: i32,
-    max_stack: i32,
-    pub(super) cost: i32,
-    pub(super) coins: bool,
-    pub(super) member: bool,
-    pub(super) level: i32,
-    pub(super) faction: Option<FactionRequirement>,
-    pub(super) requirements: Vec<ItemCount>,
-    #[serde(skip)]
-    enhancement: Option<(Slot, EnhancementKind)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct FactionRequirement {
-    id: i32,
-    pub(super) name: String,
-    pub(super) rep: i32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Shop {
-    pub(super) id: i32,
-    pub(super) name: String,
-    pub(super) merge: bool,
-    pub(super) limited: bool,
-    pub(super) house: bool,
-    pub(crate) items: Vec<ShopItem>,
 }
 
 fn item_from(value: Value) -> Option<ShopItem> {
@@ -172,22 +134,6 @@ pub(crate) fn max_buy_quantity(
     bridge::shops::get_max_buy_quantity(loader, query.selector())
 }
 
-#[derive(Deserialize)]
-struct LoadShopPacket {
-    shopinfo: Option<ShopInfo>,
-}
-
-#[derive(Deserialize)]
-struct ShopInfo {
-    #[serde(rename = "ShopID", default, deserialize_with = "wire::integer")]
-    id: Option<i32>,
-}
-
-impl Packet for LoadShopPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "loadShop";
-}
-
 pub(crate) async fn load(
     loader: &impl Loader,
     subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
@@ -222,7 +168,7 @@ pub(crate) async fn load(
                 .is_none_or(|id| id == shop_id))
         },
         || {
-            if Readiness::read(loader)? == Readiness::Offline {
+            if super::readiness(loader)? == Readiness::Offline {
                 return Ok(Some(false));
             }
             Ok(bridge::shops::is_open(loader, Some(shop_id))?.then_some(true))
@@ -252,30 +198,6 @@ pub(crate) async fn open_armor_customizer(loader: &impl Loader) -> Result<bool, 
     }
     bridge::shops::open_armor_customizer(loader)?;
     Ok(true)
-}
-
-#[derive(Deserialize)]
-pub(crate) struct BuyItemPacket {
-    #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
-    item_id: Option<i32>,
-    #[serde(rename = "bitSuccess", default, deserialize_with = "wire::flag")]
-    success: bool,
-}
-
-impl Packet for BuyItemPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "buyItem";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct SellItemPacket {
-    #[serde(rename = "CharItemID", default, deserialize_with = "wire::integer")]
-    char_item_id: Option<i64>,
-}
-
-impl Packet for SellItemPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "sellItem";
 }
 
 pub(crate) async fn buy(
@@ -336,21 +258,6 @@ pub(crate) async fn sell(
         (packet.char_item_id == Some(char_item_id)).then_some(true)
     })
     .await)
-}
-
-#[derive(Deserialize)]
-pub(crate) struct EnhanceItemPacket {
-    #[serde(rename = "ItemIDs", default)]
-    item_ids: Vec<serde_json::Value>,
-    #[serde(rename = "EnhPID", default, deserialize_with = "wire::integer")]
-    pattern_id: Option<i32>,
-    #[serde(rename = "ProcID", default, deserialize_with = "wire::integer")]
-    proc_id: Option<i32>,
-}
-
-impl Packet for EnhanceItemPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "enhanceItemShop";
 }
 
 pub(crate) async fn enhance_item(

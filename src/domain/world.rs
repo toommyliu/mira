@@ -1,57 +1,28 @@
-use std::{cmp::Reverse, collections::BTreeMap, fmt, time::Duration};
+use std::{cmp::Reverse, collections::BTreeMap, time::Duration};
 
-use serde::{Deserialize, Deserializer, Serialize};
+pub(crate) use mira_protocol::ids::{MonMapId, MonsterId};
+pub(crate) use mira_protocol::model::world::{Drop, Location, Monster};
+pub(crate) use mira_protocol::packet::world::{
+    EventPacket, MonsterDropsPacket, MonsterStateLine, MonsterStatePacket, RespawnMonLine,
+};
+use serde::{Deserialize, Serialize};
 
 use super::{
     POLL, Readiness, State,
     arguments::Name,
-    arrive,
-    auras::{self, Aura},
+    arrive, auras,
     events::{GameEvent, GameEventKind, LoaderIdentity},
     inventory::{row, rows, texts},
     player, poll, same_name, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
-    self, BridgeError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
-    Value,
-    packets::{disconnected, wire},
-    paths,
+    self, BridgeError, Event, GameAction, Lagged, Loader, Packets, Subscription, Value,
+    packets::disconnected, paths,
 };
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 const DROPS_TIMEOUT: Duration = Duration::from_secs(5);
 const MOVE_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct MonMapId(pub(crate) i32);
-
-impl fmt::Display for MonMapId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl MonMapId {
-    pub(super) fn from_number(number: f64) -> Option<Self> {
-        wire::whole(number).map(Self)
-    }
-
-    fn deserialize_query<'de, D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        Self::from_number(f64::deserialize(input)?)
-            .ok_or_else(|| serde::de::Error::custom("invalid monster map ID"))
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct MonsterId(pub(crate) i32);
-
-impl fmt::Display for MonsterId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
@@ -87,53 +58,6 @@ impl MonsterQuery {
             MonsterQuery::InvalidMonMapId { .. } => false,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Monster {
-    pub(crate) mon_map_id: MonMapId,
-    pub(super) monster_id: MonsterId,
-    pub(super) name: String,
-    pub(super) race: String,
-    pub(crate) cell: String,
-    pub(super) hp: f64,
-    pub(super) max_hp: f64,
-    pub(super) level: f64,
-    pub(super) state: Option<State>,
-    pub(super) auras: Vec<Aura>,
-    #[serde(skip)]
-    pub(super) available: bool,
-    pub(crate) aggressive: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Drop {
-    pub(super) item_id: i32,
-    pub(super) name: String,
-    pub(super) quantity: i32,
-    pub(super) rate: Option<f64>,
-    pub(super) boosted_rate: Option<f64>,
-    pub(super) event_drop: bool,
-    pub(super) quest_gated: bool,
-    pub(super) required_quest_ids: Vec<i64>,
-    #[serde(skip)]
-    pub(super) category: String,
-    #[serde(skip)]
-    pub(super) member: bool,
-    #[serde(skip)]
-    pub(super) coins: bool,
-    #[serde(skip)]
-    pub(super) rarity: Option<i32>,
-    #[serde(skip)]
-    pub(super) max_stack: Option<i32>,
-    #[serde(skip)]
-    pub(super) varies: bool,
-    #[serde(skip)]
-    pub(super) gating_quests: Vec<String>,
-    #[serde(skip)]
-    pub(super) objective_of: Vec<String>,
 }
 
 pub(crate) fn cell_state(loader: &impl Loader) -> String {
@@ -177,35 +101,20 @@ pub(crate) const PADS: [&str; 8] = [
     "Spawn", "Center", "Left", "Right", "Top", "Bottom", "Up", "Down",
 ];
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Location {
-    pub(crate) map: String,
-    pub(crate) room: Option<u32>,
-    pub(crate) house: Option<String>,
-    pub(crate) cell: String,
-    pub(crate) pad: String,
-}
-
 pub(crate) const HOUSE: &str = "house";
 
-impl Location {
-    fn read(fields: &BTreeMap<String, Value>) -> Option<Self> {
-        let text = |key| match fields.get(key) {
-            Some(Value::String(text)) => Some(text),
-            _ => None,
-        };
-        Some(Self {
-            map: text("map")?.clone(),
-            room: text("area").and_then(|area| room_in(area)),
-            house: text("house").filter(|owner| !owner.is_empty()).cloned(),
-            cell: text("cell")?.clone(),
-            pad: text("pad").cloned().unwrap_or_default(),
-        })
-    }
-
-    pub(crate) fn same_map(&self, other: &Self) -> bool {
-        self.map == other.map && self.room == other.room && self.house == other.house
-    }
+fn read_location(fields: &BTreeMap<String, Value>) -> Option<Location> {
+    let text = |key| match fields.get(key) {
+        Some(Value::String(text)) => Some(text),
+        _ => None,
+    };
+    Some(Location {
+        map: text("map")?.clone(),
+        room: text("area").and_then(|area| room_in(area)),
+        house: text("house").filter(|owner| !owner.is_empty()).cloned(),
+        cell: text("cell")?.clone(),
+        pad: text("pad").cloned().unwrap_or_default(),
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -237,7 +146,7 @@ pub(crate) async fn jump_choices(
             Ok(_) | Err(BridgeError::Threw { .. } | BridgeError::NotReady(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let Some(at) = Location::read(&fields) else {
+        let Some(at) = read_location(&fields) else {
             return Ok(None);
         };
         if !at.same_map(here) || at.cell != here.cell {
@@ -423,7 +332,7 @@ async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Arrival
     let Value::Object(fields) = &value else {
         return Ok(None);
     };
-    Ok(Location::read(fields).map(|location| Arrival {
+    Ok(read_location(fields).map(|location| Arrival {
         location,
         identity: player::identity_of(&value),
         joined: matches!(settle, Settle::Map { .. }),
@@ -540,7 +449,7 @@ fn find_monster(
 ) -> Result<Option<Monster>, BridgeError> {
     let selector = match query {
         MonsterQuery::Name(name) => super::combat::selector("name", Value::String(name.key())),
-        MonsterQuery::MonMapId { mon_map_id } => mon_map_id.selector(),
+        MonsterQuery::MonMapId { mon_map_id } => super::combat::monster_selector(*mon_map_id),
         MonsterQuery::InvalidMonMapId { .. } => return Ok(None),
     };
     Ok(monster_from(bridge::world::find_monster(
@@ -653,8 +562,7 @@ pub(crate) async fn monster_drops(
     }
     Ok(replies
         .answer(DROPS_TIMEOUT, |packet| {
-            (packet.mon_map_id == Some(monster.mon_map_id))
-                .then(|| packet.items.iter().filter_map(DropItem::as_drop).collect())
+            (packet.mon_map_id == Some(monster.mon_map_id)).then(|| packet.drops())
         })
         .await)
 }
@@ -734,179 +642,6 @@ pub(crate) fn monster_from(value: Value) -> Option<Monster> {
         available: row.flag("available"),
         aggressive: row.flag("aggressive"),
     })
-}
-
-#[derive(Deserialize)]
-pub(crate) struct EventPacket {
-    pub(crate) args: EventArgs,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct EventArgs {
-    #[serde(rename = "zoneSet", default)]
-    pub(crate) zone_set: String,
-}
-
-impl Packet for EventPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "event";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct RespawnMonLine {
-    _cmd: serde::de::IgnoredAny,
-    _room: serde::de::IgnoredAny,
-    #[serde(deserialize_with = "id_list")]
-    pub(crate) ids: Vec<MonMapId>,
-}
-
-impl Packet for RespawnMonLine {
-    const FORMAT: Format = Format::Str;
-    const CMD: &'static str = "respawnMon";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct MonsterStateLine {
-    _cmd: serde::de::IgnoredAny,
-    _room: serde::de::IgnoredAny,
-    #[serde(deserialize_with = "packet_mon_map_id")]
-    pub(crate) id: Option<MonMapId>,
-    _state: serde::de::IgnoredAny,
-}
-
-impl Packet for MonsterStateLine {
-    const FORMAT: Format = Format::Str;
-    const CMD: &'static str = "mtls";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct MonsterStatePacket {
-    #[serde(default, deserialize_with = "packet_mon_map_id")]
-    pub(crate) id: Option<MonMapId>,
-}
-
-impl Packet for MonsterStatePacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "mtls";
-}
-
-fn packet_mon_map_id<'de, D: Deserializer<'de>>(input: D) -> Result<Option<MonMapId>, D::Error> {
-    Ok(wire::integer(input)?.map(MonMapId))
-}
-
-fn id_list<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<MonMapId>, D::Error> {
-    let ids = match serde_json::Value::deserialize(input)? {
-        serde_json::Value::String(ids) => ids,
-        serde_json::Value::Number(id) => id.to_string(),
-        _ => String::new(),
-    };
-    Ok(ids
-        .split(',')
-        .filter_map(|id| id.trim().parse().ok().map(MonMapId))
-        .collect())
-}
-
-#[derive(Deserialize)]
-pub(crate) struct MonsterDropsPacket {
-    #[serde(rename = "MonMapID", default, deserialize_with = "packet_mon_map_id")]
-    mon_map_id: Option<MonMapId>,
-    #[serde(default, deserialize_with = "wire::values")]
-    items: Vec<DropItem>,
-}
-
-impl Packet for MonsterDropsPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "monsterDrops";
-}
-
-#[derive(Deserialize)]
-struct DropItem {
-    #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
-    item_id: Option<i32>,
-    #[serde(rename = "sName", default, deserialize_with = "wire::text")]
-    name: String,
-    #[serde(rename = "iQty", default, deserialize_with = "wire::integer")]
-    quantity: Option<i32>,
-    #[serde(rename = "bVaryQty", default, deserialize_with = "wire::flag")]
-    varies: bool,
-    #[serde(rename = "iRate", default, deserialize_with = "wire::number")]
-    rate: Option<f64>,
-    #[serde(rename = "iRateBoosted", default, deserialize_with = "wire::number")]
-    boosted_rate: Option<f64>,
-    #[serde(rename = "bEventDrop", default, deserialize_with = "wire::flag")]
-    event_drop: bool,
-    #[serde(rename = "bQuestGated", default, deserialize_with = "wire::flag")]
-    quest_gated: bool,
-    #[serde(rename = "questGated", default, deserialize_with = "names")]
-    gating_quests: Vec<String>,
-    #[serde(rename = "questObjective", default, deserialize_with = "names")]
-    objective_of: Vec<String>,
-    #[serde(rename = "iRty", default, deserialize_with = "wire::integer")]
-    rarity: Option<i32>,
-    #[serde(rename = "iStk", default, deserialize_with = "wire::integer")]
-    max_stack: Option<i32>,
-    #[serde(rename = "sReqQuests", default, deserialize_with = "wire::text")]
-    required_quests: String,
-    #[serde(rename = "sType", default, deserialize_with = "wire::text")]
-    category: String,
-    #[serde(rename = "bUpg", default, deserialize_with = "wire::flag")]
-    member: bool,
-    #[serde(rename = "bCoins", default, deserialize_with = "wire::flag")]
-    coins: bool,
-}
-
-fn names<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
-    Ok(match serde_json::Value::deserialize(input)? {
-        serde_json::Value::Array(names) => names
-            .into_iter()
-            .filter_map(|name| match name {
-                serde_json::Value::String(name) if !name.trim().is_empty() => Some(name),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    })
-}
-
-impl DropItem {
-    fn as_drop(&self) -> Option<Drop> {
-        let item_id = self.item_id.filter(|id| *id > 0)?;
-        let quantity = self.quantity.unwrap_or(1);
-        let divisor = if self.varies {
-            f64::from(quantity.max(1))
-        } else {
-            1.0
-        };
-        let mut required_quest_ids: Vec<i64> = Vec::new();
-        for part in self.required_quests.split(',') {
-            if let Ok(id) = part.trim().parse::<i64>()
-                && id > 0
-                && !required_quest_ids.contains(&id)
-            {
-                required_quest_ids.push(id);
-            }
-        }
-        Some(Drop {
-            item_id,
-            name: self.name.clone(),
-            quantity,
-            rate: self.rate.map(|rate| (rate / divisor).min(100.0)),
-            boosted_rate: self.boosted_rate.map(|rate| (rate / divisor).min(100.0)),
-            event_drop: self.event_drop,
-            quest_gated: self.quest_gated
-                || !self.gating_quests.is_empty()
-                || !required_quest_ids.is_empty(),
-            required_quest_ids,
-            category: self.category.clone(),
-            member: self.member,
-            coins: self.coins,
-            rarity: self.rarity.filter(|rarity| *rarity > 0),
-            max_stack: self.max_stack.filter(|stack| *stack > 0),
-            varies: self.varies,
-            gating_quests: self.gating_quests.clone(),
-            objective_of: self.objective_of.clone(),
-        })
-    }
 }
 
 #[cfg(test)]
@@ -1650,7 +1385,10 @@ mod tests {
     #[test]
     #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
     fn monster_rows_cross_the_bridge_only_for_the_requested_cell() {
-        use crate::bridge::{from_json, tests::as3_fixture, to_json};
+        use crate::{
+            bridge::tests::as3_fixture,
+            bridge::{from_json, to_json},
+        };
 
         let (_player, bridge) = as3_fixture("as3/tests/reads", "target/monsters.swf");
         let world = serde_json::json!({"monsters": [

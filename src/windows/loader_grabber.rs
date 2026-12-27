@@ -1755,8 +1755,8 @@ mod tests {
     use crate::test_support::press;
     use crate::{
         automation::settings::Automation,
+        domain::testing::located,
         ruffle::{Msg, Runtime},
-        test_support::located,
     };
 
     fn open(cx: &mut TestAppContext) -> (Entity<LoaderGrabber>, &mut VisualTestContext) {

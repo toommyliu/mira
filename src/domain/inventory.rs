@@ -1,17 +1,24 @@
 use std::{collections::BTreeMap, time::Duration};
 
+pub(crate) use mira_protocol::model::inventory::{BoostItem, Item, ItemCount, TempItem};
+use mira_protocol::model::inventory::{
+    DamageTarget, Enhancement, GearBoost, GearEffect, ItemPool, boost_kind,
+};
+pub(crate) use mira_protocol::packet::inventory::{
+    AddItemsPacket, AddedItem, EquipItemPacket, SeiaPacket, TurnInPacket, UnequipItemPacket,
+    WearItemPacket,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
     CombatCooldown,
     arguments::Name,
     combat::selector,
-    enhancements::{self, EnhancementKind, Slot},
-    player::Boost,
+    enhancements::{self, Slot},
     retry_after_combat, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
-    self, BridgeError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,
+    self, BridgeError, Event, GameAction, Loader, Packet, Packets, Subscription, Value,
     packets::wire,
 };
 
@@ -80,99 +87,6 @@ impl Pool {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum ItemPool {
-    Bag,
-    Misc,
-    Class,
-    House,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Item {
-    pub(super) item_id: i32,
-    pub(super) char_item_id: Option<i64>,
-    name: String,
-    description: String,
-    pub(crate) quantity: i32,
-    pub(super) max_stack: i32,
-    pub(super) category: String,
-    slot: String,
-    link: String,
-    meta: String,
-    boosts: Vec<GearBoost>,
-    file: String,
-    pub(crate) equipped: bool,
-    wearable: bool,
-    worn: bool,
-    member: bool,
-    coins: bool,
-    pool: ItemPool,
-    pub(super) class_rank: Option<i32>,
-    pub(super) class_points: Option<i32>,
-    pub(super) enhancement: Option<Enhancement>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Enhancement {
-    id: i32,
-    pub(super) level: i32,
-    pub(super) pattern_id: Option<i32>,
-    pub(super) proc_id: Option<i32>,
-    dps: Option<i32>,
-    range: Option<i32>,
-    rarity: Option<i32>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub(crate) struct GearBoost {
-    #[serde(flatten)]
-    effect: GearEffect,
-    percent: i32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum GearEffect {
-    Damage { against: DamageTarget },
-    Gold,
-    Xp,
-    Rep,
-    ClassPoints,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum DamageTarget {
-    All,
-    Undead,
-    Human,
-    Chaos,
-    Dragonkin,
-    Orc,
-    Drakath,
-    Elemental,
-}
-
-impl DamageTarget {
-    fn named(name: &str) -> Option<Self> {
-        Some(match name {
-            "all" => DamageTarget::All,
-            "undead" => DamageTarget::Undead,
-            "human" => DamageTarget::Human,
-            "chaos" => DamageTarget::Chaos,
-            "dragonkin" => DamageTarget::Dragonkin,
-            "orc" => DamageTarget::Orc,
-            "drakath" => DamageTarget::Drakath,
-            "elemental" => DamageTarget::Elemental,
-            _ => return None,
-        })
-    }
-}
-
 fn gear_boost(value: Value) -> Option<GearBoost> {
     let row = row(value)?;
     let effect = match row.text("kind").as_str() {
@@ -191,106 +105,6 @@ fn gear_boost(value: Value) -> Option<GearBoost> {
     })
 }
 
-impl Item {
-    pub(crate) fn item_id(&self) -> i32 {
-        self.item_id
-    }
-
-    pub(crate) fn query(&self) -> ItemQuery {
-        ItemQuery::ItemId {
-            item_id: self.item_id,
-        }
-    }
-
-    pub(crate) fn matches(&self, query: &ItemQuery) -> bool {
-        query.picks(Some(self.item_id), &self.name)
-    }
-
-    pub(crate) fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub(crate) fn slot(&self) -> &str {
-        &self.slot
-    }
-
-    pub(crate) fn coins(&self) -> bool {
-        self.coins
-    }
-
-    pub(crate) fn member(&self) -> bool {
-        self.member
-    }
-
-    pub(crate) fn boost(&self) -> Option<Boost> {
-        boost_kind(&self.category, &self.link)
-    }
-
-    fn usable(&self) -> bool {
-        self.category == "Item"
-    }
-
-    fn consumable_action(&self) -> Option<i32> {
-        let link = self.link.trim().to_lowercase();
-        if !self.usable() || matches!(link.as_str(), "" | "none" | "elixir" | "tonic") {
-            return None;
-        }
-        self.meta.trim().parse().ok()
-    }
-
-    pub(super) fn enhancement_slot(&self) -> Option<Slot> {
-        Slot::of(&self.slot)
-    }
-
-    pub(super) fn enhancement_level(&self, kind: EnhancementKind) -> Option<i32> {
-        self.enhancement
-            .as_ref()
-            .filter(|enhancement| {
-                kind == EnhancementKind {
-                    pattern_id: enhancement.pattern_id.unwrap_or(0),
-                    proc_id: enhancement.proc_id.unwrap_or(0),
-                }
-            })
-            .map(|enhancement| enhancement.level)
-    }
-}
-
-fn boost_kind(category: &str, link: &str) -> Option<Boost> {
-    if !category.eq_ignore_ascii_case("ServerUse") {
-        return None;
-    }
-    match link.to_lowercase().split("::").next()?.trim() {
-        "xpboost" => Some(Boost::Xp),
-        "gboost" => Some(Boost::Gold),
-        "repboost" => Some(Boost::Rep),
-        "cpboost" => Some(Boost::ClassPoints),
-        _ => None,
-    }
-}
-
-pub(crate) struct BoostItem {
-    pub(crate) name: String,
-    pub(crate) kind: Boost,
-    pub(crate) quantity: i32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct TempItem {
-    pub(super) item_id: i32,
-    pub(super) name: String,
-    pub(crate) quantity: i32,
-    pub(super) max_stack: i32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ItemCount {
-    pub(super) item_id: i32,
-    pub(super) name: String,
-    pub(super) quantity: i32,
-}
-
 pub(super) struct Row(pub(super) BTreeMap<String, Value>);
 
 impl Row {
@@ -306,6 +120,13 @@ impl Row {
             Some(Value::String(text)) => text.clone(),
             _ => String::new(),
         }
+    }
+
+    pub(super) fn variant<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let Value::String(name) = self.0.get(key)? else {
+            return None;
+        };
+        T::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name)).ok()
     }
 
     pub(super) fn flag(&self, key: &str) -> bool {
@@ -371,12 +192,7 @@ pub(super) fn item_from(value: Value) -> Option<Item> {
         worn: row.flag("worn"),
         member: row.flag("member"),
         coins: row.flag("coins"),
-        pool: match row.text("pool").as_str() {
-            "misc" => ItemPool::Misc,
-            "class" => ItemPool::Class,
-            "house" => ItemPool::House,
-            _ => ItemPool::Bag,
-        },
+        pool: row.variant("pool").unwrap_or(ItemPool::Bag),
         class_rank: row.integer("classRank"),
         class_points: row.integer("classPoints"),
         enhancement: row.positive("enhId").map(|id| Enhancement {
@@ -488,132 +304,6 @@ pub(crate) fn used_slots(loader: &impl Loader, pool: Pool) -> Result<i32, Bridge
 
 pub(crate) fn available_slots(loader: &impl Loader, pool: Pool) -> Result<i32, BridgeError> {
     bridge::inventory::get_available_slots(loader, pool.label())
-}
-
-#[derive(Deserialize)]
-pub(crate) struct AddItemsPacket {
-    #[serde(default, deserialize_with = "added_items")]
-    pub(crate) items: Vec<AddedItem>,
-}
-
-fn added_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<AddedItem>, D::Error> {
-    Ok(wire::keyed::<_, String, AddedItem>(input)?
-        .into_iter()
-        .map(|(key, mut item)| {
-            item.key_id = key.trim().parse().ok();
-            item
-        })
-        .collect())
-}
-
-impl Packet for AddItemsPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "addItems";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct AddedItem {
-    #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
-    pub(crate) item_id: Option<i32>,
-    #[serde(rename = "sName", default, deserialize_with = "wire::text")]
-    pub(crate) name: String,
-    #[serde(rename = "iQty", default, deserialize_with = "wire::integer")]
-    pub(crate) quantity: Option<i32>,
-    #[serde(rename = "bTemp", default, deserialize_with = "temp_flag")]
-    pub(super) temp: Option<bool>,
-    #[serde(rename = "bBank", default, deserialize_with = "wire::flag")]
-    pub(super) banked: bool,
-    #[serde(rename = "sType", default, deserialize_with = "wire::text")]
-    pub(super) category: String,
-    #[serde(skip)]
-    pub(crate) key_id: Option<i32>,
-}
-
-fn temp_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
-    wire::flag(input).map(Some)
-}
-
-#[derive(Deserialize)]
-pub(crate) struct EquipItemPacket {
-    #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
-    item_id: Option<i32>,
-    #[serde(default, deserialize_with = "wire::integer")]
-    uid: Option<i32>,
-}
-
-impl Packet for EquipItemPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "equipItem";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct UnequipItemPacket {
-    #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
-    item_id: Option<i32>,
-    #[serde(default, deserialize_with = "wire::integer")]
-    uid: Option<i32>,
-}
-
-impl Packet for UnequipItemPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "unequipItem";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct WearItemPacket {
-    #[serde(rename = "ItemID", default, deserialize_with = "wire::integer")]
-    item_id: Option<i32>,
-    #[serde(default, deserialize_with = "wire::integer")]
-    uid: Option<i32>,
-    #[serde(default, deserialize_with = "wire::flag")]
-    success: bool,
-}
-
-impl Packet for WearItemPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "wearItem";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct SeiaPacket {
-    #[serde(rename = "iRes", default, deserialize_with = "wire::flag")]
-    accepted: bool,
-    #[serde(default)]
-    o: Option<SeiaAction>,
-}
-
-#[derive(Deserialize)]
-struct SeiaAction {
-    #[serde(default, deserialize_with = "wire::integer")]
-    id: Option<i32>,
-}
-
-impl Packet for SeiaPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "seia";
-}
-
-#[derive(Deserialize)]
-pub(crate) struct TurnInPacket {
-    #[serde(rename = "sItems", default, deserialize_with = "wire::text")]
-    items: String,
-}
-
-impl Packet for TurnInPacket {
-    const FORMAT: Format = Format::Json;
-    const CMD: &'static str = "turnIn";
-}
-
-impl TurnInPacket {
-    pub(crate) fn took(&self, item_id: i32) -> bool {
-        self.items.split(',').any(|entry| {
-            entry
-                .split(':')
-                .next()
-                .and_then(|id| id.trim().parse::<i32>().ok())
-                == Some(item_id)
-        })
-    }
 }
 
 pub(super) async fn reply<T: Packet>(

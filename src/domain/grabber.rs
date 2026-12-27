@@ -1351,7 +1351,7 @@ mod tests {
     #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
     fn holdings_include_house_items_and_only_count_a_loaded_bank() {
         let (_player, bridge) =
-            bridge::tests::as3_fixture("as3/tests/reads", "target/holdings.swf");
+            crate::bridge::tests::as3_fixture("as3/tests/reads", "target/holdings.swf");
         let mut world = json!({
             "myAvatar": {
                 "items": [{"ItemID": 10, "iQty": 1}],
