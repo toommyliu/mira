@@ -23,6 +23,7 @@ use self::path::locate;
 use super::reply::Answer;
 use crate::data_file;
 
+const MAX_UPDATE_BYTES: usize = 1024 * 1024;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 struct Files {
@@ -57,12 +58,43 @@ pub(crate) fn init(root: PathBuf) {
     deny_unknown_fields
 )]
 pub(crate) enum Request {
-    Read { path: String },
-    Write { path: String, text: String },
-    Append { path: String, text: String },
-    List { path: Option<String> },
-    Stat { path: String },
-    Remove { path: String },
+    Read {
+        path: String,
+    },
+    ReadChunk {
+        path: String,
+        offset: u64,
+        max_bytes: usize,
+    },
+    Snapshot {
+        path: String,
+    },
+    Create {
+        path: String,
+        text: String,
+    },
+    Commit {
+        path: String,
+        text: String,
+        version: Option<String>,
+    },
+    Write {
+        path: String,
+        text: String,
+    },
+    Append {
+        path: String,
+        text: String,
+    },
+    List {
+        path: Option<String>,
+    },
+    Stat {
+        path: String,
+    },
+    Remove {
+        path: String,
+    },
 }
 
 #[derive(Default)]
@@ -114,6 +146,20 @@ impl Failure {
         };
         Self::new(reason, verb, path, problem)
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Chunk {
+    text: String,
+    next_offset: u64,
+    eof: bool,
+}
+
+#[derive(Serialize)]
+struct Snapshot {
+    text: String,
+    version: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -203,6 +249,30 @@ fn perform(root: &Path, request: Request) -> Value {
             Answer<FileValue<Option<String>>, Reason>,
             answer(read::read(root, &path))
         ),
+        Request::ReadChunk {
+            path,
+            offset,
+            max_bytes,
+        } => reply!(
+            Answer<FileValue<Option<Chunk>>, Reason>,
+            answer(read::chunk(root, &path, offset, max_bytes))
+        ),
+        Request::Snapshot { path } => reply!(
+            Answer<FileValue<Option<Snapshot>>, Reason>,
+            answer(read::snapshot(root, &path))
+        ),
+        Request::Create { path, text } => reply!(
+            Answer<FileValue<bool>, Reason>,
+            answer(mutation::create(root, &path, &text))
+        ),
+        Request::Commit {
+            path,
+            text,
+            version,
+        } => reply!(
+            Answer<FileValue<bool>, Reason>,
+            answer(mutation::commit(root, &path, &text, version.as_deref()))
+        ),
         Request::Write { path, text } => reply!(
             Answer<FileValue<()>, Reason>,
             answer(mutation::write(root, &path, &text))
@@ -239,6 +309,18 @@ fn fits(verb: &str, path: &str, text: &str) -> Result<(), Failure> {
             verb,
             path,
             "the text is larger than 8 MiB",
+        ));
+    }
+    Ok(())
+}
+
+fn fits_update(path: &str, size: usize) -> Result<(), Failure> {
+    if size > MAX_UPDATE_BYTES {
+        return Err(Failure::new(
+            Reason::TooLarge,
+            "update",
+            path,
+            "the JSON is larger than 1 MiB",
         ));
     }
     Ok(())

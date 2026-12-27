@@ -65,12 +65,12 @@ fn persist_new(
     staged.persist_noclobber(target)
 }
 
-fn write_new(target: &Path, text: &str) -> io::Result<bool> {
+fn create_file(target: &Path, text: &str, exclusive: bool) -> io::Result<bool> {
     let staged = data_file::stage(target, text.as_bytes(), 0o666)?;
     match persist_new(staged, target) {
         Ok(_) => Ok(true),
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) if error.error.kind() == io::ErrorKind::Unsupported => {
+        Err(error) if !exclusive && error.error.kind() == io::ErrorKind::Unsupported => {
             publish_locked(target, error.file)
         }
         Err(error) => Err(error.error),
@@ -126,8 +126,46 @@ fn publish_locked(target: &Path, staged: tempfile::NamedTempFile) -> io::Result<
         .map_err(|error| error.error)
 }
 
+pub(super) fn broken_link(path: &str) -> Failure {
+    Failure::new(
+        Reason::Io,
+        "write",
+        path,
+        "it links to a file that isn't there",
+    )
+}
+
+pub(super) fn create(root: &Path, path: &str, text: &str) -> Result<bool, Failure> {
+    fits("create", path, text)?;
+    let target = locate(root, "create", path)?;
+    let failed = |error: io::Error| Failure::io("create", path, &error);
+    match fs::symlink_metadata(&target) {
+        Ok(_) => return Ok(false),
+        Err(error) if missing(&error) => {}
+        Err(error) => return Err(failed(error)),
+    }
+    create_file(&target, text, true).map_err(failed)
+}
+
+pub(super) fn commit(
+    root: &Path,
+    path: &str,
+    text: &str,
+    version: Option<&str>,
+) -> Result<bool, Failure> {
+    super::fits_update(path, text.len())?;
+    match version {
+        Some(_) => replace(root, path, text, version),
+        None => create(root, path, text),
+    }
+}
+
 pub(super) fn write(root: &Path, path: &str, text: &str) -> Result<(), Failure> {
     fits("write", path, text)?;
+    replace(root, path, text, None).map(|_| ())
+}
+
+fn replace(root: &Path, path: &str, text: &str, expected: Option<&str>) -> Result<bool, Failure> {
     let requested = locate(root, "write", path)?;
     let failed = |error: io::Error| Failure::io("write", path, &error);
     loop {
@@ -135,15 +173,13 @@ pub(super) fn write(root: &Path, path: &str, text: &str) -> Result<(), Failure> 
             Ok(linked) => linked,
             Err(error) if missing(&error) => {
                 if requested.is_symlink() {
-                    return Err(Failure::new(
-                        Reason::Io,
-                        "write",
-                        path,
-                        "it links to a file that isn't there",
-                    ));
+                    return Err(broken_link(path));
                 }
-                if write_new(&requested, text).map_err(failed)? {
-                    return Ok(());
+                if expected.is_some() {
+                    return Ok(false);
+                }
+                if create_file(&requested, text, false).map_err(failed)? {
+                    return Ok(true);
                 }
                 continue;
             }
@@ -157,8 +193,15 @@ pub(super) fn write(root: &Path, path: &str, text: &str) -> Result<(), Failure> 
         let Some(current) = lock_current(&file, &requested).map_err(failed)? else {
             continue;
         };
+        if let Some(expected) = expected
+            && data_file::FileRevision::from_metadata(&current).token() != expected
+        {
+            return Ok(false);
+        }
         if !current.is_file() {
-            return data_file::write(&target, text.as_bytes()).map_err(failed);
+            return data_file::write(&target, text.as_bytes())
+                .map(|_| true)
+                .map_err(failed);
         }
         if current.permissions().readonly() {
             return Err(Failure::new(
@@ -176,7 +219,7 @@ pub(super) fn write(root: &Path, path: &str, text: &str) -> Result<(), Failure> 
         staged
             .persist(&target)
             .map_err(|error| failed(error.error))?;
-        return Ok(());
+        return Ok(true);
     }
 }
 
@@ -219,7 +262,7 @@ fn append_new(target: &Path, text: &str) -> io::Result<bool> {
         destination = destination.with_file_name(link);
         fs::metadata(destination.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     }
-    write_new(&destination, text)
+    create_file(&destination, text, false)
 }
 
 pub(super) fn remove(root: &Path, path: &str) -> Result<(), Failure> {

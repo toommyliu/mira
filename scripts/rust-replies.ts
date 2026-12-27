@@ -153,6 +153,7 @@ const aliases = new Map([
   ["automation::watchdog::Rule", "Sdk.WatchdogRule"],
   ["domain::roster::ListedPlayer", "Sdk.SessionStatus"],
   ["domain::roster::PlayerPlace", "Sdk.SessionPlace"],
+  ["scripting::fs::Chunk", 'import("./fs.ts").Chunk'],
   ["scripting::fs::Entry", 'import("./fs.ts").Entry'],
   ["scripting::http::Response", 'Omit<import("./http.ts").Response, "ok">'],
 ]);

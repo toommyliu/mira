@@ -391,6 +391,10 @@ export const wireFields: {
   },
   fs: {
     read: { path: "scalar" },
+    readChunk: { path: "scalar", offset: "scalar", maxBytes: "scalar" },
+    snapshot: { path: "scalar" },
+    create: { path: "scalar", text: "scalar" },
+    commit: { path: "scalar", text: "scalar", version: "scalar" },
     write: { path: "scalar", text: "scalar" },
     append: { path: "scalar", text: "scalar" },
     list: { path: "scalar" },
@@ -773,6 +777,12 @@ export type ReplyContracts = [
   >,
   Check<
     Matches<
+      import("./fs.ts").Chunk,
+      { readonly text: string; readonly nextOffset: number; readonly eof: boolean }
+    >
+  >,
+  Check<
+    Matches<
       import("./fs.ts").Entry,
       {
         readonly name: string;
@@ -1079,6 +1089,72 @@ export type WireReply = {
   fs: {
     read:
       | ({ readonly ok: true } & { readonly value: string | null })
+      | {
+          readonly ok: false;
+          readonly reason:
+            | "invalidPath"
+            | "notFile"
+            | "notFolder"
+            | "folderNotEmpty"
+            | "tooLarge"
+            | "tooManyEntries"
+            | "invalidUtf8"
+            | "denied"
+            | "io";
+          readonly message: string;
+        };
+    readChunk:
+      | ({ readonly ok: true } & { readonly value: import("./fs.ts").Chunk | null })
+      | {
+          readonly ok: false;
+          readonly reason:
+            | "invalidPath"
+            | "notFile"
+            | "notFolder"
+            | "folderNotEmpty"
+            | "tooLarge"
+            | "tooManyEntries"
+            | "invalidUtf8"
+            | "denied"
+            | "io";
+          readonly message: string;
+        };
+    snapshot:
+      | ({ readonly ok: true } & {
+          readonly value: { readonly text: string; readonly version: string } | null;
+        })
+      | {
+          readonly ok: false;
+          readonly reason:
+            | "invalidPath"
+            | "notFile"
+            | "notFolder"
+            | "folderNotEmpty"
+            | "tooLarge"
+            | "tooManyEntries"
+            | "invalidUtf8"
+            | "denied"
+            | "io";
+          readonly message: string;
+        };
+    create:
+      | ({ readonly ok: true } & { readonly value: boolean })
+      | {
+          readonly ok: false;
+          readonly reason:
+            | "invalidPath"
+            | "notFile"
+            | "notFolder"
+            | "folderNotEmpty"
+            | "tooLarge"
+            | "tooManyEntries"
+            | "invalidUtf8"
+            | "denied"
+            | "io";
+          readonly message: string;
+        };
+    commit:
+      | ({ readonly ok: true } & { readonly value: boolean })
       | {
           readonly ok: false;
           readonly reason:
@@ -1534,6 +1610,10 @@ export type WireArgs = {
     | [op: "call", args: { path: string; args: ReadonlyArray<Json> }];
   fs:
     | [op: "read", args: { path: string }]
+    | [op: "readChunk", args: { path: string; offset: number; maxBytes: number }]
+    | [op: "snapshot", args: { path: string }]
+    | [op: "create", args: { path: string; text: string }]
+    | [op: "commit", args: { path: string; text: string; version?: string | null | undefined }]
     | [op: "write", args: { path: string; text: string }]
     | [op: "append", args: { path: string; text: string }]
     | [op: "list", args?: { path?: string | null | undefined }]

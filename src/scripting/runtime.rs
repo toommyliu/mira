@@ -674,11 +674,14 @@ fn setup<'js>(
                         )
                     })?;
                 if let Some(text) = text.0 {
-                    use super::fs::Request::{Append, Write};
+                    use super::fs::Request::{Append, Commit, Create, Write};
                     match &mut request {
-                        ScriptRequest::Fs(Write { text: body, .. } | Append { text: body, .. }) => {
-                            *body = string_lossy(text).ok_or(rquickjs::Error::Exception)?
-                        }
+                        ScriptRequest::Fs(
+                            Write { text: body, .. }
+                            | Append { text: body, .. }
+                            | Create { text: body, .. }
+                            | Commit { text: body, .. },
+                        ) => *body = string_lossy(text).ok_or(rquickjs::Error::Exception)?,
                         _ => return Err(Exception::throw_type(&ctx, "Unexpected file contents")),
                     }
                 }

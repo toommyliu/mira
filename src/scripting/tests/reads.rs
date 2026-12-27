@@ -277,7 +277,7 @@ async fn direct_reads_with_loaded_data_only_make_their_budgeted_game_calls() {
         Packets(packets::Request) skip [Subscribe, SendToServer, SendToClient] {}
         Events(events::Request) skip [Subscribe] {}
         Feeds(feeds::Request) skip [Next, Close] {}
-        Fs(fs::Request) skip [Read, Write, Append, List, Stat, Remove] {}
+        Fs(fs::Request) skip [Read, ReadChunk, Snapshot, Commit, Create, Write, Append, List, Stat, Remove] {}
         Script(script::Request) skip [Beep] {}
     }
 }

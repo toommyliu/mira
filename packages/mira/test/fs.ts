@@ -21,3 +21,25 @@ export const typed = Effect.gen(function* () {
   const names: readonly string[] = (yield* Fs.list()).map((entry) => entry.name);
   return [runs, last, missing, kills, guessed, names];
 });
+
+export const shared = Effect.gen(function* () {
+  const path = "farm/save.json";
+  const saved = Fs.json(path, Save, { runs: 0 });
+  const { before, after } = yield* saved.update((current) => ({ runs: current.runs + 1 }));
+  const previous: string | undefined = before.last;
+  const runs: number = after.runs;
+  const first: boolean = yield* saved.create({ runs });
+  const missing = yield* Fs.json(path, Save).read();
+  // @ts-expect-error a missing file has no value without a fallback
+  const last = missing.last;
+  // @ts-expect-error a fallback must match the schema
+  Fs.json(path, Save, { runs: "zero" });
+  // @ts-expect-error writes must match the schema
+  yield* saved.write({ last: "now" });
+  // @ts-expect-error updates must be synchronous
+  yield* saved.update(async (value) => value);
+  const [whole] = [path].map(Fs.read);
+  const full: string | undefined = yield* whole!;
+  const chunk: Fs.Chunk | undefined = yield* Fs.read(path, { maxBytes: 16 });
+  return [previous, first, last, full, chunk?.nextOffset];
+});
