@@ -86,6 +86,10 @@ impl Job {
         matches!(self.inputs, JobInputs::Listed(_))
     }
 
+    fn missing_inputs(&self) -> bool {
+        matches!(self.inputs, JobInputs::Listed(None))
+    }
+
     fn supplied(&self) -> Option<Supplied> {
         match &self.inputs {
             JobInputs::StoreUnreadable => Some(Supplied::StoreUnreadable),
@@ -326,7 +330,7 @@ impl Queue {
                 self.playing = false;
                 None
             }
-            Some(job) if job.inputs == JobInputs::Listed(None) => None,
+            Some(job) if job.missing_inputs() => None,
             Some(_) => Some(self.waiting.remove(0)),
         }
     }
@@ -697,7 +701,7 @@ pub(crate) struct ScriptStatus {
     pub(crate) engaged: bool,
     pub(crate) keeps: bool,
     pub(crate) live: bool,
-    pub(crate) asks: bool,
+    pub(crate) queued: Option<QueuedJobId>,
     pub(crate) can_run: bool,
     pub(crate) can_retry: bool,
     pub(crate) can_stop: bool,
@@ -718,7 +722,7 @@ impl Default for ScriptStatus {
             engaged: false,
             keeps: false,
             live: false,
-            asks: false,
+            queued: None,
             can_run: true,
             can_retry: false,
             can_stop: false,
@@ -753,7 +757,7 @@ impl ScriptStatus {
             engaged: run,
             keeps: run || *phase == ScriptPhase::Held,
             live: run || stopping,
-            asks: *phase == ScriptPhase::NeedsInput,
+            queued: (*phase == ScriptPhase::Queued).then(QueuedJobId::next),
             can_run: !busy,
             can_retry: phase.failure().is_some(),
             can_stop: run || waits,
@@ -1224,21 +1228,20 @@ impl<R> Jobs<R> {
         let held = matches!(self.current, Some(JobState::Held { .. }));
         let halted = matches!(&self.current, Some(JobState::Stopping { why, .. }) if why.halts());
         let next = self.queue.waiting.first().filter(|_| self.queue.playing);
-        let queued = next.filter(|_| !busy).map(|job| ScriptSummary {
-            entry: job.script.clone(),
-            phase: ScriptPhase::Queued,
-            since: None,
+        let queued = next.filter(|_| !busy);
+        let shown = queued.map(|job| {
+            let phase = if job.missing_inputs() {
+                ScriptPhase::NeedsInput
+            } else {
+                ScriptPhase::Queued
+            };
+            ScriptSummary::new(&job.script, phase, None)
         });
         let watched = match &self.current {
             Some(JobState::Running { since, .. }) if !self.asked => Some(since.instant),
             _ => None,
         };
         let listed = self.listed().is_some();
-        let asks = match &self.current {
-            Some(JobState::Starting { step, .. }) => matches!(step, StartStep::Asking { .. }),
-            Some(JobState::Running { .. }) => self.asked,
-            _ => false,
-        };
         let failed = matches!(
             &self.current,
             Some(JobState::Ended(Ending {
@@ -1254,7 +1257,7 @@ impl<R> Jobs<R> {
         };
         let can_stop = (busy && !halted) || next.is_some();
         ScriptStatus {
-            shown: queued.or(current),
+            shown: shown.or(current),
             effective_inputs: match &self.current {
                 Some(JobState::Held { character, .. })
                     if Some(character) != self.owner.as_ref() =>
@@ -1275,7 +1278,7 @@ impl<R> Jobs<R> {
             ),
             keeps,
             live: self.run().is_some(),
-            asks,
+            queued: queued.map(|job| job.id),
             can_run: !busy && !self.closing,
             can_retry: !self.closing && failed && next.is_none(),
             can_stop,
@@ -1922,13 +1925,12 @@ impl<R> Jobs<R> {
     }
 
     pub(crate) fn input_job(&self) -> Option<QueuedJobId> {
+        if self.status.shown.as_ref()?.phase != ScriptPhase::NeedsInput {
+            return None;
+        }
         match &self.current {
-            Some(JobState::Starting {
-                job,
-                step: StartStep::Asking { .. },
-                ..
-            }) => Some(job.id),
-            _ => None,
+            Some(JobState::Starting { job, .. }) => Some(job.id),
+            _ => self.status.queued,
         }
     }
 

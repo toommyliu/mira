@@ -26,7 +26,7 @@ use crate::{
     accounts::{Account, AccountId, AccountsStore, setups::SetupId},
     ids::TabId,
     ruffle::PlayerExit,
-    script_inputs::Values,
+    script_inputs::{Supplied, Values},
     scripting::{DialogId, Launch, SkuaDiscovery},
 };
 
@@ -796,16 +796,26 @@ impl TabHandle {
                         return queue.update(cx, |queue, cx| queue.reply(reply_id, reply, cx));
                     }
                     TabCommand::AnswerInputs { job, launch } => {
-                        let player = view.read(cx);
-                        if player.script().jobs.input_job() != Some(job)
-                            || player.script().entry() != Some(&launch.entry)
+                        let script = view.read(cx).script();
+                        if script.jobs.input_job() != Some(job)
+                            || script.status().shown.as_ref().map(|s| &s.entry)
+                                != Some(&launch.entry)
                         {
                             return false;
                         }
-                        view.update(cx, |view, cx| {
-                            view.start_script(launch, cx);
-                            view.close_inputs(cx);
-                        });
+                        if script.status().queued == Some(job) {
+                            let Supplied::Values(values) = launch.inputs else {
+                                return false;
+                            };
+                            view.update(cx, |view, cx| {
+                                view.edit_queue(cx, |queue| queue.set_values(job, Some(values)))
+                            });
+                        } else {
+                            view.update(cx, |view, cx| {
+                                view.start_script(launch, cx);
+                                view.close_inputs(cx);
+                            });
+                        }
                     }
                     TabCommand::Enqueue(entry, values) => {
                         view.update(cx, |view, cx| {

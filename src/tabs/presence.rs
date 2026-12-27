@@ -201,7 +201,8 @@ impl Waits {
             Waits::ToLogIn(summary) => {
                 let script = summary.script.shown.as_ref()?;
                 let name = summary.name.as_ref()?;
-                (script.phase == ScriptPhase::Queued).then_some((name, script.entry.as_path()))
+                summary.script.queued?;
+                Some((name, script.entry.as_path()))
             }
         }
     }
@@ -398,10 +399,12 @@ impl Summary {
     }
 
     pub(crate) fn asking(&self) -> bool {
-        self.script
-            .shown
-            .as_ref()
-            .is_some_and(|script| script.phase == ScriptPhase::NeedsInput)
+        self.script.queued.is_none()
+            && self
+                .script
+                .shown
+                .as_ref()
+                .is_some_and(|script| script.phase == ScriptPhase::NeedsInput)
     }
 
     pub(crate) fn leading_script(&self) -> Option<&ScriptSummary> {

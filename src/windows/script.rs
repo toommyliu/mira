@@ -1506,7 +1506,7 @@ export default function* () {
     }
 
     #[gpui::test]
-    fn every_reader_names_the_entry_a_playing_queue_waits_on(cx: &mut gpui::TestAppContext) {
+    fn every_reader_shows_when_a_playing_queue_needs_inputs(cx: &mut gpui::TestAppContext) {
         let (tab, folder, cx) = running_tab(cx);
         let (quick, kills) = (folder.join("quick.ts"), folder.join("kills.ts"));
         std::fs::write(&quick, QUICK).unwrap();
@@ -1520,17 +1520,27 @@ export default function* () {
         blocked_list(&tab, &kills, cx);
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
-            assert_eq!(readers.sidebar, "Starting · kills.ts");
-            assert_eq!(readers.manager, "Starting · kills.ts");
+            assert_eq!(readers.dashboard["statusLabel"], "Needs you");
+            assert_eq!(readers.sidebar, "Needs you · kills.ts · Missing input");
+            assert_eq!(tab.glance(Instant::now(), cx).behind, 0);
+            assert_eq!(readers.manager, readers.sidebar);
             assert!(readers.stops);
             assert_eq!(
                 readers.header,
-                Some(("Queued kills.ts".into(), Some("kills.ts".into())))
+                Some((
+                    "kills.ts is waiting for you".into(),
+                    Some("kills.ts".into())
+                ))
             );
             assert_eq!(readers.bar, "Stop kills.ts");
             assert_eq!(readers.dashboard["script"]["name"], "kills.ts");
-            assert_eq!(readers.dashboard["script"]["phase"], "queued");
+            assert_eq!(readers.dashboard["script"]["phase"], "needsInput");
+            assert_eq!(readers.dashboard["blocker"]["kind"], "missingInput");
             assert!(offers_stop(&readers.dashboard));
+            tab.signed_in(ConnectionStatus::Joining { server: None }, cx);
+            let joining = crate::remote::sent(tab, cx);
+            assert_eq!(joining["step"], "Logging in");
+            assert!(joining["blocker"].is_null());
         });
     }
 
@@ -1545,7 +1555,7 @@ export default function* () {
         blocked_list(&tab, &kills, cx);
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
-            assert_eq!(readers.sidebar, "Starting · kills.ts");
+            assert_eq!(readers.sidebar, "Needs you · kills.ts · Missing input");
             assert!(offers(&readers.dashboard, "run"), "the dashboard refuses");
             assert!(offers_stop(&readers.dashboard));
             assert_eq!(readers.bar, "Stop kills.ts");
@@ -3296,7 +3306,7 @@ export default function* () {
                 queue.play();
             });
             let queued = readers(tab, cx);
-            assert_eq!(queued.manager, "Starting · kills.ts");
+            assert_eq!(queued.manager, "Needs you · kills.ts · Missing input");
             assert!(queued.stops);
             assert_eq!(stoppable(tab, cx), Some(kills));
             tab.stop_script(cx);
@@ -3444,7 +3454,7 @@ export default function* () {
                 queue.play();
             });
             let queued = readers(tab, cx);
-            assert_eq!(queued.manager, "Starting · kills.ts");
+            assert_eq!(queued.manager, "Needs you · kills.ts · Missing input");
             assert!(queued.stops && !restarts(tab));
             tab.retry_script(cx);
             assert_eq!(logged(tab, cx, "broken.ts started"), 2, "it ran again");

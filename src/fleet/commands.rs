@@ -368,7 +368,8 @@ impl RunMode {
         let tab = TabRegistry::find(number, cx).ok_or(TabRefusal::Gone)?;
         match self {
             Self::Run if !tab.controls.run => Err(TabRefusal::NotNow),
-            Self::Replace | Self::AnswerInputs(_) if !tab.controls.replace => {
+            Self::Replace if !tab.controls.replace => Err(TabRefusal::NotNow),
+            Self::AnswerInputs(_) if !tab.controls.run && !tab.controls.replace => {
                 Err(TabRefusal::NotNow)
             }
             _ => Ok(tab),
