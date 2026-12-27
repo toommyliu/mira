@@ -15,8 +15,10 @@ use tracing::Instrument as _;
 use url::Url;
 
 use crate::worker::AppIoRuntime;
-use aqw::{GameHost, dial, identify};
-pub(crate) use aqw::{Server, load_device_id, servers};
+use aqw::{dial, identify};
+pub(crate) use aqw::{load_device_id, servers};
+use mira_protocol::model::auth::GameHost;
+pub(crate) use mira_protocol::model::auth::Server;
 
 pub(crate) struct PlayerNetwork {
     pub(crate) io: Arc<AppIoRuntime>,
@@ -33,7 +35,7 @@ impl PlayerNetwork {
         }
     }
 
-    pub(super) fn open(&self, rt: tokio::runtime::Handle) -> Result<Net, NetError> {
+    pub(crate) fn open(&self, rt: tokio::runtime::Handle) -> Result<Net, NetError> {
         let http = self
             .http
             .get_or_try_init(|| http_client(reqwest::Client::builder()))?;
@@ -61,7 +63,7 @@ fn http_client(builder: reqwest::ClientBuilder) -> reqwest::Result<reqwest::Clie
         .build()
 }
 
-pub(super) struct Net {
+pub(crate) struct Net {
     rt: tokio::runtime::Handle,
     http: reqwest::Client,
     cookies: Arc<reqwest::cookie::Jar>,
@@ -70,14 +72,14 @@ pub(super) struct Net {
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
 }
 
-pub(super) struct HttpRequest {
+pub(crate) struct HttpRequest {
     pub method: Method,
     pub url: Url,
     pub headers: Vec<(String, String)>,
     pub body: Option<(Vec<u8>, String)>,
 }
 
-pub(super) struct HttpResponse {
+pub(crate) struct HttpResponse {
     pub url: Url,
     pub status: u16,
     pub content_type: Option<String>,
@@ -86,13 +88,13 @@ pub(super) struct HttpResponse {
 }
 
 #[derive(Clone)]
-pub(super) struct HttpBody {
+pub(crate) struct HttpBody {
     chunks: async_channel::Receiver<Vec<u8>>,
     failure: Arc<OnceLock<NetError>>,
 }
 
 impl HttpBody {
-    pub(super) async fn next_chunk(&self) -> Result<Option<Vec<u8>>, NetError> {
+    pub(crate) async fn next_chunk(&self) -> Result<Option<Vec<u8>>, NetError> {
         match self.chunks.recv().await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(_) => match self.failure.get() {
@@ -104,7 +106,7 @@ impl HttpBody {
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
-pub(super) enum NetError {
+pub(crate) enum NetError {
     #[error("{0}")]
     Http(String),
     #[error("the request timed out")]
@@ -124,7 +126,7 @@ impl From<reqwest::Error> for NetError {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum SocketEvent {
+pub(crate) enum SocketEvent {
     Connected,
     Failed,
     TimedOut,
@@ -133,7 +135,7 @@ pub(super) enum SocketEvent {
 }
 
 impl Net {
-    pub(super) fn connect(
+    pub(crate) fn connect(
         &self,
         host: String,
         port: u16,
@@ -241,5 +243,18 @@ mod tests {
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty)
             );
         });
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn sample_server(name: &str, players: u32, capacity: u32, ping: u64) -> Server {
+    Server {
+        name: name.into(),
+        players,
+        capacity,
+        online: true,
+        members: false,
+        ping: Some(std::time::Duration::from_millis(ping)),
+        ..Server::default()
     }
 }

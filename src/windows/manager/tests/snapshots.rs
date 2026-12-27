@@ -2,7 +2,7 @@ use gpui::Size;
 
 use super::{account_page::servers, *};
 use crate::fleet::servers::ServerDirectory;
-use crate::ruffle::net::Server;
+use crate::net::sample_server;
 
 fn waiting(name: &str) -> ScriptState {
     ScriptState::test(script(name).to_str().unwrap(), ScriptPhase::Queued, None)
@@ -397,9 +397,9 @@ fn snapshot_every_confirmation() {
         |manager, _, cx| {
             let alt2 = accounts(cx, &["alt2"]).remove(0);
             cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
-                Server::sample("Twilly", 846, 1000, 59),
-                Server::sample("Twig", 451, 1000, 57),
-                Server::sample("Swordhaven (EU)", 172, 1000, 161),
+                sample_server("Twilly", 846, 1000, 59),
+                sample_server("Twig", 451, 1000, 57),
+                sample_server("Swordhaven (EU)", 172, 1000, 161),
             ]));
             manager.edit(Some(&alt2), cx)
         },
@@ -412,24 +412,24 @@ fn snapshot_every_confirmation() {
         click_at(500.0, 373.0),
         |manager, _, cx| {
             let alt2 = accounts(cx, &["alt2"]).remove(0);
-            let mut members = Server::sample("Sir Ver", 1000, 1000, 240);
+            let mut members = sample_server("Sir Ver", 1000, 1000, 240);
             members.members = true;
-            let mut offline = Server::sample("Galanoth", 0, 1000, 0);
+            let mut offline = sample_server("Galanoth", 0, 1000, 0);
             offline.online = false;
             offline.ping = None;
             cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
-                Server::sample("Twilly", 846, 1000, 59),
-                Server::sample("Twig", 451, 1000, 57),
-                Server::sample("Swordhaven (EU)", 172, 1000, 161),
+                sample_server("Twilly", 846, 1000, 59),
+                sample_server("Twig", 451, 1000, 57),
+                sample_server("Swordhaven (EU)", 172, 1000, 161),
                 members,
                 offline,
-                Server::sample("Artix", 990, 1000, 61),
-                Server::sample("Alteon", 8, 1000, 63),
-                Server::sample("Espada", 54, 1000, 60),
-                Server::sample("Gravelyn", 120, 1000, 64),
-                Server::sample("Safiria", 77, 1000, 58),
-                Server::sample("Sepulchure", 301, 1000, 62),
-                Server::sample("Yorumi", 412, 1000, 1204),
+                sample_server("Artix", 990, 1000, 61),
+                sample_server("Alteon", 8, 1000, 63),
+                sample_server("Espada", 54, 1000, 60),
+                sample_server("Gravelyn", 120, 1000, 64),
+                sample_server("Safiria", 77, 1000, 58),
+                sample_server("Sepulchure", 301, 1000, 62),
+                sample_server("Yorumi", 412, 1000, 1204),
             ]));
             manager.edit(Some(&alt2), cx)
         },

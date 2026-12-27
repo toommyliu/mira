@@ -1,5 +1,5 @@
 use super::*;
-use crate::{fleet::servers::ServerDirectory, ruffle::net::Server, tabs::access::AccountCommand};
+use crate::{fleet::servers::ServerDirectory, net::sample_server, tabs::access::AccountCommand};
 
 #[gpui::test]
 fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui::TestAppContext) {
@@ -596,7 +596,7 @@ fn the_start_shortcut_waits_until_nothing_is_ticked(cx: &mut gpui::TestAppContex
 fn a_server_change_reaches_every_ticked_account(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_list("move-servers", cx);
     cx.update(|_, cx| {
-        let servers = ["Artix", "Galanoth", "Yorumi"].map(|name| Server::sample(name, 1, 2000, 40));
+        let servers = ["Artix", "Galanoth", "Yorumi"].map(|name| sample_server(name, 1, 2000, 40));
         cx.set_global(ServerDirectory::sample(servers.into()));
         let tabs = ["main", "alt1", "alt2"].map(|username| {
             let presence = online(username, "battleon", "Enter", None);

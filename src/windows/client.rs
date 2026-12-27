@@ -52,7 +52,8 @@ use crate::{
     accounts::{Account, AccountId, account_settings},
     army::Armies,
     domain::roster::Roster,
-    ruffle::{extras::ExtrasStore, net::PlayerNetwork, shared_objects},
+    net::PlayerNetwork,
+    ruffle::{extras::ExtrasStore, shared_objects},
     settings,
     tabs::{
         access::PendingRuns,

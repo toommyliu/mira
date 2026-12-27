@@ -12,8 +12,8 @@ use ruffle_core::loader::Error;
 use ruffle_core::socket::{ConnectionState, SocketAction, SocketHandle};
 use url::{ParseError, Url};
 
+use crate::net::{HttpBody, HttpRequest, HttpResponse, Net, SocketEvent};
 use crate::ruffle::executor::Executor;
-use crate::ruffle::net::{HttpBody, HttpRequest, HttpResponse, Net, SocketEvent};
 use crate::ruffle::{Msg, Output};
 
 pub(crate) struct Navigator {

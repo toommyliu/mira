@@ -262,7 +262,7 @@ async fn send(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ruffle::net::origin::Origin;
+    use crate::net::origin::Origin;
 
     #[tokio::test]
     async fn aqw_requests_use_player_headers_and_keep_game_cookies() {

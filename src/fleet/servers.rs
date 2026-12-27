@@ -6,7 +6,7 @@ use std::{
 use gpui::{App, AppContext as _, Global, Task};
 use reqwest::header::HeaderValue;
 
-use crate::{ruffle::net, worker::AppIoRuntime};
+use crate::{net, worker::AppIoRuntime};
 
 const SERVERS_FRESH_FOR: Duration = Duration::from_secs(60);
 const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
@@ -158,7 +158,7 @@ mod tests {
     ) {
         cx.update(|cx| {
             let mut directory =
-                ServerDirectory::sample(vec![net::Server::sample("Twig", 42, 100, 20)]);
+                ServerDirectory::sample(vec![net::sample_server("Twig", 42, 100, 20)]);
             let checked = Instant::now() - SERVERS_RECHECK_AFTER;
             directory.status = ServerCheckStatus::Done(checked);
             directory.fetched_at = Some(checked);
@@ -182,7 +182,7 @@ mod tests {
             let calls = calls.clone();
             cx.set_global(ServerDirectory::with_fetch(Box::new(move |_| {
                 calls.set(calls.get() + 1);
-                Task::ready(Ok(vec![net::Server::sample("Twig", 42, 100, 20)]))
+                Task::ready(Ok(vec![net::sample_server("Twig", 42, 100, 20)]))
             })));
             ServerDirectory::refresh(cx);
             ServerDirectory::refresh(cx);

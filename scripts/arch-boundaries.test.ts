@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 const HEADLESS = new Set([
   "bridge",
+  "net",
   "domain",
   "automation",
   "army",

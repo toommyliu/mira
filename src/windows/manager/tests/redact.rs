@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::{super::Notice, snapshots::opening, *};
 use crate::{
-    fleet::servers::ServerDirectory, ruffle::net::Server, windows::manager::run::RunRequest,
+    fleet::servers::ServerDirectory, net::sample_server, windows::manager::run::RunRequest,
 };
 
 type Act = fn(Cast, &mut Manager, &mut Window, &mut Context<Manager>);
@@ -89,8 +89,8 @@ impl Cast {
         init_schedules(dir, fixed_now, cx);
         supply_catalog(cx);
         cx.set_global(ServerDirectory::sample(vec![
-            Server::sample("Artix", 1840, 2000, 42),
-            Server::sample("Twig", 310, 2000, 51),
+            sample_server("Artix", 1840, 2000, 42),
+            sample_server("Twig", 310, 2000, 51),
         ]));
 
         let failed = || {

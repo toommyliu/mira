@@ -2,7 +2,6 @@ mod backends;
 pub(crate) mod context_menu;
 mod executor;
 pub(crate) mod extras;
-pub(crate) mod net;
 mod pacing;
 pub(crate) mod shared_objects;
 pub(crate) mod stats;
@@ -50,6 +49,7 @@ use crate::{
         server_clock,
         world::{self, Location},
     },
+    net,
     scripting::{self, Calls, GameSession, ToPlayer},
 };
 use backends::{Headless, Navigator, Storage, Ui};

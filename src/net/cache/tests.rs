@@ -1,5 +1,5 @@
 use super::Cache;
-use crate::ruffle::net::{HttpRequest, Net, NetError, origin::Origin};
+use crate::net::{HttpRequest, Net, NetError, origin::Origin};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};

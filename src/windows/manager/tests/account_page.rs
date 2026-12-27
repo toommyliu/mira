@@ -5,7 +5,9 @@ use super::{
     *,
 };
 use crate::{
-    fleet::servers::ServerDirectory, ruffle::net::Server, scripting::Level,
+    fleet::servers::ServerDirectory,
+    net::{Server, sample_server},
+    scripting::Level,
     tabs::dialogs::DialogReply,
 };
 
@@ -47,17 +49,17 @@ fn write_log(lines: usize, cx: &mut gpui::App) {
 }
 
 pub(super) fn servers() -> Vec<Server> {
-    let mut safiria = Server::sample("Safiria", 320, 2000, 51);
-    let mut twilly = Server::sample("Twilly", 0, 2000, 20);
+    let mut safiria = sample_server("Safiria", 320, 2000, 51);
+    let mut twilly = sample_server("Twilly", 0, 2000, 20);
     safiria.members = true;
     twilly.online = false;
     twilly.ping = None;
     vec![
-        Server::sample("Artix", 1840, 2000, 42),
-        Server::sample("Galanoth", 2000, 2000, 45),
-        Server::sample("Yorumi", 610, 2000, 118),
+        sample_server("Artix", 1840, 2000, 42),
+        sample_server("Galanoth", 2000, 2000, 45),
+        sample_server("Yorumi", 610, 2000, 118),
         safiria,
-        Server::sample("Yokai", 1210, 2000, 236),
+        sample_server("Yokai", 1210, 2000, 236),
         twilly,
     ]
 }
@@ -270,7 +272,7 @@ fn snapshot_choosing_a_server() {
                 list[0].name = "Twig".into();
                 list.extend(
                     ["Espada", "Sepulchure", "Alteon", "Gravelyn", "Yorumi (EU)"]
-                        .map(|name| Server::sample(name, 412, 2000, 88)),
+                        .map(|name| sample_server(name, 412, 2000, 88)),
                 );
                 cx.set_global(ServerDirectory::sample(list));
                 show_running(manager, false, cx);
@@ -1135,7 +1137,7 @@ fn arrow_keys_scroll_the_server_menu_to_the_focused_server(cx: &mut gpui::TestAp
     let (manager, cx, dir) = open_page("account-server-scroll", cx);
     cx.simulate_resize(minimum());
     manager.update(cx, |manager, cx| {
-        let list = (0..20).map(|n| Server::sample(&format!("Server {n}"), 100, 2000, 50));
+        let list = (0..20).map(|n| sample_server(&format!("Server {n}"), 100, 2000, 50));
         cx.set_global(ServerDirectory::sample(list.collect()));
         show_running(manager, false, cx);
     });
