@@ -24,10 +24,18 @@ pub struct Character {
     pub mana_rate: Option<f64>,
     pub skills: [Option<SkillDefinition>; Skill::COUNT],
     pub item: Option<ItemId>,
-    item_locked_until: Option<Instant>,
+    item_lock: ItemLock,
     pub pet: String,
     points: i64,
     boosts: [Option<Instant>; 4],
+}
+
+#[derive(Debug, Default)]
+enum ItemLock {
+    #[default]
+    Ready,
+    Pending(Instant),
+    Refused,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -104,11 +112,18 @@ fn boost_end(now: Instant, seconds: &Value) -> Option<Instant> {
 impl Character {
     pub fn set_consumable(&mut self, item: Option<ItemId>, now: Instant) {
         self.item = item;
-        self.item_locked_until = item.map(|_| now + Duration::from_secs(5));
+        self.item_lock = match item {
+            Some(_) => ItemLock::Pending(now + Duration::from_secs(5)),
+            None => ItemLock::Ready,
+        };
     }
 
     pub fn consumable_locked(&self, now: Instant) -> bool {
-        self.item_locked_until.is_some_and(|until| now < until)
+        match self.item_lock {
+            ItemLock::Ready => false,
+            ItemLock::Pending(until) => now < until,
+            ItemLock::Refused => true,
+        }
     }
 
     pub fn boosted(&self, name: &str, now: Instant) -> bool {
@@ -253,13 +268,18 @@ impl Character {
                 }
             }
             "seia" => {
-                self.item_locked_until = None;
+                let item = int(&body["ItemID"])
+                    .or_else(|| int(&body["o"]["sArg1"]))
+                    .filter(|&id| id > 0)
+                    .map(ItemId);
+                if let (Some(expected), Some(reply)) = (self.item, item)
+                    && expected != reply
+                {
+                    return;
+                }
                 if int::<i32>(&body["iRes"]) == Some(1) && body["o"].is_object() {
-                    self.item = self.item.or_else(|| {
-                        int(&body["o"]["sArg1"])
-                            .or_else(|| int(&body["ItemID"]))
-                            .map(ItemId)
-                    });
+                    self.item_lock = ItemLock::Ready;
+                    self.item = self.item.or(item);
                     let slot = &mut self.skills[Skill::ITEM_SLOT];
                     if let Some(skill) = slot
                         && let (Some(existing), Some(patch)) =
@@ -275,6 +295,9 @@ impl Character {
                         }
                         *slot = SkillDefinition::from_wire(skill.wire.take());
                     }
+                } else {
+                    // The five-second timeout applies only to a missing reply.
+                    self.item_lock = ItemLock::Refused;
                 }
             }
             _ => {

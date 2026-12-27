@@ -291,3 +291,61 @@ fn item_actions_refresh_restrictions_from_the_merged_skill() {
     world.apply("seia", &json!({"iRes":1,"o":{"isOK":false}}), now);
     assert!(world.character.skills[slot].as_ref().unwrap().locked);
 }
+
+#[test]
+fn a_refused_consumable_does_not_inherit_the_previous_action() {
+    let now = Instant::now();
+    let mut world = room(now);
+    world.apply(
+        "sAct",
+        &json!({"actions":{"active":[{"ref":"i1","sArg1":"101","tgt":"h"}]}}),
+        now,
+    );
+    world
+        .character
+        .set_consumable(Some(crate::ItemId(102)), now);
+    world.apply("seia", &json!({"iRes":0}), now);
+    assert!(
+        world
+            .character
+            .consumable_locked(now + Duration::from_secs(6))
+    );
+    world.apply("seia", &json!({"iRes":1,"ItemID":101,"o":{"tgt":"h"}}), now);
+    assert!(world.character.consumable_locked(now));
+    world.apply("seia", &json!({"iRes":1,"ItemID":102,"o":{"tgt":"s"}}), now);
+    assert!(!world.character.consumable_locked(now));
+}
+
+#[test]
+fn another_players_equipment_does_not_change_our_class_or_costume() {
+    let mut game = crate::state::GameState::default();
+    let now = Instant::now();
+    game.apply(
+        "loginResponse",
+        &json!(["loginResponse", "-1", "true", "7", "hero"]),
+        now,
+    );
+    game.apply(
+        "loadInventoryBig",
+        &json!({"items":[
+            {"ItemID":11, "sES":"ar","sType":"Class","bEquip":1,"bWear":1},
+            {"ItemID":12, "sES":"ar","sType":"Class"}
+        ]}),
+        now,
+    );
+    for cmd in ["equipItem", "wearItem"] {
+        game.apply(cmd, &json!({"uid":8,"ItemID":12}), now);
+    }
+    let bag = game
+        .inventory
+        .get(crate::state::inventory::Place::Bag)
+        .unwrap();
+    assert_eq!(bag.equipped().next().unwrap().id, crate::ItemId(11));
+    assert!(bag.by_id(crate::ItemId(11)).next().unwrap().flag("bWear"));
+    game.apply("equipItem", &json!({"uid":"7","ItemID":12}), now);
+    let bag = game
+        .inventory
+        .get(crate::state::inventory::Place::Bag)
+        .unwrap();
+    assert_eq!(bag.equipped().next().unwrap().id, crate::ItemId(12));
+}
