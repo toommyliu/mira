@@ -26,13 +26,17 @@ type Handler = fn(&mut World, &str, &Value, Instant);
 fn handler(cmd: &str) -> Option<Handler> {
     Some(match cmd {
         "moveToArea" => |world, _, body, now| world.arrive(body, now),
-        "initUserData" => {
-            |world, _, body, now| world.init_player(body, now, &mut RowErrors::new("initUserData"))
-        }
+        "initUserData" => |world, _, body, now| {
+            if let Err(reason) = world.init_player(body, now) {
+                crate::diagnostic::body("initUserData", reason, body);
+            }
+        },
         "initUserDatas" => |world, _, body, now| {
             let mut errors = RowErrors::new("initUserDatas");
-            for entry in rows(&body["a"]) {
-                world.init_player(entry, now, &mut errors);
+            for (index, entry) in rows(&body["a"]).iter().enumerate() {
+                if let Err(reason) = world.init_player(entry, now) {
+                    errors.record(format_args!("{reason} at a[{index}]"), entry);
+                }
             }
         },
         "exitArea" => |world, _, body, _| {
@@ -561,15 +565,11 @@ impl World {
         }
     }
 
-    fn init_player(&mut self, entry: &Value, now: Instant, errors: &mut RowErrors) {
-        let Some(id) = int(&entry["uid"]).map(EntityId) else {
-            errors.record("invalid uid", entry);
-            return;
-        };
+    fn init_player(&mut self, entry: &Value, now: Instant) -> Result<(), &'static str> {
+        let id = int(&entry["uid"]).map(EntityId).ok_or("invalid uid")?;
         let data = &entry["data"];
         if !data.is_object() {
-            errors.record("expected data object", entry);
-            return;
+            return Err("expected data object");
         }
         if Some(id) == self.player_id() {
             self.character.load(data, now);
@@ -587,6 +587,7 @@ impl World {
                 class.clone_into(&mut player.class);
             }
         }
+        Ok(())
     }
 
     fn update_player(&mut self, name: &str, patch: &Value) {
@@ -717,9 +718,9 @@ impl World {
             .filter_map(|row| Some((MonMapId(int(&row["MonMapID"])?), row)))
             .collect();
         let mut errors = RowErrors::new("moveToArea");
-        for row in rows(&body["monBranch"]) {
+        for (index, row) in rows(&body["monBranch"]).iter().enumerate() {
             let Some(id) = int(&row["MonMapID"]).map(MonMapId).filter(|id| id.0 > 0) else {
-                errors.record("invalid monBranch.MonMapID", row);
+                errors.record(format_args!("invalid monBranch[{index}].MonMapID"), row);
                 continue;
             };
             let spot = spots.get(&id).copied().unwrap_or(row);
@@ -727,7 +728,10 @@ impl World {
                 .or_else(|| int(&spot["MonID"]))
                 .map(MonsterId)
             else {
-                errors.record("missing monster definition ID", row);
+                errors.record(
+                    format_args!("missing monster definition ID at monBranch[{index}]"),
+                    row,
+                );
                 continue;
             };
             let definition = self

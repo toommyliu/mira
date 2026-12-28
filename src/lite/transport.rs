@@ -94,8 +94,7 @@ impl Transport {
                 }
                 match wire::parse(&text) {
                     Ok(message) => self.incoming.push_back(Incoming::Message(message)),
-                    Err(wire::DecodeError::Xml(_)) => diagnostic::text("malformed XML", &text),
-                    Err(error) => diagnostic::text(error, &text),
+                    Err(error) => diagnostic::decode(&error, &text),
                 }
             })
             .map_err(|error| {

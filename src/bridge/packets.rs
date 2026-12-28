@@ -259,20 +259,7 @@ impl Response {
             match T::deserialize(body) {
                 Ok(packet) => Some(Rc::new(packet) as Rc<dyn Any>),
                 Err(_) => {
-                    // Track field paths only on failures. A serde error can quote private values.
-                    if let Err(error) = serde_path_to_error::deserialize::<_, T>(body) {
-                        let path = error.path().to_string();
-                        // A map key can be arbitrary server data, including a player name.
-                        if path.len() <= 96
-                            && path
-                                .bytes()
-                                .all(|c| c.is_ascii_alphanumeric() || b"_.$[]".contains(&c))
-                        {
-                            diagnostic::body(T::CMD, format_args!("invalid field {path}"), body);
-                        } else {
-                            diagnostic::body(T::CMD, "invalid packet field", body);
-                        }
-                    }
+                    report_invalid_packet::<T>(body);
                     None
                 }
             }
@@ -286,6 +273,56 @@ impl Response {
                 )
             })
         })
+    }
+}
+
+fn report_invalid_packet<T: Packet>(body: &serde_json::Value) {
+    use serde_path_to_error::Segment;
+    use std::fmt::Write as _;
+
+    if !tracing::enabled!(target: "mira::packets", tracing::Level::DEBUG) {
+        return;
+    }
+    let Err(error) = serde_path_to_error::deserialize::<_, T>(body) else {
+        return;
+    };
+    let mut path = String::new();
+    let mut value = body;
+    let mut keyed = false;
+    for segment in error.path() {
+        if path.len() >= 96 {
+            path.push_str("...");
+            break;
+        }
+        match segment {
+            Segment::Seq { index } => {
+                write!(path, "[{index}]").unwrap();
+                keyed = false;
+                value = &value[*index];
+            }
+            Segment::Map { key } if key.len() <= 96 => {
+                if !path.is_empty() {
+                    path.push('.');
+                }
+                let field = if keyed {
+                    "?"
+                } else {
+                    diagnostic::field_name(key)
+                };
+                path.push_str(field);
+                keyed = matches!(field, "p" | "m" | "items" | "quests");
+                value = &value[key];
+            }
+            _ => {
+                path.push_str("...");
+                break;
+            }
+        }
+    }
+    if path.is_empty() {
+        diagnostic::body(T::CMD, "invalid packet field", body);
+    } else {
+        diagnostic::body(T::CMD, format_args!("invalid field {path}"), value);
     }
 }
 

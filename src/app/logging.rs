@@ -324,6 +324,63 @@ mod tests {
     }
 
     #[test]
+    fn rejected_rows_identify_their_position_and_leave_valid_siblings_intact() {
+        use mira_protocol::state::GameState;
+        use serde_json::json;
+
+        let (_, console) = shared();
+        let (file, sink) = shared();
+        let subscriber = subscriber(console, EnvFilter::new("info"), Some(sink));
+        tracing::subscriber::with_default(subscriber, || {
+            let now = std::time::Instant::now();
+            let mut game = GameState::default();
+            game.apply(
+                "loginResponse",
+                &json!(["loginResponse", "-1", "true", "7", "Hero"]),
+                now,
+            );
+            game.apply(
+                "moveToArea",
+                &json!({
+                    "areaId":43,
+                    "uoBranch":[{"entID":7,"uoName":"hero","strFrame":"Enter"}],
+                    "monBranch":[{"MonMapID":1,"MonID":5},{"MonMapID":"private-id"},
+                                 {"MonMapID":2,"MonID":6}]
+                }),
+                now,
+            );
+            assert_eq!(game.world.monsters().len(), 2);
+            game.apply(
+                "initUserDatas",
+                &json!({"a":[
+                    {"uid":8,"data":{}},{"uid":7,"data":"private-user"},
+                    {"uid":7,"data":{"intLevel":99}},null
+                ]}),
+                now,
+            );
+            assert_eq!(game.world.me().unwrap().level, Some(99));
+            game.apply(
+                "loadBank",
+                &json!({"bitSuccess":1,"items":[
+                    {"ItemID":1},{"ItemID":2},{"ItemID":"private-item"},{"ItemID":3}
+                ]}),
+                now,
+            );
+            assert_eq!(game.inventory.bank_count(), Some(3));
+        });
+        let log = text(&file);
+        for expected in [
+            "invalid monBranch[1].MonMapID",
+            "expected data object at a[1]",
+            "rejected=2",
+            "invalid ItemID at items[2]",
+        ] {
+            assert!(log.contains(expected), "{log}");
+        }
+        assert!(!log.contains("private-") && !log.contains("a[3]"), "{log}");
+    }
+
+    #[test]
     fn unreadable_packets_report_the_bad_field_once_and_keep_private_data_out_of_the_file() {
         use crate::bridge::{Format, Packet, Response};
         use mira_protocol::{diagnostic, state::GameState};
@@ -339,6 +396,16 @@ mod tests {
             const CMD: &'static str = "countItems";
         }
 
+        #[derive(serde::Deserialize)]
+        struct ByPlayer {
+            #[serde(rename = "p")]
+            _players: std::collections::HashMap<String, Vec<Count>>,
+        }
+        impl Packet for ByPlayer {
+            const FORMAT: Format = Format::Json;
+            const CMD: &'static str = "AQX";
+        }
+
         let (_, console) = shared();
         let (file, sink) = shared();
         let subscriber = subscriber(console, EnvFilter::new("info"), Some(sink));
@@ -348,6 +415,10 @@ mod tests {
             );
             assert!(response.read::<Count>().is_none());
             assert!(response.read::<Count>().is_none());
+            let response = Response::from(
+                r#"{"type":"json","dataObj":{"cmd":"AQX","p":{"SyntheticPlayer":[{"count":1},{"count":"private-count"}]}}}"#,
+            );
+            assert!(response.read::<ByPlayer>().is_none());
             let mut game = GameState::default();
             let mut items = vec![json!({"ItemID":"bad-id"}); 100];
             items.push(json!({"ItemID":7,"iQty":4,"sName":"Dust"}));
@@ -362,10 +433,25 @@ mod tests {
                 &json!({"quests":{"1":{"QuestID":3}}}),
                 std::time::Instant::now(),
             );
+            game.apply(
+                "initUserDatas",
+                &json!({"a":[{"uid":"private-id","data":{
+                    "strUsername":"private-player","CharID":765432101,
+                    "guild":{"Name":"private-guild"}
+                }}]}),
+                std::time::Instant::now(),
+            );
             diagnostic::text("missing command", r#"{"nested":{"sToken":"private-login""#);
             diagnostic::text("bad chat", "%xt%chatm%-1%private-message%");
             diagnostic::text("bad reply", r#"{"sMsg":"private-notice"}"#);
             diagnostic::text("bad IP", r#"{"strIP":"private-ip"}"#);
+            for packet in [
+                "🎲private-text",
+                r#"{"uid":"private-value""#,
+                "%xt%%private-text%",
+            ] {
+                diagnostic::decode(&mira_protocol::wire::parse(packet).unwrap_err(), packet);
+            }
             diagnostic::body(
                 "initUserData",
                 "invalid uid",
@@ -380,18 +466,39 @@ mod tests {
         let log = text(&file);
         assert_eq!(log.matches("invalid field count").count(), 1, "{log}");
         assert_eq!(log.matches("invalid ItemID").count(), 1, "{log}");
+        assert!(
+            log.lines().any(|line| line.contains("AQX")
+                && line.contains("invalid field p.?[1].count")
+                && line.contains("schema=string")),
+            "{log}"
+        );
         for snippet in [
             "rejected=102",
             "countItems",
-            "bad-quantity",
             "loadInventoryBig",
-            "bad-id",
+            "invalid ItemID at row 0",
+            "ItemID:string",
             "invalid quest 1",
-            "clipped=true",
+            "initUserDatas",
+            "uid:string",
+            "data:object",
+            "unknown message kind at byte 0 (non-ASCII)",
+            "malformed JSON",
         ] {
             assert!(log.contains(snippet), "{log}");
         }
-        assert!(!log.contains("private-") && !log.contains("tail"), "{log}");
+        for private in [
+            "private-",
+            "SyntheticPlayer",
+            "765432101",
+            "bad-quantity",
+            "bad-id",
+            "🎲",
+            "tail",
+        ] {
+            assert!(!log.contains(private), "{log}");
+        }
+        assert!(log.lines().all(|line| line.len() < 1_000), "{log}");
     }
 
     #[test]
