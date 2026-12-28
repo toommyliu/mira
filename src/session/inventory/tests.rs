@@ -202,10 +202,15 @@ fn skua_sees_raw_rows_substring_candidates_and_all_qualifying_stacks() {
         ("world.myAvatar.houseitems", "Chair"),
         ("world.bankinfo.items", "Axe"),
     ] {
+        let args = args(json!([path]));
+        let Some(Value::String(rows)) = read(&state, "flash.getGameObject", &args, true) else {
+            panic!("missing {path}");
+        };
         assert_eq!(
-            text_json(&state, "flash.getGameObject", json!([path]))[0]["sName"],
+            serde_json::from_str::<Json>(&rows).unwrap()[0]["sName"],
             first
         );
+        assert_eq!(read(&state, "flash.getGameObject", &args, false), None);
     }
     assert_eq!(
         text_json(&state, "skua.findAddedItem", json!([5]))["temporary"][0]["iQty"],
@@ -214,6 +219,42 @@ fn skua_sees_raw_rows_substring_candidates_and_all_qualifying_stacks() {
     assert_eq!(
         text_json(&state, "skua.findAddedItem", json!([8]))["bank"][0]["CharItemID"],
         81
+    );
+}
+
+#[test]
+fn bank_awards_only_return_bank_stacks_even_when_the_bag_has_the_same_item() {
+    let mut state = Inventory::default();
+    state.apply(
+        "loadInventoryBig",
+        &json!({"items":[{"ItemID":7,"CharItemID":51,"sName":"Gem","iQty":2}]}),
+    );
+    let bank = args(json!(["world.bankinfo.items", 7]));
+    let lookup = |state: &Inventory, lite| read(state, "skua.findItemsById", &bank, lite);
+    let award = json!({"items":{"7":{"bBank":"1","CharItemID":"53","iQtyNow":12}}});
+    state.apply("addItems", &award);
+    assert_eq!(lookup(&state, false), None);
+    assert_eq!(lookup(&state, true), Some(Value::String("[]".into())));
+    assert_eq!(state.held_quantity(7), 2);
+
+    state.load_bank(&[
+        json!({"ItemID":7,"CharItemID":52,"sName":"Gem","iQty":8}),
+        json!({"ItemID":7,"CharItemID":53,"sName":"Gem","iQty":11}),
+        json!({"ItemID":8,"CharItemID":54,"sName":"Ore","iQty":1}),
+    ]);
+    state.apply("addItems", &award);
+    let Some(Value::String(rows)) = lookup(&state, true) else {
+        panic!("missing bank stacks");
+    };
+    let rows: Vec<Json> = serde_json::from_str(&rows).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["CharItemID"], 52);
+    assert_eq!(rows[0]["iQty"], 8);
+    assert_eq!(rows[1]["CharItemID"], "53");
+    assert_eq!(rows[1]["iQty"], 12);
+    assert_eq!(
+        call(&state, "skua.hasItem", json!(["Gem", 4, false])),
+        Value::Bool(false)
     );
 }
 
@@ -245,7 +286,12 @@ fn skua_reads_live_item_properties_by_item_id() {
         Some(Value::String("null".into()))
     );
     assert_eq!(property(&state, "world.invTree.3.sName.length"), None);
-    for path in ["world.invTree.3.sName", "world.invTree.3.ProcID"] {
+    for path in [
+        "world.invTree.3.sName",
+        "world.invTree.3.ProcID",
+        "world.myAvatar.objData.iBagSlots",
+        "world.myAvatar.items.length",
+    ] {
         assert_eq!(
             read(&state, "flash.getGameObject", &args(json!([path])), false),
             None
@@ -417,6 +463,101 @@ fn slot_reads_and_lite_refusals_respect_the_incoming_pool_and_membership() {
 }
 
 #[test]
+fn lite_pickup_keeps_the_offer_for_a_sparse_reply_across_rejections() {
+    for (callback, arguments) in [
+        ("drops.reject", json!([{"itemId":50}])),
+        ("skua.rejectExcept", json!(["gem"])),
+    ] {
+        let mut state = fixture();
+        state.apply(
+            "dropItem",
+            &json!({"items":{"50":{"sName":"Bone Dust","sType":"Resource","iQty":5,"iStk":999}}}),
+        );
+        assert_eq!(
+            act(&mut state, "drops.accept", json!([{"name":"bone dust"}])),
+            (number(50), Some("%xt%zm%getDrop%77%50%".into()))
+        );
+        let expected = match callback {
+            "drops.reject" => Value::Bool(false),
+            _ => Value::String("true".into()),
+        };
+        assert_eq!(act(&mut state, callback, arguments), (expected, None));
+        state.apply(
+            "getDrop",
+            &json!({"bSuccess":1,"ItemID":"50","CharItemID":54}),
+        );
+        assert_eq!(
+            call(
+                &state,
+                "inventory.getQuantity",
+                json!([{"name":"bone dust"}])
+            ),
+            number(5),
+            "{callback}"
+        );
+        assert!(state.get(Drops).unwrap().is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn lite_pickup_sends_only_once_for_name_and_id() {
+    use mira_protocol::packet::inventory::REPLY_TIMEOUT;
+
+    let mut state = fixture();
+    state.apply(
+        "dropItem",
+        &json!({"items":{"50":{"sName":"Bone Dust","iQty":5}}}),
+    );
+    let query = json!([{"itemId":50}]);
+    let failed = action(
+        &mut state,
+        AreaId(77),
+        "drops.accept",
+        &args(query.clone()),
+        false,
+        |_| Err(BridgeError::Stopped),
+    );
+    assert_eq!(failed, Some(Err(BridgeError::Stopped)));
+    let accept = |state: &mut Inventory| act(state, "drops.accept", query.clone());
+    let sent = (number(50), Some("%xt%zm%getDrop%77%50%".into()));
+    assert_eq!(accept(&mut state), sent);
+    tokio::time::advance(REPLY_TIMEOUT / 2).await;
+    assert_eq!(
+        act(&mut state, "drops.accept", json!([{"name":"bone dust"}])),
+        (number(50), None)
+    );
+    tokio::time::advance(REPLY_TIMEOUT / 2).await;
+    assert_eq!(accept(&mut state), sent);
+    let failure = json!({"ItemID":"50","bSuccess":false});
+    state.apply("getDrop", &failure);
+    assert_eq!(accept(&mut state), (number(50), None));
+    state.apply("getDrop", &failure);
+    assert_eq!(accept(&mut state), sent);
+}
+
+#[test]
+fn lite_pickup_does_not_cross_a_disconnect() {
+    use crate::{bridge::testing::packet, session::Session};
+
+    let session = Session::default();
+    let pickup = || {
+        session.publish_for_test(packet(json!({"cmd":"loadInventoryBig","items":[]})));
+        session.publish_for_test(packet(
+            json!({"cmd":"dropItem","items":{"50":{"sName":"Bone Dust","iQty":5}}}),
+        ));
+        act(
+            &mut session.0.game.borrow_mut().inventory,
+            "drops.accept",
+            json!([{"itemId":50}]),
+        )
+    };
+    let sent = (number(50), Some("%xt%zm%getDrop%77%50%".into()));
+    assert_eq!(pickup(), sent);
+    session.publish_for_test(crate::session::tests::connection("OnConnectionLost"));
+    assert_eq!(pickup(), sent);
+}
+
+#[test]
 fn failed_sends_leave_consumables_alone_and_rejections_are_local() {
     let mut state = fixture();
     state.apply("addItems", &json!({"items":{
@@ -502,6 +643,7 @@ fn failed_sends_leave_consumables_alone_and_rejections_are_local() {
         call(&state, "skua.dropReady", json!([12, true])),
         Value::Bool(true)
     );
+    state.apply("getDrop", &json!({"ItemID":12,"bSuccess":0}));
     observe_local(
         &mut state,
         "drops.reject",

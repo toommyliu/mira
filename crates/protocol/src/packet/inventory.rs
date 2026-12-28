@@ -134,11 +134,49 @@ impl TurnInPacket {
     }
 }
 
+fn bank_char_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<i64>, D::Error> {
+    Ok(fields::integer(input)?.filter(|&id| id > 0))
+}
+
+fn bank_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    Ok(match serde_json::Value::deserialize(input)? {
+        serde_json::Value::String(text) => text == "1" || text.eq_ignore_ascii_case("true"),
+        value => crate::flex::bool(value).unwrap_or(false),
+    })
+}
+
+fn optional_bank_flag<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<bool>, D::Error> {
+    bank_flag(input).map(Some)
+}
+
+fn bank_success<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Flags {
+        #[serde(default, deserialize_with = "optional_bank_flag")]
+        success: Option<bool>,
+        #[serde(default, deserialize_with = "optional_bank_flag")]
+        b_success: Option<bool>,
+        #[serde(default, deserialize_with = "optional_bank_flag")]
+        bit_success: Option<bool>,
+    }
+
+    let flags = Flags::deserialize(input)?;
+    Ok([flags.success, flags.b_success, flags.bit_success]
+        .into_iter()
+        .flatten()
+        .reduce(|a, b| a && b))
+}
+
 #[derive(Deserialize)]
 pub struct BankFromInvPacket {
     #[serde(rename = "ItemID", default, deserialize_with = "fields::integer")]
     pub item_id: Option<i32>,
-    #[serde(rename = "bSuccess", default, deserialize_with = "fields::flag")]
+    #[serde(rename = "CharItemID", default, deserialize_with = "bank_char_id")]
+    pub char_item_id: Option<i64>,
+    #[serde(rename = "bSuccess", default, deserialize_with = "bank_flag")]
     pub success: bool,
 }
 
@@ -151,6 +189,10 @@ impl Packet for BankFromInvPacket {
 pub struct BankToInvPacket {
     #[serde(rename = "ItemID", default, deserialize_with = "fields::integer")]
     pub item_id: Option<i32>,
+    #[serde(rename = "CharItemID", default, deserialize_with = "bank_char_id")]
+    pub char_item_id: Option<i64>,
+    #[serde(flatten, deserialize_with = "bank_success")]
+    pub success: Option<bool>,
 }
 
 impl Packet for BankToInvPacket {
@@ -162,8 +204,22 @@ impl Packet for BankToInvPacket {
 pub struct BankSwapInvPacket {
     #[serde(rename = "invItemID", default, deserialize_with = "fields::integer")]
     pub inventory_item_id: Option<i32>,
+    #[serde(
+        rename = "invCharItemID",
+        default,
+        deserialize_with = "fields::integer"
+    )]
+    pub inventory_char_item_id: Option<i64>,
     #[serde(rename = "bankItemID", default, deserialize_with = "fields::integer")]
     pub bank_item_id: Option<i32>,
+    #[serde(
+        rename = "bankCharItemID",
+        default,
+        deserialize_with = "fields::integer"
+    )]
+    pub bank_char_item_id: Option<i64>,
+    #[serde(flatten, deserialize_with = "bank_success")]
+    pub success: Option<bool>,
 }
 
 impl Packet for BankSwapInvPacket {

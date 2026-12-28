@@ -24,9 +24,7 @@ fn raw_rows<'a>(items: impl IntoIterator<Item = &'a Stack>) -> Option<Value> {
 }
 
 fn game_object(inventory: &View<'_>, path: &str) -> Option<Value> {
-    if inventory.lite
-        && let Some(key) = path.strip_prefix(paths::INVENTORY_TREE)
-    {
+    if let Some(key) = path.strip_prefix(paths::INVENTORY_TREE) {
         let (id, field) = key.split_once('.')?;
         if field.is_empty() || field.contains('.') {
             return None;
@@ -57,7 +55,10 @@ fn game_object(inventory: &View<'_>, path: &str) -> Option<Value> {
 
 pub(super) fn read(inventory: &View<'_>, callback: &str, args: &[Value]) -> Option<Value> {
     Some(match (callback, args) {
-        ("flash.getGameObject", [Value::String(path)]) => return game_object(inventory, path),
+        // A regular script can change the live object without sending a packet.
+        ("flash.getGameObject", [Value::String(path)]) if inventory.lite => {
+            return game_object(inventory, path);
+        }
         ("flash.callGameFunction", [Value::String(function), Value::String(class)])
             if inventory.lite && class == "InvCat" =>
         {

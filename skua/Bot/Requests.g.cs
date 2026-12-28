@@ -319,6 +319,9 @@ internal partial class Request
 
     internal static Request DropsItems() => new(new { domain = "drops", op = "items" });
 
+    internal static Request DropsItem(ItemQuery query) =>
+        new(new { domain = "drops", op = "item", query = query.Value });
+
     internal static Request DropsContains(ItemQuery? query = null, int? quantity = null) =>
         new(new { domain = "drops", op = "contains", query = query?.Value, quantity });
 

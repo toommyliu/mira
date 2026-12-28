@@ -24,6 +24,7 @@ public class HuntTests
         public string Cell = "Den";
         public string? Blocked;
         public readonly Dictionary<string, string> AddedItems = [];
+        public JsonObject? PendingDrop;
         public bool HasItem;
         public bool HasTempItem;
         public Func<bool> Targeted = () => false;
@@ -59,6 +60,7 @@ public class HuntTests
                 "skua.availableMonsters:" => Available,
                 "flash.getGameObject:world.strFrame" => $"\"{Cell}\"",
                 "flash.getGameObject:world.strPad" => "\"Right\"",
+                "drops.item" => PendingDrop,
                 _ when AddedItems.TryGetValue(key, out var rows) => rows,
                 _ when (string?)call["function"] == "skua.hasItem" => (bool)call["args"]![2]! ? HasTempItem : HasItem,
                 "player.state" => "combat",
@@ -929,6 +931,70 @@ public class HuntTests
 
         Assert.Equal(2, (int)Assert.Single(room.Game.Calls, c => (string?)c["op"] == "accept")["query"]!["itemId"]!);
         Assert.Equal(3, room.Game.Calls.Count);
+    }
+
+    [Theory]
+    [InlineData("""{"14":{"iQty":3}}""", true)]
+    [InlineData("""{"14":{"ItemID":null,"iQty":3}}""", true)]
+    [InlineData("""[{"ItemID":"14","iQty":3}]""", true)]
+    [InlineData("""{"14":{"sName":"Hide","iQty":3}}""", false)]
+    [InlineData("""[{"ItemID":14,"sName":"Hide","iQty":3}]""", false)]
+    public void Farming_by_name_picks_up_the_offered_id_once(string items, bool needsName)
+    {
+        var room = new Room
+        {
+            Attack = () => throw new InvalidOperationException(),
+            PendingDrop = new JsonObject { ["itemId"] = 14, ["name"] = " Hide ", ["quantity"] = 8 },
+        };
+        var drops = new List<(int Id, string Name, int Quantity)>();
+        room.Bot.Events.ItemDropped += (item, _, _) => drops.Add((item.ID, item.Name, item.Quantity));
+        room.Game.BeforeReply = (_, _) =>
+        {
+            room.Game.BeforeReply = null;
+            room.Deliver("""{"cmd":"monsterDrops","items":{"14":{"sName":"Hide","sType":"Resource"}}}""");
+            room.Deliver($$"""{"cmd":"dropItem","items":{{items}}}""");
+        };
+        room.OnCall = key =>
+        {
+            if (key != "drops.accept")
+                return;
+            room.HasItem = true;
+            room.Deliver("""{"cmd":"getDrop","ItemID":14,"bSuccess":1}""");
+        };
+
+        room.Bot.Hunt.ForItem("Bat", "hide", 3);
+
+        Assert.Equal([(14, "Hide", 3)], drops);
+        var calls = room.Game.Calls.Select(call => (string?)(call["function"] ?? call["op"]));
+        Assert.Equal(needsName ? ["skua.hasItem", "item", "accept", "skua.hasItem"] : ["skua.hasItem", "accept", "skua.hasItem"], calls);
+        Assert.All(room.Game.Calls.Where(call => (string?)call["domain"] == "drops"),
+            call => Assert.Equal(14, (int)call["query"]!["itemId"]!));
+    }
+
+    [Theory]
+    [InlineData("""{"14":{"iQtyNow":3}}""", false)]
+    [InlineData("""{"88":{"ItemID":"14","iQtyNow":3}}""", false)]
+    [InlineData("""[{"ItemID":14,"iQtyNow":"3"}]""", false)]
+    [InlineData("""[null,{"sName":"Missing ID"},{"ItemID":"14","iQty":1}]""", true)]
+    public void Awards_finish_the_goal_without_requesting_a_pickup(string items, bool recount)
+    {
+        var room = new Room
+        {
+            Attack = () => throw new InvalidOperationException(),
+            AddedItems = { ["skua.findAddedItem:14"] = """{"inventory":[{"ItemID":14,"sName":"Hide","iQty":3}]}""" },
+        };
+        room.Game.BeforeReply = (_, _) =>
+        {
+            room.Game.BeforeReply = null;
+            room.HasItem = true;
+            room.Deliver($$"""{"cmd":"addItems","items":{{items}}}""");
+        };
+
+        room.Bot.Kill.ForItem("Bat", "Hide", 3);
+
+        var calls = room.Game.Calls.Select(call => (string?)call["function"]);
+        Assert.Equal(recount ? ["skua.hasItem", "skua.findAddedItem", "skua.hasItem"] : ["skua.hasItem", "skua.findAddedItem"], calls);
+        Assert.Equal(14, (int)room.Game.Calls.ElementAt(1)["args"]![0]!);
     }
 
     [Fact]

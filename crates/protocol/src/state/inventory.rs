@@ -7,12 +7,16 @@ mod tests;
 use std::{
     collections::{HashMap, HashSet},
     sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
 };
 
 use serde_json::Value;
 
 use super::OrderedItem;
-use crate::{CharItemId, EquipmentSlot, ItemId, diagnostic::RowErrors, flex};
+use crate::{
+    CharItemId, EquipmentSlot, ItemId, diagnostic::RowErrors, flex,
+    packet::inventory::REPLY_TIMEOUT,
+};
 use Place::*;
 pub use stacks::{Pool, Stack, Stacks};
 
@@ -79,13 +83,32 @@ impl BankReceipt {
     }
 }
 
+const MAX_PICKUPS: usize = 64;
+
+#[derive(Debug)]
+struct Pickup {
+    deadline: Instant,
+    // A success closes the offer, but a retry can still have a reply due.
+    quantity: Option<i64>,
+    outstanding: usize,
+}
+
+impl Pickup {
+    fn pending(&self, now: Instant) -> bool {
+        self.quantity.is_some() && self.deadline > now
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Inventory {
     stacks: [Stacks; 5],
+    pickups: HashMap<ItemId, Pickup>,
     // Quest and monster definitions can be the only source of names on a sparse award.
     templates: HashMap<ItemId, Value>,
     loaded: bool,
     bank_loaded: bool,
+    // A bank removal can identify the character stack before we know its ItemID.
+    unresolved_bank: HashMap<CharItemId, Option<ItemId>>,
     snapshot: BankSnapshot,
     bank_changes: Option<BankChanges>,
     bag_slots: Option<i64>,
@@ -317,6 +340,7 @@ impl Inventory {
         }
         self.bank_count = Some(bank.iter().filter(|item| !item.flag("bCoins")).count() as i64);
         self.stacks[Bank as usize] = bank;
+        self.unresolved_bank = HashMap::new();
         self.bank_loaded = true;
     }
 
@@ -330,9 +354,9 @@ impl Inventory {
         // The socket can load one category at a time. Only the HTTP snapshot replaces the bank.
         let bank = &mut self.stacks[Bank as usize];
         let mut errors = RowErrors::new("loadBank");
-        for row in rows {
+        for (index, row) in rows.iter().enumerate() {
             let Some(id) = item_id(row) else {
-                errors.record("invalid ItemID", row);
+                errors.record(format_args!("invalid ItemID at items[{index}]"), row);
                 continue;
             };
             let pos = if let Some(pos) = bank.update_position(id, char_id(row)) {
@@ -516,14 +540,18 @@ impl Inventory {
         let banked = match (row.get("bBank"), prior) {
             (Some(_), _) => flag(row, "bBank"),
             (None, Some((place, _))) => place == Bank,
-            // A follow-up award can omit bBank before we have the actual stack.
-            (None, None) => self.bank_changes.as_ref().is_some_and(|changes| {
-                changes
-                    .pending
-                    .iter()
-                    .rev()
-                    .any(|receipt| receipt.matches(id, character))
-            }),
+            (None, None) => {
+                character
+                    .and_then(|key| self.unresolved_bank.get(&key))
+                    .is_some_and(|known| known.is_none_or(|item| item == id))
+                    || self.bank_changes.as_ref().is_some_and(|changes| {
+                        changes
+                            .pending
+                            .iter()
+                            .rev()
+                            .any(|receipt| receipt.matches(id, character))
+                    })
+            }
         };
         let place = if flag(row, "bTemp")
             || row.get("bTemp").is_none()
@@ -547,6 +575,9 @@ impl Inventory {
         let pos = stacks.update_position(id, character);
         let remaining = int(row, "iQtyNow");
         if place == Bank && !self.bank_loaded && pos.is_none() && remaining.is_none() {
+            if let Some(key) = character {
+                self.unresolved_bank.insert(key, Some(id));
+            }
             if let Some(changes) = &mut self.bank_changes {
                 let mut item =
                     base.unwrap_or_else(|| Stack::new(id, Value::Object(Default::default())));
@@ -613,11 +644,11 @@ impl Inventory {
     pub(super) fn receipt_item(&self, body: &Value) -> Option<ItemId> {
         item_id(body).or_else(|| {
             let key = char_id(body)?;
-            [Bag, House, Bank, Temp].into_iter().find_map(|place| {
-                self.stacks[place as usize]
-                    .by_char_id(key)
-                    .map(|item| item.id)
-            })
+            [Bag, House, Bank, Temp]
+                .into_iter()
+                .find_map(|place| self.stacks[place as usize].by_char_id(key))
+                .map(|item| item.id)
+                .or_else(|| self.unresolved_bank.get(&key).copied().flatten())
         })
     }
 
@@ -627,9 +658,20 @@ impl Inventory {
         }
         let character = char_id(body);
         let id = self.receipt_item(body);
+        let banked = flag(body, "bBank");
+        let remaining = int(body, "iQtyNow");
         let Some((mut place, mut pos)) = id.and_then(|id| self.locate_update(id, body)) else {
-            if !self.bank_loaded
-                && (flag(body, "bBank") || (character.is_some() && body.get("bBank").is_none()))
+            if self.bank_loaded {
+                return;
+            }
+            if let Some(key) = character {
+                if remaining.is_some_and(|qty| qty <= 0) {
+                    self.unresolved_bank.remove(&key);
+                } else if banked {
+                    self.unresolved_bank.insert(key, id);
+                }
+            }
+            if (banked || (character.is_some() && body.get("bBank").is_none()))
                 && (id.is_some() || character.is_some())
                 && let Some(changes) = &mut self.bank_changes
             {
@@ -637,25 +679,20 @@ impl Inventory {
                     id,
                     character,
                     delta: -int(body, "iQty").unwrap_or(1).max(0),
-                    remaining: int(body, "iQtyNow"),
+                    remaining,
                     award: None,
                 });
             }
             return;
         };
-        if flag(body, "bBank")
+        if banked
             && matches!(place, Bag | House)
             && self.stacks[place as usize].rows[&pos].pool != Pool::Class
         {
             pos = self.transfer(place, pos, Bank);
             place = Bank;
         }
-        self.consume(
-            place,
-            pos,
-            int(body, "iQty").unwrap_or(1),
-            int(body, "iQtyNow"),
-        );
+        self.consume(place, pos, int(body, "iQty").unwrap_or(1), remaining);
     }
 
     fn consume(&mut self, place: Place, pos: usize, count: i64, now: Option<i64>) {
@@ -769,18 +806,85 @@ impl Inventory {
         });
     }
 
+    /// Returns true when the caller should wait for a getDrop reply, including
+    /// when another caller already requested this item.
+    pub fn accept_drop<E>(
+        &mut self,
+        id: ItemId,
+        now: Instant,
+        send: impl FnOnce() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let Some(offer) = self.get(Drops).and_then(|drops| drops.by_id(id).next()) else {
+            return Ok(false);
+        };
+        let previous = self.pickups.get(&id);
+        if previous.is_some_and(|p| p.pending(now)) {
+            return Ok(true);
+        }
+        if self.has_space_for(offer.wire(), None, None) == Some(false) {
+            return Ok(false);
+        }
+        // Keep timed-out requests for late replies, but never evict a live pickup.
+        let mut evict = None;
+        if self.pickups.len() == MAX_PICKUPS && previous.is_none() {
+            let oldest = self
+                .pickups
+                .iter()
+                .filter(|(_, pickup)| !pickup.pending(now))
+                .min_by_key(|(_, pickup)| pickup.deadline);
+            let Some((&old, _)) = oldest else {
+                return Ok(false);
+            };
+            evict = Some(old);
+        }
+        let pickup = Pickup {
+            deadline: now + REPLY_TIMEOUT,
+            quantity: Some(offer.qty),
+            outstanding: previous.map_or(1, |p| p.outstanding.saturating_add(1)),
+        };
+        send()?;
+        if let Some(old) = evict {
+            self.pickups.remove(&old);
+        }
+        self.pickups.insert(id, pickup);
+        Ok(true)
+    }
+
     fn pick(&mut self, body: &Value) {
-        if !flag(body, "bSuccess") {
+        let Some(id) = item_id(body) else { return };
+        let success = flag(body, "bSuccess");
+        let mut requested = None;
+        if let Some(pickup) = self.pickups.get_mut(&id) {
+            if success {
+                requested = pickup.quantity.take();
+            }
+            // A failure can belong to an earlier attempt that timed out.
+            pickup.outstanding -= 1;
+            if pickup.outstanding == 0 {
+                self.pickups.remove(&id);
+            }
+        }
+        if !success {
             return;
         }
-        let Some(id) = item_id(body) else { return };
-        let offer = self.stacks[Drops as usize]
+        // The loader closes all offers for this ItemID. Later drops can have
+        // enlarged the stack since the request, so use its sent quantity as fallback.
+        let mut offer = self.stacks[Drops as usize]
             .position(id, None)
             .map(|pos| self.take(Drops, pos));
+        if let Some(quantity) = requested {
+            offer = offer.or_else(|| self.template(id));
+            if let Some(item) = &mut offer {
+                item.set_qty(quantity);
+            }
+        }
         self.add(id, body, offer);
     }
 
-    pub fn reject_drop(&mut self, id: ItemId) -> bool {
+    pub fn reject_drop(&mut self, id: ItemId, now: Instant) -> bool {
+        if self.pickups.get(&id).is_some_and(|p| p.pending(now)) {
+            return false;
+        }
         let Some(pos) = self.stacks[Drops as usize].position(id, None) else {
             return false;
         };

@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using CommunityToolkit.Mvvm.Messaging;
 using Mira.Skua.Protocol;
 using Newtonsoft.Json;
@@ -140,12 +141,12 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
                 Messenger.Send(new ItemBoughtMessage(charItemId));
                 Raise(nameof(ItemBought), charItemId);
                 break;
-            case "dropItem" when data["items"] is JObject items:
-                foreach (var item in items.Properties())
-                    if (ReadDrop(item.Value) is { ID: > 0 } drop)
+            case "dropItem" when data["items"] is { } items:
+                foreach (var (id, row) in ItemRows(items))
+                    if (ReadDrop(id, row) is { } drop)
                         Dropped(drop, false, 0);
                 break;
-            case "addItems" when data["items"] is JObject added:
+            case "addItems" when data["items"] is { } added:
                 Added(added);
                 break;
             case "getDrop" when Flag(data["bBank"]) is bool bank
@@ -197,44 +198,98 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
             Raise(nameof(PlayerAFK));
     }
 
-    private static InventoryItem? ReadDrop(JToken row)
+    private static IEnumerable<(int Id, JObject Row)> ItemRows(JToken items)
     {
+        foreach (var entry in items)
+        {
+            var property = entry as JProperty;
+            if ((property?.Value ?? entry) is not JObject row)
+                continue;
+            var value = row["ItemID"];
+            if (value is { Type: JTokenType.Integer or JTokenType.String }
+                && int.TryParse(value.ToString(), out var id) && id > 0)
+            {
+                yield return (id, row);
+                continue;
+            }
+            if (!int.TryParse(property?.Name, out id) || id <= 0)
+                continue;
+            if (value is not null)
+            {
+                // An invalid ItemID would fail deserialization. Keep the original packet intact for scripts.
+                row = (JObject)row.DeepClone();
+                row["ItemID"] = id;
+            }
+            yield return (id, row);
+        }
+    }
+
+    private InventoryItem? ReadDrop(int id, JObject row)
+    {
+        InventoryItem drop;
         try
         {
-            return row.ToObject<InventoryItem>();
+            drop = row.ToObject<InventoryItem>()!;
         }
         catch (Exception error) when (error is JsonException or InvalidCastException)
         {
             Faults.Failed("dropItem", error);
             return null;
         }
+        drop.ID = id;
+        if (!string.IsNullOrEmpty(drop.Name))
+            return drop;
+
+        try
+        {
+            // The pending stack knows the item definition, but its quantity can span several offers.
+            var pending = game.Send(Request.DropsItem(ItemQuery.ItemId(id))) as JsonObject;
+            if (pending?["itemId"] is JsonValue key && key.TryGetValue<int>(out var itemId) && itemId == id
+                && pending["name"] is JsonValue label && label.TryGetValue<string>(out var name))
+                drop.Name = name.Trim();
+        }
+        catch (MiraException)
+        {
+            // The offer may have expired before the lookup.
+        }
+        return drop;
     }
 
     private sealed record AddedItems(List<InventoryItem>? Inventory, List<ItemBase>? Temporary, List<InventoryItem>? Bank);
 
-    private (ItemBase? Held, InventoryItem? Bank) FindAddedItem(int id)
+    private (ItemBase? Held, InventoryItem? Bank) FindAddedItem(int id, JObject row)
     {
-        var script = bot();
-        try
+        var charItemId = 0;
+        if (row["CharItemID"] is { Type: not JTokenType.Null } key && !int.TryParse(key.ToString(), out charItemId))
+            return default;
+        bool Matches(InventoryItem item) => item.ID == id && (charItemId <= 0 || item.CharItemID == charItemId);
+
+        // The same ItemID can have independent stacks in the bag and bank.
+        if (Flag(row["bBank"]) != true)
         {
-            var json = game.Send<string>(Request.CallbackFindAddedItem(id));
-            var rows = json is null ? null : JsonConvert.DeserializeObject<AddedItems>(json);
-            var held = (ItemBase?)rows?.Inventory?.Find(item => item.ID == id) ?? rows?.Temporary?.Find(item => item.ID == id);
-            if (held is not null)
-                return (held, null);
-            if (rows?.Bank is { } bank)
-                return (null, bank.Find(item => item.ID == id));
-        }
-        catch (Exception error) when (error is MiraException or JsonException or InvalidCastException)
-        {
-            // A malformed stack can hide a match in a later container.
+            try
+            {
+                var json = game.Send<string>(Request.CallbackFindAddedItem(id));
+                var rows = json is null ? null : JsonConvert.DeserializeObject<AddedItems>(json);
+                if (rows?.Inventory?.Find(Matches) is { } held)
+                    return (held, null);
+                if (charItemId <= 0 && rows?.Temporary?.Find(item => item.ID == id) is { } temporary)
+                    return (temporary, null);
+                if (rows?.Bank is { } bank)
+                    return (null, bank.Find(Matches));
+            }
+            catch (Exception error) when (error is MiraException or JsonException or InvalidCastException)
+            {
+                // A malformed stack can hide a match in a later container.
+            }
+
+            if (charItemId <= 0 && bot().TempInv.GetItem(id) is { } item)
+                return (item, null);
         }
 
-        if (script.TempInv.GetItem(id) is { } item)
-            return (item, null);
         try
         {
-            return (null, script.Bank.GetItem(id));
+            return (null, Members.ItemList.WithId<InventoryItem>(game, GamePath.Bank, id).Find(Matches));
         }
         catch (InvalidCastException)
         {
@@ -242,17 +297,17 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
         }
     }
 
-    private void Added(JObject items)
+    private void Added(JToken items)
     {
         var unresolved = false;
-        foreach (var item in items.Properties())
+        foreach (var (id, row) in ItemRows(items))
         {
-            if (!int.TryParse(item.Name, out var id))
-                continue;
-            var (held, banked) = FindAddedItem(id);
+            var (held, banked) = FindAddedItem(id, row);
             if (held is not null)
             {
-                if (item.Value is JObject row && row["iQtyNow"] is { Type: JTokenType.Integer or JTokenType.String } quantity
+                if (string.IsNullOrEmpty(held.Name) && row["sName"] is { Type: JTokenType.String } name)
+                    held.Name = name.ToString().Trim();
+                if (row["iQtyNow"] is { Type: JTokenType.Integer or JTokenType.String } quantity
                     && int.TryParse(quantity.ToString(), out var count) && count >= 0)
                     Dropped(held, true, count);
                 else

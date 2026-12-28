@@ -174,6 +174,56 @@ public class EventsTests
     }
 
     [Fact]
+    public void An_expired_offer_keeps_its_id_without_reusing_a_drop_name_from_the_previous_map()
+    {
+        var game = new Offline((_, _) => throw new MiraException("Offer expired"));
+        var bot = game.Bot();
+        bot.EventSource.Extension(JObject.Parse("""{"params":{"type":"json","dataObj":{"cmd":"monsterDrops","items":{"14":{"sName":"Hide"}}}}}"""));
+        bot.EventSource.Extension(JObject.Parse("""{"params":{"type":"json","dataObj":{"cmd":"moveToArea","strMapName":"farm"}}}"""));
+        var order = new List<string>();
+        bot.EventSource.Loot += (item, _, _) => order.Add($"loot {item.ID}");
+        bot.Events.ItemDropped += (item, _, _) => order.Add($"{item.ID}={item.Name}");
+        bot.Events.ExtensionPacketReceived += _ => order.Add("packet");
+        var packet = JObject.Parse("""
+            {"params":{"type":"json","dataObj":{"cmd":"dropItem","items":{
+                "14":{"ItemID":null,"iQty":3},"ignored":{},"0":{"sName":"Invalid"},"7":{"ItemID":"19","sName":"Ore"}
+            }}}}
+            """);
+        var original = packet.DeepClone();
+
+        bot.EventSource.Extension(packet);
+
+        Assert.Equal(["loot 14", "14=", "loot 19", "19=Ore", "packet"], order);
+        Assert.True(JToken.DeepEquals(original, packet));
+        Assert.Equal(14, (int)Assert.Single(game.Calls)["query"]!["itemId"]!);
+    }
+
+    [Fact]
+    public void Stopping_during_a_sparse_drop_lookup_unwinds_before_notifying_listeners()
+    {
+        var game = new Offline();
+        var bot = game.Bot();
+        game.BeforeReply = (key, token) =>
+        {
+            if (key == "drops.item")
+            {
+                bot.Stop();
+                token.ThrowIfCancellationRequested();
+            }
+        };
+        var delivered = new List<string>();
+        bot.EventSource.Loot += (_, _, _) => delivered.Add("loot");
+        bot.Events.ItemDropped += (_, _, _) => delivered.Add("drop");
+        bot.Events.ExtensionPacketReceived += _ => delivered.Add("packet");
+        var packet = JObject.Parse("""{"params":{"type":"json","dataObj":{"cmd":"dropItem","items":{"14":{"iQty":3},"19":{"sName":"Ore"}}}}}""");
+
+        Assert.ThrowsAny<OperationCanceledException>(() => bot.EventSource.Extension(packet));
+
+        Assert.Empty(delivered);
+        Assert.Equal(14, (int)Assert.Single(game.Calls)["query"]!["itemId"]!);
+    }
+
+    [Fact]
     public void Additions_read_each_id_once_after_the_previous_callback()
     {
         var received = new List<(ItemBase Item, int Count)>();
@@ -192,16 +242,97 @@ public class EventsTests
 
         bot.EventSource.Extension(JObject.Parse("""
             {"params":{"type":"json","dataObj":{"cmd":"addItems","items":{
-                "1":{"iQtyNow":9},"2":{"iQtyNow":"2"},"3":{},"4":{},"ignored":{}
+                "1":{"iQtyNow":9,"sName":" Gem "},"2":{"iQtyNow":"2"},"3":{},"4":{},"ignored":{}
             }}}}
             """));
 
         Assert.Equal([(1, 9), (2, 2), (3, 4)], received.Select(row => (row.Item.ID, row.Count)));
+        Assert.Equal("Gem", received[0].Item.Name);
         Assert.Equal(7, Assert.IsType<InventoryItem>(received[0].Item).CharItemID);
         Assert.IsType<ItemBase>(received[1].Item);
         Assert.IsType<InventoryItem>(received[2].Item);
         Assert.Equal(1, invalidations);
         Assert.Equal([1, 2, 3, 4], game.Calls.Select(call => (int)call["args"]![0]!));
+    }
+
+    [Fact]
+    public void A_banked_award_cannot_finish_farming_the_same_item_in_the_bag()
+    {
+        var bankAward = false;
+        var bagAward = false;
+        var game = new Offline((key, _) => key switch
+        {
+            "skua.hasItem:Gem" => false,
+            "skua.findAddedItem:7" => bagAward
+                ? """{"inventory":[{"ItemID":7,"CharItemID":51,"sName":"Gem","iQty":2},{"ItemID":7,"CharItemID":54,"sName":"Gem","iQty":4}]}"""
+                : """{"inventory":[{"ItemID":7,"CharItemID":51,"sName":"Gem","iQty":2}]}""",
+            "skua.findItemsById:world.bankinfo.items" => """
+                [{"ItemID":7,"CharItemID":52,"sName":"Gem","iQty":8},{"ItemID":7,"CharItemID":53,"sName":"Gem","iQty":12}]
+                """,
+            "skua.getMonsters:" when !bagAward => "[]",
+            _ => throw new InvalidOperationException(key),
+        });
+        var bot = game.Bot();
+        var banked = new List<(ItemBase Item, int Count)>();
+        var held = new List<(ItemBase Item, int Count)>();
+        bot.Events.ItemAddedToBank += (item, count) => banked.Add((item, count));
+        bot.Events.ItemDropped += (item, _, count) => held.Add((item, count));
+        game.BeforeReply = (key, _) =>
+        {
+            if (key == "skua.hasItem:Gem" && !bankAward)
+            {
+                bankAward = true;
+                bot.EventSource.Extension(JObject.Parse("""{"params":{"type":"json","dataObj":{"cmd":"addItems","items":{"7":{"bBank":"1","CharItemID":"53","iQtyNow":12}}}}}"""));
+            }
+            if (key == "skua.getMonsters:")
+            {
+                bagAward = true;
+                bot.EventSource.Extension(JObject.Parse("""{"params":{"type":"json","dataObj":{"cmd":"addItems","items":{"7":{"CharItemID":54,"iQtyNow":4}}}}}"""));
+            }
+        };
+
+        bot.Hunt.ForItem("Bat", "Gem", 4);
+
+        var award = Assert.Single(banked);
+        Assert.Equal(53, Assert.IsType<InventoryItem>(award.Item).CharItemID);
+        Assert.Equal(12, award.Count);
+        var collected = Assert.Single(held);
+        Assert.Equal(54, Assert.IsType<InventoryItem>(collected.Item).CharItemID);
+        Assert.Equal(4, collected.Count);
+        Assert.Equal(["skua.hasItem", "skua.findItemsById", "skua.getMonsters", "skua.findAddedItem"],
+            game.Calls.Select(call => (string?)call["function"]));
+        Assert.Equal("""["world.bankinfo.items",7]""", game.Calls.ElementAt(1)["args"]!.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("""[{"ItemID":7,"CharItemID":52,"sName":"Gem","iQty":8}]""")]
+    public void Unresolved_bank_awards_never_report_a_count_for_a_different_stack(string bank)
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?>
+        {
+            ["skua.findAddedItem:7"] = """{"inventory":[{"ItemID":7,"CharItemID":51,"sName":"Gem","iQty":2}]}""",
+            ["skua.findItemsById:world.bankinfo.items"] = bank,
+        });
+        var bot = game.Bot();
+        var counts = new List<int>();
+        var invalidations = 0;
+        bot.EventSource.Loot += (_, _, count) => counts.Add(count);
+        bot.Events.ItemAddedToBank += (_, count) => counts.Add(count);
+        bot.EventSource.UnresolvedAdditions += () => invalidations++;
+
+        bot.EventSource.Extension(JObject.Parse("""
+            {"params":{"type":"json","dataObj":{"cmd":"addItems","items":[
+                {"ItemID":7,"bBank":true,"CharItemID":53,"iQtyNow":12},
+                {"ItemID":7,"CharItemID":53,"iQtyNow":13},
+                {"ItemID":7,"CharItemID":"invalid","iQtyNow":14}
+            ]}}}
+            """));
+
+        Assert.Empty(counts);
+        Assert.Equal(1, invalidations);
+        Assert.Equal(["skua.findItemsById", "skua.findAddedItem", "skua.findItemsById"],
+            game.Calls.Select(call => (string?)call["function"]));
     }
 
     [Fact]

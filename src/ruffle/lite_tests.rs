@@ -232,6 +232,43 @@ async fn lite_signs_in_and_runs_the_farm_example_without_a_viewport_or_frames() 
 }
 
 #[tokio::test]
+async fn lite_bank_withdraw_batch_continues_after_a_failed_fetch() {
+    let fixture = tempfile::tempdir().unwrap();
+    let entry = fixture.path().join("bank.ts");
+    std::fs::write(
+        &entry,
+        r#"import { Bank } from "mira";
+export default function* () {
+  console.log(JSON.stringify(yield* Bank.withdrawBatch(["Gem", "Ore"])));
+}"#,
+    )
+    .unwrap();
+    let check = with_lite(
+        async |runtime| assert_eq!(run_script(runtime, &entry).await, ["[false,true]"]),
+        async |server, socket| {
+            server
+                .reply("char/bank", "503 Service Unavailable", Value::Null)
+                .await;
+            let rows = json!([
+                {"ItemID":50,"CharItemID":57,"sName":"Gem","iQty":1,"bBank":1},
+                {"ItemID":51,"CharItemID":56,"sName":"Ore","iQty":1,"bBank":1}
+            ]);
+            server.reply("char/bank", "200 OK", rows).await;
+            assert_eq!(
+                socket.read().await,
+                encode::bank_to_inv(AreaId(42), ItemId(51), mira_protocol::CharItemId(56))
+            );
+            socket
+                .send(json!({"cmd":"bankToInv","ItemID":51,"CharItemID":56,"bSuccess":1}))
+                .await;
+        },
+    );
+    tokio::time::timeout(Duration::from_secs(15), check)
+        .await
+        .expect("Lite stalled");
+}
+
+#[tokio::test]
 #[ignore = "needs scripts/build-skua and MIRA_SKUA_TEST_HOME with a Scripts checkout"]
 async fn lite_runs_corebots_through_the_bundled_skua_worker() {
     if !crate::test_support::in_own_process() {
@@ -256,7 +293,10 @@ async fn lite_runs_corebots_through_the_bundled_skua_worker() {
         .expect("Skua stalled");
 }
 
-async fn exercise(skua: Option<&std::path::Path>) {
+async fn with_lite(
+    script: impl AsyncFnOnce(&Runtime),
+    respond: impl AsyncFnOnce(&Server, &mut Socket),
+) {
     let server = Server(TcpListener::bind("127.0.0.1:0").await.unwrap());
     let network = net::PlayerNetwork::offline(server.0.local_addr().unwrap());
     let (exit, exited) = oneshot::channel();
@@ -314,6 +354,22 @@ async fn exercise(skua: Option<&std::path::Path>) {
             }
         }
         assert!(loaded);
+        script(&runtime).await;
+    };
+    let game = async {
+        let mut socket = server.join().await;
+        respond(&server, &mut socket).await;
+        socket
+    };
+    let ((), _connection) = tokio::join!(tab, game);
+    runtime.stop();
+    worker.join().await;
+    exited.await.unwrap().unwrap();
+    drop((extras, profiles));
+}
+
+async fn exercise(skua: Option<&std::path::Path>) {
+    let tab = async |runtime: &Runtime| {
         let (reply, choices) = async_channel::bounded(1);
         runtime.command(Command::JumpChoices {
             here: Location {
@@ -330,11 +386,11 @@ async fn exercise(skua: Option<&std::path::Path>) {
         assert_eq!(choices.cells.unwrap(), ["Enter", "Vault"]);
         assert_eq!(choices.pads, ["Spawn"]);
         let farm = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/farm.ts");
-        let logs = run_script(&runtime, &farm).await;
+        let logs = run_script(runtime, &farm).await;
         assert_eq!(logs, ["holding 5 Bone Dust"]);
         if let Some(home) = skua {
             let entry = home.join("Scripts/Dailies/FreeDailyBoost[Mem].cs");
-            let daily = run_script(&runtime, &entry).await;
+            let daily = run_script(runtime, &entry).await;
             assert!(
                 daily.iter().any(|line| line.contains("Bot Configured")),
                 "{daily:?}"
@@ -362,7 +418,7 @@ public class CheckInventory {
 }"#,
             )
             .unwrap();
-            run_script(&runtime, &check).await;
+            run_script(runtime, &check).await;
 
             let unknown = fixture.path().join("Unsupported.cs");
             std::fs::write(
@@ -375,7 +431,7 @@ public class Unsupported {
 }"#,
             )
             .unwrap();
-            let (result, logs) = execute(&runtime, &unknown).await;
+            let (result, logs) = execute(runtime, &unknown).await;
             assert!(
                 matches!(&result, Outcome::Failed { message, .. }
                 if message.contains("world.unknownGameplayField") && message.contains("regular Mira")),
@@ -383,8 +439,7 @@ public class Unsupported {
             );
         }
     };
-    let game = async {
-        let mut socket = server.join().await;
+    let game = async |server: &Server, socket: &mut Socket| {
         server.reply("char/bank", "200 OK", json!([
             {"ItemID":51,"CharItemID":56,"sName":"Silver Ore","sType":"Resource","iQty":1,"iStk":50,"bBank":1}
         ])).await;
@@ -427,11 +482,6 @@ public class Unsupported {
                 }
             }
         }
-        socket
     };
-    let ((), _connection) = tokio::join!(tab, game);
-    runtime.stop();
-    worker.join().await;
-    exited.await.unwrap().unwrap();
-    drop((extras, profiles));
+    with_lite(tab, game).await;
 }

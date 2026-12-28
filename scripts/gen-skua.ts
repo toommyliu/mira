@@ -42,7 +42,7 @@ const native = new Map([
   ["inventory", ["equip", "use"]],
   ["bank", ["load", "open", "deposit", "withdraw", "swap"]],
   ["quests", ["loadBatch", "accept", "inProgress", "available", "canComplete", "complete"]],
-  ["drops", ["items", "contains", "accept", "reject"]],
+  ["drops", ["items", "item", "contains", "accept", "reject"]],
   ["shops", ["load", "loadHairShop", "isOpen", "buy", "sell"]],
   ["packets", ["sendToServer"]],
   ["feeds", ["next"]],

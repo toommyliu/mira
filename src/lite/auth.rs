@@ -13,14 +13,27 @@ fn api(net: &Net, path: &str, key: &str) -> RequestBuilder {
     net.game_post(path).query(&[(key, format!("0.{nanos:09}"))])
 }
 
-async fn response(request: RequestBuilder, limit: usize) -> Result<Vec<u8>, BridgeError> {
-    let failed = |_| BridgeError::Native("Couldn’t reach the game service.".into());
+async fn response(
+    request: RequestBuilder,
+    limit: usize,
+    unavailable: fn(String) -> BridgeError,
+) -> Result<Vec<u8>, BridgeError> {
+    let failed = |error: reqwest::Error| {
+        let message = "Couldn’t reach the game service.".into();
+        if error.is_connect() || error.is_timeout() {
+            unavailable(message)
+        } else {
+            BridgeError::Native(message)
+        }
+    };
     let mut reply = request.send().await.map_err(failed)?;
     if !reply.status().is_success() {
-        return Err(BridgeError::Native(format!(
-            "Game service returned HTTP {}.",
-            reply.status().as_u16()
-        )));
+        let status = reply.status().as_u16();
+        let message = format!("Game service returned HTTP {status}.");
+        return Err(match status {
+            408 | 429 | 500 | 502..=504 => unavailable(message),
+            _ => BridgeError::Native(message),
+        });
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = reply.chunk().await.map_err(failed)? {
@@ -43,7 +56,7 @@ pub(super) fn login(
         ("option", "1"),
     ]);
     async move {
-        let bytes = response(request, 1024 * 1024).await?;
+        let bytes = response(request, 1024 * 1024, BridgeError::Native).await?;
         parse(username, password, &bytes)
     }
 }
@@ -58,7 +71,12 @@ pub(super) fn bank(
         .header("token", account.token())
         .form(&[("layout", r#"{"cat":"all"}"#)]);
     async move {
-        let bytes = response(request, mira_protocol::wire::MAX_MESSAGE_BYTES).await?;
+        let bytes = response(
+            request,
+            mira_protocol::wire::MAX_MESSAGE_BYTES,
+            BridgeError::BankUnavailable,
+        )
+        .await?;
         serde_json::from_slice(&bytes).map_err(|error| {
             tracing::debug!(
                 line = error.line(),

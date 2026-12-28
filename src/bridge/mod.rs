@@ -80,6 +80,8 @@ pub(crate) enum BridgeError {
     Unsupported(String),
     #[error("{0}")]
     Native(String),
+    #[error("{0}")]
+    BankUnavailable(String),
     #[error("the player has stopped")]
     Stopped,
     #[error(transparent)]

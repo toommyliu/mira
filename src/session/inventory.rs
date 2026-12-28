@@ -12,6 +12,7 @@ use mira_protocol::{
     },
     wire::encode,
 };
+use tokio::time::Instant;
 
 use crate::bridge::{BridgeError, Value, packets::wire, rows::object};
 use rows::number;
@@ -261,9 +262,9 @@ pub(super) fn action(
             let id = Selector::parse(arg)?
                 .find(inventory.get(Drops)?)
                 .map(|item| item.id);
-            return Some(Ok(Value::Bool(
-                id.is_some_and(|id| inventory.reject_drop(id)),
-            )));
+            return Some(Ok(Value::Bool(id.is_some_and(|id| {
+                inventory.reject_drop(id, Instant::now().into_std())
+            }))));
         }
         ("skua.rejectExcept", [Value::String(keep)]) => {
             inventory.get(Drops)?;
@@ -271,13 +272,17 @@ pub(super) fn action(
             return Some(Ok(Value::String("true".into())));
         }
         ("drops.accept", [arg]) => {
-            let Some(drop) = Selector::parse(arg)?.find(inventory.get(Drops)?) else {
+            let Some(id) = Selector::parse(arg)?
+                .find(inventory.get(Drops)?)
+                .map(|drop| drop.id)
+            else {
                 return Some(Ok(number(0)));
             };
-            if inventory.has_space_for(drop.wire(), None, None) == Some(false) {
-                return Some(Ok(number(0)));
-            }
-            return Some(send(encode::get_drop(area, drop.id)).map(|()| number(drop.id.0)));
+            // Each caller already subscribed to getDrop, so they can share one reply.
+            let requested = inventory.accept_drop(id, Instant::now().into_std(), || {
+                send(encode::get_drop(area, id))
+            });
+            return Some(requested.map(|waiting| number(if waiting { id.0 } else { 0 })));
         }
         ("bank.deposit", [arg]) | ("bank.swap", [arg, _]) => {
             let pick = Selector::parse(arg)?;
@@ -413,7 +418,7 @@ pub(super) fn observe_local(
             if let Some(id) = Selector::parse(arg)
                 .and_then(|selector| Some(selector.find(inventory.get(Drops)?)?.id))
             {
-                inventory.reject_drop(id);
+                inventory.reject_drop(id, Instant::now().into_std());
             }
         }
         ("skua.rejectExcept", [Value::String(keep)], Value::String(result)) if result == "true" => {
@@ -443,7 +448,8 @@ fn reject_except(inventory: &mut Inventory, keep: &str) {
         })
         .map(|item| item.id)
         .collect();
+    let now = Instant::now().into_std();
     for id in rejected {
-        inventory.reject_drop(id);
+        inventory.reject_drop(id, now);
     }
 }

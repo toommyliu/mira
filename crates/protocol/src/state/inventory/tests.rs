@@ -185,7 +185,7 @@ fn sparse_reawards_reuse_item_details_without_reviving_equipment_or_character_id
     );
     let drop = state.get(Drops).unwrap().by_name("blade").next().unwrap();
     assert!(drop.char_id.is_none() && !drop.flag("bEquip") && drop.number("EnhID").is_none());
-    assert!(state.reject_drop(ItemId(50)));
+    assert!(state.reject_drop(ItemId(50), Instant::now()));
     replay(
         &mut state,
         &[
@@ -329,6 +329,97 @@ fn capacity_accounts_for_numeric_items_and_merge_costs_in_the_incoming_pool() {
 }
 
 #[test]
+fn sparse_awards_keep_their_bank_location_across_load_attempts() {
+    let mut game = crate::state::GameState::default();
+    let now = std::time::Instant::now();
+    game.apply("loadInventoryBig", &json!({"items":[],"bankCount":1}), now);
+    game.apply(
+        "addItems",
+        &json!({"items":{"5":{"CharItemID":"15","bBank":"1","iQty":3}}}),
+        now,
+    );
+    let first = game.inventory.begin_bank_load();
+    let award = json!({"items":{"5":{"CharItemID":15,"iQty":1}}});
+    game.apply("addItems", &award, now);
+    assert_eq!(game.inventory.held_quantity(5), -1);
+    game.inventory.cancel_bank_load(first);
+
+    let retry = game.inventory.begin_bank_load();
+    game.apply("addItems", &award, now);
+    game.apply(
+        "buyItem",
+        &json!({"bitSuccess":1,"CharItemID":15,"iQty":2}),
+        now,
+    );
+    game.apply(
+        "addItems",
+        &json!({"items":{"5":{"CharItemID":16,"iQty":2}}}),
+        now,
+    );
+    game.inventory.finish_bank_load(
+        retry,
+        &[json!({"ItemID":5,"CharItemID":15,"sName":"Dust","iQty":9})],
+    );
+    let bag = game.inventory.get(Bag).unwrap();
+    assert!(bag.by_char_id(CharItemId(15)).is_none());
+    assert_eq!(bag.by_char_id(CharItemId(16)).unwrap().qty, 2);
+    let bank = game.inventory.get(Bank).unwrap();
+    assert_eq!(bank.by_char_id(CharItemId(15)).unwrap().qty, 12);
+    assert_eq!(game.inventory.bank_count(), Some(1));
+}
+
+#[test]
+fn a_bank_removal_identifies_the_stack_across_cancelled_loads() {
+    let mut game = crate::state::GameState::default();
+    let now = std::time::Instant::now();
+    game.apply("loadInventoryBig", &json!({"items":[],"bankCount":1}), now);
+    let first = game.inventory.begin_bank_load();
+    game.apply(
+        "removeItem",
+        &json!({"bBank":1,"CharItemID":71,"iQtyNow":3}),
+        now,
+    );
+    game.inventory.cancel_bank_load(first);
+    game.apply(
+        "addItems",
+        &json!({"items":{"13":{"CharItemID":"71","iQty":1}}}),
+        now,
+    );
+    assert_eq!(game.inventory.held_quantity(13), -1);
+
+    let retry = game.inventory.begin_bank_load();
+    game.apply(
+        "buyItem",
+        &json!({"bitSuccess":1,"CharItemID":71,"iQty":2}),
+        now,
+    );
+    game.inventory.finish_bank_load(
+        retry,
+        &[json!({"ItemID":13,"CharItemID":71,"sName":"Ore","iQty":9})],
+    );
+    let bank = game.inventory.get(Bank).unwrap();
+    assert_eq!(bank.by_char_id(CharItemId(71)).unwrap().qty, 11);
+    assert_eq!(game.inventory.held_quantity(13), -1);
+    assert_eq!(game.inventory.bank_count(), Some(1));
+}
+
+#[test]
+fn a_complete_snapshot_supersedes_bank_ownership_from_a_removal() {
+    let mut state = loaded();
+    let award = json!({"items":{"13":{"CharItemID":71,"iQty":1}}});
+    state.apply(
+        "removeItem",
+        &json!({"bBank":1,"CharItemID":71,"iQtyNow":3}),
+    );
+    state.apply("addItems", &award);
+    assert_eq!(state.held_quantity(13), -1);
+    state.load_bank(&[]);
+    state.apply("addItems", &award);
+    assert_eq!(state.held_quantity(13), 1);
+    assert!(state.get(Bank).unwrap().is_empty());
+}
+
+#[test]
 fn first_bank_snapshot_supplies_the_baseline_for_receipts_in_flight() {
     let mut state = loaded();
     // This award predates the request, so the snapshot already includes it.
@@ -436,6 +527,29 @@ fn bank_snapshots_preserve_transfers_acknowledged_while_loading() {
 }
 
 #[test]
+fn deposit_replies_agree_with_the_moved_stack() {
+    let outcomes = [
+        json!({"cmd":"bankFromInv","ItemID":7,"CharItemID":52,"bSuccess":"True"}),
+        json!({"cmd":"bankFromInv","ItemID":7,"CharItemID":52,"bSuccess":2}),
+        json!({"cmd":"bankFromInv","ItemID":7,"CharItemID":52}),
+    ]
+    .map(|body| {
+        let mut state = loaded();
+        state.load_bank(&[]);
+        state.apply("bankFromInv", &body);
+        let reply: crate::packet::inventory::BankFromInvPacket =
+            serde_json::from_value(body).unwrap();
+        let moved = state
+            .get(Bank)
+            .unwrap()
+            .by_char_id(CharItemId(52))
+            .is_some();
+        (reply.success, moved)
+    });
+    assert_eq!(outcomes, [(true, true), (false, false), (false, false)]);
+}
+
+#[test]
 fn bank_moves_take_only_the_addressed_stack_and_charge_only_gold_slots() {
     let mut state = loaded();
     state.load_bank(&[
@@ -515,8 +629,8 @@ fn drops_merge_until_accepted_or_rejected_and_use_receipt_quantities() {
     let drops = state.get(Drops).unwrap();
     assert_eq!(drops.by_name("hood").next().unwrap().qty, 3);
     assert_eq!(drops.by_name("gem").next().unwrap().qty, 2);
-    assert!(state.reject_drop(ItemId(7)));
-    assert!(!state.reject_drop(ItemId(7)));
+    assert!(state.reject_drop(ItemId(7), Instant::now()));
+    assert!(!state.reject_drop(ItemId(7), Instant::now()));
     assert_eq!(state.held_quantity(7), 2);
     replay(
         &mut state,
@@ -532,6 +646,110 @@ fn drops_merge_until_accepted_or_rejected_and_use_receipt_quantities() {
         ("Hood", 2, Some(7))
     );
     assert_eq!(hood.wire()["iQty"], 2);
+}
+
+fn send_pickup(state: &mut Inventory, id: ItemId, now: Instant) {
+    let mut sent = false;
+    let result = state.accept_drop(id, now, || {
+        sent = true;
+        Ok::<_, ()>(())
+    });
+    assert_eq!((result, sent), (Ok(true), true));
+}
+
+#[test]
+fn a_pickup_closes_all_matching_offers_and_prefers_receipt_quantities() {
+    for (receipt, expected) in [
+        (json!({"ItemID":18,"bSuccess":1,"CharItemID":123}), 3),
+        (
+            json!({"ItemID":18,"bSuccess":1,"CharItemID":123,"iQty":"5"}),
+            5,
+        ),
+        (
+            json!({"ItemID":18,"bSuccess":1,"CharItemID":123,"iQty":5,"iQtyNow":"4"}),
+            4,
+        ),
+    ] {
+        let mut state = loaded();
+        let now = Instant::now();
+        state.apply(
+            "dropItem",
+            &json!({"items":{"18":{"sName":"Hood","iQty":3}}}),
+        );
+        send_pickup(&mut state, ItemId(18), now);
+        replay(
+            &mut state,
+            &[
+                json!({"cmd":"dropItem","items":{"18":{"iQty":2},"7":{"iQty":1}}}),
+                json!({"cmd":"getDrop","ItemID":7,"bSuccess":false}),
+            ],
+        );
+        assert!(!state.reject_drop(ItemId(18), now));
+        state.apply("getDrop", &receipt);
+        assert_eq!(state.held_quantity(18), expected);
+        let drops = state.get(Drops).unwrap();
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops.by_id(ItemId(7)).next().unwrap().qty, 1);
+    }
+}
+
+#[test]
+fn a_drop_rejected_after_timeout_still_supplies_a_late_receipt() {
+    let mut state = loaded();
+    let now = Instant::now();
+    state.apply(
+        "dropItem",
+        &json!({"items":{"18":{"sName":"Hood","iQty":3}}}),
+    );
+    send_pickup(&mut state, ItemId(18), now);
+    assert!(state.reject_drop(ItemId(18), now + REPLY_TIMEOUT));
+    assert!(state.get(Drops).unwrap().is_empty());
+    state.apply(
+        "getDrop",
+        &json!({"ItemID":18,"CharItemID":123,"bSuccess":1}),
+    );
+    let hood = state.get(Bag).unwrap().by_name("hood").next().unwrap();
+    assert_eq!(hood.qty, 3);
+}
+
+#[test]
+fn a_late_pickup_after_a_retry_cannot_unlock_the_next_offer() {
+    let now = Instant::now();
+    let retry = now + REPLY_TIMEOUT;
+    let mut state = loaded();
+    let offer = json!({"items":{"18":{"sName":"Hood","iQty":3}}});
+    let success = json!({"ItemID":18,"CharItemID":123,"bSuccess":1});
+    let failure = json!({"ItemID":18,"bSuccess":0});
+    state.apply("dropItem", &offer);
+    send_pickup(&mut state, ItemId(18), now);
+    send_pickup(&mut state, ItemId(18), retry);
+    state.apply("getDrop", &success);
+    state.apply("dropItem", &offer);
+    send_pickup(&mut state, ItemId(18), retry);
+    state.apply("getDrop", &failure);
+    assert!(!state.reject_drop(ItemId(18), retry));
+    state.apply("getDrop", &success);
+    assert_eq!(state.held_quantity(18), 6);
+}
+
+#[test]
+fn a_burst_of_pickups_never_evicts_an_active_request() {
+    let mut state = loaded();
+    let now = Instant::now();
+    let last = ItemId(100 + MAX_PICKUPS as i64);
+    for id in 100..=last.0 {
+        state.apply("dropItem", &json!({"items":[{"ItemID":id,"iQty":1}]}));
+        if id < last.0 {
+            send_pickup(&mut state, ItemId(id), now);
+        }
+    }
+    assert_eq!(
+        state.accept_drop::<()>(last, now, || panic!("untracked send")),
+        Ok(false)
+    );
+    assert!(!state.reject_drop(ItemId(100), now));
+    send_pickup(&mut state, last, now + REPLY_TIMEOUT);
+    assert_eq!(state.pickups.len(), MAX_PICKUPS);
 }
 
 #[test]

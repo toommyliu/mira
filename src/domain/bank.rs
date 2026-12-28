@@ -79,6 +79,10 @@ pub(crate) async fn open(loader: &impl Loader) -> Result<bool, BridgeError> {
     .await
 }
 
+fn matches_stack(item: &Item, item_id: Option<i32>, char_item_id: Option<i64>) -> bool {
+    item_id == Some(item.item_id) && char_item_id.is_none_or(|id| item.char_item_id == Some(id))
+}
+
 pub(crate) async fn deposit(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
@@ -99,7 +103,7 @@ pub(crate) async fn deposit(
         return Ok(false);
     }
     Ok(reply(&replies, |packet| {
-        (packet.item_id == Some(stored.item_id)).then_some(packet.success)
+        matches_stack(&stored, packet.item_id, packet.char_item_id).then_some(packet.success)
     })
     .await)
 }
@@ -109,15 +113,18 @@ pub(crate) async fn withdraw(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     query: &ItemQuery,
 ) -> Result<bool, BridgeError> {
-    let Some(banked) = item(loader, query).await? else {
-        return Ok(false);
+    let banked = match item(loader, query).await {
+        Ok(Some(banked)) => banked,
+        Ok(None) | Err(BridgeError::BankUnavailable(_)) => return Ok(false),
+        Err(error) => return Err(error),
     };
     let replies = Packets::<BankToInvPacket>::subscribe(subscribe);
     if !bridge::bank::withdraw(loader, by_id(banked.item_id))? {
         return Ok(false);
     }
     Ok(reply(&replies, |packet| {
-        (packet.item_id == Some(banked.item_id)).then_some(true)
+        matches_stack(&banked, packet.item_id, packet.char_item_id)
+            .then_some(packet.success.unwrap_or(true))
     })
     .await)
 }
@@ -139,9 +146,13 @@ pub(crate) async fn swap(
         return Ok(false);
     }
     Ok(reply(&replies, |packet| {
-        (packet.inventory_item_id == Some(stored.item_id)
-            && packet.bank_item_id == Some(banked.item_id))
-        .then_some(true)
+        let outgoing = matches_stack(
+            &stored,
+            packet.inventory_item_id,
+            packet.inventory_char_item_id,
+        );
+        let incoming = matches_stack(&banked, packet.bank_item_id, packet.bank_char_item_id);
+        (outgoing && incoming).then_some(packet.success.unwrap_or(true))
     })
     .await)
 }
@@ -150,6 +161,10 @@ pub(crate) async fn swap(
 mod tests {
     use std::rc::Rc;
 
+    use mira_protocol::{
+        CharItemId,
+        state::inventory::{Inventory, Place},
+    };
     use serde_json::json;
 
     use super::*;
@@ -159,7 +174,7 @@ mod tests {
     };
 
     fn row(id: f64, name: &str) -> Value {
-        value(json!({ "itemId": id, "name": name, "quantity": 1 }))
+        value(json!({ "itemId": id, "charItemId": id * 10.0, "name": name, "quantity": 1 }))
     }
 
     fn account(
@@ -231,12 +246,14 @@ mod tests {
     async fn depositing_finishes_on_the_servers_answer_for_that_item() {
         let other = json!({ "cmd": "bankFromInv", "ItemID": 9, "bSuccess": 1 });
         for (answer, expected) in [(1, true), (0, false)] {
+            let another_stack =
+                json!({ "cmd": "bankFromInv", "ItemID": 5, "CharItemID": 51, "bSuccess": 1 });
             let ours = json!({ "cmd": "bankFromInv", "ItemID": 5, "bSuccess": answer, "msg": "" });
             let (loader, events) = account(
                 vec![(5.0, "Gem")],
                 Vec::new(),
                 Vec::new(),
-                vec![other.clone(), ours],
+                vec![other.clone(), another_stack, ours],
             );
             let subscribe = |wants| events.subscribe(wants);
             assert_eq!(
@@ -268,6 +285,83 @@ mod tests {
             Ok(false)
         );
         assert_eq!(loader.count("bank.deposit"), 0);
+    }
+
+    async fn check_transfer(reply: serde_json::Value, expected: Option<bool>) {
+        let cmd = reply["cmd"].as_str().unwrap();
+        let mut state = Inventory::default();
+        state.apply(
+            "loadInventoryBig",
+            &json!({"items":[
+                {"ItemID":5,"CharItemID":"50","sName":"Gem","iQty":1}
+            ]}),
+        );
+        state.load_bank(&[json!({"ItemID":"6","CharItemID":60,"sName":"Ore","iQty":1})]);
+        state.apply(cmd, &reply);
+        let moved = expected == Some(true);
+        let bag = state.get(Place::Bag).unwrap();
+        let bank = state.get(Place::Bank).unwrap();
+        let swapped = moved && cmd == "bankSwapInv";
+        assert_eq!(bag.by_char_id(CharItemId(60)).is_some(), moved, "{reply}");
+        assert_eq!(bank.by_char_id(CharItemId(60)).is_none(), moved, "{reply}");
+        assert_eq!(bag.by_char_id(CharItemId(50)).is_none(), swapped, "{reply}");
+        assert_eq!(
+            bank.by_char_id(CharItemId(50)).is_some(),
+            swapped,
+            "{reply}"
+        );
+
+        let (loader, events) = account(
+            vec![(5.0, "Gem")],
+            Vec::new(),
+            vec![(6.0, "Ore")],
+            vec![reply.clone()],
+        );
+        let subscribe = |wants| events.subscribe(wants);
+        let started = tokio::time::Instant::now();
+        let result = match cmd {
+            "bankToInv" => withdraw(&loader, subscribe, &by_name("Ore")).await,
+            "bankSwapInv" => swap(&loader, subscribe, &by_name("Gem"), &by_name("Ore")).await,
+            _ => unreachable!(),
+        };
+        assert_eq!(result, Ok(moved), "{reply}");
+        assert_eq!(started.elapsed().is_zero(), expected.is_some(), "{reply}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn withdrawals_and_swaps_agree_with_the_inventory_reducer() {
+        for moved in [
+            json!({"cmd":"bankToInv","ItemID":"6"}),
+            json!({"cmd":"bankToInv","ItemID":6,"CharItemID":60,"success":"True"}),
+            json!({"cmd":"bankSwapInv","invItemID":"5","bankItemID":6}),
+            json!({
+                "cmd":"bankSwapInv","invItemID":5,"invCharItemID":"50",
+                "bankItemID":"6","bankCharItemID":60,"bitSuccess":"1"
+            }),
+        ] {
+            check_transfer(moved, Some(true)).await;
+        }
+        for rejected in [
+            json!({"cmd":"bankToInv","ItemID":6,"CharItemID":"60","bSuccess":0}),
+            json!({"cmd":"bankToInv","ItemID":6,"bitSuccess":"0"}),
+            json!({"cmd":"bankSwapInv","invItemID":5,"bankItemID":6,"bSuccess":"0"}),
+            json!({"cmd":"bankSwapInv","invItemID":5,"bankItemID":6,"bSuccess":1,"success":false}),
+        ] {
+            check_transfer(rejected, Some(false)).await;
+        }
+        for unrelated in [
+            json!({"cmd":"bankToInv","ItemID":6,"CharItemID":"61","bSuccess":1}),
+            json!({
+                "cmd":"bankSwapInv","invItemID":5,"invCharItemID":51,
+                "bankItemID":6,"bankCharItemID":"60"
+            }),
+            json!({
+                "cmd":"bankSwapInv","invItemID":5,"invCharItemID":50,
+                "bankItemID":6,"bankCharItemID":"61","bSuccess":0
+            }),
+        ] {
+            check_transfer(unrelated, None).await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
