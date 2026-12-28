@@ -798,8 +798,8 @@ impl ConnectionController {
         if !auth::matches_server(desired_server, server.as_deref()) {
             return false;
         }
-        if self.logins.capture(loader, server.as_deref()) {
-            (self.report)(Report::LoginCaptured);
+        if let Some(name) = self.logins.capture(loader, server.as_deref()) {
+            (self.report)(Report::LoginCaptured(name));
         }
         if let Ok(servers) = auth::servers(loader)
             && !servers.is_empty()

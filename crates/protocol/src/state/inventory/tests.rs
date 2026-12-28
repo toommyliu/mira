@@ -754,6 +754,22 @@ fn a_lost_pickup_does_not_delay_declines_on_later_offers() {
     state.apply("getDrop", &json!({"ItemID":18,"bSuccess":0}));
     assert_eq!(receipt.result(), Some(false));
     assert!(state.reject_drop(id, later));
+
+    state.apply(
+        "dropItem",
+        &json!({"items":{"18":{"sName":"Hood","iQty":1}}}),
+    );
+    send_pickup(&mut state, id, later);
+    send_pickup(&mut state, id, later + std::time::Duration::from_secs(59));
+    let receipt = state.pickup_receipt(id).unwrap();
+    let mut game = crate::state::GameState {
+        inventory: state,
+        ..Default::default()
+    };
+    let reply = later + std::time::Duration::from_secs(61);
+    game.apply("getDrop", &json!({"ItemID":18,"bSuccess":0}), reply);
+    assert_eq!(receipt.result(), Some(false));
+    assert!(game.inventory.reject_drop(id, reply));
 }
 
 #[test]

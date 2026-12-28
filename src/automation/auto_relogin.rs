@@ -121,7 +121,7 @@ impl Countdown {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Report {
     Servers(Vec<String>),
-    LoginCaptured,
+    LoginCaptured(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -2215,14 +2215,20 @@ pub(crate) mod tests {
     async fn a_login_reports_its_servers_and_that_it_can_be_restored() {
         let running = start(Settings::default());
         after(1).await;
-        assert!(!running.reports.borrow().contains(&Report::LoginCaptured));
+        assert!(
+            !running
+                .reports
+                .borrow()
+                .iter()
+                .any(|r| matches!(r, Report::LoginCaptured(_)))
+        );
         running.world.connect();
         after(1).await;
         assert_eq!(running.loader.count("flash.getGameObject"), 1);
         assert_eq!(running.world.events.subscribers(), 1);
         let reports = running.reports.borrow();
         assert!(reports.contains(&Report::Servers(vec!["Twilly".into(), "Yorumi".into()])));
-        assert!(reports.contains(&Report::LoginCaptured));
+        assert!(reports.contains(&Report::LoginCaptured("player1".into())));
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
