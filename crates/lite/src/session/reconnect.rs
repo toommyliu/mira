@@ -27,6 +27,7 @@ impl Session {
         self.requested_spot = None;
         self.shop_maps.clear();
         self.pending_buys.clear();
+        self.bank_fetching = false;
         self.procs = Arc::default();
     }
 

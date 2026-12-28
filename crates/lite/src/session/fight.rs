@@ -332,6 +332,16 @@ impl Session {
         target: Option<Aim>,
         now: Instant,
     ) -> Result<Prepared, ActionError> {
+        self.prepare_with(slot, target, true, now)
+    }
+
+    fn prepare_with(
+        &self,
+        slot: &str,
+        target: Option<Aim>,
+        paced: bool,
+        now: Instant,
+    ) -> Result<Prepared, ActionError> {
         let (Some(me), Some(room)) = (&self.character, &self.room) else {
             return Err(ActionError::NotReady);
         };
@@ -383,7 +393,12 @@ impl Session {
         if let Some(until) = self.held_by_counter(skill, hostile, now) {
             return Ok(Prepared::Wait(until));
         }
-        match self.combat.gate(me, skill, now) {
+        let readiness = if paced {
+            self.combat.gate(me, skill, now)
+        } else {
+            self.combat.readiness(me, skill, now)
+        };
+        match readiness {
             Readiness::Dead => Err(ActionError::Dead),
             Readiness::Locked => Err(ActionError::Unusable(format!(
                 "{} is locked right now",
@@ -423,6 +438,57 @@ impl Session {
             .iter()
             .any(|i| i.id == item && i.qty > 0);
         held.then_some(item)
+    }
+
+    pub(super) fn try_cast_now(
+        &mut self,
+        slot: &str,
+        target: Option<Aim>,
+        force: bool,
+        now: Instant,
+    ) -> Option<u8> {
+        self.ensure_ready().ok()?;
+        let (me, room) = (self.character.as_ref()?, self.room.as_ref()?);
+        if me.state == CombatState::Dead || combat::disabled(me, now) {
+            return None;
+        }
+        if slot == AUTO_ATTACK {
+            let skill = me.skills.iter().find(|s| s.slot == AUTO_ATTACK)?;
+            if !skill.unlocked || skill.details.locked || !self.combat.auto_ready(me, false, now) {
+                return None;
+            }
+            let primary = match target {
+                Some(Aim::Monster(id)) => Some(Aim::Monster(self.pick_target(Some(id)).ok()?)),
+                Some(Aim::Player(id)) => Some(Aim::Player(self.pick_friend(id).ok()?)),
+                None => self.pick_target(None).ok().map(Aim::Monster),
+            };
+            let hostile = match primary {
+                Some(Aim::Monster(id)) => Some(id),
+                _ => None,
+            };
+            let aims = combat::aims(skill, primary, me, room, now);
+            if aims.is_empty() && !force {
+                return None;
+            }
+            let cooldown_ms = skill.cooldown_ms;
+            return Some(self.fire(AUTO_ATTACK, cooldown_ms, &aims, hostile, now));
+        }
+        match self.prepare_with(slot, target, false, now) {
+            Ok(Prepared::Fire {
+                cooldown_ms,
+                aims,
+                hostile,
+            }) => Some(self.fire(slot, cooldown_ms, &aims, hostile, now)),
+            Err(ActionError::NoTarget(_)) if force => {
+                let skill = me.skills.iter().find(|s| s.slot == slot)?;
+                if self.combat.readiness(me, skill, now) != Readiness::Ready {
+                    return None;
+                }
+                let cooldown_ms = skill.cooldown_ms;
+                Some(self.fire(slot, cooldown_ms, &[], None, now))
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn fire(

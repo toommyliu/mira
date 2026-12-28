@@ -262,11 +262,16 @@ impl Harness {
             capacity: 10,
             online: true,
             members_only: false,
+            chat: 0,
+            min_level: 0,
         };
         let account = Account {
             username: "player1".into(),
             token: Token::new(TOKEN.into()),
             member: false,
+            canned_chat: false,
+            age: 18,
+            email_status: 5,
             servers: vec![server.clone()],
             api: "https://game.aq.com/game/api".into(),
         };
@@ -1162,11 +1167,16 @@ fn unidentified_buy_reply_matches_active_purchase_over_expired_one() {
         players: 1,
         capacity: 1000,
         members_only: false,
+        chat: 2,
+        min_level: 1,
     };
     let account = Account {
         username: "player1".into(),
         token: Token::new(TOKEN.into()),
         member: false,
+        canned_chat: false,
+        age: 18,
+        email_status: 5,
         servers: vec![server.clone()],
         api: "https://game.aq.com/game/api".into(),
     };
@@ -1187,6 +1197,7 @@ fn unidentified_buy_reply_matches_active_purchase_over_expired_one() {
         players: Vec::new(),
         monsters: Vec::new(),
         zone: None,
+        house_owner: None,
         spawn_point: ("Enter".into(), "Spawn".into()),
         kill_locks: Default::default(),
         kills: 0,

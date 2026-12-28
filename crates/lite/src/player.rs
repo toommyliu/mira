@@ -36,7 +36,9 @@ pub struct Me {
     pub class_points: u32,
     pub char_id: i64,
     pub aq: u32,
+    pub access_level: u32,
     pub email_verified: bool,
+    pub guild: Option<String>,
     pub created: String,
     pub gender: String,
     pub bag_slots: u32,
@@ -93,7 +95,15 @@ impl Me {
         self.class_points = data.class_points;
         self.char_id = data.char_id;
         self.aq = data.aq;
+        self.access_level = data.access_level;
         self.email_verified = data.activation_flag == 5;
+        self.guild = data
+            .guild
+            .as_ref()
+            .and_then(|g| g.get("Name").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
         self.created.clone_from(&data.created);
         self.gender.clone_from(&data.gender);
         self.bag_slots = data.bag_slots;
@@ -417,6 +427,8 @@ pub struct SkillDetails {
     pub dps: i64,
     #[serde(default, deserialize_with = "flex::int")]
     pub aura_id: i64,
+    #[serde(default)]
+    pub filter: String,
 }
 
 fn one() -> u32 {
@@ -477,8 +489,12 @@ pub struct UserData {
     char_id: i64,
     #[serde(rename = "intAQ", default, deserialize_with = "flex::int")]
     aq: u32,
+    #[serde(rename = "intAccessLevel", default, deserialize_with = "flex::int")]
+    access_level: u32,
     #[serde(rename = "intActivationFlag", default, deserialize_with = "flex::int")]
     activation_flag: u32,
+    #[serde(default)]
+    guild: Option<Value>,
     #[serde(rename = "dCreated", default)]
     created: String,
     #[serde(rename = "strGender", default)]

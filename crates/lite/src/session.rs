@@ -330,6 +330,23 @@ impl Limit {
             Limit::Walk => 500,
         })
     }
+
+    fn from_action(name: &str) -> Option<Limit> {
+        Some(match name {
+            "tfer" => Limit::Transfer,
+            "getQuests" => Limit::LoadQuests,
+            "acceptQuest" => Limit::AcceptQuest,
+            "tryQuestComplete" => Limit::TurnIn,
+            "loadShop" => Limit::LoadShop,
+            "buyItem" => Limit::BuyItem,
+            "sellItem" => Limit::SellItem,
+            "equipItem" => Limit::EquipItem,
+            "unequipItem" => Limit::UnequipItem,
+            "getMapItem" => Limit::MapItem,
+            "rest" => Limit::Rest,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -518,6 +535,7 @@ enum Setting {
     Locate(Locate),
     AutoRelogin(bool),
     TracePackets(bool),
+    WalkSpeed(f64),
 }
 
 impl Setting {
@@ -528,6 +546,7 @@ impl Setting {
                 | Setting::TracePackets(_)
                 | Setting::Locate(_)
                 | Setting::Room(_)
+                | Setting::WalkSpeed(_)
         )
     }
 }
@@ -539,7 +558,50 @@ enum Request {
     Direct(Direct, Reply, u64),
     Set(Setting, u64),
     Cancel(Cancel),
+    Sync(mpsc::SyncSender<()>),
     Untarget,
+    Disengage,
+    AttackNow(MonMapId, u64),
+    CastNow {
+        slot: String,
+        target: Option<Aim>,
+        force: bool,
+        reply: mpsc::SyncSender<Option<u8>>,
+        epoch: u64,
+    },
+    BuyNow {
+        listing: ShopItemId,
+        qty: u32,
+        reply: mpsc::SyncSender<bool>,
+        epoch: u64,
+    },
+    JumpNow {
+        cell: String,
+        pad: String,
+        jump: Jump,
+        epoch: u64,
+    },
+    WalkNow {
+        x: i32,
+        y: i32,
+        speed: Option<f64>,
+        epoch: u64,
+    },
+    JoinNow {
+        map: String,
+        spot: Option<(String, String)>,
+        epoch: u64,
+    },
+    FetchBank(u64),
+    SendLimited {
+        action: String,
+        packet: String,
+        epoch: u64,
+    },
+    ReloadMap {
+        file: Option<String>,
+        epoch: u64,
+    },
     Inject(String),
     Subscribe(Subscriber),
     Logout,
@@ -1162,6 +1224,99 @@ impl Handle {
         self.set(Setting::TracePackets(on));
     }
 
+    pub fn set_walk_speed(&self, speed: f64) {
+        if speed.is_finite() && speed > 0.0 {
+            self.set(Setting::WalkSpeed(speed));
+        }
+    }
+
+    pub fn flush_state(&self) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.request(Request::Sync(tx));
+        let _ = rx.recv();
+    }
+
+    pub fn disengage(&self) {
+        self.request(Request::Disengage);
+        self.flush_state();
+    }
+
+    pub fn attack_now(&self, target: MonMapId) {
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        self.request(Request::AttackNow(target, epoch));
+        self.flush_state();
+    }
+
+    pub fn cast_now(&self, slot: &str, target: Option<Aim>, force: bool) -> Option<u8> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        self.request(Request::CastNow {
+            slot: slot.to_owned(),
+            target,
+            force,
+            reply,
+            epoch,
+        });
+        rx.recv().ok().flatten()
+    }
+
+    pub fn buy_now(&self, listing: ShopItemId, qty: u32) -> bool {
+        let (reply, rx) = mpsc::sync_channel(1);
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        self.request(Request::BuyNow {
+            listing,
+            qty,
+            reply,
+            epoch,
+        });
+        rx.recv().unwrap_or(false)
+    }
+
+    pub fn jump_now(&self, cell: &str, pad: &str, jump: Jump) {
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        self.request(Request::JumpNow {
+            cell: cell.to_owned(),
+            pad: pad.to_owned(),
+            jump,
+            epoch,
+        });
+        self.flush_state();
+    }
+
+    pub fn walk_now(&self, x: i32, y: i32, speed: Option<f64>) {
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        self.request(Request::WalkNow { x, y, speed, epoch });
+        self.flush_state();
+    }
+
+    pub fn join_now(&self, map: &str, spot: Option<(String, String)>) {
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        self.request(Request::JoinNow {
+            map: map.to_owned(),
+            spot,
+            epoch,
+        });
+    }
+
+    pub fn fetch_bank(&self) {
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        self.request(Request::FetchBank(epoch));
+    }
+
+    pub fn send_limited(&self, action: &str, packet: &str) {
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        self.request(Request::SendLimited {
+            action: action.to_owned(),
+            packet: packet.to_owned(),
+            epoch,
+        });
+    }
+
+    pub fn reload_map(&self, file: Option<String>) {
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        self.request(Request::ReloadMap { file, epoch });
+    }
+
     fn set(&self, setting: Setting) {
         let epoch = self.epoch.load(Ordering::SeqCst);
         self.request(Request::Set(setting, epoch));
@@ -1330,6 +1485,7 @@ impl Session {
             trace_packets,
             recovery: None,
             bank: None,
+            bank_fetching: false,
             procs: Arc::default(),
             username: account.username.clone(),
             token: account.token.clone(),
@@ -1343,6 +1499,7 @@ impl Session {
             dirty: false,
             outgoing: Vec::new(),
             replies: Vec::new(),
+            sync_waiters: Vec::new(),
             queue: VecDeque::new(),
             current: None,
             stream: None,
@@ -1370,6 +1527,7 @@ impl Session {
             counter_hold: CounterHold::Off,
             aggro: None,
             anti_afk: false,
+            walk_speed: WALK_SPEED,
             afk_cleared: None,
             boost_check: None,
             combat: Combat::default(),
@@ -1418,6 +1576,7 @@ struct Session {
     trace_packets: bool,
     recovery: Option<Recovery>,
     bank: Option<Arc<Vec<Item>>>,
+    bank_fetching: bool,
     procs: Arc<HashMap<u32, String>>,
     username: String,
     token: Token,
@@ -1431,6 +1590,7 @@ struct Session {
     dirty: bool,
     outgoing: Vec<Event>,
     replies: Vec<(Reply, Result<(), ActionError>)>,
+    sync_waiters: Vec<mpsc::SyncSender<()>>,
     queue: VecDeque<(Action, Reply)>,
     current: Option<Op>,
     stream: Option<TcpStream>,
@@ -1458,6 +1618,7 @@ struct Session {
     counter_hold: CounterHold,
     aggro: Option<(Aggro, Instant)>,
     anti_afk: bool,
+    walk_speed: f64,
     afk_cleared: Option<Instant>,
     boost_check: Option<Instant>,
     combat: Combat,
@@ -1529,16 +1690,18 @@ impl Session {
             if epoch != self.epoch.load(Ordering::SeqCst) {
                 continue;
             }
-            let fetching = matches!(
-                self.current,
-                Some(Op::Bank {
-                    stage: BankStage::Fetching,
-                    ..
-                })
-            );
+            let fetching = self.bank_fetching
+                || matches!(
+                    self.current,
+                    Some(Op::Bank {
+                        stage: BankStage::Fetching,
+                        ..
+                    })
+                );
             if !fetching {
                 continue;
             }
+            self.bank_fetching = false;
             let loaded = self.ensure_ready().and_then(|()| {
                 let values = result.map_err(|e| ActionError::Http(e.to_string()))?;
                 let items = self.parse_each::<Item>("bank item", values);
@@ -1547,6 +1710,7 @@ impl Session {
                 if let Some(me) = self.me_mut() {
                     me.bank_count = count;
                 }
+                self.emit(Event::BankLoaded);
                 Ok(())
             });
             match (loaded, &mut self.current) {
@@ -1641,6 +1805,7 @@ impl Session {
                 }
             }
             Setting::TracePackets(on) => self.trace_packets = on,
+            Setting::WalkSpeed(speed) => self.walk_speed = speed,
         }
     }
 
@@ -1658,7 +1823,125 @@ impl Session {
                     self.replies.push((reply, Err(ActionError::Closed(why))));
                 }
                 Request::Cancel(which) => self.cancel(which),
+                Request::Sync(reply) => self.sync_waiters.push(reply),
                 Request::Untarget => self.untarget(),
+                Request::Disengage => self.combat.disengage(),
+                Request::AttackNow(target, epoch) if !self.stale_epoch(epoch) => {
+                    let _ = self.attack(target, Instant::now());
+                }
+                Request::AttackNow(..) => {}
+                Request::CastNow {
+                    slot,
+                    target,
+                    force,
+                    reply,
+                    epoch,
+                } => {
+                    let act = if self.stale_epoch(epoch) {
+                        None
+                    } else {
+                        self.try_cast_now(&slot, target, force, Instant::now())
+                    };
+                    self.dirty = true;
+                    self.publish();
+                    let _ = reply.send(act);
+                }
+                Request::BuyNow {
+                    listing,
+                    qty,
+                    reply,
+                    epoch,
+                } => {
+                    let ok = !self.stale_epoch(epoch) && self.buy_now(listing, qty, Instant::now());
+                    self.dirty = true;
+                    self.publish();
+                    let _ = reply.send(ok);
+                }
+                Request::JumpNow {
+                    cell,
+                    pad,
+                    jump,
+                    epoch,
+                } if !self.stale_epoch(epoch) => {
+                    let pad = match self.loaded_map() {
+                        Some(map) if jump.correct_pad => map.pad_in(&cell, &pad).to_owned(),
+                        _ => pad,
+                    };
+                    let _ = self.move_to_cell_with(&cell, &pad, jump.client_only);
+                }
+                Request::JumpNow { .. } => {}
+                Request::WalkNow { x, y, speed, epoch } if !self.stale_epoch(epoch) => {
+                    let now = Instant::now();
+                    if self.ensure_ready().is_ok()
+                        && let Some(room) = self.room_mut()
+                    {
+                        (room.x, room.y) = (x, y);
+                        let area = room.area;
+                        let speed = speed
+                            .filter(|s| s.is_finite() && *s > 0.0)
+                            .unwrap_or(self.walk_speed);
+                        self.limits.used(Limit::Walk, now);
+                        if let Ok(packet) = packet::walk(area, x, y, speed) {
+                            self.send_action(&packet);
+                        }
+                    }
+                }
+                Request::WalkNow { .. } => {}
+                Request::JoinNow { map, spot, epoch } if !self.stale_epoch(epoch) => {
+                    if self.ensure_ready().is_ok() {
+                        let destination = match self.join_room {
+                            Some(number) if !names_room(&map) => format!("{map}-{number}"),
+                            _ => map,
+                        };
+                        let area = self.room.as_ref().map(|room| room.area);
+                        let transfer = match (&spot, area) {
+                            (Some((cell, pad)), Some(area)) => {
+                                packet::transfer_to(area, &self.username, &destination, cell, pad)
+                            }
+                            _ => packet::transfer(&self.username, &destination),
+                        };
+                        if let Ok(packet) = transfer {
+                            self.requested_spot = spot.map(|(cell, pad)| Spot {
+                                map: destination,
+                                cell,
+                                pad,
+                            });
+                            self.limits.used(Limit::Transfer, Instant::now());
+                            self.send(&packet);
+                        }
+                    }
+                }
+                Request::JoinNow { .. } => {}
+                Request::FetchBank(epoch) if !self.stale_epoch(epoch) => {
+                    if self.ensure_ready().is_ok() {
+                        self.start_bank_fetch();
+                    }
+                }
+                Request::FetchBank(_) => {}
+                Request::SendLimited {
+                    action,
+                    packet,
+                    epoch,
+                } if !self.stale_epoch(epoch) => {
+                    if self.ensure_ready().is_ok() {
+                        if let Some(limit) = Limit::from_action(&action) {
+                            self.limits.used(limit, Instant::now());
+                        }
+                        self.send(&packet);
+                    }
+                }
+                Request::SendLimited { .. } => {}
+                Request::ReloadMap { file, epoch } if !self.stale_epoch(epoch) => {
+                    if self.ensure_ready().is_ok() {
+                        if let Some(file) = file
+                            && let Some(room) = self.room_mut()
+                        {
+                            room.file = file;
+                        }
+                        self.load_map_cells(None);
+                    }
+                }
+                Request::ReloadMap { .. } => {}
                 Request::Inject(text) => self.receive_text(&text, Origin::Injected),
                 Request::Subscribe(subscriber) => self.subscribers.push(subscriber),
                 Request::Logout => self.begin_logout(),
@@ -2543,6 +2826,9 @@ impl Session {
 
     fn publish(&mut self) {
         if !self.dirty && self.outgoing.is_empty() && self.replies.is_empty() {
+            for waiter in self.sync_waiters.drain(..) {
+                let _ = waiter.send(());
+            }
             return;
         }
         self.dirty = false;
@@ -2550,6 +2836,7 @@ impl Session {
         *self.world.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(World {
             phase: self.phase.clone(),
             room: self.room.clone(),
+            map: self.current_map.clone(),
             me: self.character.clone(),
             inventory: Arc::clone(&self.inventory.items),
             temp: self.inventory.temp.clone(),
@@ -2609,6 +2896,9 @@ impl Session {
             self.subscribers
                 .retain(|subscriber| subscriber.done(reply.id, &result));
             let _ = tx.send(result);
+        }
+        for waiter in self.sync_waiters.drain(..) {
+            let _ = waiter.send(());
         }
     }
 
@@ -2762,7 +3052,7 @@ impl Session {
         (room.x, room.y) = (x, y);
         let area = room.area;
         self.limits.used(Limit::Walk, now);
-        if let Ok(packet) = packet::walk(area, x, y, WALK_SPEED) {
+        if let Ok(packet) = packet::walk(area, x, y, self.walk_speed) {
             self.send_action(&packet);
         }
         self.ensure_ready().map(|()| None)
@@ -2938,6 +3228,7 @@ impl Session {
         self.shop = None;
         self.pending_buys.clear();
         self.bank = None;
+        self.bank_fetching = false;
         self.combat = Combat::default();
         self.closing = None;
         self.logout_deadline = None;

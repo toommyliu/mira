@@ -80,7 +80,7 @@ pub struct ShopItem {
     #[serde(flatten)]
     pub info: ItemInfo,
     #[serde(flatten, skip_serializing)]
-    pub(crate) enhancement: EnhancementFields,
+    pub enhancement: EnhancementFields,
     #[serde(rename(deserialize = "TokID"), default, deserialize_with = "flex::int")]
     pub token: i64,
     #[serde(

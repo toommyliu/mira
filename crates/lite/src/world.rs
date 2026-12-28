@@ -8,6 +8,7 @@ use crate::combat::Readiness;
 use crate::enhancement::ENHANCED_SLOTS;
 use crate::faction::Faction;
 use crate::inventory::{self, DropOffer, Item, Pool, TempItem};
+use crate::map::MapFile;
 use crate::player::Me;
 use crate::quest::{self, Held, Quest, QuestStatus, TurnInError};
 use crate::room::Room;
@@ -18,6 +19,7 @@ use crate::shop::Shop;
 pub struct World {
     pub phase: Phase,
     pub room: Option<Arc<Room>>,
+    pub map: Option<Arc<MapFile>>,
     pub me: Option<Arc<Me>>,
     pub inventory: Arc<Vec<Item>>,
     pub temp: Vec<TempItem>,
@@ -63,6 +65,7 @@ impl World {
         World {
             phase,
             room: None,
+            map: None,
             me: None,
             inventory: Arc::default(),
             temp: Vec::new(),
@@ -112,5 +115,19 @@ impl World {
 
     pub fn turn_in_limit(&self, quest: &Quest) -> Result<u32, TurnInError> {
         quest::turn_in_limit(quest, self.held())
+    }
+
+    pub fn purchase_refusal(
+        &self,
+        shop: &Shop,
+        listing: &crate::shop::ShopItem,
+        qty: u32,
+    ) -> Option<crate::shop::PurchaseRefusal> {
+        let me = self.me.as_deref()?;
+        let inventory = inventory::Inventory {
+            items: Arc::clone(&self.inventory),
+            ..inventory::Inventory::default()
+        };
+        listing.refusal(shop, me, self.held(), &self.factions, qty, &inventory)
     }
 }

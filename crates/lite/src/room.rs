@@ -23,6 +23,7 @@ pub struct Room {
     pub area: AreaId,
     pub name: String,
     pub map_name: String,
+    pub house_owner: Option<String>,
     pub file: String,
     pub cells: Vec<String>,
     #[serde(skip)]
@@ -296,10 +297,18 @@ impl Room {
         } else {
             area.map_name
         };
+        let house_owner = area
+            .house_data
+            .as_ref()
+            .and_then(|data| data.get("unm").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
         let room = Room {
             area: area.area,
             name: area.name,
             map_name,
+            house_owner,
             file: area.file,
             cells: vec![],
             cells_loaded: false,
@@ -555,6 +564,8 @@ pub struct MoveToArea {
     pub map_name: String,
     #[serde(rename = "strMapFileName", default)]
     pub file: String,
+    #[serde(rename = "objHouseData", default)]
+    house_data: Option<Value>,
     #[serde(rename = "uoBranch", default, deserialize_with = "tolerant_vec")]
     players: Vec<AreaPlayer>,
     #[serde(rename = "mondef", default, deserialize_with = "tolerant_vec")]

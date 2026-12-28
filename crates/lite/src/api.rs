@@ -24,6 +24,10 @@ pub struct Server {
     pub online: bool,
     #[serde(rename = "bUpg", deserialize_with = "flex::bool", default)]
     pub members_only: bool,
+    #[serde(rename = "iChat", deserialize_with = "flex::int", default)]
+    pub chat: u8,
+    #[serde(rename = "iLevel", deserialize_with = "flex::int", default)]
+    pub min_level: u32,
 }
 
 impl Server {
@@ -76,6 +80,9 @@ pub struct Account {
     pub username: String,
     pub token: Token,
     pub member: bool,
+    pub canned_chat: bool,
+    pub age: u32,
+    pub email_status: u32,
     pub servers: Vec<Server>,
     pub api: String,
 }
@@ -138,7 +145,7 @@ pub fn login_at(
     let url = format!("{base}/login/now?ran={}", cache_buster());
     let body = http.post_form(
         &url,
-        &[],
+        &[("artixmode", "launcher")],
         &[("user", username), ("pass", password), ("option", "1")],
     )?;
     parse_login(base, username, &body)
@@ -200,6 +207,12 @@ pub fn parse_login(base: &str, username: &str, body: &str) -> Result<Account, Ap
         token: String,
         #[serde(rename = "iUpgDays", deserialize_with = "flex::opt_int", default)]
         member_days: Option<i64>,
+        #[serde(rename = "bCCOnly", deserialize_with = "flex::bool", default)]
+        canned_chat: bool,
+        #[serde(rename = "iAge", deserialize_with = "flex::int", default)]
+        age: u32,
+        #[serde(rename = "iEmailStatus", deserialize_with = "flex::int", default)]
+        email_status: u32,
         #[serde(rename = "sMsg")]
         message: Option<String>,
     }
@@ -210,6 +223,9 @@ pub fn parse_login(base: &str, username: &str, body: &str) -> Result<Account, Ap
             username: username.to_owned(),
             token: Token(grant.token),
             member: grant.member_days.is_some_and(|days| days >= 0),
+            canned_chat: grant.canned_chat,
+            age: grant.age,
+            email_status: grant.email_status,
             servers: reply.servers,
             api: base.to_owned(),
         }),

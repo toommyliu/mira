@@ -195,6 +195,24 @@ impl Session {
         Ok((Limit::SellItem, packet, Sent::Sell(held.char_item_id)))
     }
 
+    pub(super) fn buy_now(&mut self, listing: ShopItemId, qty: u32, now: Instant) -> bool {
+        if self.ensure_ready().is_err() || self.cooling(Limit::BuyItem, now).is_some() {
+            return false;
+        }
+        let (Some(room), Some(shop)) = (&self.room, &self.shop) else {
+            return false;
+        };
+        let Some(listed) = shop.items.iter().find(|i| i.listing == listing).cloned() else {
+            return false;
+        };
+        let wire_qty = (qty != listed.qty).then_some(qty);
+        let packet = packet::buy_item(room.area, listed.id, shop.id, listing, wire_qty);
+        self.limits.used(Limit::BuyItem, now);
+        self.record_pending_buy(now, listed, now);
+        self.send(&packet);
+        true
+    }
+
     fn record_pending_buy(&mut self, sent: Instant, listed: ShopItem, now: Instant) {
         self.prune_pending_buys(now);
         while self.pending_buys.len() >= MAX_PENDING_BUYS {

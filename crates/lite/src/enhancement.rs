@@ -11,6 +11,9 @@ pub struct Enhancement {
     pub level: u32,
     pub pattern: u32,
     pub proc_id: u32,
+    pub dps: Option<u32>,
+    pub range: Option<u32>,
+    pub rarity: Option<u32>,
     pub plus: u32,
 }
 
@@ -115,8 +118,17 @@ pub struct EnhancementFields {
         deserialize_with = "flex::opt_int"
     )]
     pattern: Option<u32>,
-    #[serde(rename = "ProcID", default, deserialize_with = "flex::opt_int")]
+    #[serde(
+        rename = "ProcID",
+        alias = "ItemProcID",
+        default,
+        deserialize_with = "flex::opt_int"
+    )]
     proc_id: Option<u32>,
+    #[serde(rename = "EnhDPS", default, deserialize_with = "flex::opt_int")]
+    dps: Option<u32>,
+    #[serde(rename = "EnhRng", default, deserialize_with = "flex::opt_int")]
+    range: Option<u32>,
     #[serde(rename = "EnhRty", default, deserialize_with = "flex::opt_int")]
     rarity: Option<u32>,
     #[serde(rename = "iRty", default, deserialize_with = "flex::opt_int")]
@@ -167,12 +179,26 @@ impl Enhanced {
                 .or(self.fields.item_pattern)
                 .unwrap_or_else(|| current.map_or(0, |e| e.pattern)),
             proc_id: self.fields.proc_id.unwrap_or(0),
+            dps: self.fields.dps.or_else(|| current.and_then(|e| e.dps)),
+            range: self.fields.range.or_else(|| current.and_then(|e| e.range)),
+            rarity: self
+                .fields
+                .rarity
+                .or_else(|| current.and_then(|e| e.rarity)),
             plus: self.fields.plus(),
         })
     }
 }
 
 impl EnhancementFields {
+    pub fn pattern_id(&self) -> Option<u32> {
+        self.pattern.or(self.item_pattern)
+    }
+
+    pub fn proc_id(&self) -> Option<u32> {
+        self.proc_id
+    }
+
     pub fn or(self, fallback: EnhancementFields) -> EnhancementFields {
         EnhancementFields {
             id: self.id.or(fallback.id),
@@ -180,6 +206,8 @@ impl EnhancementFields {
             item_pattern: self.item_pattern.or(fallback.item_pattern),
             pattern: self.pattern.or(fallback.pattern),
             proc_id: self.proc_id.or(fallback.proc_id),
+            dps: self.dps.or(fallback.dps),
+            range: self.range.or(fallback.range),
             rarity: self.rarity.or(fallback.rarity),
             item_rarity: self.item_rarity.or(fallback.item_rarity),
         }
@@ -190,6 +218,8 @@ impl EnhancementFields {
             || self.pattern.is_some()
             || self.item_pattern.is_some()
             || self.proc_id.is_some()
+            || self.dps.is_some()
+            || self.range.is_some()
             || self.rarity.is_some()
     }
 
@@ -208,6 +238,9 @@ impl EnhancementFields {
             level: self.level.unwrap_or(0),
             pattern: self.pattern.or(self.item_pattern).unwrap_or(0),
             proc_id: self.proc_id.unwrap_or(0),
+            dps: self.dps,
+            range: self.range,
+            rarity: self.rarity,
             plus: self.plus(),
         })
     }
@@ -230,6 +263,9 @@ mod tests {
             level: 1,
             pattern,
             proc_id,
+            dps: None,
+            range: None,
+            rarity: None,
             plus,
         };
         enhancement.name(&HashMap::new())
@@ -254,6 +290,9 @@ mod tests {
             level: 1,
             pattern: 9,
             proc_id: 2,
+            dps: None,
+            range: None,
+            rarity: None,
             plus: 0,
         };
         assert_eq!(

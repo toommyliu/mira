@@ -109,17 +109,10 @@ impl Session {
             BankStage::Idle => {}
         }
         if self.bank.is_none() {
-            let Some(me) = &self.character else {
+            if self.character.is_none() {
                 return Poll::Ready(Err(ActionError::NotReady));
-            };
-            let http = Arc::clone(&self.http);
-            let (account, char_id) = (self.account.clone(), me.char_id);
-            let (results, waker) = (self.bank_out.clone(), Arc::clone(&self.waker));
-            let epoch = self.epoch.load(Ordering::SeqCst);
-            thread::spawn(move || {
-                let _ = results.send((epoch, api::bank(&*http, &account, char_id)));
-                let _ = waker.wake();
-            });
+            }
+            self.start_bank_fetch();
             *stage = BankStage::Fetching;
             return Poll::Pending;
         }
@@ -135,6 +128,24 @@ impl Session {
             deadline: now + REPLY_TIMEOUT,
         };
         Poll::Pending
+    }
+
+    pub(super) fn start_bank_fetch(&mut self) {
+        if self.bank.is_some() || self.bank_fetching {
+            return;
+        }
+        let Some(me) = &self.character else {
+            return;
+        };
+        let http = Arc::clone(&self.http);
+        let (account, char_id) = (self.account.clone(), me.char_id);
+        let (results, waker) = (self.bank_out.clone(), Arc::clone(&self.waker));
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        self.bank_fetching = true;
+        thread::spawn(move || {
+            let _ = results.send((epoch, api::bank(&*http, &account, char_id)));
+            let _ = waker.wake();
+        });
     }
 
     fn prepare_move(&self, mv: BankMove) -> Result<String, ActionError> {
