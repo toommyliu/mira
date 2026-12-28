@@ -149,8 +149,13 @@ pub(super) async fn serve(
         ),
         Request::GoToPlayer { username } => reply!(bool, {
             let username = username.as_str();
-            if username.is_empty()
-                || !domain::wait_until_ready(loader).await?
+            if username.is_empty() {
+                false
+            } else if loader.failed_map() {
+                follow::reach(loader, &subscribe, username, FollowStep::Goto)
+                    .await?
+                    .is_none()
+            } else if !domain::wait_until_ready(loader).await?
                 || !domain::player::respawned(loader, &subscribe).await?
             {
                 false

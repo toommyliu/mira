@@ -348,7 +348,7 @@ pub(crate) async fn track_location(
     events: Subscription,
     report: impl Fn(Option<Arrival>),
 ) {
-    // A server or toolbar reload can fail without sending any movement packets.
+    // A server or toolbar reload invalidates Jump choices before the next movement packet.
     let mut progress = loader.progress();
     let mut next_move = async || loop {
         let event = match progress.as_mut() {
@@ -357,7 +357,10 @@ pub(crate) async fn track_location(
                 changed = changes.changed() => {
                     if changed.is_err() {
                         progress = None;
-                    } else if loader.failed_map() {
+                    } else if loader.failed_map()
+                        || (loader.reloadable_room().is_some()
+                            && super::readiness(&loader) == Ok(Readiness::Connected))
+                    {
                         return Settle::Left;
                     }
                     continue;

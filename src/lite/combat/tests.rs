@@ -43,13 +43,19 @@ impl Game {
                 {"ref":"i1","tgt":"s","cd":60000}
             ]}}),
         );
+        game.world.map_file = Some(mira_protocol::map::MapFile { cells: vec![] });
         game.packet("stu", json!({"sta":{"$tha":0.8,"$cmc":1}}));
         game
     }
 
     fn packet(&mut self, cmd: &str, body: Json) {
         self.world.apply(cmd, &body, now());
-        self.combat.observe(&mut self.world, cmd, &body);
+        self.combat
+            .observe(&mut self.world, cmd, &body, |packet| {
+                self.sent.push(packet);
+                Ok(())
+            })
+            .unwrap();
     }
 
     fn call(&mut self, callback: &str, args: Json) -> Json {

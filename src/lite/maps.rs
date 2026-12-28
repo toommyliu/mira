@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::{
     bridge::{BridgeError, Value, from_json, paths},
-    net::{HttpRequest, Net},
+    net::{HttpRequest, Net, NetError},
 };
 
 pub(super) const DOWNLOAD_LIMIT: Duration = Duration::from_secs(8);
@@ -66,19 +66,22 @@ pub(super) fn load(
         // AQW's numeric query revalidates the shared cache and skips a stalled download.
         url.set_query(Some(&format!("0.{}", uuid::Uuid::new_v4().as_u128())));
     }
-    let response = net.fetch(HttpRequest {
-        method: reqwest::Method::GET,
-        url,
-        headers: Vec::new(),
-        body: None,
-    });
+    let response = net.fetch_with_header_timeout(
+        HttpRequest {
+            method: reqwest::Method::GET,
+            url,
+            headers: Vec::new(),
+            body: None,
+        },
+        Some(STALL_LIMIT),
+    );
     async move {
         // Retry stalls without cutting short a download that's still making progress.
         timeout_at(deadline, async {
-            let response = timeout(STALL_LIMIT, response)
-                .await
-                .map_err(|_| LoadError::Timeout)?
-                .map_err(|_| LoadError::Network)?;
+            let response = response.await.map_err(|error| match error {
+                NetError::TimedOut => LoadError::Timeout,
+                _ => LoadError::Network,
+            })?;
             if response.status != 200 {
                 return Err(LoadError::Http(response.status));
             }

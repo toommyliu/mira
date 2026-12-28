@@ -161,6 +161,8 @@ impl Combat {
         if world.locked(cell) || !field(cell) || !field(pad) {
             return Ok(());
         }
+        // Map entry acknowledges the latest destination, including forced moves during a reload.
+        let local = local || world.map_file.is_none();
         if !local {
             send(encode::move_to_cell(area, cell, pad))?;
         }

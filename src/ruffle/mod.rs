@@ -536,9 +536,17 @@ fn run(
             move |names: &[String]| automation.report_quest_items(names.to_vec())
         },
     );
+    let logins = Logins::gated(&LOGIN_GATE);
+    // Independent loopback servers have no shared login rate limit.
+    #[cfg(test)]
+    let logins = if network.is_offline() {
+        Logins::default()
+    } else {
+        logins
+    };
     let session = Rc::new(GameSession {
         bridge: bridge.clone(),
-        logins: Rc::new(Logins::gated(&LOGIN_GATE)),
+        logins: Rc::new(logins),
         armies,
         roster,
         counter_attacks,

@@ -32,6 +32,14 @@ impl Net {
         &self,
         request: HttpRequest,
     ) -> impl Future<Output = Result<HttpResponse, NetError>> + 'static {
+        self.fetch_with_header_timeout(request, None)
+    }
+
+    pub(crate) fn fetch_with_header_timeout(
+        &self,
+        request: HttpRequest,
+        header_timeout: Option<Duration>,
+    ) -> impl Future<Output = Result<HttpResponse, NetError>> + 'static {
         let http = self.http.clone();
         let cookies = self.cookies.clone();
         let cache = self.cache.clone();
@@ -49,7 +57,7 @@ impl Net {
                 let _ = tx.send(Err(NetError::Http("offline test network".into())));
                 return;
             }
-            let load = load(&http, &cookies, cache, request);
+            let load = load(&http, &cookies, cache, request, header_timeout);
             // An abandoned request must release its cache slot for other tabs.
             let source = tokio::select! {
                 _ = tx.closed() => return,
@@ -142,16 +150,24 @@ async fn load(
     cookies: &reqwest::cookie::Jar,
     cache: Option<Arc<cache::Cache>>,
     request: HttpRequest,
+    header_timeout: Option<Duration>,
 ) -> Result<Source, NetError> {
     let slot = match cache {
         Some(cache) => cache.lookup(&request).await,
         None => None,
     };
+    // Another tab can be downloading the same map. Only time our own network request.
+    let request_headers = async |request, etag| {
+        let response = send(http, cookies, request, etag);
+        match header_timeout {
+            Some(limit) => tokio::time::timeout(limit, response)
+                .await
+                .map_err(|_| NetError::TimedOut)?,
+            None => response.await,
+        }
+    };
     let Some((slot, previous)) = slot else {
-        return Ok(Source::Network(
-            send(http, cookies, request, None).await?,
-            None,
-        ));
+        return Ok(Source::Network(request_headers(request, None).await?, None));
     };
     let previous = match previous {
         Some(entry) if slot.fresh(&entry) => {
@@ -161,7 +177,7 @@ async fn load(
     };
     let url = request.url.clone();
     let etag = previous.as_ref().map(cache::Entry::etag);
-    let response = send(http, cookies, request, etag).await?;
+    let response = request_headers(request, etag).await?;
     if response.url() == &url {
         if response.status() == 304
             && let Some(entry) = previous

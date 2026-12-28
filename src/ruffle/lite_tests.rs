@@ -182,7 +182,9 @@ impl Server {
                 {"ref":"a1","nam":"Strike","cd":4000,"tgt":"h","mp":10}
             ]}}))
             .await;
-        socket.send(json!({"cmd":"loadInventoryBig","items":[
+        socket.send(json!({"cmd":"loadInventoryBig","hitems":[
+            {"ItemID":40,"CharItemID":77,"sName":"Cottage","sType":"House","bEquip":1,"iQty":1}
+        ],"items":[
             {"ItemID":8,"CharItemID":53,"sName":"Warrior","sType":"Class","sES":"ar","bEquip":1,"iQty":0},
             {"ItemID":78457,"CharItemID":55,"sName":"Sword","sType":"Sword","sES":"Weapon","iQty":1,
              "ProcID":"419","iEnh":9}
@@ -358,12 +360,70 @@ export default function* () {
 }
 
 #[tokio::test]
+async fn lite_can_go_to_a_player_after_a_house_fails_to_load() {
+    let fixture = tempfile::tempdir().unwrap();
+    let entry = fixture.path().join("goto.ts");
+    std::fs::write(
+        &entry,
+        r#"import { Player } from "mira";
+export default function* () {
+  console.log(yield* Player.goToPlayer("Scout"));
+}"#,
+    )
+    .unwrap();
+    let check = with_lite(
+        async |runtime| {
+            let (reply, moved) = async_channel::bounded(1);
+            runtime.command(Command::Retreat(reply));
+            let error = moved.recv().await.unwrap().unwrap_err();
+            assert!(error.to_string().contains("HTTP 503"), "{error}");
+            assert_eq!(run_script(runtime, &entry).await, ["true"]);
+        },
+        async |server, socket| {
+            assert_eq!(socket.read().await.to_lowercase(), "%xt%zm%house%1%hero%");
+            let players = json!([
+                {"entID":7,"uoName":"hero","strFrame":"Enter","strPad":"Spawn"},
+                {"entID":8,"uoName":"Scout","strFrame":"Enter","strPad":"Spawn"}
+            ]);
+            socket
+                .send(json!({
+                    "cmd":"moveToArea","areaId":43,"areaName":"house","strMapName":"house",
+                    "strMapFileName":"House/Unavailable.swf","houseData":{"unm":"hero"},
+                    "uoBranch":players
+                }))
+                .await;
+            server.unavailable_map("house/unavailable.swf", false).await;
+            server.unavailable_map("house/unavailable.swf", true).await;
+            // A stale sighting in the failed room cannot satisfy a new goto.
+            assert_eq!(socket.read().await, encode::goto("scout"));
+            socket
+                .send(json!({
+                    "cmd":"moveToArea","areaId":44,"areaName":"forest-3","strMapName":"forest",
+                    "strMapFileName":"Forest/Fixture.swf","uoBranch":players
+                }))
+                .await;
+            Server::send_map(server.map_request("forest/fixture.swf", false).await).await;
+            assert_eq!(
+                socket.read().await,
+                encode::move_to_cell(AreaId(44), "Enter", "Spawn")
+            );
+        },
+    );
+    tokio::time::timeout(Duration::from_secs(12), check)
+        .await
+        .expect("retreat or goto stalled");
+}
+
+#[tokio::test]
 async fn lite_reports_map_reload_errors_and_disconnects_to_the_game_bar() {
+    let (cleared, wait_for_clear) = oneshot::channel();
     let check = with_lite_outputs(
-        async |runtime, outputs| {
-            let error = reload_map(runtime).await.unwrap_err();
-            assert!(error.to_string().contains("HTTP 503"));
-            while !matches!(outputs.recv().await.unwrap(), Output::Location(None)) {}
+        async move |runtime, outputs| {
+            let (result, ()) = tokio::join!(reload_map(runtime), async {
+                while !matches!(outputs.recv().await.unwrap(), Output::Location(None)) {}
+                cleared.send(()).unwrap();
+            });
+            assert!(result.unwrap_err().to_string().contains("HTTP 503"));
             assert_eq!(reload_map(runtime).await, Ok(true));
             while !matches!(outputs.recv().await.unwrap(), Output::Location(Some(_))) {}
             assert_eq!(
@@ -382,7 +442,12 @@ async fn lite_reports_map_reload_errors_and_disconnects_to_the_game_bar() {
             );
             assert_eq!(reload_map(runtime).await, Ok(false), "already offline");
         },
-        async |server, socket| {
+        async move |server, socket| {
+            // Jump choices must disappear before the replacement map responds.
+            tokio::time::timeout(Duration::from_secs(2), wait_for_clear)
+                .await
+                .expect("the toolbar kept the previous map visible")
+                .unwrap();
             let file = "cave/fixture.swf";
             server.unavailable_map(file, true).await;
             server.unavailable_map(file, true).await;

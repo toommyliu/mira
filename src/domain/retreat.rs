@@ -4,7 +4,7 @@ use tokio::time::sleep;
 
 use super::{POLL, auth, house, packets, player, poll, ready, rooms::Rooms};
 use crate::bridge::{
-    self, BridgeError, Event, Loader, Subscription,
+    self, BridgeError, Event, Loader, Packets, Subscription,
     paths::{IS_MY_HOUSE, RETURN_INFO},
 };
 
@@ -80,14 +80,29 @@ async fn visit_house(
     if !player::ready_to_transfer(loader, subscribe).await? {
         return Ok(false);
     }
+    // A previous download may have failed. Wait for the new house before reading its status.
+    let moves = loader
+        .progress()
+        .map(|_| Packets::<player::MoveToAreaPacket>::subscribe(subscribe));
     let before = loader.moves().departed();
     if !packets::send_to_server(loader, &format!("%xt%zm%house%1%{username}%"))? {
         return Ok(false);
     }
     let sent = loader.moves().departed_since(before);
-    let arrived = poll(POLL, ARRIVAL_TIMEOUT, || Ok(home(loader)?.then_some(())))
-        .await?
-        .is_some();
+    let arrived = if let Some(moves) = moves {
+        moves
+            .answer(ARRIVAL_TIMEOUT, |m| {
+                m.map.eq_ignore_ascii_case("house").then_some(())
+            })
+            .await
+            .is_some()
+            && super::wait_until_ready(loader).await?
+            && in_own_house(loader)?
+    } else {
+        poll(POLL, ARRIVAL_TIMEOUT, || Ok(home(loader)?.then_some(())))
+            .await?
+            .is_some()
+    };
     if arrived {
         loader.moves().land_sent(sent);
     }

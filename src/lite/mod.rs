@@ -588,7 +588,8 @@ impl Client {
         cmd: &str,
         body: &Json,
     ) -> Result<(), BridgeError> {
-        self.combat.observe(&mut game.world, cmd, body);
+        self.combat
+            .observe(&mut game.world, cmd, body, |packet| self.io.send(packet))?;
         match cmd {
             "loginResponse" if self.phase == Phase::LoggingIn => {
                 if game.world.player_id().is_none() {
@@ -613,19 +614,11 @@ impl Client {
                     .unwrap_or(60);
                 self.kicked = Some(Instant::now() + Duration::from_secs(seconds.min(60)));
             }
-            "gtc" => {
-                if let (Some(cell), Some(pad)) = (body[2].as_str(), body[3].as_str()) {
-                    // Entry acknowledges the latest destination once the map is available.
-                    let pending = matches!(self.map, MapState::Loading { .. });
-                    self.combat
-                        .jump(&mut game.world, cell, pad, pending, |packet| {
-                            self.io.send(packet)
-                        })?;
-                }
-            }
             DUNGEON_MOVE if dungeon_move(body).is_some() => {
                 self.combat.changed_cell();
-                Combat::entered(&mut game.world, |packet| self.io.send(packet))?;
+                if game.world.map_file.is_some() {
+                    Combat::entered(&mut game.world, |packet| self.io.send(packet))?;
+                }
             }
             "moveToArea" => {
                 self.house_replay = preferences::HouseReplay::expected(&game.world, body);
@@ -937,6 +930,7 @@ mod tests {
                 "uoBranch":[{"entID":9,"strUsername":"Friend","strFrame":"r3"}]}),
             Instant::now().into_std(),
         );
+        game.world.map_file = Some(MapFile { cells: vec![] });
         game.world.target = Some(mira_protocol::MonMapId(1));
         client
             .observe(&mut game, "gtc", &json!(["gtc", "42", "r2", "Left"]))
@@ -1270,6 +1264,46 @@ mod tests {
             assert!(out.is_empty());
             assert_eq!(client.readiness(), Readiness::Ready);
         }
+    }
+
+    #[tokio::test]
+    async fn forced_moves_are_acknowledged_once_after_a_map_recovers() {
+        let mut client = offline_client();
+        let out = client.io.open();
+        let mut game = GameState::default();
+        game.world.identify(EntityId(7), "Hero");
+        client.phase(Phase::Ready);
+        observe(&mut client, &mut game, "moveToArea", &room(42)).unwrap();
+        client
+            .map_failed(BridgeError::Native("offline".into()))
+            .unwrap();
+        observe(
+            &mut client,
+            &mut game,
+            "gtc",
+            &json!(["gtc", "42", "Enter", "Spawn"]),
+        )
+        .unwrap();
+        assert_eq!(game.world.location(), Some(("cave", "Enter", "Spawn")));
+        assert!(out.is_empty());
+        client.reload_map(&mut game).unwrap();
+        observe(
+            &mut client,
+            &mut game,
+            "resTimed",
+            &json!(["resTimed", "42", "Vault", "Left"]),
+        )
+        .unwrap();
+        client
+            .receive(Input(client.generation, Reply::Tick), &mut game)
+            .unwrap();
+        assert!(out.is_empty());
+        client.receive(map_reply(&client), &mut game).unwrap();
+        assert_eq!(
+            out.try_recv().unwrap(),
+            b"%xt%zm%moveToCell%42%Vault%Left%\0"
+        );
+        assert!(out.is_empty());
     }
 
     #[tokio::test]

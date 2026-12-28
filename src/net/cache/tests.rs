@@ -138,6 +138,28 @@ async fn map_reloads_use_the_cache_unless_another_download_is_in_progress() {
 }
 
 #[tokio::test]
+async fn a_shared_map_download_does_not_use_up_the_next_tabs_header_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::new(dir.path().into(), 4096);
+    let mut origin = Origin::new([ok(PUBLIC, "town")]).await;
+    let net = origin.client(cache.clone());
+    let request = || origin.request("maps/town.swf");
+    fetch(&net, request()).await.unwrap();
+    let second = origin.client(cache.clone());
+    let (slot, _) = cache.lookup(&request()).await.unwrap();
+    tokio::time::pause();
+    let head = second.fetch_with_header_timeout(request(), Some(Duration::from_secs(4)));
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(5)).await;
+    tokio::task::yield_now().await;
+    drop(slot);
+    let body = head.await.unwrap().body;
+    assert_eq!(body.next_chunk().await.unwrap().unwrap(), b"town");
+    assert!(origin.requests.try_recv().is_ok());
+    assert!(origin.requests.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn a_waiting_tab_retries_an_interrupted_download() {
     let dir = tempfile::tempdir().unwrap();
     let origin = Origin::new([

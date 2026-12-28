@@ -42,7 +42,6 @@ enum Respawn {
     Alive,
     At(Instant),
     Requested,
-    Move(String, String),
 }
 
 fn now() -> Instant {
@@ -226,7 +225,13 @@ impl Combat {
         self.next_auto = None;
     }
 
-    pub(super) fn observe(&mut self, world: &mut World, cmd: &str, body: &Json) {
+    pub(super) fn observe(
+        &mut self,
+        world: &mut World,
+        cmd: &str,
+        body: &Json,
+        send: impl FnMut(String) -> Result<(), BridgeError>,
+    ) -> Result<(), BridgeError> {
         let now = now();
         match cmd {
             "moveToArea" => {
@@ -250,6 +255,11 @@ impl Combat {
                 self.stop_auto();
                 self.clocks[..Skill::ITEM_SLOT].fill_with(Clock::default);
             }
+            "gtc" => {
+                if let (Some(cell), Some(pad)) = (body[2].as_str(), body[3].as_str()) {
+                    self.jump(world, cell, pad, false, send)?;
+                }
+            }
             "resTimed" => {
                 let (cell, pad) = match (body[2].as_str(), body[3].as_str()) {
                     (Some(cell), Some(pad)) if !cell.is_empty() && !pad.is_empty() => {
@@ -260,10 +270,10 @@ impl Combat {
                         .clone()
                         .unwrap_or_else(|| ("Enter".into(), "Spawn".into())),
                 };
-                self.respawn = Respawn::Move(cell, pad);
-                self.reply_due = Some(now);
+                self.jump(world, &cell, &pad, false, send)?;
+                self.respawn = Respawn::Requested;
             }
-            "respawnMon" => {
+            "respawnMon" if world.map_file.is_some() => {
                 for id in respawn_ids(body) {
                     if world
                         .monster(id)
@@ -278,19 +288,20 @@ impl Combat {
             "warning" => self.warning(body[2].as_str().unwrap_or_default(), now),
             "spcs" | "mtls" | "uotls" | "initUserData" | "initUserDatas" | "stu" | "clearAuras"
             | "aura+" | "aura++" | "aura-" | "aura--" | "aura=" => {}
-            _ => return,
+            _ => return Ok(()),
         }
         if world.dead() {
             self.stop_auto();
             if matches!(self.respawn, Respawn::Alive) {
                 self.respawn = Respawn::At(now + RESPAWN_DELAY);
             }
-        } else if world.alive() && !matches!(self.respawn, Respawn::Move(..)) {
+        } else if world.alive() {
             self.respawn = Respawn::Alive;
         }
         if self.auto {
             self.schedule_auto(world, now);
         }
+        Ok(())
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
@@ -317,22 +328,15 @@ impl Combat {
         for (slot, clock) in self.clocks.iter_mut().enumerate() {
             clock.expire(slot, now);
         }
-        match std::mem::take(&mut self.respawn) {
-            Respawn::At(at) if now >= at => {
-                if let (Some(area), Some(id)) = (world.area(), world.player_id())
-                    && world.dead()
-                {
-                    send(encode::res_player_timed(area, id))?;
-                }
-                self.respawn = Respawn::Requested;
+        if let Respawn::At(at) = self.respawn
+            && now >= at
+        {
+            if let (Some(area), Some(id)) = (world.area(), world.player_id())
+                && world.dead()
+            {
+                send(encode::res_player_timed(area, id))?;
             }
-            Respawn::Move(cell, pad) => {
-                self.jump(world, &cell, &pad, false, &mut send)?;
-                if world.dead() {
-                    self.respawn = Respawn::Requested;
-                }
-            }
-            other => self.respawn = other,
+            self.respawn = Respawn::Requested;
         }
         if !self.aggro.is_empty() {
             self.aggro.retain(|id| {
