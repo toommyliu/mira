@@ -1,6 +1,7 @@
 use std::{cmp::Reverse, collections::BTreeMap, time::Duration};
 
 pub(crate) use mira_protocol::ids::{MonMapId, MonsterId};
+pub(crate) use mira_protocol::map::PADS;
 pub(crate) use mira_protocol::model::world::{Drop, Location, Monster};
 pub(crate) use mira_protocol::packet::world::{
     EventPacket, MonsterDropsPacket, MonsterStateLine, MonsterStatePacket, RespawnMonLine,
@@ -96,10 +97,6 @@ pub(crate) fn cells(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
 pub(crate) fn cell_pads(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
     Ok(texts(bridge::world::get_cell_pads(loader)?))
 }
-
-pub(crate) const PADS: [&str; 8] = [
-    "Spawn", "Center", "Left", "Right", "Top", "Bottom", "Up", "Down",
-];
 
 pub(crate) const HOUSE: &str = "house";
 
@@ -310,7 +307,11 @@ fn shows(fields: &BTreeMap<String, Value>, settle: &Settle) -> bool {
         && matches!(fields.get("pad"), Some(Value::String(at)) if at.eq_ignore_ascii_case(pad))
 }
 
-async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Arrival>, BridgeError> {
+async fn settled(
+    loader: &impl Loader,
+    settle: &Settle,
+    map_revision: &mut Option<f64>,
+) -> Result<Option<Arrival>, BridgeError> {
     let within = match settle {
         Settle::Left => return Ok(None),
         Settle::Map { .. } => LOAD_TIMEOUT,
@@ -335,7 +336,10 @@ async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Arrival
     Ok(read_location(fields).map(|location| Arrival {
         location,
         identity: player::identity_of(&value),
-        joined: matches!(settle, Settle::Map { .. }),
+        joined: match fields.get("mapRevision") {
+            Some(Value::Number(revision)) => map_revision.replace(*revision) != Some(*revision),
+            _ => matches!(settle, Settle::Map { .. }),
+        },
     }))
 }
 
@@ -344,32 +348,45 @@ pub(crate) async fn track_location(
     events: Subscription,
     report: impl Fn(Option<Arrival>),
 ) {
+    // A server or toolbar reload can fail without sending any movement packets.
+    let mut progress = loader.progress();
+    let mut next_move = async || loop {
+        let event = match progress.as_mut() {
+            Some(changes) => tokio::select! {
+                event = events.next() => event,
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        progress = None;
+                    } else if loader.failed_map() {
+                        return Settle::Left;
+                    }
+                    continue;
+                }
+            },
+            None => events.next().await,
+        };
+        if let Some(settle) = own_move(&loader, event) {
+            return settle;
+        }
+    };
     let mut next = None;
+    let mut map_revision = None;
     loop {
         let settle = match next.take() {
             Some(settle) => settle,
-            None => match own_move(&loader, events.next().await) {
-                Some(settle) => settle,
-                None => continue,
-            },
+            None => next_move().await,
         };
         if matches!(settle, Settle::Left) {
             report(None);
             continue;
         }
         let outcome = {
-            let settling = settled(&loader, &settle);
+            let settling = settled(&loader, &settle, &mut map_revision);
             tokio::pin!(settling);
-            loop {
-                tokio::select! {
-                    biased;
-                    event = events.next() => {
-                        if let Some(later) = own_move(&loader, event) {
-                            break Err(later);
-                        }
-                    }
-                    read = &mut settling => break Ok(read),
-                }
+            tokio::select! {
+                biased;
+                later = next_move() => Err(later),
+                read = &mut settling => Ok(read),
             }
         };
         match outcome {
@@ -603,22 +620,29 @@ pub(crate) async fn load_swf(loader: &impl Loader, swf: &str) -> Result<bool, Br
 }
 
 pub(crate) async fn reload(loader: &impl Loader) -> Result<bool, BridgeError> {
-    if !wait_until_ready(loader).await? {
-        return Ok(false);
+    let mut room = loader.reloadable_room();
+    if room.is_none() {
+        if !wait_until_ready(loader).await? {
+            return Ok(false);
+        }
+        room = loader.reloadable_room();
     }
     bridge::world::reload(loader)?;
-    map_loaded(loader).await
-}
-
-async fn map_loaded(loader: &impl Loader) -> Result<bool, BridgeError> {
-    arrive(loader, LOAD_TIMEOUT, |readiness| {
-        if readiness != Readiness::Ready {
-            return Ok(None);
+    let landed = super::on_progress(loader, POLL, LOAD_TIMEOUT, || {
+        // The server can move the player while the requested map is still downloading.
+        if room.is_some() && loader.reloadable_room() != room {
+            return Ok(Some(false));
+        }
+        match super::readiness(loader)? {
+            Readiness::Offline => return Ok(Some(false)),
+            Readiness::Ready => {}
+            _ => return Ok(None),
         }
         let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
         Ok(bridge::world::is_cell_ready(loader, &cell, None)?.then_some(true))
     })
-    .await
+    .await?;
+    Ok(landed.unwrap_or(false))
 }
 
 pub(crate) fn monster_from(value: Value) -> Option<Monster> {
@@ -1145,12 +1169,23 @@ mod tests {
                 settle().await;
                 assert_eq!(reports.borrow().len(), before);
                 *place.borrow_mut() = at("dage", "Boss", "Left");
+                place.borrow_mut()["mapRevision"] = json!(1);
                 settle().await;
                 {
                     let reports = reports.borrow();
                     let arrival = reports.last().unwrap().as_ref().unwrap();
                     assert!(arrival.joined);
                     assert_eq!(arrival.location.cell, "Boss");
+                }
+
+                for (revision, joined) in [(1, false), (3, true), (3, false)] {
+                    let start = loader.total_calls();
+                    place.borrow_mut()["mapRevision"] = json!(revision);
+                    send("Boss", "Left");
+                    settle().await;
+                    assert_eq!(loader.total_calls() - start, 1);
+                    let reports = reports.borrow();
+                    assert_eq!(reports.last().unwrap().as_ref().unwrap().joined, joined);
                 }
 
                 send("Enter", "Left");
@@ -1186,11 +1221,11 @@ mod tests {
         ]
         .into_iter();
         let loader = FakeLoader::new(move |_, _| replies.next().unwrap());
-        let at = settled(&loader, &target).await.unwrap().unwrap();
+        let at = settled(&loader, &target, &mut None).await.unwrap().unwrap();
         assert_eq!(at.location.pad, "LEFT");
         assert_eq!(at.identity, None);
         assert_eq!(loader.total_calls(), 4);
-        assert_eq!(settled(&loader, &target).await.unwrap(), None);
+        assert_eq!(settled(&loader, &target, &mut None).await.unwrap(), None);
         assert_eq!(loader.total_calls(), 5);
     }
 
@@ -1205,7 +1240,7 @@ mod tests {
             cell: "r3".into(),
             pad: "Left".into(),
         };
-        let at = settled(&loader, &target).await.unwrap().unwrap();
+        let at = settled(&loader, &target, &mut None).await.unwrap().unwrap();
         assert_eq!(at.location.cell, "Enter");
         assert_eq!(
             loader.total_calls(),

@@ -17,6 +17,7 @@ pub(crate) const IS_MY_HOUSE: &str = "world.isMyHouse";
 pub(crate) const RETURN_INFO: &str = "world.returnInfo";
 pub(crate) const MAP_OBJECT: &str = "world.map.";
 pub(crate) const MAP_LOADING: &str = "world.mapLoadInProgress";
+pub(crate) const RELOAD_MAP: &str = "world.reloadCurrentMap";
 pub(crate) const MAP_LABELS: &str = "world.map.currentScene.labels";
 pub(crate) const ROOM_ID: &str = "world.curRoom";
 pub(crate) const CELL: &str = "world.strFrame";

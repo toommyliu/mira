@@ -117,7 +117,7 @@ pub(crate) enum Command {
         sent: async_channel::Sender<Result<packets::Delivery, BridgeError>>,
     },
     OpenBank,
-    ReloadMap,
+    ReloadMap(async_channel::Sender<Result<bool, BridgeError>>),
     SetSpawnPoint,
     FetchBoosts(async_channel::Sender<Result<boosts::Fetched, BridgeError>>),
     TakeBoosts {
@@ -408,6 +408,12 @@ impl Runtime {
         let mut runtime = Self::detached();
         runtime.writes = None;
         runtime
+    }
+
+    pub(crate) fn observed_lite() -> (Self, mpsc::Receiver<Msg>) {
+        let (mut runtime, received) = Self::observed();
+        runtime.writes = None;
+        (runtime, received)
     }
 
     pub(crate) fn observed() -> (Self, mpsc::Receiver<Msg>) {
@@ -1120,7 +1126,10 @@ async fn run_command(
             let _ = sent.try_send(packets::send(&bridge, target, &packet));
             Ok(())
         }
-        Command::ReloadMap => world::reload(&bridge).await.map(drop),
+        Command::ReloadMap(reply) => {
+            let _ = reply.try_send(world::reload(&bridge).await);
+            Ok(())
+        }
         Command::SetSpawnPoint => world::set_spawn_point(&bridge, None, None).await.map(drop),
         Command::Grabber(job) => {
             grabber::run(&bridge, |wants| bridge.subscribe(wants), &cooldown, job).await;

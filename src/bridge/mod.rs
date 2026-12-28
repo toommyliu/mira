@@ -105,6 +105,16 @@ pub(crate) trait Loader {
         None
     }
 
+    /// The character is still connected but its current map could not be loaded.
+    fn failed_map(&self) -> bool {
+        false
+    }
+
+    /// The connection and area a native client can reload, even after a failed map download.
+    fn reloadable_room(&self) -> Option<(u64, mira_protocol::AreaId)> {
+        None
+    }
+
     fn bank_error(&self) -> Option<BridgeError> {
         None
     }

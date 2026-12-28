@@ -186,6 +186,11 @@ pub(crate) fn outfit_names(loader: &impl Loader) -> Result<Vec<String>, BridgeEr
     Ok(inventory::texts(bridge::outfits::get_names(loader)?))
 }
 
+pub(super) async fn can_travel(loader: &impl Loader) -> Result<bool, BridgeError> {
+    // A new transfer can recover from a failed download, even when local jumps cannot.
+    Ok(loader.failed_map() || wait_until_ready(loader).await?)
+}
+
 pub(crate) async fn join(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
@@ -194,7 +199,7 @@ pub(crate) async fn join(
     cell: Option<&str>,
     pad: Option<&str>,
 ) -> Result<bool, BridgeError> {
-    if map.trim().is_empty() || !wait_until_ready(loader).await? {
+    if map.trim().is_empty() || !can_travel(loader).await? {
         return Ok(false);
     }
     if let Some(area) = rooms::destination(loader, map, rooms)? {
@@ -361,7 +366,7 @@ pub(crate) async fn go_to(
     username: &str,
 ) -> Result<Arrival, BridgeError> {
     let username = username.trim();
-    if username.is_empty() || !wait_until_ready(loader).await? {
+    if username.is_empty() || !can_travel(loader).await? {
         return Ok(Arrival::Missed);
     }
     let _moving = loader.moves().begin();

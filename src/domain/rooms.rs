@@ -64,8 +64,8 @@ pub(super) fn destination(
 ) -> Result<Option<String>, BridgeError> {
     let map = map.trim();
     let (name, explicit) = player::split_room(map);
-    let same_map =
-        bridge::player::get_map(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(name));
+    let same_map = !loader.failed_map()
+        && bridge::player::get_map(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(name));
     let current = if same_map {
         world::room_number(loader)?
     } else {

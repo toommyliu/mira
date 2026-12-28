@@ -231,7 +231,7 @@ fn login_plan(
     refresh: bool,
 ) -> Result<LoginPlan, BridgeError> {
     let connected = bridge::auth::is_logged_in(loader)?;
-    if connected && !auth::on_server(loader, desired_server)? {
+    if connected && (loader.failed_map() || !auth::on_server(loader, desired_server)?) {
         return Ok(LoginPlan::LogOutFirst);
     }
     if auth::connection_dialog(loader)?.is_some() && (!connected || !auth::in_game(loader)?) {

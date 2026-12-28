@@ -344,6 +344,14 @@ pub(crate) async fn exit(
         Some(State::Dead) | None => return Ok(false),
     }
     let _moving = loader.moves().begin();
+    if loader.failed_map() {
+        bridge::combat::cancel_auto_attack(loader)?;
+        bridge::combat::cancel_target(loader)?;
+        return Ok(
+            player::wait_for_combat_exit(loader, subscribe, Some(EXIT_DEADLINE)).await?
+                && player::state(loader)? == Some(State::Idle),
+        );
+    }
     let here = bridge::player::get_cell(loader)?.unwrap_or_default();
     let pad = bridge::player::get_pad(loader)?;
     let cells = exit_cells(

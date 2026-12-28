@@ -528,6 +528,21 @@ impl PlayerView {
         }
     }
 
+    fn reload_map(&mut self, cx: &mut Context<Self>) {
+        let reply = self.request(Command::ReloadMap);
+        cx.spawn(async move |this, cx| {
+            let message = match reply.recv().await {
+                Ok(Ok(true)) | Err(_) => return,
+                Ok(Ok(false)) => "The map didn’t finish loading. Try again.".to_owned(),
+                Ok(Err(error)) => error.to_string(),
+            };
+            let _ = this.update(cx, |_, cx| {
+                cx.emit(super::TabRequest::MapReloadFailed(message))
+            });
+        })
+        .detach();
+    }
+
     fn toggle_panel(&mut self, trigger: &'static str, cx: &mut Context<Self>) {
         self.bar.toggle_panel = Some(trigger);
         cx.notify();
@@ -1510,15 +1525,16 @@ fn options_panel(
         })
         .map(|each| cell(each, cx))
         .collect();
-    let command = |id: &'static str, label: &'static str, command: Command| {
+    let can_reload = live || (lite && automation.online());
+    let command = |id: &'static str,
+                   label: &'static str,
+                   run: fn(&mut PlayerView, &mut Context<PlayerView>)| {
         let this = this.clone();
         let close = close.clone();
         Button::new(id, label)
             .size(Size::Small)
-            .disabled(!live)
             .on_click(move |_, window, cx| {
-                let command = command.clone();
-                update(&this, cx, |view, _| view.command(command));
+                update(&this, cx, run);
                 close.close(window, cx);
             })
     };
@@ -1554,14 +1570,16 @@ fn options_panel(
                 .child(
                     h_flex()
                         .gap(layout.space(1.5))
-                        .when(!lite, |row| {
-                            row.child(command("reload-map", "Reload map", Command::ReloadMap))
-                        })
-                        .child(command(
-                            "set-spawnpoint",
-                            "Set spawnpoint",
-                            Command::SetSpawnPoint,
-                        )),
+                        .child(
+                            command("reload-map", "Reload map", PlayerView::reload_map)
+                                .disabled(!can_reload),
+                        )
+                        .child(
+                            command("set-spawnpoint", "Set spawnpoint", |view, _| {
+                                view.command(Command::SetSpawnPoint)
+                            })
+                            .disabled(!live),
+                        ),
                 ),
         )
         .into_any_element()
@@ -2036,7 +2054,7 @@ mod tests {
         });
         let (session, player) = Runtime::observed();
         tab.update(cx, |view, _| view.session = session);
-        let move_to = |map: &str, cell: &str, cx: &mut gpui::VisualTestContext| {
+        let arrive = |map: &str, cell: &str, joined: bool, cx: &mut gpui::VisualTestContext| {
             tab.update(cx, |view, cx| {
                 view.bar.located(Some(Arrival {
                     location: Location {
@@ -2047,12 +2065,14 @@ mod tests {
                         pad: "Left".into(),
                     },
                     identity: None,
-                    joined: false,
+                    joined,
                 }));
                 cx.notify();
             });
             cx.run_until_parked();
         };
+        let move_to =
+            |map: &str, cell: &str, cx: &mut gpui::VisualTestContext| arrive(map, cell, false, cx);
         let next = || {
             player.try_iter().find_map(|message| match message {
                 Msg::Command(command) => Some(command),
@@ -2103,16 +2123,97 @@ mod tests {
         move_to("battleon", "r3", cx);
         let old_cell = request("r3", false);
         move_to("battleon", "Enter", cx);
-        let old_map = request("Enter", false);
+        let old_file = request("Enter", false);
         assert!(old_cell.is_closed());
-        move_to("dage", "Enter", cx);
-        let current = request("Enter", true);
+        arrive("battleon", "Enter", true, cx);
+        let replacement = request("Enter", true);
+        assert!(old_file.is_closed());
+        move_to("battleon", "Enter", cx);
+        assert!(next().is_none());
+        replacement
+            .try_send(Some(JumpChoices {
+                cells: Some(vec!["Enter".into(), "Vault".into()]),
+                pads: vec!["Left".into()],
+            }))
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down shift-enter");
+        cx.run_until_parked();
+        assert!(
+            matches!(next(), Some(Command::Jump { cell, pad }) if cell == "Vault" && pad == "Left")
+        );
+
+        move_to("battleon", "Vault", cx);
+        let old_map = request("Vault", false);
+        move_to("dage", "Vault", cx);
+        let current = request("Vault", true);
         assert!(old_map.is_closed());
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(current.is_closed());
         move_to("dage", "Boss", cx);
         assert!(next().is_none());
+    }
+
+    #[gpui::test]
+    async fn lite_can_retry_without_a_location_and_reports_reload_failures(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            bridge::BridgeError,
+            ruffle::{Msg, Runtime},
+            test_support::screen,
+            windows::Client,
+        };
+
+        let (session, player) = Runtime::observed_lite();
+        let window = cx.update(|cx| {
+            mira_ui::init(cx);
+            cx.set_reduce_motion(true);
+            let client = Client::empty_for_tests(&std::env::temp_dir(), cx);
+            cx.open_window(Default::default(), move |window, cx| {
+                window.activate_window();
+                let tab = cx.new(|cx| {
+                    let mut tab = PlayerView::detached(window, cx);
+                    tab.session = session;
+                    tab
+                });
+                client.update(cx, |client, cx| client.hold(tab, window, cx));
+                client
+            })
+        });
+        let window = window.await.unwrap();
+        let client = window.root(cx).unwrap();
+        let tab = client.read_with(cx, |client, _| client.views().remove(0));
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+        let reload = |cx: &mut gpui::VisualTestContext| {
+            tab.update(cx, |view, cx| view.toggle_panel("options", cx));
+            assert!(screen(cx).contains("Reload map"));
+            let form = cx.debug_bounds("options-form").unwrap();
+            cx.simulate_click(
+                point(form.left() + px(20.0), form.bottom() - px(12.0)),
+                gpui::Modifiers::none(),
+            );
+            cx.run_until_parked();
+            player.try_iter().find_map(|message| match message {
+                Msg::Command(Command::ReloadMap(reply)) => Some(reply),
+                _ => None,
+            })
+        };
+        assert!(reload(cx).is_none());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        tab.update(cx, |view, _| view.automation.set_online(true));
+        reload(cx).unwrap().try_send(Ok(true)).unwrap();
+        assert!(!screen(cx).contains("Couldn’t reload the map"));
+        reload(cx).unwrap().try_send(Ok(false)).unwrap();
+        assert!(screen(cx).contains("The map didn’t finish loading"));
+        reload(cx)
+            .unwrap()
+            .try_send(Err(BridgeError::Native("HTTP 503".into())))
+            .unwrap();
+        assert!(screen(cx).contains("HTTP 503"));
     }
 
     fn press(location: &JumpList, at: Spot, key: &'static str) -> Option<JumpKey> {

@@ -836,6 +836,17 @@ impl Client {
                             TabRequest::SwitchMode => {
                                 this.request_switch(view.entity_id(), window, cx)
                             }
+                            TabRequest::MapReloadFailed(message) => {
+                                this.notices.show(
+                                    None,
+                                    mira_ui::primitives::Toast::new("Couldn’t reload the map")
+                                        .body(message.clone())
+                                        .tone(mira_ui::Tone::Danger),
+                                    window,
+                                    cx,
+                                );
+                                cx.notify();
+                            }
                             TabRequest::Select => this.select(index, window, cx),
                             TabRequest::ShowSingle => this.show_single(index, window, cx),
                             TabRequest::Close => this.close_session(index, window, cx),

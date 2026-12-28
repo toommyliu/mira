@@ -595,7 +595,7 @@ impl Logins {
     ) -> Result<Option<LoginStart>, LoginError> {
         let plan = || {
             if bridge::auth::is_logged_in(loader)? {
-                if !on_server(loader, server)? {
+                if loader.failed_map() || !on_server(loader, server)? {
                     return Ok(LoginPlan::LogOutFirst);
                 }
                 return Ok(LoginPlan::Reuse(LoginOutcome::InGame));

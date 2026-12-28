@@ -58,9 +58,10 @@ impl Combat {
                 if !field(name) || world.dead() || me.vitals.state == Some(2) {
                     return Some(Ok(Value::Null));
                 }
-                if let Some(target) = world
-                    .player_named(name)
-                    .filter(|p| p.id != me.id && !p.cell.is_empty())
+                if world.map_file.is_some()
+                    && let Some(target) = world
+                        .player_named(name)
+                        .filter(|p| p.id != me.id && !p.cell.is_empty())
                 {
                     let cell = target.cell.clone();
                     let pad = if target.pad.is_empty() {

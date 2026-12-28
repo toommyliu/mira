@@ -21,7 +21,7 @@ pub(crate) async fn retreat(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     rooms: Rooms,
 ) -> Result<bool, BridgeError> {
-    if !super::wait_until_ready(loader).await? {
+    if !player::can_travel(loader).await? {
         return Ok(false);
     }
     let spot = if has_house(loader)? {
@@ -67,7 +67,8 @@ fn has_house(loader: &impl Loader) -> Result<bool, BridgeError> {
 }
 
 fn in_own_house(loader: &impl Loader) -> Result<bool, BridgeError> {
-    Ok(bridge::flash::call_game_function0(loader, IS_MY_HOUSE)?.as_deref() == Some("true"))
+    Ok(!loader.failed_map()
+        && bridge::flash::call_game_function0(loader, IS_MY_HOUSE)?.as_deref() == Some("true"))
 }
 
 async fn visit_house(

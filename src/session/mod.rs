@@ -374,26 +374,34 @@ fn action(
 impl Loader for Session {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
         let client = self.0.client();
+        let mut map_revision = None;
         if let Some(client) = client
             && matches!(
                 callback,
                 "player.isInGameAt" | "world.isCellReady" | "world.getLocation"
             )
         {
-            let readiness = client.borrow().readiness();
+            let client = client.borrow();
+            let readiness = client.readiness();
             if callback == "world.getLocation" {
                 match readiness {
                     Readiness::Offline => return Ok(Value::Null),
+                    Readiness::Connected if client.failed_map() => return Ok(Value::Null),
                     Readiness::Connected | Readiness::InWorld => {
                         return Ok(Value::Object(Default::default()));
                     }
-                    Readiness::Ready => {}
+                    Readiness::Ready => map_revision = client.map_revision(),
                 }
             } else if readiness < Readiness::InWorld {
                 return Ok(Value::Bool(false));
             }
         }
-        if let Some(value) = read(&self.0.game.borrow(), callback, &args, client.is_some()) {
+        if let Some(mut value) = read(&self.0.game.borrow(), callback, &args, client.is_some()) {
+            if let Some(revision) = map_revision
+                && let Value::Object(fields) = &mut value
+            {
+                fields.insert("mapRevision".into(), Value::Number(revision as f64));
+            }
             return Ok(value);
         }
         if let Some(client) = client {
@@ -424,6 +432,19 @@ impl Loader for Session {
 
     fn progress(&self) -> Option<tokio::sync::watch::Receiver<Result<(), BridgeError>>> {
         Some(self.0.client()?.borrow().progress())
+    }
+
+    fn failed_map(&self) -> bool {
+        self.0
+            .client()
+            .is_some_and(|client| client.borrow().failed_map())
+    }
+
+    fn reloadable_room(&self) -> Option<(u64, mira_protocol::AreaId)> {
+        self.0
+            .client()?
+            .borrow()
+            .reloadable_room(&self.0.game.borrow())
     }
 
     fn bank_error(&self) -> Option<BridgeError> {

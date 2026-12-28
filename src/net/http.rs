@@ -36,7 +36,7 @@ impl Net {
         let cookies = self.cookies.clone();
         let cache = self.cache.clone();
         let deadline = tokio::time::Instant::now() + DEADLINE;
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (mut tx, rx) = tokio::sync::oneshot::channel();
         #[cfg(test)]
         let external = self.loopback.is_some_and(|addr| {
             request.url.host_str() != Some("game.aq.com")
@@ -50,7 +50,12 @@ impl Net {
                 return;
             }
             let load = load(&http, &cookies, cache, request);
-            let (mut response, mut download) = match tokio::time::timeout_at(deadline, load).await {
+            // An abandoned request must release its cache slot for other tabs.
+            let source = tokio::select! {
+                _ = tx.closed() => return,
+                result = tokio::time::timeout_at(deadline, load) => result,
+            };
+            let (mut response, mut download) = match source {
                 Ok(Ok(Source::Network(response, download))) => (response, download),
                 Ok(Ok(Source::Cached(head))) => {
                     let _ = tx.send(Ok(head));
@@ -86,7 +91,10 @@ impl Net {
                 return;
             }
             loop {
-                let chunk = tokio::time::timeout_at(deadline, response.chunk()).await;
+                let chunk = tokio::select! {
+                    _ = chunks_tx.closed() => return,
+                    chunk = tokio::time::timeout_at(deadline, response.chunk()) => chunk,
+                };
                 let chunk = match chunk {
                     Ok(Ok(Some(chunk))) => chunk.to_vec(),
                     Ok(Ok(None)) => {

@@ -1,4 +1,4 @@
-use super::{BridgeError, Client, GameState, Instant, Phase, Value, maps};
+use super::{BridgeError, Client, GameState, Instant, MapState, Phase, Value, maps};
 use crate::bridge::{GameAction, paths};
 use mira_protocol::model::auth::{Readiness, Server};
 
@@ -18,7 +18,7 @@ impl Client {
     pub(crate) fn readiness(&self) -> Readiness {
         if !self.phase.connected() {
             Readiness::Offline
-        } else if self.arriving || self.loading_map {
+        } else if !matches!(self.map, MapState::Entered) {
             Readiness::Connected
         } else {
             match self.phase {
@@ -63,13 +63,24 @@ impl Client {
                 }
                 Value::Undefined
             }
-            ("player.getReadiness", []) => Value::Number(f64::from(self.readiness() as u8)),
+            ("player.getReadiness", []) => {
+                if let MapState::Failed(error) = &self.map {
+                    return Some(Err(error.clone()));
+                }
+                Value::Number(f64::from(self.readiness() as u8))
+            }
             ("world.isLoaded", []) => Value::Bool(self.readiness() >= Readiness::InWorld),
-            ("world.isActionAvailable", [Value::String(action)]) => Value::Bool(
-                self.readiness() >= Readiness::InWorld
-                    && GameAction::named(action)
-                        .is_some_and(|action| self.io.deadline(action).is_none()),
-            ),
+            ("world.reload", []) => return Some(self.reload_map(game).map(|()| Value::Undefined)),
+            ("flash.callGameFunction0", [Value::String(key)]) if key == paths::RELOAD_MAP => {
+                return Some(self.reload_map(game).map(|()| Value::Null));
+            }
+            ("world.isActionAvailable", [Value::String(action)]) => {
+                Value::Bool(GameAction::named(action).is_some_and(|action| {
+                    (self.readiness() >= Readiness::InWorld
+                        || (action == GameAction::Tfer && self.failed_map()))
+                        && self.io.deadline(action).is_none()
+                }))
+            }
             ("skua.isLoggedIn", []) => Value::String(self.phase.connected().to_string()),
             ("skua.isKicked", []) => Value::String(kicked().is_some().to_string()),
             ("skua.isPlayerLoaded", []) => Value::Bool(self.readiness() == Readiness::Ready),
@@ -120,7 +131,7 @@ impl Client {
                 Value::Bool(true)
             }
             ("flash.getGameObject", [Value::String(key)]) if key == paths::MAP_LOADING => {
-                Value::String((self.arriving || self.loading_map).to_string())
+                Value::String(matches!(self.map, MapState::Loading { .. }).to_string())
             }
             ("flash.getGameObject", [Value::String(key)]) if key == paths::WALK_SPEED => {
                 Value::String(self.walk_speed.to_string())
@@ -236,6 +247,9 @@ impl Client {
                     return Some(Ok(value));
                 }
                 if let Some(value) = maps::read(&game.world, self.readiness(), callback, args) {
+                    if let MapState::Failed(error) = &self.map {
+                        return Some(Err(error.clone()));
+                    }
                     return Some(value);
                 }
                 let previous = self.combat.deadline();

@@ -79,13 +79,35 @@ impl Server {
         stream.write_all(reply.as_bytes()).await.unwrap();
     }
 
-    async fn map(&self) {
+    async fn map_request(&self, file: &str, refresh: bool) -> TcpStream {
         let mut stream = BufReader::new(self.0.accept().await.unwrap().0);
         let mut headers = String::new();
         while !headers.ends_with("\r\n\r\n") {
             assert_ne!(stream.read_line(&mut headers).await.unwrap(), 0);
         }
-        assert!(headers.starts_with("GET /game/gamefiles/maps/cave/fixture.swf "));
+        let suffix = if refresh { "?" } else { " " };
+        assert!(
+            headers.starts_with(&format!("GET /game/gamefiles/maps/{file}{suffix}")),
+            "unexpected map request {:?}",
+            headers.lines().next()
+        );
+        stream.into_inner()
+    }
+
+    async fn map(&self) {
+        Self::send_map(self.map_request("cave/fixture.swf", false).await).await;
+    }
+
+    async fn unavailable_map(&self, file: &str, refresh: bool) {
+        let mut stream = self.map_request(file, refresh).await;
+        stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+    }
+
+    async fn send_map(stream: TcpStream) {
+        Self::stream_map(stream, Duration::ZERO).await;
+    }
+
+    async fn stream_map(mut stream: TcpStream, interval: Duration) {
         let mut swf = b"FWS\x0a\0\0\0\0\0\0\x18\x02\0".to_vec();
         let mut tag = |kind: u16, data: &[u8]| {
             swf.extend_from_slice(&((kind << 6) | data.len() as u16).to_le_bytes());
@@ -103,8 +125,13 @@ impl Server {
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/x-shockwave-flash\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
         );
-        stream.get_mut().write_all(head.as_bytes()).await.unwrap();
-        stream.get_mut().write_all(&swf).await.unwrap();
+        stream.write_all(head.as_bytes()).await.unwrap();
+        for chunk in swf.chunks(size.div_ceil(3)) {
+            if !interval.is_zero() {
+                tokio::time::sleep(interval).await;
+            }
+            stream.write_all(chunk).await.unwrap();
+        }
     }
 
     async fn login(&self, busy_players: u32) {
@@ -138,9 +165,7 @@ impl Server {
             "monmap":[{"MonMapID":1,"strFrame":"Vault"}],
             "monBranch":[{"MonMapID":1,"MonID":6,"intHP":100,"intHPMax":100,"intState":1}]
         })).await;
-        socket
-            .write(r#"%xt%server%-1%You joined "battleunderb-1"!%"#)
-            .await;
+        self.map().await;
         let (area, me) = (AreaId(42), EntityId(7));
         assert_eq!(
             socket.read().await,
@@ -162,7 +187,6 @@ impl Server {
             {"ItemID":78457,"CharItemID":55,"sName":"Sword","sType":"Sword","sES":"Weapon","iQty":1,
              "ProcID":"419","iEnh":9}
         ]})).await;
-        self.map().await;
         socket
     }
 }
@@ -229,11 +253,166 @@ async fn run_script(runtime: &Runtime, entry: &std::path::Path) -> Vec<String> {
     logs
 }
 
+async fn reload_map(runtime: &Runtime) -> Result<bool, BridgeError> {
+    let (reply, reloaded) = async_channel::bounded(1);
+    runtime.command(Command::ReloadMap(reply));
+    reloaded.recv().await.unwrap()
+}
+
 #[tokio::test]
 async fn lite_signs_in_and_runs_the_farm_example_without_a_viewport_or_frames() {
     tokio::time::timeout(Duration::from_secs(15), exercise(None))
         .await
         .expect("Lite stalled");
+}
+
+#[tokio::test]
+async fn lite_reports_a_failed_transfer_to_the_script_without_losing_the_socket() {
+    let fixture = tempfile::tempdir().unwrap();
+    let entry = fixture.path().join("transfer.ts");
+    std::fs::write(
+        &entry,
+        r#"import { Player } from "mira";
+export default function* () {
+  yield* Player.joinMap("cave-12345");
+}"#,
+    )
+    .unwrap();
+    let check = with_lite_outputs(
+        async |runtime, outputs| {
+            let (result, logs) = execute(runtime, &entry).await;
+            assert!(
+                matches!(&result, Outcome::Failed { message, .. } if message.contains("HTTP 503")),
+                "{result:?} {logs:?}"
+            );
+            std::fs::write(
+                &entry,
+                r#"import { Auth, Player } from "mira";
+export default function* () {
+  console.log(yield* Auth.isLoggedIn());
+  console.log(yield* Player.getCharId());
+  console.log(yield* Player.joinMap("forest-12345"));
+  console.log(yield* Player.jumpToCell("Vault"));
+}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                run_script(runtime, &entry).await,
+                ["true", "4242", "true", "true"]
+            );
+            let mut cleared = false;
+            loop {
+                match outputs.recv().await.unwrap() {
+                    Output::Location(None) => cleared = true,
+                    Output::Location(Some(arrival)) if arrival.location.map == "forest" => {
+                        assert!(
+                            cleared,
+                            "the failed room left the previous location on screen"
+                        );
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        },
+        async |server, socket| {
+            assert_eq!(
+                socket.read().await,
+                encode::transfer_to(AreaId(42), "Hero", "cave-12345", "Enter", "Spawn")
+            );
+            socket
+                .send(json!({
+                    "cmd":"moveToArea","areaId":43,"areaName":"cave-12345","strMapName":"cave",
+                    "strMapFileName":"Cave/Unavailable.swf",
+                    "uoBranch":[{"entID":7,"uoName":"hero","strFrame":"Enter","strPad":"Spawn"}]
+                }))
+                .await;
+            let file = "cave/unavailable.swf";
+            server.unavailable_map(file, false).await;
+            server.unavailable_map(file, true).await;
+            assert_eq!(
+                socket.read().await,
+                encode::transfer_to(AreaId(43), "Hero", "forest-12345", "Enter", "Spawn")
+            );
+            socket
+                .send(json!({
+                    "cmd":"moveToArea","areaId":44,"areaName":"forest-12345","strMapName":"forest",
+                    "strMapFileName":"Forest/Fixture.swf",
+                    "uoBranch":[{"entID":7,"uoName":"hero","strFrame":"Enter","strPad":"Spawn"}]
+                }))
+                .await;
+            let stream = server.map_request("forest/fixture.swf", false).await;
+            // Four and a half seconds in total, with progress well inside each stall deadline.
+            Server::stream_map(stream, Duration::from_millis(1500)).await;
+            for cell in ["Enter", "Vault"] {
+                assert_eq!(
+                    socket.read().await,
+                    encode::move_to_cell(AreaId(44), cell, "Spawn")
+                );
+            }
+        },
+    );
+    tokio::time::timeout(Duration::from_secs(15), check)
+        .await
+        .expect("the transfer stalled");
+}
+
+#[tokio::test]
+async fn lite_reports_map_reload_errors_and_disconnects_to_the_game_bar() {
+    let check = with_lite_outputs(
+        async |runtime, outputs| {
+            let error = reload_map(runtime).await.unwrap_err();
+            assert!(error.to_string().contains("HTTP 503"));
+            while !matches!(outputs.recv().await.unwrap(), Output::Location(None)) {}
+            assert_eq!(reload_map(runtime).await, Ok(true));
+            while !matches!(outputs.recv().await.unwrap(), Output::Location(Some(_))) {}
+            assert_eq!(
+                reload_map(runtime).await,
+                Ok(false),
+                "room changed during retry"
+            );
+            while !matches!(
+                outputs.recv().await.unwrap(),
+                Output::Location(Some(arrival)) if arrival.location.room == Some(2)
+            ) {}
+            assert_eq!(
+                reload_map(runtime).await,
+                Ok(false),
+                "disconnect during reload"
+            );
+            assert_eq!(reload_map(runtime).await, Ok(false), "already offline");
+        },
+        async |server, socket| {
+            let file = "cave/fixture.swf";
+            server.unavailable_map(file, true).await;
+            server.unavailable_map(file, true).await;
+            Server::send_map(server.map_request(file, true).await).await;
+            assert_eq!(
+                socket.read().await,
+                encode::move_to_cell(AreaId(42), "Enter", "Spawn")
+            );
+            let _stale = server.map_request(file, true).await;
+            socket
+                .send(json!({
+                    "cmd":"moveToArea","areaId":43,"areaName":"battleunderb-2","strMapName":"battleunderb",
+                    "strMapFileName":"Cave/New.swf",
+                    "uoBranch":[{"entID":7,"uoName":"hero","strFrame":"Enter","strPad":"Spawn"}]
+                }))
+                .await;
+            let next = "cave/new.swf";
+            Server::send_map(server.map_request(next, false).await).await;
+            assert_eq!(
+                socket.read().await,
+                encode::move_to_cell(AreaId(43), "Enter", "Spawn")
+            );
+            let _pending = server.map_request(next, true).await;
+            socket.0.get_mut().shutdown().await.unwrap();
+            assert_eq!(socket.0.read_to_end(&mut Vec::new()).await.unwrap(), 0);
+        },
+    );
+    tokio::time::timeout(Duration::from_secs(15), check)
+        .await
+        .expect("the reload stalled");
 }
 
 #[tokio::test]
@@ -308,6 +487,13 @@ async fn with_lite(
     script: impl AsyncFnOnce(&Runtime),
     respond: impl AsyncFnOnce(&Server, &mut Socket),
 ) {
+    with_lite_outputs(async |runtime, _| script(runtime).await, respond).await;
+}
+
+async fn with_lite_outputs(
+    script: impl AsyncFnOnce(&Runtime, &async_channel::Receiver<Output>),
+    respond: impl AsyncFnOnce(&Server, &mut Socket),
+) {
     let server = Server(TcpListener::bind("127.0.0.1:0").await.unwrap());
     let network = net::PlayerNetwork::offline(server.0.local_addr().unwrap());
     let (exit, exited) = oneshot::channel();
@@ -365,7 +551,7 @@ async fn with_lite(
             }
         }
         assert!(loaded);
-        script(&runtime).await;
+        script(&runtime, &rx).await;
     };
     let game = async {
         let mut socket = server.join().await;

@@ -9,6 +9,7 @@ use std::{rc::Rc, time::Duration};
 
 use async_channel::{Receiver, Sender};
 use mira_protocol::{
+    AreaId,
     map::MapFile,
     model::auth::{Account, Credentials, Refusal, Server},
     packet::world::{DUNGEON_MOVE, dungeon_move},
@@ -20,6 +21,7 @@ use tokio::{
     sync::{Notify, watch},
     time::{Instant, sleep_until},
 };
+use url::Url;
 
 use crate::{
     bridge::{BridgeError, Event, Format, GameAction, Response, Value, from_json},
@@ -29,6 +31,8 @@ use combat::Combat;
 use transport::{Incoming, Transport};
 
 const GAME_VERSION: &str = "5.33";
+// Leave time to return to server selection before the ten-second sign-in wait ends.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(PartialEq, Eq, Clone, Copy, Default)]
@@ -48,9 +52,9 @@ enum Phase {
 
 impl Phase {
     fn connected(self) -> bool {
-        !matches!(
+        matches!(
             self,
-            Self::Offline | Self::Authenticating | Self::Selection | Self::Connecting
+            Self::LoggingIn | Self::Joining | Self::Character | Self::Inventory | Self::Ready
         )
     }
 }
@@ -59,9 +63,34 @@ enum Reply {
     Login(Result<Account, BridgeError>),
     Socket(SocketEvent),
     Bank(Result<Vec<Json>, BridgeError>),
-    Map(u64, Option<MapFile>),
+    Map(u64, Result<MapFile, maps::LoadError>),
     Tick,
     Rearm,
+}
+
+enum MapState {
+    Empty,
+    Loading {
+        retry_by: Option<Instant>,
+        task: tokio::task::AbortHandle,
+    },
+    Entered,
+    Failed(BridgeError),
+}
+
+impl Drop for MapState {
+    fn drop(&mut self) {
+        if let Self::Loading { task, .. } = self {
+            task.abort();
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MapLoad {
+    Entry,
+    Reload,
+    Retry(Instant),
 }
 
 pub(crate) struct Input(u64, Reply);
@@ -83,9 +112,9 @@ pub(crate) struct Client {
     combat: Combat,
     walk_speed: u32,
     house_replay: Option<preferences::HouseReplay>,
-    arriving: bool,
+    map: MapState,
+    map_url: Option<Url>,
     map_request: u64,
-    loading_map: bool,
     loading_bank: Option<BankSnapshot>,
     bank_failure: Option<BridgeError>,
 }
@@ -110,9 +139,9 @@ impl Client {
             combat: Combat::default(),
             walk_speed: 8,
             house_replay: None,
-            arriving: false,
+            map: MapState::Empty,
+            map_url: None,
             map_request: 0,
-            loading_map: false,
             loading_bank: None,
             bank_failure: None,
         }
@@ -120,6 +149,10 @@ impl Client {
 
     pub(crate) fn progress(&self) -> watch::Receiver<Result<(), BridgeError>> {
         self.progress.subscribe()
+    }
+
+    pub(crate) fn map_revision(&self) -> Option<u64> {
+        matches!(self.map, MapState::Entered).then_some(self.map_request)
     }
 
     pub(crate) fn bank_error(&self) -> Option<BridgeError> {
@@ -152,8 +185,14 @@ impl Client {
 
     fn phase(&mut self, phase: Phase) {
         self.phase = phase;
-        self.timeout =
-            (phase.connected() && phase != Phase::Ready).then(|| Instant::now() + JOIN_TIMEOUT);
+        self.timeout = match phase {
+            Phase::Connecting => Some(Instant::now() + CONNECT_TIMEOUT),
+            Phase::Handshaking => self.timeout,
+            Phase::LoggingIn | Phase::Joining | Phase::Character | Phase::Inventory => {
+                Some(Instant::now() + JOIN_TIMEOUT)
+            }
+            _ => None,
+        };
         let _ = self.progress.send_replace(Ok(()));
     }
 
@@ -165,8 +204,8 @@ impl Client {
         self.combat.set_walk_speed(self.walk_speed);
         self.server = None;
         self.house_replay = None;
-        self.arriving = false;
-        self.loading_map = false;
+        self.map = MapState::Empty;
+        self.map_url = None;
         self.loading_bank = None;
         self.bank_failure = None;
         self.phase(Phase::Offline);
@@ -184,23 +223,55 @@ impl Client {
         });
     }
 
-    pub(crate) fn fail(&mut self, error: BridgeError) {
-        let connected = self.phase.connected();
-        self.stop();
+    fn report_failure(&mut self, status: &str, error: BridgeError) {
         let _ = self.progress.send_replace(Err(error));
-        self.connection(if connected {
+        self.connection(status);
+    }
+
+    pub(crate) fn fail(&mut self, error: BridgeError) {
+        let status = if self.phase.connected() {
             "OnConnectionLost"
         } else {
             "OnConnectionFailed"
-        });
+        };
+        self.stop();
+        self.report_failure(status, error);
     }
 
-    fn submit(&self, future: impl Future<Output = Reply> + Send + 'static) {
+    fn socket_failed(&mut self, message: &str) -> Result<(), BridgeError> {
+        let error = BridgeError::Native(message.into());
+        // Until we send the game login, a transport failure leaves the HTTP grant usable.
+        if !matches!(self.phase, Phase::Connecting | Phase::Handshaking)
+            || self.account.is_none()
+            || self.kicked.is_some()
+        {
+            return Err(error);
+        }
+        self.retire();
+        self.phase(Phase::Selection);
+        self.report_failure("OnConnectionFailed", error);
+        Ok(())
+    }
+
+    fn write_handshake(&self, packet: &str) -> Result<bool, BridgeError> {
+        match self.io.write(packet) {
+            Ok(()) => Ok(true),
+            // The socket task queues its final replies and Closed before dropping
+            // the writer. Process them in order in case the server refused login.
+            Err(BridgeError::Stopped) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn submit(
+        &self,
+        future: impl Future<Output = Reply> + Send + 'static,
+    ) -> tokio::task::AbortHandle {
         let generation = self.generation;
         let tx = self.tx.clone();
         self.net.spawn(async move {
             let _ = tx.send(Input(generation, future.await)).await;
-        });
+        })
     }
 
     fn login(&mut self, username: String, password: String) {
@@ -239,7 +310,7 @@ impl Client {
         let generation = self.generation;
         let tx = self.tx.clone();
         self.net
-            .connect(host, port, JOIN_TIMEOUT, self.io.open(), move |event| {
+            .connect(host, port, CONNECT_TIMEOUT, self.io.open(), move |event| {
                 let tx = tx.clone();
                 async move {
                     tx.send(Input(generation, Reply::Socket(event)))
@@ -264,14 +335,65 @@ impl Client {
         Ok(())
     }
 
-    fn load_map(&mut self, file: Option<&str>) {
+    fn load_map(&mut self, game: &mut GameState, load: MapLoad) -> Result<(), BridgeError> {
+        if load == MapLoad::Reload {
+            game.world.map_file = None;
+            game.world.target = None;
+            self.combat.changed_cell();
+        }
+        let Some(url) = self.map_url.clone() else {
+            return self.map_failed(BridgeError::Native(
+                "The game server sent an invalid map file name.".into(),
+            ));
+        };
         self.map_request += 1;
         let request = self.map_request;
-        let load = file.and_then(|file| maps::load(&self.net, file));
-        self.loading_map = load.is_some();
-        if let Some(load) = load {
-            self.submit(async move { Reply::Map(request, load.await) });
+        let (deadline, retry_by) = match load {
+            MapLoad::Retry(deadline) => (deadline, None),
+            MapLoad::Entry | MapLoad::Reload => {
+                let deadline = Instant::now() + maps::DOWNLOAD_LIMIT;
+                let _ = self.progress.send_replace(Ok(()));
+                (deadline, Some(deadline))
+            }
+        };
+        let fetch = maps::load(&self.net, url, load != MapLoad::Entry, deadline);
+        self.map = MapState::Loading {
+            retry_by,
+            task: self.submit(async move { Reply::Map(request, fetch.await) }),
+        };
+        Ok(())
+    }
+
+    pub(crate) fn failed_map(&self) -> bool {
+        self.phase == Phase::Ready && matches!(self.map, MapState::Failed(_))
+    }
+
+    pub(crate) fn reloadable_room(&self, game: &GameState) -> Option<(u64, AreaId)> {
+        if self.phase != Phase::Ready
+            || matches!(self.map, MapState::Empty)
+            || self.map_url.is_none()
+            || !game.world.has_landing()
+        {
+            return None;
         }
+        Some((self.generation, game.world.area()?))
+    }
+
+    fn reload_map(&mut self, game: &mut GameState) -> Result<(), BridgeError> {
+        if self.reloadable_room(game).is_none() {
+            return Err(BridgeError::NotReady("world.reload"));
+        }
+        self.load_map(game, MapLoad::Reload)
+    }
+
+    fn map_failed(&mut self, error: BridgeError) -> Result<(), BridgeError> {
+        self.map = MapState::Failed(error.clone());
+        if self.phase != Phase::Ready {
+            return Err(error);
+        }
+        // A failed transfer must wake waiters without discarding a live character.
+        let _ = self.progress.send_replace(Err(error));
+        Ok(())
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -312,6 +434,7 @@ impl Client {
         match reply {
             Reply::Login(result) => {
                 self.account = Some(result?);
+                self.kicked = self.kicked.filter(|until| *until > Instant::now());
                 self.phase(Phase::Selection);
             }
             Reply::Bank(result) => {
@@ -327,17 +450,24 @@ impl Client {
                 }
                 let _ = self.progress.send_replace(Ok(()));
             }
-            Reply::Map(request, file) if request == self.map_request => {
-                self.loading_map = false;
-                game.world.map_file = file;
-                let _ = self.progress.send_replace(Ok(()));
+            Reply::Map(request, result) if request == self.map_request => {
+                let MapState::Loading { retry_by, .. } = self.map else {
+                    return Ok(());
+                };
+                match (result, retry_by) {
+                    (Ok(file), _) => self.entered(game, file)?,
+                    (Err(error), Some(by)) if error.retryable() && Instant::now() < by => {
+                        self.load_map(game, MapLoad::Retry(by))?;
+                    }
+                    (Err(error), _) => {
+                        self.map_failed(BridgeError::Native(error.to_string()))?;
+                    }
+                }
             }
             Reply::Map(..) | Reply::Rearm => {}
             Reply::Tick => {
                 if self.timeout.is_some_and(|at| at <= Instant::now()) {
-                    return Err(BridgeError::Native(
-                        "The game server timed out while joining.".into(),
-                    ));
+                    return self.socket_failed("The game server timed out while joining.");
                 }
                 self.combat
                     .tick(&mut game.world, |packet| self.io.send(packet))?;
@@ -345,19 +475,14 @@ impl Client {
             Reply::Socket(event) => match event {
                 SocketEvent::Connected => {
                     self.phase(Phase::Handshaking);
-                    self.connection("OnConnection");
-                    self.io.write(encode::VERSION_CHECK)?;
+                    self.write_handshake(encode::VERSION_CHECK)?;
                 }
                 SocketEvent::Data(bytes) => self.io.read(&bytes)?,
                 SocketEvent::Closed => {
-                    return Err(BridgeError::Native(
-                        "The game server closed the connection.".into(),
-                    ));
+                    return self.socket_failed("The game server closed the connection.");
                 }
                 SocketEvent::TimedOut | SocketEvent::Failed => {
-                    return Err(BridgeError::Native(
-                        "Couldn’t connect to the game server.".into(),
-                    ));
+                    return self.socket_failed("Couldn’t connect to the game server.");
                 }
             },
         }
@@ -369,8 +494,10 @@ impl Client {
             "apiOK" if self.phase == Phase::Handshaking => {
                 let account = self.account.as_ref().ok_or(BridgeError::Stopped)?;
                 let packet = encode::login(account.character(), &self.version, account.token());
-                self.io.write(&packet)?;
-                self.phase(Phase::LoggingIn);
+                if self.write_handshake(&packet)? {
+                    self.phase(Phase::LoggingIn);
+                    self.connection("OnConnection");
+                }
             }
             "apiKO" | "logKO" | "logout" => {
                 return Err(BridgeError::Native(
@@ -383,7 +510,7 @@ impl Client {
                 {
                     game.world.enter_player(user.id, &name);
                     if let Some(area) = game.world.area()
-                        && !self.arriving
+                        && matches!(self.map, MapState::Entered)
                         && game.world.player_id() != Some(user.id)
                     {
                         self.send(encode::retrieve_user_datas(area, &[user.id]))?;
@@ -424,23 +551,34 @@ impl Client {
         }
     }
 
-    fn entered(&mut self, game: &mut GameState) -> Result<(), BridgeError> {
+    fn entered(&mut self, game: &mut GameState, file: MapFile) -> Result<(), BridgeError> {
         let world = &mut game.world;
-        let (Some(area), Some(me), Some((_, cell, pad))) =
-            (world.area(), world.player_id(), world.location())
-        else {
+        // A player update can change the destination while the SWF is loading.
+        let (Some(area), Some(me)) = (
+            world.area(),
+            world.me().filter(|me| {
+                [&me.cell, &me.pad]
+                    .into_iter()
+                    .all(|s| !s.trim().is_empty() && !s.contains(['%', '\0']))
+            }),
+        ) else {
             return Err(BridgeError::Native(
                 "The game server sent an incomplete room.".into(),
             ));
         };
-        self.arriving = false;
-        self.send(encode::move_to_cell(area, cell, pad))?;
+        self.send(encode::move_to_cell(area, &me.cell, &me.pad))?;
+        if self.phase == Phase::Joining {
+            self.send(encode::retrieve_user_data(area, me.id))?;
+        }
+        self.combat.reset_spawn_point();
+        Combat::entered(world, |packet| self.io.send(packet))?;
+        world.map_file = Some(file);
+        self.map = MapState::Entered;
         if self.phase == Phase::Joining {
             self.phase(Phase::Character);
-            self.send(encode::retrieve_user_data(area, me))?;
+        } else {
+            let _ = self.progress.send_replace(Ok(()));
         }
-        Combat::entered(world, |packet| self.io.send(packet))?;
-        let _ = self.progress.send_replace(Ok(()));
         Ok(())
     }
 
@@ -477,8 +615,10 @@ impl Client {
             }
             "gtc" => {
                 if let (Some(cell), Some(pad)) = (body[2].as_str(), body[3].as_str()) {
+                    // Entry acknowledges the latest destination once the map is available.
+                    let pending = matches!(self.map, MapState::Loading { .. });
                     self.combat
-                        .jump(&mut game.world, cell, pad, false, |packet| {
+                        .jump(&mut game.world, cell, pad, pending, |packet| {
                             self.io.send(packet)
                         })?;
                 }
@@ -489,22 +629,22 @@ impl Client {
             }
             "moveToArea" => {
                 self.house_replay = preferences::HouseReplay::expected(&game.world, body);
-                if game.world.area().is_none() || game.world.map.is_empty() {
+                self.map = MapState::Empty;
+                self.map_url = None;
+                if !game.world.has_landing() || game.world.map.trim().is_empty() {
                     return Err(BridgeError::Native(
                         "The game server sent an incomplete room.".into(),
                     ));
                 }
-                self.arriving = true;
-                self.load_map(body["strMapFileName"].as_str());
-                let _ = self.progress.send_replace(Ok(()));
+                self.map_url = maps::url(&self.net, &body["strMapFileName"]);
+                self.load_map(game, MapLoad::Entry)?;
             }
-            "server"
-                if self.arriving
-                    && body[2]
-                        .as_str()
-                        .is_some_and(|s| s.starts_with("You joined ")) =>
+            "reloadmap"
+                if game.world.has_landing()
+                    && body["sName"].as_str() == Some(game.world.map.as_str()) =>
             {
-                self.entered(game)?
+                self.map_url = maps::url(&self.net, &body["sFileName"]);
+                self.load_map(game, MapLoad::Reload)?;
             }
             "initUserData" | "initUserDatas"
                 if self.phase == Phase::Character && game.world.character.initialized =>
@@ -539,6 +679,7 @@ mod tests {
     use mira_protocol::{
         EntityId,
         map::{Cell, Pad},
+        model::auth::Readiness,
     };
 
     fn offline_client() -> Client {
@@ -546,9 +687,33 @@ mod tests {
         Client::new(network.open(tokio::runtime::Handle::current()).unwrap())
     }
 
+    fn observe(
+        client: &mut Client,
+        game: &mut GameState,
+        cmd: &str,
+        body: &Json,
+    ) -> Result<(), BridgeError> {
+        game.apply(cmd, body, Instant::now().into_std());
+        client.observe(game, cmd, body)
+    }
+
     fn room(area: i32) -> Json {
         json!({"areaId":area,"strMapName":"cave","strMapFileName":"Cave/Fixture.swf",
             "uoBranch":[{"entID":"7","uoName":"hero","strFrame":"Vault","strPad":"Left"}]})
+    }
+
+    fn map_reply(client: &Client) -> Input {
+        let file = MapFile {
+            cells: vec![Cell {
+                name: "Vault".into(),
+                pads: vec![Pad {
+                    name: "Left".into(),
+                    x: 127,
+                    y: 303,
+                }],
+            }],
+        };
+        Input(client.generation, Reply::Map(client.map_request, Ok(file)))
     }
 
     #[tokio::test(start_paused = true)]
@@ -591,20 +756,37 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_cached_map_cannot_skip_the_character_and_inventory_phases() {
-        use mira_protocol::model::auth::Readiness;
-        let network = PlayerNetwork::offline("127.0.0.1:1".parse().unwrap());
-        let mut client = Client::new(network.open(tokio::runtime::Handle::current()).unwrap());
+        let mut client = offline_client();
         let mut game = GameState::default();
-        let _out = client.io.open();
-        game.world.identify(EntityId(7), "Hero");
-        let house = json!({
-            "areaId":42,"strMapName":"house","strMapFileName":"House.swf","houseData":{"unm":"hero"},
-            "uoBranch":[{"entID":"7","uoName":"hero","strFrame":"Vault","strPad":"Left"}]
-        });
-        game.apply("moveToArea", &house, Instant::now().into_std());
-        client.house_replay = preferences::HouseReplay::expected(&game.world, &house);
-        client.phase(Phase::Joining);
-        client.entered(&mut game).unwrap();
+        let out = client.io.open();
+        client.phase(Phase::LoggingIn);
+        observe(
+            &mut client,
+            &mut game,
+            "loginResponse",
+            &json!(["loginResponse", "-1", "true", "7", "Hero"]),
+        )
+        .unwrap();
+        assert_eq!(out.try_recv().unwrap(), b"%xt%zm%firstJoin%1%\0");
+        let mut house = room(42);
+        house["strMapName"] = json!("house");
+        house["houseData"] = json!({"unm":"hero"});
+        observe(&mut client, &mut game, "moveToArea", &house).unwrap();
+        assert!(out.is_empty());
+        client.receive(map_reply(&client), &mut game).unwrap();
+        assert_eq!(
+            out.try_recv().unwrap(),
+            b"%xt%zm%moveToCell%42%Vault%Left%\0"
+        );
+        assert_eq!(out.try_recv().unwrap(), b"%xt%zm%retrieveUserData%42%7%\0");
+        observe(
+            &mut client,
+            &mut game,
+            "initUserDatas",
+            &json!({"a":[{"uid":9,"data":{"CharID":99}}]}),
+        )
+        .unwrap();
+        assert!(out.is_empty());
         let house_packet = |body: Json| {
             [
                 Value::String(json!({"t":"xt","b":{"r":-1,"o":body}}).to_string()),
@@ -651,10 +833,11 @@ mod tests {
             ),
             ("loadInventoryBig", json!({"items":[]}), Readiness::Ready),
         ] {
-            game.apply(cmd, &data, Instant::now().into_std());
-            client.observe(&mut game, cmd, &data).unwrap();
+            observe(&mut client, &mut game, cmd, &data).unwrap();
             assert_eq!(client.readiness(), phase);
         }
+        assert_eq!(out.try_recv().unwrap(), b"%xt%zm%retrieveInventory%42%7%\0");
+        assert!(out.is_empty());
         assert_eq!(
             client.call(
                 &mut game,
@@ -722,12 +905,13 @@ mod tests {
             let Value::List(args) = from_json(args) else {
                 unreachable!()
             };
-            client.loading_map = true;
+            client.map_url = maps::url(&client.net, &json!("Cave/Fixture.swf"));
+            client.load_map(&mut game, MapLoad::Entry).unwrap();
             assert_eq!(
                 client.call(&mut game, "flash.callGameFunction", &args),
                 Some(Ok(Value::from("null")))
             );
-            client.loading_map = false;
+            client.map = MapState::Entered;
             client.send(packet).unwrap();
             assert_eq!(
                 client.call(&mut game, "flash.callGameFunction", &args),
@@ -743,8 +927,7 @@ mod tests {
 
     #[tokio::test]
     async fn forced_moves_update_the_cell_and_only_gtc_needs_an_acknowledgement() {
-        let network = PlayerNetwork::offline("127.0.0.1:1".parse().unwrap());
-        let mut client = Client::new(network.open(tokio::runtime::Handle::current()).unwrap());
+        let mut client = offline_client();
         let out = client.io.open();
         let mut game = GameState::default();
         game.world.identify(EntityId(7), "Hero");
@@ -773,14 +956,428 @@ mod tests {
         let bad_room = json!({"areaId":null,"strMapName":"other"});
         game.apply("moveToArea", &bad_room, Instant::now().into_std());
         assert!(client.observe(&mut game, "moveToArea", &bad_room).is_err());
-        assert!(!client.arriving);
+        assert!(matches!(client.map, MapState::Empty));
         assert!(game.world.location().is_none());
     }
 
     #[tokio::test]
-    async fn late_http_and_socket_replies_cannot_change_the_current_room_or_character() {
-        let network = PlayerNetwork::offline("127.0.0.1:1".parse().unwrap());
+    async fn an_incomplete_self_leaf_cannot_start_entry() {
+        let mut client = offline_client();
+        let out = client.io.open();
+        let mut game = GameState::default();
+        client.phase(Phase::Joining);
+        assert!(observe(&mut client, &mut game, "moveToArea", &room(42)).is_err());
+        for branch in [
+            json!([]),
+            json!([{"entID":9,"strFrame":"Enter","strPad":"Spawn"}]),
+            json!([{"entID":7,"strFrame":"Vault"}]),
+            json!([{"entID":7,"strFrame":"Vault","strPad":"%"}]),
+        ] {
+            let mut game = GameState::default();
+            game.world.identify(EntityId(7), "Hero");
+            let mut area = room(42);
+            area["uoBranch"] = branch;
+            assert!(observe(&mut client, &mut game, "moveToArea", &area).is_err());
+            observe(
+                &mut client,
+                &mut game,
+                "server",
+                &json!(["server", "-1", "You joined cave"]),
+            )
+            .unwrap();
+            client.receive(map_reply(&client), &mut game).unwrap();
+            assert_eq!(client.readiness(), Readiness::Connected);
+            assert!(game.world.map_file.is_none());
+        }
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_first_map_can_retry_and_enter_the_updated_cell_on_the_same_socket() {
+        let mut client = offline_client();
+        let out = client.io.open();
+        let mut game = GameState::default();
+        game.world.identify(EntityId(7), "Hero");
+        client.phase(Phase::Joining);
+        let generation = client.generation;
+        let mut area = room(42);
+        area["uoBranch"][0]["strFrame"] = json!("Enter");
+        area["uoBranch"][0]["strPad"] = json!("Spawn");
+        observe(&mut client, &mut game, "moveToArea", &area).unwrap();
+        let timeout = Input(
+            generation,
+            Reply::Map(client.map_request, Err(maps::LoadError::Timeout)),
+        );
+        client.receive(timeout, &mut game).unwrap();
+        observe(
+            &mut client,
+            &mut game,
+            "gtc",
+            &json!(["gtc", "42", "r2", "Right"]),
+        )
+        .unwrap();
+        assert_eq!(game.world.location(), Some(("cave", "r2", "Right")));
+        assert!(out.is_empty());
+        observe(
+            &mut client,
+            &mut game,
+            "uotls",
+            &json!({"unm":"hero","o":{"strFrame":"Vault","strPad":"Left"}}),
+        )
+        .unwrap();
+        assert!(out.is_empty());
+        client.receive(map_reply(&client), &mut game).unwrap();
+        assert_eq!(client.generation, generation);
+        assert_eq!(
+            out.try_recv().unwrap(),
+            b"%xt%zm%moveToCell%42%Vault%Left%\0"
+        );
+        assert_eq!(out.try_recv().unwrap(), b"%xt%zm%retrieveUserData%42%7%\0");
+        assert!(out.is_empty());
+        assert_eq!(client.readiness(), Readiness::Connected);
+    }
+
+    #[tokio::test]
+    async fn reloadmap_supersedes_a_pending_entry_only_for_the_named_map() {
+        let mut client = offline_client();
+        let out = client.io.open();
+        let mut game = GameState::default();
+        game.world.identify(EntityId(7), "Hero");
+        client.phase(Phase::Joining);
+        observe(&mut client, &mut game, "moveToArea", &room(42)).unwrap();
+        let old = map_reply(&client);
+        let reload = json!({"sName":"cave","sFileName":"Cave/Fixture.swf"});
+        observe(&mut client, &mut game, "reloadmap", &reload).unwrap();
+        client.receive(old, &mut game).unwrap();
+        assert!(game.world.map_file.is_none());
+        assert!(out.is_empty());
+
+        let current = map_reply(&client);
+        for name in ["other", "Cave", "cave-42"] {
+            let other = json!({"sName":name,"sFileName":"Other.swf"});
+            observe(&mut client, &mut game, "reloadmap", &other).unwrap();
+        }
+        observe(
+            &mut client,
+            &mut game,
+            "uotls",
+            &json!({"unm":"hero","o":{"strFrame":"Hall","strPad":"Right"}}),
+        )
+        .unwrap();
+        client.receive(current, &mut game).unwrap();
+        assert_eq!(
+            out.try_recv().unwrap(),
+            b"%xt%zm%moveToCell%42%Hall%Right%\0"
+        );
+        assert_eq!(out.try_recv().unwrap(), b"%xt%zm%retrieveUserData%42%7%\0");
+        assert!(out.is_empty());
+        assert_eq!(client.readiness(), Readiness::Connected);
+    }
+
+    #[tokio::test]
+    async fn reloadmap_rejects_an_invalid_replacement_until_the_server_corrects_it() {
+        let mut client = offline_client();
+        let out = client.io.open();
+        let mut game = GameState::default();
+        game.world.identify(EntityId(7), "Hero");
+        client.phase(Phase::Ready);
+        observe(&mut client, &mut game, "moveToArea", &room(42)).unwrap();
+        let old = map_reply(&client);
+        let invalid = json!({"sName":"cave","sFileName":"../other.swf"});
+        observe(&mut client, &mut game, "reloadmap", &invalid).unwrap();
+        client.receive(old, &mut game).unwrap();
+        assert!(client.progress().borrow().is_err());
+        assert!(client.reloadable_room(&game).is_none());
+        assert!(matches!(
+            client.call(&mut game, "world.reload", &[]),
+            Some(Err(_))
+        ));
+        assert!(game.world.map_file.is_none());
+        assert!(out.is_empty());
+
+        let corrected = json!({"sName":"cave","sFileName":"Cave/Revised.swf"});
+        observe(&mut client, &mut game, "reloadmap", &corrected).unwrap();
+        client.receive(map_reply(&client), &mut game).unwrap();
+        assert_eq!(client.readiness(), Readiness::Ready);
+        assert!(client.progress().borrow().is_ok());
+        assert_eq!(
+            out.try_recv().unwrap(),
+            b"%xt%zm%moveToCell%42%Vault%Left%\0"
+        );
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn reloadmap_resets_the_custom_spawn_when_the_replacement_enters() {
+        let mut client = offline_client();
+        let out = client.io.open();
+        let mut game = GameState::default();
+        game.world.identify(EntityId(7), "Hero");
+        client.phase(Phase::Ready);
+        observe(&mut client, &mut game, "moveToArea", &room(42)).unwrap();
+        client.receive(map_reply(&client), &mut game).unwrap();
+        let entry = b"%xt%zm%moveToCell%42%Vault%Left%\0";
+        assert_eq!(out.try_recv().unwrap(), entry);
+        assert_eq!(
+            client.call(
+                &mut game,
+                "world.setSpawnPoint",
+                &[Value::Null, Value::Null]
+            ),
+            Some(Ok(Value::Undefined))
+        );
+        let reload = json!({"sName":"cave","sFileName":"Cave/Fixture.swf"});
+        observe(&mut client, &mut game, "reloadmap", &reload).unwrap();
+        client.receive(map_reply(&client), &mut game).unwrap();
+        assert_eq!(out.try_recv().unwrap(), entry);
+
+        observe(
+            &mut client,
+            &mut game,
+            "resTimed",
+            &json!(["resTimed", "42"]),
+        )
+        .unwrap();
+        client
+            .receive(Input(client.generation, Reply::Tick), &mut game)
+            .unwrap();
+        assert_eq!(
+            out.try_recv().unwrap(),
+            b"%xt%zm%moveToCell%42%Enter%Spawn%\0"
+        );
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn reloadmap_and_script_reloads_fetch_the_latest_file_and_reenter_once() {
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+            net::{TcpListener, TcpStream},
+        };
+
+        async fn request(server: &TcpListener) -> (String, TcpStream) {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let mut stream = BufReader::new(server.accept().await.unwrap().0);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let path = line.split_whitespace().nth(1).unwrap().to_owned();
+                while line != "\r\n" {
+                    line.clear();
+                    assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                }
+                (path, stream.into_inner())
+            })
+            .await
+            .expect("map request queued behind an older download")
+        }
+
+        async fn cancelled(mut socket: TcpStream) {
+            let mut bytes = [0];
+            let read = tokio::time::timeout(Duration::from_secs(2), socket.read(&mut bytes))
+                .await
+                .expect("superseded download kept the connection open");
+            assert!(matches!(read, Ok(0) | Err(_)));
+        }
+
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let network = PlayerNetwork::offline(server.local_addr().unwrap());
         let mut client = Client::new(network.open(tokio::runtime::Handle::current()).unwrap());
+        let out = client.io.open();
+        let mut game = GameState::default();
+        game.world.identify(EntityId(7), "Hero");
+        client.phase(Phase::Ready);
+        observe(&mut client, &mut game, "moveToArea", &room(42)).unwrap();
+        let (first, _original) = request(&server).await;
+        assert_eq!(first, "/game/gamefiles/maps/cave/fixture.swf");
+        client.receive(map_reply(&client), &mut game).unwrap();
+        let entry = b"%xt%zm%moveToCell%42%Vault%Left%\0";
+        assert_eq!(out.try_recv().unwrap(), entry);
+        assert_eq!(client.readiness(), Readiness::Ready);
+        let original = client.map_revision().unwrap();
+
+        let mut progress = client.progress();
+        game.world.target = Some(mira_protocol::MonMapId(1));
+        let unrelated = json!({"sName":"other","sFileName":"Other.swf"});
+        observe(&mut client, &mut game, "reloadmap", &unrelated).unwrap();
+        assert!(!progress.has_changed().unwrap());
+        assert_eq!(client.map_revision(), Some(original));
+        assert!(game.world.map_file.is_some());
+        assert!(game.world.target.is_some());
+        let reload = json!({"sName":"cave","sFileName":"Cave/Revised.swf"});
+        observe(&mut client, &mut game, "reloadmap", &reload).unwrap();
+        assert!(progress.has_changed().unwrap());
+        assert!(game.world.map_file.is_none());
+        assert!(game.world.target.is_none());
+        assert_eq!(client.readiness(), Readiness::Connected);
+        assert_eq!(game.world.location(), Some(("cave", "Vault", "Left")));
+        let (revised, stalled) = request(&server).await;
+        let path = "/game/gamefiles/maps/cave/revised.swf?";
+        assert!(revised.strip_prefix(path).unwrap().parse::<f64>().is_ok());
+
+        let stale = map_reply(&client);
+        let timeout = Input(
+            client.generation,
+            Reply::Map(client.map_request, Err(maps::LoadError::Timeout)),
+        );
+        client.receive(timeout, &mut game).unwrap();
+        cancelled(stalled).await;
+        let (mut last, mut retry) = request(&server).await;
+        assert!(last.starts_with(path));
+        assert_ne!(last, revised);
+        retry
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\npartial")
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(
+            client.call(&mut game, "world.reload", &[]),
+            Some(Ok(Value::Undefined))
+        );
+        cancelled(retry).await;
+        let (replaced, _fresh) = request(&server).await;
+        assert!(replaced.starts_with(path));
+        assert_ne!(replaced, last);
+        last = replaced;
+        client.receive(stale, &mut game).unwrap();
+        assert_eq!(client.map_revision(), None);
+        assert!(out.is_empty());
+        progress.borrow_and_update();
+        client.receive(map_reply(&client), &mut game).unwrap();
+        assert!(progress.has_changed().unwrap());
+        assert_eq!(out.try_recv().unwrap(), entry);
+        assert_eq!(client.readiness(), Readiness::Ready);
+        assert_ne!(client.map_revision().unwrap(), original);
+
+        for (callback, args, expected) in [
+            ("world.reload", vec![], Value::Undefined),
+            (
+                "flash.callGameFunction0",
+                vec![Value::from("world.reloadCurrentMap")],
+                Value::Null,
+            ),
+        ] {
+            assert_eq!(client.call(&mut game, callback, &args), Some(Ok(expected)));
+            assert_eq!(
+                client.call(&mut game, "skua.mapLoaded", &[]),
+                Some(Ok(Value::Bool(false)))
+            );
+            let (url, _pending) = request(&server).await;
+            assert!(url.starts_with(path));
+            assert_ne!(url, last);
+            last = url;
+            client.receive(map_reply(&client), &mut game).unwrap();
+            assert_eq!(out.try_recv().unwrap(), entry);
+            assert!(out.is_empty());
+            assert_eq!(client.readiness(), Readiness::Ready);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_first_map_cannot_start_character_loading() {
+        let mut client = offline_client();
+        let out = client.io.open();
+        let mut game = GameState::default();
+        game.world.identify(EntityId(7), "Hero");
+        client.phase(Phase::Joining);
+        let mut incomplete = room(42);
+        incomplete["strMapFileName"] = Json::Null;
+        assert!(observe(&mut client, &mut game, "moveToArea", &incomplete).is_err());
+        observe(&mut client, &mut game, "moveToArea", &room(43)).unwrap();
+        let failed = Input(
+            client.generation,
+            Reply::Map(client.map_request, Err(maps::LoadError::Invalid)),
+        );
+        let error = client.receive(failed, &mut game).unwrap_err();
+        assert!(client.reloadable_room(&game).is_none());
+        assert_eq!(
+            client.call(&mut game, "world.reload", &[]),
+            Some(Err(BridgeError::NotReady("world.reload")))
+        );
+        client.receive(map_reply(&client), &mut game).unwrap();
+        assert_eq!(client.readiness(), Readiness::Connected);
+        assert!(game.world.map_file.is_none());
+        assert!(out.is_empty());
+        client.fail(error);
+        assert_eq!(client.readiness(), Readiness::Offline);
+        assert!(client.progress().borrow().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_transfer_wakes_waiters_and_a_later_room_can_recover() {
+        let mut client = offline_client();
+        let out = client.io.open();
+        let mut game = GameState::default();
+        game.world.identify(EntityId(7), "Hero");
+        client.phase(Phase::Ready);
+        observe(&mut client, &mut game, "moveToArea", &room(42)).unwrap();
+        let mut progress = client.progress();
+        let failed = |client: &Client| {
+            Input(
+                client.generation,
+                Reply::Map(client.map_request, Err(maps::LoadError::Http(503))),
+            )
+        };
+        let stale = map_reply(&client);
+        client.receive(failed(&client), &mut game).unwrap();
+        client.receive(stale, &mut game).unwrap();
+        assert_eq!(client.readiness(), Readiness::Connected);
+        assert!(client.reloadable_room(&game).is_some());
+        assert!(!progress.has_changed().unwrap());
+        client.receive(failed(&client), &mut game).unwrap();
+        client.receive(map_reply(&client), &mut game).unwrap();
+        assert!(progress.has_changed().unwrap());
+        let error = progress.borrow_and_update().clone().unwrap_err();
+        assert!(error.to_string().contains("503"));
+        assert_eq!(
+            client.call(&mut game, "auth.isLoggedIn", &[]),
+            Some(Ok(Value::Bool(true)))
+        );
+        assert_eq!(
+            client.call(&mut game, "world.isLoaded", &[]),
+            Some(Ok(Value::Bool(false)))
+        );
+        assert_eq!(
+            client.call(&mut game, "player.getReadiness", &[]),
+            Some(Err(error.clone()))
+        );
+        assert_eq!(
+            client.call(&mut game, "world.getJumpChoices", &[Value::Bool(true)]),
+            Some(Err(error))
+        );
+        assert!(game.world.map_file.is_none());
+        assert!(out.is_empty());
+        assert_eq!(
+            client.reloadable_room(&game),
+            Some((client.generation, AreaId(42)))
+        );
+        let late = map_reply(&client);
+        assert_eq!(
+            client.call(&mut game, "world.reload", &[]),
+            Some(Ok(Value::Undefined))
+        );
+        assert!(client.reloadable_room(&game).is_some());
+        assert!(progress.borrow().is_ok());
+        client.receive(late, &mut game).unwrap();
+        assert_eq!(client.readiness(), Readiness::Connected);
+        let retry = map_reply(&client);
+        observe(&mut client, &mut game, "moveToArea", &room(43)).unwrap();
+        client.receive(retry, &mut game).unwrap();
+        assert_eq!(client.readiness(), Readiness::Connected);
+        assert!(game.world.map_file.is_none());
+        assert!(out.is_empty());
+        client.receive(map_reply(&client), &mut game).unwrap();
+        assert_eq!(
+            out.try_recv().unwrap(),
+            b"%xt%zm%moveToCell%43%Vault%Left%\0"
+        );
+        assert!(out.is_empty());
+        assert_eq!(client.readiness(), Readiness::Ready);
+        assert!(progress.borrow().is_ok());
+    }
+
+    #[tokio::test]
+    async fn late_http_and_socket_replies_cannot_change_the_current_room_or_character() {
+        let mut client = offline_client();
         let mut game = GameState::default();
         let generation = client.generation;
         client.retire();
@@ -789,33 +1386,35 @@ mod tests {
         }
         assert!(!game.inventory.bank_loaded());
 
+        let out = client.io.open();
+        client.phase(Phase::Ready);
         game.world.identify(EntityId(7), "hero");
-        let area = json!({"areaId":42,"strMapName":"cave"});
-        game.apply("moveToArea", &area, Instant::now().into_std());
-        let previous = client.map_request;
-        client.load_map(None);
-        let map = || MapFile {
-            cells: vec![Cell {
-                name: "Enter".into(),
-                pads: vec![Pad {
-                    name: "Spawn".into(),
-                    x: 127,
-                    y: 303,
-                }],
-            }],
-        };
+        let chat = json!(["server", "-1", "You joined \"cave-1\"!"]);
+        observe(&mut client, &mut game, "server", &chat).unwrap();
+        observe(&mut client, &mut game, "moveToArea", &room(42)).unwrap();
+        let previous = map_reply(&client);
+        observe(&mut client, &mut game, "moveToArea", &room(43)).unwrap();
+        for line in [&chat, &chat, &json!(["server", "-1", "Entraste en cave-2"])] {
+            observe(&mut client, &mut game, "server", line).unwrap();
+        }
         let me = |game: &GameState| game.world.position(game.world.me().unwrap());
-        let current = client.generation;
-        let reply = |request| Input(current, Reply::Map(request, Some(map())));
-        client.receive(reply(previous), &mut game).unwrap();
+        client.receive(previous, &mut game).unwrap();
+        assert_eq!(client.readiness(), Readiness::Connected);
+        assert!(out.is_empty());
         assert_eq!(me(&game), None);
-        client
-            .receive(reply(client.map_request), &mut game)
-            .unwrap();
+        client.receive(map_reply(&client), &mut game).unwrap();
+        observe(&mut client, &mut game, "server", &chat).unwrap();
+        client.receive(map_reply(&client), &mut game).unwrap();
+        assert_eq!(
+            out.try_recv().unwrap(),
+            b"%xt%zm%moveToCell%43%Vault%Left%\0"
+        );
+        assert!(out.is_empty());
+        assert_eq!(client.readiness(), Readiness::Ready);
         assert_eq!(me(&game), Some((127, 303)));
         game.world.walk(345, 280);
         assert_eq!(me(&game), Some((345, 280)));
-        game.apply("moveToArea", &area, Instant::now().into_std());
+        observe(&mut client, &mut game, "moveToArea", &room(44)).unwrap();
         assert_eq!(me(&game), None);
     }
 }

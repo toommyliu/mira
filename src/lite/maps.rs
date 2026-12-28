@@ -6,15 +6,21 @@ use mira_protocol::{
     state::world::World,
 };
 use serde_json::json;
+use tokio::time::{Instant, timeout, timeout_at};
+use url::Url;
 
 use crate::{
     bridge::{BridgeError, Value, from_json, paths},
     net::{HttpRequest, Net},
 };
 
+pub(super) const DOWNLOAD_LIMIT: Duration = Duration::from_secs(8);
+const STALL_LIMIT: Duration = Duration::from_secs(4);
+
 fn map_path(file: &str) -> Option<String> {
     let name = file.trim_start_matches('/');
-    if name.is_empty()
+    if name.trim().is_empty()
+        || name.contains(char::is_control)
         || name.contains(['\\', '?', '#', '%'])
         || name.split('/').any(|part| matches!(part, "." | ".."))
     {
@@ -23,37 +29,84 @@ fn map_path(file: &str) -> Option<String> {
     Some(format!("gamefiles/maps/{}", name.to_lowercase()))
 }
 
+pub(super) fn url(net: &Net, file: &serde_json::Value) -> Option<Url> {
+    net.game_url(&map_path(file.as_str()?)?).ok()
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum LoadError {
+    #[error("Couldn’t download the map from the game server.")]
+    Network,
+    #[error("The map download timed out.")]
+    Timeout,
+    #[error("The game server returned HTTP {0} for the map.")]
+    Http(u16),
+    #[error("The map file was too large.")]
+    TooLarge,
+    #[error("Lite couldn’t read this map file. Switch to regular Mira to navigate it.")]
+    Invalid,
+}
+
+impl LoadError {
+    pub(super) fn retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Network | Self::Timeout | Self::Http(408 | 500..=599)
+        )
+    }
+}
+
 pub(super) fn load(
     net: &Net,
-    file: &str,
-) -> Option<impl Future<Output = Option<MapFile>> + Send + 'static> {
+    mut url: Url,
+    refresh: bool,
+    deadline: Instant,
+) -> impl Future<Output = Result<MapFile, LoadError>> + Send + 'static {
+    if refresh {
+        // AQW's numeric query revalidates the shared cache and skips a stalled download.
+        url.set_query(Some(&format!("0.{}", uuid::Uuid::new_v4().as_u128())));
+    }
     let response = net.fetch(HttpRequest {
         method: reqwest::Method::GET,
-        url: net.game_url(&map_path(file)?).ok()?,
+        url,
         headers: Vec::new(),
         body: None,
     });
-    Some(async move {
-        let bytes = tokio::time::timeout(Duration::from_secs(8), async {
-            let response = response.await.ok()?;
+    async move {
+        // Retry stalls without cutting short a download that's still making progress.
+        timeout_at(deadline, async {
+            let response = timeout(STALL_LIMIT, response)
+                .await
+                .map_err(|_| LoadError::Timeout)?
+                .map_err(|_| LoadError::Network)?;
             if response.status != 200 {
-                return None;
+                return Err(LoadError::Http(response.status));
+            }
+            if response
+                .length
+                .is_some_and(|len| len > map::MAX_BYTES as u64)
+            {
+                return Err(LoadError::TooLarge);
             }
             let mut bytes = Vec::new();
-            while let Some(chunk) = response.body.next_chunk().await.ok()? {
+            while let Some(chunk) = timeout(STALL_LIMIT, response.body.next_chunk())
+                .await
+                .map_err(|_| LoadError::Timeout)?
+                .map_err(|_| LoadError::Network)?
+            {
                 if bytes.len() + chunk.len() > map::MAX_BYTES {
-                    return None;
+                    return Err(LoadError::TooLarge);
                 }
                 bytes.extend(chunk);
             }
-            Some(bytes)
+            tokio::task::spawn_blocking(move || MapFile::read(&bytes))
+                .await
+                .map_err(|_| LoadError::Invalid)?
+                .map_err(|_| LoadError::Invalid)
         })
         .await
-        .ok()??;
-        tokio::task::spawn_blocking(move || MapFile::read(&bytes).ok())
-            .await
-            .ok()?
-    })
+        .map_err(|_| LoadError::Timeout)?
+    }
 }
 
 pub(super) fn read(

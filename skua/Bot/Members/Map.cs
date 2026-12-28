@@ -42,7 +42,7 @@ public sealed class Map(Game game, Paths paths, IFlashUtil flash, Func<IScriptIn
         }
     }
 
-    public void Reload() => paths.Call("world.reloadCurrentMap");
+    public void Reload() => paths.Call(GamePath.ReloadMap);
 
     public void Join(string map, string cell = "Enter", string pad = "Spawn", bool ignoreCheck = false, bool autoCorrect = true)
     {

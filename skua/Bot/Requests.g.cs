@@ -24,6 +24,7 @@ internal static class GamePath
     internal const string ReturnInfo = "world.returnInfo";
     internal const string MapObject = "world.map.";
     internal const string MapLoading = "world.mapLoadInProgress";
+    internal const string ReloadMap = "world.reloadCurrentMap";
     internal const string MapLabels = "world.map.currentScene.labels";
     internal const string RoomId = "world.curRoom";
     internal const string Cell = "world.strFrame";
