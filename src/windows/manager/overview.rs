@@ -408,11 +408,12 @@ impl Manager {
                                     }))
                                     .child(label)
                                     .when(ring, |part| {
-                                        part.child(theme.ring_around(
-                                            theme.ring,
-                                            theme.radius.tag,
-                                            px(0.0),
-                                        ))
+                                        part.child(
+                                            theme
+                                                .focus_ring(theme.radius.tag)
+                                                .inset_0()
+                                                .rounded(theme.radius.tag),
+                                        )
                                     }),
                             )
                             .when(index < last, |part| {
