@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use super::{BridgeError, Event, Loader, Moves, Value};
+use super::{BoostUses, BridgeError, Event, Loader, Moves, Value};
 
 type Handler = Box<dyn FnMut(&'static str, &[Value]) -> Result<Value, BridgeError>>;
 
@@ -8,6 +8,7 @@ pub(crate) struct FakeLoader {
     handler: RefCell<Handler>,
     calls: RefCell<Vec<&'static str>>,
     moves: Moves,
+    boost_uses: BoostUses,
 }
 
 impl FakeLoader {
@@ -18,6 +19,7 @@ impl FakeLoader {
             handler: RefCell::new(Box::new(handler)),
             calls: RefCell::default(),
             moves: Moves::default(),
+            boost_uses: BoostUses::default(),
         }
     }
 
@@ -46,6 +48,10 @@ impl<L: Loader> Loader for std::rc::Rc<L> {
     fn moves(&self) -> &Moves {
         (**self).moves()
     }
+
+    fn boost_uses(&self) -> &BoostUses {
+        (**self).boost_uses()
+    }
 }
 
 impl Loader for FakeLoader {
@@ -56,6 +62,10 @@ impl Loader for FakeLoader {
 
     fn moves(&self) -> &Moves {
         &self.moves
+    }
+
+    fn boost_uses(&self) -> &BoostUses {
+        &self.boost_uses
     }
 }
 
