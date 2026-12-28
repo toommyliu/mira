@@ -197,7 +197,7 @@ impl PlayerView {
         {
             return None;
         }
-        (self.login_captured
+        (self.captured_login.as_ref() == Some(id)
             || cx
                 .try_global::<AccountsStore>()?
                 .account(id)
@@ -261,7 +261,7 @@ impl PlayerView {
         self.bar.located(None);
         self.bar.identified(None);
         self.loading = Loading::Started;
-        self.login_captured = matches!(login, Msg::Resume(_));
+        self.captured_login = matches!(login, Msg::Resume(_)).then(|| id.clone());
         self.servers.clear();
         self.packets
             .update(cx, |log: &mut packet_log::PacketLog, cx| {
@@ -392,7 +392,7 @@ impl PlayerView {
                             .size(Size::Small)
                             .variant(Variant::Primary)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.login_captured {
+                                if this.captured_login.is_some() {
                                     this.session.relog();
                                 } else if let Some(login) = this
                                     .settings_account
@@ -492,7 +492,7 @@ mod tests {
                     tab.tiled = width < 800.;
                     tab.selected = true;
                     tab.settings_account = Some(AccountId::of("Artix"));
-                    tab.login_captured = true;
+                    tab.captured_login = tab.settings_account.clone();
                     let player = Identity {
                         name: "Artix".into(),
                         guild: None,

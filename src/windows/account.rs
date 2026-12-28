@@ -302,20 +302,28 @@ impl TabPlayer for PlayerView {
     fn claims_account(&self, account: &AccountId) -> bool {
         use crate::automation::auto_relogin::Relogin;
 
-        self.player_running()
-            && self.settings_account.as_ref() == Some(account)
-            && matches!(
-                self.login_status(),
-                Ok(None
-                    | Some(
-                        ConnectionStatus::Online { .. }
-                            | ConnectionStatus::Disconnected(Relogin::On)
-                            | ConnectionStatus::Reconnecting(_)
-                            | ConnectionStatus::LoggingIn { .. }
-                            | ConnectionStatus::ChooseServer
-                            | ConnectionStatus::Joining { .. }
-                    ))
-            )
+        if !self.player_running() {
+            return false;
+        }
+        let claimed = match self.login_status() {
+            Ok(Some(ConnectionStatus::Online { .. })) => self.settings_account.as_ref(),
+            // A manual sign-in can join a server before the first player update.
+            Ok(
+                None
+                | Some(
+                    ConnectionStatus::Disconnected(Relogin::On)
+                    | ConnectionStatus::Reconnecting(_)
+                    | ConnectionStatus::LoggingIn { .. }
+                    | ConnectionStatus::ChooseServer
+                    | ConnectionStatus::Joining { .. },
+                ),
+            ) => self
+                .captured_login
+                .as_ref()
+                .or(self.settings_account.as_ref()),
+            _ => None,
+        };
+        claimed == Some(account)
     }
 
     fn account_id(&self) -> Option<AccountId> {

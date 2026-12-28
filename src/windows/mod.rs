@@ -172,7 +172,7 @@ pub struct PlayerView {
     settings_account: Option<AccountId>,
     script_options: ScriptOptions,
     extras: Rc<ExtrasStore>,
-    login_captured: bool,
+    captured_login: Option<AccountId>,
     servers: Vec<String>,
     bar: game_bar::BarState,
     bar_layout: client::BarLayout,
@@ -292,7 +292,7 @@ impl PlayerView {
                 settings_account: None,
                 script_options: ScriptOptions::default(),
                 extras,
-                login_captured: false,
+                captured_login: None,
                 servers: Vec::new(),
                 bar: game_bar::BarState::new(window, cx),
                 bar_layout: client::BarLayout::default(),
@@ -433,7 +433,9 @@ impl PlayerView {
                         Output::AutoRelogin(report) => this.update(cx, |this: &mut Self, cx| {
                             match report {
                                 auto_relogin::Report::Servers(servers) => this.servers = servers,
-                                auto_relogin::Report::LoginCaptured => this.login_captured = true,
+                                auto_relogin::Report::LoginCaptured(name) => {
+                                    this.captured_login = Some(AccountId::of(&name));
+                                }
                             }
                             cx.notify();
                         }),
@@ -561,7 +563,7 @@ impl PlayerView {
         self.status = Err(error);
         self.bar.located(None);
         self.bar.identified(None);
-        self.login_captured = false;
+        self.captured_login = None;
         self.automation.set_online(false);
         self.automation.set_capture(false);
         self.packets.update(cx, |log, _| log.stop_capture());
@@ -633,7 +635,7 @@ impl PlayerView {
             settings_account: None,
             script_options: ScriptOptions::default(),
             extras: Rc::new(ExtrasStore::new(Default::default())),
-            login_captured: false,
+            captured_login: None,
             servers: Vec::new(),
             bar: game_bar::BarState::new(window, cx),
             bar_layout: client::BarLayout::default(),

@@ -119,7 +119,7 @@ async fn switching_modes_rechecks_other_windows_before_resuming_a_manual_login(
     let (runtime, messages) = Runtime::observed();
     tab.update(cx, |tab, cx| {
         tab.session = runtime;
-        tab.login_captured = true;
+        tab.captured_login = Some(hero.id());
         tab.signed_in(online_as("Hero"), cx);
     });
     assert!(tab.read_with(cx, |tab, _| tab.account_id().is_none()));

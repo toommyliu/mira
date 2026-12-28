@@ -126,7 +126,7 @@ fn snapshot_mode_switch_conflict() {
                 });
                 let manual = hold_player(client, Runtime::detached_lite(), window, cx);
                 manual.update(cx, |tab, cx| {
-                    tab.login_captured = true;
+                    tab.captured_login = Some(AccountId::of("Artix"));
                     tab.signed_in(online_as("Artix"), cx);
                 });
                 client.sidebar.open = true;
