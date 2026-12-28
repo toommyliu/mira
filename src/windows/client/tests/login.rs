@@ -118,6 +118,36 @@ fn request_tab_login(
 }
 
 #[gpui::test]
+fn lite_retry_rechecks_which_tab_holds_the_character(cx: &mut gpui::TestAppContext) {
+    use crate::ruffle::{Msg, Runtime};
+    let (client, cx, folder) = launching("lite-retry", cx);
+    let main = account("main");
+    let saved = opened_by_hand(&client, cx);
+    let (runtime, requests) = Runtime::observed_lite();
+    saved.update(cx, |tab, cx| {
+        tab.session = runtime;
+        tab.adopt(&main, Queue::default(), cx);
+        tab.signed_in(online_as("main"), cx);
+        tab.captured_login = Some(main.id());
+        tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
+    });
+    let manual = opened_by_hand(&client, cx);
+    manual.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
+    saved.update(cx, |_, cx| cx.emit(TabRequest::RetryLogin(main.id())));
+    cx.run_until_parked();
+    assert!(
+        !requests
+            .try_iter()
+            .any(|r| matches!(r, Msg::Relog | Msg::SignIn { .. }))
+    );
+    manual.update(cx, |tab, cx| tab.signed_in(ConnectionStatus::LoggedOut, cx));
+    saved.update(cx, |_, cx| cx.emit(TabRequest::RetryLogin(main.id())));
+    cx.run_until_parked();
+    assert!(requests.try_iter().any(|r| matches!(r, Msg::Relog)));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
 fn switching_modes_cannot_reconnect_a_character_linked_to_another_tab(
     cx: &mut gpui::TestAppContext,
 ) {

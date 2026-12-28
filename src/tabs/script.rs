@@ -40,6 +40,7 @@ pub(crate) struct Finished;
 
 pub(crate) enum TabRequest {
     SwitchMode,
+    RetryLogin(AccountId),
     MapReloadFailed(String),
     Select,
     ShowSingle,

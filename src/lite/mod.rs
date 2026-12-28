@@ -988,7 +988,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_first_map_can_retry_and_enter_the_updated_cell_on_the_same_socket() {
-        let mut client = offline_client();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let network = PlayerNetwork::offline(server.local_addr().unwrap());
+        let mut client = Client::new(network.open(tokio::runtime::Handle::current()).unwrap());
         let out = client.io.open();
         let mut game = GameState::default();
         game.world.identify(EntityId(7), "Hero");
@@ -998,11 +1000,28 @@ mod tests {
         area["uoBranch"][0]["strFrame"] = json!("Enter");
         area["uoBranch"][0]["strPad"] = json!("Spawn");
         observe(&mut client, &mut game, "moveToArea", &area).unwrap();
-        let timeout = Input(
-            generation,
-            Reply::Map(client.map_request, Err(maps::LoadError::Timeout)),
+        let (_stalled, _) = tokio::time::timeout(Duration::from_secs(2), server.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            client.rx.is_empty(),
+            "a slower shared request can still finish"
         );
+        let timeout = client.rx.recv().await.unwrap();
+        assert!(matches!(
+            &timeout.1,
+            Reply::Map(_, Err(maps::LoadError::Timeout))
+        ));
         client.receive(timeout, &mut game).unwrap();
+        assert!(matches!(
+            client.map,
+            MapState::Loading { retry_by: None, .. }
+        ));
+        tokio::time::resume();
         observe(
             &mut client,
             &mut game,

@@ -113,6 +113,9 @@ impl PlayerView {
         }
         if let ConnectionStatus::Online { player, .. } = &status {
             self.identified(Some(player.clone()), cx);
+        } else if self.session.is_lite() && self.online() {
+            self.bar.located(None);
+            self.bar.identified(None);
         }
         let lost = matches!(
             status,

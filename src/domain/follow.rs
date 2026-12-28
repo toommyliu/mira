@@ -73,6 +73,10 @@ pub(crate) fn sight(
     if let Some(place) = tab(roster, username) {
         return Ok(Sighting::Tab(place));
     }
+    room_sighting(loader, username)
+}
+
+fn room_sighting(loader: &impl Loader, username: &str) -> Result<Sighting, BridgeError> {
     Ok(match players::get(loader, username)? {
         // Lite can receive uER before the first uotls supplies the player's cell.
         Some(player) if !player.cell.is_empty() => Sighting::Room {
@@ -303,7 +307,14 @@ impl Follow {
             }
         };
         self.switching = None;
-        let sighting = sight(loader, roster, &self.leader)?;
+        let sighting = match roster.get(&self.leader).filter(|listed| !listed.own) {
+            Some(listed) => match listed.status.place {
+                Some(place) => Sighting::Tab(place),
+                // Wait for this tab to publish its destination instead of sending /goto.
+                None => return Ok(Attempt::Idle),
+            },
+            None => room_sighting(loader, &self.leader)?,
+        };
         let here = Here {
             server: own.server,
             map: own.map,
@@ -911,6 +922,28 @@ pub(crate) mod tests {
         scene.leader_to(at("battleon", 1, "r2"));
         settle().await;
         assert_eq!(scene.moves(), ["jump r2"]);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn following_waits_for_the_other_tab_to_finish_loading_its_map() {
+        let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "r2"));
+        scene.open_leader_tab();
+        scene
+            .tab
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .publish(Some(PlayerPresence {
+                place: None,
+                ..scene.leader_status()
+            }));
+        let following = scene.follow();
+        settle().await;
+        assert!(scene.moves().is_empty());
+        scene.leader_to(at("yulgar", 7, "r3"));
+        settle().await;
+        assert_eq!(scene.moves(), ["join yulgar-7", "jump r3"]);
+        assert!(lost(&following).is_empty());
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]

@@ -76,6 +76,51 @@ async fn relaunch_waits_for_final_saves_but_can_share_storage_with_a_live_player
 }
 
 #[gpui::test]
+fn a_loading_lite_map_clears_the_place_but_keeps_the_player_on_the_roster(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::domain::world::{Arrival, Location};
+    use crate::ruffle::{Output, Runtime};
+    let (client, cx, folder) = launching("lite-loading-map", cx);
+    let tab = opened_by_hand(&client, cx);
+    tab.update(cx, |tab, _| tab.session = Runtime::detached_lite());
+    let (_exit, send, _stats) = player_channels(&tab, cx);
+    let ConnectionStatus::Online { player, .. } = online_as("main") else {
+        unreachable!()
+    };
+    send.try_send(Output::Connection(ConnectionStatus::Online {
+        player: player.clone(),
+        server: Some("Twilly".into()),
+    }))
+    .unwrap();
+    send.try_send(Output::Location(Some(Arrival {
+        location: Location {
+            map: "battleon".into(),
+            room: Some(1),
+            house: None,
+            cell: "Enter".into(),
+            pad: "Spawn".into(),
+        },
+        identity: Some(player),
+        joined: true,
+    })))
+    .unwrap();
+    cx.run_until_parked();
+    let roster = tab.read_with(cx, |tab, _| tab.seat.viewer());
+    assert!(roster.get("main").unwrap().status.place.is_some());
+    send.try_send(Output::Location(None)).unwrap();
+    cx.run_until_parked();
+    assert!(roster.get("main").unwrap().status.place.is_none());
+    send.try_send(Output::Connection(ConnectionStatus::Disconnected(
+        Relogin::Off,
+    )))
+    .unwrap();
+    cx.run_until_parked();
+    assert!(roster.get("main").is_none());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
 fn a_late_change_cannot_put_a_closed_tab_back_on_the_roster(cx: &mut gpui::TestAppContext) {
     let (client, cx, folder) = launching("closed-roster", cx);
     let tab = opened_by_hand(&client, cx);

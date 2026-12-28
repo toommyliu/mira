@@ -836,6 +836,16 @@ impl Client {
                             TabRequest::SwitchMode => {
                                 this.request_switch(view.entity_id(), window, cx)
                             }
+                            TabRequest::RetryLogin(id) => {
+                                if !this.asking()
+                                    && view.read(cx).can_retry_login()
+                                    && this
+                                        .switch_account(&this.sessions[index], Some(id), window, cx)
+                                        .is_some()
+                                {
+                                    view.read(cx).retry_login(id, cx);
+                                }
+                            }
                             TabRequest::MapReloadFailed(message) => {
                                 this.notices.show(
                                     None,
@@ -1107,7 +1117,7 @@ impl Client {
                 "This character is open or queued elsewhere."
             }
             Some(id) if expected.is_none_or(|expected| id == expected) => return Some(id.clone()),
-            _ => "This tab can’t switch modes right now. Try again in a moment.",
+            _ => "This tab can’t reconnect right now. Try again in a moment.",
         };
         self.notices
             .show(None, mira_ui::primitives::Toast::new(message), window, cx);

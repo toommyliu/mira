@@ -11,11 +11,13 @@ use url::Url;
 
 use crate::{
     bridge::{BridgeError, Value, from_json, paths},
-    net::{HttpRequest, Net, NetError},
+    net::{HttpRequest, Net},
 };
 
 pub(super) const DOWNLOAD_LIMIT: Duration = Duration::from_secs(8);
 const STALL_LIMIT: Duration = Duration::from_secs(4);
+// The initial request can share another tab's download. Leave time to bypass a stuck one.
+const SHARED_WAIT: Duration = DOWNLOAD_LIMIT.saturating_sub(Duration::from_secs(2));
 
 fn map_path(file: &str) -> Option<String> {
     let name = file.trim_start_matches('/');
@@ -66,22 +68,20 @@ pub(super) fn load(
         // AQW's numeric query revalidates the shared cache and skips a stalled download.
         url.set_query(Some(&format!("0.{}", uuid::Uuid::new_v4().as_u128())));
     }
-    let response = net.fetch_with_header_timeout(
-        HttpRequest {
-            method: reqwest::Method::GET,
-            url,
-            headers: Vec::new(),
-            body: None,
-        },
-        Some(STALL_LIMIT),
-    );
+    let response = net.fetch(HttpRequest {
+        method: reqwest::Method::GET,
+        url,
+        headers: Vec::new(),
+        body: None,
+    });
     async move {
         // Retry stalls without cutting short a download that's still making progress.
         timeout_at(deadline, async {
-            let response = response.await.map_err(|error| match error {
-                NetError::TimedOut => LoadError::Timeout,
-                _ => LoadError::Network,
-            })?;
+            let wait = if refresh { STALL_LIMIT } else { SHARED_WAIT };
+            let response = timeout(wait, response)
+                .await
+                .map_err(|_| LoadError::Timeout)?
+                .map_err(|_| LoadError::Network)?;
             if response.status != 200 {
                 return Err(LoadError::Http(response.status));
             }

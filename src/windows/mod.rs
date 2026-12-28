@@ -451,7 +451,10 @@ impl PlayerView {
                         Output::Location(arrival) => this.update(cx, |this: &mut Self, cx| {
                             let identity = this.bar.located(arrival);
                             cx.emit(PresenceChanged);
-                            if this.identified(identity, cx) {
+                            // A Lite character stays connected during a map download.
+                            let loading =
+                                identity.is_none() && this.session.is_lite() && this.online();
+                            if !loading && this.identified(identity, cx) {
                                 this.changed(cx);
                             } else {
                                 this.publish_status(cx);

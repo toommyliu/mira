@@ -214,7 +214,12 @@ pub(crate) async fn recover(
         match result {
             Ok(outcome) => return Ok(outcome),
             Err(error) if error.retryable() && attempt < of => {
-                tracing::warn!(%error, attempt, "auto relogin attempt failed");
+                let stage = match error {
+                    AttemptError::Login(_) => "login",
+                    AttemptError::Connect(_) => "connect",
+                    AttemptError::Call(_) => "bridge",
+                };
+                tracing::warn!(attempt, stage, "auto relogin attempt failed");
                 countdown = Countdown::starting(backoff);
                 backoff = (backoff * 2).min(cap);
                 attempt += 1;

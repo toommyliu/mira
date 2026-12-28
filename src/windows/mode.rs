@@ -318,12 +318,9 @@ impl PlayerView {
         }
     }
 
-    pub(super) fn lite_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let glance = self.glance(std::time::Instant::now(), cx);
-        let title = super::redacted::tab(self, cx);
-        let choosing = self.can_choose_server();
-        let retry = !choosing
+    pub(super) fn can_retry_login(&self) -> bool {
+        self.session.is_lite()
+            && !self.can_choose_server()
             && matches!(
                 self.login_status(),
                 Ok(Some(
@@ -332,7 +329,22 @@ impl PlayerView {
                         | ConnectionStatus::Disconnected(Relogin::Off | Relogin::GaveUp(_))
                 ))
             )
-            && self.switch_character(cx).is_some();
+    }
+
+    pub(super) fn retry_login(&self, id: &AccountId, cx: &App) {
+        if self.captured_login.as_ref() == Some(id) {
+            self.session.relog();
+        } else if let Some(login) = self.login_for(id, None, cx) {
+            self.session.inbox().post(login);
+        }
+    }
+
+    pub(super) fn lite_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme();
+        let glance = self.glance(std::time::Instant::now(), cx);
+        let title = super::redacted::tab(self, cx);
+        let choosing = self.can_choose_server();
+        let retry = self.switch_character(cx).filter(|_| self.can_retry_login());
         let server = glance.server.clone().filter(|_| !super::redacted::on(cx));
         let place = server.map(|server| match self.bar.location() {
             Some(here) => format!("{server} · {} · {}", here.map, here.cell),
@@ -385,22 +397,14 @@ impl PlayerView {
             .when(controls && choosing, |panel| {
                 panel.child(div().mt(theme.space(2.0)).child(self.server_picker()))
             })
-            .when(controls && retry, |panel| {
+            .when_some(retry.filter(|_| controls).cloned(), |panel, account| {
                 panel.child(
                     div().mt(theme.space(2.0)).child(
                         Button::new("lite-retry", "Sign in again")
                             .size(Size::Small)
                             .variant(Variant::Primary)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.captured_login.is_some() {
-                                    this.session.relog();
-                                } else if let Some(login) = this
-                                    .settings_account
-                                    .as_ref()
-                                    .and_then(|id| this.login_for(id, None, cx))
-                                {
-                                    this.session.inbox().post(login);
-                                }
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(super::TabRequest::RetryLogin(account.clone()));
                             })),
                     ),
                 )
