@@ -531,7 +531,12 @@ pub(crate) async fn use_ready_item(
     item: &Item,
 ) -> Result<bool, BridgeError> {
     let replies = Packets::<TurnInPacket>::subscribe(&subscribe);
-    if !bridge::inventory::r#use(loader, by_id(item.item_id))? {
+    let send = || bridge::inventory::r#use(loader, by_id(item.item_id));
+    let sent = match item.boost() {
+        Some(kind) => loader.boost_uses().send(kind, item.item_id, send)?,
+        None => send()?,
+    };
+    if !sent {
         return Ok(false);
     }
     Ok(reply(&replies, |packet| packet.took(item.item_id).then_some(true)).await)

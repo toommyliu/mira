@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, time::Instant};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, OnceLock, Weak},
+    time::{Duration, Instant},
+};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -29,7 +33,9 @@ pub struct OpenShop {
     #[serde(skip)]
     open: bool,
     #[serde(skip)]
-    achievement: Option<(String, i64)>,
+    pub achievement: Option<(String, i64)>,
+    #[serde(skip)]
+    pub required_item: Option<ItemId>,
 }
 
 #[derive(Debug, Serialize)]
@@ -64,7 +70,6 @@ struct Gates {
     quest: Option<(i64, i64)>,
     class: Option<(ItemId, i64)>,
     materials: Materials,
-    merge: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,57 +89,242 @@ pub struct Purchase {
 // The receipt can omit the item and arrive after the shop has been replaced.
 #[derive(Debug)]
 struct Order {
+    sent: Instant,
+    expires: Instant,
+    position: Position,
     shop: ShopId,
     listing: ShopItemId,
     item: OrderedItem,
+    requested: Option<i64>,
     price: Option<(i64, bool)>,
+    receipt: Option<Weak<OnceLock<bool>>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Ordered,
+    Ambiguous,
+    // A possible match for an outstanding reply, not another reply due.
+    Alternative,
+}
+
+impl Order {
+    fn same_listing(&self, other: &Self) -> bool {
+        self.shop == other.shop
+            && self.listing == other.listing
+            && self.item.id == other.item.id
+            && self.price == other.price
+    }
+
+    fn limit_wait(&mut self, deadline: Instant) {
+        self.expires = self.expires.min(deadline.max(self.sent + REPLY_TIMEOUT));
+    }
+
+    fn mark_ambiguous(&mut self) {
+        if self.position == Position::Ordered {
+            self.position = Position::Ambiguous;
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct PurchaseReceipt(Arc<OnceLock<bool>>);
+
+impl PurchaseReceipt {
+    pub fn result(&self) -> Option<bool> {
+        self.0.get().copied()
+    }
+}
+
+// Keep enough information about evicted raw sends to distinguish a different item.
+#[derive(Debug)]
+struct Overflow {
+    sent: Instant,
+    common_item: Option<ItemId>,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Orders {
-    pending: VecDeque<(Instant, Order)>,
-    unmatched: usize,
-    last_send: Option<Instant>,
+    pending: VecDeque<Order>,
+    // An ambiguous reply reduces the number due but leaves every candidate intact.
+    outstanding: usize,
+    overflow: Option<Overflow>,
 }
 
 impl Orders {
-    fn send(&mut self, now: Instant, order: impl FnOnce() -> Order) {
-        // Expire on send so a lone late receipt can still settle. Once the caller
-        // has timed out, its missing reply must not consume a new purchase.
-        let expired = |sent| now.saturating_duration_since(sent) >= REPLY_TIMEOUT;
-        if self.last_send.replace(now).is_some_and(expired) {
-            self.unmatched = 0;
-        }
-        while self.pending.front().is_some_and(|&(sent, _)| expired(sent)) {
-            self.pending.pop_front();
-        }
+    // An unanswered request can still arrive after the script stops waiting.
+    const RETENTION: Duration = Duration::from_secs(60);
 
-        // Raw sends can bypass the purchase cooldown. If replies stop, bound retained
-        // listings and wait for the backlog to drain before matching sparse receipts.
+    fn send(&mut self, order: Order) {
         const MAX_PENDING: usize = 64;
-        if self.unmatched > 0 || self.pending.len() == MAX_PENDING {
-            self.unmatched = self.unmatched.saturating_add(self.pending.len() + 1);
-            self.pending.clear();
-            return;
+        let expired = self
+            .overflow
+            .as_ref()
+            .is_some_and(|old| order.sent.saturating_duration_since(old.sent) >= Self::RETENTION);
+        if expired {
+            self.overflow = None;
         }
-        self.pending.push_back((now, order()));
+        let before = self.pending.len();
+        self.pending.retain(|old| old.expires > order.sent);
+        if self.overflow.is_none() && (expired || before != self.pending.len()) {
+            self.outstanding = self.outstanding.min(self.pending.len());
+            self.reconcile();
+        }
+        if self.pending.len() == MAX_PENDING
+            && let Some(old) = self.pending.pop_front()
+        {
+            let overflow = self.overflow.get_or_insert(Overflow {
+                sent: old.sent,
+                common_item: Some(old.item.id),
+            });
+            overflow.sent = old.sent;
+            overflow.common_item = overflow.common_item.filter(|&id| id == old.item.id);
+        }
+        self.pending.push_back(order);
+        self.outstanding = self.outstanding.saturating_add(1);
     }
 
     fn receive(&mut self, body: &Value, item: Option<ItemId>) -> Option<Order> {
-        if self.unmatched > 0 {
-            self.unmatched -= 1;
+        if self
+            .overflow
+            .as_ref()
+            .is_some_and(|old| old.common_item.zip(item).is_none_or(|(old, id)| old == id))
+        {
+            // The reply could also belong to a retained order. Expiring the
+            // overflow alone cannot restore FIFO for those candidates.
+            for order in &mut self.pending {
+                if item.is_none_or(|id| id == order.item.id) {
+                    order.mark_ambiguous();
+                }
+            }
+            self.finish_reply();
             return None;
         }
         let listing = int(&body["ShopItemID"])
             .filter(|&id| id > 0)
             .map(ShopItemId);
         let shop = int(&body["ShopID"]).filter(|&id| id > 0).map(ShopId);
-        let index = self.pending.iter().position(|(_, order)| {
+        let matches = |order: &Order| {
             item.is_none_or(|id| id == order.item.id)
                 && listing.is_none_or(|id| id == order.listing)
                 && shop.is_none_or(|id| id == order.shop)
-        })?;
-        self.pending.remove(index).map(|(_, order)| order)
+        };
+        let candidates = self
+            .pending
+            .iter()
+            .enumerate()
+            .filter(|(_, order)| matches(order));
+        // Partial fills are valid. Use a matching quantity only to distinguish
+        // retries of one listing, never as evidence of the item that was sold.
+        let (_, listing) = candidates.clone().next()?;
+        let quantity = int(&body["iQty"]).filter(|&qty| {
+            qty > 0
+                && candidates.clone().all(|(_, o)| o.same_listing(listing))
+                && candidates.clone().any(|(_, o)| o.requested == Some(qty))
+        });
+        let mut candidates =
+            candidates.filter(|(_, o)| quantity.is_none() || o.requested == quantity);
+        let (index, first) = candidates.next()?;
+        let mut watched = index;
+        let mut equivalent = true;
+        let mut ambiguous = first.position != Position::Ordered;
+        let mut latest = first.sent;
+        for (i, other) in candidates {
+            latest = other.sent;
+            ambiguous |= other.position != Position::Ordered;
+            equivalent &= first.same_listing(other) && first.requested == other.requested;
+            if watched == index && other.receipt.as_ref().is_some_and(|r| r.strong_count() > 0) {
+                watched = i;
+            }
+        }
+        let timed_out = latest.saturating_duration_since(first.sent) >= REPLY_TIMEOUT;
+        let order = if (timed_out || ambiguous) && !equivalent {
+            // Evicting one candidate cannot restore FIFO for the others.
+            for order in self.pending.iter_mut().filter(|order| matches(order)) {
+                order.mark_ambiguous();
+            }
+            None
+        } else if equivalent
+            && first
+                .receipt
+                .as_ref()
+                .map_or(timed_out, |r| r.strong_count() == 0)
+        {
+            // An abandoned waiter must not consume each subsequent identical retry.
+            self.pending.remove(watched)
+        } else {
+            self.pending.remove(index)
+        };
+        // An identical retry can settle the same item and price, but cannot
+        // establish which send was acknowledged or restart a lost reply's timer.
+        if let Some(settled) = &order
+            && settled.position != Position::Ordered
+            && let Some(retry) = self.pending.iter_mut().find(|candidate| {
+                candidate.position == Position::Ordered
+                    && candidate.same_listing(settled)
+                    && candidate.requested == settled.requested
+            })
+        {
+            retry.position = settled.position;
+            retry.limit_wait(settled.expires);
+        }
+        self.finish_reply();
+        order
+    }
+
+    fn finish_reply(&mut self) {
+        self.outstanding -= 1;
+        if self.outstanding == 0 {
+            self.pending.clear();
+            self.overflow = None;
+        } else if self.overflow.is_none() {
+            self.reconcile();
+        }
+    }
+
+    fn reconcile(&mut self) {
+        // Ordered requests still need their own replies. Only the remaining
+        // slots can be shared by candidates for an anonymous reply.
+        let mut due = self.outstanding;
+        let mut independent = 0;
+        for order in &self.pending {
+            match order.position {
+                Position::Ordered => due = due.saturating_sub(1),
+                Position::Ambiguous => independent += 1,
+                Position::Alternative => {}
+            }
+        }
+        if due == 0 {
+            self.pending.retain(|o| o.position == Position::Ordered);
+            return;
+        }
+
+        // A candidate can outlive its original deadline for the duration of
+        // its own reply window. Reuse it only if a deadline has disappeared.
+        let mut missing = due.saturating_sub(independent);
+        let mut deadline = None;
+        for order in self
+            .pending
+            .iter_mut()
+            .filter(|o| o.position != Position::Ordered)
+        {
+            if let Some(limit) = deadline {
+                order.position = Position::Alternative;
+                order.limit_wait(limit);
+                continue;
+            }
+            if order.position == Position::Alternative {
+                if missing == 0 {
+                    continue;
+                }
+                missing -= 1;
+                order.position = Position::Ambiguous;
+            }
+            due -= 1;
+            if due == 0 {
+                deadline = Some(order.expires);
+            }
+        }
     }
 }
 
@@ -180,7 +370,6 @@ impl Listing {
                 quest,
                 class,
                 materials: Materials::parse(row),
-                merge: !row["turnin"].is_null(),
             },
         })
     }
@@ -208,13 +397,11 @@ impl Listing {
             };
             most = most.min(funds / cost);
         }
-        let sets = self.gates.materials.max_sets(inventory, owned);
-        if self.gates.merge {
-            most = most.min(sets.unwrap_or(most)).saturating_mul(self.quantity);
-        } else if let Some(sets) = sets {
+        // Materials buy sets. Currency and stack space are charged per item.
+        if let Some(sets) = self.gates.materials.max_sets(inventory, owned) {
             most = most.min(sets.saturating_mul(self.quantity));
         }
-        Some(most.min(room).clamp(0, 100_000))
+        Some(most.clamp(0, 100_000))
     }
 }
 
@@ -261,6 +448,7 @@ impl Quests {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .map(|field| (field.to_owned(), int(&info["iIndex"]).unwrap_or(0))),
+            required_item: int(&info["reqItems"]).filter(|&id| id > 0).map(ItemId),
         });
     }
 
@@ -273,6 +461,7 @@ impl Quests {
         item: ItemId,
         shop_id: ShopId,
         listing: ShopItemId,
+        requested: Option<i64>,
         now: Instant,
     ) {
         let row = self
@@ -286,15 +475,29 @@ impl Quests {
             });
         // Raw packet sends may refer to a listing we never saw. They still occupy
         // a place in the response stream.
-        self.orders.send(now, || Order {
+        self.orders.send(Order {
+            sent: now,
+            expires: now + Orders::RETENTION,
+            position: Position::Ordered,
             shop: shop_id,
             listing,
+            requested,
             item: OrderedItem {
                 id: item,
                 listing: row.map(|row| row.wire.clone()),
             },
             price: row.and_then(|row| row.cost.zip(row.coins)),
+            receipt: None,
         });
+    }
+
+    /// Called immediately after sending, before the next frame is processed.
+    pub fn watch_purchase(&mut self) -> PurchaseReceipt {
+        let receipt = PurchaseReceipt::default();
+        if let Some(order) = self.orders.pending.back_mut() {
+            order.receipt = Some(Arc::downgrade(&receipt.0));
+        }
+        receipt
     }
 
     pub fn shop_open(&self, id: Option<ShopId>) -> bool {
@@ -355,36 +558,19 @@ impl Quests {
         {
             return Err(Ineligible);
         }
-        let cost = item.cost.ok_or(Unsupported)?;
-        let coins = if cost == 0 {
-            item.coins.unwrap_or(false)
-        } else {
-            item.coins.ok_or(Unsupported)?
-        };
-        if cost > 0 {
-            let balance = if coins {
-                character.coins
-            } else {
-                character.gold
-            }
-            .ok_or(Unsupported)?;
-            if balance / cost < count {
-                return Err(Ineligible);
-            }
-        }
-        if [Place::Bag, Place::House, Place::Bank]
-            .into_iter()
-            .any(|place| {
-                inventory.get(place).is_some_and(|stacks| {
-                    stacks
-                        .by_id(item.item_id)
-                        .any(|stack| stack.number("iStk").is_some_and(|max| stack.qty >= max))
+        if item
+            .max_buy_quantity(inventory, character)
+            .ok_or(Unsupported)?
+            < count
+            || [Place::Bag, Place::House, Place::Bank]
+                .into_iter()
+                .any(|place| {
+                    inventory.get(place).is_some_and(|stacks| {
+                        stacks
+                            .by_id(item.item_id)
+                            .any(|stack| stack.number("iStk").is_some_and(|max| stack.qty >= max))
+                    })
                 })
-            })
-            || item
-                .max_buy_quantity(inventory, character)
-                .ok_or(Unsupported)?
-                < count
             || !inventory
                 .has_space_with_costs(&item.wire, Some((count, &item.gates.materials)), None)
                 .ok_or(Unsupported)?
@@ -407,6 +593,9 @@ impl Quests {
     ) -> Option<OrderedItem> {
         let bought = self.orders.receive(body, item)?;
         let success = flag(&body["bitSuccess"]);
+        if let Some(receipt) = bought.receipt.and_then(|r| r.upgrade()) {
+            let _ = receipt.set(success);
+        }
         let quantity = int(&body["iQty"]).filter(|&qty| qty > 0);
         if let Some(shop) = self
             .shop
