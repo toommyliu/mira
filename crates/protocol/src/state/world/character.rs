@@ -19,6 +19,7 @@ pub struct Character {
     pub coins: Option<i64>,
     pub member: Option<bool>,
     pub membership_days: Option<i32>,
+    pub aq_upgrade: Option<i32>,
     pub rank: Option<i32>,
     pub haste: f64,
     pub mana_rate: Option<f64>,
@@ -151,6 +152,7 @@ impl Character {
         self.char_id = int(&data["CharID"]).or(self.char_id);
         self.membership_days = int(&data["iUpgDays"]).or(self.membership_days);
         self.member = self.membership_days.map(|days| days >= 0).or(self.member);
+        self.aq_upgrade = int(&data["intAQ"]).or(self.aq_upgrade);
         if let Some(gender) = data["strGender"].as_str() {
             gender.clone_into(&mut self.gender);
         }

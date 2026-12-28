@@ -5,6 +5,7 @@ pub(crate) use mira_protocol::model::inventory::Boost;
 pub(crate) use mira_protocol::model::world::{Faction, Identity};
 use mira_protocol::packet::world::ServerLine;
 pub(crate) use mira_protocol::packet::world::{GoldExpPacket, MoveToAreaPacket, WearLoadoutPacket};
+use mira_protocol::state::world::transfer_target;
 use serde::Deserialize;
 use tokio::time::{Instant, sleep, timeout_at};
 
@@ -205,6 +206,9 @@ pub(crate) async fn join(
     let Some(here) = bridge::player::get_cell(loader)? else {
         return Ok(false);
     };
+    if pad.is_some() {
+        return jump(loader, &here, pad, true).await;
+    }
     wait_for_cell(loader, &here, None).await
 }
 
@@ -226,22 +230,22 @@ pub(super) async fn transfer(
     cell: Option<&str>,
     pad: Option<&str>,
 ) -> Result<bool, BridgeError> {
-    let (name, _) = split_room(map);
-    let pad = pad.unwrap_or(DEFAULT_PAD);
-    let cell = cell.unwrap_or(DEFAULT_CELL);
+    let (name, room) = transfer_target(map);
+    let requested_cell = cell.unwrap_or(DEFAULT_CELL);
+    let requested_pad = pad.unwrap_or(DEFAULT_PAD);
     let _moving = loader.moves().begin();
     if !ready_to_transfer(loader, subscribe).await? {
         return Ok(false);
     }
     let deadline = Instant::now() + JOIN_TIMEOUT;
-    let moves = Packets::<MoveToAreaPacket>::subscribe(subscribe);
+    let moves = subscribe(Packets::<MoveToAreaPacket>::wants);
     let warnings = Packets::<WarningLine>::subscribe(subscribe);
     let before = loader.moves().departed();
     #[expect(clippy::disallowed_methods, reason = "waits for the landing itself")]
-    bridge::player::join_map(loader, map, Some(cell), Some(pad))?;
+    bridge::player::join_map(loader, map, Some(requested_cell), Some(requested_pad))?;
     let sent = loader.moves().departed_since(before);
     let moved = tokio::select! {
-        moved = timeout_at(deadline, moves.next()) => matches!(moved, Ok(Ok(_) | Err(Interruption::Lagged))),
+        moved = timeout_at(deadline, transfer_reply(&moves, name, room)) => matches!(moved, Ok(true)),
         Some(()) = warnings.answer(JOIN_TIMEOUT, |warning| {
             join_refused(name, &warning.message).then_some(())
         }) => false,
@@ -249,33 +253,65 @@ pub(super) async fn transfer(
     if !moved {
         return Ok(false);
     }
-    let mut known = None;
+    let mut needs_jump = false;
     let landed = arrive(loader, deadline - Instant::now(), |readiness| {
         let loaded = readiness >= Readiness::InWorld
-            && bridge::player::get_map(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(name));
+            && bridge::player::get_map(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(name))
+            && (room.is_none() || world::room_number(loader)? == room);
         if !loaded {
             return Ok(None);
-        }
-        known = known_cell(&world::cells(loader)?, cell, true).map(str::to_owned);
-        if known.is_none() {
-            return Ok(Some(false));
         }
         let Some(here) = bridge::player::get_cell(loader)? else {
             return Ok(None);
         };
+        if cell.is_some() || pad.is_some() {
+            let cells = world::cells(loader)?;
+            let Some(known) = known_cell(&cells, requested_cell, true) else {
+                return Ok(Some(false));
+            };
+            needs_jump = here != known
+                || pad.is_some()
+                    && bridge::player::get_pad(loader)?.as_deref() != Some(requested_pad);
+        }
         Ok(
             (readiness == Readiness::Ready && bridge::world::is_cell_ready(loader, &here, None)?)
                 .then_some(true),
         )
     })
     .await?;
-    if landed {
-        loader.moves().land_sent(sent);
+    if !landed {
+        return Ok(false);
     }
-    if !landed || bridge::player::get_cell(loader)? == known {
-        return Ok(landed);
+    loader.moves().land_sent(sent);
+    if needs_jump || (pad.is_some() && !pad_exists(loader, requested_pad)?) {
+        return jump(loader, requested_cell, pad, true).await;
     }
-    jump(loader, cell, Some(pad), true).await
+    Ok(true)
+}
+
+async fn transfer_reply(moves: &Subscription, name: &str, room: Option<u32>) -> bool {
+    loop {
+        let Ok(event) = moves.next().await else {
+            // After lag, the loaded map and room still have to match.
+            return true;
+        };
+        let Event::ExtensionResponse { packet } = event else {
+            return false;
+        };
+        if !packet
+            .read::<MoveToAreaPacket>()
+            .is_some_and(|moved| moved.map.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        if let Some(room) = room
+            && let Some(area) = packet.body().and_then(|body| body["areaName"].as_str())
+            && transfer_target(area).1 != Some(room)
+        {
+            continue;
+        }
+        return true;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -627,16 +663,18 @@ async fn move_and_correct(
     if !move_to(loader, cell, pad, client_only).await? {
         return Ok(false);
     }
-    if !auto_correct
-        || pad.eq_ignore_ascii_case("none")
-        || !bridge::flash::is_null(loader, &format!("{}{pad}", bridge::paths::MAP_OBJECT))?
-    {
+    if !auto_correct || pad_exists(loader, pad)? {
         return Ok(true);
     }
     match corrected_pad(pad, &world::cell_pads(loader)?) {
         Some(pad) => move_to(loader, cell, pad, client_only).await,
         None => Ok(true),
     }
+}
+
+fn pad_exists(loader: &impl Loader, pad: &str) -> Result<bool, BridgeError> {
+    Ok(pad.eq_ignore_ascii_case("none")
+        || !bridge::flash::is_null(loader, &format!("{}{pad}", bridge::paths::MAP_OBJECT))?)
 }
 
 fn known_cell<'a>(cells: &'a [String], cell: &str, ignore_case: bool) -> Option<&'a str> {
@@ -683,11 +721,9 @@ async fn move_to(
     Ok(arrived)
 }
 
-pub(super) fn split_room(map: &str) -> (&str, Option<&str>) {
-    match map.split_once('-') {
-        Some((name, room)) if !name.is_empty() && !room.is_empty() => (name, Some(room)),
-        _ => (map, None),
-    }
+pub(super) fn split_room(area: &str) -> (&str, Option<&str>) {
+    let (map, _) = transfer_target(area);
+    (map, area[map.len()..].strip_prefix('-'))
 }
 
 pub(crate) fn walk_to(loader: &impl Loader, x: i32, y: i32) -> Result<bool, BridgeError> {
@@ -948,7 +984,7 @@ mod tests {
                 "player.getMap" => Value::String(place.map.clone()),
                 "world.getAreaName" => Value::String(format!("{}-{}", place.map, place.room)),
                 "world.getCells" => Value::List(
-                    ["Enter", "r2", "Room"]
+                    ["Enter", "r2", "r4", "Room"]
                         .map(|cell| Value::String(cell.into()))
                         .to_vec(),
                 ),
@@ -1040,25 +1076,32 @@ mod tests {
         (loader, place)
     }
 
+    fn move_to_area(place: &RefCell<Place>, events: &Events, id: i32, area: &str, cell: &str) {
+        let (map, room) = area.rsplit_once('-').unwrap();
+        {
+            let mut place = place.borrow_mut();
+            place.map = map.into();
+            place.room = room.parse().unwrap();
+            place.cell = cell.into();
+            place.pad = "Spawn".into();
+        }
+        events.publish(&packet(serde_json::json!({
+            "cmd":"moveToArea", "areaId":id, "areaName":area, "intType":0,
+            "uoBranch":[{"entID":7,"strFrame":cell,"strPad":"Spawn"}]
+        })));
+    }
+
     async fn transfer_later(
         place: &RefCell<Place>,
         events: &Events,
-        map: &str,
+        area: &str,
         cell: &str,
         art: u32,
     ) {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        {
-            let mut place = place.borrow_mut();
-            place.loading = 3;
-            place.art = art;
-            place.map = map.into();
-            place.room = 5;
-            place.cell = cell.into();
-        }
-        events.publish(&packet(
-            serde_json::json!({ "cmd": "moveToArea", "areaName": format!("{map}-5") }),
-        ));
+        place.borrow_mut().loading = 3;
+        place.borrow_mut().art = art;
+        move_to_area(place, events, 43, area, cell);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1098,7 +1141,7 @@ mod tests {
                 Some("Room"),
                 None
             ),
-            transfer_later(&place, &events, "yulgar", "Room", 0),
+            transfer_later(&place, &events, "yulgar-1234", "Room", 0),
         );
         assert_eq!(joined, Ok(true));
         {
@@ -1116,7 +1159,7 @@ mod tests {
         });
         let (joined, ()) = tokio::join!(
             join(&loader, &subscribe, "yulgar-1234", Public, None, None),
-            transfer_later(&place, &events, "yulgar", "Enter", 0),
+            transfer_later(&place, &events, "yulgar-1234", "Enter", 0),
         );
         assert_eq!(joined, Ok(true));
         assert_eq!(place.borrow().joins.len(), 1);
@@ -1141,7 +1184,7 @@ mod tests {
                     .await
                     .unwrap();
                     if sent.is_some() {
-                        transfer_later(&place, &events, "yulgar", "Enter", 0).await;
+                        transfer_later(&place, &events, "yulgar-1234", "Enter", 0).await;
                     }
                 },
             );
@@ -1320,7 +1363,7 @@ mod tests {
                 Some("Room"),
                 Some("Left")
             ),
-            transfer_later(&place, &events, "yulgar", "Enter", 0),
+            transfer_later(&place, &events, "yulgar-1234", "Enter", 0),
         );
         assert_eq!(joined, Ok(true));
         assert!(
@@ -1331,6 +1374,48 @@ mod tests {
         let place = place.borrow();
         assert_eq!(place.cell, "Room");
         assert_eq!(place.jumps, [vec!["Room".into(), "Left".into()]]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn joining_corrects_a_requested_pad_even_in_the_right_cell() {
+        let (loader, place) = traveller(in_map("battleon", "Enter"));
+        let events = Events::default();
+        let subscribe = |wants| events.subscribe(wants);
+        let (joined, ()) = tokio::join!(
+            join(
+                &loader,
+                &subscribe,
+                "forest",
+                Public,
+                Some("Enter"),
+                Some("Right")
+            ),
+            transfer_later(&place, &events, "forest-5", "Enter", 0),
+        );
+        assert_eq!(joined, Ok(true));
+        assert_eq!(place.borrow().pad, "Right");
+        assert_eq!(
+            join(&loader, &subscribe, "forest", Public, None, Some("Spawn")).await,
+            Ok(true)
+        );
+        assert_eq!(place.borrow().pad, "Spawn");
+        assert_eq!(place.borrow().joins.len(), 1);
+        for (map, requested) in [("yulgar", "spawn"), ("forest", "Spawn")] {
+            let area = format!("{map}-5");
+            let (joined, ()) = tokio::join!(
+                join(
+                    &loader,
+                    &subscribe,
+                    map,
+                    Public,
+                    Some("Room"),
+                    Some(requested)
+                ),
+                transfer_later(&place, &events, &area, "Room", 0),
+            );
+            assert_eq!(joined, Ok(true));
+            assert_eq!(place.borrow().pad, "spawn");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1348,7 +1433,7 @@ mod tests {
                     Some("room"),
                     None
                 ),
-                transfer_later(&place, &events, "yulgar", landing, 0),
+                transfer_later(&place, &events, "yulgar-1234", landing, 0),
             );
             assert_eq!(joined, Ok(true), "{landing}");
             assert_eq!(place.borrow().cell, "Room", "{landing}");
@@ -1366,11 +1451,128 @@ mod tests {
                 let joined = join(&loader, &subscribe, "battleon-5", Public, None, None).await;
                 (joined, started.elapsed())
             },
-            transfer_later(&place, &events, "battleon", "Enter", 0),
+            transfer_later(&place, &events, "battleon-5", "Enter", 0),
         );
         assert_eq!(joined, Ok(true));
         assert!(took >= Duration::from_secs(1), "joined after {took:?}");
         assert_eq!(place.borrow().joins.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_canceled_join_cannot_finish_the_next_join_or_trigger_its_jump() {
+        for answered in [false, true] {
+            let (loader, place) = traveller(in_map("battleon", "Enter"));
+            let events = Events::default();
+            let subscribe = |wants| events.subscribe(wants);
+            {
+                let mut first =
+                    std::pin::pin!(join(&loader, &subscribe, "forest-1111", Public, None, None));
+                assert!(futures::poll!(&mut first).is_pending());
+            }
+            sleep(Duration::from_secs(3)).await;
+            let mut second = std::pin::pin!(join(
+                &loader,
+                &subscribe,
+                "forest-2222",
+                Public,
+                Some("r4"),
+                Some("Left")
+            ));
+            assert!(futures::poll!(&mut second).is_pending());
+            assert_eq!(place.borrow().joins.len(), 2);
+            let calls = loader.total_calls();
+            move_to_area(&place, &events, 43, "forest-1111", "Enter");
+            assert!(futures::poll!(&mut second).is_pending());
+            assert_eq!(loader.total_calls(), calls);
+            assert!(place.borrow().jumps.is_empty());
+            if answered {
+                move_to_area(&place, &events, 44, "Forest-2222", "Enter");
+                assert_eq!(second.await, Ok(true));
+                assert_eq!(place.borrow().jumps, [vec!["r4".into(), "Left".into()]]);
+            } else {
+                assert_eq!(second.await, Ok(false));
+                assert_eq!(loader.total_calls(), calls);
+                assert!(place.borrow().jumps.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_matching_reply_is_insufficient_if_another_room_loaded() {
+        for actual in ["forest-1111", "house-2222"] {
+            let (loader, place) = traveller(in_map("battleon", "Enter"));
+            let events = Events::default();
+            let subscribe = |wants| events.subscribe(wants);
+            let mut joined = std::pin::pin!(join(
+                &loader,
+                &subscribe,
+                "forest-2222",
+                Public,
+                Some("r4"),
+                Some("Left")
+            ));
+            assert!(futures::poll!(&mut joined).is_pending());
+            move_to_area(&place, &events, 43, "forest-2222", "Enter");
+            move_to_area(&place, &events, 44, actual, "Enter");
+            assert_eq!(joined.await, Ok(false), "{actual}");
+            assert_eq!(loader.count("world.getCells"), 0);
+            assert!(place.borrow().jumps.is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_default_join_keeps_the_server_spawn_in_public_and_random_rooms() {
+        for (target, area) in [
+            ("forest", "forest-5"),
+            ("forest-100000", "forest-41983"),
+            ("forest-999999", "forest-3012"),
+            ("other-map-005", "Other-Map-5"),
+        ] {
+            let (loader, place) = traveller(in_map("battleon", "Enter"));
+            let events = Events::default();
+            let subscribe = |wants| events.subscribe(wants);
+            let (joined, ()) = tokio::join!(
+                join(&loader, &subscribe, target, Public, None, None),
+                transfer_later(&place, &events, area, "r2", 0),
+            );
+            assert_eq!(joined, Ok(true), "{target}");
+            assert_eq!(place.borrow().cell, "r2", "{target}");
+            assert_eq!(loader.count("world.getCells"), 0);
+            assert_eq!(loader.count("player.jump"), 0);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_default_join_can_land_without_the_map_file() {
+        let unavailable = BridgeError::Native("map file unavailable".into());
+        for (cell, pad, expected) in [
+            (None, None, Ok(true)),
+            (Some("Enter"), None, Err(unavailable.clone())),
+            (None, Some("Spawn"), Err(unavailable.clone())),
+        ] {
+            let (game, place) = traveller(in_map("battleon", "Enter"));
+            let error = unavailable.clone();
+            let loader = FakeLoader::new(move |callback, args| match callback {
+                "world.getCells" => Err(error.clone()),
+                _ => game.call(callback, args.to_vec()),
+            });
+            let events = Events::default();
+            let subscribe = |wants| events.subscribe(wants);
+            let (joined, ()) = tokio::join!(
+                join(&loader, &subscribe, "yulgar", Public, cell, pad),
+                transfer_later(&place, &events, "yulgar-5", "Enter", 0),
+            );
+            assert_eq!(joined, expected, "{cell:?} {pad:?}");
+            assert_eq!(
+                loader.count("world.getCells"),
+                usize::from(expected.is_err())
+            );
+            assert_eq!(
+                loader.count("world.isCellReady"),
+                usize::from(expected.is_ok())
+            );
+            assert_eq!(loader.count("player.jump"), 0);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1380,7 +1582,7 @@ mod tests {
         let subscribe = |wants| events.subscribe(wants);
         let (joined, ()) = tokio::join!(
             join(&loader, &subscribe, "yulgar", Public, None, None),
-            transfer_later(&place, &events, "yulgar", "Enter", 5),
+            transfer_later(&place, &events, "yulgar-5", "Enter", 5),
         );
         assert_eq!(joined, Ok(true));
         assert_eq!(place.borrow().art, 0);
@@ -1503,7 +1705,7 @@ mod tests {
                 ] {
                     events.publish(&str_response(packet));
                 }
-                transfer_later(&place, &events, "yulgar", "Enter", 0).await;
+                transfer_later(&place, &events, "yulgar-5", "Enter", 0).await;
             }
         );
         assert_eq!(joined, Ok(true));
@@ -1525,7 +1727,7 @@ mod tests {
                     join(&loader, &subscribe, "yulgar", Public, Some("Nowhere"), None).await;
                 (joined, started.elapsed())
             },
-            transfer_later(&place, &events, "yulgar", "Enter", 0),
+            transfer_later(&place, &events, "yulgar-5", "Enter", 0),
         );
         assert_eq!(joined, Ok(false));
         assert!(took < Duration::from_secs(3), "gave up after {took:?}");

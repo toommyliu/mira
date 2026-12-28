@@ -589,6 +589,7 @@ pub(crate) mod tests {
                         (false, false) => 1.0,
                     }),
                     "player.getCell" => Value::String(world.me.cell.into()),
+                    "player.getPad" => Value::String("Left".into()),
                     "player.getMap" => Value::String(world.me.map.into()),
                     "world.getAreaName" => {
                         Value::String(format!("{}-{}", world.me.map, world.me.room))

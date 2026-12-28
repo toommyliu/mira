@@ -2,9 +2,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Read};
 
 pub const MAX_BYTES: usize = 32 * 1024 * 1024;
+pub const PADS: [&str; 8] = [
+    "Spawn", "Center", "Left", "Right", "Top", "Bottom", "Up", "Down",
+];
 const MAX_RECORDS: usize = 262_144;
 const MAX_STAGE_VISITS: usize = 65_536;
 const MAX_OUTPUT_NAME_BYTES: usize = 1024 * 1024;
+const MAX_LISTED_PADS: usize = 64;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct MapFile {
@@ -14,7 +18,14 @@ pub struct MapFile {
 #[derive(Debug, PartialEq)]
 pub struct Cell {
     pub name: String,
+    /// The game resolves any named child as a destination, including those absent from the menu.
     pub pads: Vec<Pad>,
+}
+
+impl Cell {
+    pub fn pad(&self, name: &str) -> Option<&Pad> {
+        self.pads.iter().find(|pad| pad.name == name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +33,12 @@ pub struct Pad {
     pub name: String,
     pub x: i32,
     pub y: i32,
+}
+
+impl Pad {
+    pub fn is_standard(&self) -> bool {
+        PADS.iter().any(|name| self.name.eq_ignore_ascii_case(name))
+    }
 }
 
 impl MapFile {
@@ -58,18 +75,16 @@ impl MapFile {
 fn timeline(body: &[u8]) -> Option<MapFile> {
     let bits = body.first()? >> 3;
     let mut r = Reader::at(body, (5 + 4 * bits as usize).div_ceil(8) + 4);
-    // SymbolClass tags can follow the placements they describe.
-    let pad_ids = pad_symbols(r.clone())?;
     let mut cells = Vec::new();
     let mut names = HashSet::new();
     let mut label: Option<&str> = None;
     let mut stage = BTreeMap::<u16, Instance>::new();
     let mut visits_left = MAX_STAGE_VISITS;
     let mut name_bytes_left = MAX_OUTPUT_NAME_BYTES;
-    loop {
+    for _ in 0..MAX_RECORDS {
         let (tag, data) = r.tag()?;
         match tag {
-            0 => break,
+            0 => return Some(MapFile { cells }),
             1 => {
                 let Some(name) = label.take() else { continue };
                 if !names.insert(name) {
@@ -81,20 +96,22 @@ fn timeline(body: &[u8]) -> Option<MapFile> {
                 visits_left = visits_left.checked_sub(stage.len())?;
                 name_bytes_left = name_bytes_left.checked_sub(name.len())?;
                 let mut pads = Vec::new();
+                let mut listed_left = MAX_LISTED_PADS;
                 for object in stage.values() {
-                    if object.name.is_empty() || !pad_ids.contains(&object.id) {
+                    if object.name.is_empty() {
                         continue;
-                    }
-                    if pads.len() >= 64 {
-                        return None;
                     }
                     name_bytes_left = name_bytes_left.checked_sub(object.name.len())?;
                     let (x, y) = object.position;
-                    pads.push(Pad {
+                    let pad = Pad {
                         name: object.name.to_owned(),
                         x,
                         y,
-                    });
+                    };
+                    if pad.is_standard() {
+                        listed_left = listed_left.checked_sub(1)?;
+                    }
+                    pads.push(pad);
                 }
                 cells.push(Cell {
                     name: name.to_owned(),
@@ -105,7 +122,7 @@ fn timeline(body: &[u8]) -> Option<MapFile> {
                 let name = Reader::at(data, 0).cstr()?;
                 label = (!name.is_empty()).then_some(name);
             }
-            26 | 70 => place(&mut stage, data, tag == 70)?,
+            26 | 70 | 94 => place(&mut stage, data, tag != 26)?,
             5 => {
                 stage.remove(&Reader::at(data, 2).u16()?);
             }
@@ -115,54 +132,23 @@ fn timeline(body: &[u8]) -> Option<MapFile> {
             _ => {}
         }
     }
-    Some(MapFile { cells })
-}
-
-fn pad_symbols(mut tags: Reader<'_>) -> Option<HashSet<u16>> {
-    let mut ids = HashSet::new();
-    let mut records_left = MAX_RECORDS;
-    loop {
-        records_left = records_left.checked_sub(1)?;
-        let (tag, data) = tags.tag()?;
-        match tag {
-            0 => return Some(ids),
-            76 => {}
-            _ => continue,
-        }
-        let mut symbols = Reader::at(data, 0);
-        let count = symbols.u16()?;
-        records_left = records_left.checked_sub(count as usize)?;
-        for _ in 0..count {
-            let id = symbols.u16()?;
-            let class = symbols.cstr()?;
-            if id != 0 && is_pad_class(class) {
-                ids.insert(id);
-            }
-        }
-    }
-}
-
-fn is_pad_class(name: &str) -> bool {
-    let class = name
-        .rsplit_once("::")
-        .or_else(|| name.rsplit_once('.'))
-        .map_or(name, |(_, class)| class);
-    class
-        .strip_prefix("Pad_")
-        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+    None
 }
 
 #[derive(Default)]
 struct Instance<'a> {
-    id: u16,
     name: &'a str,
     position: (i32, i32),
 }
 
-fn place<'a>(stage: &mut BTreeMap<u16, Instance<'a>>, data: &'a [u8], three: bool) -> Option<()> {
+fn place<'a>(
+    stage: &mut BTreeMap<u16, Instance<'a>>,
+    data: &'a [u8],
+    extended: bool,
+) -> Option<()> {
     let mut r = Reader::at(data, 0);
     let flags = r.u8()?;
-    let flags2 = if three { r.u8()? } else { 0 };
+    let flags2 = if extended { r.u8()? } else { 0 };
     let depth = r.u16()?;
     let moving = flags & 1 != 0;
     let has_character = flags & 2 != 0;
@@ -170,8 +156,8 @@ fn place<'a>(stage: &mut BTreeMap<u16, Instance<'a>>, data: &'a [u8], three: boo
         r.cstr()?;
     }
     let object = if has_character {
+        r.u16()?;
         let object = stage.entry(depth).or_default();
-        object.id = r.u16()?;
         object.name = "";
         if !moving {
             object.position = (0, 0);
@@ -200,7 +186,6 @@ fn place<'a>(stage: &mut BTreeMap<u16, Instance<'a>>, data: &'a [u8], three: boo
     Some(())
 }
 
-#[derive(Clone)]
 struct Reader<'a> {
     data: &'a [u8],
     at: usize,
@@ -334,21 +319,41 @@ mod tests {
     }
 
     #[test]
-    fn labels_keep_only_named_pad_symbols_present_on_their_frame() {
+    fn a_named_spawn_beside_a_pad_symbol_is_a_valid_destination() {
+        let file = swf(&[
+            (43, b"Enter\0"),
+            (26, b"\x22\x02\0\x01\0Left\0"),
+            (26, b"\x26\x01\0\x02\0\x13\x38\x46\0Spawn\0"),
+            (76, b"\x02\0\x01\0map.Pad_3\0\x02\0map.Clip\0"),
+            (1, &[]),
+        ]);
+        let map = MapFile::read(&file).unwrap();
+        let cell = map.cell("Enter").unwrap();
+        let spawn = cell.pad("Spawn").unwrap();
+        assert_eq!((spawn.x, spawn.y), (-10, 7));
+        assert!(cell.pad("spawn").is_none());
+        assert_eq!(
+            cell.pads
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Spawn", "Left"]
+        );
+    }
+
+    #[test]
+    fn only_standard_names_are_listed_in_display_order_on_each_frame() {
         let file = swf(&[
             (43, b"Enter\0"),
             (26, b"\x22\x04\0\x01\0LeftDown\0"),
-            (26, b"\x22\x02\0\x02\0Spawn\0"),
-            (26, b"\x22\x03\0\x03\0Right\0"),
+            (26, b"\x22\x02\0\x02\0sPaWn\0"),
+            (94, b"\x22\0\x03\0\x03\0Right\0"),
             (26, b"\x22\x01\0\x04\0Stairs\0"),
-            (
-                76,
-                b"\x03\0\x01\0map.fla.Pad_73\0\x02\0Pad_\0\x03\0Pad_7x\0",
-            ),
-            (76, b"\x01\0\x04\0map::Pad_1\0"),
+            (26, b"\x02\x05\0\x04\0"),
+            (76, b"\x02\0\x01\0map.fla.Pad_73\0\x04\0map::Pad_1\0"),
             (1, &[]),
-            (28, b"\x01\0"),
-            (5, b"\x01\0\x04\0"),
+            (28, b"\x02\0"),
+            (5, b"\x03\0\x03\0"),
             (43, b"r2\0"),
             (1, &[]),
         ]);
@@ -360,35 +365,72 @@ mod tests {
         compressed.extend(encoded.finish().unwrap());
         for file in [file, compressed] {
             let map = MapFile::read(&file).unwrap();
-            let pads = &map.cell("enter").unwrap().pads;
-            assert_eq!(
-                pads.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
-                ["Stairs", "LeftDown"]
-            );
-            assert!(map.cell("r2").unwrap().pads.is_empty());
+            let listed = |cell: &str| {
+                map.cell(cell)
+                    .unwrap()
+                    .pads
+                    .iter()
+                    .filter(|p| p.is_standard())
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(listed("enter"), ["sPaWn", "Right"]);
+            assert!(listed("r2").is_empty());
+            let next = map.cell("r2").unwrap();
+            assert!(next.pad("sPaWn").is_none());
+            assert!(next.pad("Right").is_none());
+            assert!(next.pad("Stairs").is_some());
+            assert!(next.pad("LeftDown").is_some());
+            assert!(next.pad("").is_none());
         }
         assert!(MapFile::read(b"FWS\x0a\0\0\0\0").is_err());
     }
 
     #[test]
-    fn missing_symbols_leave_cells_without_pads() {
-        let file = swf(&[(43, b"Enter\0"), (26, b"\x22\x01\0\x01\0Spawn\0"), (1, &[])]);
-        assert!(MapFile::read(&file).unwrap().cells[0].pads.is_empty());
+    fn player_position_uses_the_exact_instance_without_a_symbol_table() {
+        use crate::{EntityId, state::world::World};
+
+        let file = swf(&[
+            (43, b"Enter\0"),
+            (26, b"\x22\x01\0\x01\0forge\0"),
+            (26, b"\x26\x02\0\x02\0\x13\x38\x46\0Forge\0"),
+            (1, &[]),
+        ]);
+        let mut world = World::default();
+        world.identify(EntityId(7), "Hero");
+        world.map_file = Some(MapFile::read(&file).unwrap());
+        world.move_to_cell("Enter", "Forge");
+        assert_eq!(world.position(world.me().unwrap()), Some((-10, 7)));
+        world.move_to_cell("Enter", "FORGE");
+        assert_eq!(world.position(world.me().unwrap()), None);
     }
 
     #[test]
-    fn repeated_pads_count_toward_the_total_name_limit() {
+    fn custom_instances_do_not_use_up_the_listed_pad_limit() {
+        let mut places = [*b"\x22\0\0\x01\0Left\0"; MAX_LISTED_PADS];
+        for (i, place) in places.iter_mut().enumerate() {
+            place[1..3].copy_from_slice(&((i + 1) as u16).to_le_bytes());
+        }
+        let read = |extra: &[u8]| {
+            let mut tags = vec![(43, b"Enter\0".as_slice())];
+            tags.extend(places.iter().map(|place| (26, place.as_slice())));
+            tags.extend([(26, extra), (1, &[])]);
+            MapFile::read(&swf(&tags))
+        };
+        let map = read(b"\x22\xff\0\x02\0Forge\0").unwrap();
+        assert!(map.cell("Enter").unwrap().pad("Forge").is_some());
+        assert_eq!(
+            read(b"\x22\xff\0\x02\0spawn\0").unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn repeated_instances_count_toward_the_total_name_limit() {
         let mut place = b"\x22\x01\0\x01\0".to_vec();
         place.extend(std::iter::repeat_n(b'x', MAX_OUTPUT_NAME_BYTES / 2 + 1));
         place.push(0);
-        let file = swf(&[
-            (76, b"\x01\0\x01\0Pad_1\0"),
-            (26, &place),
-            (43, b"a\0"),
-            (1, &[]),
-            (43, b"b\0"),
-            (1, &[]),
-        ]);
+        let file = swf(&[(26, &place), (43, b"a\0"), (1, &[]), (43, b"b\0"), (1, &[])]);
         assert_eq!(
             MapFile::read(&file).unwrap_err().kind(),
             io::ErrorKind::InvalidData
@@ -396,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn replacements_change_the_symbol_and_clear_the_name_but_keep_the_transform() {
+    fn replacements_clear_the_name_but_keep_the_transform() {
         let file = swf(&[
             (76, b"\x01\0\x01\0Pad_3\0"),
             (70, b"\x22\x10\x01\0\x01\0Start\0"),
@@ -421,7 +463,7 @@ mod tests {
             y: 7,
         };
         assert_eq!(map.cell("a").unwrap().pads, [pad("Start")]);
-        assert!(map.cell("b").unwrap().pads.is_empty());
+        assert_eq!(map.cell("b").unwrap().pads, [pad("Spawn")]);
         assert!(map.cell("c").unwrap().pads.is_empty());
         assert_eq!(map.cell("d").unwrap().pads, [pad("End")]);
     }

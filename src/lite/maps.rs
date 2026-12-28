@@ -97,6 +97,7 @@ pub(super) fn read(
         Some(Value::List(
             pads()?
                 .iter()
+                .filter(|p| p.is_standard())
                 .map(|p| Value::String(p.name.clone()))
                 .collect(),
         ))
@@ -138,6 +139,57 @@ pub(super) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pad_choices_list_standard_names_but_exact_lookups_include_custom_destinations() {
+        let mut world = World::default();
+        world.identify(mira_protocol::EntityId(7), "Hero");
+        world.apply(
+            "moveToArea",
+            &json!({"areaId":42,"strMapName":"cave"}),
+            std::time::Instant::now(),
+        );
+        world.map_file = Some(MapFile {
+            cells: vec![map::Cell {
+                name: "Enter".into(),
+                pads: [
+                    "LeftDown", "Spawn", "top", "Down", "Forge", "Left", "Right", "Up", "Bottom",
+                    "Center",
+                ]
+                .into_iter()
+                .map(|name| map::Pad {
+                    name: name.into(),
+                    x: 0,
+                    y: 0,
+                })
+                .collect(),
+            }],
+        });
+        let call = |callback, args: &[Value]| {
+            crate::bridge::to_json(
+                read(&world, Readiness::Ready, callback, args)
+                    .unwrap()
+                    .unwrap(),
+            )
+        };
+        let choices = json!([
+            "Spawn", "top", "Down", "Left", "Right", "Up", "Bottom", "Center"
+        ]);
+        assert_eq!(call("world.getCellPads", &[]), choices);
+        assert_eq!(
+            call("world.getJumpChoices", &[Value::Bool(true)])["pads"],
+            choices
+        );
+        for (name, missing) in [
+            ("Spawn", false),
+            ("Forge", false),
+            ("spawn", true),
+            ("Top", true),
+        ] {
+            let path = Value::String(format!("world.map.{name}"));
+            assert_eq!(call("flash.isNull", &[path]), missing, "{name}");
+        }
+    }
 
     #[test]
     fn files_stay_in_the_game_map_directory() {

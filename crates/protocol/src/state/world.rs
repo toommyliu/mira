@@ -12,7 +12,7 @@ use crate::{
     diagnostic::RowErrors,
     flex,
     map::MapFile,
-    packet::world::{DUNGEON_MOVE, dungeon_move},
+    packet::world::{DUNGEON_MOVE, dungeon_move, map_name},
 };
 pub use auras::{AppliedAura, Auras, HudAura};
 pub use character::{Character, SkillDefinition, SkillTarget};
@@ -179,7 +179,8 @@ pub struct World {
     pub map_file: Option<MapFile>,
     pub house: Option<String>,
     pub pvp: bool,
-    requested: Option<(String, String, String)>,
+    requested: Option<Transfer>,
+    has_landing: bool,
     me: Option<Player>,
     others: Vec<Player>,
     definitions: HashMap<MonsterId, Arc<MonsterDefinition>>,
@@ -191,6 +192,14 @@ pub struct World {
     aura_seq: u64,
     pub character: Character,
     pub target: Option<MonMapId>,
+}
+
+#[derive(Debug)]
+struct Transfer {
+    area: String,
+    cell: String,
+    pad: String,
+    previous: Option<String>,
 }
 
 #[derive(Debug)]
@@ -341,6 +350,18 @@ fn int<T: TryFrom<i64>>(value: &Value) -> Option<T> {
 
 fn rows(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// A room above 99,999 asks the server to choose a random room.
+pub fn transfer_target(area: &str) -> (&str, Option<u32>) {
+    if let Some((map, room)) = area.rsplit_once('-')
+        && !map.is_empty()
+        && let Ok(room) = room.parse::<u32>()
+    {
+        (map, (room <= 99_999).then_some(room))
+    } else {
+        (area, None)
+    }
 }
 
 impl Player {
@@ -532,16 +553,53 @@ impl World {
                 return None;
             }
             let cell = self.map_file.as_ref()?.cell(&player.cell)?;
-            let pad = cell
-                .pads
-                .iter()
-                .find(|p| p.name.eq_ignore_ascii_case(&player.pad))?;
+            let pad = cell.pad(&player.pad)?;
             Some((pad.x, pad.y))
         })
     }
 
     pub fn request_transfer(&mut self, map: &str, cell: &str, pad: &str) {
-        self.requested = Some((map.into(), cell.into(), pad.into()));
+        self.requested = Some(Transfer {
+            area: map.into(),
+            cell: cell.into(),
+            pad: pad.into(),
+            previous: self.requested.take().map(|request| request.area),
+        });
+    }
+
+    /// The server supplied a usable local cell and pad, possibly across room updates.
+    pub fn has_landing(&self) -> bool {
+        self.area.is_some() && self.has_landing
+    }
+
+    fn matches_transfer(&self, area: &str) -> bool {
+        let (map, room) = transfer_target(area);
+        map.eq_ignore_ascii_case(&self.map)
+            && room.is_none_or(|room| transfer_target(&self.area_name).1 == Some(room))
+    }
+
+    fn land_transfer(&mut self, body: &Value) {
+        let Some(mut request) = self.requested.take() else {
+            return;
+        };
+        if !self.matches_transfer(&request.area) {
+            // A canceled transfer can arrive after a new request. Only that reply
+            // leaves the new landing pending. A redirect ends the request.
+            if let Some(previous) = request.previous.take()
+                && self.matches_transfer(&previous)
+            {
+                self.requested = Some(request);
+            }
+            return;
+        }
+        if self.has_landing
+            && self.house.is_none()
+            // The game stores intType as an int. A missing type means zero.
+            && int::<i32>(&body["intType"]).is_some_and(|kind| kind != 0)
+            && !self.locked(&request.cell)
+        {
+            self.move_to_cell(&request.cell, &request.pad);
+        }
     }
 
     pub fn locked(&self, cell: &str) -> bool {
@@ -581,8 +639,6 @@ impl World {
         }
         if Some(id) == self.player_id() {
             self.character.load(data, now);
-        } else if let Some(name) = data["strUsername"].as_str() {
-            self.enter_player(id, name);
         }
         if let Some(player) = self.player_mut(id) {
             player.fetched = true;
@@ -657,6 +713,7 @@ impl World {
     fn arrive(&mut self, body: &Value, now: Instant) {
         self.area = int(&body["areaId"]).filter(|&id| id >= 0).map(AreaId);
         if self.area.is_none() {
+            self.has_landing = false;
             crate::diagnostic::body("moveToArea", "invalid areaId", body);
             return;
         }
@@ -678,7 +735,15 @@ impl World {
             );
         }
         self.others.clear();
-        self.move_to_cell("Enter", "Spawn");
+        // Game.moveToArea merges the new branch into the previous self leaf.
+        // Never carry a synthetic Enter/Spawn forward as a server landing.
+        if let Some(me) = &mut self.me {
+            me.position = None;
+            if !self.has_landing {
+                me.cell.clear();
+                me.pad.clear();
+            }
+        }
         for leaf in rows(&body["uoBranch"]) {
             let Some(id) = int(&leaf["entID"]).map(EntityId) else {
                 continue;
@@ -690,6 +755,14 @@ impl World {
             let player = if let Some(me) = &mut self.me
                 && me.id == id
             {
+                // Only omitted fields inherit the prior value. A malformed field
+                // must not turn the old landing into a new acknowledgement.
+                if leaf.get("strFrame").is_some_and(|cell| !cell.is_string()) {
+                    me.cell.clear();
+                }
+                if leaf.get("strPad").is_some_and(|pad| !pad.is_string()) {
+                    me.pad.clear();
+                }
                 me
             } else {
                 self.others.push(Player::new(id, name));
@@ -699,6 +772,9 @@ impl World {
             player.auras.seed(&leaf["au"], now, &mut self.aura_seq);
         }
         if let Some(me) = &mut self.me {
+            self.has_landing = [&me.cell, &me.pad]
+                .into_iter()
+                .all(|part| !part.trim().is_empty() && !part.contains(['%', '\0']));
             if me.cell.is_empty() {
                 me.cell = "Enter".into();
             }
@@ -706,12 +782,7 @@ impl World {
                 me.pad = "Spawn".into();
             }
         }
-        if let Some((map, cell, pad)) = self.requested.take()
-            && map_name(&map).eq_ignore_ascii_case(&self.map)
-            && !self.locked(&cell)
-        {
-            self.move_to_cell(&cell, &pad);
-        }
+        self.land_transfer(body);
 
         self.target = None;
         self.monsters.clear();
@@ -771,12 +842,6 @@ impl World {
             self.monsters.push(monster);
         }
     }
-}
-
-fn map_name(area: &str) -> &str {
-    area.rsplit_once('-')
-        .filter(|(_, room)| room.parse::<u32>().is_ok())
-        .map_or(area, |(map, _)| map)
 }
 
 pub fn respawn_ids(body: &Value) -> impl Iterator<Item = MonMapId> + '_ {

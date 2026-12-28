@@ -448,7 +448,7 @@ async fn movement_uses_the_saved_speed_and_applies_the_requested_landing_only_on
     );
     game.packet(
         "moveToArea",
-        json!({"areaId":43,"areaName":"forest-123","uoBranch":[
+        json!({"areaId":43,"areaName":"forest-123","intType":1,"uoBranch":[
             {"entID":7,"strUsername":"Hero","strFrame":"Enter","strPad":"Spawn"}
         ]}),
     );
@@ -460,7 +460,7 @@ async fn movement_uses_the_saved_speed_and_applies_the_requested_landing_only_on
     game.packet(
         "moveToArea",
         json!({
-            "areaId":44, "areaName":"cave-1", "objLock":{"r4":2}, "intKillCount":0,
+            "areaId":44, "areaName":"cave-1", "intType":1, "objLock":{"r4":2}, "intKillCount":0,
             "uoBranch":[{"entID":7,"strFrame":"r1","strPad":"Right"}]
         }),
     );

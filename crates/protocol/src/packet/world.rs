@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 
 use super::{Format, Packet};
@@ -50,10 +52,45 @@ impl From<Vec<serde_json::Value>> for LoginResponse {
     }
 }
 
-#[derive(Deserialize)]
+pub(crate) fn map_name(area: &str) -> &str {
+    area.rsplit_once('-')
+        .filter(|(_, room)| room.parse::<u32>().is_ok())
+        .map_or(area, |(map, _)| map)
+}
+
 pub struct MoveToAreaPacket {
-    #[serde(rename = "strMapName", default, deserialize_with = "fields::text")]
     pub map: String,
+}
+
+impl<'de> Deserialize<'de> for MoveToAreaPacket {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Name<'a> {
+            Text(#[serde(borrow)] Cow<'a, str>),
+            Invalid(IgnoredAny),
+        }
+
+        #[derive(Deserialize)]
+        struct Names<'a> {
+            #[serde(rename = "strMapName", borrow)]
+            map: Option<Name<'a>>,
+            #[serde(rename = "areaName", borrow)]
+            area: Option<Name<'a>>,
+        }
+
+        let names = Names::deserialize(input)?;
+        let map = match (names.map, names.area) {
+            (Some(Name::Text(map)), _) => map.into_owned(),
+            (_, Some(Name::Text(area))) => {
+                let mut map = area.into_owned();
+                map.truncate(map_name(&map).len());
+                map
+            }
+            _ => String::new(),
+        };
+        Ok(Self { map })
+    }
 }
 
 impl Packet for MoveToAreaPacket {
@@ -391,5 +428,48 @@ impl DropItem {
             gating_quests: self.gating_quests.clone(),
             objective_of: self.objective_of.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MoveToAreaPacket;
+    use serde::Deserialize;
+    use serde_json::json;
+
+    #[test]
+    fn move_to_area_strips_only_the_numeric_room_suffix() {
+        for (area, map) in [
+            ("battleunderb-27", "battleunderb"),
+            ("other-map-1", "other-map"),
+            ("chapter-2-27", "chapter-2"),
+            ("other-map", "other-map"),
+            ("battleon", "battleon"),
+        ] {
+            let body = json!({"cmd": "moveToArea", "areaId": 42, "areaName": area});
+            assert_eq!(MoveToAreaPacket::deserialize(&body).unwrap().map, map);
+        }
+    }
+
+    #[test]
+    fn move_to_area_prefers_a_supplied_string_map_name() {
+        for (body, expected) in [
+            (
+                json!({"strMapName": "chapter-2", "areaName": "other-1"}),
+                "chapter-2",
+            ),
+            (
+                json!({"strMapName": "battleon", "areaName": false}),
+                "battleon",
+            ),
+            (json!({"strMapName": null, "areaName": "other-1"}), "other"),
+            (json!({}), ""),
+        ] {
+            assert_eq!(
+                MoveToAreaPacket::deserialize(&body).unwrap().map,
+                expected,
+                "{body}"
+            );
+        }
     }
 }

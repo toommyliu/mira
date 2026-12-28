@@ -60,6 +60,238 @@ fn area_branches_join_by_id_and_replace_only_room_state() {
 }
 
 #[test]
+fn a_landing_needs_a_real_local_cell_and_pad_and_preserves_confirmed_fields() {
+    let now = Instant::now();
+    let mut world = World::default();
+    world.identify(EntityId(7), "hero");
+    assert!(!world.has_landing());
+    for branch in [
+        json!([]),
+        json!([{"entID":8,"strFrame":"Enter","strPad":"Spawn"}]),
+        json!([{"entID":7,"strFrame":"Enter"}]),
+        json!([{"entID":7,"strPad":"Spawn"}]),
+        json!([{"entID":7,"strFrame":"r4","strPad":" "}]),
+        json!([{"entID":7,"strFrame":"r4%Left","strPad":"Spawn"}]),
+    ] {
+        world.request_transfer("forest", "r4", "Left");
+        world.apply(
+            "moveToArea",
+            &json!({"areaId":43, "areaName":"forest-1", "intType":1,"uoBranch":branch}),
+            now,
+        );
+        assert!(!world.has_landing(), "{branch}");
+    }
+    world.apply(
+        "moveToArea",
+        &json!({"areaId":44, "areaName":"forest-2",
+                "uoBranch":[{"entID":7,"strFrame":"r2","strPad":"Left"}]}),
+        now,
+    );
+    assert!(world.has_landing());
+    world.apply(
+        "moveToArea",
+        &json!({"areaId":45, "areaName":"forest-3","uoBranch":[{"entID":7,"strFrame":"r3"}]}),
+        now,
+    );
+    assert!(world.has_landing());
+    assert_eq!(world.location(), Some(("forest", "r3", "Left")));
+    world.apply(
+        "moveToArea",
+        &json!({"areaId":46,"areaName":"forest-4"}),
+        now,
+    );
+    assert!(world.has_landing());
+    assert_eq!(world.location(), Some(("forest", "r3", "Left")));
+    world.apply(
+        "moveToArea",
+        &json!({"areaId":47,"areaName":"forest-5","uoBranch":[{"entID":7,"strPad":null}]}),
+        now,
+    );
+    assert!(!world.has_landing());
+    world.apply("moveToArea", &json!({"areaId":null}), now);
+    assert!(!world.has_landing());
+}
+
+#[test]
+fn a_late_transfer_cannot_land_the_next_request_in_another_room() {
+    let now = Instant::now();
+    let mut world = room(now);
+    world.request_transfer("forest-1111", "Enter", "Spawn");
+    world.request_transfer("forest-2222", "r4", "Left");
+    world.apply(
+        "moveToArea",
+        &json!({"areaId":43, "areaName":"forest-1111", "intType":0,
+                "uoBranch":[{"entID":7,"strFrame":"Enter","strPad":"Spawn"}]}),
+        now + Duration::from_secs(3),
+    );
+    assert_eq!(world.area(), Some(AreaId(43)));
+    assert_eq!(world.location(), Some(("forest", "Enter", "Spawn")));
+
+    world.apply(
+        "moveToArea",
+        &json!({"areaId":44,"areaName":"Forest-2222","intType":1,
+                "uoBranch":[{"entID":7,"strFrame":"Enter","strPad":"Spawn"}]}),
+        now + Duration::from_secs(4),
+    );
+    assert_eq!(world.location(), Some(("Forest", "r4", "Left")));
+}
+
+#[test]
+fn a_redirect_does_not_leave_a_landing_for_a_later_visit() {
+    let now = Instant::now();
+    for redirect in [
+        json!({"areaId":43,"areaName":"forest-3333","intType":1}),
+        json!({"areaId":43,"areaName":"house-2222","strMapName":"house",
+               "houseData":{"unm":"friend"},"intType":1}),
+    ] {
+        let mut world = room(now);
+        world.request_transfer("forest-2222", "r4", "Left");
+        world.apply("moveToArea", &redirect, now);
+        assert!(world.here("Enter"));
+        world.apply(
+            "moveToArea",
+            &json!({"areaId":44,"areaName":"forest-2222","intType":1,
+                    "uoBranch":[{"entID":7,"strFrame":"r1","strPad":"Right"}]}),
+            now,
+        );
+        assert_eq!(world.location(), Some(("forest", "r1", "Right")));
+    }
+}
+
+#[test]
+fn a_missing_room_type_keeps_the_server_landing() {
+    let now = Instant::now();
+    let mut world = room(now);
+    world.request_transfer("forest", "Enter", "Spawn");
+    world.apply(
+        "moveToArea",
+        &json!({"areaId":43, "areaName":"forest-2",
+                "uoBranch":[{"entID":7,"strFrame":"r1","strPad":"Right"}]}),
+        now,
+    );
+    assert_eq!(world.location(), Some(("forest", "r1", "Right")));
+}
+
+#[test]
+fn a_transfer_uses_the_requested_landing_only_when_the_room_allows_it() {
+    let now = Instant::now();
+    for (request, area, kind, requested) in [
+        ("forest", "forest-5", 0, false),
+        ("forest-2222", "forest-2222", 0, false),
+        ("forest-2222", "forest-1111", 1, false),
+        ("forest-2222", "forest", 1, false),
+        ("forest-2222", "house-2222", 1, false),
+        ("forest", "forest-5", 1, true),
+        ("forest-100000", "forest-41983", 1, true),
+        ("forest-02222", "forest-2222", 1, true),
+    ] {
+        let mut world = room(now);
+        world.request_transfer(request, "r4", "Left");
+        world.apply(
+            "moveToArea",
+            &json!({"areaId":43, "areaName":area, "intType":kind.to_string(),
+                    "uoBranch":[{"entID":7,"strFrame":"r1","strPad":"Right"}]}),
+            now,
+        );
+        let me = world.me().unwrap();
+        assert_eq!(
+            (me.cell.as_str(), me.pad.as_str()),
+            if requested {
+                ("r4", "Left")
+            } else {
+                ("r1", "Right")
+            },
+            "{request} -> {area}, intType={kind}"
+        );
+    }
+}
+
+#[test]
+fn aq_upgrade_belongs_to_the_local_character_until_the_next_login() {
+    let now = Instant::now();
+    let mut game = crate::state::GameState::default();
+    let login = json!(["loginResponse", "-1", "true", "7", "hero"]);
+    game.apply("loginResponse", &login, now);
+    game.apply(
+        "initUserDatas",
+        &json!({"a":[
+            {"uid":"7","data":{"CharID":123,"intLevel":42,"intAQ":"2","iUpgDays":-1}},
+            {"uid":8,"data":{"intAQ":0}}
+        ]}),
+        now,
+    );
+    assert_eq!(game.world.character.aq_upgrade, Some(2));
+    game.apply("initUserData", &json!({"uid":7,"data":{"iUpgDays":5}}), now);
+    assert_eq!(game.world.character.aq_upgrade, Some(2));
+    game.apply("initUserData", &json!({"uid":7,"data":{"intAQ":0}}), now);
+    assert_eq!(game.world.character.aq_upgrade, Some(0));
+
+    game.apply("loginResponse", &login, now);
+    assert_eq!(game.world.character.aq_upgrade, None);
+    assert_eq!(game.world.char_id(), None);
+    assert_eq!(game.world.me().unwrap().level, None);
+}
+
+#[test]
+fn delayed_user_details_cannot_restore_a_departed_player() {
+    let now = Instant::now();
+    let mut game = crate::state::GameState::default();
+    game.apply(
+        "loginResponse",
+        &json!(["loginResponse", "-1", "true", "7", "hero"]),
+        now,
+    );
+    game.apply(
+        "moveToArea",
+        &json!({"areaId":42,"uoBranch":[{"entID":7,"strFrame":"Enter","strPad":"Spawn"}]}),
+        now,
+    );
+    let friend = json!({"uid":"9","data":{"strUsername":"Friend","intLevel":60}});
+    game.world.enter_player(EntityId(9), "friend");
+    game.world.leave_player(EntityId(9));
+    game.apply(
+        "initUserDatas",
+        &json!({"a":[friend, {"uid":7,"data":{"strUsername":"Hero","CharID":123}}]}),
+        now,
+    );
+    assert_eq!(game.world.char_id(), Some(123));
+    assert!(game.world.player_named("Friend").is_none());
+    assert_eq!(game.world.players().count(), 1);
+
+    game.world.enter_player(EntityId(9), "friend");
+    game.apply("initUserData", &friend, now);
+    assert_eq!(game.world.player_named("Friend").unwrap().level, Some(60));
+    assert_eq!(game.world.players().count(), 2);
+}
+
+#[test]
+fn delayed_user_details_cannot_carry_a_player_into_another_room() {
+    let now = Instant::now();
+    let mut world = room(now);
+    world.move_to_cell("r2", "Left");
+    assert_eq!(world.unfetched_cellmates(), [EntityId(8)]);
+    world.apply(
+        "moveToArea",
+        &json!({"areaId":43,"uoBranch":[{"entID":7,"strFrame":"Enter","strPad":"Spawn"}]}),
+        now,
+    );
+    let friend = json!({"uid":8,"data":{"strUsername":"Friend","intLevel":60}});
+    world.apply("initUserData", &friend, now);
+    assert!(world.player_named("Friend").is_none());
+    assert_eq!(world.players().count(), 1);
+
+    world.apply(
+        "uotls",
+        &json!({"unm":"friend","o":{"entID":8,"strFrame":"Enter","strPad":"Left"}}),
+        now,
+    );
+    assert_eq!(world.unfetched_cellmates(), [EntityId(8)]);
+    world.apply("initUserData", &friend, now);
+    assert_eq!(world.player_named("Friend").unwrap().level, Some(60));
+    assert_eq!(world.players().count(), 2);
+}
+
+#[test]
 fn xt_and_json_patches_merge_without_changing_unrelated_vitals() {
     let now = Instant::now();
     let mut world = room(now);
