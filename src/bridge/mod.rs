@@ -103,6 +103,10 @@ pub(crate) trait Loader {
         None
     }
 
+    fn purchase_receipt(&self) -> Option<mira_protocol::state::quests::PurchaseReceipt> {
+        None
+    }
+
     fn servers(&self) -> Option<Vec<mira_protocol::model::auth::Server>> {
         None
     }
