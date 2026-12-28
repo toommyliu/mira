@@ -231,7 +231,7 @@ fn decode_xml(text: &str) -> Result<XmlMessage, DecodeError> {
     let mut reader = quick_xml::Reader::from_str(text);
     let mut action = None;
     let mut user: Option<XmlUser> = None;
-    let mut in_name = false;
+    let mut name_buf: Option<String> = None;
     loop {
         match reader.read_event().map_err(|e| malformed(&e))? {
             XmlEvent::Start(tag) | XmlEvent::Empty(tag) if tag.name().as_ref() == b"body" => {
@@ -253,15 +253,30 @@ fn decode_xml(text: &str) -> Result<XmlMessage, DecodeError> {
                 }
             }
             XmlEvent::Start(tag) if tag.name().as_ref() == b"n" => {
-                in_name = user.as_ref().is_some_and(|u| u.name.is_none());
+                if user.as_ref().is_some_and(|u| u.name.is_none()) {
+                    name_buf = Some(String::new());
+                }
             }
-            XmlEvent::End(tag) if tag.name().as_ref() == b"n" => in_name = false,
-            XmlEvent::Text(t) if in_name => {
-                name_into(&mut user, &t.unescape().map_err(|e| malformed(&e))?)
+            XmlEvent::End(tag) if tag.name().as_ref() == b"n" => {
+                if let Some(buf) = name_buf.take() {
+                    let trimmed = buf.trim();
+                    if let Some(user) = &mut user
+                        && !trimmed.is_empty()
+                    {
+                        user.name = Some(trimmed.to_owned());
+                    }
+                }
             }
-            XmlEvent::CData(t) if in_name => {
+            XmlEvent::Text(t) if name_buf.is_some() => {
+                if let Some(buf) = &mut name_buf {
+                    buf.push_str(&t.unescape().map_err(|e| malformed(&e))?);
+                }
+            }
+            XmlEvent::CData(t) if name_buf.is_some() => {
                 let text = std::str::from_utf8(t.as_ref()).map_err(|e| malformed(&e))?;
-                name_into(&mut user, text);
+                if let Some(buf) = &mut name_buf {
+                    buf.push_str(text);
+                }
             }
             XmlEvent::Eof => break,
             _ => {}
@@ -271,15 +286,6 @@ fn decode_xml(text: &str) -> Result<XmlMessage, DecodeError> {
         action: action.ok_or(DecodeError::NoAction)?,
         user,
     })
-}
-
-fn name_into(user: &mut Option<XmlUser>, text: &str) {
-    let text = text.trim();
-    if let Some(user) = user
-        && !text.is_empty()
-    {
-        user.name = Some(text.to_owned());
-    }
 }
 
 fn decode_json(text: &str) -> Result<JsonMessage, DecodeError> {
@@ -364,6 +370,10 @@ mod tests {
             b"<msg t='sys'><body action='uER' r='42'><u i='11'><n>A&amp;B</n></u></body></msg>",
         )
         .unwrap();
+        let mixed = decode(
+            b"<msg t='sys'><body action='uER' r='42'><u i='12'><n> Art<![CDATA[ix]]> </n></u></body></msg>",
+        )
+        .unwrap();
         let gone =
             decode(b"<msg t='sys'><body action='userGone' r='42'><user id='10' /></body></msg>")
                 .unwrap();
@@ -384,6 +394,16 @@ mod tests {
                 user: Some(XmlUser {
                     id: EntityId(11),
                     name: Some("A&B".into()),
+                }),
+            })
+        );
+        assert_eq!(
+            mixed,
+            Message::Xml(XmlMessage {
+                action: "uER".into(),
+                user: Some(XmlUser {
+                    id: EntityId(12),
+                    name: Some("Artix".into()),
                 }),
             })
         );

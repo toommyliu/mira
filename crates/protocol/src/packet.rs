@@ -88,7 +88,7 @@ pub fn transfer_to(
 }
 
 pub fn walk(room: AreaId, x: i32, y: i32, speed: f64) -> Result<String, InvalidField> {
-    if !speed.is_finite() || speed < 0.0 {
+    if !speed.is_finite() || speed.is_sign_negative() {
         return Err(InvalidField);
     }
     Ok(zm(
@@ -523,6 +523,7 @@ mod tests {
         );
         assert_eq!(walk(AreaId(1), 1, 2, f64::NAN), Err(InvalidField));
         assert_eq!(walk(AreaId(1), 1, 2, -1.0), Err(InvalidField));
+        assert_eq!(walk(AreaId(1), 1, 2, -0.0), Err(InvalidField));
         assert_eq!(gar(1, "a1,a2", &[]), Err(InvalidField));
         assert_eq!(gar(1, "a1>m:1", &[]), Err(InvalidField));
     }
