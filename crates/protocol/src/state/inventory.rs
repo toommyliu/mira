@@ -14,8 +14,13 @@ use serde_json::Value;
 
 use super::{OrderedItem, REPLY_RETENTION, Receipt};
 use crate::{
-    CharItemId, EquipmentSlot, ItemId, diagnostic::RowErrors, flex,
-    packet::inventory::REPLY_TIMEOUT,
+    CharItemId, EquipmentSlot, ItemId,
+    diagnostic::RowErrors,
+    flex,
+    packet::{
+        Packet,
+        inventory::{GetDropPacket, REPLY_TIMEOUT},
+    },
 };
 use Place::*;
 pub use stacks::{Pool, Stack, Stacks};
@@ -95,6 +100,11 @@ struct Pickup {
 }
 
 impl Pickup {
+    fn expire(&mut self, now: Instant) {
+        self.attempts
+            .retain(|sent| now.saturating_duration_since(*sent) < REPLY_RETENTION);
+    }
+
     fn pending(&self, now: Instant) -> bool {
         self.quantity.is_some() && now.saturating_duration_since(self.sent) < REPLY_TIMEOUT
     }
@@ -121,7 +131,7 @@ pub struct Inventory {
 }
 
 pub fn observes(cmd: &str) -> bool {
-    handler(cmd).is_some()
+    cmd == GetDropPacket::CMD || handler(cmd).is_some()
 }
 
 type Handler = fn(&mut Inventory, &Value);
@@ -146,7 +156,6 @@ fn handler(cmd: &str) -> Option<Handler> {
         "bankToInv" => Inventory::withdraw,
         "bankSwapInv" => Inventory::swap,
         "dropItem" => Inventory::offer,
-        "getDrop" => Inventory::pick,
         "equipItem" => |inv, row| inv.equipment(row, "bEquip", true),
         "unequipItem" => |inv, row| inv.equipment(row, "bEquip", false),
         "wearItem" => |inv, row| inv.equipment(row, "bWear", true),
@@ -219,6 +228,14 @@ fn add_slots(slots: &mut Option<i64>, row: &Value) {
 
 impl Inventory {
     pub fn apply(&mut self, cmd: &str, body: &Value) -> bool {
+        self.apply_at(cmd, body, Instant::now())
+    }
+
+    pub(super) fn apply_at(&mut self, cmd: &str, body: &Value, now: Instant) -> bool {
+        if cmd == GetDropPacket::CMD {
+            self.pick(body, now);
+            return true;
+        }
         let Some(update) = handler(cmd) else {
             return false;
         };
@@ -849,9 +866,7 @@ impl Inventory {
             receipt: Receipt::default(),
             quantity: None,
         });
-        pickup
-            .attempts
-            .retain(|sent| now.saturating_duration_since(*sent) < REPLY_RETENTION);
+        pickup.expire(now);
         // Callers who joined an earlier attempt can still be waiting for this offer.
         if pickup.receipt.result().is_some() {
             pickup.receipt = Receipt::default();
@@ -866,11 +881,12 @@ impl Inventory {
         self.pickups.get(&id).map(|p| p.receipt.clone())
     }
 
-    fn pick(&mut self, body: &Value) {
+    fn pick(&mut self, body: &Value, now: Instant) {
         let Some(id) = item_id(body) else { return };
         let success = flag(body, "bSuccess");
         let mut requested = None;
         if let Some(pickup) = self.pickups.get_mut(&id) {
+            pickup.expire(now);
             if success {
                 requested = pickup.quantity.take();
             }
