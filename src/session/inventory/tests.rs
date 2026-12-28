@@ -210,7 +210,10 @@ fn skua_sees_raw_rows_substring_candidates_and_all_qualifying_stacks() {
             serde_json::from_str::<Json>(&rows).unwrap()[0]["sName"],
             first
         );
-        assert_eq!(read(&state, "flash.getGameObject", &args, false), None);
+        assert_eq!(
+            read(&state, "flash.getGameObject", &args, false),
+            Some(Value::String(rows))
+        );
     }
     assert_eq!(
         text_json(&state, "skua.findAddedItem", json!([5]))["temporary"][0]["iQty"],
