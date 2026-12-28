@@ -20,6 +20,7 @@ gpui = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775
 gpui_platform_apple = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311" }
 gpui_platform_macos = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311", default-features = false }
 gpui_util = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311" }
+mira-lite = { path = "crates/lite" }
 mira-platform = { path = "crates/platform" }
 mira-protocol = { path = "crates/protocol" }
 mira-ui = { path = "crates/ui" }
@@ -49,7 +50,9 @@ gpui.workspace = true
 gpui_platform_apple.workspace = true
 libc = "0.2"
 lru = "0.18"
+mira-lite.workspace = true
 mira-platform.workspace = true
+mira-protocol.workspace = true
 mira-ui.workspace = true
 notify = "9"
 objc2 = "0.6"
@@ -74,7 +77,7 @@ ruffle_render_wgpu = { git = "https://github.com/toommyliu/ruffle", rev = "e9686
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize"] }
 semver = { version = "1", features = ["serde"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 sha2 = "0.10"
 tempfile = "3.27"
 thiserror = "2"

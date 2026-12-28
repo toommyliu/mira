@@ -140,6 +140,50 @@ impl PartialEq for Response {
 }
 
 impl Response {
+    pub(crate) fn from_wire(raw: &str) -> Option<Self> {
+        if raw.starts_with('{') {
+            #[derive(Deserialize)]
+            struct Frame<'a> {
+                #[serde(borrow)]
+                t: std::borrow::Cow<'a, str>,
+                #[serde(borrow)]
+                b: Body<'a>,
+            }
+            #[derive(Deserialize)]
+            struct Body<'a> {
+                #[serde(borrow)]
+                o: &'a serde_json::value::RawValue,
+            }
+            #[derive(Deserialize)]
+            struct Cmd<'a> {
+                #[serde(default, borrow)]
+                cmd: Option<std::borrow::Cow<'a, str>>,
+            }
+            let frame: Frame<'_> = serde_json::from_str(raw).ok()?;
+            if frame.t != "xt" {
+                return None;
+            }
+            let raw_o = frame.b.o.get();
+            let command = serde_json::from_str::<Cmd<'_>>(raw_o)
+                .ok()
+                .and_then(|c| c.cmd)
+                .map(std::borrow::Cow::into_owned);
+            let envelope = format!(r#"{{"type":"json","dataObj":{raw_o}}}"#);
+            return Some(Self::new(Some(Format::Json), command, envelope));
+        }
+        let rest = raw.strip_prefix("%xt%")?;
+        let body = rest.strip_suffix('%').unwrap_or(rest);
+        let fields: Vec<&str> = body.split('%').collect();
+        let command = fields
+            .first()
+            .copied()
+            .filter(|cmd| !cmd.is_empty())?
+            .to_owned();
+        let data = serde_json::to_string(&fields).ok()?;
+        let envelope = format!(r#"{{"type":"str","dataObj":{data}}}"#);
+        Some(Self::new(Some(Format::Str), Some(command), envelope))
+    }
+
     fn new(format: Option<Format>, command: Option<String>, text: String) -> Self {
         Self(Rc::new(ResponseData {
             format,
@@ -591,5 +635,44 @@ mod tests {
                 ids: "2,3".into(),
             })
         );
+    }
+
+    #[test]
+    fn from_wire_decodes_json_and_str_xt_messages() {
+        let json = Response::from_wire(r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"wave","size":9}}}"#)
+            .expect("json xt should decode");
+        assert!(json.is::<WavePacket>());
+        assert_eq!(
+            json.read::<WavePacket>().as_deref(),
+            Some(&WavePacket { size: 9 })
+        );
+
+        let str_pkt = Response::from_wire("%xt%respawnMon%-1%4,5%")
+            .expect("str xt with trailing % should decode");
+        assert!(str_pkt.is::<RespawnMonPacket>());
+        assert_eq!(
+            str_pkt.read::<RespawnMonPacket>().as_deref(),
+            Some(&RespawnMonPacket {
+                cmd: "respawnMon".into(),
+                room: "-1".into(),
+                ids: "4,5".into(),
+            })
+        );
+
+        let no_trailing = Response::from_wire("%xt%respawnMon%-1%6")
+            .expect("str xt without trailing % should decode");
+        assert_eq!(
+            no_trailing.read::<RespawnMonPacket>().as_deref(),
+            Some(&RespawnMonPacket {
+                cmd: "respawnMon".into(),
+                room: "-1".into(),
+                ids: "6".into(),
+            })
+        );
+
+        assert!(Response::from_wire(r#"{"t":"sys","b":{"o":{"cmd":"wave"}}}"#).is_none());
+        assert!(Response::from_wire("<msg t='sys'></msg>").is_none());
+        assert!(Response::from_wire("%xt%%-1%").is_none());
+        assert!(Response::from_wire("{not json").is_none());
     }
 }

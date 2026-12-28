@@ -103,8 +103,7 @@ pub(crate) struct Bridge(Rc<Shared>);
 #[derive(Default)]
 struct Shared {
     player: RefCell<sync::Weak<Mutex<Player>>>,
-    #[cfg(test)]
-    loader: Option<Rc<dyn Loader>>,
+    loader: RefCell<Option<Rc<dyn Loader>>>,
     loaded: Cell<bool>,
     identity: RefCell<Rc<packets::SessionIdentity>>,
     dialog: tokio::sync::watch::Sender<bool>,
@@ -113,13 +112,35 @@ struct Shared {
 }
 
 impl Bridge {
-    #[cfg(test)]
-    pub(crate) fn with_loader(loader: Rc<dyn Loader>) -> Self {
+    pub(crate) fn for_loader(loader: Rc<dyn Loader>) -> Self {
         Self(Rc::new(Shared {
-            loader: Some(loader),
-            loaded: Cell::new(true),
+            loader: RefCell::new(Some(loader)),
             ..Shared::default()
         }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_loader(loader: Rc<dyn Loader>) -> Self {
+        let bridge = Self::for_loader(loader);
+        bridge.0.loaded.set(true);
+        bridge
+    }
+
+    pub(crate) fn publish(&self, event: Event) {
+        if let Event::ConnectionDialog { mounted } = event {
+            self.0.dialog.send_replace(mounted);
+            return;
+        }
+        match &event {
+            Event::Loaded => self.0.loaded.set(true),
+            Event::Debug { message } => tracing::debug!(%message, "loader message"),
+            Event::Connection { .. } => self.0.identity.take().retire(),
+            Event::ExtensionResponse { packet } => {
+                packet.set_identity(self.0.identity.borrow().clone())
+            }
+            _ => {}
+        }
+        self.0.events.publish(&event);
     }
 
     pub(crate) fn attach(&self, player: &Arc<Mutex<Player>>) {
@@ -128,6 +149,7 @@ impl Bridge {
 
     pub(crate) fn detach(&self) {
         self.0.player.take();
+        self.0.loader.take();
         self.0.identity.take().retire();
     }
 
@@ -226,8 +248,8 @@ impl Events {
 
 impl Loader for Bridge {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
-        #[cfg(test)]
-        if let Some(loader) = &self.0.loader {
+        let loader = self.0.loader.borrow().clone();
+        if let Some(loader) = loader {
             return loader.call(callback, args);
         }
         let player = self
@@ -264,21 +286,7 @@ impl Loader for Bridge {
 impl ExternalInterfaceProvider for Bridge {
     fn call_method(&self, _context: &mut UpdateContext<'_>, name: &str, args: &[Value]) -> Value {
         match Event::parse(name, args) {
-            Ok(Some(Event::ConnectionDialog { mounted })) => {
-                self.0.dialog.send_replace(mounted);
-            }
-            Ok(Some(event)) => {
-                match &event {
-                    Event::Loaded => self.0.loaded.set(true),
-                    Event::Debug { message } => tracing::debug!(%message, "loader message"),
-                    Event::Connection { .. } => self.0.identity.take().retire(),
-                    Event::ExtensionResponse { packet } => {
-                        packet.set_identity(self.0.identity.borrow().clone())
-                    }
-                    _ => {}
-                }
-                self.0.events.publish(&event);
-            }
+            Ok(Some(event)) => self.publish(event),
             Ok(None) => tracing::debug!(callback = name, "unhandled loader call"),
             Err(error) => tracing::warn!(%error, "couldn't read a loader event"),
         }

@@ -9,6 +9,7 @@ const HEADLESS = new Set([
   "army",
   "scripting",
   "net",
+  "lite",
   "ruffle",
   "redact",
 ]);
