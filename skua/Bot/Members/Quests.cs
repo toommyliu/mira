@@ -8,11 +8,7 @@ namespace Mira.Skua.Bot.Members;
 public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) : IScriptQuest
 {
     private readonly Dictionary<int, int> registered = [];
-    private readonly Dictionary<int, Registered> kept = [];
-    private readonly HashSet<int> touched = [];
-    private JsonNode? configBefore;
-    private bool configured;
-
+    private readonly HashSet<int> kept = [];
     private IScriptInterface Bot => bot();
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
@@ -54,28 +50,23 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
     {
         foreach (var (quest, reward) in quests)
             registered[quest] = reward;
-        touched.UnionWith(quests.Select(entry => entry.questId).Where(kept.ContainsKey));
         game.Send(Request.QuestRegistryRegister(quests.Select(entry =>
             new Registered(entry.questId, entry.rewardId > 0 ? entry.rewardId : null))));
-        configured = true;
         game.Send(Request.QuestRegistryConfigure(enabled: true));
     }
 
     public void UnregisterQuests(params int[] ids)
     {
-        touched.UnionWith(ids.Where(kept.ContainsKey));
         game.Send(Request.QuestRegistryUnregister(ids));
         foreach (var id in ids)
             registered.Remove(id);
     }
 
-    public void UnregisterAllQuests() => UnregisterAllQuests(game.Calls);
-
-    private void UnregisterAllQuests(CancellationToken token)
+    public void UnregisterAllQuests()
     {
-        var owned = registered.Keys.Where(id => !kept.ContainsKey(id)).ToArray();
+        var owned = registered.Keys.Where(id => !kept.Contains(id)).ToArray();
         if (owned.Length > 0)
-            game.Send(Request.QuestRegistryUnregister(owned), token);
+            game.Send(Request.QuestRegistryUnregister(owned));
         registered.Clear();
     }
 
@@ -83,18 +74,7 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
     {
         foreach (var quest in game.Send(Request.QuestRegistryRegistered())?.AsArray() ?? [])
             if (quest?.Deserialize<Registered>(Json.Options) is { } entry)
-                kept[entry.QuestId] = entry;
-        configBefore = game.Send(Request.QuestRegistryConfig());
-    }
-
-    internal void Restore(CancellationToken token)
-    {
-        UnregisterAllQuests(token);
-        if (touched.Count > 0)
-            game.Send(Request.QuestRegistryRegister(touched.Select(id => kept[id])), token);
-        touched.Clear();
-        if (configured && configBefore?["enabled"] is { } enabled)
-            game.Send(Request.QuestRegistryConfigure(enabled: enabled.GetValue<bool>()), token);
+                kept.Add(entry.QuestId);
     }
 
     public void Load(params int[] ids) => game.Send(Request.QuestsLoadBatch(ids));

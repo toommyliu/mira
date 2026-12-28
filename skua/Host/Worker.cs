@@ -205,20 +205,9 @@ static partial class Worker
 
         public void Begin() => new Thread(Body) { Name = $"mira-skua-run-{Id}", IsBackground = true }.Start();
 
-        public async Task StopAsync()
-        {
-            // Script callbacks can block. The reader must keep serving other tabs.
-            try
-            {
-                await stopping.CancelAsync();
-            }
-            catch (AggregateException error)
-            {
-                var cause = error.GetBaseException();
-                if (cause is not OperationCanceledException)
-                    Log("warn", $"The script's cancellation handler failed: {cause.Message}");
-            }
-        }
+        public void Retire() => host.Send(json => json.WriteString("type", "retire"));
+
+        public Task StopAsync() => stopping.CancelAsync();
 
         private void Body()
         {

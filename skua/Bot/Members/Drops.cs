@@ -11,8 +11,6 @@ public sealed class Drops(Game game) : IScriptDrop
     private readonly HashSet<int> ids = [];
     private readonly HashSet<string> keptNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<int> keptIds = [];
-    private Request.Patch? restore;
-    private JsonNode? configBefore;
     private bool rejectElse;
     private bool rejectAll;
 
@@ -69,16 +67,14 @@ public sealed class Drops(Game game) : IScriptDrop
         ids.ExceptWith(removed);
     }
 
-    public void Clear() => Clear(game.Calls);
-
-    private void Clear(CancellationToken token)
+    public void Clear()
     {
         ItemQuery[] owned = [
             .. names.Where(name => !keptNames.Contains(name)).Select(ItemQuery.Name),
             .. ids.Where(id => !keptIds.Contains(id)).Select(ItemQuery.ItemId),
         ];
         if (owned.Length > 0)
-            game.Send(Request.DropRegistryUnregister(owned), token);
+            game.Send(Request.DropRegistryUnregister(owned));
         names.Clear();
         ids.Clear();
     }
@@ -129,12 +125,7 @@ public sealed class Drops(Game game) : IScriptDrop
         Configure(new() { RejectOthers = rejectElse });
     }
 
-    private void Configure(Request.Patch.DropRegistryConfigure changes)
-    {
-        if (configBefore is not null)
-            restore = changes.Before(configBefore, restore);
-        game.Send(changes);
-    }
+    private void Configure(Request.Patch.DropRegistryConfigure changes) => game.Send(changes);
 
     internal void Remember()
     {
@@ -145,14 +136,6 @@ public sealed class Drops(Game game) : IScriptDrop
             else if (item?["itemId"] is JsonValue id)
                 keptIds.Add(id.GetValue<int>());
         }
-        configBefore = game.Send(Request.DropRegistryConfig());
-    }
-
-    internal void Restore(CancellationToken token)
-    {
-        Clear(token);
-        if (restore is not null)
-            game.Send(restore, token);
     }
 
     public ValueTask StopAsync()

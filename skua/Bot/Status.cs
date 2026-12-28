@@ -4,6 +4,23 @@ namespace Mira.Skua.Bot;
 
 public sealed class Status(string script, string assembly, CancellationTokenSource run) : IScriptManager
 {
+    private readonly Lazy<Task> cancellation = new(() => CancelRun(run));
+
+    internal Task Cancel() => cancellation.Value;
+
+    private static async Task CancelRun(CancellationTokenSource source)
+    {
+        try
+        {
+            await source.CancelAsync().ConfigureAwait(false);
+        }
+        catch (AggregateException errors)
+        {
+            foreach (var error in errors.Flatten().InnerExceptions)
+                Faults.Failed("cancellation", error);
+        }
+    }
+
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
 
     public bool ShouldExit => run.IsCancellationRequested;
@@ -27,7 +44,7 @@ public sealed class Status(string script, string assembly, CancellationTokenSour
     public ValueTask StopScript(bool runScriptStoppingEvent = true)
     {
         RunStopping = runScriptStoppingEvent;
-        run.Cancel();
+        _ = Cancel();
         return ValueTask.CompletedTask;
     }
 }

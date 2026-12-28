@@ -102,14 +102,14 @@ public class RunnerTests
         Assert.Equal(!enabled, (bool)registry.BoostConfig["enabled"]!);
         Assert.Contains(registry.Boosts, boost => boost is JsonObject item && (int)item["itemId"]! == 901);
         registry.BoostConfig["enabled"] = enabled;
-        boosts.Restore(TestContext.Current.CancellationToken);
+        boosts.Stop();
         Assert.Equal(enabled, (bool)registry.BoostConfig["enabled"]!);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Resetting_options_applies_defaults_until_the_run_restores_the_players_settings(bool toDefault)
+    public void Resetting_options_applies_defaults_to_the_run(bool toDefault)
     {
         var registry = new Registry();
         var bot = new Offline(registry.Answer).Bot();
@@ -136,13 +136,10 @@ public class RunnerTests
         Assert.False((bool)registry.DropConfig["rejectOthers"]!);
         Assert.False((bool)registry.DropConfig["enabled"]!);
         Assert.False((bool)registry.Relogin["enabled"]!);
-
-        options.Restore(TestContext.Current.CancellationToken);
-        Assert.Equal("Hero", (string?)registry.Settings["customName"]);
     }
 
     [Fact]
-    public void A_run_takes_back_the_drops_quests_and_settings_it_changed_and_leaves_the_players_own()
+    public void The_runner_leaves_run_scoped_changes_for_the_player_to_release()
     {
         using var home = new ScriptHome();
         home.Write("Farmer.cs", """
@@ -183,19 +180,19 @@ public class RunnerTests
         var outcome = ScriptHome.Run(start, game);
 
         Assert.Equal("completed", outcome.Kind);
-        Assert.Equal(["Player Pick"], registry.Drops.Select(drop => drop.ToJsonString().Trim('"')));
+        Assert.Equal(["Player Pick", "Gold Voucher 100k"], registry.Drops.Select(drop => drop.ToJsonString().Trim('"')));
         Assert.DoesNotContain(game.Calls, call => (string?)call["domain"] == "dropRegistry" && (string?)call["op"] == "unregister" && (call["items"]!.ToJsonString().Contains("Player Pick", StringComparison.OrdinalIgnoreCase) || call["items"]!.ToJsonString().Contains("Never Added")));
         Assert.Contains(game.Calls, call => (string?)call["domain"] == "dropRegistry" && (bool?)call["acceptNonAc"] == true);
-        Assert.Equal("""{"enabled":false,"acceptAc":false,"acceptAcMemberOnly":false,"acceptNonAc":false,"acceptNonAcMemberOnly":false,"rejectOthers":false}""", registry.DropConfig.ToJsonString());
-        Assert.Equal([(1, 77)], registry.Quests);
-        Assert.Equal(["\"Gold Boost! (20 min)\"", """{"itemId":900}"""], registry.Boosts.Select(boost => boost.ToJsonString()));
+        Assert.True((bool)registry.DropConfig["acceptNonAc"]!);
+        Assert.Contains(registry.Quests, quest => quest.Id == 4242);
+        Assert.Contains(registry.Boosts, item => item is JsonObject entry && (int)entry["itemId"]! == 901);
         Assert.DoesNotContain(game.Calls, call => (string?)call["domain"] == "boostRegistry" && (string?)call["op"] == "unregister" && call["items"]!.ToJsonString().Contains("900"));
         Assert.Contains(game.Calls, call => (string?)call["domain"] == "boostRegistry" && (bool?)call["enabled"] == true);
-        Assert.Equal("""{"enabled":false}""", registry.BoostConfig.ToJsonString());
-        Assert.Equal("""{"enabled":false}""", registry.QuestConfig.ToJsonString());
-        Assert.Equal("""{"infiniteRange":false,"customName":"Hero","rendering":"minimal"}""", registry.Settings.ToJsonString());
+        Assert.True((bool)registry.BoostConfig["enabled"]!);
+        Assert.True((bool)registry.QuestConfig["enabled"]!);
+        Assert.Equal("Skua user", (string?)registry.Settings["customName"]);
         Assert.DoesNotContain(game.Calls, call => (string?)call["op"] == "update" && call.ContainsKey("rendering"));
-        Assert.Equal("""{"enabled":false,"server":null}""", registry.Relogin.ToJsonString());
+        Assert.True((bool)registry.Relogin["enabled"]!);
     }
 
     [Fact]
@@ -230,7 +227,39 @@ public class RunnerTests
     }
 
     [Fact]
-    public void A_stop_callback_that_writes_late_cannot_undo_the_restore()
+    public void A_cancellation_callback_stuck_after_stop_retires_the_worker()
+    {
+        using var home = new ScriptHome();
+        home.Write("Stopper.cs", """
+            public class Stopper
+            {
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    var release = (ManualResetEventSlim)AppContext.GetData(bot.Manager.CompiledScript);
+                    ((IScriptManager)bot.Manager).ScriptCts!.Token.Register(() => release.Wait(TimeSpan.FromSeconds(20)));
+                    Task.Run(() => bot.Stop()).GetAwaiter().GetResult();
+                }
+            }
+            """);
+        var start = home.Start("Stopper.cs");
+        var game = new Offline();
+        var release = new ManualResetEventSlim();
+        AppContext.SetData(start.Assembly, release);
+        try
+        {
+            var outcome = ScriptHome.Run(start, game);
+            Assert.Equal("stopped", outcome.Kind);
+            Assert.True(game.Retired);
+        }
+        finally
+        {
+            release.Set();
+            AppContext.SetData(start.Assembly, null);
+        }
+    }
+
+    [Fact]
+    public void A_stop_callback_cannot_write_after_the_run_finishes()
     {
         using var home = new ScriptHome();
         home.Write("Stopper.cs", """
@@ -261,7 +290,7 @@ public class RunnerTests
         Thread.Sleep(600);
 
         Assert.Equal("stopped", outcome.Kind);
-        Assert.Equal("Hero", (string?)registry.Settings["customName"]);
+        Assert.Equal("Skua user", (string?)registry.Settings["customName"]);
     }
 
     [Fact]

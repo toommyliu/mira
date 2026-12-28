@@ -596,7 +596,7 @@ impl Session {
         match frame {
             Inbound::Call { id, request, .. } => match asked(request) {
                 Ok(request) => (self.channels.player)(ToPlayer::Call(Call {
-                    run,
+                    run: calls::ScriptRun::Skua(run),
                     id: CallId(id),
                     request,
                     reply: Replier::new(CallId(id), self.channels.commands.clone()),
@@ -646,7 +646,7 @@ impl Session {
                     Ended::Failed { message, stack } => Outcome::Failed { message, stack },
                 });
             }
-            Inbound::Ready { .. } => {}
+            Inbound::Ready { .. } | Inbound::Retire => {}
         }
         None
     }

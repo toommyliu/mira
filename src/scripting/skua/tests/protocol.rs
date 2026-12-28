@@ -20,7 +20,10 @@ fn v1_calls_dialogs_and_notifications_reach_the_session() {
     let ToPlayer::Call(call) = player.try_recv().unwrap() else {
         panic!("expected a player call");
     };
-    assert_eq!((call.run, call.id), (RunId(7), CallId(3)));
+    assert_eq!(
+        (call.run, call.id),
+        (calls::ScriptRun::Skua(RunId(7)), CallId(3))
+    );
     assert_eq!(
         call.request,
         calls::ScriptRequest::Skua(Request::Call {
@@ -31,7 +34,7 @@ fn v1_calls_dialogs_and_notifications_reach_the_session() {
     assert_eq!(receive("cancel"), None);
     assert!(matches!(
         player.try_recv(),
-        Ok(ToPlayer::Cancel { run, id }) if run == call.run && id == call.id
+        Ok(ToPlayer::Cancel { run, id }) if run == call.run.id() && id == call.id
     ));
     assert!(matches!(
         dialogs.try_recv(),

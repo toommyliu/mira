@@ -307,6 +307,32 @@ fn a_run_that_fails_after_its_stop_is_stopped_and_logs_the_failure() {
 }
 
 #[test]
+fn a_hung_callback_retires_the_worker_without_interrupting_other_tabs() {
+    let (ours, mut runner) = UnixStream::pair().unwrap();
+    let worker = Worker::connected(ours);
+    let (inbox, replies) = mpsc::channel();
+    assert!(worker.admit(RunId(1), &inbox));
+    assert!(worker.admit(RunId(2), &inbox));
+    frame(&mut runner, json!({"type": "retire"}));
+    for id in [1, 2] {
+        frame(
+            &mut runner,
+            json!({"type":"ended","run":id,"outcome":{"kind":"completed"}}),
+        );
+        assert!(matches!(
+            replies.recv_timeout(Duration::from_secs(2)),
+            Ok(Command::Skua(Event::Frame(Inbound::Ended { run, .. }))) if run == id
+        ));
+        worker.leave(RunId(id));
+        assert!(!worker.admit(RunId(3), &inbox));
+    }
+    runner
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    assert_eq!(read(&mut runner).unwrap(), None);
+}
+
+#[test]
 fn a_run_that_ignores_stop_is_abandoned_and_its_worker_retired() {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
     theirs

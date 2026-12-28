@@ -690,7 +690,7 @@ fn setup<'js>(
                     call_clock.stopping_follow(id);
                 }
                 (calling.player)(ToPlayer::Call(Call {
-                    run: calling.run,
+                    run: calls::ScriptRun::Mira(calling.run),
                     id,
                     request,
                     reply: Replier::new(id, calling.commands.clone()),

@@ -543,7 +543,8 @@ public class SkillServiceTests
     public void A_stuck_provider_cannot_change_or_stop_its_replacement(bool stuckInStop)
     {
         var fight = new Fight();
-        var skills = new Offline(fight.Answer).Bot().Skills;
+        var game = new Offline(fight.Answer);
+        var skills = game.Bot().Skills;
         using var deciding = new ManualResetEventSlim();
         using var notified = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
@@ -593,6 +594,7 @@ public class SkillServiceTests
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
             skills.Stop();
             Assert.InRange(elapsed.ElapsedMilliseconds, 200, 1000);
+            Assert.False(game.Retired);
             Assert.False(skills.TimerRunning);
             Assert.Equal(1, provider.Stops);
             skills.StartAdvanced("1");

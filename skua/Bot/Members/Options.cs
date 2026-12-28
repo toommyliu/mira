@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -27,7 +26,6 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
     };
 
     private readonly Dictionary<string, object?> values = [];
-    private readonly ConcurrentDictionary<string, Patch> before = new();
     private readonly Lock renderingChange = new();
     private bool scriptSetMinimal;
 
@@ -209,13 +207,6 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
 
     public void Save() { }
 
-    internal void Restore(CancellationToken token)
-    {
-        foreach (var restore in before.Values)
-            game.Send(restore, token);
-        before.Clear();
-    }
-
     private T Get<T>([CallerMemberName] string name = "") =>
         values.TryGetValue(name, out var value) ? (T)value! : Defaults.TryGetValue(name, out var preset) ? (T)preset : default!;
 
@@ -225,14 +216,7 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
         if (value is null)
             return;
         if (patch is not null)
-        {
-            if (!before.ContainsKey(name))
-            {
-                var original = game.Send(patch is Patch.AutoReloginUpdate ? Request.AutoReloginGet() : Request.SettingsGet());
-                before.TryAdd(name, patch.Before(original));
-            }
             game.Send(patch);
-        }
         else if (GamePaths.TryGetValue(name, out var path))
         {
             paths.Set(path, value);

@@ -21,6 +21,7 @@ use crate::ids::RunId;
 struct RunOverrides {
     run: Option<RunId>,
     game: Option<GameOverrides>,
+    relogin: Option<auto_relogin::Settings>,
     quests: Option<QuestRegistryState>,
     drops: Option<DropRegistryState>,
     boosts: Option<BoostRegistryState>,
@@ -104,6 +105,7 @@ impl Automation {
         if let Some(game) = overrides.game.take() {
             self.publish_game_settings(game.saved);
         }
+        restore(&self.relogin, overrides.relogin.take());
         restore(&self.quests, overrides.quests.take());
         restore(&self.drops, overrides.drops.take());
         restore(&self.boosts, overrides.boosts.take());
@@ -113,12 +115,26 @@ impl Automation {
 
     pub(crate) fn update_auto_relogin(
         &self,
-        change: impl FnOnce(&mut auto_relogin::Settings),
+        change: impl FnOnce(&mut auto_relogin::Settings) + Clone,
     ) -> auto_relogin::Settings {
-        update(&self.relogin, |settings| {
-            change(settings);
-            *settings = std::mem::take(settings).normalized();
-        })
+        self.edit_auto_relogin(None, change)
+    }
+
+    pub(crate) fn edit_auto_relogin(
+        &self,
+        run: Option<RunId>,
+        change: impl FnOnce(&mut auto_relogin::Settings) + Clone,
+    ) -> auto_relogin::Settings {
+        self.edit_registry(
+            run,
+            &self.relogin,
+            |s| &mut s.relogin,
+            |settings| {
+                change(settings);
+                *settings = std::mem::take(settings).normalized();
+            },
+            Clone::clone,
+        )
     }
 
     watch_setting!(attack: auto_attack::Settings => watch_auto_attack, auto_attack);

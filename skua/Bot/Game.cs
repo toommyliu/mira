@@ -21,6 +21,8 @@ public sealed class Game
         Calls = stopping;
     }
 
+    internal void Retire() => connection.Retire();
+
     internal CounterAttacks Counters { get; }
     public CancellationToken Stopping { get; }
 

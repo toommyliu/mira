@@ -26,6 +26,8 @@ sealed class Offline(Func<string, JsonObject, CancellationToken, JsonNode?> answ
     public Action<string, CancellationToken>? BeforeReply { get; set; }
 
     public CancellationToken Stopping => CancellationToken.None;
+    public bool Retired { get; private set; }
+    public void Retire() => Retired = true;
 
     public byte[]? Call(byte[] json, CancellationToken cancel)
     {

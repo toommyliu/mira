@@ -6,6 +6,7 @@ public interface IConnection
     byte[]? Call(byte[] request, CancellationToken cancel);
     byte[]? Ask(byte[] dialog, CancellationToken cancel);
     void Log(string level, string text);
+    void Retire();
 }
 
 public interface IRunner

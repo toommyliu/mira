@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::calls::CallResult;
+use super::calls::{CallResult, ScriptRun};
 use crate::{
     automation::{
         auto_relogin,
@@ -10,7 +10,6 @@ use crate::{
         watchdog::{Rule, WatchdogAction},
     },
     domain::{arguments::Name, rooms::Rooms},
-    ids::RunId,
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -92,7 +91,11 @@ impl RulePatch {
     }
 }
 
-pub(super) fn serve_relogin(automation: &Automation, request: ReloginRequest) -> CallResult {
+pub(super) fn serve_relogin(
+    automation: &Automation,
+    run: ScriptRun,
+    request: ReloginRequest,
+) -> CallResult {
     let mut settings = match request {
         ReloginRequest::Get => automation.auto_relogin(),
         ReloginRequest::Update {
@@ -102,7 +105,7 @@ pub(super) fn serve_relogin(automation: &Automation, request: ReloginRequest) ->
             retries,
             backoff_seconds,
             backoff_cap_seconds,
-        } => automation.update_auto_relogin(|settings| {
+        } => automation.edit_auto_relogin(run.owner(false), |settings| {
             apply(&mut settings.enabled, enabled);
             apply(
                 &mut settings.server,
@@ -156,12 +159,12 @@ pub(super) fn serve_script_options(
 
 pub(super) fn serve_settings(
     automation: &Automation,
-    run: RunId,
+    run: ScriptRun,
     request: SettingsRequest,
 ) -> CallResult {
     if let SettingsRequest::Update(Change { patch, temporary }) = request {
-        if temporary {
-            automation.update_game_settings_for_run(run, patch);
+        if let Some(owner) = run.owner(temporary) {
+            automation.update_game_settings_for_run(owner, patch);
         } else {
             let frame_rate = patch.frame_rate;
             automation.update_game_settings(|settings| patch.apply(settings));
@@ -201,6 +204,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::ids::RunId;
 
     fn relogin_request(value: serde_json::Value) -> ReloginRequest {
         serde_json::from_value(value).unwrap()
@@ -212,6 +216,7 @@ mod tests {
         automation.update_auto_relogin(|settings| settings.server = Some("Twilly".into()));
         let reply = serve_relogin(
             &automation,
+            ScriptRun::Mira(RunId(1)),
             relogin_request(json!({ "op": "update", "enabled": true, "retries": 5 })),
         );
         assert_eq!(
@@ -234,6 +239,7 @@ mod tests {
         automation.update_auto_relogin(|settings| settings.server = Some("Twilly".into()));
         let reply = serve_relogin(
             &automation,
+            ScriptRun::Mira(RunId(1)),
             relogin_request(json!({ "op": "update", "server": null, "delaySeconds": 99999 })),
         )
         .unwrap();
@@ -260,7 +266,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            serve_settings(&automation, RunId(1), update),
+            serve_settings(&automation, ScriptRun::Mira(RunId(1)), update),
             Ok(json!({
                 "infiniteRange": false,
                 "provokeCell": false,
@@ -282,7 +288,7 @@ mod tests {
         );
         let clear = serde_json::from_value(json!({ "op": "update", "customName": null })).unwrap();
         assert_eq!(
-            serve_settings(&automation, RunId(1), clear).unwrap()["customName"],
+            serve_settings(&automation, ScriptRun::Mira(RunId(1)), clear).unwrap()["customName"],
             json!(null)
         );
         assert!(automation.game_settings().hide_players);
@@ -296,17 +302,17 @@ mod tests {
             "op": "update", "temporary": true, "hidePlayers": true, "walkSpeed": 12, "antiCounter": false
         }))
         .unwrap();
-        let reply = serve_settings(&tab, run, temporary).unwrap();
+        let reply = serve_settings(&tab, ScriptRun::Mira(run), temporary).unwrap();
         assert_eq!(reply["antiCounter"], false);
         assert_eq!(reply["hidePlayers"], true);
         assert_eq!(reply["walkSpeed"], 12);
         let update = serde_json::from_value(json!({ "op": "update", "walkSpeed": 20 })).unwrap();
-        let reply = serve_settings(&tab, run, update).unwrap();
+        let reply = serve_settings(&tab, ScriptRun::Mira(run), update).unwrap();
         assert_eq!(reply["hidePlayers"], true);
         assert_eq!(reply["walkSpeed"], 20);
 
         tab.end_run(run);
-        let reply = serve_settings(&tab, run, SettingsRequest::Get).unwrap();
+        let reply = serve_settings(&tab, ScriptRun::Mira(run), SettingsRequest::Get).unwrap();
         assert_eq!(reply["antiCounter"], true);
         assert_eq!(reply["hidePlayers"], false);
         assert_eq!(reply["walkSpeed"], 20);
@@ -315,8 +321,14 @@ mod tests {
     #[test]
     fn restoring_settings_saved_before_load_keeps_the_current_frame_rate() {
         let tab = Automation::default();
-        let settings =
-            |value| serve_settings(&tab, RunId(1), serde_json::from_value(value).unwrap()).unwrap();
+        let settings = |value| {
+            serve_settings(
+                &tab,
+                ScriptRun::Mira(RunId(1)),
+                serde_json::from_value(value).unwrap(),
+            )
+            .unwrap()
+        };
         let mut saved = settings(json!({ "op": "get" }));
         assert_eq!(saved.get("frameRate"), Some(&json!(null)));
 
@@ -334,8 +346,14 @@ mod tests {
         tab.set_online(true);
         tab.observe_frame_rate(24.0);
         let run = RunId(1);
-        let settings =
-            |value| serve_settings(&tab, run, serde_json::from_value(value).unwrap()).unwrap();
+        let settings = |value| {
+            serve_settings(
+                &tab,
+                ScriptRun::Mira(run),
+                serde_json::from_value(value).unwrap(),
+            )
+            .unwrap()
+        };
         let reply = settings(json!({ "op": "update", "rendering": "minimal", "temporary": true }));
         assert_eq!(reply["frameRate"], 2);
         assert_eq!(settings(json!({ "op": "get" }))["frameRate"], 2);
@@ -348,8 +366,14 @@ mod tests {
         let tab = Automation::default();
         tab.set_online(true);
         tab.observe_frame_rate(24.0);
-        let settings =
-            |value| serve_settings(&tab, RunId(1), serde_json::from_value(value).unwrap()).unwrap();
+        let settings = |value| {
+            serve_settings(
+                &tab,
+                ScriptRun::Mira(RunId(1)),
+                serde_json::from_value(value).unwrap(),
+            )
+            .unwrap()
+        };
         let reply = settings(json!({ "op": "update", "frameRate": 47.8, "temporary": true }));
         assert_eq!(reply["frameRate"], 48);
         tab.set_unfocused(true);
@@ -368,7 +392,7 @@ mod tests {
         let settings = |value| {
             serve_settings(
                 &automation,
-                RunId(1),
+                ScriptRun::Mira(RunId(1)),
                 serde_json::from_value(value).unwrap(),
             )
         };
@@ -391,6 +415,7 @@ mod tests {
 
         let reply = serve_relogin(
             &automation,
+            ScriptRun::Mira(RunId(1)),
             relogin_request(json!({
                 "op": "update",
                 "delaySeconds": -3,

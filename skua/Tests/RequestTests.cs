@@ -23,7 +23,7 @@ public class RequestTests
     }
 
     [Fact]
-    public void Clearing_and_restoring_an_empty_setting_keeps_explicit_nulls()
+    public void Clearing_a_setting_sends_an_explicit_null_in_one_call()
     {
         var game = new Offline(new Dictionary<string, JsonNode?>
         {
@@ -32,10 +32,10 @@ public class RequestTests
         var options = (Bot.Members.Options)game.Bot().Options;
         options.CustomName = "Hero";
         options.CustomName = "";
-        options.Restore(TestContext.Current.CancellationToken);
 
         var writes = game.Calls.Where(call => (string?)call["op"] == "update").ToArray();
-        Assert.Equal(3, writes.Length);
+        Assert.Equal(2, game.Calls.Count);
+        Assert.Equal(2, writes.Length);
         Assert.Equal("Hero", (string?)writes[0]["customName"]);
         Assert.All(writes.Skip(1), write =>
         {

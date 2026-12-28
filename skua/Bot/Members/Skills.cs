@@ -234,7 +234,10 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
             if (ReferenceEquals(rotation?.Combat, bot.Combat))
             {
                 if (Task.WaitAny([loop], StopLimit) == -1)
+                {
+                    _ = CheckShutdown(loop);
                     return;
+                }
                 loop.GetAwaiter().GetResult();
                 game.WorkerCalls = game.Stopping;
                 stop();
@@ -258,12 +261,11 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
 
     private void StopCustomProvider(Task loop, Action stop, AdvancedSkillProvider? rotation)
     {
-        using var deadline = new CancellationTokenSource();
-        var token = deadline.Token;
+        var calls = new CancellationTokenSource();
+        using var stopping = game.Stopping.UnsafeRegister(_ => calls.CancelAsync(), null);
         var ready = rotation is null ? Task.CompletedTask : loop;
         var notification = ready.ContinueWith(_ =>
         {
-            using var calls = CancellationTokenSource.CreateLinkedTokenSource(game.Stopping, token);
             game.WorkerCalls = calls.Token;
             try
             {
@@ -280,11 +282,19 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
         var stopped = Task.WhenAll(loop, notification);
         if (Task.WaitAny([stopped], StopLimit) == -1)
         {
-            deadline.Cancel();
+            _ = CheckShutdown(Task.WhenAll(stopped, calls.CancelAsync()));
             return;
         }
         stopped.GetAwaiter().GetResult();
         rotation?.OnPlayerDeath();
+    }
+
+    private async Task CheckShutdown(Task shutdown)
+    {
+        // A provider may sleep past the rotation's short stop budget.
+        await Task.WhenAny(shutdown, Task.Delay(Runner.Cleanup)).ConfigureAwait(false);
+        if (!shutdown.IsCompleted)
+            game.Retire();
     }
 
     private void Run(Worker current)

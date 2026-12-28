@@ -28,13 +28,5 @@ internal partial class Request
         private Patch(JsonObject fields) : base(fields) => Fields = fields;
 
         private Patch(string domain, string op) : this(new JsonObject { ["domain"] = domain, ["op"] = op }) { }
-
-        internal Patch Before(JsonNode? config, Patch? previous = null)
-        {
-            var restore = previous ?? new Patch(new JsonObject());
-            foreach (var (key, value) in Fields)
-                restore.Fields[key] = (key is "domain" or "op" ? value : config?[key])?.DeepClone();
-            return restore;
-        }
     }
 }

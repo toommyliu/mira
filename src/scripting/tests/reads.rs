@@ -4,7 +4,7 @@ use serde_json::{Value as Json, json};
 
 use super::super::{
     Calls, GameSession, ToPlayer, answer,
-    calls::{Call, CallId, Replier, ScriptRequest},
+    calls::{Call, CallId, Replier, ScriptRequest, ScriptRun},
     runtime::Command,
 };
 use crate::{
@@ -45,7 +45,7 @@ fn check_read(
     });
     let (commands, reply) = mpsc::channel();
     let call = Call {
-        run: RunId(1),
+        run: ScriptRun::Mira(RunId(1)),
         id: CallId(1),
         request,
         reply: Replier::new(CallId(1), commands),

@@ -928,7 +928,7 @@ export default function* () {
             };
             Some(scripting::environment::serve_quests(
                 &tab,
-                RunId(1),
+                scripting::calls::ScriptRun::Mira(RunId(1)),
                 request.clone(),
             ))
         }),

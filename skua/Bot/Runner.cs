@@ -10,7 +10,7 @@ namespace Mira.Skua.Bot;
 public sealed class Runner : IRunner
 {
     internal const long EventFeed = 1;
-    private static readonly TimeSpan Cleanup = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan Cleanup = TimeSpan.FromSeconds(5);
 
     public byte[] Describe(Start start)
     {
@@ -23,11 +23,12 @@ public sealed class Runner : IRunner
     public Outcome Run(Start start, IConnection connection)
     {
         using var reflection = AssemblyLoadContext.EnterContextualReflection(typeof(Runner).Assembly);
-        using var run = CancellationTokenSource.CreateLinkedTokenSource(connection.Stopping);
+        using var run = new CancellationTokenSource();
         var game = new Game(connection, run.Token);
         var dialogs = Dialogs.Current = new Dialogs(game);
         var options = Options(start);
         var status = new Status(start.Script, start.Assembly, run) { Config = options };
+        using var stopping = connection.Stopping.UnsafeRegister(_ => status.Cancel(), null);
         var bot = new MiraBot(game, status, options, dialogs);
         CommunityToolkit.Mvvm.DependencyInjection.Ioc.Default.ConfigureServices(bot.Services);
         Exception? failure = null;
@@ -36,14 +37,12 @@ public sealed class Runner : IRunner
             if (run.IsCancellationRequested)
                 return;
             Interlocked.CompareExchange(ref failure, error, null);
-            run.Cancel();
+            _ = status.Cancel();
         };
         Faults.Warn = game.Warn;
         Thread? events = null;
         var drops = (Members.Drops)bot.Drops;
         var quests = (Members.Quests)bot.Quests;
-        var settings = (Members.Options)bot.Options;
-        var boosts = (Members.Boosts)bot.Boosts;
         var handlers = Start(() => bot.HandlerSource.Run(bot, run.Token));
         try
         {
@@ -67,30 +66,18 @@ public sealed class Runner : IRunner
         }
         var stopped = run.IsCancellationRequested && failure is null;
         StopSkills(bot, game);
-        run.Cancel();
-        events?.Join(Cleanup);
-        handlers.Join(Cleanup);
+        var cancellation = status.Cancel();
+        if (Task.WaitAny([cancellation], Cleanup) < 0 || events?.Join(Cleanup) == false || !handlers.Join(Cleanup))
+            connection.Retire();
         if (failure is not null || (stopped && status.RunStopping))
         {
-            var cleanup = new CancellationTokenSource(Cleanup);
+            var cleanup = new CancellationTokenSource();
             game.Calls = cleanup.Token;
-            bot.Stopping(failure, cleanup.Token);
-            cleanup.Cancel();
-        }
-        using (var teardown = new CancellationTokenSource(Cleanup))
-        {
-            try
-            {
-                drops.Restore(teardown.Token);
-                quests.Restore(teardown.Token);
-                settings.Restore(teardown.Token);
-                boosts.Restore(teardown.Token);
-            }
-            catch (Exception error)
-            {
-                if (error is not OperationCanceledException)
-                    game.Warn($"Mira couldn't undo this script's drop, quest, boost and setting changes: {error.Message}");
-            }
+            var callback = Start(() => bot.Stopping(failure, cleanup.Token));
+            var finished = callback.Join(Cleanup);
+            var cancel = cleanup.CancelAsync();
+            if ((!finished && !callback.Join(500)) || Task.WaitAny([cancel], Cleanup) < 0)
+                connection.Retire();
         }
         bot.Detach();
         Dialogs.Current = null;
@@ -99,17 +86,7 @@ public sealed class Runner : IRunner
         return failure is not null ? Outcome.Failed(failure) : stopped ? Outcome.Stopped : Outcome.Completed;
     }
 
-    public void Fault(Exception error)
-    {
-        try
-        {
-            Faults.Report(error);
-        }
-        catch (AggregateException callbacks)
-        {
-            Faults.Failed("cancellation", callbacks);
-        }
-    }
+    public void Fault(Exception error) => Faults.Report(error);
 
     private static void StopSkills(MiraBot bot, Game game)
     {

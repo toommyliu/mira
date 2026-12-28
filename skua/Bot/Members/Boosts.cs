@@ -84,8 +84,6 @@ public sealed class Boosts(Game game, Func<IScriptInterface> bot) : IScriptBoost
         }
     }
 
-    public void Stop() => Restore(game.Calls);
-
     public ValueTask StopAsync()
     {
         Stop();
@@ -125,17 +123,17 @@ public sealed class Boosts(Game game, Func<IScriptInterface> bot) : IScriptBoost
         registered.UnionWith(wanted);
     }
 
-    internal void Restore(CancellationToken token)
+    public void Stop()
     {
         lock (gate)
         {
             started = false;
             if (owned.Count > 0)
-                game.Send(Request.BoostRegistryUnregister(owned.Select(ItemQuery.ItemId)), token);
+                game.Send(Request.BoostRegistryUnregister(owned.Select(ItemQuery.ItemId)));
             owned.Clear();
             registered.Clear();
             if (enabledBefore == false)
-                game.Send(Request.BoostRegistryConfigure(enabled: false), token);
+                game.Send(Request.BoostRegistryConfigure(enabled: false));
             enabledBefore = null;
         }
     }

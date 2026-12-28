@@ -100,8 +100,29 @@ pub(crate) enum ToPlayer {
     Ended(RunId),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScriptRun {
+    Mira(RunId),
+    Skua(RunId),
+}
+
+impl ScriptRun {
+    pub(super) fn id(self) -> RunId {
+        match self {
+            Self::Mira(id) | Self::Skua(id) => id,
+        }
+    }
+
+    pub(super) fn owner(self, temporary: bool) -> Option<RunId> {
+        match self {
+            Self::Skua(id) => Some(id),
+            Self::Mira(id) => temporary.then_some(id),
+        }
+    }
+}
+
 pub(crate) struct Call {
-    pub(crate) run: RunId,
+    pub(super) run: ScriptRun,
     pub(crate) id: CallId,
     pub(crate) request: ScriptRequest,
     pub(crate) reply: Replier,
@@ -154,12 +175,12 @@ struct RunCalls {
 
 impl Drop for RunCalls {
     fn drop(&mut self) {
-        self.state.automation.end_run(self.state.run);
+        self.state.automation.end_run(self.state.run.id());
     }
 }
 
 pub(crate) struct RunState {
-    run: RunId,
+    run: ScriptRun,
     automation: Automation,
     feeds: Feeds,
     army: army::Membership,
@@ -185,7 +206,7 @@ impl Calls {
     ) {
         match message {
             ToPlayer::Call(call) => {
-                let run = self.runs.entry(call.run).or_insert_with(|| RunCalls {
+                let run = self.runs.entry(call.run.id()).or_insert_with(|| RunCalls {
                     tasks: Rc::default(),
                     state: Rc::new(RunState {
                         run: call.run,
@@ -272,10 +293,19 @@ async fn serve(
     let subscribe = |wants| bridge.subscribe(wants);
     match request {
         ScriptRequest::Army(request) => {
-            army::serve(armies, bridge, subscribe, run, &state.army, id, request).await
+            army::serve(
+                armies,
+                bridge,
+                subscribe,
+                run.id(),
+                &state.army,
+                id,
+                request,
+            )
+            .await
         }
         ScriptRequest::Auth(request) => auth::serve(bridge, logins, request).await,
-        ScriptRequest::AutoRelogin(request) => automation::serve_relogin(automation, request),
+        ScriptRequest::AutoRelogin(request) => automation::serve_relogin(automation, run, request),
         ScriptRequest::Settings(request) => automation::serve_settings(automation, run, request),
         ScriptRequest::ScriptOptions(request) => {
             automation::serve_script_options(automation, request)
@@ -397,6 +427,68 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn losing_a_skua_run_restores_its_settings_and_keeps_user_edits() {
+        use crate::domain::{roster::Roster, testing::FakeLoader};
+        let tab = Automation::default();
+        tab.update_boosts(|state| state.config.enabled = false);
+        tab.update_drops(|state| {
+            state
+                .items
+                .push(crate::domain::inventory::ItemQuery::Name("Gem".into()))
+        });
+        let session = Rc::new(GameSession {
+            bridge: Bridge::with_loader(Rc::new(FakeLoader::new(|_, _| {
+                panic!("unexpected game call")
+            }))),
+            logins: Default::default(),
+            armies: Armies::new(Default::default()),
+            roster: Roster::default().seat().viewer(),
+            counter_attacks: Default::default(),
+            cooldown: Default::default(),
+            profiles: watch::channel(Default::default()).1,
+        });
+        let mut calls = Calls::new(
+            LocalTasks::new(|task| {
+                task.run();
+            }),
+            tab.clone(),
+        );
+        let run = RunId(12);
+        for request in [
+            json!({"domain":"settings","op":"update","hidePlayers":true}),
+            json!({"domain":"autoRelogin","op":"update","enabled":true}),
+            json!({"domain":"questRegistry","op":"register","quests":[{"questId":17}]}),
+            json!({"domain":"dropRegistry","op":"unregister","items":["Gem"]}),
+            json!({"domain":"boostRegistry","op":"configure","enabled":true}),
+        ] {
+            let (commands, reply) = mpsc::channel();
+            let call = Call {
+                run: ScriptRun::Skua(run),
+                id: CallId(1),
+                request: serde_json::from_value(request).unwrap(),
+                reply: Replier::new(CallId(1), commands),
+            };
+            calls.handle(ToPlayer::Call(call), |call, state| {
+                answer(session.clone(), state, call)
+            });
+            assert!(matches!(
+                reply.try_recv(),
+                Ok(Command::Reply { reply: Ok(_), .. })
+            ));
+        }
+        tab.update_auto_relogin(|settings| settings.retries = 7);
+        calls.handle(ToPlayer::Ended(RunId(11)), |_, _| async { unreachable!() });
+        assert!(tab.game_settings().hide_players && tab.auto_relogin().enabled);
+        assert!(tab.drops().items.is_empty() && tab.boosts().config.enabled);
+        assert_eq!(tab.quests().quests[0].quest_id, 17);
+        calls.handle(ToPlayer::Ended(run), |_, _| async { unreachable!() });
+        assert!(!tab.game_settings().hide_players && !tab.auto_relogin().enabled);
+        assert_eq!(tab.auto_relogin().retries, 7);
+        assert_eq!(json!(tab.drops().items), json!(["Gem"]));
+        assert!(tab.quests().quests.is_empty() && !tab.boosts().config.enabled);
+    }
+
     struct Dropped(Rc<Cell<bool>>);
 
     impl Drop for Dropped {
@@ -408,7 +500,7 @@ mod tests {
     fn call(run: u64, id: u64) -> (ToPlayer, mpsc::Receiver<Command>) {
         let (commands, replies) = mpsc::channel();
         let message = ToPlayer::Call(Call {
-            run: RunId(run),
+            run: ScriptRun::Mira(RunId(run)),
             id: CallId(id),
             request: ScriptRequest::Player(player::Request::Hp),
             reply: Replier::new(CallId(id), commands),
@@ -510,7 +602,7 @@ mod tests {
             let id = CallId(last_id);
             let (commands, replies) = mpsc::channel();
             let call = Call {
-                run,
+                run: ScriptRun::Mira(run),
                 id,
                 request: request.clone(),
                 reply: Replier::new(id, commands),

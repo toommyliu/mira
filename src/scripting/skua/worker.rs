@@ -41,6 +41,7 @@ const TAIL: usize = 40;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub(crate) enum Inbound {
+    Retire,
     Ready {
         protocol: u32,
     },
@@ -72,7 +73,7 @@ pub(crate) enum Inbound {
 impl Inbound {
     fn run(&self) -> Option<RunId> {
         match self {
-            Self::Ready { .. } => None,
+            Self::Ready { .. } | Self::Retire => None,
             Self::Call { run, .. }
             | Self::Ask { run, .. }
             | Self::Cancel { run, .. }
@@ -138,6 +139,10 @@ impl State {
     fn overdue(&self) -> bool {
         let now = Instant::now();
         self.stopping.values().any(|run| now >= run.deadline)
+    }
+
+    fn draining(&self, now: Instant) -> bool {
+        !self.routes.is_empty() || self.stopping.values().any(|run| now < run.deadline)
     }
 
     fn retire(&mut self) {
@@ -477,7 +482,7 @@ impl Worker {
         if state.overdue() {
             state.retire();
         }
-        if !state.retired || !state.routes.is_empty() {
+        if !state.retired || state.draining(Instant::now()) {
             return;
         }
         if state.stopping.is_empty() {
@@ -522,6 +527,11 @@ impl Worker {
     fn forward(&self, reader: &mut UnixStream) -> io::Result<()> {
         while let Some(frame) = read(reader)? {
             match serde_json::from_value::<Inbound>(frame) {
+                Ok(Inbound::Retire) => {
+                    let mut state = lock(&self.state);
+                    state.retire();
+                    self.settle(&mut state);
+                }
                 Ok(frame) => self.route(frame),
                 Err(error) => {
                     tracing::warn!(%error, "the Skua runner sent a frame Mira can't read")
@@ -624,6 +634,27 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retired_worker_waits_for_each_tabs_stop_deadline() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("packages");
+        let files =
+            Arc::new(SkuaScripts::acquire(home.path(), &dir, &dir.join("Trip.cs")).unwrap());
+        let now = Instant::now();
+        let mut state = State::default();
+        for id in [1, 2] {
+            state.stopping.insert(
+                RunId(id),
+                Stopping {
+                    deadline: now + Duration::from_secs(id),
+                    _files: files.clone(),
+                },
+            );
+        }
+        assert!(state.draining(now + Duration::from_secs(1)));
+        assert!(!state.draining(now + Duration::from_secs(2)));
+    }
 
     #[tokio::test]
     async fn a_waiting_run_can_stop_while_another_run_starts_the_worker() {

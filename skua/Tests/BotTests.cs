@@ -592,6 +592,7 @@ public class BotTests
 
     private sealed class Recorder : Mira.Skua.Protocol.IConnection
     {
+        public void Retire() => Assert.Fail("Unexpected worker retirement.");
         public List<byte[]> Calls { get; } = [];
         public CancellationToken Stopping => CancellationToken.None;
         public byte[]? Call(byte[] request, CancellationToken cancel)
