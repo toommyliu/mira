@@ -1296,6 +1296,14 @@ impl Callbacks<'_> {
         self.set("world.strFrame", json!("ENTER"));
         assert_eq!(ids(true), json!([3.0]));
         assert_eq!(ids(false), json!([3.0, 4.0]));
+        self.set("world.monsters.2.objData.strMonName", json!("Rat"));
+        self.set("world.monsters.2.dataLeaf.intHP", json!(0));
+        let local = hunt(json!("rat"), json!("ENTER"));
+        assert_eq!(local[2]["state"], 0.0);
+        assert_eq!(local[2]["available"], false);
+        assert_eq!(local[3]["monMapId"], 4.0);
+        assert_eq!(available(json!("rat")), 4.0);
+        assert_eq!(ids(false), json!([4.0]));
     }
 
     fn check_sparse_monsters(&self) {
@@ -1329,6 +1337,12 @@ impl Callbacks<'_> {
             json!([{"nam":"Weak","val":4}])
         );
         assert_eq!(self.get("world.monsters"), before);
+        self.set("world.monsters.0.dataLeaf.intHP", json!(0));
+        assert_eq!(spawned(json!("rat")), false);
+        self.set(
+            "world.monsters.0.dataLeaf.intHP",
+            before[0]["dataLeaf"]["intHP"].clone(),
+        );
         self.set("world.monsters.0.objData.strMonName", json!("Rät"));
         assert_eq!(spawned(json!("rät")), Json::Null);
         self.set("world.monsters.0.objData.strMonName", json!("Rat"));

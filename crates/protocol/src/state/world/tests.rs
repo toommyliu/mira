@@ -173,6 +173,16 @@ fn partial_updates_count_a_kill_once_and_never_overwrite_an_explicit_hp() {
     assert_eq!(world.monster(MonMapId(2)).unwrap().vitals.hp, Some(110));
     world.apply("ct", &json!({"m":{"1":{"intState":0}}}), now);
     assert!(!world.locked("r2"));
+
+    // A respawn can precede the first HP snapshot for this spawn.
+    let id = MonMapId(1);
+    world.monsters[world.by_id[&id]].vitals.max_hp = None;
+    world.apply("respawnMon", &json!(["respawnMon", 42, "1"]), now);
+    assert_eq!(world.monster(id).unwrap().vitals.hp, None);
+    world.apply("ct", &json!({"m":{"1":{"intState":0}}}), now);
+    assert_eq!(world.monster_deaths(), &[id]);
+    world.apply("mtls", &json!(["mtls", 42, 1, "intHP:0"]), now);
+    assert!(world.monster_deaths().is_empty());
 }
 
 #[test]

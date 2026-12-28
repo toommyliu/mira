@@ -24,8 +24,8 @@ const RESPAWN_DELAY: Duration = Duration::from_secs(10);
 pub(super) struct Combat {
     next_action: u8,
     clocks: [Clock; Skill::COUNT],
-    global: Option<Instant>,
-    last_action: Option<Instant>,
+    last_skill: Option<Instant>,
+    last_auto: Option<Instant>,
     backoff: Option<(Instant, Duration)>,
     auto: bool,
     next_auto: Option<Instant>,
@@ -52,6 +52,10 @@ fn now() -> Instant {
 impl Combat {
     pub(super) fn set_walk_speed(&mut self, speed: u32) {
         self.walk_speed = (speed > 0).then_some(speed);
+    }
+
+    pub(super) fn reset_spawn_point(&mut self) {
+        self.spawn = None;
     }
 
     pub(super) fn call(
@@ -226,7 +230,7 @@ impl Combat {
         let now = now();
         match cmd {
             "moveToArea" => {
-                self.spawn = None;
+                self.reset_spawn_point();
                 self.changed_cell();
                 self.reply_due = None;
                 self.respawn = Respawn::Alive;

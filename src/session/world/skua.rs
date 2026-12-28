@@ -139,7 +139,8 @@ pub(super) fn read(world: &World, callback: &str, args: &[Value], now: Instant) 
         "skua.monsterSpawnReady" => Value::Bool(
             !world.playing()
                 || world.monsters().iter().any(|m| {
-                    world.here(&m.cell)
+                    m.alive()
+                        && world.here(&m.cell)
                         && match first {
                             Value::Null => true,
                             Value::String(name) => same_name(name, &m.definition.name),

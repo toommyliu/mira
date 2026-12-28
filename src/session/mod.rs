@@ -141,6 +141,11 @@ impl Session {
                 {
                     let mut game = self.0.game.borrow_mut();
                     game.apply(cmd, body, tokio::time::Instant::now().into_std());
+                    if matches!(cmd, "ct" | "cb" | "mtls")
+                        && (client.is_some() || !game.world.monsters().is_empty())
+                    {
+                        packet.set_monster_deaths(game.world.monster_deaths());
+                    }
                     if cmd == "loginResponse"
                         && let Some(me) = game.world.me()
                         && let Ok(id) = i32::try_from(me.id.0)

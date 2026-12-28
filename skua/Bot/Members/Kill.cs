@@ -23,7 +23,7 @@ internal sealed class Kill(Game game, MiraBot bot, Combat combat) : Farming(game
 
     private void ByName(string name, CombatRun run)
     {
-        run.WaitWhilePlaying(Bot, () => Available.Exists(m => Matches(m, name)), SpawnRetries);
+        run.WaitWhilePlaying(Bot, () => Available.Exists(m => m.Alive && Matches(m, name)), SpawnRetries);
         Attack(MonsterQuery.Name(name), run);
     }
 

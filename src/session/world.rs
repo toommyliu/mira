@@ -267,7 +267,10 @@ fn monster_row(world: &World, m: &MonsterSpawn, now: Instant, target: bool) -> V
         ("hp", number(m.vitals.hp)),
         ("maxHp", number(m.vitals.max_hp)),
         ("level", number(Some(m.level))),
-        ("state", number(m.vitals.state)),
+        (
+            "state",
+            number(m.vitals.dead().then_some(0).or(m.vitals.state)),
+        ),
         ("aggressive", Value::Bool(m.aggressive)),
         ("auras", aura_rows(&m.auras, now)),
         if target {

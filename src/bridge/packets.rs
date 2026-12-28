@@ -6,9 +6,9 @@ use std::{
     time::Duration,
 };
 
-use mira_protocol::diagnostic;
 pub(crate) use mira_protocol::fields as wire;
 pub(crate) use mira_protocol::packet::{Format, Packet};
+use mira_protocol::{MonMapId, diagnostic, packet::combat::CtPacket};
 use serde::Deserialize;
 use tokio::time::{Instant, timeout_at};
 
@@ -79,6 +79,7 @@ struct ResponseData {
     text: OnceCell<String>,
     body: OnceCell<Option<serde_json::Value>>,
     decoded: OnceCell<Option<Rc<dyn Any>>>,
+    monster_deaths: OnceCell<Box<[MonMapId]>>,
     identity: OnceCell<Rc<SessionIdentity>>,
     username_failed: Cell<bool>,
     user_id_failed: Cell<bool>,
@@ -140,6 +141,7 @@ impl Response {
             text: OnceCell::from(text),
             body: OnceCell::new(),
             decoded: OnceCell::new(),
+            monster_deaths: OnceCell::new(),
             identity: OnceCell::new(),
             username_failed: Cell::new(false),
             user_id_failed: Cell::new(false),
@@ -148,6 +150,28 @@ impl Response {
 
     pub(crate) fn set_identity(&self, identity: Rc<SessionIdentity>) {
         self.0.identity.set(identity).unwrap();
+    }
+
+    pub(crate) fn set_monster_deaths(&self, ids: &[MonMapId]) {
+        let mut deaths: Box<[MonMapId]> = ids.into();
+        deaths.sort_unstable();
+        self.0.monster_deaths.set(deaths).unwrap();
+    }
+
+    pub(crate) fn may_report_deaths(&self) -> bool {
+        self.0
+            .monster_deaths
+            .get()
+            .map_or_else(|| self.is::<CtPacket>(), |deaths| !deaths.is_empty())
+    }
+
+    pub(crate) fn monster_deaths(&self) -> &[MonMapId] {
+        // Flash can receive combat packets before we have a room snapshot.
+        self.0.monster_deaths.get_or_init(|| {
+            self.read::<CtPacket>()
+                .map(|fight| fight.deaths().into_boxed_slice())
+                .unwrap_or_default()
+        })
     }
 
     pub(crate) fn username(&self, read: impl FnOnce() -> Option<String>) -> Option<&str> {
@@ -171,6 +195,7 @@ impl Response {
             text: OnceCell::new(),
             body: OnceCell::from(Some(body)),
             decoded: OnceCell::new(),
+            monster_deaths: OnceCell::new(),
             identity: OnceCell::new(),
             username_failed: Cell::new(false),
             user_id_failed: Cell::new(false),

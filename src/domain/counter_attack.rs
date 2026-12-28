@@ -50,6 +50,7 @@ pub(crate) fn wants(event: &Event) -> bool {
         Event::Connection { .. } => true,
         Event::ExtensionResponse { packet } => {
             packet.is::<CtPacket>()
+                || packet.may_report_deaths()
                 || GameEventKind::MonsterRespawn.wants(event)
                 || GameEventKind::MapJoined.wants(event)
         }
@@ -64,6 +65,10 @@ pub(crate) fn signals(event: &Event, me: &impl LocalPlayerIdentity) -> Vec<Signa
             _ => Vec::new(),
         };
     };
+    let deaths = packet
+        .monster_deaths()
+        .iter()
+        .map(|&mon_map_id| Signal::End { mon_map_id });
     let Some(fight) = packet.read::<CtPacket>() else {
         let mut read = Vec::new();
         GameEventKind::MonsterRespawn.read(event, me, &mut read);
@@ -75,6 +80,7 @@ pub(crate) fn signals(event: &Event, me: &impl LocalPlayerIdentity) -> Vec<Signa
                 GameEvent::MapJoined { .. } => Some(Signal::Reset),
                 _ => None,
             })
+            .chain(deaths)
             .collect();
     };
 
@@ -112,12 +118,7 @@ pub(crate) fn signals(event: &Event, me: &impl LocalPlayerIdentity) -> Vec<Signa
             _ => {}
         }
     }
-    signals.extend(
-        fight
-            .deaths()
-            .into_iter()
-            .map(|mon_map_id| Signal::End { mon_map_id }),
-    );
+    signals.extend(deaths);
     signals
 }
 
@@ -560,6 +561,36 @@ mod tests {
                 mon_map_id: MonMapId(3),
                 lasts: Duration::from_millis(11_500),
             }]
+        );
+    }
+
+    #[test]
+    fn a_counter_ends_on_the_hp_update_even_if_a_later_ct_repeats_the_death() {
+        let session = crate::session::Session::default();
+        let events = session.subscribe(wants);
+        for body in [
+            json!({"cmd":"moveToArea","areaId":42,"strMapName":"forest","monBranch":[{"MonMapID":2,"MonID":5,"intHP":10}]}),
+            json!({"cmd":"cb","m":{"2":{"intHP":0}}}),
+            json!({"cmd":"ct","m":{"2":{"intState":0}}}),
+        ] {
+            session.publish_for_test(packet(body));
+        }
+        let rows: Vec<_> = events
+            .try_drain()
+            .unwrap()
+            .events
+            .iter()
+            .map(read)
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                vec![Signal::Reset],
+                vec![Signal::End {
+                    mon_map_id: MonMapId(2)
+                }],
+                vec![]
+            ]
         );
     }
 

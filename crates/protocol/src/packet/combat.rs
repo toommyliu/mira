@@ -115,8 +115,16 @@ impl Packet for CbPacket {
 
 #[derive(Deserialize)]
 pub struct MonsterState {
-    #[serde(rename = "intState", default, deserialize_with = "fields::number")]
-    pub state: Option<f64>,
+    #[serde(rename = "intState", default, deserialize_with = "fields::integer")]
+    pub state: Option<i32>,
+    #[serde(rename = "intHP", default, deserialize_with = "fields::integer")]
+    pub hp: Option<i32>,
+}
+
+impl MonsterState {
+    pub fn may_revive(&self) -> bool {
+        self.state != Some(0) && self.hp.or(self.state).is_some_and(|value| value > 0)
+    }
 }
 
 impl Packet for CtPacket {
@@ -174,21 +182,15 @@ impl Packet for UserMessagePacket {
 }
 
 impl CtPacket {
-    fn dead_monsters(&self) -> impl Iterator<Item = MonMapId> {
-        self.monsters
-            .iter()
-            .filter(|(_, monster)| monster.state == Some(0.0))
-            .filter_map(|(id, _)| id.parse().ok().map(MonMapId))
-    }
-
     pub fn deaths(&self) -> Vec<MonMapId> {
-        let mut deaths: Vec<_> = self.dead_monsters().collect();
+        let mut deaths: Vec<_> = self
+            .monsters
+            .iter()
+            .filter(|(_, monster)| monster.state == Some(0))
+            .filter_map(|(id, _)| id.parse().ok().map(MonMapId))
+            .collect();
         deaths.sort_unstable();
         deaths
-    }
-
-    pub fn killed(&self, id: MonMapId) -> bool {
-        self.dead_monsters().any(|dead| dead == id)
     }
 }
 

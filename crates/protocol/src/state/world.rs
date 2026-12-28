@@ -60,6 +60,7 @@ fn handler(cmd: &str) -> Option<Handler> {
             }
         },
         "mtls" => |world, _, body, _| {
+            world.monster_deaths.clear();
             let (id, patch) = if body.is_array() {
                 (&body[2], &body[3])
             } else {
@@ -70,6 +71,7 @@ fn handler(cmd: &str) -> Option<Handler> {
             }
         },
         "ct" | "cb" => |world, _, body, now| {
+            world.monster_deaths.clear();
             if let Some(monsters) = body["m"].as_object() {
                 for (key, patch) in monsters {
                     if let Ok(id) = key.parse() {
@@ -183,6 +185,7 @@ pub struct World {
     definitions: HashMap<MonsterId, Arc<MonsterDefinition>>,
     monsters: Vec<MonsterSpawn>,
     by_id: HashMap<MonMapId, usize>,
+    monster_deaths: Vec<MonMapId>,
     kill_locks: Vec<(String, i64)>,
     kills: i64,
     aura_seq: u64,
@@ -500,6 +503,11 @@ impl World {
         self.monsters.get(*self.by_id.get(&id)?)
     }
 
+    /// Monsters that went from alive to dead in the latest ct, cb or mtls update.
+    pub fn monster_deaths(&self) -> &[MonMapId] {
+        &self.monster_deaths
+    }
+
     pub fn here(&self, cell: &str) -> bool {
         self.me()
             .is_some_and(|me| me.cell.eq_ignore_ascii_case(cell))
@@ -610,9 +618,11 @@ impl World {
     fn update_monster(&mut self, id: MonMapId, patch: &Value) {
         if let Some(&at) = self.by_id.get(&id) {
             let monster = &mut self.monsters[at];
-            let alive = monster.alive();
+            // A respawn confirms a living state even when maximum HP is unknown.
+            let alive = !monster.vitals.dead() && monster.vitals.may_revive();
             monster.update(patch);
             if alive && monster.vitals.dead() {
+                self.monster_deaths.push(id);
                 self.kills = self.kills.saturating_add(1);
                 if self.target == Some(id) {
                     self.target = None;

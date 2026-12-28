@@ -66,6 +66,9 @@ fn hunt_prefers_the_local_match_and_selects_living_monsters_after_a_jump() {
     assert_eq!(rows[0]["available"], false);
     assert_eq!(rows[1]["available"], false);
     assert_eq!(rows[2]["available"], true);
+    let spawned = |id| read(&world, "skua.monsterSpawnReady", &[Value::Number(id)], true);
+    assert_eq!(spawned(15.0), Some(Value::Bool(false)));
+    assert_eq!(spawned(17.0), Some(Value::Bool(true)));
     assert_eq!(
         read(
             &world,

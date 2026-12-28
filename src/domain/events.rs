@@ -202,9 +202,8 @@ impl GameEventKind {
             return disconnected(event);
         };
         match self {
-            GameEventKind::MonsterDeath | GameEventKind::AuraAdded | GameEventKind::AuraRemoved => {
-                packet.is::<CtPacket>()
-            }
+            GameEventKind::MonsterDeath => packet.may_report_deaths(),
+            GameEventKind::AuraAdded | GameEventKind::AuraRemoved => packet.is::<CtPacket>(),
             GameEventKind::ItemDrop => packet.is::<DropItemPacket>(),
             GameEventKind::Afk | GameEventKind::CellChanged => {
                 packet.is::<PlayerUpdatePacket>()
@@ -249,14 +248,12 @@ impl GameEventKind {
         };
         match self {
             GameEventKind::MonsterDeath => {
-                if let Some(fight) = packet.read::<CtPacket>() {
-                    events.extend(
-                        fight
-                            .deaths()
-                            .into_iter()
-                            .map(|mon_map_id| GameEvent::MonsterDeath { mon_map_id }),
-                    );
-                }
+                events.extend(
+                    packet
+                        .monster_deaths()
+                        .iter()
+                        .map(|&mon_map_id| GameEvent::MonsterDeath { mon_map_id }),
+                );
             }
             GameEventKind::AuraAdded | GameEventKind::AuraRemoved => {
                 let Some(fight) = packet.read::<CtPacket>() else {
@@ -695,15 +692,26 @@ mod tests {
         }));
     }
 
+    fn read_deaths(subscription: bridge::Subscription) -> Vec<GameEvent> {
+        let mut rows = Vec::new();
+        for event in subscription.try_drain().unwrap().events {
+            GameEventKind::MonsterDeath.read(&event, &PLAYER, &mut rows);
+        }
+        rows
+    }
+
     #[test]
-    fn a_fight_update_reports_each_monster_that_died() {
+    fn flash_reports_ct_deaths_even_before_the_room_snapshot_arrives() {
+        let session = crate::session::Session::default();
+        let updates = session.subscribe(|event| GameEventKind::MonsterDeath.wants(event));
         let packet = json!({ "type": "json", "dataObj": { "cmd": "ct", "a": false, "m": {
             "7": { "intState": 0, "intHP": 0 },
             "2": { "intState": "0" },
             "3": { "intState": 2, "intHP": 50 },
         } } });
+        session.publish_for_test(server(packet));
         assert_eq!(
-            read(GameEventKind::MonsterDeath, packet),
+            read_deaths(updates),
             [
                 GameEvent::MonsterDeath {
                     mon_map_id: MonMapId(2)
@@ -713,6 +721,44 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn monster_deaths_belong_to_the_packet_that_ended_each_life() {
+        use crate::{bridge::testing::packet, session::Session};
+
+        let session = Session::default();
+        let subscribe = || session.subscribe(|event| GameEventKind::MonsterDeath.wants(event));
+        let all = subscribe();
+        session.publish_for_test(packet(json!({
+            "cmd":"moveToArea","areaId":42,
+            "monBranch":[
+                {"MonMapID":2,"MonID":5,"intHP":10,"intHPMax":10,"intState":1},
+                {"MonMapID":7,"MonID":5,"intHP":0,"intState":0},
+                {"MonMapID":11,"MonID":5,"intHP":20,"intState":2}
+            ]
+        })));
+        session.publish_for_test(packet(json!({"cmd":"cb","m":{
+            "11":{"intState":0},"2":{"intHP":"0"},"7":{"intHP":0},"99":{"intHP":0}
+        }})));
+        let later = subscribe();
+        for patch in [
+            json!({"cmd":"ct","m":{"2":{"intState":0},"7":{"intState":0},"11":{"intHP":0}}}),
+            json!(["mtls", 42, "2", "intState:0,intHP:0"]),
+            json!(["respawnMon", 42, "2"]),
+            json!({"cmd":"mtls","id":"2","o":{"intHP":0}}),
+            json!({"cmd":"cb","m":{"2":{"intHP":0}}}),
+            json!(["mtls", 42, "2", "intState:1"]),
+            json!(["mtls", 42, "2", "intHP:0"]),
+            json!({"cmd":"ct","m":{"2":{"intState":0}}}),
+        ] {
+            session.publish_for_test(packet(patch));
+        }
+        let death = |id| GameEvent::MonsterDeath {
+            mon_map_id: MonMapId(id),
+        };
+        assert_eq!(read_deaths(all), [death(2), death(11), death(2), death(2)]);
+        assert_eq!(read_deaths(later), [death(2), death(2)]);
     }
 
     #[test]

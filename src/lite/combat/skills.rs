@@ -87,7 +87,8 @@ impl Combat {
     }
 
     fn global_until(&self, world: &World) -> Option<Instant> {
-        self.global.map(|at| at + world.character.scaled(GLOBAL_MS))
+        self.last_skill
+            .map(|at| at + world.character.scaled(GLOBAL_MS))
     }
 
     pub(super) fn global_remaining(&self, world: &World, now: Instant) -> u32 {
@@ -95,17 +96,22 @@ impl Combat {
     }
 
     fn ready_at(&self, world: &World, slot: usize, now: Instant) -> Instant {
-        let gap = if slot == 0 { AUTO_GAP } else { SKILL_GAP };
-        let paced = self.last_action.map(|at| at + gap + self.extra_gap(now));
-        let global = if slot == 0 {
-            None
+        let extra = self.extra_gap(now);
+        let paced = if slot == 0 {
+            // Leave a window for a skill before the next auto restarts its wait.
+            self.last_auto
+                .map(|at| at + SKILL_GAP)
+                .max(self.last_skill)
+                .map(|at| at + AUTO_GAP + extra)
         } else {
-            self.global_until(world)
+            self.last_skill
+                .max(self.last_auto)
+                .map(|at| at + SKILL_GAP + extra)
+                .max(self.global_until(world))
         };
-        [self.clocks[slot].until(&world.character), global, paced]
-            .into_iter()
-            .flatten()
-            .max()
+        self.clocks[slot]
+            .until(&world.character)
+            .max(paced)
             .unwrap_or(now)
     }
 
@@ -299,9 +305,10 @@ impl Combat {
             world.target = Some(*id);
         }
         self.next_action = if action == 250 { 0 } else { action + 1 };
-        self.last_action = Some(now);
-        if slot != 0 {
-            self.global = Some(now);
+        if slot == 0 {
+            self.last_auto = Some(now);
+        } else {
+            self.last_skill = Some(now);
         }
         self.clocks[slot].pending = Some(Pending {
             action,

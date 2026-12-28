@@ -100,6 +100,8 @@ pub(crate) enum DropQuery {
 
 #[derive(Deserialize)]
 struct Monster {
+    #[serde(flatten)]
+    vitals: mira_protocol::model::combat::Vitals,
     #[serde(rename = "strMonName", default)]
     name: String,
     #[serde(rename = "MonID", default, deserialize_with = "integer")]
@@ -225,9 +227,12 @@ impl NameOrId {
         }
         let monsters = read::<Vec<Monster>>(bridge::skua::available_monsters(loader));
         Ok(monsters.is_some_and(|monsters| {
-            monsters.iter().any(|monster| match self {
-                Self::Name(name) => name == "*" || domain::same_name(&monster.name, name),
-                Self::Id(id) => monster.id == *id || monster.map_id == *id,
+            monsters.iter().any(|monster| {
+                !monster.vitals.dead()
+                    && match self {
+                        Self::Name(name) => name == "*" || domain::same_name(&monster.name, name),
+                        Self::Id(id) => monster.id == *id || monster.map_id == *id,
+                    }
             })
         }))
     }
@@ -609,9 +614,11 @@ mod tests {
             Ok(match name {
                 "player.getAvatarState" => Value::Number(2.0),
                 "skua.monsterSpawnReady" => Value::Null,
-                "skua.availableMonsters" => {
-                    Value::String(r#"[{"MonMapID":8,"MonID":"9","strMonName":"Wisp"}]"#.into())
-                }
+                "skua.availableMonsters" => Value::String(
+                    r#"[{"MonMapID":8,"MonID":"9","strMonName":"Wisp"},
+                        {"MonMapID":11,"strMonName":"Rät","intState":2,"intHP":0}]"#
+                        .into(),
+                ),
                 "skua.questRangeReady" => Value::Null,
                 "flash.getGameObject" => {
                     assert_eq!(args, &[Value::String("world.questTree".into())]);
@@ -626,6 +633,10 @@ mod tests {
             })
         });
         for (query, expected) in [
+            (
+                json!({"kind":"monsterSpawn","query":"rät","intervalMs":100}),
+                false,
+            ),
             (
                 json!({"kind":"monsterSpawn","query":"*","intervalMs":100}),
                 true,

@@ -15,7 +15,7 @@ use super::{
     auras, auth,
     counter_attack::CounterAttacks,
     drops::{self, DropItemPacket, GetDropPacket},
-    events::{LoaderIdentity, own_change, updates_players},
+    events::{GameEventKind, LoaderIdentity, own_change, updates_players},
     has_avatar,
     inventory::{self, AddItemsPacket, ItemQuery, TurnInPacket},
     items::{self, Ensured},
@@ -27,9 +27,7 @@ use super::{
         self, MonMapId, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine,
     },
 };
-use crate::bridge::{
-    self, BridgeError, Event, Interruption, Lagged, Loader, Packets, Subscription, Value,
-};
+use crate::bridge::{self, BridgeError, Event, Lagged, Loader, Packets, Subscription, Value};
 
 pub(crate) const TICK: Duration = Duration::from_millis(200);
 pub(crate) const MIN_SKILL_INTERVAL: Duration = Duration::from_millis(50);
@@ -320,7 +318,7 @@ fn monster_returned(event: &Event, matches: &[Monster]) -> bool {
     }
     let returned = |monsters: &HashMap<String, MonsterState>| {
         monsters.iter().any(|(id, monster)| {
-            monster.state.is_some_and(|state| state > 0.0)
+            monster.may_revive()
                 && id
                     .parse()
                     .ok()
@@ -826,7 +824,7 @@ async fn fight(
     interval: Duration,
     priority: &[MonsterQuery],
 ) -> Result<bool, BridgeError> {
-    let fights = Packets::<CtPacket>::subscribe(subscribe);
+    let deaths = subscribe(|event| GameEventKind::MonsterDeath.wants(event));
     let mut calm = loader.moves().calm().await;
     let Some(cell) = bridge::player::get_cell(loader)? else {
         return Ok(false);
@@ -854,14 +852,16 @@ async fn fight(
         pin!(tick);
         loop {
             select! {
+                biased;
                 () = calm.breaks() => return Ok(false),
-                event = fights.next() => match event {
-                    Ok(packet) if packet.killed(id) => return Ok(true),
-                    Ok(_) => {}
-                    Err(Interruption::Lagged) => if !bridge::world::is_monster_available(loader, f64::from(id.0))? {
+                event = deaths.next() => match event {
+                    Ok(Event::ExtensionResponse { packet }) => if packet.monster_deaths().contains(&id) {
                         return Ok(true);
                     },
-                    Err(Interruption::Disconnected) => return Ok(false),
+                    Ok(_) => return Ok(false),
+                    Err(Lagged) => if !bridge::world::is_monster_available(loader, f64::from(id.0))? {
+                        return Ok(true);
+                    },
                 },
                 () = fighter.listen(loader, subscribe) => {}
                 () = &mut tick => break,
@@ -1318,6 +1318,91 @@ mod tests {
         assert_eq!(fight.monsters[2].hp, 5);
         assert_eq!(loader.count("combat.cancelTarget"), 0);
         assert_eq!(loader.count("world.isMonsterAvailable"), 0);
+    }
+
+    fn lite_fight() -> (crate::session::Session, FakeLoader) {
+        let network = crate::net::PlayerNetwork::offline("127.0.0.1:1".parse().unwrap());
+        let session =
+            crate::session::Session::lite(network.open(tokio::runtime::Handle::current()).unwrap());
+        session.publish_for_test(packet(json!(["loginResponse", -1, "true", 7, "Hero"])));
+        session.publish_for_test(packet(json!({
+            "cmd":"moveToArea", "areaId":42, "strMapName":"forest","strMapFileName":"forest.swf",
+            "uoBranch":[{"entID":7,"strUsername":"Hero","strFrame":"Enter","strPad":"Spawn","intHP":100,"intState":1}],
+            "monBranch":[
+                {"MonMapID":2,"MonID":5,"strMonName":"Frogzard","strFrame":"Enter","intHP":10,"intHPMax":10,"intState":1},
+                {"MonMapID":3,"MonID":5,"strFrame":"r2","intHP":20,"intState":2}
+            ]
+        })));
+        session.publish_for_test(packet(
+            json!({"cmd":"initUserData","uid":7,"data":{"CharID":700}}),
+        ));
+        // Only connection readiness is synthetic. Target selection and attacks use Lite.
+        let game = session.clone();
+        let loader = FakeLoader::new(move |callback, args| match callback {
+            "player.getReadiness" => Ok(readiness(true, true, true)),
+            _ => game.call(callback, args.to_vec()),
+        });
+        (session, loader)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lite_hunt_waits_for_hp_to_return_instead_of_visiting_a_dead_match() {
+        let (session, loader) = lite_fight();
+        session.publish_for_test(packet(
+            json!({"cmd":"cb","m":{"2":{"intHP":0},"3":{"intHP":0}}}),
+        ));
+        let query = named("Frogzard");
+        let hunted = hunt(&loader, |wants| session.subscribe(wants), &query, false);
+        pin!(hunted);
+        assert!(timeout(TICK * 5, &mut hunted).await.is_err());
+        assert_eq!(loader.count("player.jump"), 0);
+        assert_eq!(loader.count("world.getMonsters"), 1);
+        session.publish_for_test(packet(json!({"cmd":"ct","m":{"2":{"intHP":10}}})));
+        let prey = timeout(TICK / 2, hunted).await.unwrap().unwrap().unwrap();
+        assert_eq!(prey.mon_map_id, MonMapId(2));
+        assert_eq!(loader.count("world.getMonsters"), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lite_kill_finishes_when_only_hp_reports_the_targets_death() {
+        let (session, loader) = lite_fight();
+        let counters = CounterAttacks::default();
+        let query = named("Frogzard");
+        for (death, delay) in [
+            (json!({"cmd":"cb","m":{"2":{"intHP":0}}}), Duration::ZERO),
+            (json!({"cmd":"ct","m":{"2":{"intHP":"0"}}}), Duration::ZERO),
+            (json!({"cmd":"mtls","id":2,"o":{"intHP":0}}), Duration::ZERO),
+            (json!(["mtls", 42, "2", "intHP:0"]), TICK),
+        ] {
+            let killed = kill(
+                &loader,
+                |wants| session.subscribe(wants),
+                &counters,
+                &query,
+                Fighter::fixed(Profile::generic()),
+                TICK,
+                &[],
+            );
+            pin!(killed);
+            assert!(timeout(TICK / 4, &mut killed).await.is_err());
+            assert!(targeting(&session, MonMapId(2)).unwrap());
+            let calls = loader.total_calls();
+            session.publish_for_test(packet(
+                json!({"cmd":"cb","m":{"2":{"intHP":5},"3":{"intHP":0}}}),
+            ));
+            assert!(timeout(TICK / 4, &mut killed).await.is_err());
+            session.publish_for_test(packet(death.clone()));
+            assert!(!targeting(&session, MonMapId(2)).unwrap());
+            // A queued death still wins if the next attack is already due.
+            advance(delay).await;
+            assert_eq!(
+                timeout(Duration::ZERO, killed).await,
+                Ok(Ok(true)),
+                "{death}"
+            );
+            assert_eq!(loader.total_calls(), calls);
+            session.publish_for_test(respawned(2));
+        }
     }
 
     #[tokio::test(start_paused = true)]

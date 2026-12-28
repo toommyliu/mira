@@ -88,6 +88,27 @@ impl Game {
             ]
         );
     }
+
+    fn start_auto_with_warnings(&mut self) {
+        self.jump();
+        self.call("combat.attackMonster", json!([{"monsterMapId":2}]));
+        self.expect_auto(0);
+        for _ in 0..2 {
+            self.packet(
+                "warning",
+                json!(["warning", -1, "You're casting too soon!"]),
+            );
+        }
+    }
+
+    fn expect_auto(&mut self, action: u8) {
+        assert_eq!(self.tick(), [format!("%xt%zm%gar%1%{action}%aa>m:2%wvz%")]);
+    }
+
+    async fn acknowledge(&mut self, action: u8) {
+        advance(Duration::from_millis(50)).await;
+        self.packet("sars", json!({"actID":action,"iRes":1,"cInf":"p:7"}));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -310,6 +331,51 @@ async fn named_locks_block_only_the_affected_slot_and_backoff_applies_to_auto() 
     );
     advance(Duration::from_millis(1000)).await;
     assert_eq!(game.call("combat.canUseSkill", json!([1])), true);
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_autos_leave_time_to_heal_after_casting_warnings() {
+    let mut game = Game::ready();
+    game.start_auto_with_warnings();
+    for (auto, heal) in [(0, 1), (2, 3)] {
+        game.acknowledge(auto).await;
+        assert_eq!(
+            game.call("combat.getSkillCooldownRemaining", json!([2])),
+            1250.0
+        );
+        advance(Duration::from_millis(1249)).await;
+        assert_eq!(game.call("combat.canUseSkill", json!([2])), false);
+
+        advance(Duration::from_millis(1)).await;
+        assert!(game.tick().is_empty());
+        assert_eq!(game.call("combat.useSkill", json!(["2"])), true);
+        assert_eq!(
+            game.combat.deadline(),
+            Some(now() + Duration::from_millis(900))
+        );
+        assert_eq!(game.tick(), [format!("%xt%zm%gar%1%{heal}%a2>p:7%wvz%")]);
+        game.acknowledge(heal).await;
+        advance(Duration::from_millis(850)).await;
+        game.expect_auto(heal + 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reengaging_keeps_the_auto_backoff_until_it_decays() {
+    let mut game = Game::ready();
+    game.start_auto_with_warnings();
+    for (action, remaining) in [(0, 1550), (1, 1250), (2, 950)] {
+        game.acknowledge(action).await;
+        game.call("combat.cancelAutoAttack", json!([]));
+        assert_eq!(game.combat.deadline(), None);
+        game.call("combat.attackMonster", json!([{"monsterMapId":2}]));
+        assert_eq!(
+            game.combat.deadline(),
+            Some(now() + Duration::from_millis(remaining))
+        );
+        advance(Duration::from_secs(60)).await;
+        game.expect_auto(action + 1);
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -275,7 +275,7 @@ package mira.game {
       var cell:String = world.strFrame;
       var matched:Boolean = false;
       for each (var monster:Object in world.monsters) {
-        if (!hasMonsterData(monster, cell)) {
+        if (!hasMonsterData(monster, cell) || !World.monsterAlive(monster.dataLeaf)) {
           continue;
         }
         var data:Object = monster.objData;

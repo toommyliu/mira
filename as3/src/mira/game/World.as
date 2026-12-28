@@ -204,7 +204,13 @@ public class World
         return false;
       }
 
-      return Boolean(monster.pMC) && monster.dataLeaf.intState > 0;
+      return Boolean(monster.pMC) && monsterAlive(monster.dataLeaf);
+    }
+
+    internal static function monsterAlive(leaf:Object):Boolean
+    {
+      // HP can reach zero before the state update arrives.
+      return leaf && leaf.intState > 0 && (leaf.intHP == null || Number(leaf.intHP) > 0);
     }
 
     [BridgeExport]
@@ -240,6 +246,7 @@ public class World
     {
       var leaf:Object = mon.dataLeaf;
       var data:Object = mon.objData;
+      var alive:Boolean = monsterAlive(leaf);
       return {
         monMapId: Number(leaf.MonMapID),
         monsterId: Number(data.MonID),
@@ -249,8 +256,8 @@ public class World
         hp: Number(leaf.intHP),
         maxHp: Number(leaf.intHPMax),
         level: Number(leaf.iLvl || data.iLvl),
-        state: int(leaf.intState),
-        available: Boolean(mon.pMC) && leaf.intState > 0,
+        state: alive ? int(leaf.intState) : 0,
+        available: Boolean(mon.pMC) && alive,
         aggressive: data.bRed == 1,
         auras: Auras.rows(leaf)
       };
@@ -359,7 +366,7 @@ public class World
       for each (var mon:Object in game.world.monsters)
       {
         var leaf:Object = mon ? mon.dataLeaf : null;
-        if (!leaf || !mon.objData || !mon.pMC || !(leaf.intState > 0)
+        if (!monsterAlive(leaf) || !mon.objData || !mon.pMC
             || (leaf.strFrame !== cell && String(leaf.strFrame || "").toLowerCase() != lowerCell))
         {
           continue;
@@ -439,7 +446,7 @@ public class World
         {
           var rawName:* = mon.objData && mon.objData.strMonName ? mon.objData.strMonName : mon.pMC.pname.ti.text;
           var monsterName:String = String(rawName).replace(/^\s+|\s+$/g, "").toLowerCase();
-          if ((monsterName == name || name == "*") && mon.dataLeaf.intState > 0)
+          if ((monsterName == name || name == "*") && monsterAlive(mon.dataLeaf))
           {
             return mon;
           }

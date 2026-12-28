@@ -308,7 +308,11 @@ public class HuntTests
     [Fact]
     public void Spawn_timeout_leaves_one_attack_attempt_and_rejection_skips_the_death_wait()
     {
-        var room = new Room { Available = "[]", Attack = () => false };
+        var room = new Room
+        {
+            Available = """[{"MonID":8,"MonMapID":15,"strMonName":"Wolf","strFrame":"Den","intHP":0,"intState":1}]""",
+            Attack = () => false
+        };
         room.Bot.Wait.OverrideTimeout = true;
         room.Bot.Wait.MonsterActionTimeout = 2;
         room.Bot.Kill.Monster("Wolf", CancellationToken.None);
