@@ -1,3 +1,4 @@
+import { protocolModel } from "./rust-requests.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -271,7 +272,7 @@ test("event filters follow the Rust event fields, nullability and choice values"
   );
   const required = await mutate("../domain/events", "icon: Option<String>", "icon: String");
   assert.match(required, /duration: "number\?",\s+icon: "string"/);
-  const added = await mutate("../domain/mod", "Dead,\n    Idle,", "Dead, Away, Idle,");
+  const added = await mutate(protocolModel, "Dead,\n    Idle,", "Dead, Away, Idle,");
   assert.match(added, /state: \["dead", "away", "idle", "combat"\]/);
   await assert.rejects(
     mutate("../domain/events", "icon: Option<String>", "icon: Vec<String>"),
@@ -420,7 +421,7 @@ test("reply types follow the value Rust serializes and required nullable record 
   const hp = await mutate("player", "Hp => reply!(i32,", "Hp => reply!(Option<i32>,");
   assert.match(hp, /hp: number \| null;/);
   const item = await mutate(
-    "../domain/inventory",
+    protocolModel,
     "class_rank: Option<i32>,",
     "class_rank: Option<i32>, required_level: Option<i32>,",
   );
@@ -455,17 +456,17 @@ test("handlers cannot silently drop, bypass or erase a reply contract", async ()
 test("unsupported reply serialization and duplicate flattened fields fail generation", async () => {
   for (const [file, before, after, error] of [
     [
-      "../domain/inventory",
+      protocolModel,
       "class_rank: Option<i32>,",
       'class_rank: Option<i32>, #[serde(skip_serializing_if="Option::is_none")] other: Option<i32>,',
       /Unsupported reply serde/,
     ],
     ["../domain/roster", 'rename = "self"', 'rename = "username"', /Duplicate reply field/],
-    ["../domain/players", "x: f64,", "x: Unknown,", /Unresolved Unknown/],
+    [protocolModel, "x: f64,", "x: Unknown,", /Unresolved Unknown/],
     [
-      "../domain/world",
-      "pub(crate) mon_map_id: MonMapId,",
-      '#[serde(serialize_with = "MonMapId::as_text")] pub(crate) mon_map_id: MonMapId,',
+      protocolModel,
+      "pub mon_map_id: MonMapId,",
+      '#[serde(serialize_with = "MonMapId::as_text")] pub mon_map_id: MonMapId,',
       /Unsupported reply serde rule/,
     ],
     ["reply", "serializer.serialize_bool(OK)", "serializer.serialize_bool(!OK)", /success flag/],

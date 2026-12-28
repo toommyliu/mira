@@ -1,0 +1,10 @@
+{"t":"xt","b":{"r":32,"o":{"cmd":"moveToArea","areaId":32,"areaName":"forest-7","strMapFileName":"forest.swf","uoBranch":[{"entID":9,"strUsername":"Walker","strFrame":"Enter","strPad":"Spawn","intHP":800,"intHPMax":900,"intMP":80,"intMPMax":100,"intState":1},{"entID":"10","strUsername":"Ally","strFrame":"Hall","intLevel":"52"}],"mondef":[{"MonID":"47","strMonName":"Frogzard","sRace":"Beast","iLvl":16}],"monmap":[{"MonMapID":5,"MonID":47,"strFrame":"Hall","bRed":1}],"monBranch":[{"MonMapID":"5","MonID":47,"intHP":271,"intState":1}],"objLock":{"Boss":1}}}}
+{"t":"xt","b":{"r":32,"o":{"cmd":"initUserData","uid":"9","data":{"CharID":"192","intLevel":70,"intGold":"1000","intCoins":50,"strClassName":"Warrior","iBagSlots":16,"iUpgDays":-1,"strQuests":"0C","iw0":"2147483648","iBoostXP":300}}}}
+{"t":"xt","b":{"r":32,"o":{"cmd":"sAct","actions":{"active":[{"ref":"aa","nam":"Strike","cd":"2000","mp":-5,"tgt":"h"},{"ref":"a1","nam":"Cleave","cd":2400,"mp":10,"tgt":"h","tgtMax":"3"}]}}}}
+{"t":"xt","b":{"r":32,"o":{"cmd":"stu","sta":{"$tha":0.25,"$cmc":1}}}}
+{"t":"xt","b":{"r":32,"o":{"cmd":"loadInventoryBig","bankCount":2,"items":[{"ItemID":401,"CharItemID":"10001","sName":"Iron Blade","sType":"Sword","sES":"Weapon","iQty":"1","bEquip":"1","bWear":"1","EnhID":33,"EnhLvl":3,"sMeta":"dmgAll:1.2,exp:1.15"},{"ItemID":402,"CharItemID":10002,"sName":"Claw","sType":"Resource","iQty":12,"iStk":99}],"hitems":[{"ItemID":503,"sName":"Manor","sType":"House","sES":"ho","bWear":1}],"factions":[{"FactionID":4,"sName":"Guild","iRep":1000}]}}}
+%xt%uotls%32%Ally%strFrame:Enter,tx:235,ty:371%unknown%
+{"t":"xt","b":{"r":32,"o":{"cmd":"ct","m":{"5":{"intHP":20}},"p":{"Walker":{"intMP":70}},"a":[{"cmd":"aura+","tInf":"m:5,p:9","auras":[{"nam":"Focus","stk":"4","dur":10,"icon":"eye"}]}]}}}
+{"t":"xt","b":{"r":32,"o":{"cmd":"ct","m":{"5":{"intHP":0}},"a":[{"cmd":"aura-","tInf":"p:9","aura":{"nam":"Focus","stk":2}}]}}}
+{"t":"xt","b":{"r":32,"o":{"cmd":"addGoldExp","typ":"m","id":5,"intGold":20,"intExp":300,"FactionID":"4","iRep":"3100"}}}
+%xt%respawnMon%-1%5%trailing%

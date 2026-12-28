@@ -197,16 +197,25 @@ impl Response {
             data: T,
         }
 
-        let decoded =
-            self.0
-                .decoded
-                .get_or_init(|| match serde_json::from_str::<Envelope<T>>(self.text()) {
-                    Ok(envelope) => Some(Rc::new(envelope.data)),
-                    Err(error) => {
-                        tracing::debug!(cmd = T::CMD, %error, "skipped an unreadable packet");
-                        None
-                    }
-                });
+        let decoded = self.0.decoded.get_or_init(|| {
+            let data = match T::FORMAT {
+                Format::Json => serde_json::from_str::<Envelope<T>>(self.text()).map(|p| p.data),
+                Format::Str => {
+                    serde_json::from_str::<Envelope<Fields<T>>>(self.text()).map(|p| p.data.0)
+                }
+            };
+            match data {
+                Ok(data) => Some(Rc::new(data) as Rc<dyn Any>),
+                Err(error) => {
+                    tracing::debug!(
+                        cmd = T::CMD,
+                        column = error.column(),
+                        "skipped an unreadable packet"
+                    );
+                    None
+                }
+            }
+        });
         decoded.as_ref().map(|packet| {
             packet.clone().downcast::<T>().unwrap_or_else(|_| {
                 panic!(
@@ -216,6 +225,30 @@ impl Response {
                 )
             })
         })
+    }
+}
+
+// XT replies are positional. Later server versions can append fields.
+struct Fields<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Fields<T> {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Prefix<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Prefix<T> {
+            type Value = Fields<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("XT fields")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let data = T::deserialize(serde::de::value::SeqAccessDeserializer::new(&mut seq))?;
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Fields(data))
+            }
+        }
+        de.deserialize_seq(Prefix(PhantomData))
     }
 }
 
@@ -333,47 +366,36 @@ impl<T: Packet> Packets<T> {
 pub(crate) mod wire {
     use super::*;
 
-    pub(crate) fn number<'de, D: Deserializer<'de>>(input: D) -> Result<Option<f64>, D::Error> {
-        Ok(match serde_json::Value::deserialize(input)? {
-            serde_json::Value::Number(number) => number.as_f64(),
-            serde_json::Value::String(text) => text.trim().parse().ok(),
-            _ => None,
-        }
-        .filter(|number: &f64| number.is_finite()))
-    }
+    pub(crate) use mira_protocol::flex::{flag, integer, number, text, whole};
 
-    pub(crate) fn integer<'de, D: Deserializer<'de>, T: TryFrom<i64>>(
-        input: D,
-    ) -> Result<Option<T>, D::Error> {
-        Ok(number(input)?.and_then(whole))
-    }
-
-    pub(crate) fn whole<T: TryFrom<i64>>(number: f64) -> Option<T> {
-        if !(i64::MIN as f64..i64::MAX as f64).contains(&number) || number.fract() != 0.0 {
-            return None;
-        }
-        T::try_from(number as i64).ok()
-    }
-
-    pub(crate) fn flag<'de, D: Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
-        Ok(match serde_json::Value::deserialize(input)? {
-            serde_json::Value::Bool(flag) => flag,
-            serde_json::Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
-            serde_json::Value::String(text) => matches!(text.trim(), "1" | "true"),
-            _ => false,
-        })
-    }
-
-    pub(crate) fn keyed<'de, D: Deserializer<'de>, K: Deserialize<'de>, T: Deserialize<'de>>(
+    pub(crate) fn keyed<
+        'de,
+        D: Deserializer<'de>,
+        K: Deserialize<'de> + Default,
+        T: Deserialize<'de>,
+    >(
         input: D,
     ) -> Result<Vec<(K, T)>, D::Error> {
         struct Keyed<K, T>(PhantomData<(K, T)>);
 
-        impl<'de, K: Deserialize<'de>, T: Deserialize<'de>> serde::de::Visitor<'de> for Keyed<K, T> {
+        impl<'de, K: Deserialize<'de> + Default, T: Deserialize<'de>> serde::de::Visitor<'de>
+            for Keyed<K, T>
+        {
             type Value = Vec<(K, T)>;
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("an object")
+                formatter.write_str("an object or array")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = seq.next_element()? {
+                    entries.push((K::default(), entry));
+                }
+                Ok(entries)
             }
 
             fn visit_map<A: serde::de::MapAccess<'de>>(
@@ -388,7 +410,7 @@ pub(crate) mod wire {
             }
         }
 
-        input.deserialize_map(Keyed(PhantomData))
+        input.deserialize_any(Keyed(PhantomData))
     }
 
     pub(crate) fn values<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
@@ -398,17 +420,6 @@ pub(crate) mod wire {
             .into_iter()
             .map(|(_, value)| value)
             .collect())
-    }
-
-    pub(crate) fn text<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-        Ok(match serde_json::Value::deserialize(input)? {
-            serde_json::Value::String(text) => text,
-            _ => String::new(),
-        })
-    }
-
-    pub(crate) fn present<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
-        Ok(Some(text(input)?).filter(|text| !text.is_empty()))
     }
 }
 

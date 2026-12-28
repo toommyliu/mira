@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import { parseBridge, readSources } from "./gen-bridge.ts";
 import { generateSkua } from "./gen-skua.ts";
-import { rust } from "./rust-requests.ts";
+import { protocolModel, rust } from "./rust-requests.ts";
 
 const bridge = parseBridge(await readSources());
 const generated = await generateSkua(rust, bridge);
@@ -52,7 +52,7 @@ test("losing a selected native operation or changing its wire rules fails genera
   );
   const changed = change("player", "x: f64", '#[serde(deserialize_with = "custom")] x: f64');
   await assert.rejects(generateSkua(changed, bridge), /Unsupported serde rule.*WalkTo.x/);
-  const wrapper = change("../domain/arguments", "struct Name(String)", "struct Name(i32)");
+  const wrapper = change(protocolModel, "struct Name(String)", "struct Name(i32)");
   await assert.rejects(
     generateSkua(wrapper, bridge),
     /Unsupported domain::arguments::Name newtype/,

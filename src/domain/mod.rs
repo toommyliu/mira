@@ -31,7 +31,7 @@ pub(crate) mod world;
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{Deserialize, de::IgnoredAny};
 use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::bridge::{
@@ -50,36 +50,7 @@ pub(crate) fn positive_id(text: &str) -> Option<i32> {
     text.trim().parse().ok().filter(|id| *id > 0)
 }
 
-pub(crate) fn same_name(a: &str, b: &str) -> bool {
-    if a.is_ascii() && b.is_ascii() {
-        a.trim().eq_ignore_ascii_case(b.trim())
-    } else {
-        name_key(a) == name_key(b)
-    }
-}
-
-pub(crate) fn name_key(name: &str) -> String {
-    name.trim().to_lowercase()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum State {
-    Dead,
-    Idle,
-    Combat,
-}
-
-impl State {
-    pub(crate) fn from_game(state: i32) -> Option<Self> {
-        match state {
-            0 => Some(State::Dead),
-            1 => Some(State::Idle),
-            2 => Some(State::Combat),
-            _ => None,
-        }
-    }
-}
+pub(crate) use mira_protocol::{State, name_key, same_name};
 
 pub(crate) fn has_avatar(loader: &impl Loader) -> Result<bool, BridgeError> {
     bridge::player::has_avatar(loader)

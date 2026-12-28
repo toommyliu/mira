@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::{
     POLL, Readiness,
     combat::selector,
     enhancements::{self, EnhancementKind, Slot},
-    inventory::{ItemCount, ItemQuery, by_id, item_count, list, ready_item, reply, row},
+    inventory::{ItemQuery, by_id, item_count, list, ready_item, reply, row},
     player,
     rooms::{self, Rooms},
     wait::{self, Waited},
@@ -40,43 +40,7 @@ impl ShopItemQuery {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ShopItem {
-    pub(super) shop_item_id: i32,
-    pub(super) item_id: i32,
-    pub(super) name: String,
-    description: String,
-    pub(super) category: String,
-    pub(super) quantity: i32,
-    max_stack: i32,
-    pub(super) cost: i32,
-    pub(super) coins: bool,
-    pub(super) member: bool,
-    pub(super) level: i32,
-    pub(super) faction: Option<FactionRequirement>,
-    pub(super) requirements: Vec<ItemCount>,
-    #[serde(skip)]
-    enhancement: Option<(Slot, EnhancementKind)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct FactionRequirement {
-    id: i32,
-    pub(super) name: String,
-    pub(super) rep: i32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Shop {
-    pub(super) id: i32,
-    pub(super) name: String,
-    pub(super) merge: bool,
-    pub(super) limited: bool,
-    pub(super) house: bool,
-    pub(crate) items: Vec<ShopItem>,
-}
+pub(crate) use mira_protocol::{FactionRequirement, Shop, ShopItem};
 
 fn item_from(value: Value) -> Option<ShopItem> {
     let mut item = row(value)?;
@@ -120,6 +84,7 @@ fn item_from(value: Value) -> Option<ShopItem> {
         faction,
         requirements,
         enhancement,
+        ..Default::default()
     })
 }
 
@@ -130,6 +95,7 @@ fn shop_from(value: Value) -> Option<Shop> {
         .filter_map(item_from)
         .collect();
     Some(Shop {
+        achievement: None,
         id: shop.positive("id")?,
         name: shop.text("name"),
         merge: shop.flag("merge"),
@@ -428,7 +394,12 @@ pub(crate) async fn enhance_item(
         packet
             .item_ids
             .iter()
-            .any(|id| id.as_f64() == Some(f64::from(item.item_id)))
+            .any(|id| {
+                id.as_f64()
+                    .and_then(wire::whole)
+                    .or_else(|| id.as_str()?.parse().ok())
+                    == Some(item.item_id)
+            })
             .then(|| {
                 EnhancementKind {
                     pattern_id: packet.pattern_id.unwrap_or(0),

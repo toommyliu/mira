@@ -1,12 +1,11 @@
-use std::{cmp::Reverse, collections::BTreeMap, fmt, time::Duration};
+use std::{cmp::Reverse, collections::BTreeMap, time::Duration};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
     POLL, Readiness, State,
     arguments::Name,
-    arrive,
-    auras::{self, Aura},
+    arrive, auras,
     events::{GameEvent, GameEventKind, LoaderIdentity},
     inventory::{row, rows, texts},
     player, poll, same_name, wait_for_action, wait_until_ready,
@@ -21,36 +20,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 const DROPS_TIMEOUT: Duration = Duration::from_secs(5);
 const MOVE_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct MonMapId(pub(crate) i32);
-
-impl fmt::Display for MonMapId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl MonMapId {
-    pub(super) fn from_number(number: f64) -> Option<Self> {
-        wire::whole(number).map(Self)
-    }
-
-    fn deserialize_query<'de, D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        Self::from_number(f64::deserialize(input)?)
-            .ok_or_else(|| serde::de::Error::custom("invalid monster map ID"))
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct MonsterId(pub(crate) i32);
-
-impl fmt::Display for MonsterId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
+pub(crate) use mira_protocol::{Drop, MonMapId, Monster, MonsterId};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
@@ -86,53 +56,6 @@ impl MonsterQuery {
             MonsterQuery::InvalidMonMapId { .. } => false,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Monster {
-    pub(crate) mon_map_id: MonMapId,
-    pub(super) monster_id: MonsterId,
-    pub(super) name: String,
-    pub(super) race: String,
-    pub(crate) cell: String,
-    pub(super) hp: f64,
-    pub(super) max_hp: f64,
-    pub(super) level: f64,
-    pub(super) state: Option<State>,
-    pub(super) auras: Vec<Aura>,
-    #[serde(skip)]
-    pub(super) available: bool,
-    pub(crate) aggressive: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Drop {
-    pub(super) item_id: i32,
-    pub(super) name: String,
-    pub(super) quantity: i32,
-    pub(super) rate: Option<f64>,
-    pub(super) boosted_rate: Option<f64>,
-    pub(super) event_drop: bool,
-    pub(super) quest_gated: bool,
-    pub(super) required_quest_ids: Vec<i64>,
-    #[serde(skip)]
-    pub(super) category: String,
-    #[serde(skip)]
-    pub(super) member: bool,
-    #[serde(skip)]
-    pub(super) coins: bool,
-    #[serde(skip)]
-    pub(super) rarity: Option<i32>,
-    #[serde(skip)]
-    pub(super) max_stack: Option<i32>,
-    #[serde(skip)]
-    pub(super) varies: bool,
-    #[serde(skip)]
-    pub(super) gating_quests: Vec<String>,
-    #[serde(skip)]
-    pub(super) objective_of: Vec<String>,
 }
 
 pub(crate) fn cell_state(loader: &impl Loader) -> String {
@@ -539,7 +462,7 @@ fn find_monster(
 ) -> Result<Option<Monster>, BridgeError> {
     let selector = match query {
         MonsterQuery::Name(name) => super::combat::selector("name", Value::String(name.key())),
-        MonsterQuery::MonMapId { mon_map_id } => mon_map_id.selector(),
+        MonsterQuery::MonMapId { mon_map_id } => super::combat::monster_selector(*mon_map_id),
         MonsterQuery::InvalidMonMapId { .. } => return Ok(None),
     };
     Ok(monster_from(bridge::world::find_monster(

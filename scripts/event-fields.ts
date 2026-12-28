@@ -1,3 +1,4 @@
+import { protocolModel } from "./rust-requests.ts";
 import { RustModule, split, tokens } from "./rust-wire.ts";
 
 export function eventFields(read: (module: string) => string) {
@@ -13,14 +14,15 @@ export function eventFields(read: (module: string) => string) {
       if (!/^[A-Z]\w*$/.test(variant)) throw new Error(`Unsupported ${name}::${variant}`);
       return variant.toLowerCase();
     });
+  const model = new RustModule("mira_protocol", read(protocolModel));
   const types = new Map<string, string | string[]>([
     ["String", "string"],
     ["bool", "boolean"],
     ["i32", "integer"],
     ["f64", "number"],
     ["domain::world::MonMapId", "integer"],
-    ["domain::State", choices(new RustModule("domain", read("../domain/mod")), "State")],
-    ["domain::events::TargetType", choices(events, "TargetType")],
+    ["domain::State", choices(model, "State")],
+    ["mira_protocol::TargetType", choices(model, "TargetType")],
   ]);
   const fields = new Map<string, { entry: string; variants: string[] }>();
   const schema: Record<string, Record<string, string | string[]>> = {};

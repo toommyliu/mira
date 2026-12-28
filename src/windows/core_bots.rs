@@ -64,7 +64,7 @@ impl Wardrobe {
         let names = |slot: &str| {
             let mut names: Vec<SharedString> = items
                 .iter()
-                .filter(|item| item.slot() == slot)
+                .filter(|item| item.slot == slot)
                 .map(|item| SharedString::from(item.name().to_owned()))
                 .collect();
             names.sort_by_key(|name| name.to_lowercase());

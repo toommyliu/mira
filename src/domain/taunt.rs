@@ -5,11 +5,10 @@ use serde::{Deserialize, Serialize};
 use super::{
     State,
     combat::{self, CombatTarget, CtPacket},
-    events::{self, TargetType},
     inventory,
     world::{self, MonMapId, MonsterQuery},
 };
-use crate::bridge::{self, BridgeError, Loader, Packets, packets::wire};
+use crate::bridge::{self, BridgeError, Loader, Packets};
 
 const SCROLL_OF_ENRAGE: i32 = 12_917;
 const SCROLL_SLOT: i32 = 5;
@@ -82,7 +81,7 @@ pub(crate) async fn cast(
     let before = combat::target(loader)?;
     let dispatched = bridge::combat::cast_consumable_on_monster(
         loader,
-        mon_map_id.selector(),
+        combat::monster_selector(mon_map_id),
         SCROLL_OF_ENRAGE,
     )?;
     let landed =
@@ -102,70 +101,6 @@ pub(crate) async fn cast(
         combat::attack_id(loader, previous.mon_map_id)?;
     }
     Ok(landed)
-}
-
-#[derive(Deserialize)]
-pub(super) struct Acknowledged {
-    #[serde(rename = "actionResult", default)]
-    pub(super) result: Option<ActionResult>,
-    #[serde(rename = "actID", default, deserialize_with = "wire::integer")]
-    action: Option<i64>,
-    #[serde(rename = "iRes", default, deserialize_with = "wire::integer")]
-    outcome: Option<i64>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct ActionResult {
-    #[serde(rename = "actID", default, deserialize_with = "wire::integer")]
-    action: Option<i64>,
-    #[serde(rename = "cInf", default, deserialize_with = "wire::text")]
-    pub(super) caster: String,
-    #[serde(rename = "ct", default, deserialize_with = "wire::number")]
-    pub(super) milliseconds: Option<f64>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct Applied {
-    #[serde(rename = "actID", default, deserialize_with = "wire::integer")]
-    action: Option<i64>,
-    #[serde(rename = "cInf", default, deserialize_with = "wire::text")]
-    caster: String,
-    #[serde(rename = "iRes", default, deserialize_with = "wire::integer")]
-    outcome: Option<i64>,
-}
-
-impl CtPacket {
-    fn landed(&self, action: i64, me: i32) -> Option<bool> {
-        let single = self.sara.iter().flatten().find_map(|entry| {
-            let result = entry.result.as_ref()?;
-            let landed = outcome(entry.outcome)?;
-            let id = if landed { result.action } else { entry.action };
-            (id == Some(action) && caster(&result.caster) == Some(me)).then_some(landed)
-        });
-        single.or_else(|| {
-            self.sarsa.iter().flatten().find_map(|entry| {
-                (entry.action == Some(action) && caster(&entry.caster) == Some(me))
-                    .then(|| outcome(entry.outcome))
-                    .flatten()
-            })
-        })
-    }
-}
-
-fn outcome(code: Option<i64>) -> Option<bool> {
-    match code? {
-        1 => Some(true),
-        0 => Some(false),
-        _ => None,
-    }
-}
-
-fn caster(reference: &str) -> Option<i32> {
-    let reference = reference.rsplit('>').next()?;
-    match events::targets(reference).next()? {
-        (TargetType::Player, id) => Some(id),
-        (TargetType::Monster, _) => None,
-    }
 }
 
 #[cfg(test)]
@@ -228,7 +163,7 @@ mod tests {
                     Ok(Value::Null)
                 }
                 "combat.attackMonster" => {
-                    assert_eq!(args, &[MonMapId(3).selector()]);
+                    assert_eq!(args, &[combat::monster_selector(MonMapId(3))]);
                     Ok(Value::Bool(true))
                 }
                 _ => panic!("{callback}"),

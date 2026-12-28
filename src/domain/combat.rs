@@ -9,8 +9,7 @@ use tokio::{
 use super::{
     POLL, State,
     arguments::Wanted,
-    auras::{self, AuraChange},
-    auth,
+    auras, auth,
     counter_attack::CounterAttacks,
     drops::{self, DropItemPacket, GetDropPacket},
     events::{LoaderIdentity, own_change, updates_players},
@@ -20,7 +19,6 @@ use super::{
     player,
     players::{self, RoomPlayer, Vitals},
     rotation::Fighter,
-    taunt::{Acknowledged, Applied},
     wait::{self, Waited},
     world::{
         self, MonMapId, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine,
@@ -193,14 +191,12 @@ fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<
     }
 }
 
-impl MonMapId {
-    pub(super) fn selector(self) -> Value {
-        selector("monsterMapId", Value::Number(f64::from(self.0)))
-    }
+pub(super) fn monster_selector(id: MonMapId) -> Value {
+    selector("monsterMapId", Value::Number(f64::from(id.0)))
 }
 
 pub(super) fn attack_id(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
-    bridge::combat::attack_monster(loader, id.selector())
+    bridge::combat::attack_monster(loader, monster_selector(id))
 }
 
 pub(crate) async fn hunt(
@@ -360,9 +356,10 @@ fn monster_returned(event: &Event, matches: &[Monster]) -> bool {
     if let Some(update) = packet.read::<MonsterStatePacket>() {
         return update.id.is_some_and(matching);
     }
-    let returned = |monsters: &HashMap<String, MonsterState>| {
+    let returned = |monsters: &HashMap<String, Vitals>| {
         monsters.iter().any(|(id, monster)| {
-            monster.state.is_some_and(|state| state > 0.0)
+            monster.may_revive()
+                && monster.combat_state() != Some(State::Dead)
                 && id
                     .parse()
                     .ok()
@@ -506,7 +503,7 @@ pub(crate) async fn use_skill(
         None if targets_countering(loader, counter_attacks)? => return Ok(false),
         None => None,
         Some(query) => match world::available_mon_map_id(loader, query)? {
-            Some(id) if !counter_attacks.countering(id) => Some(id.selector()),
+            Some(id) if !counter_attacks.countering(id) => Some(monster_selector(id)),
             _ => return Ok(false),
         },
     };
@@ -553,82 +550,16 @@ async fn ready(loader: &impl Loader, skill: Skill) -> Result<bool, BridgeError> 
     }
 }
 
-#[derive(Deserialize)]
-pub(crate) struct CtPacket {
-    #[serde(rename = "m", default, deserialize_with = "section")]
-    monsters: HashMap<String, MonsterState>,
-    #[serde(default, deserialize_with = "section")]
-    pub(super) anims: Vec<Option<Animation>>,
-    #[serde(rename = "a", default, deserialize_with = "section")]
-    pub(super) changes: Vec<Option<AuraChange>>,
-    #[serde(rename = "p", default, deserialize_with = "section")]
-    pub(super) players: HashMap<String, Option<Vitals>>,
-    #[serde(default, deserialize_with = "section")]
-    pub(super) sara: Vec<Option<Acknowledged>>,
-    #[serde(default, deserialize_with = "section")]
-    pub(super) sarsa: Vec<Option<Applied>>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct CbPacket {
-    #[serde(rename = "m", default, deserialize_with = "section")]
-    monsters: HashMap<String, MonsterState>,
-    #[serde(rename = "p", default, deserialize_with = "section")]
-    pub(super) players: HashMap<String, Option<Vitals>>,
-}
+pub(crate) use mira_protocol::{CbPacket, CtPacket};
 
 impl Packet for CbPacket {
     const FORMAT: Format = Format::Json;
     const CMD: &'static str = "cb";
 }
 
-#[derive(Deserialize)]
-struct MonsterState {
-    #[serde(rename = "intState", default, deserialize_with = "wire::number")]
-    state: Option<f64>,
-}
-
 impl Packet for CtPacket {
     const FORMAT: Format = Format::Json;
     const CMD: &'static str = "ct";
-}
-
-fn section<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
-    input: D,
-) -> Result<T, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum CombatSection<T> {
-        Valid(T),
-        Invalid(serde::de::IgnoredAny),
-    }
-
-    Ok(match CombatSection::deserialize(input)? {
-        CombatSection::Valid(section) => section,
-        CombatSection::Invalid(_) => T::default(),
-    })
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Animation {
-    #[serde(default, deserialize_with = "message")]
-    pub(crate) msg: String,
-    #[serde(rename = "cInf", default, deserialize_with = "wire::text")]
-    pub(crate) caster: String,
-    #[serde(rename = "tInf", default, deserialize_with = "wire::text")]
-    pub(crate) target: String,
-}
-
-fn message<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-    Ok(match serde_json::Value::deserialize(input)? {
-        serde_json::Value::String(text) => text,
-        serde_json::Value::Array(lines) => lines
-            .iter()
-            .map(|line| line.as_str().unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join(","),
-        _ => String::new(),
-    })
 }
 
 #[derive(Deserialize)]
@@ -640,25 +571,6 @@ pub(crate) struct UserMessagePacket {
 impl Packet for UserMessagePacket {
     const FORMAT: Format = Format::Json;
     const CMD: &'static str = "umsg";
-}
-
-impl CtPacket {
-    fn dead_monsters(&self) -> impl Iterator<Item = MonMapId> {
-        self.monsters
-            .iter()
-            .filter(|(_, monster)| monster.state == Some(0.0))
-            .filter_map(|(id, _)| id.parse().ok().map(MonMapId))
-    }
-
-    pub(crate) fn deaths(&self) -> Vec<MonMapId> {
-        let mut deaths: Vec<_> = self.dead_monsters().collect();
-        deaths.sort_unstable();
-        deaths
-    }
-
-    fn killed(&self, id: MonMapId) -> bool {
-        self.dead_monsters().any(|dead| dead == id)
-    }
 }
 
 pub(crate) async fn kill(
@@ -865,7 +777,7 @@ impl<L: Loader> Tally<'_, L> {
             added
                 .items
                 .iter()
-                .any(|item| self.ours(item.item_id.or(item.key_id), &item.name))
+                .any(|item| self.ours(item.item_id, &item.name))
         });
         let picked_up = packet.read::<GetDropPacket>().is_some_and(|reply| {
             reply.success

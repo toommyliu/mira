@@ -1,9 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    State,
-    auras::AuraEntry,
-    auth,
+    State, auth,
     combat::{CbPacket, CtPacket, UserMessagePacket},
     drops::DropItemPacket,
     inventory::{self, AddItemsPacket, AddedItem, ItemQuery},
@@ -37,12 +35,7 @@ pub(crate) enum GameEventKind {
     QuestCompleted,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum TargetType {
-    Monster,
-    Player,
-}
+pub(crate) use mira_protocol::{TargetType, targets};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(
@@ -446,7 +439,7 @@ impl GameEventKind {
 }
 
 fn added_item(item: &AddedItem, me: &impl LocalPlayerIdentity) -> Option<GameEvent> {
-    let item_id = item.item_id.or(item.key_id).filter(|id| *id > 0)?;
+    let item_id = item.item_id.filter(|id| *id > 0)?;
     let query = ItemQuery::ItemId { item_id };
     let mut name = item.name.clone();
     let mut temp = item.temp.unwrap_or(false);
@@ -479,43 +472,6 @@ fn added_item(item: &AddedItem, me: &impl LocalPlayerIdentity) -> Option<GameEve
         quantity: item.quantity.unwrap_or(1),
         temp,
     })
-}
-
-impl CtPacket {
-    pub(super) fn auras(&self, added: bool) -> impl Iterator<Item = (TargetType, i32, &AuraEntry)> {
-        self.changes
-            .iter()
-            .flatten()
-            .filter(move |change| match change.cmd.as_str() {
-                "aura+" | "aura++" => added,
-                "aura-" | "aura--" => !added,
-                _ => false,
-            })
-            .flat_map(move |change| {
-                targets(&change.targets).flat_map(move |(kind, id)| {
-                    change
-                        .auras
-                        .iter()
-                        .chain(&change.aura)
-                        .filter(move |aura| added || !aura.stack.is_some_and(|stack| stack > 0.0))
-                        .map(move |aura| (kind, id, aura))
-                })
-            })
-    }
-
-    pub(super) fn messages(&self) -> impl Iterator<Item = (&str, Option<MonMapId>)> {
-        self.anims
-            .iter()
-            .flatten()
-            .filter(|anim| !anim.msg.is_empty())
-            .map(|anim| {
-                let mon_map_id = targets(&anim.caster)
-                    .chain(targets(&anim.target))
-                    .find(|(target_type, _)| *target_type == TargetType::Monster)
-                    .map(|(_, id)| MonMapId(id));
-                (anim.msg.as_str(), mon_map_id)
-            })
-    }
 }
 
 pub(crate) fn own_state(event: &Event, me: &impl LocalPlayerIdentity) -> Option<State> {
@@ -571,18 +527,6 @@ fn player_update(packet: &Response) -> Option<PlayerUpdate> {
                 .read::<PlayerUpdateLine>()
                 .map(|packet| PlayerUpdate::from(packet.as_ref()))
         })
-}
-
-pub(crate) fn targets(references: &str) -> impl Iterator<Item = (TargetType, i32)> + '_ {
-    references.split(',').filter_map(|reference| {
-        let (kind, id) = reference.trim().split_once(':')?;
-        let kind = match kind {
-            "m" => TargetType::Monster,
-            "p" => TargetType::Player,
-            _ => return None,
-        };
-        Some((kind, id.parse().ok()?))
-    })
 }
 
 #[cfg(test)]
@@ -780,6 +724,30 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn item_events_accept_lists_and_map_keys_and_xt_ignores_new_fields() {
+        for items in [
+            json!([{"ItemID":"26","sName":"Petal"}]),
+            json!({"26":{"sName":"Petal"}}),
+        ] {
+            let drop = json!({"type":"json","dataObj":{"cmd":"dropItem","items":items}});
+            assert!(matches!(
+                read(GameEventKind::ItemDrop, drop).as_slice(),
+                [GameEvent::ItemDrop { item_id: 26, .. }]
+            ));
+            let added = json!({"type":"json","dataObj":{"cmd":"addItems","items":items}});
+            assert!(matches!(
+                read(GameEventKind::ItemAdded, added).as_slice(),
+                [GameEvent::ItemAdded { item_id: 26, .. }]
+            ));
+        }
+        let line = json!({"type":"str","dataObj":["uotls","-1","player1","afk:true","future",42]});
+        assert!(matches!(
+            read(GameEventKind::Afk, line).as_slice(),
+            [GameEvent::Afk { afk: true, .. }]
+        ));
     }
 
     #[test]

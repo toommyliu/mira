@@ -1,8 +1,7 @@
-use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
+use serde::{Deserialize, Deserializer, de::IgnoredAny};
 
 use super::{
-    State,
-    auras::{self, Aura},
+    State, auras,
     inventory::{row, rows},
 };
 use crate::bridge::{self, BridgeError, Format, Loader, Packet, Value, packets::wire};
@@ -36,8 +35,8 @@ struct Changes {
     state: Option<i32>,
     #[serde(rename = "intHP", default, deserialize_with = "wire::integer")]
     hp: Option<i32>,
-    #[serde(rename = "intMP")]
-    mp: Option<IgnoredAny>,
+    #[serde(rename = "intMP", default, deserialize_with = "wire::integer")]
+    mp: Option<i32>,
     #[serde(rename = "strUsername")]
     everything: Option<IgnoredAny>,
 }
@@ -62,6 +61,7 @@ impl Changes {
                 state: self.state,
                 hp: self.hp,
                 mp: self.mp,
+                ..Vitals::default()
             },
             joined: self.everything.is_some(),
         }
@@ -96,7 +96,7 @@ fn line_changes<'de, D: Deserializer<'de>>(input: D) -> Result<Changes, D::Error
             "strPad" => changes.pad = Some(value.to_owned()),
             "intState" => changes.state = value.parse().ok(),
             "intHP" => changes.hp = value.parse().ok(),
-            "intMP" => changes.mp = Some(IgnoredAny),
+            "intMP" => changes.mp = value.parse().ok(),
             _ => {}
         }
     }
@@ -114,38 +114,7 @@ impl From<&PlayerUpdateLine> for PlayerUpdate {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
-pub(super) struct Vitals {
-    #[serde(rename = "intState", default, deserialize_with = "wire::integer")]
-    state: Option<i32>,
-    #[serde(rename = "intHP", default, deserialize_with = "wire::integer")]
-    hp: Option<i32>,
-    #[serde(rename = "intMP")]
-    mp: Option<IgnoredAny>,
-}
-
-impl Vitals {
-    pub(super) fn state(self) -> Option<State> {
-        self.state.and_then(State::from_game)
-    }
-
-    pub(super) fn combat_state(self) -> Option<State> {
-        if self.hp.is_some_and(|hp| hp <= 0) {
-            Some(State::Dead)
-        } else {
-            self.state()
-        }
-    }
-
-    pub(super) fn may_revive(self) -> bool {
-        self.hp.is_some_and(|hp| hp > 0)
-            || matches!(self.state(), Some(State::Idle | State::Combat))
-    }
-
-    pub(super) fn recovery(self) -> bool {
-        self.hp.is_some() || self.mp.is_some()
-    }
-}
+pub(crate) use mira_protocol::Vitals;
 
 #[derive(Deserialize)]
 pub(crate) struct ExitAreaLine {
@@ -161,30 +130,7 @@ impl Packet for ExitAreaLine {
     const CMD: &'static str = "exitArea";
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub(crate) struct Position {
-    pub(crate) x: f64,
-    pub(crate) y: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RoomPlayer {
-    name: String,
-    username: String,
-    user_id: i32,
-    pub(crate) position: Option<Position>,
-    pub(crate) cell: String,
-    pub(crate) pad: String,
-    hp: f64,
-    max_hp: f64,
-    mp: f64,
-    max_mp: f64,
-    level: f64,
-    state: Option<State>,
-    afk: bool,
-    auras: Vec<Aura>,
-}
+pub(crate) use mira_protocol::{Position, RoomPlayer};
 
 pub(crate) fn player_from(value: Value) -> Option<RoomPlayer> {
     let mut row = row(value)?;

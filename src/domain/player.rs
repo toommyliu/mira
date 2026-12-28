@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{Deserialize, de::IgnoredAny};
 use tokio::time::{Instant, sleep, timeout_at};
 
 use super::{
@@ -31,14 +31,7 @@ const DEFAULT_CELL: &str = "Enter";
 const DEFAULT_PAD: &str = "Spawn";
 const OUTFIT_SLOTS: [&str; 9] = ["Weapon", "ar", "ba", "co", "he", "mi", "pe", "am", "None"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Boost {
-    Gold,
-    Xp,
-    Rep,
-    ClassPoints,
-}
+pub(crate) use mira_protocol::{Boost, Faction};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
@@ -57,15 +50,6 @@ impl FactionQuery {
             Self::FactionId { faction_id } => Value::Number(f64::from(faction_id)),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Faction {
-    faction_id: i32,
-    name: String,
-    rank: i32,
-    rep: i32,
 }
 
 pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, BridgeError> {

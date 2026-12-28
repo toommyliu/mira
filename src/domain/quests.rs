@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::{
     arrive, has_avatar,
-    inventory::{ItemCount, Row, item_count, list, reply, row, rows, texts},
+    inventory::{Row, item_count, list, reply, row, rows, texts},
     wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
@@ -15,64 +15,7 @@ use crate::bridge::{
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const BATCH: usize = 30;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Cadence {
-    None,
-    Daily,
-    Weekly,
-    Monthly,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum RewardKind {
-    Guaranteed,
-    Choice,
-    Roll,
-    Random,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct QuestReward {
-    #[serde(flatten)]
-    pub(super) item: ItemCount,
-    max_stack: i32,
-    pub(super) kind: RewardKind,
-    pub(super) drop_chance: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct History {
-    completed: bool,
-    on_cooldown: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Quest {
-    pub(super) id: i32,
-    pub(super) name: String,
-    pub(super) status: QuestStatus,
-    pub(super) cadence: Cadence,
-    pub(super) once: bool,
-    slot: Option<i32>,
-    value: Option<i32>,
-    pub(super) requirements: Vec<ItemCount>,
-    pub(super) rewards: Vec<QuestReward>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum QuestStatus {
-    Available,
-    InProgress,
-    Done,
-    WaitingForReset,
-    Locked,
-}
+pub(crate) use mira_protocol::{Cadence, History, Quest, QuestReward, QuestStatus, RewardKind};
 
 fn reward_from(value: Value) -> Option<QuestReward> {
     let row = row(value)?;
@@ -123,6 +66,7 @@ fn quest_from(value: Value) -> Option<Quest> {
         value: quest.integer("value"),
         requirements,
         rewards,
+        ..Default::default()
     })
 }
 

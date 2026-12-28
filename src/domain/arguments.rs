@@ -2,43 +2,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::{name_key, same_name};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "String", into = "String")]
-pub(crate) struct Name(String);
-
-impl Name {
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    pub(crate) fn key(&self) -> String {
-        name_key(&self.0)
-    }
-
-    pub(crate) fn matches(&self, name: &str) -> bool {
-        same_name(&self.0, name)
-    }
-}
-
-impl From<&str> for Name {
-    fn from(name: &str) -> Self {
-        Self(name.trim().to_owned())
-    }
-}
-
-impl From<String> for Name {
-    fn from(name: String) -> Self {
-        name.as_str().into()
-    }
-}
-
-impl From<Name> for String {
-    fn from(name: Name) -> Self {
-        name.0
-    }
-}
+pub(crate) use mira_protocol::Name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(from = "i32")]

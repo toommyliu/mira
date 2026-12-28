@@ -146,8 +146,8 @@ const records = new Set([
 
 const aliases = new Map([
   ["domain::combat::CombatTarget", "Sdk.Target"],
-  ["domain::quests::Cadence", "Sdk.QuestCadence"],
-  ["domain::quests::RewardKind", "Sdk.QuestRewardKind"],
+  ["mira_protocol::Cadence", "Sdk.QuestCadence"],
+  ["mira_protocol::RewardKind", "Sdk.QuestRewardKind"],
   ["automation::quests::Registered", "Sdk.RegisteredQuest"],
   ["automation::scripts::Settings", "Sdk.ScriptOptions"],
   ["automation::watchdog::Rule", "Sdk.WatchdogRule"],
@@ -327,7 +327,7 @@ export class Replies {
     if (path === "bool") return { type: "boolean" };
     if (/^(?:[iu](?:8|16|32|64|size)|f32|f64|serde_json::Number)$/.test(path))
       return { type: "number" };
-    if (!/^(?:scripting|domain|army|automation)::/.test(path))
+    if (!/^(?:scripting|domain|army|automation|mira_protocol)::/.test(path))
       throw new Error(`Unsupported reply type ${path} in ${context}`);
     return this.named(path, args);
   }
