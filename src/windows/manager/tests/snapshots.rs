@@ -182,6 +182,14 @@ fn snapshot_the_overview_and_a_setup() {
         hover_at(330.0, 125.0),
         |_, _, _| {},
     );
+    shoot_with(
+        "manager-overview-status-focus",
+        opening(),
+        Scene::MidRun,
+        None,
+        |cx, owner| mira_ui::press_keys(cx, owner, &["tab"; 8]),
+        |manager, window, cx| window.focus(&manager.focus, cx),
+    );
     for (name, setup) in [
         ("manager-setup-menu", "Daily"),
         ("manager-setup-menu-current", "Warlord farm"),
