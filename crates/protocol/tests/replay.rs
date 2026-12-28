@@ -144,7 +144,7 @@ fn shop_bundles_combine_costs_and_only_an_acknowledged_purchase_changes_the_bag(
         json!({"cmd":"loadShop","shopinfo":{"ShopID":"3","sName":"Stall","items":[
             {"ShopItemID":8,"ItemID":200,"iQty":4,"sName":"Tonic","sType":"Item","sES":"None","iStk":30,"iCost":2,
              "turnin":[{"ItemID":"402","sName":"Claw","iQty":2}],"TokID":402,"TokQty":"1"},
-            {"ShopItemID":9,"ItemID":201,"sName":"Stone","sType":"Enhancement","sES":"Weapon","PatternID":2,"iLvl":50,"iCost":200}
+            {"ShopItemID":9,"ItemID":201,"sName":"Stone","sType":"Enhancement","sES":"Weapon","PatternID":2,"ItemProcID":"74","iLvl":50,"iCost":200}
         ]}}),
     );
     let shop = w.shop.as_ref().unwrap();
@@ -155,6 +155,7 @@ fn shop_bundles_combine_costs_and_only_an_acknowledged_purchase_changes_the_bag(
     assert!(w.can_buy(&listing, 15));
     assert!(!w.can_buy(&listing, 17));
     assert!(w.can_enhance(&shop.items[1]));
+    assert_eq!(shop.items[1].enhancement.unwrap().1.proc_id, 74);
     w.inventory.purchase = Some((listing.clone(), 8));
     apply(&mut w, json!({"cmd":"buyItem","bitSuccess":0}));
     assert!(w.inventory.purchase.is_none());
@@ -219,6 +220,19 @@ fn quest_progress_pads_holes_and_acceptance_waits_for_the_server() {
     assert_eq!(w.turn_ins(&q), 1);
     apply(&mut w, json!({"cmd":"ccqr","QuestID":"77","bSuccess":1}));
     assert_eq!(w.quest(77).unwrap().status, QuestStatus::Done);
+    assert_eq!(w.progress.value(204), Some(35));
+    apply(
+        &mut w,
+        json!({"cmd":"getQuests","quests":{"78":{"sField":"iw0","iIndex":1},"79":{"iSlot":204,"iValue":3}}}),
+    );
+    for id in [78, 79] {
+        apply(&mut w, json!({"cmd":"ccqr","QuestID":id,"bSuccess":true}));
+    }
+    let daily = w.quest(78).unwrap();
+    assert_eq!(daily.status, QuestStatus::WaitingForReset);
+    assert!(!w.history(&daily).completed);
+    assert!(w.history(&daily).on_cooldown);
+    assert_eq!(w.progress.value(204), Some(35));
 }
 
 #[test]
@@ -261,6 +275,17 @@ fn either_combat_format_updates_auras_and_a_kill_without_loot_unlocks_a_door_onc
     assert!(!w.room.locked("Boss"));
     apply(&mut w, json!({"cmd":"ct","m":{"5":{"intHP":0}}}));
     assert_eq!(w.room.kills, 1);
+    apply(&mut w, json!({"cmd":"ct","m":{"5":{"intState":2}}}));
+    let m = &w.room.monsters[0];
+    assert_eq!(m.hp, 271.);
+    assert!(m.available);
+    assert_eq!(m.state, Some(State::Combat));
+    apply(
+        &mut w,
+        json!({"cmd":"ct","m":{"5":{"intHP":0,"intState":1}}}),
+    );
+    assert!(!w.room.monsters[0].available);
+    assert_eq!(w.room.kills, 2);
 }
 
 #[test]
@@ -366,4 +391,30 @@ fn item_action_settings_follow_the_reference_through_a_class_change() {
     assert_eq!((w.skills[1].id, w.skills[1].range), (214, 301));
     assert_eq!(w.skills[1].cooldown, 8000);
     assert_eq!(w.skills[1].target, "s");
+}
+
+#[test]
+fn timed_auras_expire_without_a_removal_packet_and_refreshes_replace_the_old_deadline() {
+    let mut w = play();
+    let due = w.aura_deadline().unwrap();
+    apply(
+        &mut w,
+        json!({"cmd":"aura+","tInf":"m:5,p:9,p:10","auras":[{"nam":"Root","dur":15},{"nam":"Mark","t":"p","dur":5}]}),
+    );
+    apply(
+        &mut w,
+        json!({"cmd":"aura=","tInf":"p:9","aura":{"nam":"Focus","stk":3,"dur":20}}),
+    );
+    w.apply(&parse("%xt%server%32%still here%").unwrap(), due)
+        .unwrap();
+    assert_eq!(w.me.auras.len(), 3);
+    w.expire_auras(due + Duration::from_secs(7));
+    assert_eq!(w.me.auras.len(), 2);
+    for auras in [&w.room.monsters[0].auras, &w.player("ally").unwrap().auras] {
+        assert_eq!(auras.len(), 1);
+        assert_eq!(auras[0].name, "Mark");
+    }
+    w.expire_auras(w.aura_deadline().unwrap());
+    assert_eq!(w.me.auras.len(), 1);
+    assert!(w.aura_deadline().is_none());
 }

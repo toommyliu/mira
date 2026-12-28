@@ -207,8 +207,12 @@ impl World {
             }
             "ccqr" if id > 0 && row["bSuccess"].flag() => {
                 self.accepted.remove(&id);
-                self.completed.insert(id);
                 if let Some(quest) = self.quests.iter().find(|q| q.id == id) {
+                    if let Some((slot, goal)) = quest.slot.zip(quest.value)
+                        && self.progress.value(slot).unwrap_or_default() < goal
+                    {
+                        self.progress.update(slot, goal);
+                    }
                     self.progress
                         .set_achievement(&quest.rules.period, quest.rules.index, true);
                 }
@@ -229,16 +233,13 @@ impl World {
 
     pub fn history(&self, quest: &Quest) -> History {
         let rules = &quest.rules;
-        let on_cooldown = self.progress.achievement(&rules.period, rules.index);
         History {
-            completed: on_cooldown
-                || self.completed.contains(&quest.id)
-                || quest
-                    .slot
-                    .and_then(|s| self.progress.value(s))
-                    .zip(quest.value)
-                    .is_some_and(|(v, goal)| v >= goal),
-            on_cooldown,
+            completed: quest
+                .slot
+                .and_then(|s| self.progress.value(s))
+                .zip(quest.value)
+                .is_some_and(|(v, goal)| v >= goal),
+            on_cooldown: self.progress.achievement(&rules.period, rules.index),
         }
     }
 

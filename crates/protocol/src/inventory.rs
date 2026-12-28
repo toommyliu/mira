@@ -446,7 +446,7 @@ impl ShopItem {
                     slot,
                     EnhancementKind {
                         pattern_id: v["PatternID"].n(),
-                        proc_id: v["ProcID"].n(),
+                        proc_id: v["ItemProcID"].n(),
                     },
                 )
             })

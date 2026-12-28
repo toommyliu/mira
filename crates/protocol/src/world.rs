@@ -148,12 +148,13 @@ pub struct World {
     pub hair_shop: Option<i32>,
     pub quests: Vec<Quest>,
     pub accepted: HashSet<i32>,
-    pub completed: HashSet<i32>,
     pub progress: Progress,
     pub skills: Vec<Action>,
     pub haste: f64,
     pub mana_rate: f64,
     pub boosts: [Option<Instant>; 4],
+    // One monotonic wake-up for the earliest script-visible expiry (Unix ms).
+    aura_expiry: Option<(Instant, f64)>,
 }
 
 #[derive(Debug, Default)]
@@ -205,6 +206,7 @@ impl World {
     }
 
     pub fn apply(&mut self, packet: &Packet<'_>, now: Instant) -> Result<Update, Error> {
+        self.expire_auras(now);
         match packet {
             Packet::System(msg) => {
                 if let Some(id) = msg.user {
@@ -250,12 +252,13 @@ impl World {
             }
             "respawnMon" => {
                 for id in first.split(',').filter_map(|s| s.parse().ok()) {
-                    if let Some(m) = self.monster_mut(MonMapId(id)) {
-                        m.hp = m.max_hp.max(1.);
-                        m.state = Some(State::Idle);
-                        m.available = true;
-                        m.auras.clear();
-                    }
+                    self.update_monster(
+                        MonMapId(id),
+                        Vitals {
+                            state: Some(1),
+                            ..Default::default()
+                        },
+                    );
                 }
             }
             "mtls" => {
@@ -299,17 +302,17 @@ impl World {
         match cmd {
             "ct" => {
                 let tick: CtPacket = decode(data)?;
-                self.tick(&tick.monsters, &tick.players, &tick.changes);
+                self.tick(&tick.monsters, &tick.players, &tick.changes, now);
                 return Ok(Update::Combat(tick));
             }
             "cb" => {
                 let tick: CbPacket = decode(data)?;
-                self.tick(&tick.monsters, &tick.players, &tick.changes);
+                self.tick(&tick.monsters, &tick.players, &tick.changes, now);
                 return Ok(Update::Battle(tick));
             }
             "sars" => return Ok(Update::Result(decode(data)?)),
             "aura+" | "aura++" | "aura+p" | "aura=" | "aura-" | "aura--" => {
-                self.aura(&decode(data)?);
+                self.aura(&decode(data)?, now);
                 return Ok(Update::None);
             }
             _ => {}
@@ -603,6 +606,7 @@ impl World {
         monsters: &HashMap<String, Vitals>,
         players: &HashMap<String, Option<Vitals>>,
         changes: &[Option<AuraChange>],
+        now: Instant,
     ) {
         for (id, vitals) in monsters {
             if let Ok(id) = id.parse() {
@@ -617,11 +621,37 @@ impl World {
             }
         }
         for change in changes.iter().flatten() {
-            self.aura(change);
+            self.aura(change, now);
         }
     }
 
-    fn aura(&mut self, change: &AuraChange) {
+    pub fn aura_deadline(&self) -> Option<Instant> {
+        self.aura_expiry.map(|(at, _)| at)
+    }
+
+    pub fn expire_auras(&mut self, now: Instant) {
+        let Some((at, ms)) = self.aura_expiry.filter(|(at, _)| *at <= now) else {
+            return;
+        };
+        let elapsed = ms + (now - at).as_secs_f64() * 1000.;
+        self.aura_expiry = None;
+        let lists = std::iter::once(&mut self.me.auras)
+            .chain(self.room.players.iter_mut().map(|p| &mut p.auras))
+            .chain(self.room.monsters.iter_mut().map(|m| &mut m.auras));
+        for list in lists {
+            list.retain(|a| {
+                if let Some(end) = a.expires_at {
+                    if end <= elapsed {
+                        return false;
+                    }
+                    schedule(&mut self.aura_expiry, now, elapsed, end);
+                }
+                true
+            });
+        }
+    }
+
+    fn aura(&mut self, change: &AuraChange, at: Instant) {
         if !matches!(
             change.cmd.as_str(),
             "aura+" | "aura++" | "aura+p" | "aura=" | "aura-" | "aura--"
@@ -629,6 +659,7 @@ impl World {
             return;
         }
         let now = now_ms();
+        let mut expiry = self.aura_expiry;
         for (kind, id) in targets(&change.targets) {
             let list = match kind {
                 TargetType::Monster => self.monster_mut(MonMapId(id)).map(|m| &mut m.auras),
@@ -647,13 +678,16 @@ impl World {
                 }
                 let existing = list.iter().position(|a| a.is_named(&entry.name));
                 let stack = entry.stack.unwrap_or_default() as i32;
+                let duration = entry.duration.unwrap_or_default();
+                let end = (duration > 0. && entry.timing != "p").then_some(now + duration * 1000.);
                 if change.cmd == "aura=" || change.cmd.starts_with("aura-") {
                     if let Some(i) = existing {
                         if stack > 0 {
                             list[i].stack = stack;
-                            if let Some(duration) = entry.duration.filter(|d| *d > 0.) {
+                            if let Some(end) = end {
                                 list[i].duration = duration;
-                                list[i].expires_at = Some(now + duration * 1000.);
+                                list[i].expires_at = Some(end);
+                                schedule(&mut expiry, at, now, end);
                             }
                         } else if change.cmd != "aura=" {
                             list.remove(i);
@@ -661,7 +695,9 @@ impl World {
                     }
                     continue;
                 }
-                let duration = entry.duration.unwrap_or_default();
+                if let Some(end) = end {
+                    schedule(&mut expiry, at, now, end);
+                }
                 let prior = existing.map(|i| &list[i]);
                 let aura = Aura {
                     name: entry.name.clone(),
@@ -679,8 +715,7 @@ impl World {
                         .cloned(),
                     persistent: entry.persistent,
                     duration,
-                    expires_at: (duration > 0. && entry.timing != "p")
-                        .then_some(now + duration * 1000.),
+                    expires_at: end,
                 };
                 if let Some(i) = existing {
                     list[i] = aura;
@@ -689,6 +724,16 @@ impl World {
                 }
             }
         }
+        self.aura_expiry = expiry;
+    }
+}
+
+fn schedule(next: &mut Option<(Instant, f64)>, at: Instant, now: f64, end: f64) {
+    if next.is_none_or(|(_, first)| end < first)
+        && let Ok(delay) = Duration::try_from_secs_f64((end - now) / 1000.)
+        && let Some(when) = at.checked_add(delay)
+    {
+        *next = Some((when, end));
     }
 }
 
@@ -762,22 +807,21 @@ impl Monster {
         if let Some(max) = v.max_hp {
             self.max_hp = max.into();
         }
-        if let Some(hp) = v.hp {
+        let state = v.combat_state();
+        if state == Some(State::Dead) {
+            self.hp = 0.;
+        } else if let Some(hp) = v.hp {
             self.hp = hp.into();
             self.max_hp = self.max_hp.max(self.hp);
-            if hp > 0 && self.state == Some(State::Dead) {
-                self.state = Some(State::Idle);
-            }
+        } else if self.hp <= 0. && state.is_some() {
+            self.hp = self.max_hp.max(1.);
         }
-        self.state = v.combat_state().or(self.state);
-        if self.state == Some(State::Dead) {
-            self.hp = 0.;
-        }
-        if v.combat_state().is_some_and(|s| s != State::Combat) {
+        if state.is_some_and(|s| s != State::Combat) {
             self.auras.clear();
         }
-        self.available = self.state != Some(State::Dead) && self.hp > 0.;
-        if self.available && self.state.is_none() {
+        self.available = self.hp > 0.;
+        self.state = state.or(self.state);
+        if self.available && matches!(self.state, None | Some(State::Dead)) {
             self.state = Some(State::Idle);
         }
     }
