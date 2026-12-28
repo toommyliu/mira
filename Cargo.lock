@@ -3595,6 +3595,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mira-lite"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "mira-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mira-platform"
 version = "0.1.0"
 dependencies = [
