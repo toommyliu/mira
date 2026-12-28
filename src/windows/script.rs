@@ -141,7 +141,7 @@ impl ScriptHost for PlayerView {
     }
 
     fn login_captured(&self) -> bool {
-        self.login_captured
+        self.captured_login.is_some()
     }
 
     fn asking_inputs(&self, cx: &App) -> bool {
@@ -1343,7 +1343,7 @@ export default function* () {
             tab.signed_in(online_as("main"), cx);
             tab.automation
                 .update_scripts(|scripts| scripts.safe_start_stop = false);
-            tab.login_captured = true;
+            tab.captured_login = tab.settings_account.clone();
             tab.queue_script(hunt, Values::default(), false, cx);
             tab.watchdog_fired(fired(tab, WatchdogAction::Relogin), cx);
         });
@@ -1374,7 +1374,7 @@ export default function* () {
             tab.signed_in(online_as("main"), cx);
             tab.automation
                 .update_scripts(|scripts| scripts.safe_start_stop = false);
-            tab.login_captured = true;
+            tab.captured_login = tab.settings_account.clone();
             tab.queue_script(hunt, Values::default(), false, cx);
             tab.watchdog_fired(fired(tab, WatchdogAction::Relogin), cx);
             tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
@@ -1866,7 +1866,7 @@ export default function* () {
         tab.update(cx, |tab, cx| {
             tab.automation
                 .update_scripts(|s| s.restart_after_reconnect = restart);
-            tab.login_captured = true;
+            tab.captured_login = tab.settings_account.clone();
             tab.queue_script(first.clone(), Values::new(), false, cx);
             tab.queue_script(next.clone(), Values::new(), false, cx);
         });
