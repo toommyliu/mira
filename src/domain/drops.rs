@@ -51,6 +51,9 @@ pub(crate) async fn accept(
     if requested <= 0 {
         return Ok(false);
     }
+    if let Some(receipt) = loader.pickup_receipt(mira_protocol::ItemId(requested.into())) {
+        return Ok(reply(&replies, |_| receipt.result()).await);
+    }
     Ok(reply(&replies, |packet| {
         (packet.item_id == Some(requested)).then_some(packet.success)
     })

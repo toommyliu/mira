@@ -726,10 +726,62 @@ fn a_late_pickup_after_a_retry_cannot_unlock_the_next_offer() {
     state.apply("getDrop", &success);
     state.apply("dropItem", &offer);
     send_pickup(&mut state, ItemId(18), retry);
+    let receipt = state.pickup_receipt(ItemId(18)).unwrap();
     state.apply("getDrop", &failure);
+    assert_eq!(receipt.result(), None);
     assert!(!state.reject_drop(ItemId(18), retry));
     state.apply("getDrop", &success);
+    assert_eq!(receipt.result(), Some(true));
     assert_eq!(state.held_quantity(18), 6);
+}
+
+#[test]
+fn a_lost_pickup_does_not_delay_declines_on_later_offers() {
+    let mut state = loaded();
+    let now = Instant::now();
+    let id = ItemId(18);
+    state.apply(
+        "dropItem",
+        &json!({"items":{"18":{"sName":"Hood","iQty":1}}}),
+    );
+    send_pickup(&mut state, id, now);
+    send_pickup(&mut state, id, now + std::time::Duration::from_secs(55));
+    let later = now + std::time::Duration::from_secs(61);
+    send_pickup(&mut state, id, later);
+    let receipt = state.pickup_receipt(id).unwrap();
+    state.apply("getDrop", &json!({"ItemID":18,"bSuccess":0}));
+    assert_eq!(receipt.result(), None);
+    state.apply("getDrop", &json!({"ItemID":18,"bSuccess":0}));
+    assert_eq!(receipt.result(), Some(false));
+    assert!(state.reject_drop(id, later));
+}
+
+#[test]
+fn picking_up_new_drops_does_not_renew_a_lost_attempt() {
+    let mut state = loaded();
+    let start = Instant::now();
+    let id = ItemId(18);
+    let drop = json!({"items":{"18":{"sName":"Hood","iQty":1}}});
+    state.apply("dropItem", &drop);
+    send_pickup(&mut state, id, start);
+    for seconds in [6, 25, 50] {
+        send_pickup(
+            &mut state,
+            id,
+            start + std::time::Duration::from_secs(seconds),
+        );
+        state.apply(
+            "getDrop",
+            &json!({"ItemID":18,"CharItemID":123,"bSuccess":1}),
+        );
+        state.apply("dropItem", &drop);
+    }
+    let now = start + std::time::Duration::from_secs(75);
+    send_pickup(&mut state, id, now);
+    let receipt = state.pickup_receipt(id).unwrap();
+    state.apply("getDrop", &json!({"ItemID":18,"bSuccess":0}));
+    assert_eq!(receipt.result(), Some(false));
+    assert!(state.reject_drop(id, now));
 }
 
 #[test]

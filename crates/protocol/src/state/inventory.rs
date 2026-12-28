@@ -12,7 +12,7 @@ use std::{
 
 use serde_json::Value;
 
-use super::OrderedItem;
+use super::{OrderedItem, REPLY_RETENTION, Receipt};
 use crate::{
     CharItemId, EquipmentSlot, ItemId, diagnostic::RowErrors, flex,
     packet::inventory::REPLY_TIMEOUT,
@@ -87,15 +87,16 @@ const MAX_PICKUPS: usize = 64;
 
 #[derive(Debug)]
 struct Pickup {
-    deadline: Instant,
+    sent: Instant,
+    attempts: Vec<Instant>,
+    receipt: Receipt,
     // A success closes the offer, but a retry can still have a reply due.
     quantity: Option<i64>,
-    outstanding: usize,
 }
 
 impl Pickup {
     fn pending(&self, now: Instant) -> bool {
-        self.quantity.is_some() && self.deadline > now
+        self.quantity.is_some() && now.saturating_duration_since(self.sent) < REPLY_TIMEOUT
     }
 }
 
@@ -831,23 +832,38 @@ impl Inventory {
                 .pickups
                 .iter()
                 .filter(|(_, pickup)| !pickup.pending(now))
-                .min_by_key(|(_, pickup)| pickup.deadline);
+                .min_by_key(|(_, pickup)| pickup.sent);
             let Some((&old, _)) = oldest else {
                 return Ok(false);
             };
             evict = Some(old);
         }
-        let pickup = Pickup {
-            deadline: now + REPLY_TIMEOUT,
-            quantity: Some(offer.qty),
-            outstanding: previous.map_or(1, |p| p.outstanding.saturating_add(1)),
-        };
+        let quantity = offer.qty;
         send()?;
         if let Some(old) = evict {
             self.pickups.remove(&old);
         }
-        self.pickups.insert(id, pickup);
+        let pickup = self.pickups.entry(id).or_insert_with(|| Pickup {
+            sent: now,
+            attempts: Vec::new(),
+            receipt: Receipt::default(),
+            quantity: None,
+        });
+        pickup
+            .attempts
+            .retain(|sent| now.saturating_duration_since(*sent) < REPLY_RETENTION);
+        // Callers who joined an earlier attempt can still be waiting for this offer.
+        if pickup.receipt.result().is_some() {
+            pickup.receipt = Receipt::default();
+        }
+        pickup.sent = now;
+        pickup.attempts.push(now);
+        pickup.quantity = Some(quantity);
         Ok(true)
+    }
+
+    pub fn pickup_receipt(&self, id: ItemId) -> Option<Receipt> {
+        self.pickups.get(&id).map(|p| p.receipt.clone())
     }
 
     fn pick(&mut self, body: &Value) {
@@ -858,9 +874,12 @@ impl Inventory {
             if success {
                 requested = pickup.quantity.take();
             }
-            // A failure can belong to an earlier attempt that timed out.
-            pickup.outstanding -= 1;
-            if pickup.outstanding == 0 {
+            // Keep the oldest deadline. Repeated successes must not extend a lost request.
+            pickup.attempts.pop();
+            if success || pickup.attempts.is_empty() {
+                let _ = pickup.receipt.0.set(success);
+            }
+            if pickup.attempts.is_empty() {
                 self.pickups.remove(&id);
             }
         }
