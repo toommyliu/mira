@@ -425,9 +425,14 @@ impl Loader for Session {
         self.0.client()?.borrow().bank_error()
     }
 
-    fn purchase_receipt(&self) -> Option<mira_protocol::state::quests::PurchaseReceipt> {
+    fn purchase_receipt(&self) -> Option<mira_protocol::state::Receipt> {
         self.0.client()?;
         Some(self.0.game.borrow_mut().quests.watch_purchase())
+    }
+
+    fn pickup_receipt(&self, item: mira_protocol::ItemId) -> Option<mira_protocol::state::Receipt> {
+        self.0.client()?;
+        self.0.game.borrow().inventory.pickup_receipt(item)
     }
 
     fn servers(&self) -> Option<Vec<mira_protocol::model::auth::Server>> {

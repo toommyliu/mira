@@ -44,7 +44,7 @@ pub(crate) fn switching_server(
 }
 
 impl Server {
-    async fn reply(&self, endpoint: &str, status: &str, response: Value) {
+    async fn post(&self, endpoint: &str) -> TcpStream {
         let mut stream = BufReader::new(self.0.accept().await.unwrap().0);
         let mut headers = String::new();
         while !headers.ends_with("\r\n\r\n") {
@@ -66,12 +66,17 @@ impl Server {
             assert!(headers.contains("ccid: 4242") && headers.contains("token: grant"));
             assert_eq!(form, "layout=%7B%22cat%22%3A%22all%22%7D");
         }
+        stream.into_inner()
+    }
+
+    async fn reply(&self, endpoint: &str, status: &str, response: Value) {
+        let mut stream = self.post(endpoint).await;
         let body = response.to_string();
         let reply = format!(
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
-        stream.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        stream.write_all(reply.as_bytes()).await.unwrap();
     }
 
     async fn map(&self) {
@@ -239,16 +244,22 @@ async fn lite_bank_withdraw_batch_continues_after_a_failed_fetch() {
         &entry,
         r#"import { Bank } from "mira";
 export default function* () {
-  console.log(JSON.stringify(yield* Bank.withdrawBatch(["Gem", "Ore"])));
+  console.log(JSON.stringify(yield* Bank.withdrawBatch(["Gem", "Quartz", "Ore"])));
 }"#,
     )
     .unwrap();
     let check = with_lite(
-        async |runtime| assert_eq!(run_script(runtime, &entry).await, ["[false,true]"]),
+        async |runtime| assert_eq!(run_script(runtime, &entry).await, ["[false,false,true]"]),
         async |server, socket| {
             server
                 .reply("char/bank", "503 Service Unavailable", Value::Null)
                 .await;
+            server
+                .post("char/bank")
+                .await
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 80\r\nConnection: close\r\n\r\n[")
+                .await
+                .unwrap();
             let rows = json!([
                 {"ItemID":50,"CharItemID":57,"sName":"Gem","iQty":1,"bBank":1},
                 {"ItemID":51,"CharItemID":56,"sName":"Ore","iQty":1,"bBank":1}

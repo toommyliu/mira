@@ -18,14 +18,7 @@ async fn response(
     limit: usize,
     unavailable: fn(String) -> BridgeError,
 ) -> Result<Vec<u8>, BridgeError> {
-    let failed = |error: reqwest::Error| {
-        let message = "Couldn’t reach the game service.".into();
-        if error.is_connect() || error.is_timeout() {
-            unavailable(message)
-        } else {
-            BridgeError::Native(message)
-        }
-    };
+    let failed = |_| unavailable("Couldn’t reach the game service.".into());
     let mut reply = request.send().await.map_err(failed)?;
     if !reply.status().is_success() {
         let status = reply.status().as_u16();
