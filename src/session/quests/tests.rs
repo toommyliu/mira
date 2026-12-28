@@ -696,6 +696,26 @@ fn skua_refuses_unconfirmed_mismatched_or_ineligible_purchases() {
 }
 
 #[test]
+fn buying_rechecks_the_shops_required_item_after_a_turn_in() {
+    let mut game = ready();
+    packet(
+        &mut game,
+        json!({"cmd":"loadShop","shopinfo":{"ShopID":7,"reqItems":101,"items":[
+            {"ItemID":900,"ShopItemID":71,"iCost":0,"iStk":10}
+        ]}}),
+    );
+    let order = json!([{"shopItemId":71},1]);
+    let eligible = |game: &GameState| query(game, "shops.canBuyItem", order.clone(), true);
+    assert_eq!(eligible(&game), Some(Value::Bool(true)));
+    packet(&mut game, json!({"cmd":"turnIn","sItems":"101:5"}));
+    assert_eq!(eligible(&game), Some(Value::Bool(false)));
+    assert_eq!(
+        execute(&mut game, "shops.buy", order, None),
+        Value::Bool(false)
+    );
+}
+
+#[test]
 fn skua_requires_an_unambiguous_listing_and_current_access_to_the_shop() {
     let mut game = ready();
     let ore = json!({"ItemID":900,"ShopItemID":71,"iCost":0,"iStk":10});

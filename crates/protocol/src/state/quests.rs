@@ -318,10 +318,15 @@ impl Quests {
     pub fn turn_ins_held(&self, quest: &QuestDefinition, inventory: &Inventory) -> Option<i64> {
         let mut most = 250;
         for need in &quest.requirements {
-            let Some(item) = inventory.held(need.id()) else {
+            let Some(item) = inventory.tree_item(need.id()) else {
                 return Some(0);
             };
-            if item.qty < i64::from(need.quantity) || item.flag("bEquip") {
+            // Avatar.isItemEquipped checks the first match even when invTree holds a later stack.
+            if item.qty < i64::from(need.quantity)
+                || inventory
+                    .held(need.id())
+                    .is_some_and(|held| held.flag("bEquip"))
+            {
                 return Some(0);
             }
             most = most.min(item.qty / i64::from(need.quantity));

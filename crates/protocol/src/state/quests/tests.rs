@@ -168,6 +168,30 @@ fn progress_uses_self_base36_slots_and_independent_reset_bits() {
 }
 
 #[test]
+fn turn_in_limits_use_the_inventory_tree_but_equipment_and_removal_use_the_first_stack() {
+    let mut state = session();
+    packet(
+        &mut state,
+        json!({"cmd":"loadInventoryBig","items":[
+            {"ItemID":4,"CharItemID":11,"iQty":1,"bEquip":1,"sES":"Weapon"},
+            {"ItemID":4,"CharItemID":12,"iQty":5}
+        ]}),
+    );
+    packet(
+        &mut state,
+        json!({"cmd":"getQuests","quests":{"1":{"turnin":[{"ItemID":4,"iQty":2}]}}}),
+    );
+    assert_eq!(most(&state, 1), 0);
+    packet(&mut state, json!({"cmd":"unequipItem","uid":7,"ItemID":4}));
+    assert_eq!(most(&state, 1), 2);
+    assert_eq!(state.inventory.held_quantity(4), 1);
+    packet(&mut state, json!({"cmd":"turnIn","sItems":"4:2"}));
+    assert_eq!(state.inventory.held_quantity(4), 5);
+    packet(&mut state, json!({"cmd":"turnIn","sItems":"4:2"}));
+    assert_eq!(most(&state, 1), 1);
+}
+
+#[test]
 fn turn_ins_recheck_inventory_and_exclude_only_the_players_equipped_items() {
     let mut state = session();
     packet(
