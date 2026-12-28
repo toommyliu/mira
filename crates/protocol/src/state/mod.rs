@@ -11,7 +11,7 @@ use inventory::Inventory;
 use quests::Quests;
 use world::World;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct OrderedItem {
     id: ItemId,
     listing: Option<Value>,
