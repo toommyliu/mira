@@ -223,6 +223,9 @@ pub(crate) async fn buy(
     if !bridge::shops::buy(loader, selector, Some(quantity))? {
         return Ok(false);
     }
+    if let Some(receipt) = loader.purchase_receipt() {
+        return Ok(reply(&replies, |_| receipt.result()).await);
+    }
     Ok(reply(&replies, |packet| {
         packet
             .item_id
@@ -610,6 +613,80 @@ mod tests {
             Ok(false)
         );
         assert_eq!(loader.count("shops.buy"), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn late_replies_settle_only_a_matching_purchase() {
+        use mira_protocol::state::{GameState, quests::PurchaseReceipt};
+        use tokio::time::Instant;
+
+        struct Lite(FakeLoader, RefCell<GameState>);
+        impl Loader for Lite {
+            fn call(&self, name: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
+                let result = self.0.call(name, args)?;
+                if name == "shops.buy" {
+                    self.1.borrow_mut().sent(
+                        "%xt%zm%buyItem%42%11482%2114%9740%1%",
+                        Instant::now().into_std(),
+                    );
+                }
+                Ok(result)
+            }
+            fn moves(&self) -> &bridge::Moves {
+                self.0.moves()
+            }
+            fn boost_uses(&self) -> &bridge::BoostUses {
+                self.0.boost_uses()
+            }
+            fn purchase_receipt(&self) -> Option<PurchaseReceipt> {
+                Some(self.1.borrow_mut().quests.watch_purchase())
+            }
+        }
+
+        let (fake, events, _) = game(Some(2114), vec![]);
+        let loader = Lite(fake, RefCell::default());
+        loader
+            .1
+            .borrow_mut()
+            .sent("%xt%zm%buyItem%42%9%2114%1%1%", Instant::now().into_std());
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let purchase = by_shop_item(9740);
+        let start = Instant::now();
+        let (result, ()) = tokio::join!(
+            buy(&loader, |wants| events.subscribe(wants), &purchase, 1),
+            async {
+                for reply in [
+                    json!({"cmd":"buyItem","bitSuccess":1,"CharItemID":50,"iQty":1}),
+                    json!({"cmd":"buyItem","bitSuccess":0,"ItemID":11482}),
+                ] {
+                    tokio::time::sleep(POLL).await;
+                    loader
+                        .1
+                        .borrow_mut()
+                        .apply("buyItem", &reply, Instant::now().into_std());
+                    events.publish(&packet(reply));
+                }
+            }
+        );
+        assert_eq!(result, Ok(false));
+        assert_eq!(start.elapsed(), POLL * 2);
+
+        // A missing reply must not make all later identical purchases time out.
+        let buy_once = || buy(&loader, |wants| events.subscribe(wants), &purchase, 1);
+        assert_eq!(buy_once().await, Ok(false));
+        let start = Instant::now();
+        let (result, ()) = tokio::join!(buy_once(), async {
+            tokio::time::sleep(POLL).await;
+            let reply =
+                json!({"cmd":"buyItem","bitSuccess":1,"ItemID":11482,"CharItemID":51,"iQty":1});
+            loader
+                .1
+                .borrow_mut()
+                .apply("buyItem", &reply, Instant::now().into_std());
+            events.publish(&packet(reply));
+        });
+        assert_eq!(result, Ok(true));
+        assert_eq!(start.elapsed(), POLL);
     }
 
     #[tokio::test(start_paused = true)]

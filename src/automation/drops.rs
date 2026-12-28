@@ -113,7 +113,7 @@ impl DropRegistryState {
             || quest_items.iter().any(|item| same_name(item, name))
     }
 
-    fn needs_check(&self, packet: &DropItemPacket, cache: &QuestDrops) -> bool {
+    fn needs_check(&self, packet: &DropItemPacket, cache: &DropCache) -> bool {
         self.config.enabled
             && (!cache.loaded
                 || !self.held.is_empty()
@@ -150,12 +150,13 @@ enum DropCheck {
 }
 
 #[derive(Default)]
-struct QuestDrops {
+struct DropCache {
     names: Vec<String>,
     loaded: bool,
+    failed_pickup: Option<i32>,
 }
 
-impl QuestDrops {
+impl DropCache {
     fn show(&mut self, names: Vec<String>, loaded: bool, report: &impl Fn(&[String])) {
         self.loaded = loaded;
         if self.names != names {
@@ -262,7 +263,7 @@ pub(crate) fn run(
         }
     };
     let task = async move {
-        let mut cache = QuestDrops::default();
+        let mut cache = DropCache::default();
         loop {
             state.borrow_and_update();
             if quest_state.borrow_and_update().has_changed() {
@@ -368,8 +369,11 @@ async fn settle(
     live_quests: &watch::Receiver<quests::QuestRegistryState>,
     release: &impl Fn(&[i32]),
     report: &impl Fn(&[String]),
-    cache: &mut QuestDrops,
+    cache: &mut DropCache,
 ) -> Result<DropCheck, BridgeError> {
+    let failed_pickup = cache.failed_pickup.take();
+    let rules_changed =
+        || live.has_changed().unwrap_or(true) || live_quests.has_changed().unwrap_or(true);
     let state = live.borrow().clone();
     let config = state.config;
     let applies_rules = {
@@ -431,7 +435,7 @@ async fn settle(
         } else {
             continue;
         };
-        if live.has_changed().unwrap_or(true) || live_quests.has_changed().unwrap_or(true) {
+        if rules_changed() {
             return Ok(DropCheck::Done);
         }
         let query = ItemQuery::ItemId {
@@ -439,6 +443,10 @@ async fn settle(
         };
         let done = match action {
             DropAction::Accept => {
+                if failed_pickup == Some(item.item_id()) {
+                    result = DropCheck::RetryOnDrop;
+                    continue;
+                }
                 let (mut changes, mut quest_changes) = (live.clone(), live_quests.clone());
                 let awaiting_reply = Cell::new(false);
                 let subscribe = |wants| {
@@ -446,17 +454,24 @@ async fn settle(
                     (listener.subscribe)(wants)
                 };
                 let mut pickup = pin!(drops::accept(loader, subscribe, &query));
-                loop {
+                let accepted = loop {
                     let changed = tokio::select! {
                         biased;
                         changed = changes.changed() => changed,
                         changed = quest_changes.changed() => changed,
                         done = &mut pickup => break done?,
                     };
-                    if changed.is_err() || !awaiting_reply.get() || !live.borrow().config.enabled {
+                    if changed.is_err() || !awaiting_reply.get() {
                         return Ok(DropCheck::Done);
                     }
+                    // Pause the rule listeners without abandoning the receipt or resetting its deadline.
+                    listener.refresh();
+                };
+                if !accepted && rules_changed() {
+                    // Recheck other offers on the rule edit. Retry this one on the next drop.
+                    cache.failed_pickup = Some(item.item_id());
                 }
+                accepted
             }
             DropAction::Reject => drops::reject(loader, &query)?,
         };
@@ -925,7 +940,71 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
-    async fn a_late_failure_after_cancellation_retries_on_the_next_drop() {
+    async fn resuming_before_a_pickup_reply_waits_for_it_then_checks_current_offers() {
+        for success in [true, false] {
+            let (list, events, rules, _quests) = start(vec![GEM]);
+            list.borrow_mut().delay_pickup = true;
+            register(&rules, "Gem");
+            register(&rules, "Cape");
+            settle().await;
+            assert_eq!(events.loader.count("drops.accept"), 1);
+
+            rules.send_modify(|state| state.config.enabled = false);
+            settle().await;
+            list.borrow_mut().waiting.push(CAPE);
+            drop_item(&events, &CAPE);
+            rules.send_modify(|state| state.config.enabled = true);
+            settle().await;
+            assert_eq!(events.loader.count("drops.accept"), 1);
+            assert_eq!(events.loader.count("drops.getItems"), 1);
+
+            if success {
+                list.borrow_mut().waiting.retain(|drop| drop.id != GEM.id);
+            }
+            list.borrow_mut().delay_pickup = false;
+            events.reply(&GEM, success);
+            settle().await;
+            assert_eq!(list.borrow().accepted, ["Cape"]);
+
+            if success {
+                list.borrow_mut().waiting.push(GEM);
+                drop_item(&events, &GEM);
+            } else {
+                drop_item(&events, &ARMOR);
+            }
+            settle().await;
+            assert_eq!(list.borrow().accepted, ["Cape", "Gem"]);
+        }
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn pausing_keeps_only_the_receipt_until_the_original_deadline_or_disconnect() {
+        for disconnect in [false, true] {
+            let (list, events, rules, _quests) = start(vec![GEM]);
+            list.borrow_mut().delay_pickup = true;
+            register(&rules, "Gem");
+            sleep(REPLY_TIMEOUT / 2).await;
+            assert_eq!(events.loader.count("drops.accept"), 1);
+            let before = events.loader.total_calls();
+
+            rules.send_modify(|state| state.config.enabled = false);
+            settle().await;
+            assert_eq!(events.source.subscribers(), 1);
+            if disconnect {
+                events.publish(&Event::Connection {
+                    status: "OnConnectionLost".into(),
+                });
+            } else {
+                sleep(REPLY_TIMEOUT / 2).await;
+            }
+            settle().await;
+            assert_eq!(events.source.subscribers(), 0);
+            assert_eq!(events.loader.total_calls(), before);
+        }
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_late_failure_after_timeout_retries_on_the_next_drop() {
         let (list, events, rules, _quests) = start(vec![GEM]);
         list.borrow_mut().delay_pickup = true;
         register(&rules, "Gem");
@@ -933,7 +1012,7 @@ mod tests {
         assert_eq!(events.loader.count("drops.accept"), 1);
         list.borrow_mut().waiting.clear();
         rules.send_modify(|state| state.config.enabled = false);
-        settle().await;
+        sleep(REPLY_TIMEOUT).await;
         assert_eq!(events.source.subscribers(), 0);
         rules.send_modify(|state| state.config.enabled = true);
         settle().await;

@@ -378,6 +378,15 @@ impl ConnectionController {
                                         desired_server.as_deref(),
                                         &working,
                                     );
+                                    // The requested server connected while this sign-in was queued.
+                                    // Let the normal join watcher handle its loading dialog.
+                                    if signing_in && opened && !progress.get().active() && self.connected()
+                                        && bridge::auth::is_logged_in(&loader).unwrap_or(false)
+                                    {
+                                        aborted_target = None;
+                                        action = Action::Observe;
+                                        continue 'outer;
+                                    }
                                     if !self.connected() {
                                         dialog = None;
                                     }

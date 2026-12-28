@@ -1,10 +1,7 @@
 use std::time::Duration;
 
 use serde::Serialize;
-use tokio::{
-    sync::watch,
-    time::{Instant, sleep},
-};
+use tokio::{sync::watch, time::sleep};
 
 use crate::{
     bridge::{BridgeError, Event, Loader, Subscription},
@@ -106,39 +103,26 @@ pub(crate) async fn take(
     Ok(taken)
 }
 
-#[derive(Default)]
-struct Renewals {
-    warned: Vec<ItemQuery>,
-    pending: Vec<(player::Boost, Instant)>,
-    connections: Option<Subscription>,
-}
-
 pub(crate) async fn run(
     loader: impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     mut state: watch::Receiver<BoostRegistryState>,
 ) {
-    let mut renewals = Renewals::default();
+    let mut warned = Vec::new();
     loop {
-        renewals
-            .pending
-            .retain(|(_, at)| at.elapsed() < CHECK_EVERY);
         let current = state.borrow_and_update().clone();
         let active = current.config.enabled && !current.items.is_empty();
         if active
             && let Err(error) =
-                settle(&loader, &subscribe, &state, &current.items, &mut renewals).await
+                settle(&loader, &subscribe, &state, &current.items, &mut warned).await
         {
             tracing::debug!(%error, "registered boosts skipped a check");
-        }
-        if renewals.pending.is_empty() {
-            renewals.connections = None;
         }
         tokio::select! {
             changed = state.changed() => if changed.is_err() {
                 return;
             },
-            () = sleep(CHECK_EVERY), if active || !renewals.pending.is_empty() => {}
+            () = sleep(CHECK_EVERY), if active => {}
         }
     }
 }
@@ -148,17 +132,12 @@ async fn settle(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     state: &watch::Receiver<BoostRegistryState>,
     items: &[ItemQuery],
-    renewals: &mut Renewals,
+    warned: &mut Vec<ItemQuery>,
 ) -> Result<(), BridgeError> {
     let mut check_readiness = true;
     let mut checked = Vec::new();
     for query in items {
         if check_readiness {
-            if let Some(connections) = &renewals.connections
-                && connections.try_drain().is_some()
-            {
-                renewals.pending.clear();
-            }
             if state.has_changed().unwrap_or(true) || !domain::ready(loader)? {
                 return Ok(());
             }
@@ -168,24 +147,18 @@ async fn settle(
             continue;
         };
         let Some(kind) = item.boost() else {
-            if !renewals.warned.iter().any(|known| known.same(query)) {
+            if !warned.iter().any(|known| known.same(query)) {
                 tracing::warn!(?query, "a registered boost isn't a boost item");
-                renewals.warned.push(query.clone());
+                warned.push(query.clone());
             }
             continue;
         };
-        if checked.contains(&kind) || renewals.pending.iter().any(|(used, _)| *used == kind) {
+        if checked.contains(&kind) || loader.boost_uses().pending(kind) {
             continue;
         }
         checked.push(kind);
         if !player::has_boost(loader, kind)? {
-            renewals.connections.get_or_insert_with(|| {
-                subscribe(|event| matches!(event, Event::Connection { .. }))
-            });
-            // turnIn confirms consumption. Activation can arrive in a later packet.
-            if inventory::use_ready_item(loader, subscribe, &item).await? {
-                renewals.pending.push((kind, Instant::now()));
-            }
+            inventory::use_ready_item(loader, subscribe, &item).await?;
             check_readiness = true;
         }
     }
@@ -194,8 +167,12 @@ async fn settle(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
+    use futures::FutureExt as _;
     use mira_protocol::packet::inventory::REPLY_TIMEOUT;
     use serde_json::json;
     use tokio::task::LocalSet;
@@ -203,7 +180,7 @@ mod tests {
     use super::*;
     use crate::{
         automation::{register_items, settings::Automation},
-        bridge::{Events, Value},
+        bridge::{BoostUses, Events, Moves, Value},
         domain::testing::{FakeLoader, packet, readiness, selects, value},
         ids::RunId,
         net::PlayerNetwork,
@@ -309,6 +286,82 @@ mod tests {
         });
     }
 
+    struct Tab {
+        game: Session,
+        used: RefCell<Vec<i32>>,
+        next_send: Cell<Result<bool, BridgeError>>,
+    }
+
+    impl Loader for Tab {
+        fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
+            match callback {
+                "player.getReadiness" => Ok(readiness(true, true, true)),
+                "inventory.use" => {
+                    let id = (1..=4)
+                        .find(|id| selects(&args[0], f64::from(*id), ""))
+                        .unwrap();
+                    self.used.borrow_mut().push(id);
+                    self.next_send.replace(Ok(true)).map(Value::Bool)
+                }
+                _ => self.game.call(callback, args),
+            }
+        }
+
+        fn moves(&self) -> &Moves {
+            self.game.moves()
+        }
+
+        fn boost_uses(&self) -> &BoostUses {
+            self.game.boost_uses()
+        }
+    }
+
+    impl Tab {
+        fn new() -> Rc<Self> {
+            let network = PlayerNetwork::offline("127.0.0.1:1".parse().unwrap());
+            let tab = Rc::new(Self {
+                game: Session::lite(network.open(tokio::runtime::Handle::current()).unwrap()),
+                used: RefCell::default(),
+                next_send: Cell::new(Ok(true)),
+            });
+            tab.load_inventory();
+            tab
+        }
+
+        fn load_inventory(&self) {
+            self.game.publish_for_test(packet(json!({"cmd": "loadInventoryBig", "items": [
+                {"ItemID": 1, "sName": "Short XP", "sType": "ServerUse", "sLink": "xpboost::20", "iQty": 1},
+                {"ItemID": 2, "sName": "Long XP", "sType": "ServerUse", "sLink": "xpboost::60", "iQty": 2},
+                {"ItemID": 3, "sName": "Gold", "sType": "ServerUse", "sLink": "gboost::60", "iQty": 2},
+                {"ItemID": 4, "sName": "Tonic", "sType": "ServerUse", "sLink": "tonic", "iQty": 2}
+            ]})));
+        }
+
+        fn renew(self: &Rc<Self>, settings: &Automation) -> tokio::task::JoinHandle<()> {
+            let events = self.game.clone();
+            tokio::task::spawn_local(run(
+                self.clone(),
+                move |wants| events.subscribe(wants),
+                settings.watch_boosts(),
+            ))
+        }
+
+        async fn use_item(&self, item_id: i32) -> Result<bool, BridgeError> {
+            inventory::use_item(
+                self,
+                |wants| self.game.subscribe(wants),
+                &ItemQuery::ItemId { item_id },
+            )
+            .await
+        }
+
+        fn turn_in(&self, item_id: i32) {
+            self.game.publish_for_test(packet(
+                json!({"cmd": "turnIn", "sItems": format!("{item_id}:1")}),
+            ));
+        }
+    }
+
     #[tokio::test(flavor = "local", start_paused = true)]
     async fn an_inactive_boost_is_renewed_with_the_first_registered_item_of_its_kind() {
         let (avatar, state) = start(&["gold"]);
@@ -335,50 +388,119 @@ mod tests {
 
     #[tokio::test(flavor = "local", start_paused = true)]
     async fn ending_a_run_during_renewal_spends_only_one_boost_before_activation() {
-        let network = PlayerNetwork::offline("127.0.0.1:1".parse().unwrap());
-        let session = Session::lite(network.open(tokio::runtime::Handle::current()).unwrap());
-        session.publish_for_test(packet(json!({"cmd": "loadInventoryBig", "items": [
-            {"ItemID": 1, "sName": "XP", "sType": "ServerUse", "sLink": "xpboost::20", "iQty": 2},
-            {"ItemID": 2, "sName": "Gold", "sType": "ServerUse", "sLink": "gboost::20", "iQty": 1}
-        ]})));
-        let game = session.clone();
-        let loader = Rc::new(FakeLoader::new(move |callback, args| match callback {
-            "player.getReadiness" => Ok(readiness(true, true, true)),
-            "inventory.use" => {
-                assert!(selects(&args[0], 1.0, "XP"));
-                Ok(Value::Bool(true))
-            }
-            _ => game.call(callback, args.to_vec()),
-        }));
+        let tab = Tab::new();
         let settings = Automation::default();
         let run_id = RunId(1);
-        settings.update_boosts(|state| state.items.push(ItemQuery::Name("XP".into())));
+        settings.update_boosts(|state| state.items.push(ItemQuery::Name("Long XP".into())));
         settings.edit_boosts(Some(run_id), |state| {
             state.items.push(ItemQuery::Name("Gold".into()))
         });
-        let events = session.clone();
-        let task = tokio::task::spawn_local(run(
-            loader.clone(),
-            move |wants| events.subscribe(wants),
-            settings.watch_boosts(),
-        ));
+        let task = tab.renew(&settings);
         sleep(Duration::from_millis(10)).await;
-        assert_eq!(loader.count("inventory.use"), 1);
+        assert_eq!(*tab.used.borrow(), [2]);
+        assert_eq!(tab.use_item(1).await, Ok(false));
         settings.end_run(run_id);
-        session.publish_for_test(packet(json!({"cmd": "turnIn", "sItems": "1:1"})));
+        tab.turn_in(2);
         sleep(Duration::from_millis(10)).await;
-        assert_eq!(loader.count("inventory.use"), 1);
+        assert_eq!(*tab.used.borrow(), [2]);
         assert_eq!(
-            inventory::quantity(&session, &ItemQuery::ItemId { item_id: 1 }),
+            inventory::quantity(&tab.game, &ItemQuery::ItemId { item_id: 2 }),
             Ok(1)
         );
-        session.publish_for_test(packet(
+        tab.game.publish_for_test(packet(
             json!({"cmd": "xpboost", "op": "+", "iSecsLeft": 1200}),
         ));
         sleep(CHECK_EVERY * 2).await;
         drop(settings);
         task.await.unwrap();
-        assert_eq!(loader.count("inventory.use"), 1);
+        assert_eq!(*tab.used.borrow(), [2]);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn restoring_renewal_after_scripted_consumption_waits_for_activation() {
+        let tab = Tab::new();
+        let settings = Automation::default();
+        let run_id = RunId(1);
+        settings.update_boosts(|state| {
+            state.items = vec![
+                ItemQuery::Name("Short XP".into()),
+                ItemQuery::Name("Long XP".into()),
+            ];
+        });
+        settings.edit_boosts(Some(run_id), |state| state.config.enabled = false);
+        let task = tab.renew(&settings);
+        let (used, ()) = tokio::join!(
+            biased;
+            tab.use_item(1),
+            async {
+                sleep(REPLY_TIMEOUT - Duration::from_millis(100)).await;
+                assert_eq!(*tab.used.borrow(), [1]);
+                tab.turn_in(1);
+            }
+        );
+        assert_eq!(used, Ok(true));
+        sleep(Duration::from_millis(200)).await;
+        settings.end_run(run_id);
+        sleep(Duration::from_millis(10)).await;
+        assert_eq!(*tab.used.borrow(), [1]);
+        assert_eq!(
+            inventory::quantity(&tab.game, &ItemQuery::ItemId { item_id: 2 }),
+            Ok(2)
+        );
+        tab.game.publish_for_test(packet(
+            json!({"cmd": "xpboost", "op": "+", "iSecsLeft": 1200}),
+        ));
+        sleep(CHECK_EVERY * 2).await;
+        drop(settings);
+        task.await.unwrap();
+        assert_eq!(*tab.used.borrow(), [1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_script_keeps_its_sent_boost_pending_only_on_that_tab() {
+        let tab = Tab::new();
+        let other = Tab::new();
+        assert!(tab.use_item(1).now_or_never().is_none());
+        assert_eq!(tab.use_item(2).await, Ok(false));
+        assert!(other.use_item(1).now_or_never().is_none());
+        assert_eq!(*other.used.borrow(), [1]);
+        assert_eq!(*tab.used.borrow(), [1]);
+
+        // The script stopped waiting before the turn-in arrived.
+        sleep(REPLY_TIMEOUT + Duration::from_millis(100)).await;
+        tab.turn_in(1);
+        other.turn_in(2);
+        sleep(Duration::from_millis(200)).await;
+        assert_eq!(tab.use_item(2).await, Ok(false));
+        assert!(other.use_item(2).now_or_never().is_none());
+        assert_eq!(*other.used.borrow(), [1, 2]);
+        assert!(tab.use_item(3).now_or_never().is_none());
+        assert_eq!(*tab.used.borrow(), [1, 3]);
+        sleep(CHECK_EVERY).await;
+        assert!(tab.use_item(2).now_or_never().is_none());
+        assert_eq!(*tab.used.borrow(), [1, 3, 2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rejected_and_failed_boost_sends_can_retry_immediately() {
+        let tab = Tab::new();
+        tab.next_send.set(Ok(false));
+        assert_eq!(tab.use_item(1).await, Ok(false));
+        tab.next_send.set(Err(BridgeError::Stopped));
+        assert_eq!(tab.use_item(2).await, Err(BridgeError::Stopped));
+        let (used, ()) = tokio::join!(biased; tab.use_item(1), async { tab.turn_in(1) });
+        assert_eq!(used, Ok(true));
+        assert_eq!(*tab.used.borrow(), [1, 2, 1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn non_boost_server_items_can_be_used_back_to_back() {
+        let tab = Tab::new();
+        for _ in 0..2 {
+            let (used, ()) = tokio::join!(biased; tab.use_item(4), async { tab.turn_in(4) });
+            assert_eq!(used, Ok(true));
+        }
+        assert_eq!(*tab.used.borrow(), [4, 4]);
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
@@ -401,14 +523,24 @@ mod tests {
 
     #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_new_session_can_renew_the_same_kind_immediately() {
-        let (avatar, state) = start(&[]);
-        register(&state, &["Short XP Boost"]);
+        let tab = Tab::new();
+        let settings = Automation::default();
+        settings.update_boosts(|state| state.items.push(ItemQuery::Name("Short XP".into())));
+        let task = tab.renew(&settings);
         sleep(Duration::from_millis(10)).await;
-        avatar.borrow_mut().active.clear();
-        avatar.borrow().events.publish(&connection("OnConnection"));
-        register(&state, &["Long XP Boost"]);
+        tab.turn_in(1);
         sleep(Duration::from_millis(10)).await;
-        assert_eq!(avatar.borrow().used, ["Short XP Boost", "Short XP Boost"]);
+        tab.game.publish_for_test(connection("OnConnection"));
+        tab.load_inventory();
+        settings.update_boosts(|state| state.items.push(ItemQuery::Name("Long XP".into())));
+        sleep(Duration::from_millis(10)).await;
+        assert_eq!(*tab.used.borrow(), [1, 1]);
+        tab.game.publish_for_test(connection("OnConnectionLost"));
+        drop(settings);
+        task.await.unwrap();
+        tab.load_inventory();
+        assert!(tab.use_item(2).now_or_never().is_none());
+        assert_eq!(*tab.used.borrow(), [1, 1, 2]);
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
