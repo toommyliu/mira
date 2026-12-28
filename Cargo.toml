@@ -8,7 +8,7 @@ repository = "https://github.com/toommyliu/mira"
 
 [workspace]
 exclude = ["crates/gpui"]
-members = ["crates/platform", "crates/ui", "crates/gpui-apple", "crates/quickjs"]
+members = ["crates/platform", "crates/ui", "crates/gpui-apple", "crates/quickjs", "crates/protocol"]
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"
