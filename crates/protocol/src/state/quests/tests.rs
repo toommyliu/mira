@@ -799,24 +799,29 @@ fn an_identical_retry_does_not_renew_or_erase_a_previous_ambiguity() {
 }
 
 #[test]
-fn a_late_single_purchase_cannot_complete_a_larger_retry() {
-    let mut game = shop_with_two_listings();
-    let now = Instant::now();
-    game.sent("%xt%zm%buyItem%42%22%30%3%", now);
-    drop(game.quests.watch_purchase());
-    game.sent("%xt%zm%buyItem%42%22%30%3%2%", now + REPLY_TIMEOUT);
-    let pair = game.quests.watch_purchase();
-    packet(
-        &mut game,
-        json!({"cmd":"buyItem","bitSuccess":1,"ItemID":22,"CharItemID":50,"iQty":1}),
-    );
-    assert_eq!(pair.result(), None);
-    assert_eq!(game.world.character.gold, Some(490));
-    packet(
-        &mut game,
-        json!({"cmd":"buyItem","bitSuccess":0,"ItemID":22}),
-    );
-    assert_eq!(pair.result(), Some(false));
+fn a_partial_fill_cannot_complete_a_retry_for_a_different_amount() {
+    let single = "%xt%zm%buyItem%42%22%30%3%";
+    let pair = "%xt%zm%buyItem%42%22%30%3%2%";
+    for (first, next) in [(single, pair), (pair, single)] {
+        let mut game = shop_with_two_listings();
+        let now = Instant::now();
+        game.sent(first, now);
+        drop(game.quests.watch_purchase());
+        game.sent(next, now + REPLY_TIMEOUT);
+        let retry = game.quests.watch_purchase();
+        packet(
+            &mut game,
+            json!({"cmd":"buyItem","bitSuccess":1,"ItemID":22,"CharItemID":50,"iQty":1}),
+        );
+        assert_eq!(retry.result(), None);
+        assert_eq!(game.inventory.held_quantity(22), 1);
+        assert_eq!(game.world.character.gold, Some(490));
+        packet(
+            &mut game,
+            json!({"cmd":"buyItem","bitSuccess":0,"ItemID":22}),
+        );
+        assert_eq!(retry.result(), Some(false));
+    }
 }
 
 #[test]
