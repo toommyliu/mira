@@ -812,13 +812,13 @@ fn target_row(
         .child(
             h_flex()
                 .gap(theme.space(2.0))
-                .child(Checkbox::indicator(state, theme))
+                .font_weight(FontWeight::MEDIUM)
+                .child(Checkbox::indicator(state, theme).align_with_text())
                 .child(
                     div()
                         .flex_1()
                         .min_w(relative(0.4))
                         .truncate()
-                        .font_weight(FontWeight::MEDIUM)
                         .child(member.name),
                 )
                 .children(member.note.map(|note| {
@@ -827,6 +827,7 @@ fn target_row(
                         .min_w_0()
                         .truncate()
                         .text_caption(theme.typography)
+                        .font_weight(FontWeight::NORMAL)
                         .text_color(if note.change {
                             theme.popover_foreground
                         } else {

@@ -7,7 +7,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
-    PointerCursor as _, Theme,
+    PointerCursor as _, StyledExt as _, Theme,
     components::Empty,
     h_flex, nav,
     primitives::{
@@ -545,7 +545,13 @@ impl Manager {
         };
         let (selector, box_selector) = (username.clone(), username.clone());
         let ticked = id.clone();
-        let pick = div()
+        let column = || {
+            v_flex()
+                .py(theme.space(1.0))
+                .when(centered, |column| column.justify_center())
+                .pointer_cursor(theme)
+        };
+        let pick = column()
             .id(SharedString::from(format!("pick-{username}")))
             .debug_selector(move || format!("pick-{box_selector}"))
             .role(Role::CheckBox)
@@ -556,26 +562,21 @@ impl Manager {
                 Toggled::False
             })
             .when(!picking, |pick| pick.group(PICK))
-            .flex()
             .flex_none()
             .pl(bleed)
             .pr(box_gap)
-            .map(|pick| {
-                if centered {
-                    pick.items_center()
-                } else {
-                    pick.pt(theme.space(1.0) + (ROW_LINE - theme.layout.check) / 2.0)
-                }
-            })
-            .pointer_cursor(theme)
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 this.pick(ticked.clone(), event.modifiers().shift, cx);
             }))
-            .child(Checkbox::indicator(state, theme).when(!checked, |mark| {
-                mark.group_hover(PICK, |mark| mark.border_color(theme.muted_foreground))
-            }));
-        let about = div()
+            .child(
+                Checkbox::indicator(state, theme)
+                    .when(!checked, |mark| {
+                        mark.group_hover(PICK, |mark| mark.border_color(theme.muted_foreground))
+                    })
+                    .align_with_text(),
+            );
+        let about = column()
             .id(SharedString::from(format!("account-{username}")))
             .role(Role::Button)
             .aria_label(name.clone())
@@ -583,9 +584,6 @@ impl Manager {
             .flex_1()
             .min_w_0()
             .pr(bleed)
-            .py(theme.space(1.0))
-            .when(centered, |about| about.flex().flex_col().justify_center())
-            .pointer_cursor(theme)
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 let modifiers = event.modifiers();
@@ -606,8 +604,6 @@ impl Manager {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .line_height(ROW_LINE)
                             .text_color(ink.name)
                             .child(name),
                     )
@@ -630,6 +626,8 @@ impl Manager {
             .mx(-bleed)
             .my(theme.space(1.0))
             .min_h(ROW_HEIGHT)
+            .font_weight(FontWeight::MEDIUM)
+            .line_height(ROW_LINE)
             .rounded(theme.radius.small)
             .hover(|line| line.bg(theme.ghost_hover()))
             .child(pick)

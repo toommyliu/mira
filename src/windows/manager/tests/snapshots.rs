@@ -151,6 +151,13 @@ fn snapshot_restarting_scripts() {
 #[test]
 fn snapshot_the_overview_and_a_setup() {
     shoot(
+        "manager-fresh",
+        opening(),
+        Scene::NotStarted,
+        None,
+        |_, _, cx| supply(HashMap::new(), cx),
+    );
+    shoot(
         "manager-overview",
         opening(),
         Scene::MidRun,
