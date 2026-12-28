@@ -1799,7 +1799,8 @@ export default function* () {
                     let previous = tab.session.finished();
                     assert!(!tab.session.closing());
                     assert_ne!(tab.session.is_lite(), lite);
-                    tab.switch_mode(&id, lite, Some(login), window, cx).unwrap();
+                    tab.switch_mode(&id, lite, Some(login), tab.switch_script(), window, cx)
+                        .unwrap();
                     previous
                 })
             })
@@ -1888,6 +1889,7 @@ export default function* () {
                         credentials: login,
                         server: "Twilly".into(),
                     }),
+                    tab.switch_script(),
                     window,
                     cx,
                 )

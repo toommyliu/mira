@@ -662,6 +662,22 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         })
     }
 
+    fn can_reconnect(
+        &self,
+        view: &Entity<Self::Player>,
+        account: &AccountId,
+        cx: &Context<Self>,
+    ) -> bool {
+        if Self::held_elsewhere(account, cx) {
+            return false;
+        }
+        match self.session_of(account, cx) {
+            Some(index) => self.sessions()[index].view == *view,
+            // A manual login can have a captured password without a saved account.
+            None => self.waiting(account).is_none() && PendingRuns::landing(account, cx).is_none(),
+        }
+    }
+
     fn link(&mut self, view: &Entity<Self::Player>, username: &str, cx: &mut Context<Self>) {
         let id = AccountId::of(username);
         if view.read(cx).closing()

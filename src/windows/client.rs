@@ -271,7 +271,9 @@ fn row_menu(
             tools.push(MenuItem::separator());
             tools.push(MenuItem::action(
                 label,
-                on_client(client, move |client, _, cx| client.request_switch(view, cx)),
+                on_client(client, move |client, window, cx| {
+                    client.request_switch(view, window, cx)
+                }),
             ));
         }
         tools.push(MenuItem::separator());
@@ -831,7 +833,9 @@ impl Client {
                 cx.subscribe_in(&view, window, |this, view, request, window, cx| {
                     if let Some(index) = this.sessions.iter().position(|s| &s.view == view) {
                         match request {
-                            TabRequest::SwitchMode => this.request_switch(view.entity_id(), cx),
+                            TabRequest::SwitchMode => {
+                                this.request_switch(view.entity_id(), window, cx)
+                            }
                             TabRequest::Select => this.select(index, window, cx),
                             TabRequest::ShowSingle => this.show_single(index, window, cx),
                             TabRequest::Close => this.close_session(index, window, cx),
@@ -1079,7 +1083,28 @@ impl Client {
         }
     }
 
-    fn request_switch(&mut self, view: EntityId, cx: &mut Context<Self>) {
+    fn switch_account(
+        &self,
+        tab: &GameTab<PlayerView>,
+        expected: Option<&AccountId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AccountId> {
+        let account = tab.view.read(cx).switch_character(cx);
+        let message = match account {
+            Some(id) if !self.can_reconnect(&tab.view, id, cx) => {
+                "This character is open or queued elsewhere."
+            }
+            Some(id) if expected.is_none_or(|expected| id == expected) => return Some(id.clone()),
+            _ => "This tab can’t switch modes right now. Try again in a moment.",
+        };
+        self.notices
+            .show(None, mira_ui::primitives::Toast::new(message), window, cx);
+        cx.notify();
+        None
+    }
+
+    fn request_switch(&mut self, view: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         if self.asking() {
             return;
         }
@@ -1090,10 +1115,10 @@ impl Client {
         else {
             return;
         };
-        let player = tab.view.read(cx);
-        let Some(account) = player.switch_character(cx).cloned() else {
+        let Some(account) = self.switch_account(tab, None, window, cx) else {
             return;
         };
+        let player = tab.view.read(cx);
         self.closing = Some(Closing {
             open: true,
             target: CloseTarget::Switch {
@@ -1137,29 +1162,20 @@ impl Client {
                     if client.asking() {
                         return;
                     }
-                    // A scheduled or remote job can start while the confirmation is open.
-                    let player = tab.view.read(cx);
-                    if player.session.is_lite() == lite {
+                    if tab.view.read(cx).session.is_lite() == lite {
                         return;
                     }
-                    if player.switch_character(cx) != Some(&account) {
-                        client.notices.show(
-                            None,
-                            mira_ui::primitives::Toast::new(
-                                "This tab can’t switch modes right now. Try again in a moment.",
-                            ),
-                            window,
-                            cx,
-                        );
-                        cx.notify();
+                    // Both ownership and the running script can change while we await the login.
+                    let Some(account) = client.switch_account(tab, Some(&account), window, cx)
+                    else {
                         return;
-                    }
-                    let current = player.switch_script();
+                    };
+                    let current = tab.view.read(cx).switch_script();
                     if current != script && current != SwitchScript::Idle {
-                        return client.request_switch(view, cx);
+                        return client.request_switch(view, window, cx);
                     }
                     let result = tab.view.update(cx, |player, cx| {
-                        player.switch_mode(&account, lite, last, window, cx)
+                        player.switch_mode(&account, lite, last, current, window, cx)
                     });
                     if let Err(error) = result {
                         tracing::warn!(%error,"couldn't switch the game client");
@@ -1173,6 +1189,12 @@ impl Client {
                             cx,
                         );
                     } else {
+                        // A manual character may have been saved since it signed in.
+                        // Claim it before another launch can race the reconnect.
+                        if tab.view.read(cx).account.is_none() {
+                            let view = tab.view.clone();
+                            client.link(&view, account.as_str(), cx);
+                        }
                         client.prepare_players(window, cx);
                     }
                     cx.notify();
@@ -1249,8 +1271,8 @@ impl Client {
                 };
                 let effect = match script {
                     SwitchScript::Idle => "Mira will remember your choice for this character.",
-                    SwitchScript::Restart => "Your script will start over.",
-                    SwitchScript::Stop => "Your script will stop and the queue will pause.",
+                    SwitchScript::Restart(_) => "Your script will start over.",
+                    SwitchScript::Stop(_) => "Your script will stop and the queue will pause.",
                 };
                 (
                     title.into(),

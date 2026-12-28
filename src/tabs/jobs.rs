@@ -1246,10 +1246,7 @@ impl<R> Jobs<R> {
             };
             ScriptSummary::new(&job.script, phase, None)
         });
-        let watched = match &self.current {
-            Some(JobState::Running { since, .. }) if !self.asked => Some(since.instant),
-            _ => None,
-        };
+        let watched = self.running_since().filter(|_| !self.asked);
         let listed = self.listed().is_some();
         let failed = matches!(
             &self.current,
@@ -1908,6 +1905,13 @@ impl<R> Jobs<R> {
     pub(crate) fn run(&self) -> Option<&R> {
         match &self.current {
             Some(JobState::Running { run, .. } | JobState::Stopping { run, .. }) => Some(run),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn running_since(&self) -> Option<Instant> {
+        match &self.current {
+            Some(JobState::Running { since, .. }) => Some(since.instant),
             _ => None,
         }
     }

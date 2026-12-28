@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Instant};
 
 use gpui::{
     App, Context, ParentElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
@@ -36,8 +36,8 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SwitchScript {
     Idle,
-    Restart,
-    Stop,
+    Restart(Instant),
+    Stop(Instant),
 }
 
 pub(super) fn switch_label(lite: bool) -> &'static str {
@@ -164,12 +164,13 @@ fn connect_view(native: &mut NativeView, session: &Runtime, automation: &Automat
 
 impl PlayerView {
     pub(super) fn switch_script(&self) -> SwitchScript {
-        if !self.script.status().running {
-            SwitchScript::Idle
-        } else if self.automation.scripts().restart_after_reconnect {
-            SwitchScript::Restart
+        let Some(run) = self.script.jobs.running_since() else {
+            return SwitchScript::Idle;
+        };
+        if self.automation.scripts().restart_after_reconnect {
+            SwitchScript::Restart(run)
         } else {
-            SwitchScript::Stop
+            SwitchScript::Stop(run)
         }
     }
 
@@ -209,6 +210,7 @@ impl PlayerView {
         id: &AccountId,
         lite: bool,
         last: Option<LastLogin>,
+        script: SwitchScript,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
@@ -237,11 +239,10 @@ impl PlayerView {
         .spawn(Some(self.session.finished()), window, cx)?;
 
         // Keep the tab and its jobs. A running job can restart only for this same character.
-        let script = self.switch_script();
         self.status = Ok(None);
         match script {
-            SwitchScript::Stop => self.halt_script(cx),
-            SwitchScript::Restart | SwitchScript::Idle => {
+            SwitchScript::Stop(_) => self.halt_script(cx),
+            SwitchScript::Restart(_) | SwitchScript::Idle => {
                 self.script_event(JobEvent::Offline { lost: true }, cx);
             }
         }

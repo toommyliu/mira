@@ -96,12 +96,46 @@ fn snapshot_mode_switch() {
                         view: cx.entity_id(),
                         account: AccountId::of("Artix"),
                         lite: true,
-                        script: SwitchScript::Restart,
+                        script: SwitchScript::Restart(Instant::now()),
                     },
                 });
             });
             cx.new(|_| Shown(client))
         },
+    );
+}
+
+#[test]
+fn snapshot_mode_switch_conflict() {
+    use crate::{ruffle::Runtime, windows::dotnet::Notice};
+
+    let folder = tempfile::tempdir().unwrap();
+    mira_ui::snapshot_with(
+        "client-switch-conflict",
+        size(px(920.), px(400.)),
+        |window, cx| {
+            settings::init(folder.path().join("settings.json"), cx);
+            crate::accounts::install_from(folder.path(), cx);
+            account_settings::init(folder.path().join("characters"), cx);
+            let client = Client::empty_for_tests(folder.path(), cx);
+            client.update(cx, |client, cx| {
+                let saved = hold_player(client, Runtime::detached(), window, cx);
+                saved.update(cx, |tab, cx| {
+                    tab.adopt(&account("Artix"), Queue::default(), cx);
+                    tab.signed_in(ConnectionStatus::LoggedOut, cx);
+                });
+                let manual = hold_player(client, Runtime::detached_lite(), window, cx);
+                manual.update(cx, |tab, cx| {
+                    tab.login_captured = true;
+                    tab.signed_in(online_as("Artix"), cx);
+                });
+                client.sidebar.open = true;
+                client.select(1, window, cx);
+                client.request_switch(manual.entity_id(), window, cx);
+            });
+            client
+        },
+        Notice::measure,
     );
 }
 

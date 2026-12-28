@@ -77,51 +77,189 @@ fn game_focused(tab: &Entity<PlayerView>, cx: &mut gpui::VisualTestContext) -> b
     cx.update(|window, cx| tab.read(cx).focus.is_focused(window))
 }
 
+fn current_login(
+    messages: &std::sync::mpsc::Receiver<crate::ruffle::Msg>,
+) -> tokio::sync::oneshot::Sender<Option<crate::domain::auth::LastLogin>> {
+    messages
+        .try_iter()
+        .find_map(|message| match message {
+            crate::ruffle::Msg::CurrentLogin(reply) => Some(reply),
+            _ => None,
+        })
+        .expect("the confirmed switch requested the current login")
+}
+
+#[gpui::test]
+async fn switching_modes_rechecks_other_windows_before_resuming_a_manual_login(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::{
+        accounts::{AccountsStore, Draft, combat_profiles},
+        domain::auth::LastLogin,
+        ruffle::{Runtime, lite_tests::switching_server},
+        test_support::until,
+    };
+
+    cx.executor().allow_parking();
+    let mut app = cx.clone();
+    let (client, cx, folder) = launching("switch-pending", cx);
+    let (network, server) = switching_server(&[]);
+    let other = app
+        .update(|cx| {
+            init(folder.clone(), Armies::new(folder.join("armies")), cx);
+            combat_profiles::init(folder.join("profiles"), cx);
+            cx.global_mut::<TabRegistry>().use_test_network(network);
+            Client::open(daily(), false, Attention::Background, cx)
+        })
+        .await
+        .unwrap();
+    let tab = opened_by_hand(&client, cx);
+    let mut hero = account("Hero");
+    hero.password = "fixture".into();
+    let (runtime, messages) = Runtime::observed();
+    tab.update(cx, |tab, cx| {
+        tab.session = runtime;
+        tab.login_captured = true;
+        tab.signed_in(online_as("Hero"), cx);
+    });
+    assert!(tab.read_with(cx, |tab, _| tab.account_id().is_none()));
+    let confirm = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                client.request_switch(tab.entity_id(), window, cx);
+                client.confirm_close(window, cx);
+            });
+        });
+        current_login(&messages)
+    };
+    let login = || {
+        Some(LastLogin {
+            credentials: hero.credentials(),
+            server: "Twilly".into(),
+        })
+    };
+    let reply = confirm(cx);
+    other
+        .update(&mut app, |other, window, cx| {
+            AccountsStore::save_account(None, Draft::of(&hero), cx).unwrap();
+            other.group.launches.pacing = Some(Task::ready(()));
+            other.launch(&hero, Attention::Background, window, cx);
+        })
+        .unwrap();
+    assert!(reply.send(login()).is_ok());
+    cx.run_until_parked();
+    assert!(!tab.read_with(cx, |tab, _| tab.session.is_lite()));
+    other
+        .update(&mut app, |other, _, cx| {
+            assert!(other.waiting(&hero.id()).is_some());
+            other.cancel_launch(&hero.id(), cx);
+        })
+        .unwrap();
+
+    assert!(confirm(cx).send(login()).is_ok());
+    cx.run_until_parked();
+    assert!(
+        client.read_with(cx, |client, cx| client.session_of(&hero.id(), cx)
+            == Some(0)),
+        "another launch must find this tab while it reconnects"
+    );
+    until(cx, |cx| {
+        tab.read_with(cx, |tab, _| tab.session.is_lite() && tab.online())
+    });
+    tab.update(cx, |tab, _| tab.session.stop());
+    server.await.unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 #[gpui::test]
 fn switching_modes_checks_again_if_a_job_started_during_confirmation(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::ruffle::{Msg, Runtime};
+    switch_before_next_run(false, cx);
+}
 
-    let (client, cx, _) = launching("switch-with-job", cx);
+#[gpui::test]
+fn switching_modes_asks_again_when_the_next_run_of_the_same_script_starts(
+    cx: &mut gpui::TestAppContext,
+) {
+    switch_before_next_run(true, cx);
+}
+
+fn switch_before_next_run(already_running: bool, cx: &mut gpui::TestAppContext) {
+    use crate::ruffle::Runtime;
+
+    cx.executor().allow_parking();
+    let (client, cx, folder) = launching("switch-next-run", cx);
+    cx.update(|_, cx| {
+        crate::packages::init_against(String::new(), folder.clone(), folder.clone(), cx)
+    });
+    let hunt = folder.join("hunt.ts");
+    std::fs::write(
+        &hunt,
+        r#"import { Effect } from "effect";
+import { Script } from "mira";
+export const inputs = { kills: { type: "number", label: "Kills" } };
+export default function* () {
+    if (Script.inputs(inputs).kills === 2) yield* Effect.never;
+}"#,
+    )
+    .unwrap();
     let tab = opened_by_hand(&client, cx);
     let (runtime, messages) = Runtime::observed();
     tab.update(cx, |tab, cx| {
         tab.session = runtime;
         tab.signed_in(online_as("main"), cx);
-        tab.login_captured = true;
-        tab.automation
-            .update_scripts(|s| s.restart_after_reconnect = false);
+        tab.automation.update_scripts(|scripts| {
+            scripts.safe_start_stop = false;
+            scripts.restart_after_reconnect = false;
+        });
     });
     cx.update(|window, cx| {
+        if already_running {
+            tab.update(cx, |tab, cx| {
+                tab.queue_script(hunt.clone(), kills(1), false, cx);
+                tab.queue_script(hunt.clone(), kills(2), false, cx);
+            });
+        }
         client.update(cx, |client, cx| {
-            client.request_switch(tab.entity_id(), cx);
+            client.request_switch(tab.entity_id(), window, cx);
             client.confirm_close(window, cx);
         });
-        showing(&tab, "hunt.ts", ScriptPhase::Running, cx);
+        if !already_running {
+            tab.update(cx, |tab, cx| {
+                tab.queue_script(hunt.clone(), kills(2), false, cx)
+            });
+        }
     });
-    let reply = messages
-        .try_iter()
-        .find_map(|message| match message {
-            Msg::CurrentLogin(reply) => Some(reply),
-            _ => None,
+    let reply = current_login(&messages);
+    crate::test_support::until(cx, |cx| {
+        tab.read_with(cx, |tab, _| {
+            tab.script.status().effective_inputs.as_deref() == Some(&kills(2))
+                && tab.script.jobs.run().is_some()
         })
-        .unwrap();
+    });
     assert!(reply.send(None).is_ok());
     cx.run_until_parked();
     client.read_with(cx, |client, cx| {
+        let tab = tab.read(cx);
         assert!(matches!(
             &client.closing,
             Some(Closing {
                 open: true,
                 target: CloseTarget::Switch {
-                    script: SwitchScript::Stop,
+                    script: SwitchScript::Stop(run),
                     ..
                 },
-            })
+            }) if Some(*run) == tab.watched_run()
         ));
-        assert!(!tab.read(cx).session.is_lite());
+        assert!(!tab.session.is_lite());
+        assert!(tab.script.status().playing);
     });
+    tab.update(cx, |tab, cx| tab.stop_script(cx));
+    crate::test_support::until(cx, |cx| {
+        tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+    });
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[gpui::test]

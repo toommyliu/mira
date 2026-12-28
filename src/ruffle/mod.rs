@@ -1023,16 +1023,7 @@ fn install_background_tasks(
             automation.watch_presentation(),
         ));
     }
-    let spammer_reports = automation.clone();
-    let spammer_stops = automation.clone();
-    executor.spawn_local(spammer::run(
-        bridge.clone(),
-        automation.watch_spammer(),
-        move |status| spammer_reports.report_spammer(status),
-        move || {
-            spammer_stops.update_spammer(|settings| settings.enabled = false);
-        },
-    ));
+    executor.spawn_local(run_packet_queue(bridge.clone(), automation.clone()));
     let capture_bridge = bridge.clone();
     let capture = packet_capture::capture(
         bridge.clone(),
@@ -1062,6 +1053,19 @@ fn install_background_tasks(
         let _ = loading_outputs.try_send(Output::Loaded);
     });
     world
+}
+
+async fn run_packet_queue(bridge: Session, automation: Automation) {
+    bridge.ready().await;
+    spammer::run(
+        bridge,
+        automation.watch_spammer(),
+        |status| automation.report_spammer(status),
+        || {
+            automation.update_spammer(|settings| settings.enabled = false);
+        },
+    )
+    .await
 }
 
 fn renderer(
@@ -1168,6 +1172,87 @@ fn stage_fit(player: &mut Player) -> Option<view::StageFit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spammer::SpammerStatus;
+
+    fn enabled_packet_queue() -> Automation {
+        let automation = Automation::default();
+        automation.update_spammer(|settings| {
+            settings.enabled = true;
+            settings.packets.push("test".into());
+        });
+        automation.report_spammer(SpammerStatus::NotInGame);
+        automation
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn packet_queue_waits_for_the_loader_and_respects_a_stop_while_loading() {
+        let automation = enabled_packet_queue();
+        let bridge = Session::default();
+        let player = PlayerBuilder::new().build();
+        bridge.attach(&player);
+        let mut queue = std::pin::pin!(run_packet_queue(bridge.clone(), automation.clone()));
+        assert!(futures::poll!(&mut queue).is_pending());
+        assert_eq!(automation.spammer_status(), SpammerStatus::NotInGame);
+        assert!(automation.spammer().enabled);
+
+        automation.update_spammer(|settings| settings.enabled = false);
+        bridge.publish_for_test(Event::Loaded);
+        assert!(futures::poll!(&mut queue).is_pending());
+        assert_eq!(automation.spammer_status(), SpammerStatus::Idle);
+        assert!(!automation.spammer().enabled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn packet_queue_checks_the_target_selected_while_loading() {
+        let automation = enabled_packet_queue();
+        let bridge = Session::default();
+        let mut queue = std::pin::pin!(run_packet_queue(bridge.clone(), automation.clone()));
+        assert!(futures::poll!(&mut queue).is_pending());
+
+        automation.update_spammer(|settings| settings.target = PacketTarget::Client);
+        bridge.publish_for_test(Event::Loaded);
+        assert!(futures::poll!(&mut queue).is_pending());
+        assert!(!automation.spammer().enabled);
+        assert_eq!(
+            automation.spammer_status(),
+            SpammerStatus::Failed("packet 1: The client reads %xt% text, JSON or XML".into())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn packet_queue_cancels_a_pending_start_before_the_next_player_runs() {
+        use crate::{
+            bridge::Value,
+            domain::testing::{FakeLoader, readiness},
+        };
+
+        let automation = enabled_packet_queue();
+        let (runtime, rx) = Runtime::observed();
+        let executor = Executor::new(runtime.inbox.clone());
+        let previous = Session::default();
+        executor.spawn_local(run_packet_queue(previous.clone(), automation.clone()));
+        let Msg::Poll(start) = rx.try_recv().unwrap() else {
+            panic!("expected the packet queue task");
+        };
+        start.run();
+        previous.publish_for_test(Event::Loaded);
+        executor.cancel(&rx);
+        assert!(automation.spammer().enabled);
+
+        let loader = Rc::new(FakeLoader::new(|callback, _| match callback {
+            "player.getReadiness" => Ok(readiness(true, true, true)),
+            "flash.callGameFunction" => Ok(Value::Null),
+            other => panic!("unexpected {other}"),
+        }));
+        let bridge = Session::with_loader(loader.clone());
+        let mut queue = std::pin::pin!(run_packet_queue(bridge, automation.clone()));
+        assert!(futures::poll!(&mut queue).is_pending());
+        assert_eq!(loader.total_calls(), 2);
+        assert_eq!(
+            automation.spammer_status(),
+            SpammerStatus::Sent { index: 0, count: 1 }
+        );
+    }
 
     #[tokio::test]
     async fn zone_packets_follow_the_setting_at_dispatch_even_between_task_polls() {

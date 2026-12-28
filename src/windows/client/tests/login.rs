@@ -118,6 +118,39 @@ fn request_tab_login(
 }
 
 #[gpui::test]
+fn switching_modes_cannot_reconnect_a_character_linked_to_another_tab(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (client, cx, folder) = launching("switch-linked", cx);
+    let main = account("main");
+    let saved = signed_out_tab(&client, &main, cx);
+    let manual = opened_by_hand(&client, cx);
+    manual.update(cx, |tab, cx| tab.signed_in(online_as("Main"), cx));
+    assert!(manual.read_with(cx, |tab, _| tab.account_id().is_none()));
+    manual.update(cx, |tab, cx| tab.signed_in(ConnectionStatus::LoggedOut, cx));
+    request_tab_login(&saved, &client, cx);
+    take_turn(&client, cx);
+    saved.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
+
+    for captured in [false, true] {
+        manual.update(cx, |tab, _| tab.login_captured = captured);
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                client.request_switch(manual.entity_id(), window, cx);
+                assert!(!client.asking(), "captured login: {captured}");
+            });
+        });
+    }
+    cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            client.request_switch(saved.entity_id(), window, cx);
+            assert!(client.asking(), "the owning tab can still switch");
+        });
+    });
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
 fn a_stopped_script_cannot_redirect_a_tab_login(cx: &mut gpui::TestAppContext) {
     let (client, cx, folder) = launching("stopped-tab-login", cx);
     let main = account("main");
