@@ -533,14 +533,17 @@ impl Logins {
         self.capture(loader, current_server(loader).ok().flatten().as_deref());
     }
 
-    pub(crate) fn capture(&self, loader: &impl Loader, server: Option<&str>) -> bool {
+    pub(crate) fn capture(&self, loader: &impl Loader, server: Option<&str>) -> Option<String> {
         if let Some((credentials, server)) = credentials(loader).ok().flatten().zip(server) {
             self.last.replace(Some(LastLogin {
                 credentials,
                 server: server.to_owned(),
             }));
         }
-        self.last.borrow().is_some()
+        self.last
+            .borrow()
+            .as_ref()
+            .map(|login| login.credentials.username.clone())
     }
 
     pub(crate) fn last(&self) -> Option<LastLogin> {

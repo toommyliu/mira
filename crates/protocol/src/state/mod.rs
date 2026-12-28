@@ -82,7 +82,7 @@ impl GameState {
                 .as_array()
                 .and_then(|rows| rows.iter().find(|row| mine(row)))
             {
-                self.inventory.apply("initUserData", row);
+                self.inventory.apply_at("initUserData", row, now);
                 self.quests.apply("initUserData", row);
             }
             return;
@@ -100,7 +100,7 @@ impl GameState {
         {
             return;
         }
-        let inventory_event = self.inventory.apply(cmd, body);
+        let inventory_event = self.inventory.apply_at(cmd, body, now);
         if (inventory_event || matches!(cmd, "seia" | "sAct"))
             && let Some(item) = self.world.character.item
             && let Some(bag) = self.inventory.get(inventory::Place::Bag)

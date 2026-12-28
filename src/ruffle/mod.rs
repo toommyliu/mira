@@ -574,12 +574,12 @@ fn run(
                 if let Some(credentials) = bridge::Loader::credentials(&bridge)
                     && crate::domain::auth::server_selection_shown(&bridge) == Ok(true)
                 {
+                    let report = auto_relogin::Report::LoginCaptured(credentials.username.clone());
                     session.logins.resume(LastLogin {
                         credentials,
                         server,
                     });
-                    let _ =
-                        outputs.try_send(Output::AutoRelogin(auto_relogin::Report::LoginCaptured));
+                    let _ = outputs.try_send(Output::AutoRelogin(report));
                 }
             }
             Msg::Resume(login) => session.logins.resume(login),

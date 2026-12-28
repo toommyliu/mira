@@ -977,7 +977,7 @@ pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl I
         available,
         live: view.in_game(),
         relogin: available && view.automation.auto_relogin().enabled,
-        login_captured: view.login_captured,
+        login_captured: view.captured_login.is_some(),
         relogin_detail: relogin_value(view),
         attack: available && view.automation.auto_attack().enabled,
         script,
