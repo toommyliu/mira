@@ -7,8 +7,12 @@ use tokio::{
 };
 
 use crate::bridge::{self, BridgeError, Loader};
-use crate::domain::auth::{
-    self, ConnectError, Credentials, LoginError, LoginOutcome, Logins, Refusal,
+use crate::domain::{
+    self,
+    auth::{
+        self, ConnectError, Credentials, LoginError, LoginOutcome, LoginPlan, LoginStart, Logins,
+        Refusal,
+    },
 };
 
 const DIALOG_POLL: Duration = Duration::from_secs(1);
@@ -220,28 +224,31 @@ pub(crate) async fn recover(
     }
 }
 
-fn prepare_login(
+fn login_plan(
     loader: &impl Loader,
     credentials: &Credentials,
     desired_server: Option<&str>,
-) -> Result<Option<LoginOutcome>, BridgeError> {
-    if auth::in_game(loader)?
-        && auth::matches_server(desired_server, auth::current_server(loader)?.as_deref())
-    {
-        return Ok(Some(LoginOutcome::InGame));
+    refresh: bool,
+) -> Result<LoginPlan, BridgeError> {
+    let connected = bridge::auth::is_logged_in(loader)?;
+    if connected && !auth::on_server(loader, desired_server)? {
+        return Ok(LoginPlan::LogOutFirst);
     }
-    if bridge::auth::is_logged_in(loader)? || auth::connection_dialog(loader)?.is_some() {
-        bridge::auth::logout(loader)?;
+    if auth::connection_dialog(loader)?.is_some() && (!connected || !auth::in_game(loader)?) {
+        return Ok(LoginPlan::LogOutFirst);
     }
-    if auth::server_selection_shown(loader)? {
+    if connected {
+        return Ok(LoginPlan::Reuse(LoginOutcome::InGame));
+    }
+    if !refresh && auth::server_selection_shown(loader)? {
         if auth::username(loader)?
-            .is_some_and(|name| crate::domain::same_name(&name, &credentials.username))
+            .is_some_and(|name| domain::same_name(&name, &credentials.username))
         {
-            return Ok(Some(LoginOutcome::ServerSelection));
+            return Ok(LoginPlan::Reuse(LoginOutcome::ServerSelection));
         }
-        bridge::auth::logout(loader)?;
+        return Ok(LoginPlan::LogOutFirst);
     }
-    Ok(None)
+    Ok(LoginPlan::Submit)
 }
 
 async fn attempt_once(
@@ -252,34 +259,37 @@ async fn attempt_once(
     waiting: impl Fn(Duration),
     attempting: impl Fn(),
 ) -> Result<LoginOutcome, AttemptError> {
-    let current = prepare_login(loader, credentials, desired_server);
-    if !matches!(current, Ok(None)) {
-        attempting();
-    }
-    let mut reuse_list = match current? {
-        Some(LoginOutcome::InGame) => return Ok(LoginOutcome::InGame),
-        Some(LoginOutcome::ServerSelection) => true,
-        None => false,
-    };
+    let mut refresh = false;
     loop {
-        if !reuse_list {
-            let slot = logins.login_slot(loader, &waiting).await;
-            attempting();
-            if slot?.submit(loader, credentials).await? == LoginOutcome::InGame {
-                return if auth::matches_server(
-                    desired_server,
-                    auth::current_server(loader)?.as_deref(),
-                ) {
-                    Ok(LoginOutcome::InGame)
-                } else {
+        let started = logins
+            .start_login(
+                loader,
+                credentials,
+                || login_plan(loader, credentials, desired_server, refresh),
+                &waiting,
+            )
+            .await?;
+        let reuse_list = match started {
+            LoginStart::Reused(LoginOutcome::InGame) => return Ok(LoginOutcome::InGame),
+            LoginStart::Reused(LoginOutcome::ServerSelection) => true,
+            LoginStart::Submitted => {
+                attempting();
+                if auth::login_outcome(loader).await? == LoginOutcome::InGame {
+                    if auth::on_server(loader, desired_server)? {
+                        return Ok(LoginOutcome::InGame);
+                    }
                     bridge::auth::logout(loader)?;
-                    Err(ConnectError::WrongServer.into())
-                };
+                    return Err(ConnectError::WrongServer.into());
+                }
+                false
             }
-        }
+        };
         let Some(server) = desired_server else {
             return Ok(LoginOutcome::ServerSelection);
         };
+        if reuse_list {
+            attempting();
+        }
         let error = match auth::connect(loader, server).await {
             Ok(()) => return Ok(LoginOutcome::InGame),
             Err(error) => error,
@@ -294,7 +304,7 @@ async fn attempt_once(
                 if loader.servers().is_none() {
                     bridge::auth::logout(loader)?;
                 } else if reuse_list {
-                    reuse_list = false;
+                    refresh = true;
                     continue;
                 }
             }
@@ -955,6 +965,162 @@ pub(crate) mod tests {
         after(10).await;
         assert!(kicked.world.game.borrow().logins.is_empty());
         assert_eq!(ready.world.game.borrow().logins, [now]);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn changing_back_before_a_queued_switch_keeps_the_original_connection() {
+        static GATE: auth::LoginGate = auth::LoginGate::new();
+        let [tab] = connected_tabs(&GATE, [0]).await;
+        tab.logins.reserve_slot();
+        tab.switch("Yorumi");
+        sleep(Duration::from_millis(100)).await;
+        assert!(matches!(
+            last(&tab),
+            Some(ConnectionStatus::LoggingIn { .. })
+        ));
+        tab.switch("Twilly");
+        after(5).await;
+        let game = tab.world.game.borrow();
+        assert_eq!(online_server(&tab).as_deref(), Some("Twilly"));
+        assert_eq!(game.logouts, 0);
+        assert!(game.logins.is_empty());
+        assert!(game.connects.is_empty());
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_queued_sign_in_reuses_a_late_server_list_or_target_connection() {
+        static GATE: auth::LoginGate = auth::LoginGate::new();
+        for (connected, loading) in [(false, false), (true, false), (true, true)] {
+            let [tab] = connected_tabs(&GATE, [0]).await;
+            tab.world.lose_connection();
+            tab.logins.reserve_slot();
+            tab.switch("Yorumi");
+            sleep(Duration::from_millis(100)).await;
+            assert!(matches!(
+                last(&tab),
+                Some(ConnectionStatus::LoggingIn { .. })
+            ));
+            if connected {
+                tab.world.game.borrow_mut().server = Some("Yorumi".into());
+                if loading {
+                    tab.world.show_dialog(Some("Loading Map..."));
+                }
+                tab.world.connect();
+            } else {
+                tab.world.game.borrow_mut().listed = true;
+            }
+            after(5).await;
+            if loading {
+                assert!(is_joining(&tab));
+                tab.world.show_dialog(None);
+                after(1).await;
+            }
+            let game = tab.world.game.borrow();
+            assert_eq!(online_server(&tab).as_deref(), Some("Yorumi"));
+            assert_eq!(game.logouts, 0);
+            assert!(game.logins.is_empty());
+            assert_eq!(game.connects.len(), usize::from(!connected));
+        }
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_connection_to_another_server_during_the_queue_is_closed_before_login() {
+        static GATE: auth::LoginGate = auth::LoginGate::new();
+        let [tab] = connected_tabs(&GATE, [0]).await;
+        tab.world.lose_connection();
+        tab.logins.reserve_slot();
+        tab.switch("Yorumi");
+        sleep(Duration::from_millis(100)).await;
+        tab.world.connect();
+        after(5).await;
+        assert_eq!(online_server(&tab).as_deref(), Some("Yorumi"));
+        let calls = tab.loader.calls();
+        let logout = calls
+            .iter()
+            .position(|&name| name == "auth.logout")
+            .unwrap();
+        let login = calls.iter().position(|&name| name == "auth.login").unwrap();
+        assert!(logout < login);
+        assert_eq!(tab.world.game.borrow().connects, ["Yorumi"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn script_restore_and_switch_use_the_connection_or_list_present_when_the_gate_opens() {
+        static GATE: auth::LoginGate = auth::LoginGate::new();
+        for (switch, initially_connected, connected) in [
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+            (true, false, true),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let (world, loader) = World::new();
+            let logins = Logins::gated(&GATE);
+            logins.connected(&loader);
+            world.game.borrow_mut().connected = initially_connected;
+            logins.reserve_slot();
+            let (_stop, stopped) = watch::channel(false);
+            let task = logins.drive(&loader, async {
+                if switch {
+                    logins.switch("Yorumi", &stopped).await.unwrap()
+                } else {
+                    logins
+                        .script(auth::ScriptRequest::Login)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                }
+            });
+            let change = async {
+                sleep(Duration::from_millis(100)).await;
+                let mut game = world.game.borrow_mut();
+                assert_eq!(game.logouts, 0);
+                game.connected = connected;
+                game.listed = !connected;
+                game.server = Some("Yorumi".into());
+            };
+            let (result, ()) = tokio::join!(task, change);
+            assert_eq!(result, !switch || !connected);
+            let game = world.game.borrow();
+            assert!(game.logins.is_empty());
+            assert_eq!(game.logouts, 0);
+            assert_eq!(game.connects.len(), usize::from(switch && !connected));
+            assert_eq!(game.connected, connected || switch);
+            assert_eq!(game.listed, !connected && !switch);
+        }
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_kick_that_exhausts_retries_does_not_reject_a_later_manual_connection() {
+        let tab = start(Settings {
+            delay_seconds: 0,
+            retries: 1,
+            server: Some("Yorumi".into()),
+            ..enabled()
+        });
+        tab.world.connect();
+        after(1).await;
+        tab.world.game.borrow_mut().kicked_until = Some(Instant::now() + Duration::from_secs(180));
+        tab.world.lose_connection();
+        after(181).await;
+        assert_eq!(
+            last(&tab),
+            Some(ConnectionStatus::Disconnected(Relogin::GaveUp(
+                LoginError::StillKicked.to_string()
+            )))
+        );
+        assert!(!tab.statuses.borrow().iter().any(|status| matches!(
+            status,
+            ConnectionStatus::Reconnecting(Recovery::Attempt { .. })
+        )));
+        tab.world.connect();
+        after(1).await;
+        assert_eq!(online_server(&tab).as_deref(), Some("Twilly"));
+        let game = tab.world.game.borrow();
+        assert_eq!(game.logouts, 0);
+        assert!(game.logins.is_empty());
+        assert!(game.connects.is_empty());
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
@@ -1865,6 +2031,70 @@ pub(crate) mod tests {
                     assert!(game.connected, "{refusal:?}");
                 })
                 .await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_lite_list_refused_as_full_or_offline_is_refreshed_exactly_once() {
+        struct Lite(FakeLoader);
+
+        impl Loader for Lite {
+            fn call(&self, name: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
+                self.0.call(name, args)
+            }
+
+            fn moves(&self) -> &bridge::Moves {
+                self.0.moves()
+            }
+
+            fn boost_uses(&self) -> &bridge::BoostUses {
+                self.0.boost_uses()
+            }
+
+            fn servers(&self) -> Option<Vec<auth::Server>> {
+                Some(Vec::new())
+            }
+        }
+
+        static GATE: auth::LoginGate = auth::LoginGate::new();
+        for (reason, refusal) in [("full", Refusal::Full), ("offline", Refusal::Offline)] {
+            let (world, loader) = World::new();
+            let logins = Logins::gated(&GATE);
+            logins.reserve_slot();
+            world
+                .game
+                .borrow_mut()
+                .refusals
+                .insert("Twilly".into(), vec![(reason, "server refused"); 2]);
+            let loader = Lite(loader);
+            let credentials = auth::credentials(&loader).unwrap().unwrap();
+            let settings = Settings {
+                retries: 0,
+                ..Settings::default()
+            };
+            let sign_in = recover(
+                &loader,
+                &logins,
+                &credentials,
+                Some("Twilly"),
+                &settings,
+                Countdown::starting(Duration::ZERO),
+                |_| {},
+            );
+            let late_list = async {
+                sleep(Duration::from_millis(100)).await;
+                world.game.borrow_mut().listed = true;
+            };
+            let (result, ()) = tokio::join!(sign_in, late_list);
+            assert!(matches!(
+                result, Err(AttemptError::Connect(ConnectError::Refused { refusal: actual, .. }))
+                    if actual == refusal
+            ));
+            let game = world.game.borrow();
+            assert_eq!(game.connects, ["Twilly", "Twilly"]);
+            assert_eq!(game.logins.len(), 1);
+            assert_eq!(game.logouts, 0);
+            assert!(game.listed);
         }
     }
 

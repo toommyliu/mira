@@ -36,13 +36,15 @@ pub(crate) fn run(
 }
 
 async fn clear_afk(loader: &impl Loader, events: Active<Subscription>) -> Infallible {
-    let mut due = matches!(bridge::player::is_afk(loader), Ok(true)).then(later);
+    let check_afk = || matches!(bridge::player::is_afk(loader), Ok(true)).then(later);
+    let mut due = check_afk();
     loop {
         tokio::select! {
             // A queued disconnect must win even if the timer has already expired.
             biased;
             event = events.next(Subscription::next) => match event {
-                Err(_) | Ok(Event::Connection { .. }) => due = None,
+                Err(_) => due = check_afk(),
+                Ok(Event::Connection { .. }) => due = None,
                 Ok(event) => if let Some(afk) = my_afk(loader, &event) {
                     due = afk.then(|| due.unwrap_or_else(later));
                 },
@@ -136,15 +138,22 @@ mod tests {
         }
     }
 
+    fn afk_update(username: &str, afk: bool) -> Event {
+        packet(json!(["uotls", "-1", username, format!("afk:{afk}")]))
+    }
+
     async fn marked(running: &Running, username: &str, afk: bool) {
         (running.before_dispatch)();
-        running.events.publish(&packet(json!([
-            "uotls",
-            "-1",
-            username,
-            format!("afk:{afk}")
-        ])));
+        running.events.publish(&afk_update(username, afk));
         sleep(Duration::from_millis(10)).await;
+    }
+
+    fn overflow(running: &Running, dropped: Event) {
+        let update = afk_update("player2", true);
+        for _ in 0..bridge::MAILBOX_CAPACITY {
+            running.events.publish(&update);
+        }
+        running.events.publish(&dropped);
     }
 
     async fn after(millis: u64) {
@@ -214,16 +223,33 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
-    async fn losing_the_disconnect_to_a_full_mailbox_cancels_the_timer() {
+    async fn a_lost_afk_update_starts_one_delay_without_polling() {
         let running = start(true);
-        marked(&running, "player1", true).await;
-        let update = packet(json!(["uotls", "-1", "player2", "afk:true"]));
-        for _ in 0..bridge::MAILBOX_CAPACITY {
-            running.events.publish(&update);
-        }
-        running.events.publish(&connection("OnConnectionLost"));
-        after(2000).await;
+        after(10).await;
+        assert_eq!(running.loader.count("player.isAfk"), 1);
+        *running.afk.borrow_mut() = true;
+        overflow(&running, afk_update("player1", true));
+        after(990).await;
         assert!(running.sent.borrow().is_empty());
+        assert_eq!(running.loader.count("player.isAfk"), 2);
+        after(520).await;
+        assert_eq!(*running.sent.borrow(), [BACK]);
+        after(60_000).await;
+        assert_eq!(running.loader.total_calls(), 4);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_lost_return_or_disconnect_cancels_the_timer() {
+        for dropped in [afk_update("player1", false), connection("OnConnectionLost")] {
+            let running = start(true);
+            marked(&running, "player1", true).await;
+            let calls = running.loader.total_calls();
+            overflow(&running, dropped);
+            after(60_000).await;
+            assert!(running.sent.borrow().is_empty());
+            assert_eq!(running.loader.count("player.isAfk"), 2);
+            assert_eq!(running.loader.total_calls(), calls + 1);
+        }
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]

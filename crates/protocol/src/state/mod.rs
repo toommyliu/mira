@@ -127,10 +127,16 @@ impl GameState {
             "buyItem" => {
                 let mut next_id = || fields.next()?.parse().ok();
                 if let (Some(item), Some(shop), Some(listing)) = (next_id(), next_id(), next_id()) {
+                    // The regular client omits the quantity for a single purchase.
+                    let quantity = match fields.next() {
+                        None | Some("") => Some(1),
+                        Some(value) => value.parse().ok().filter(|&n| n > 0),
+                    };
                     self.quests.start_purchase(
                         ItemId(item),
                         ShopId(shop),
                         ShopItemId(listing),
+                        quantity,
                         now,
                     );
                 }
