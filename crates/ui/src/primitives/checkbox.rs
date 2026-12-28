@@ -10,7 +10,7 @@ use super::{
     Icon, icon,
     label::{ToggleHandler, caption, labelled},
 };
-use crate::ActiveTheme as _;
+use crate::{ActiveTheme as _, StyledExt as _};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CheckedState {
@@ -115,12 +115,10 @@ impl Checkbox {
 
 impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let layout = theme.layout;
         let filled = self.state != CheckedState::Unchecked;
         let next = self.state != CheckedState::Checked;
         let (row, ring) = labelled(
-            self.id.clone(),
+            self.id,
             self.label.clone(),
             None,
             self.disabled,
@@ -128,6 +126,7 @@ impl RenderOnce for Checkbox {
             window,
             cx,
         );
+        let theme = cx.theme();
         row.role(Role::CheckBox)
             .group("checkbox")
             .when(self.muted, |row| row.text_color(theme.muted_foreground))
@@ -138,9 +137,8 @@ impl RenderOnce for Checkbox {
                 CheckedState::Indeterminate => Toggled::Mixed,
             })
             .child(
-                Self::indicator(self.state, &theme)
+                Self::indicator(self.state, theme)
                     .id("box")
-                    .mt((theme.typography.body_line - layout.check) / 2.0)
                     .when(!self.disabled && !filled, |mark| {
                         mark.group_hover("checkbox", |style| style.border_color(theme.ring))
                     })
@@ -150,7 +148,8 @@ impl RenderOnce for Checkbox {
                             theme.radius.tag,
                             px(1.0),
                         ))
-                    }),
+                    })
+                    .align_with_text(),
             )
             .child(caption(self.label, None, cx))
             .when_some(

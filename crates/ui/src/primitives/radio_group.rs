@@ -150,7 +150,6 @@ impl RenderOnce for RadioGroup {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .mt(layout.space(0.5))
                     .size(layout.check)
                     .rounded_full()
                     .id("mark")
@@ -239,7 +238,10 @@ impl RenderOnce for RadioGroup {
                                     .child(preview),
                             )
                         }
-                        None => radio.child(mark).child(caption),
+                        None => radio
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(mark.align_with_text())
+                            .child(caption),
                     })
                     .when_some(on_select.filter(|_| !disabled), |radio, on_select| {
                         radio.on_click(move |_, window, cx| {

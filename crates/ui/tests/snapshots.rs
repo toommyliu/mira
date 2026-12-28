@@ -157,13 +157,37 @@ fn assert_centered_checkbox_marks(
     .unwrap();
     let image = cx.capture_screenshot(owner).unwrap();
     let last = point(16 * scale - 1, 16 * scale - 1);
-    for (name, top) in [("check", 22), ("minus", 50)] {
-        let fill = image.get_pixel(18 * scale, (top + 8) * scale)[0];
+    let background = image.get_pixel(0, 0)[0];
+    for y in 16 * scale..44 * scale {
+        assert_eq!(
+            image.get_pixel(24 * scale, y),
+            image.get_pixel(24 * scale, y + 56 * scale),
+            "changing label case moved the box at {scale}×"
+        );
+    }
+    for (name, row) in [("check", 16), ("minus", 44)] {
+        let ink = |left: u32, right: u32| {
+            let mut rows = (row * scale..(row + 28) * scale).filter(|&y| {
+                (left * scale..right * scale)
+                    .any(|x| image.get_pixel(x, y)[0].abs_diff(background) > 90)
+            });
+            let top = rows.next().unwrap();
+            let bottom = rows.next_back().unwrap();
+            (top, (top + bottom) as f32 / 2.0)
+        };
+        let (top, center) = ink(16, 32);
+        let (_, letters) = ink(40, 144);
+        assert!(
+            (center - letters).abs() <= 0.5,
+            "{name} at {scale}×: box {center}, label {letters}"
+        );
+
+        let fill = image.get_pixel(18 * scale, top + 8 * scale)[0];
         let mut first_ink = last;
         let mut last_ink = point(0, 0);
         for y in 2 * scale..14 * scale {
             for x in 2 * scale..14 * scale {
-                let pixel = image.get_pixel(16 * scale + x, top * scale + y)[0];
+                let pixel = image.get_pixel(16 * scale + x, top + y)[0];
                 if pixel.abs_diff(fill) > 64 {
                     first_ink = first_ink.min(&point(x, y));
                     last_ink = last_ink.max(&point(x, y));
@@ -176,7 +200,7 @@ fn assert_centered_checkbox_marks(
 }
 
 #[test]
-fn checkbox_centers_its_marks_and_keeps_its_solid_rounded_edge_on_hover() {
+fn checkbox_aligns_with_its_label_and_keeps_centered_marks_and_rounded_edges() {
     mira_ui::snapshot_with(
         "checkbox-hover",
         size(px(160.0), px(104.0)),
@@ -185,11 +209,13 @@ fn checkbox_centers_its_marks_and_keeps_its_solid_rounded_edge_on_hover() {
                 |_, _| {
                     div()
                         .child(
-                            Checkbox::new("rewards", "Rewards", CheckedState::Checked)
+                            Checkbox::new("lowercase", "menu", CheckedState::Checked)
                                 .on_toggle(|_, _, _| {}),
                         )
-                        .child(Checkbox::new("mixed", "Mixed", CheckedState::Indeterminate))
-                        .child(Checkbox::new("off", "Unchecked", CheckedState::Unchecked))
+                        .child(div().font_family("Menlo").child(
+                            Checkbox::new("mixed", "none", CheckedState::Indeterminate).small(),
+                        ))
+                        .child(Checkbox::new("uppercase", "MENU", CheckedState::Checked))
                         .into_any_element()
                 },
                 window,
@@ -204,16 +230,19 @@ fn checkbox_centers_its_marks_and_keeps_its_solid_rounded_edge_on_hover() {
             let image = cx.capture_screenshot(owner).unwrap();
             let scale = image.width() / 160;
             let pixel = |x, y| image.get_pixel(x * scale, y * scale);
-            let fill = pixel(19, 27);
-            assert_ne!(fill, pixel(12, 27));
-            assert_eq!(pixel(16, 27), fill, "checked edge and fill");
-            let background = f32::from(pixel(12, 27)[0]);
+            let fill = pixel(18, 30);
+            assert_ne!(fill, pixel(12, 30));
+            assert_eq!(pixel(16, 30), fill, "checked edge and fill");
+            let background = f32::from(pixel(12, 30)[0]);
             let contrast = f32::from(fill[0]) - background;
             let radius = 4;
+            let top = (0..image.height())
+                .find(|&y| image.get_pixel(24 * scale, y) == fill)
+                .unwrap();
             let mut cutout = 0.0;
             for y in 0..radius * scale {
                 for x in 0..radius * scale {
-                    let ink = image.get_pixel(16 * scale + x, 22 * scale + y)[0];
+                    let ink = image.get_pixel(16 * scale + x, top + y)[0];
                     cutout += 1.0 - (f32::from(ink) - background) / contrast;
                 }
             }

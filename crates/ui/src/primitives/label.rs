@@ -39,7 +39,7 @@ pub(crate) fn labelled(
         .gap(layout.space(2.0))
         .min_h(layout.control)
         .py(theme.space(1.0))
-        .text_body(typography)
+        .text_title(typography)
         .text_color(theme.foreground)
         .when(disabled, |row| row.opacity(DISABLED_OPACITY));
     (row, ring)
