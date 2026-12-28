@@ -24,6 +24,14 @@ fn raw_rows<'a>(items: impl IntoIterator<Item = &'a Stack>) -> Option<Value> {
 }
 
 fn game_object(inventory: &View<'_>, path: &str) -> Option<Value> {
+    // Skua reads these whole arrays on every inventory check. Only use a
+    // loaded snapshot in regular Mira, leaving individual properties to Flash.
+    if let Some(place) = path_place(path) {
+        return raw_rows(inventory.get(place)?.iter());
+    }
+    if !inventory.lite {
+        return None;
+    }
     if let Some(key) = path.strip_prefix(paths::INVENTORY_TREE) {
         let (id, field) = key.split_once('.')?;
         if field.is_empty() || field.contains('.') {
@@ -43,11 +51,8 @@ fn game_object(inventory: &View<'_>, path: &str) -> Option<Value> {
         paths::HOUSE_SLOTS => inventory.slots(House)?,
         paths::BANK_COUNT => inventory.used(Bank, Pool::Bag)?,
         _ => {
-            if let Some(array) = path.strip_suffix(".length") {
-                inventory.get(path_place(array)?)?.len() as i64
-            } else {
-                return raw_rows(inventory.get(path_place(path)?)?.iter());
-            }
+            let array = path.strip_suffix(".length")?;
+            inventory.get(path_place(array)?)?.len() as i64
         }
     };
     Some(Value::String(count.to_string()))
@@ -55,10 +60,7 @@ fn game_object(inventory: &View<'_>, path: &str) -> Option<Value> {
 
 pub(super) fn read(inventory: &View<'_>, callback: &str, args: &[Value]) -> Option<Value> {
     Some(match (callback, args) {
-        // A regular script can change the live object without sending a packet.
-        ("flash.getGameObject", [Value::String(path)]) if inventory.lite => {
-            return game_object(inventory, path);
-        }
+        ("flash.getGameObject", [Value::String(path)]) => return game_object(inventory, path),
         ("flash.callGameFunction", [Value::String(function), Value::String(class)])
             if inventory.lite && class == "InvCat" =>
         {
