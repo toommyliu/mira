@@ -529,12 +529,19 @@ async fn lite_pickup_sends_only_once_for_name_and_id() {
         act(&mut state, "drops.accept", json!([{"name":"bone dust"}])),
         (number(50), None)
     );
+    let by_name = state.pickup_receipt(ItemId(50)).unwrap();
     tokio::time::advance(REPLY_TIMEOUT / 2).await;
     assert_eq!(accept(&mut state), sent);
+    let retry = state.pickup_receipt(ItemId(50)).unwrap();
     let failure = json!({"ItemID":"50","bSuccess":false});
     state.apply("getDrop", &failure);
+    assert_eq!(retry.result(), None);
     assert_eq!(accept(&mut state), (number(50), None));
+    let joined = state.pickup_receipt(ItemId(50)).unwrap();
     state.apply("getDrop", &failure);
+    assert_eq!(by_name.result(), Some(false));
+    assert_eq!(retry.result(), Some(false));
+    assert_eq!(joined.result(), Some(false));
     assert_eq!(accept(&mut state), sent);
 }
 

@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc, sync::mpsc};
 
-use super::{Inbox, Msg};
+use super::{Inbox, Msg, Session};
 use crate::worker::LocalTasks;
 
 #[derive(Clone)]
@@ -25,6 +25,18 @@ impl Executor {
         let mut tasks = self.tasks.borrow_mut();
         tasks.retain(|task| !task.is_finished());
         tasks.push(task);
+    }
+
+    pub(super) fn spawn_when_ready(
+        &self,
+        bridge: &Session,
+        task: impl Future<Output = ()> + 'static,
+    ) {
+        let bridge = bridge.clone();
+        self.spawn_local(async move {
+            bridge.ready().await;
+            task.await
+        });
     }
 
     pub(super) fn cancel_on_drop<'a>(&'a self, rx: &'a mpsc::Receiver<Msg>) -> Shutdown<'a> {

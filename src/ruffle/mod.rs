@@ -539,10 +539,10 @@ fn run(
         cooldown: CombatCooldown::default(),
         profiles,
     });
-    executor.spawn_local(anti_afk);
-    executor.spawn_local(auto_zone);
-    executor.spawn_local(anti_counter);
-    executor.spawn_local(drops);
+    executor.spawn_when_ready(&bridge, anti_afk);
+    executor.spawn_when_ready(&bridge, auto_zone);
+    executor.spawn_when_ready(&bridge, anti_counter);
+    executor.spawn_when_ready(&bridge, drops);
     let mut calls = PlayerCalls {
         exit,
         bridge: &bridge,
@@ -946,32 +946,29 @@ fn install_background_tasks(
         },
         report,
     );
-    let watched = bridge.clone();
-    executor.spawn_local(async move {
-        watched.ready().await;
-        controller.run(watched).await
-    });
+    executor.spawn_when_ready(bridge, controller.run(bridge.clone()));
     executor.spawn_local(server_clock::watch(
         Packets::subscribe(|wants| bridge.subscribe(wants)),
         chrono::Utc::now,
     ));
-    executor.spawn_local(auto_attack::run(
-        bridge.clone(),
-        automation.watch_auto_attack(),
-        counter_attacks.clone(),
-        subscribe(bridge),
-        profiles.clone(),
-    ));
-    executor.spawn_local(quests::run(
-        bridge.clone(),
-        subscribe(bridge),
-        automation.watch_quests(),
-    ));
-    executor.spawn_local(boosts::run(
-        bridge.clone(),
-        subscribe(bridge),
-        automation.watch_boosts(),
-    ));
+    executor.spawn_when_ready(
+        bridge,
+        auto_attack::run(
+            bridge.clone(),
+            automation.watch_auto_attack(),
+            counter_attacks.clone(),
+            subscribe(bridge),
+            profiles.clone(),
+        ),
+    );
+    executor.spawn_when_ready(
+        bridge,
+        quests::run(bridge.clone(), subscribe(bridge), automation.watch_quests()),
+    );
+    executor.spawn_when_ready(
+        bridge,
+        boosts::run(bridge.clone(), subscribe(bridge), automation.watch_boosts()),
+    );
     let fired = outputs.clone();
     executor.spawn_local(watchdog::run(
         subscribe(bridge),
@@ -1011,11 +1008,7 @@ fn install_background_tasks(
                 move |fps| automation.settle_frame_rate(fps)
             },
         );
-        let settings_ready = bridge.clone();
-        executor.spawn_local(async move {
-            settings_ready.ready().await;
-            settings.await
-        });
+        executor.spawn_when_ready(bridge, settings);
     } else {
         executor.spawn_local(game_settings::run_lite(
             world.clone(),
@@ -1031,11 +1024,7 @@ fn install_background_tasks(
         automation.watch_capture(),
         captured,
     );
-    let capture_ready = bridge.clone();
-    executor.spawn_local(async move {
-        capture_ready.ready().await;
-        capture.await
-    });
+    executor.spawn_when_ready(bridge, capture);
     let loading = bridge.subscribe(|event| matches!(event, Event::Progress { .. } | Event::Loaded));
     let loading_bridge = bridge.clone();
     let loading_outputs = outputs.clone();

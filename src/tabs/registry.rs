@@ -63,6 +63,7 @@ impl<V: TabPlayer> GameTab<V> {
 pub(crate) trait TabPlayer: ScriptHost + EventEmitter<PresenceChanged> {
     fn title(&self) -> SharedString;
     fn account_id(&self) -> Option<AccountId>;
+    fn claims_account(&self, account: &AccountId) -> bool;
     fn summary(&self, cx: &App) -> super::presence::Summary;
     fn signed_out(&self) -> bool;
     fn control_revision(&self) -> u64;
@@ -668,7 +669,22 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         account: &AccountId,
         cx: &Context<Self>,
     ) -> bool {
-        if Self::held_elsewhere(account, cx) {
+        // A manual login can recover even if another tab owns the saved account.
+        let claimed = |client: &Self| {
+            client
+                .sessions()
+                .iter()
+                .any(|other| other.view != *view && other.view.read(cx).claims_account(account))
+        };
+        if claimed(self)
+            || Self::live(cx).any(|window| {
+                if window.client.entity_id() == cx.entity_id() {
+                    return false;
+                }
+                let client = window.client.read(cx);
+                client.holds(account, cx) || claimed(client)
+            })
+        {
             return false;
         }
         match self.session_of(account, cx) {

@@ -109,7 +109,14 @@ pub(crate) trait Loader {
         None
     }
 
-    fn purchase_receipt(&self) -> Option<mira_protocol::state::quests::PurchaseReceipt> {
+    fn purchase_receipt(&self) -> Option<mira_protocol::state::Receipt> {
+        None
+    }
+
+    fn pickup_receipt(
+        &self,
+        _item: mira_protocol::ItemId,
+    ) -> Option<mira_protocol::state::Receipt> {
         None
     }
 

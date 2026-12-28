@@ -15,7 +15,7 @@ use super::{
 use crate::{FactionId, ItemId, QuestId, diagnostic::RowErrors, flex};
 pub use definition::QuestDefinition;
 use progress::Progress;
-pub use shops::{Listing, OpenShop, Purchase, PurchaseError, PurchaseReceipt};
+pub use shops::{Listing, OpenShop, Purchase, PurchaseError};
 
 #[derive(Debug, Default)]
 pub struct Quests {
