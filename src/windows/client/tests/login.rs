@@ -124,9 +124,38 @@ fn switching_modes_cannot_reconnect_a_character_linked_to_another_tab(
     let (client, cx, folder) = launching("switch-linked", cx);
     let main = account("main");
     let saved = signed_out_tab(&client, &main, cx);
+    saved.update(cx, |tab, cx| {
+        tab.signed_in(online_as("main"), cx);
+        tab.login_captured = true;
+        tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
+        assert!(tab.switch_character(cx).is_some());
+    });
     let manual = opened_by_hand(&client, cx);
-    manual.update(cx, |tab, cx| tab.signed_in(online_as("Main"), cx));
-    assert!(manual.read_with(cx, |tab, _| tab.account_id().is_none()));
+    use crate::automation::auto_relogin::Recovery;
+    for status in [
+        Some(online_as("Main")),
+        None, // Starting the replacement player with captured credentials.
+        Some(ConnectionStatus::Disconnected(Relogin::On)),
+        Some(ConnectionStatus::Reconnecting(Recovery::Attempt {
+            attempt: 1,
+            of: 3,
+        })),
+        Some(ConnectionStatus::LoggingIn { attempt: 1, of: 3 }),
+        Some(ConnectionStatus::ChooseServer),
+        Some(ConnectionStatus::Joining { server: None }),
+    ] {
+        manual.update(cx, |tab, cx| match status.clone() {
+            Some(status) => tab.signed_in(status, cx),
+            None => tab.status = Ok(None),
+        });
+        assert!(manual.read_with(cx, |tab, _| tab.account_id().is_none()));
+        cx.update(|window, cx| {
+            client.update(cx, |client, cx| {
+                client.request_switch(saved.entity_id(), window, cx);
+                assert!(!client.asking(), "manual session: {status:?}");
+            });
+        });
+    }
     manual.update(cx, |tab, cx| tab.signed_in(ConnectionStatus::LoggedOut, cx));
     request_tab_login(&saved, &client, cx);
     take_turn(&client, cx);

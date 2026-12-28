@@ -299,6 +299,25 @@ impl TabPlayer for PlayerView {
         self.online() && !self.script.status().can_run
     }
 
+    fn claims_account(&self, account: &AccountId) -> bool {
+        use crate::automation::auto_relogin::Relogin;
+
+        self.player_running()
+            && self.settings_account.as_ref() == Some(account)
+            && matches!(
+                self.login_status(),
+                Ok(None
+                    | Some(
+                        ConnectionStatus::Online { .. }
+                            | ConnectionStatus::Disconnected(Relogin::On)
+                            | ConnectionStatus::Reconnecting(_)
+                            | ConnectionStatus::LoggingIn { .. }
+                            | ConnectionStatus::ChooseServer
+                            | ConnectionStatus::Joining { .. }
+                    ))
+            )
+    }
+
     fn account_id(&self) -> Option<AccountId> {
         self.account.as_ref().map(Link::id)
     }
