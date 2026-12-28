@@ -635,6 +635,9 @@ mod tests {
             fn moves(&self) -> &bridge::Moves {
                 self.0.moves()
             }
+            fn boost_uses(&self) -> &bridge::BoostUses {
+                self.0.boost_uses()
+            }
             fn purchase_receipt(&self) -> Option<PurchaseReceipt> {
                 Some(self.1.borrow_mut().quests.watch_purchase())
             }

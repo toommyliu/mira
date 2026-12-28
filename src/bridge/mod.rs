@@ -1,3 +1,4 @@
+mod boosts;
 mod decode;
 mod game_action;
 #[expect(
@@ -20,6 +21,7 @@ use std::{
     task::{Poll, Waker},
 };
 
+pub(crate) use boosts::BoostUses;
 pub(crate) use decode::DecodeError;
 use decode::{arg, decode};
 pub(crate) use game_action::GameAction;
@@ -94,6 +96,8 @@ pub(crate) trait Loader {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError>;
 
     fn moves(&self) -> &Moves;
+
+    fn boost_uses(&self) -> &BoostUses;
 
     fn progress(&self) -> Option<tokio::sync::watch::Receiver<Result<(), BridgeError>>> {
         None
@@ -340,6 +344,7 @@ pub(crate) mod tests {
         calls: RefCell<Vec<(&'static str, Vec<Value>)>>,
         reply: Value,
         moves: Moves,
+        boost_uses: BoostUses,
     }
 
     impl Loader for Recorder {
@@ -351,6 +356,10 @@ pub(crate) mod tests {
         fn moves(&self) -> &Moves {
             &self.moves
         }
+
+        fn boost_uses(&self) -> &BoostUses {
+            &self.boost_uses
+        }
     }
 
     fn replying(value: Value) -> Recorder {
@@ -358,6 +367,7 @@ pub(crate) mod tests {
             calls: RefCell::default(),
             reply: value,
             moves: Moves::default(),
+            boost_uses: BoostUses::default(),
         }
     }
 
