@@ -519,10 +519,9 @@ impl AppleTextSystemState {
             let bitmap_size = bitmap_size;
 
             let mut bytes;
-            let cx;
-            if params.is_emoji {
+            let cx = if params.is_emoji {
                 bytes = vec![0; bitmap_size.width.0 as usize * 4 * bitmap_size.height.0 as usize];
-                cx = CGContext::create_bitmap_context(
+                CGContext::create_bitmap_context(
                     Some(bytes.as_mut_ptr() as *mut _),
                     bitmap_size.width.0 as usize,
                     bitmap_size.height.0 as usize,
@@ -530,10 +529,10 @@ impl AppleTextSystemState {
                     bitmap_size.width.0 as usize * 4,
                     &CGColorSpace::create_device_rgb(),
                     kCGImageAlphaPremultipliedLast,
-                );
+                )
             } else {
                 bytes = vec![0; bitmap_size.width.0 as usize * bitmap_size.height.0 as usize];
-                cx = CGContext::create_bitmap_context(
+                CGContext::create_bitmap_context(
                     Some(bytes.as_mut_ptr() as *mut _),
                     bitmap_size.width.0 as usize,
                     bitmap_size.height.0 as usize,
@@ -541,8 +540,8 @@ impl AppleTextSystemState {
                     bitmap_size.width.0 as usize,
                     &CGColorSpace::create_device_gray(),
                     kCGImageAlphaOnly,
-                );
-            }
+                )
+            };
 
             // Move the origin to bottom left and account for scaling, this
             // makes drawing text consistent with the font-kit's raster_bounds.
@@ -591,7 +590,7 @@ impl AppleTextSystemState {
 
             if params.is_emoji {
                 // Convert from RGBA with premultiplied alpha to BGRA with straight alpha.
-                for pixel in bytes.chunks_exact_mut(4) {
+                for pixel in bytes.as_chunks_mut::<4>().0 {
                     swap_rgba_pa_to_bgra(pixel);
                 }
             }

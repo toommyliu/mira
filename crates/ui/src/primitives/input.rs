@@ -358,7 +358,7 @@ impl Input {
         }
     }
 
-    fn from_display(&self, offset: usize) -> usize {
+    fn display_to_text(&self, offset: usize) -> usize {
         if self.masked() {
             self.content
                 .grapheme_indices(true)
@@ -756,7 +756,7 @@ impl Input {
             return self.content.len();
         }
         let x = x.clamp(bounds.left() + self.scroll, bounds.right());
-        self.from_display(line.closest_index_for_x(x - bounds.left()))
+        self.display_to_text(line.closest_index_for_x(x - bounds.left()))
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -825,7 +825,7 @@ impl Input {
         let step = speed * elapsed;
         let current = self.scroll.clamp(Pixels::ZERO, max_scroll);
         let scroll = current + (limit - current).clamp(-step, step);
-        self.set_selection_head(self.from_display(line.closest_index_for_x(scroll + edge)));
+        self.set_selection_head(self.display_to_text(line.closest_index_for_x(scroll + edge)));
         if scroll != limit {
             window.request_animation_frame();
         }
@@ -956,7 +956,7 @@ impl EntityInputHandler for Input {
     ) -> Option<usize> {
         let local = self.bounds?.localize(&at)?;
         let index = self.layout.as_ref()?.index_for_x(local.x)?;
-        Some(self.utf8_to_utf16(self.from_display(index)))
+        Some(self.utf8_to_utf16(self.display_to_text(index)))
     }
 }
 

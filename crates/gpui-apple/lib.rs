@@ -1,3 +1,16 @@
+#![expect(
+    clippy::new_without_default,
+    clippy::needless_late_init,
+    reason = "GPUI's dispatcher and texture atlas are compiled directly from the pinned checkout"
+)]
+#![cfg_attr(
+    feature = "font-kit",
+    expect(
+        clippy::chunks_exact_to_as_chunks,
+        reason = "GPUI's text system is compiled directly from the pinned checkout"
+    )
+)]
+
 use anyhow::{Context as _, Result};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_core_video::{
