@@ -38,10 +38,7 @@ fn game_object(inventory: &View<'_>, path: &str) -> Option<Value> {
             return None;
         }
         let id = ItemId(id.parse().ok()?);
-        // The game assigns each row to invTree[ItemID] in inventory order.
-        let row = [Bag, House, Temp]
-            .into_iter()
-            .find_map(|place| inventory.get(place)?.by_id(id).next_back());
+        let row = inventory.source.tree_item(id);
         let value = row.map_or(&Json::Null, |item| &item.wire()[field]);
         return Some(Value::String(value.to_string()));
     }

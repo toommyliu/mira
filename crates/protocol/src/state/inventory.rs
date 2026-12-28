@@ -279,6 +279,13 @@ impl Inventory {
             .find_map(|place| self.get(place)?.by_id(id).next())
     }
 
+    /// The game builds invTree in inventory order, replacing earlier rows with the same ID.
+    pub fn tree_item(&self, id: ItemId) -> Option<&Stack> {
+        [Bag, House, Temp]
+            .into_iter()
+            .find_map(|place| self.get(place)?.by_id(id).next_back())
+    }
+
     pub fn held_quantity(&self, item: i64) -> i64 {
         self.held(ItemId(item)).map_or(-1, |stack| stack.qty)
     }

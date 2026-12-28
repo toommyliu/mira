@@ -404,8 +404,7 @@ pub(super) fn action(
             if function == paths::BUY_ITEM_WITH_QUANTITY =>
         {
             let result = Value::from("null");
-            let Some((item, qty)) =
-                skua::purchase_selection(quests, inventory, request).filter(|_| ready)
+            let Some((item, qty)) = skua::purchase_selection(quests, request).filter(|_| ready)
             else {
                 return Some(Ok(result));
             };

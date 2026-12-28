@@ -114,7 +114,6 @@ fn id(value: &Value) -> Option<i64> {
 
 pub(super) fn purchase_selection<'a>(
     quests: &'a Quests,
-    inventory: &Inventory,
     request: &'a Value,
 ) -> Option<(&'a Listing, &'a Value)> {
     let Value::Object(fields) = request else {
@@ -139,9 +138,6 @@ pub(super) fn purchase_selection<'a>(
         || [fields, selected]
             .iter()
             .any(|row| row.get("ShopID").is_some_and(|v| id(v) != Some(shop.id.0)))
-        || shop
-            .required_item
-            .is_some_and(|id| inventory.held_quantity(id.0) < 1)
     {
         return None;
     }
