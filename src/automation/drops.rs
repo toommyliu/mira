@@ -15,8 +15,8 @@ use crate::{
     },
     domain::{
         self,
-        drops::{self, DropItemPacket, DroppedItem, GetDropPacket},
-        inventory::{Item, ItemQuery},
+        drops::{self, DropItemPacket, GetDropPacket},
+        inventory::{Item, ItemQuery, ReceivedItem},
         same_name,
     },
 };
@@ -130,7 +130,7 @@ impl DropRegistryState {
                 }))
     }
 
-    fn rings_for(&self, dropped: &DroppedItem, quest_items: &[String]) -> bool {
+    fn rings_for(&self, dropped: &ReceivedItem, quest_items: &[String]) -> bool {
         self.sounds
             .iter()
             .any(|query| query.picks(dropped.item_id, &dropped.name))

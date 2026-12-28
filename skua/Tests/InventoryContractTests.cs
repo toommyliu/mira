@@ -111,6 +111,31 @@ public class InventoryContractTests
     }
 
     [Fact]
+    public void Bank_helpers_check_the_current_session_after_a_server_change()
+    {
+        var loaded = false;
+        var game = new Offline((key, _) => key switch
+        {
+            "player.state" => "idle",
+            "auth.loggedIn" => true,
+            "bank.load" => loaded = true,
+            "bank.withdraw" => true,
+            "flash.getGameObject:world.bankinfo.items" or "skua.findItemsById:world.bankinfo.items" when loaded =>
+                """[{"ItemID":7,"sName":"XP Boost","sType":"ServerUse","sLink":"xpboost::20","iQty":1}]""",
+            _ => "[]",
+        });
+        var bot = game.Bot();
+        bot.Options.MaximumTries = 1;
+        bot.Options.ActionDelay = 0;
+        bot.Bank.Load();
+        loaded = false;
+        Assert.True(bot.Bank.EnsureToInventory(7));
+        loaded = false;
+        Assert.Equal(7, bot.Boosts.GetBoostID(BoostType.Experience));
+        Assert.Equal(3, game.Calls.Count(call => call["op"]?.ToString() == "load"));
+    }
+
+    [Fact]
     public void Equipment_and_withdrawals_skip_missing_items_and_preserve_request_order()
     {
         var game = new Offline(answers: new()

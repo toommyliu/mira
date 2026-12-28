@@ -52,7 +52,8 @@ public sealed class Bank(Game game, Paths paths, Func<IScriptInterface> bot) : I
 
     private bool Ensure(bool loadBank, Func<bool> attempt)
     {
-        if (loadBank && !Loaded)
+        // The host owns the bank snapshot and clears it on a server change.
+        if (loadBank)
             Load();
         var options = bot().Options;
         for (var tries = 0; tries < options.MaximumTries && !bot().ShouldExit && bot().Player.Playing; tries++)

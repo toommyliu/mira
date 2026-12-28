@@ -10,18 +10,25 @@ pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
 pub struct AddItemsPacket {
-    #[serde(default, deserialize_with = "added_items")]
-    pub items: Vec<AddedItem>,
+    #[serde(default, deserialize_with = "received_items")]
+    pub items: Vec<ReceivedItem>,
 }
 
-fn added_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<AddedItem>, D::Error> {
-    Ok(fields::keyed::<_, String, AddedItem>(input)?
-        .into_iter()
-        .map(|(key, mut item)| {
-            item.key_id = key.trim().parse().ok();
-            item
-        })
-        .collect())
+// Sparse awards and drops may identify an item only by the enclosing map key.
+pub(crate) fn keyed_id<T: std::str::FromStr + Ord + From<u8>>(
+    id: Option<T>,
+    key: &str,
+) -> Option<T> {
+    id.filter(|id| *id > T::from(0))
+        .or_else(|| key.trim().parse().ok().filter(|id| *id > T::from(0)))
+}
+
+fn received_items<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Vec<ReceivedItem>, D::Error> {
+    fields::keyed(input, |key: String, item: &mut ReceivedItem| {
+        item.item_id = keyed_id(item.item_id, &key);
+    })
 }
 
 impl Packet for AddItemsPacket {
@@ -30,7 +37,7 @@ impl Packet for AddItemsPacket {
 }
 
 #[derive(Deserialize)]
-pub struct AddedItem {
+pub struct ReceivedItem {
     #[serde(rename = "ItemID", default, deserialize_with = "fields::integer")]
     pub item_id: Option<i32>,
     #[serde(rename = "sName", default, deserialize_with = "fields::text")]
@@ -43,8 +50,6 @@ pub struct AddedItem {
     pub banked: bool,
     #[serde(rename = "sType", default, deserialize_with = "fields::text")]
     pub category: String,
-    #[serde(skip)]
-    pub key_id: Option<i32>,
 }
 
 fn temp_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
@@ -242,23 +247,13 @@ impl Packet for GetDropPacket {
 
 #[derive(Deserialize)]
 pub struct DropItemPacket {
-    #[serde(default, deserialize_with = "fields::values")]
-    pub items: Vec<DroppedItem>,
+    #[serde(default, deserialize_with = "received_items")]
+    pub items: Vec<ReceivedItem>,
 }
 
 impl Packet for DropItemPacket {
     const FORMAT: Format = Format::Json;
     const CMD: &'static str = "dropItem";
-}
-
-#[derive(Deserialize)]
-pub struct DroppedItem {
-    #[serde(rename = "ItemID", default, deserialize_with = "fields::integer")]
-    pub item_id: Option<i32>,
-    #[serde(rename = "sName", default, deserialize_with = "fields::text")]
-    pub name: String,
-    #[serde(rename = "iQty", default, deserialize_with = "fields::integer")]
-    pub quantity: Option<i32>,
 }
 
 #[derive(Deserialize)]

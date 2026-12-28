@@ -57,8 +57,7 @@ public sealed class Boosts(Game game, Func<IScriptInterface> bot) : IScriptBoost
         if (id != 0 || !searchBank)
             return id;
         var bank = bot().Bank;
-        if (!bank.Loaded)
-            bank.Load();
+        bank.Load();
         id = bank.Items?.FirstOrDefault(Matches)?.ID ?? 0;
         if (id > 0)
             bank.EnsureToInventory(id, false);

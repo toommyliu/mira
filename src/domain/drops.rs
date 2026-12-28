@@ -1,4 +1,4 @@
-pub(crate) use mira_protocol::packet::inventory::{DropItemPacket, DroppedItem, GetDropPacket};
+pub(crate) use mira_protocol::packet::inventory::{DropItemPacket, GetDropPacket};
 
 use super::{
     arguments::Wanted,

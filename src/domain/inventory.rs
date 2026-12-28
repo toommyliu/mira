@@ -6,7 +6,7 @@ use mira_protocol::model::inventory::{
 };
 use mira_protocol::packet::inventory::REPLY_TIMEOUT;
 pub(crate) use mira_protocol::packet::inventory::{
-    AddItemsPacket, AddedItem, EquipItemPacket, SeiaPacket, TurnInPacket, UnequipItemPacket,
+    AddItemsPacket, EquipItemPacket, ReceivedItem, SeiaPacket, TurnInPacket, UnequipItemPacket,
     WearItemPacket,
 };
 use serde::{Deserialize, Serialize};

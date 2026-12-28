@@ -215,6 +215,17 @@ impl Socket {
         self.write(&json!({"t":"xt","b":{"r":-1,"o":body}}).to_string())
             .await;
     }
+
+    async fn expect_pickup(&mut self, item: ItemId) {
+        let pickup = encode::get_drop(AreaId(42), item);
+        loop {
+            let packet = self.read().await;
+            if packet == pickup {
+                return;
+            }
+            assert!(packet.starts_with("%xt%zm%gar%"), "{packet}");
+        }
+    }
 }
 
 async fn execute(runtime: &Runtime, entry: &std::path::Path) -> (Outcome, Vec<String>) {
@@ -266,6 +277,45 @@ async fn lite_signs_in_and_runs_the_farm_example_without_a_viewport_or_frames() 
     tokio::time::timeout(Duration::from_secs(15), exercise(None))
         .await
         .expect("Lite stalled");
+}
+
+#[tokio::test]
+async fn lite_farms_by_id_with_both_keyed_and_array_drops() {
+    let fixture = tempfile::tempdir().unwrap();
+    let entry = fixture.path().join("farm.ts");
+    std::fs::write(
+        &entry,
+        r#"import { Combat } from "mira";
+export default function* () {
+    if (!(yield* Combat.farm("Skeleton Warrior", { itemId: 50, quantity: 2 })))
+        throw new Error("did not collect both drops");
+}"#,
+    )
+    .unwrap();
+    let tab = async |runtime: &Runtime| {
+        run_script(runtime, &entry).await;
+    };
+    let game = async |server: &Server, socket: &mut Socket| {
+        server.reply("char/bank", "200 OK", json!([])).await;
+        assert_eq!(
+            socket.read().await,
+            encode::move_to_cell(AreaId(42), "Vault", "Spawn")
+        );
+        assert!(socket.read().await.starts_with("%xt%zm%gar%"));
+        for items in [
+            json!({"50":{"sName":"Bone Dust","sType":"Resource","iQty":1,"iStk":999}}),
+            json!([{"ItemID":50,"sName":"Bone Dust","sType":"Resource","iQty":1,"iStk":999}]),
+        ] {
+            socket.send(json!({"cmd":"dropItem","items":items})).await;
+            socket.expect_pickup(ItemId(50)).await;
+            socket
+                .send(json!({"cmd":"getDrop","bSuccess":1,"ItemID":50,"CharItemID":54}))
+                .await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), with_lite(tab, game))
+        .await
+        .expect("farm stalled");
 }
 
 #[tokio::test]
@@ -719,13 +769,7 @@ public class Unsupported {
             "{attack}"
         );
         socket.send(json!({"cmd":"dropItem","items":{"50":{"sName":"Bone Dust","sType":"Resource","iQty":5,"iStk":999}}})).await;
-        loop {
-            let packet = socket.read().await;
-            if packet == encode::get_drop(AreaId(42), ItemId(50)) {
-                break;
-            }
-            assert!(packet.starts_with("%xt%zm%gar%"), "{packet}");
-        }
+        socket.expect_pickup(ItemId(50)).await;
         socket
             .send(json!({"cmd":"getDrop","bSuccess":1,"ItemID":50,"CharItemID":54}))
             .await;

@@ -19,7 +19,7 @@ use crate::{
     flex,
     packet::{
         Packet,
-        inventory::{GetDropPacket, REPLY_TIMEOUT},
+        inventory::{GetDropPacket, REPLY_TIMEOUT, keyed_id},
     },
 };
 use Place::*;
@@ -201,9 +201,10 @@ fn each_item(rows: &Value, mut visit: impl FnMut(ItemId, &Value)) {
     match rows {
         Value::Object(map) => {
             for (key, row) in map {
-                let id = item_id(row).or_else(|| key.trim().parse().ok().map(ItemId));
-                if let Some(id) = id.filter(|id| id.0 > 0 && row.is_object()) {
-                    visit(id, row);
+                if row.is_object()
+                    && let Some(id) = keyed_id(int(row, "ItemID"), key)
+                {
+                    visit(ItemId(id), row);
                 }
             }
         }

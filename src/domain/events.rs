@@ -6,7 +6,7 @@ use super::{
     State, auth,
     combat::{CbPacket, CtPacket, UserMessagePacket},
     drops::DropItemPacket,
-    inventory::{self, AddItemsPacket, AddedItem, ItemQuery},
+    inventory::{self, AddItemsPacket, ItemQuery, ReceivedItem},
     player::MoveToAreaPacket,
     players::{ExitAreaLine, PlayerUpdate, PlayerUpdateLine, PlayerUpdatePacket, Vitals},
     quests::CompleteQuestPacket,
@@ -448,8 +448,8 @@ impl GameEventKind {
     }
 }
 
-fn added_item(item: &AddedItem, me: &impl LocalPlayerIdentity) -> Option<GameEvent> {
-    let item_id = item.item_id.or(item.key_id).filter(|id| *id > 0)?;
+fn added_item(item: &ReceivedItem, me: &impl LocalPlayerIdentity) -> Option<GameEvent> {
+    let item_id = item.item_id.filter(|id| *id > 0)?;
     let query = ItemQuery::ItemId { item_id };
     let mut name = item.name.clone();
     let mut temp = item.temp.unwrap_or(false);
@@ -764,8 +764,8 @@ mod tests {
     #[test]
     fn a_drop_reports_each_item_with_one_when_the_quantity_is_missing() {
         let packet = json!({ "type": "json", "dataObj": { "cmd": "dropItem", "items": {
-            "70": { "ItemID": 70, "sName": "Gem", "iQty": 3 },
-            "5": { "ItemID": "5", "sName": "Frog Leg" },
+            "70": { "sName": "Gem", "iQty": 3 },
+            "51": { "ItemID": "5", "sName": "Frog Leg" },
             "0": { "ItemID": 0, "sName": "Nothing" },
         } } });
         assert_eq!(
@@ -1060,9 +1060,9 @@ mod tests {
 
     #[test]
     fn added_items_report_whether_they_are_temporary() {
-        let packet = json!({ "type": "json", "dataObj": { "cmd": "addItems", "items": {
-            "87": { "ItemID": 87, "sName": "Treeant Branch", "iQty": 1, "bTemp": true, "iStk": 1 }
-        } } });
+        let packet = json!({ "type": "json", "dataObj": { "cmd": "addItems", "items": [
+            { "ItemID": 87, "sName": "Treeant Branch", "iQty": 1, "bTemp": true, "iStk": 1 }
+        ] } });
         assert!(wanted(GameEventKind::ItemAdded, packet.clone()));
         assert_eq!(
             read(GameEventKind::ItemAdded, packet),
