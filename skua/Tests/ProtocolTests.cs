@@ -123,10 +123,90 @@ public class ProtocolTests
             compiled[key] = normalized;
         }
         Check(Frame("compiled"), result);
-        await Exercise(start);
+        await WithWorker((send, read) => Exercise(start, send, read));
     }
 
-    private async Task Exercise(JsonObject start)
+    [Theory]
+    [InlineData("Event.cs")]
+    [InlineData("Handler.cs")]
+    [InlineData("Cancel.cs")]
+    public async Task A_callback_that_outlives_cleanup_retires_the_worker(string entry)
+    {
+        using var home = new ScriptHome();
+        home.Write(entry, """
+            public class Blocker
+            {
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    var (ready, entered, release) = ((ManualResetEventSlim, TaskCompletionSource<Thread>, ManualResetEventSlim))
+                        AppContext.GetData(bot.Manager.CompiledScript);
+                    void Block()
+                    {
+                        entered.SetResult(Thread.CurrentThread);
+                        release.Wait(TimeSpan.FromSeconds(20));
+                    }
+                    if (bot.Manager.LoadedScript == "Event.cs")
+                        bot.Events.QuestAccepted += _ => Block();
+                    else
+                        bot.Handlers.RegisterHandler(1, _ => { Block(); return false; });
+                    if (bot.Manager.LoadedScript == "Cancel.cs")
+                        ((IScriptManager)bot.Manager).ScriptCts!.Token.Register(
+                            () => throw new InvalidOperationException("Cancellation failed."));
+                    ready.Set();
+                    if (!entered.Task.Wait(TimeSpan.FromSeconds(5)))
+                        throw new TimeoutException("The callback never started.");
+                }
+            }
+            """);
+        var script = home.Start(entry);
+        using var ready = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource<Thread>();
+        AppContext.SetData(script.Assembly, (ready, entered, release));
+        try
+        {
+            await WithWorker((send, read) =>
+            {
+                Check(Frame("ready"), read());
+                send(new JsonObject
+                {
+                    ["type"] = "start", ["run"] = 7, ["script"] = entry,
+                    ["assembly"] = script.Assembly, ["class"] = script.Class
+                });
+                var frame = read();
+                while (frame["type"]!.ToString() == "call")
+                {
+                    var id = frame["id"]!.GetValue<long>();
+                    if (frame["request"]!["op"]!.ToString() != "next")
+                        send(Frame("subscribed", id));
+                    else if (entry == "Event.cs")
+                    {
+                        Assert.True(ready.Wait(TimeSpan.FromSeconds(5)));
+                        send(Frame("notifications", id));
+                    }
+                    frame = read();
+                }
+                if (frame["type"]!.ToString() == "cancel")
+                    frame = read();
+                Assert.Equal("ended", frame["type"]!.ToString());
+                Assert.Equal("failed", frame["outcome"]!["kind"]!.ToString());
+                if (entry == "Cancel.cs")
+                    Assert.Equal("Cancellation failed.", frame["outcome"]!["message"]!.ToString());
+                Assert.True((bool?)frame["retire"]);
+            });
+            Assert.True(entered.Task.IsCompletedSuccessfully);
+            Assert.True((await entered.Task).IsAlive);
+        }
+        finally
+        {
+            AppContext.SetData(script.Assembly, null);
+            release.Set();
+            if (entered.Task.IsCompletedSuccessfully)
+                Assert.True((await entered.Task).Join(TimeSpan.FromSeconds(5)));
+        }
+    }
+
+    private static async Task WithWorker(Action<Action<JsonObject>, Func<JsonObject>> exercise)
     {
         using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         listener.Bind(new UnixDomainSocketEndPoint($"/tmp/mira-{Guid.NewGuid():N}"));
@@ -157,6 +237,19 @@ public class ProtocolTests
             return JsonNode.Parse(body)!.AsObject();
         }
 
+        try
+        {
+            exercise(Send, Read);
+        }
+        finally
+        {
+            client.Shutdown(SocketShutdown.Both);
+            await worker.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        }
+    }
+
+    private void Exercise(JsonObject start, Action<JsonObject> Send, Func<JsonObject> Read)
+    {
         long Expect(string name, JsonObject frame)
         {
             long id = frame["id"]!.GetValue<long>();
@@ -269,8 +362,6 @@ public class ProtocolTests
             AppContext.SetData(assembly, null);
             replied.Set();
             warned.Set();
-            client.Shutdown(SocketShutdown.Both);
-            await worker.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         }
     }
 }

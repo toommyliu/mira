@@ -66,6 +66,8 @@ pub(crate) enum Inbound {
     Ended {
         run: u64,
         outcome: Ended,
+        #[serde(default)]
+        retire: bool,
     },
 }
 
@@ -536,28 +538,26 @@ impl Worker {
             return;
         };
         let mut state = lock(&self.state);
-        if let Some(inbox) = state.routes.get(&run).cloned() {
-            if matches!(frame, Inbound::Ended { .. }) {
-                state.ended.insert(run);
+        if let Inbound::Ended { retire, .. } = frame {
+            if retire {
+                state.retire();
             }
-            let _ = inbox.send(Command::Skua(Event::Frame(frame)));
-            return;
-        }
-        if !state.stopping.contains_key(&run) {
-            return;
-        }
-        match frame {
-            Inbound::Ended { .. } => {
+            if !state.routes.contains_key(&run) {
                 state.stopping.remove(&run);
                 self.settle(&mut state);
+                return;
             }
-            Inbound::Call { id, .. } | Inbound::Ask { id, .. } => {
-                drop(state);
-                let _ = self.send(&json!({
-                    "type": "reply", "run": run.0, "id": id, "error": "The script was stopped.",
-                }));
-            }
-            _ => {}
+            state.ended.insert(run);
+        }
+        if let Some(inbox) = state.routes.get(&run) {
+            let _ = inbox.send(Command::Skua(Event::Frame(frame)));
+        } else if let Inbound::Call { id, .. } | Inbound::Ask { id, .. } = frame
+            && state.stopping.contains_key(&run)
+        {
+            drop(state);
+            let _ = self.send(&json!({
+                "type": "reply", "run": run.0, "id": id, "error": "The script was stopped.",
+            }));
         }
     }
 
@@ -648,6 +648,49 @@ mod tests {
         ready["protocol"] = json!(2);
         write(&mut runner, &ready).unwrap();
         assert!(greet(&mut socket).is_err());
+    }
+
+    #[test]
+    fn retirement_blocks_admission_before_the_run_leaves_and_drains_its_peers() {
+        let (socket, mut runner) = UnixStream::pair().unwrap();
+        runner
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let worker = Worker::connected(socket);
+        let (inbox, events) = mpsc::channel();
+        assert!(worker.admit(RunId(1), &inbox));
+        assert!(worker.admit(RunId(2), &inbox));
+
+        write(
+            &mut runner,
+            &json!({
+                "type": "ended", "run": 1, "retire": true,
+                "outcome": { "kind": "failed", "message": "A callback is still running." }
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(2)),
+            Ok(Command::Skua(Event::Frame(Inbound::Ended { run: 1, .. })))
+        ));
+        assert!(!worker.admit(RunId(3), &inbox));
+        worker.leave(RunId(1));
+
+        write(
+            &mut runner,
+            &json!({ "type": "ended", "run": 2, "outcome": { "kind": "completed" } }),
+        )
+        .unwrap();
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(2)),
+            Ok(Command::Skua(Event::Frame(Inbound::Ended {
+                run: 2,
+                outcome: Ended::Completed,
+                ..
+            })))
+        ));
+        worker.leave(RunId(2));
+        assert_eq!(read(&mut runner).unwrap(), None);
     }
 
     #[test]

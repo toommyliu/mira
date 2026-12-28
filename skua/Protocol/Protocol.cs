@@ -19,6 +19,8 @@ public sealed record Start(long Run, string Assembly, string? Core, string Class
 
 public sealed record Outcome(string Kind, string? Message = null, string? Stack = null)
 {
+    public bool Retire { get; init; }
+
     public static readonly Outcome Completed = new("completed");
     public static readonly Outcome Stopped = new("stopped");
 

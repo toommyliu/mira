@@ -31,12 +31,26 @@ public sealed class Runner : IRunner
         var bot = new MiraBot(game, status, options, dialogs);
         CommunityToolkit.Mvvm.DependencyInjection.Ioc.Default.ConfigureServices(bot.Services);
         Exception? failure = null;
+        void CancelRun()
+        {
+            // A script can register a throwing callback on ScriptCts. We still
+            // need to join both threads before the host can reuse this worker.
+            try
+            {
+                run.Cancel();
+            }
+            catch (Exception error) when (error is AggregateException or ObjectDisposedException)
+            {
+                Interlocked.CompareExchange(ref failure, error.GetBaseException(), null);
+            }
+        }
+
         Faults.Fail = error =>
         {
             if (run.IsCancellationRequested)
                 return;
             Interlocked.CompareExchange(ref failure, error, null);
-            run.Cancel();
+            CancelRun();
         };
         Faults.Warn = game.Warn;
         Thread? events = null;
@@ -67,9 +81,9 @@ public sealed class Runner : IRunner
         }
         var stopped = run.IsCancellationRequested && failure is null;
         StopSkills(bot, game);
-        run.Cancel();
-        events?.Join(Cleanup);
-        handlers.Join(Cleanup);
+        CancelRun();
+        var eventsStopped = events?.Join(Cleanup) ?? true;
+        var handlersStopped = handlers.Join(Cleanup);
         if (failure is not null || (stopped && status.RunStopping))
         {
             var cleanup = new CancellationTokenSource(Cleanup);
@@ -96,7 +110,12 @@ public sealed class Runner : IRunner
         Dialogs.Current = null;
         Faults.Fail = null;
         Faults.Warn = null;
-        return failure is not null ? Outcome.Failed(failure) : stopped ? Outcome.Stopped : Outcome.Completed;
+        var outcome = failure is not null ? Outcome.Failed(failure) : stopped ? Outcome.Stopped : Outcome.Completed;
+        if (eventsStopped && handlersStopped)
+            return outcome;
+        if (outcome == Outcome.Completed)
+            outcome = new Outcome("failed", "A script callback was still running when cleanup timed out.");
+        return outcome with { Retire = true };
     }
 
     public void Fault(Exception error)

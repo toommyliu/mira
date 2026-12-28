@@ -133,6 +133,8 @@ static partial class Worker
             {
                 json.WriteString("type", "ended");
                 json.WriteNumber("run", run.Id);
+                if (outcome.Retire)
+                    json.WriteBoolean("retire", true);
                 json.WriteStartObject("outcome");
                 json.WriteString("kind", result.Kind);
                 json.WriteString("message", result.Message);
