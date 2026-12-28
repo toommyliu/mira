@@ -1261,122 +1261,135 @@ pub fn spawn(
     server: Server,
     options: Options,
 ) -> io::Result<(Handle, mpsc::Receiver<Event>)> {
-    let poll = Poll::new()?;
-    let waker = Arc::new(Waker::new(poll.registry(), WAKER)?);
-    let (requests_out, requests) = mpsc::channel();
-    let epoch = Arc::new(AtomicU64::new(0));
-    let closed = Arc::new(CloseSignal::default());
-    let (events, events_in) = mpsc::channel();
-    let version = options
-        .client_version
-        .clone()
-        .unwrap_or_else(|| DEFAULT_CLIENT_VERSION.to_owned());
-    let trace_packets = options.trace_packets;
-    let map_cache = options.map_cache.clone().unwrap_or_default();
-    let phase = Phase::Connecting {
-        server: server.name.clone(),
-        version: version.clone(),
-    };
-    let world = Arc::new(Mutex::new(Arc::new(World::connecting(
-        phase.clone(),
-        trace_packets,
-    ))));
-    let (bank_out, bank_results) = mpsc::channel();
-    let (map_out, map_results) = mpsc::channel();
-    let (relogin_out, relogin_results) = mpsc::channel();
-    let server_host = Arc::from(server.host.as_str());
-    let session = Session {
-        http,
-        account: account.clone(),
-        waker: Arc::clone(&waker),
-        bank_out,
-        bank_results,
-        map_out,
-        map_results,
-        map_cache,
-        current_map: None,
-        loading_maps: HashMap::new(),
-        load_cells_pending: false,
-        class_changed: false,
-        relogin_out,
-        relogin_results,
-        server: server.clone(),
-        epoch: Arc::clone(&epoch),
-        stale: None,
-        ready_once: false,
-        ready_since: None,
-        reconnects: 0,
-        backoff: 0,
-        auto_relogin: true,
-        trace_packets,
-        recovery: None,
-        bank: None,
-        procs: Arc::default(),
-        username: account.username.clone(),
-        token: account.token.clone(),
-        options,
-        version: String::new(),
-        poll,
-        ready: Events::with_capacity(16),
-        requests,
-        subscribers: vec![Subscriber::Events(events)],
-        world: Arc::clone(&world),
-        dirty: false,
-        outgoing: Vec::new(),
-        replies: Vec::new(),
-        queue: VecDeque::new(),
-        current: None,
-        stream: None,
-        writable_interest: false,
-        framer: Framer::default(),
-        outbox: Vec::new(),
-        phase,
-        me: None,
-        arriving: None,
-        room: None,
-        joins: 0,
-        limits: Limits::default(),
-        refusal: None,
-        character: None,
-        inventory: Inventory::default(),
-        factions: Vec::new(),
-        quests: Arc::default(),
-        accepted_quests: BTreeSet::new(),
-        shop: None,
-        shop_maps: HashMap::new(),
-        pending_buys: VecDeque::new(),
-        requested_spot: None,
-        join_room: None,
-        locate: None,
-        counter_hold: CounterHold::Off,
-        aggro: None,
-        anti_afk: false,
-        afk_cleared: None,
-        boost_check: None,
-        combat: Combat::default(),
-        fight: None,
-        pending_cast: None,
-        cancelled: None,
-        closing: None,
-        logout_deadline: None,
-    };
-    let thread_closed = Arc::clone(&closed);
+    let (session, handle, events_in, version) =
+        Session::build(http, account, server.clone(), options)?;
+    let thread_closed = Arc::clone(&handle.closed);
     thread::Builder::new()
         .name("mira-lite-session".into())
         .spawn(move || {
             let _guard = CloseGuard(thread_closed);
             session.run(server, version);
         })?;
-    let handle = Handle {
-        server_host,
-        requests: requests_out,
-        waker,
-        world,
-        closed,
-        epoch,
-        next_id: Arc::default(),
-    };
     Ok((handle, events_in))
+}
+
+impl Session {
+    fn build(
+        http: Arc<dyn HttpClient>,
+        account: &Account,
+        server: Server,
+        options: Options,
+    ) -> io::Result<(Self, Handle, mpsc::Receiver<Event>, String)> {
+        let poll = Poll::new()?;
+        let waker = Arc::new(Waker::new(poll.registry(), WAKER)?);
+        let (requests_out, requests) = mpsc::channel();
+        let epoch = Arc::new(AtomicU64::new(0));
+        let closed = Arc::new(CloseSignal::default());
+        let (events, events_in) = mpsc::channel();
+        let version = options
+            .client_version
+            .clone()
+            .unwrap_or_else(|| DEFAULT_CLIENT_VERSION.to_owned());
+        let trace_packets = options.trace_packets;
+        let map_cache = options.map_cache.clone().unwrap_or_default();
+        let phase = Phase::Connecting {
+            server: server.name.clone(),
+            version: version.clone(),
+        };
+        let world = Arc::new(Mutex::new(Arc::new(World::connecting(
+            phase.clone(),
+            trace_packets,
+        ))));
+        let (bank_out, bank_results) = mpsc::channel();
+        let (map_out, map_results) = mpsc::channel();
+        let (relogin_out, relogin_results) = mpsc::channel();
+        let server_host = Arc::from(server.host.as_str());
+        let session = Session {
+            http,
+            account: account.clone(),
+            waker: Arc::clone(&waker),
+            bank_out,
+            bank_results,
+            map_out,
+            map_results,
+            map_cache,
+            current_map: None,
+            loading_maps: HashMap::new(),
+            load_cells_pending: false,
+            class_changed: false,
+            relogin_out,
+            relogin_results,
+            server,
+            epoch: Arc::clone(&epoch),
+            stale: None,
+            ready_once: false,
+            ready_since: None,
+            reconnects: 0,
+            backoff: 0,
+            auto_relogin: true,
+            trace_packets,
+            recovery: None,
+            bank: None,
+            procs: Arc::default(),
+            username: account.username.clone(),
+            token: account.token.clone(),
+            options,
+            version: String::new(),
+            poll,
+            ready: Events::with_capacity(16),
+            requests,
+            subscribers: vec![Subscriber::Events(events)],
+            world: Arc::clone(&world),
+            dirty: false,
+            outgoing: Vec::new(),
+            replies: Vec::new(),
+            queue: VecDeque::new(),
+            current: None,
+            stream: None,
+            writable_interest: false,
+            framer: Framer::default(),
+            outbox: Vec::new(),
+            phase,
+            me: None,
+            arriving: None,
+            room: None,
+            joins: 0,
+            limits: Limits::default(),
+            refusal: None,
+            character: None,
+            inventory: Inventory::default(),
+            factions: Vec::new(),
+            quests: Arc::default(),
+            accepted_quests: BTreeSet::new(),
+            shop: None,
+            shop_maps: HashMap::new(),
+            pending_buys: VecDeque::new(),
+            requested_spot: None,
+            join_room: None,
+            locate: None,
+            counter_hold: CounterHold::Off,
+            aggro: None,
+            anti_afk: false,
+            afk_cleared: None,
+            boost_check: None,
+            combat: Combat::default(),
+            fight: None,
+            pending_cast: None,
+            cancelled: None,
+            closing: None,
+            logout_deadline: None,
+        };
+        let handle = Handle {
+            server_host,
+            requests: requests_out,
+            waker,
+            world,
+            closed,
+            epoch,
+            next_id: Arc::default(),
+        };
+        Ok((session, handle, events_in, version))
+    }
 }
 
 struct Session {

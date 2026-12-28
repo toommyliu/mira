@@ -22,7 +22,8 @@ pub(super) enum TradeStage {
         wake: Option<Instant>,
     },
     Bought {
-        item: ItemId,
+        listed: Box<ShopItem>,
+        sent: Instant,
         deadline: Instant,
     },
     Sold {
@@ -53,11 +54,15 @@ impl Session {
             return Poll::Ready(Err(e));
         }
         if let TradeStage::Bought { deadline, .. } | TradeStage::Sold { deadline, .. } = *stage {
-            return if now >= deadline {
-                Poll::Ready(Err(ActionError::NoReply))
-            } else {
-                Poll::Pending
-            };
+            if now < deadline {
+                return Poll::Pending;
+            }
+            if let TradeStage::Bought { listed, sent, .. } =
+                std::mem::replace(stage, TradeStage::Waiting { wake: None })
+            {
+                self.record_pending_buy(sent, *listed, now);
+            }
+            return Poll::Ready(Err(ActionError::NoReply));
         }
         let prepared = match *trade {
             Trade::Buy { listing, qty } => self.prepare_buy(listing, qty),
@@ -75,15 +80,11 @@ impl Session {
         self.send(&packet);
         let deadline = now + REPLY_TIMEOUT;
         *stage = match sent {
-            Sent::Buy(listed) => {
-                let item = listed.id;
-                self.prune_pending_buys(now);
-                while self.pending_buys.len() >= MAX_PENDING_BUYS {
-                    self.pending_buys.pop_front();
-                }
-                self.pending_buys.push_back((now, *listed));
-                TradeStage::Bought { item, deadline }
-            }
+            Sent::Buy(listed) => TradeStage::Bought {
+                listed,
+                sent: now,
+                deadline,
+            },
             Sent::Sell(char_item_id) => TradeStage::Sold {
                 char_item_id,
                 deadline,
@@ -194,6 +195,14 @@ impl Session {
         Ok((Limit::SellItem, packet, Sent::Sell(held.char_item_id)))
     }
 
+    fn record_pending_buy(&mut self, sent: Instant, listed: ShopItem, now: Instant) {
+        self.prune_pending_buys(now);
+        while self.pending_buys.len() >= MAX_PENDING_BUYS {
+            self.pending_buys.pop_front();
+        }
+        self.pending_buys.push_back((sent, listed));
+    }
+
     fn prune_pending_buys(&mut self, now: Instant) {
         while self
             .pending_buys
@@ -210,14 +219,33 @@ impl Session {
         {
             self.emit(Event::ItemBought { char_item_id });
         }
-        self.prune_pending_buys(Instant::now());
-        let listed = match bought.id {
-            Some(id) => self
-                .pending_buys
-                .iter()
-                .position(|(_, item)| item.id == id)
-                .and_then(|at| self.pending_buys.remove(at).map(|(_, item)| item)),
-            None => self.pending_buys.pop_front().map(|(_, item)| item),
+        let matches_current = matches!(
+            &self.current,
+            Some(Op::Trade { stage: TradeStage::Bought { listed, .. }, .. })
+                if bought.id.is_none_or(|id| id == listed.id)
+        );
+        let (listed, reply) = if matches_current
+            && let Some(Op::Trade {
+                stage: TradeStage::Bought { listed, .. },
+                reply,
+                ..
+            }) = self.current.take()
+        {
+            (Some(*listed), Some(reply))
+        } else {
+            self.prune_pending_buys(Instant::now());
+            let listed = match bought.id {
+                Some(id) => self
+                    .pending_buys
+                    .iter()
+                    .position(|(_, item)| item.id == id)
+                    .and_then(|at| self.pending_buys.remove(at).map(|(_, item)| item)),
+                None if self.pending_buys.len() == 1 => {
+                    self.pending_buys.pop_front().map(|(_, item)| item)
+                }
+                None => None,
+            };
+            (listed, None)
         };
         if bought.ok
             && let Some(listed) = &listed
@@ -259,12 +287,7 @@ impl Session {
                 self.emit(event);
             }
         }
-        let matches = matches!(
-            &self.current,
-            Some(Op::Trade { stage: TradeStage::Bought { item, .. }, .. })
-                if bought.id.is_none_or(|id| id == *item)
-        );
-        if matches && let Some(Op::Trade { reply, .. }) = self.current.take() {
+        if let Some(reply) = reply {
             let result = if bought.ok {
                 Ok(())
             } else {

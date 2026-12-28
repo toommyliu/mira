@@ -1151,3 +1151,184 @@ fn bank_bound_rewards_before_bank_load_keep_bank_count_accurate() {
         }
     )));
 }
+
+#[test]
+fn unidentified_buy_reply_matches_active_purchase_over_expired_one() {
+    let server = Server {
+        name: "Local".into(),
+        host: "127.0.0.1".into(),
+        port: 5588,
+        online: true,
+        players: 1,
+        capacity: 1000,
+        members_only: false,
+    };
+    let account = Account {
+        username: "player1".into(),
+        token: Token::new(TOKEN.into()),
+        member: false,
+        servers: vec![server.clone()],
+        api: "https://game.aq.com/game/api".into(),
+    };
+    let (mut session, _handle, _events, _) =
+        Session::build(FakeHttp::new(), &account, server, Options::default()).unwrap();
+    session.phase = Phase::Ready;
+    session.room = Some(Arc::new(crate::room::Room {
+        area: AreaId(42),
+        name: "battleon-1".into(),
+        map_name: "battleon".into(),
+        file: String::new(),
+        cells: Vec::new(),
+        cells_loaded: true,
+        cell: "Enter".into(),
+        pad: "Spawn".into(),
+        x: 0,
+        y: 0,
+        players: Vec::new(),
+        monsters: Vec::new(),
+        zone: None,
+        spawn_point: ("Enter".into(), "Spawn".into()),
+        kill_locks: Default::default(),
+        kills: 0,
+    }));
+    let me = crate::player::Me {
+        gold: 1000,
+        bag_slots: 40,
+        ..Default::default()
+    };
+    session.character = Some(Arc::new(me));
+    session.shop = Some(Arc::new(
+        serde_json::from_value(json!({
+            "ShopID": 10,
+            "sName": "Potions",
+            "items": [
+                {
+                    "ShopItemID": 500,
+                    "ItemID": 400,
+                    "sName": "Old Sword",
+                    "iCost": 250,
+                    "iQty": 1,
+                    "iStk": 10,
+                    "sType": "Sword",
+                    "sES": "Weapon",
+                    "bCoins": 0
+                },
+                {
+                    "ShopItemID": 501,
+                    "ItemID": 401,
+                    "sName": "New Potion",
+                    "iCost": 50,
+                    "iQty": 1,
+                    "iStk": 10,
+                    "sType": "Item",
+                    "sES": "None",
+                    "bCoins": 0
+                }
+            ]
+        }))
+        .unwrap(),
+    ));
+
+    let t0 = Instant::now() - crate::REPLY_TIMEOUT - Duration::from_secs(5);
+    let (tx_a, rx_a) = mpsc::sync_channel(1);
+    let op_a = Op::Trade {
+        reply: Reply {
+            id: ActionId(1),
+            tx: Some(tx_a),
+        },
+        trade: shops::Trade::Buy {
+            listing: ShopItemId(500),
+            qty: 1,
+        },
+        stage: shops::TradeStage::Waiting { wake: None },
+    };
+    session.current = session.step(op_a, t0);
+    assert!(session.current.is_some());
+
+    let t1 = t0 + crate::REPLY_TIMEOUT;
+    let timed_out = session.current.take().unwrap();
+    session.current = session.step(timed_out, t1);
+    assert!(session.current.is_none());
+    session.publish();
+    assert!(matches!(
+        rx_a.try_recv().unwrap(),
+        Err(ActionError::NoReply)
+    ));
+
+    let t2 = t1 + Duration::from_secs(2);
+    let (tx_b, rx_b) = mpsc::sync_channel(1);
+    let op_b = Op::Trade {
+        reply: Reply {
+            id: ActionId(2),
+            tx: Some(tx_b),
+        },
+        trade: shops::Trade::Buy {
+            listing: ShopItemId(501),
+            qty: 1,
+        },
+        stage: shops::TradeStage::Waiting { wake: None },
+    };
+    session.current = session.step(op_b, t2);
+    assert!(session.current.is_some());
+
+    session.on_bought(
+        serde_json::from_value(json!({
+            "bitSuccess": 1,
+            "CharItemID": 9401,
+            "iQty": 1
+        }))
+        .unwrap(),
+    );
+    session.publish();
+    assert!(rx_b.try_recv().unwrap().is_ok());
+    assert_eq!(session.character.as_ref().unwrap().gold, 950);
+    assert!(session.inventory.items.iter().any(|i| i.id == ItemId(401)));
+    assert!(!session.inventory.items.iter().any(|i| i.id == ItemId(400)));
+
+    session.on_bought(
+        serde_json::from_value(json!({
+            "bitSuccess": 1,
+            "ItemID": 400,
+            "CharItemID": 9400,
+            "iQty": 1
+        }))
+        .unwrap(),
+    );
+    assert_eq!(session.character.as_ref().unwrap().gold, 700);
+    assert!(session.inventory.items.iter().any(|i| i.id == ItemId(400)));
+
+    let t3 = t2 + Duration::from_secs(2);
+    for (idx, listing) in [(3, ShopItemId(500)), (4, ShopItemId(501))] {
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let op = Op::Trade {
+            reply: Reply {
+                id: ActionId(idx),
+                tx: Some(tx),
+            },
+            trade: shops::Trade::Buy { listing, qty: 1 },
+            stage: shops::TradeStage::Waiting { wake: None },
+        };
+        let sent_at = t3 + Duration::from_secs(idx * 2);
+        let in_flight = session.step(op, sent_at).unwrap();
+        assert!(
+            session
+                .step(in_flight, sent_at + crate::REPLY_TIMEOUT)
+                .is_none()
+        );
+    }
+    let before_gold = session.character.as_ref().unwrap().gold;
+    let before_qty: u32 = session.inventory.items.iter().map(|i| i.qty).sum();
+    session.on_bought(
+        serde_json::from_value(json!({
+            "bitSuccess": 1,
+            "CharItemID": 9999,
+            "iQty": 1
+        }))
+        .unwrap(),
+    );
+    assert_eq!(session.character.as_ref().unwrap().gold, before_gold);
+    assert_eq!(
+        session.inventory.items.iter().map(|i| i.qty).sum::<u32>(),
+        before_qty
+    );
+}
