@@ -5,8 +5,7 @@ use super::{
     *,
 };
 use crate::{
-    fleet::servers::ServerDirectory, ruffle::net::Server, scripting::Level,
-    tabs::dialogs::DialogReply,
+    fleet::servers::ServerDirectory, net::Server, scripting::Level, tabs::dialogs::DialogReply,
 };
 
 fn running(minutes: u64) -> ScriptState {

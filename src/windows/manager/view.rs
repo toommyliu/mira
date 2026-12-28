@@ -32,8 +32,7 @@ use crate::{
     accounts::{Account, AccountId, AccountsStore, setups::SetupId},
     domain::grabber::grouped,
     fleet::view::FleetSnapshot,
-    ruffle::net,
-    schedules, settings,
+    net, schedules, settings,
     tabs::script_catalog,
     windows::{
         capitalized,

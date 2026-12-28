@@ -4,9 +4,8 @@ use std::{
 };
 
 use gpui::{App, AppContext as _, Global, Task};
-use reqwest::header::HeaderValue;
 
-use crate::{ruffle::net, worker::AppIoRuntime};
+use crate::{net, worker::AppIoRuntime};
 
 const SERVERS_FRESH_FOR: Duration = Duration::from_secs(60);
 const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
@@ -49,11 +48,10 @@ pub(crate) struct ServerDirectory {
 impl Global for ServerDirectory {}
 
 impl ServerDirectory {
-    pub(crate) fn new(io: Arc<AppIoRuntime>, device: HeaderValue) -> Self {
+    pub(crate) fn new(io: Arc<AppIoRuntime>) -> Self {
         Self::with_fetch(Box::new(move |cx| {
             let io = io.clone();
-            let device = device.clone();
-            cx.background_spawn(async move { io.handle()?.block_on(net::servers(device)) })
+            cx.background_spawn(async move { io.handle()?.block_on(net::servers()) })
         }))
     }
 

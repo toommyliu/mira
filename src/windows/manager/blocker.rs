@@ -35,7 +35,7 @@ use crate::{
         },
         servers::{ServerCheckStatus, ServerDirectory},
     },
-    ruffle::net::Server,
+    net::Server,
     script_inputs::{self, Declared, Definition, Meta, Values},
     scripting::{DialogId, DialogRequest},
     tabs::{

@@ -16,20 +16,18 @@ use url::Url;
 
 use crate::worker::AppIoRuntime;
 use aqw::{GameHost, dial, identify};
-pub(crate) use aqw::{Server, load_device_id, servers};
+pub(crate) use aqw::{Server, servers};
 
 pub(crate) struct PlayerNetwork {
     pub(crate) io: Arc<AppIoRuntime>,
     http: OnceCell<reqwest::Client>,
-    pub(crate) device: reqwest::header::HeaderValue,
 }
 
 impl PlayerNetwork {
-    pub(crate) fn new(io: Arc<AppIoRuntime>, device: reqwest::header::HeaderValue) -> Self {
+    pub(crate) fn new(io: Arc<AppIoRuntime>) -> Self {
         Self {
             io,
             http: OnceCell::new(),
-            device,
         }
     }
 
@@ -42,7 +40,6 @@ impl PlayerNetwork {
             http: http.clone(),
             cookies: Default::default(),
             cache: cache::Cache::shared(),
-            device: self.device.clone(),
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -66,7 +63,6 @@ pub(super) struct Net {
     http: reqwest::Client,
     cookies: Arc<reqwest::cookie::Jar>,
     cache: Option<Arc<cache::Cache>>,
-    device: reqwest::header::HeaderValue,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
 }
 
@@ -212,10 +208,7 @@ mod tests {
 
     #[test]
     fn closing_one_tab_cancels_only_its_tasks_on_the_app_runtime() {
-        let network = PlayerNetwork::new(
-            Arc::default(),
-            reqwest::header::HeaderValue::from_static("test"),
-        );
+        let network = PlayerNetwork::new(Arc::default());
         let runtime = network.io.handle().unwrap();
         let _timers = runtime.enter();
         let first = network.open(runtime.clone()).unwrap();

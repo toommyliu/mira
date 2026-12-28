@@ -20,7 +20,6 @@ use std::{
 };
 
 use gpui::{AppContext as _, Context, Task, Window, px, size};
-use reqwest::header::HeaderValue;
 
 use super::{
     Ask, INPUTS_UNREADABLE, Manager, Page, Says, ScheduleForm, Scope, Topic, UNAVAILABLE, games,
@@ -461,7 +460,6 @@ fn init_client(dir: &std::path::Path, cx: &mut gpui::VisualTestContext) {
     cx.update(|_, cx| {
         client::init(
             dir.to_path_buf(),
-            HeaderValue::from_static("test"),
             crate::army::Armies::new(dir.join("armies")),
             cx,
         )
@@ -851,7 +849,6 @@ fn open_with_schedules(
         crate::script_inputs::init(dir.join("inputs"), cx);
         client::init(
             dir.clone(),
-            HeaderValue::from_static("test"),
             crate::army::Armies::new(dir.join("armies")),
             cx,
         );
