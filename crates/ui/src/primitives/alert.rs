@@ -78,12 +78,8 @@ impl RenderOnce for Alert {
                     .min_w_0()
                     .items_start()
                     .gap(theme.space(2.0))
-                    .child(
-                        div()
-                            .flex_none()
-                            .mt(layout.space(0.5))
-                            .child(icon(self.icon, solid)),
-                    )
+                    .text_title(typography)
+                    .child(icon(self.icon, solid).align_with_text())
                     .child(
                         div()
                             .flex()
@@ -93,7 +89,6 @@ impl RenderOnce for Alert {
                             .gap(layout.space(0.5))
                             .child(
                                 div()
-                                    .text_title(typography)
                                     .text_color(if self.tone == Tone::Neutral {
                                         theme.foreground
                                     } else {
@@ -105,6 +100,7 @@ impl RenderOnce for Alert {
                                 column.child(
                                     div()
                                         .text_caption(typography)
+                                        .font_weight(gpui::FontWeight::NORMAL)
                                         .text_color(theme.muted_foreground)
                                         .child(body),
                                 )

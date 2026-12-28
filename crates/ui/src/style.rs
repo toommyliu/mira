@@ -1,7 +1,7 @@
 use crate::Theme;
 use gpui::{
-    App, Bounds, Canvas, Div, Font, FontWeight, Hsla, IntoElement, ParentElement as _, Pixels,
-    Styled, TextRun, Window, canvas, div, px,
+    App, Bounds, Canvas, DefiniteLength, Div, Font, FontWeight, Hsla, IntoElement, Length,
+    ParentElement as _, Pixels, RenderOnce, Styled, TextRun, Window, canvas, div, px,
 };
 
 pub fn h_flex() -> Div {
@@ -18,7 +18,40 @@ pub(crate) fn probe(
     canvas(prepaint, |_, _, _, _| {}).absolute().inset_0()
 }
 
+#[derive(IntoElement)]
+struct Inline<E: Styled + IntoElement + 'static>(E);
+
+impl<E: Styled + IntoElement + 'static> RenderOnce for Inline<E> {
+    fn render(mut self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let Some(Length::Definite(DefiniteLength::Absolute(height))) = self.0.style().size.height
+        else {
+            return self.0;
+        };
+        let height = height.to_pixels(window.rem_size());
+        let style = window.text_style();
+        let text = window.text_system();
+        let font = text.resolve_font(&style.font());
+        let size = style.font_size.to_pixels(window.rem_size());
+        let line = style.line_height_in_pixels(window.rem_size());
+        let ascent = text.ascent(font, size);
+        // font-kit reports a negative descent, but GPUI paints with its magnitude.
+        let descent = text.descent(font, size).abs();
+        let baseline = window.pixel_snap((line + ascent - descent) / 2.0);
+        let x_height = window.pixel_snap(text.x_height(font, size));
+        let top = window.pixel_snap(baseline - (x_height + height) / 2.0);
+        self.0.mt(top).mb(line - top - height)
+    }
+}
+
 pub trait StyledExt: Styled + Sized {
+    /// Centers a fixed-height element on the first line’s x-height, reserving one line.
+    fn align_with_text(self) -> impl IntoElement
+    where
+        Self: IntoElement + 'static,
+    {
+        Inline(self)
+    }
+
     fn window_surface(self, theme: &Theme) -> Self {
         self.window_text(theme).bg(theme.background)
     }

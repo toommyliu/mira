@@ -85,7 +85,7 @@ impl RenderOnce for Disclosure {
             .pointer_cursor(&theme)
             .when(self.caption, |row| row.text_caption(theme.typography))
             .child(self.label)
-            .child(icon(glyph, ink).size(chevron))
+            .child(icon(glyph, ink).size(chevron).align_with_text())
             .when(ring, |row| {
                 row.child(theme.focus_halo(theme.radius.small, px(0.0)))
             })

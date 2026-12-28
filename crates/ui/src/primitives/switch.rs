@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::label::{ToggleHandler, caption, labelled};
-use crate::{ActiveTheme as _, motion, theme::mix};
+use crate::{ActiveTheme as _, StyledExt as _, motion, theme::mix};
 
 const TRACK_W: f32 = 28.0;
 const TRACK_H: f32 = 16.0;
@@ -106,21 +106,24 @@ impl RenderOnce for Switch {
             })
             .read(cx)
             .clone();
-        let control = track(false, t, &theme)
-            .id("track")
-            .mt(px((20.0 - TRACK_H) / 2.0))
-            .when(ring, |control| {
-                control.border_color(theme.ring).child(theme.ring_around(
-                    theme.ring,
-                    px(TRACK_H / 2.0),
-                    px(1.0),
-                ))
-            });
+        let control = track(false, t, &theme).id("track").when(ring, |control| {
+            control.border_color(theme.ring).child(theme.ring_around(
+                theme.ring,
+                px(TRACK_H / 2.0),
+                px(1.0),
+            ))
+        });
+        let control = if self.show_label {
+            control.align_with_text().into_any_element()
+        } else {
+            control.into_any_element()
+        };
         let label = self
             .show_label
             .then(|| caption(self.label, self.description, cx));
         let end = self.end.map(|end| div().flex_none().child(end));
         row.role(Role::Switch)
+            .when(!self.show_label, |row| row.items_center())
             .group("switch")
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .map(|row| {
