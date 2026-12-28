@@ -324,7 +324,11 @@ test("field types resolve in their declaring module even inside containers", asy
     /ids::NonZeroU32/,
   );
   await assert.rejects(
-    mutate("environment", "automation::Change", "other::Change"),
+    mutate(
+      "environment",
+      "automation::{Change, EditScope}",
+      "other::Change, automation::EditScope",
+    ),
     /Unsupported Change/,
   );
 });
