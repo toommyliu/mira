@@ -1,4 +1,7 @@
+mod actions;
+mod api;
 mod combat;
+mod driver;
 pub mod flex;
 mod inventory;
 mod map;
@@ -13,3 +16,13 @@ pub use map::*;
 pub use model::*;
 pub use quests::*;
 pub use world::*;
+
+pub use actions::Client;
+pub use api::*;
+pub use driver::*;
+
+#[cfg(test)]
+#[path = "../tests/fixtures/map.rs"]
+mod map_fixture;
+#[cfg(test)]
+mod session_tests;

@@ -81,6 +81,7 @@ pub struct Room {
     pub monsters: Vec<Monster>,
     pub target: Option<MonMapId>,
     pub kills: i32,
+    pub(crate) custom_entry: bool,
     locks: HashMap<String, i32>,
 }
 
@@ -163,6 +164,7 @@ pub enum Update {
     None,
     Area,
     Character,
+    Class,
     Ready,
     Door(i32),
     Respawn(Option<(String, String)>),
@@ -418,6 +420,8 @@ impl World {
                 self.class_name = row["sClassName"].text().into();
                 self.class_points = row["iCP"].n();
                 self.sync_class();
+                self.skills.retain(|skill| skill.reference == "i1");
+                return Ok(Update::Class);
             }
             "addGoldExp" => {
                 let row = read()?;
@@ -529,6 +533,7 @@ impl World {
             name: row["areaName"].as_str().ok_or(Error::Json)?.into(),
             file: row["strMapFileName"].text().into(),
             kills: row["intKillCount"].n(),
+            custom_entry: row["intType"].n() != 0,
             locks: row["objLock"]
                 .as_object()
                 .into_iter()
@@ -798,6 +803,8 @@ impl RoomPlayer {
         }
         if let Some(state) = v.combat_state() {
             self.state = Some(state);
+        } else if v.may_revive() && self.state == Some(State::Dead) {
+            self.state = Some(State::Idle);
         }
     }
 }

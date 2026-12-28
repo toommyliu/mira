@@ -156,11 +156,11 @@ fn shop_bundles_combine_costs_and_only_an_acknowledged_purchase_changes_the_bag(
     assert!(!w.can_buy(&listing, 17));
     assert!(w.can_enhance(&shop.items[1]));
     assert_eq!(shop.items[1].enhancement.unwrap().1.proc_id, 74);
-    w.inventory.purchase = Some((listing.clone(), 8));
+    w.inventory.purchase = Some((listing.clone(), 8, Instant::now()));
     apply(&mut w, json!({"cmd":"buyItem","bitSuccess":0}));
     assert!(w.inventory.purchase.is_none());
     assert_eq!(w.inventory.quantity(200), 0);
-    w.inventory.purchase = Some((listing, 8));
+    w.inventory.purchase = Some((listing, 8, Instant::now()));
     apply(&mut w, json!({"cmd":"turnIn","sItems":"402:6"}));
     apply(
         &mut w,

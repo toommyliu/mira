@@ -103,7 +103,7 @@ pub(super) fn members_only(theme: &Theme) -> Div {
 pub(super) fn server_players(server: &net::Server) -> SharedString {
     if !server.online {
         "Offline".into()
-    } else if server.players >= server.capacity {
+    } else if server.full() {
         "Full".into()
     } else {
         grouped(server.players.try_into().unwrap_or(i32::MAX)).into()

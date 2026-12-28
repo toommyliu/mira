@@ -600,3 +600,24 @@ pub enum TargetType {
     Monster,
     Player,
 }
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Credentials {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Server {
+    pub name: String,
+    pub players: u32,
+    #[serde(rename = "maxPlayers")]
+    pub capacity: u32,
+    pub online: bool,
+    #[serde(rename = "membersOnly")]
+    pub members: bool,
+    #[serde(skip)]
+    pub ping: Option<std::time::Duration>,
+    #[serde(skip)]
+    pub address: Option<(crate::GameHost, u16)>,
+}

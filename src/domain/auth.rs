@@ -24,11 +24,7 @@ pub(crate) const SWITCH_TIMEOUT: Duration = KICK_LIMIT
     .saturating_add(SELECTION_RETRY)
     .saturating_add(PLAYER_READY);
 
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Credentials {
-    pub(crate) username: String,
-    pub(crate) password: String,
-}
+pub(crate) use mira_protocol::{Credentials, Server};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LoginOutcome {
@@ -129,38 +125,27 @@ impl ConnectError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Server {
-    pub(crate) name: String,
-    players: f64,
-    max_players: f64,
-    online: bool,
-    members_only: bool,
-}
-
-impl Server {
-    fn parse(row: Value) -> Option<Self> {
-        let Value::Object(fields) = row else {
-            return None;
-        };
-        let name = match fields.get("sName") {
-            Some(Value::String(name)) if !name.trim().is_empty() => name.clone(),
-            _ => return None,
-        };
-        let number = |key: &str| match fields.get(key) {
-            Some(Value::Number(number)) if number.is_finite() => *number,
-            Some(Value::Bool(flag)) => f64::from(u8::from(*flag)),
-            _ => 0.0,
-        };
-        Some(Self {
-            name,
-            players: number("iCount"),
-            max_players: number("iMax"),
-            online: number("bOnline") != 0.0,
-            members_only: number("bUpg") != 0.0,
-        })
-    }
+fn server(row: Value) -> Option<Server> {
+    let Value::Object(fields) = row else {
+        return None;
+    };
+    let name = match fields.get("sName") {
+        Some(Value::String(name)) if !name.trim().is_empty() => name.clone(),
+        _ => return None,
+    };
+    let number = |key: &str| match fields.get(key) {
+        Some(Value::Number(number)) if number.is_finite() => *number,
+        Some(Value::Bool(flag)) => f64::from(u8::from(*flag)),
+        _ => 0.0,
+    };
+    Some(Server {
+        name,
+        players: number("iCount") as u32,
+        capacity: number("iMax") as u32,
+        online: number("bOnline") != 0.0,
+        members: number("bUpg") != 0.0,
+        ..Default::default()
+    })
 }
 
 pub(crate) fn servers(loader: &impl Loader) -> Result<Vec<Server>, BridgeError> {
@@ -169,7 +154,7 @@ pub(crate) fn servers(loader: &impl Loader) -> Result<Vec<Server>, BridgeError> 
         reason = "server selection needs the full roster"
     )]
     let servers = bridge::auth::get_servers(loader)?;
-    Ok(inventory::rows(servers, Server::parse))
+    Ok(inventory::rows(servers, server))
 }
 
 pub(crate) fn connection_dialog(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
@@ -881,8 +866,8 @@ mod tests {
         assert_eq!(
             serde_json::to_value(servers(&loader).unwrap()).unwrap(),
             json!([
-                { "name": "Twilly", "players": 412.0, "maxPlayers": 1000.0, "online": true, "membersOnly": false },
-                { "name": "Yorumi", "players": 0.0, "maxPlayers": 500.0, "online": false, "membersOnly": true },
+                { "name": "Twilly", "players": 412, "maxPlayers": 1000, "online": true, "membersOnly": false },
+                { "name": "Yorumi", "players": 0, "maxPlayers": 500, "online": false, "membersOnly": true },
             ])
         );
     }

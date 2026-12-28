@@ -21,7 +21,7 @@ pub struct Inventory {
     bank_epoch: u64,
     // A repeat pickup can consist of just the quantity, even just after a turn-in.
     last_turn_in: Vec<Item>,
-    pub purchase: Option<(ShopItem, i32)>,
+    pub purchase: Option<(ShopItem, i32, std::time::Instant)>,
 }
 
 fn pool(category: &str, meta: &str, house: bool) -> ItemPool {
@@ -685,13 +685,13 @@ impl World {
                 self.hair_shop = row["HairShopID"].int().or_else(|| row["ShopID"].int())
             }
             "buyItem" => {
-                let Some((listing, _)) = &self.inventory.purchase else {
+                let Some((listing, _, _)) = &self.inventory.purchase else {
                     return;
                 };
                 if row["ItemID"].int().is_some_and(|id| id != listing.item_id) {
                     return;
                 }
-                let Some((listing, units)) = self.inventory.purchase.take() else {
+                let Some((listing, units, _)) = self.inventory.purchase.take() else {
                     return;
                 };
                 if !row.success() {

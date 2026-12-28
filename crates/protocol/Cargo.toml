@@ -8,6 +8,9 @@ license = "MIT"
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 base64 = "0.22"
 flate2 = "1"
@@ -16,3 +19,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 swf.workspace = true
 thiserror = "2"
+lru = "0.18"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+tokio = { version = "1", features = ["rt", "net", "time", "io-util", "sync", "macros"] }
+tracing = "0.1"
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

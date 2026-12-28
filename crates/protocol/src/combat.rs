@@ -181,7 +181,7 @@ fn outcome(code: Option<i64>) -> Option<bool> {
     }
 }
 
-fn caster(reference: &str) -> Option<i32> {
+pub(crate) fn caster(reference: &str) -> Option<i32> {
     let reference = reference.rsplit('>').next()?;
     match targets(reference).next()? {
         (TargetType::Player, id) => Some(id),

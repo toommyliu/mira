@@ -1,35 +1,17 @@
 use std::time::Duration;
 
 use reqwest::header::{self, HeaderMap, HeaderValue};
-use serde::Deserialize;
+
+pub(super) use mira_protocol::GameHost;
+pub(crate) use mira_protocol::Server;
+use mira_protocol::{USER_AGENT, VERSION_CHECK};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     time::Instant,
 };
-use url::{Host, Url};
+use url::Url;
 
-const USER_AGENT: &str = "Ruffle/0.7.1 (https://ruffle.rs)";
 const SERVERS: &str = "https://game.aq.com/game/api/data/servers";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct GameHost(String);
-
-impl GameHost {
-    pub(super) fn parse(host: &str) -> Option<Self> {
-        let Host::Domain(host) = Host::parse(host).ok()? else {
-            return None;
-        };
-        let host = host.strip_suffix('.').unwrap_or(&host);
-        ["aq.com", "artix.com"]
-            .into_iter()
-            .any(|root| host == root || host.strip_suffix(root).is_some_and(|p| p.ends_with('.')))
-            .then(|| Self(host.to_owned()))
-    }
-
-    pub(super) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 pub(super) fn identify(url: &Url, headers: &mut HeaderMap) -> bool {
     headers.insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
@@ -43,35 +25,7 @@ pub(super) async fn dial(host: &GameHost, port: u16) -> std::io::Result<tokio::n
     tokio::net::TcpStream::connect((host.as_str(), port)).await
 }
 
-const VERSION_CHECK: &[u8] =
-    b"<msg t='sys'><body action='verChk' r='0'><ver v='157' /></body></msg>\0";
 const PING_TIMEOUT: Duration = Duration::from_secs(2);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Server {
-    pub(crate) name: String,
-    pub(crate) players: u32,
-    pub(crate) capacity: u32,
-    pub(crate) online: bool,
-    pub(crate) members: bool,
-    pub(crate) ping: Option<Duration>,
-    address: Option<(GameHost, u16)>,
-}
-
-#[cfg(test)]
-impl Server {
-    pub(crate) fn sample(name: &str, players: u32, capacity: u32, ping: u64) -> Self {
-        Self {
-            name: name.into(),
-            players,
-            capacity,
-            online: true,
-            members: false,
-            ping: Some(Duration::from_millis(ping)),
-            address: None,
-        }
-    }
-}
 
 pub(crate) async fn servers() -> anyhow::Result<Vec<Server>> {
     let url = Url::parse(SERVERS)?;
@@ -103,38 +57,10 @@ pub(crate) async fn servers() -> anyhow::Result<Vec<Server>> {
 }
 
 fn parse_servers(json: &[u8]) -> serde_json::Result<Vec<Server>> {
-    #[derive(Deserialize)]
-    struct Row {
-        #[serde(rename = "sName")]
-        name: String,
-        #[serde(rename = "sIP")]
-        host: String,
-        #[serde(rename = "iPort")]
-        port: u16,
-        #[serde(rename = "iCount")]
-        players: u32,
-        #[serde(rename = "iMax")]
-        capacity: u32,
-        #[serde(rename = "bOnline")]
-        online: u8,
-        #[serde(rename = "bUpg")]
-        members: u8,
-    }
-    Ok(serde_json::from_slice::<Vec<Row>>(json)?
-        .into_iter()
-        .filter_map(|row| {
-            let name = row.name.trim();
-            (!name.is_empty()).then(|| Server {
-                name: name.to_owned(),
-                players: row.players,
-                capacity: row.capacity,
-                online: row.online != 0,
-                members: row.members != 0,
-                ping: None,
-                address: GameHost::parse(&row.host).map(|host| (host, row.port)),
-            })
-        })
-        .collect())
+    let mut input = serde_json::Deserializer::from_slice(json);
+    let servers = mira_protocol::servers(&mut input)?;
+    input.end()?;
+    Ok(servers)
 }
 
 async fn ping(host: &GameHost, port: u16) -> Option<Duration> {
