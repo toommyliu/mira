@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::aura::Auras;
 use crate::combat::ITEM_SLOT;
 use crate::party::Party;
+use crate::quest::QuestProgress;
 use crate::rank::rank;
 use crate::room::{CombatState, Vitals};
 
@@ -55,6 +56,7 @@ pub struct Me {
     pub skills: Vec<Skill>,
     pub item_slot: Option<ItemId>,
     pub auras: Auras,
+    pub quests: QuestProgress,
 }
 
 impl Me {
@@ -99,6 +101,7 @@ impl Me {
         self.bank_slots = data.bank_slots;
         self.exp = data.exp;
         self.exp_to_level = data.exp_to_level;
+        self.quests = QuestProgress::from_user_data(&data.rest);
     }
 
     pub fn gain(&mut self, reward: &Reward) -> Option<u32> {
