@@ -3,24 +3,20 @@ use std::{collections::HashMap, rc::Rc, sync::mpsc};
 use serde_json::{Value as Json, json};
 
 use super::super::{
-    Calls, GameSession, ToPlayer, answer,
+    ToPlayer,
     calls::{Call, CallId, Replier, ScriptRequest},
     runtime::Command,
 };
 use crate::{
-    army::Armies,
     bridge::from_json,
     domain::{
         inventory::ItemQuery,
         player::{Boost, FactionQuery},
-        roster::Roster,
         shops::ShopItemQuery,
         testing::FakeLoader,
         world::MonsterQuery,
     },
     ids::RunId,
-    session::Session,
-    worker::LocalTasks,
 };
 
 fn check_read(
@@ -35,29 +31,16 @@ fn check_read(
             .unwrap_or_else(|| panic!("{name}: unexpected game call {callback}"));
         Ok(from_json(reply))
     }));
-    let session = Rc::new(GameSession {
-        bridge: Session::with_loader(loader.clone()),
-        logins: Default::default(),
-        armies: Armies::new(Default::default()),
-        roster: Roster::default().seat().viewer(),
-        counter_attacks: Default::default(),
-        cooldown: Default::default(),
-        profiles: tokio::sync::watch::channel(Default::default()).1,
-    });
+    let player = super::player_with_loader(Default::default(), loader.clone());
     let (commands, reply) = mpsc::channel();
     let call = Call {
         run: RunId(1),
         id: CallId(1),
+        temporary_options: false,
         request,
         reply: Replier::new(CallId(1), commands),
     };
-    let local = LocalTasks::new(|task| {
-        task.run();
-    });
-    let mut calls = Calls::new(local, Default::default());
-    calls.handle(ToPlayer::Call(call), |call, state| {
-        answer(session, state, call)
-    });
+    player(ToPlayer::Call(call));
     let Ok(Command::Reply { reply, .. }) = reply.try_recv() else {
         panic!("{name} did not reply");
     };

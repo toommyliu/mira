@@ -10,7 +10,9 @@ mod modules;
 mod reads;
 
 use std::{
+    cell::RefCell,
     fs,
+    rc::Rc,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
@@ -18,11 +20,20 @@ use std::{
 use serde_json::json;
 
 use super::{
-    Launch, Level, Limits, Outcome, Run, RunTerminal, ScriptExecution, ToPlayer,
+    Calls, GameSession, Launch, Level, Limits, Outcome, Run, RunTerminal, ScriptExecution,
+    ToPlayer, answer,
     calls::{Call, CallResult, ScriptRequest as Request},
     runtime::{Dialogs, Player},
 };
-use crate::script_inputs::{Supplied, Values};
+use crate::{
+    army::Armies,
+    automation::settings::Automation,
+    bridge::Loader,
+    domain::roster::Roster,
+    script_inputs::{Supplied, Values},
+    session::Session,
+    worker::LocalTasks,
+};
 
 struct Folder(tempfile::TempDir);
 
@@ -97,6 +108,30 @@ fn start_forwarding(folder: &Folder) -> (Started, mpsc::Receiver<ToPlayer>) {
         }),
     );
     (started, messages)
+}
+
+pub(super) fn player_with_loader(
+    automation: Automation,
+    loader: Rc<dyn Loader>,
+) -> Rc<dyn Fn(ToPlayer)> {
+    let session = Rc::new(GameSession {
+        bridge: Session::with_loader(loader),
+        logins: Default::default(),
+        armies: Armies::new(Default::default()),
+        roster: Roster::default().seat().viewer(),
+        counter_attacks: Default::default(),
+        cooldown: Default::default(),
+        profiles: tokio::sync::watch::channel(Default::default()).1,
+    });
+    let local = LocalTasks::new(|task| {
+        task.run();
+    });
+    let calls = RefCell::new(Calls::new(local, automation));
+    Rc::new(move |message| {
+        calls
+            .borrow_mut()
+            .handle(message, |call, state| answer(session.clone(), state, call));
+    })
 }
 
 fn start_with(

@@ -692,6 +692,7 @@ fn setup<'js>(
                 (calling.player)(ToPlayer::Call(Call {
                     run: calling.run,
                     id,
+                    temporary_options: false,
                     request,
                     reply: Replier::new(id, calling.commands.clone()),
                 }));

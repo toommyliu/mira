@@ -611,6 +611,7 @@ impl Session {
                 Ok(request) => (self.channels.player)(ToPlayer::Call(Call {
                     run,
                     id: CallId(id),
+                    temporary_options: true,
                     request,
                     reply: Replier::new(CallId(id), self.channels.commands.clone()),
                 })),

@@ -1,6 +1,9 @@
 use serde::Deserialize;
 
-use super::{automation::Change, calls::CallResult};
+use super::{
+    automation::{Change, EditScope},
+    calls::CallResult,
+};
 use crate::{
     automation::{
         boosts::BoostConfig,
@@ -12,7 +15,6 @@ use crate::{
         unregister_items,
     },
     domain::inventory::ItemQuery,
-    ids::RunId,
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -64,25 +66,25 @@ pub(crate) type BoostRequest = ItemRequest<BoostPatch>;
 
 pub(super) fn serve_quests(
     automation: &Automation,
-    run: RunId,
+    scope: EditScope,
     request: QuestRequest,
 ) -> CallResult {
     Ok(match request {
         QuestRequest::Register { quests, temporary } => reply!((), {
-            automation.edit_quests(temporary.then_some(run), |state| state.register(quests));
+            automation.edit_quests(scope.owner(temporary), |state| state.register(quests));
         }),
         QuestRequest::Unregister { quest_ids } => reply!((), {
-            automation.edit_quests(None, |state| state.unregister(&quest_ids));
+            automation.edit_quests(scope.owner(false), |state| state.unregister(&quest_ids));
         }),
         QuestRequest::UnregisterAll => reply!((), {
-            automation.edit_quests(None, |state| state.quests.clear());
+            automation.edit_quests(scope.owner(false), |state| state.quests.clear());
         }),
         QuestRequest::Registered => reply!(Vec<Registered>, automation.quests().quests),
         QuestRequest::Config => reply!(QuestConfig, automation.quests().config),
         QuestRequest::Configure(Change { patch, temporary }) => {
             reply!(
                 QuestConfig,
-                automation.edit_quests(temporary.then_some(run), |state| {
+                automation.edit_quests(scope.owner(temporary), |state| {
                     patch.apply(&mut state.config)
                 })
             )
@@ -90,25 +92,31 @@ pub(super) fn serve_quests(
     })
 }
 
-pub(super) fn serve_drops(automation: &Automation, run: RunId, request: DropRequest) -> CallResult {
+pub(super) fn serve_drops(
+    automation: &Automation,
+    scope: EditScope,
+    request: DropRequest,
+) -> CallResult {
     Ok(match request {
         DropRequest::Register { items, temporary } => reply!((), {
-            automation.edit_drops(temporary.then_some(run), |state| {
+            automation.edit_drops(scope.owner(temporary), |state| {
                 register_items(&mut state.items, items)
             });
         }),
         DropRequest::Unregister { items } => reply!((), {
-            automation.edit_drops(None, |state| unregister_items(&mut state.items, &items));
+            automation.edit_drops(scope.owner(false), |state| {
+                unregister_items(&mut state.items, &items)
+            });
         }),
         DropRequest::UnregisterAll => reply!((), {
-            automation.edit_drops(None, |state| state.items.clear());
+            automation.edit_drops(scope.owner(false), |state| state.items.clear());
         }),
         DropRequest::Registered => reply!(Vec<ItemQuery>, automation.drops().items),
         DropRequest::Config => reply!(DropConfig, automation.drops().config),
         DropRequest::Configure(Change { patch, temporary }) => {
             reply!(
                 DropConfig,
-                automation.edit_drops(temporary.then_some(run), |state| {
+                automation.edit_drops(scope.owner(temporary), |state| {
                     patch.apply(&mut state.config)
                 })
             )
@@ -118,27 +126,29 @@ pub(super) fn serve_drops(automation: &Automation, run: RunId, request: DropRequ
 
 pub(super) fn serve_boosts(
     automation: &Automation,
-    run: RunId,
+    scope: EditScope,
     request: BoostRequest,
 ) -> CallResult {
     Ok(match request {
         BoostRequest::Register { items, temporary } => reply!((), {
-            automation.edit_boosts(temporary.then_some(run), |state| {
+            automation.edit_boosts(scope.owner(temporary), |state| {
                 register_items(&mut state.items, items)
             });
         }),
         BoostRequest::Unregister { items } => reply!((), {
-            automation.edit_boosts(None, |state| unregister_items(&mut state.items, &items));
+            automation.edit_boosts(scope.owner(false), |state| {
+                unregister_items(&mut state.items, &items)
+            });
         }),
         BoostRequest::UnregisterAll => reply!((), {
-            automation.edit_boosts(None, |state| state.items.clear());
+            automation.edit_boosts(scope.owner(false), |state| state.items.clear());
         }),
         BoostRequest::Registered => reply!(Vec<ItemQuery>, automation.boosts().items),
         BoostRequest::Config => reply!(BoostConfig, automation.boosts().config),
         BoostRequest::Configure(Change { patch, temporary }) => {
             reply!(
                 BoostConfig,
-                automation.edit_boosts(temporary.then_some(run), |state| {
+                automation.edit_boosts(scope.owner(temporary), |state| {
                     patch.apply(&mut state.config)
                 })
             )
@@ -152,6 +162,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::ids::RunId;
+
+    const RUN: RunId = RunId(1);
+    const SCOPE: EditScope = EditScope::ByRequest(RUN);
 
     fn request<T: DeserializeOwned>(value: serde_json::Value) -> T {
         serde_json::from_value(value).unwrap()
@@ -160,7 +174,7 @@ mod tests {
     #[test]
     fn quests_register_once_and_a_second_registration_replaces_the_reward() {
         let automation = Automation::default();
-        let serve = |value| serve_quests(&automation, RunId(1), request(value)).unwrap();
+        let serve = |value| serve_quests(&automation, SCOPE, request(value)).unwrap();
         for quests in [
             json!([
                 { "questId": 7, "rewardItemId": 50 },
@@ -193,7 +207,7 @@ mod tests {
             ItemQuery::ItemId { item_id: 5 },
         ];
         automation.update_drops(|state| state.sounds = marked.clone());
-        let serve = |value| serve_drops(&automation, RunId(1), request(value)).unwrap();
+        let serve = |value| serve_drops(&automation, SCOPE, request(value)).unwrap();
         serve(json!({ "op": "register", "items": ["Gem", " gem ", { "itemId": 5 }, ""] }));
         assert_eq!(
             serve(json!({ "op": "registered" })),
@@ -212,10 +226,9 @@ mod tests {
     #[test]
     fn session_calls_can_keep_remove_or_replace_script_registrations() {
         let tab = Automation::default();
-        let run = RunId(1);
-        let quests = |value| serve_quests(&tab, run, request(value)).unwrap();
-        let drops = |value| serve_drops(&tab, run, request(value)).unwrap();
-        let boosts = |value| serve_boosts(&tab, run, request(value)).unwrap();
+        let quests = |value| serve_quests(&tab, SCOPE, request(value)).unwrap();
+        let drops = |value| serve_drops(&tab, SCOPE, request(value)).unwrap();
+        let boosts = |value| serve_boosts(&tab, SCOPE, request(value)).unwrap();
         drops(json!({ "op": "register", "items": ["Ore"] }));
         boosts(json!({ "op": "register", "items": ["Gold Boost"] }));
         quests(json!({
@@ -245,7 +258,7 @@ mod tests {
             assert!(tab.boosts().items.is_empty());
         };
         check();
-        tab.end_run(run);
+        tab.end_run(RUN);
         check();
         assert!(!tab.drops().config.reject_others);
     }
@@ -253,8 +266,8 @@ mod tests {
     #[test]
     fn configure_changes_only_the_given_fields_and_keeps_registrations() {
         let automation = Automation::default();
-        let boosts = |value| serve_boosts(&automation, RunId(1), request(value)).unwrap();
-        let drops = |value| serve_drops(&automation, RunId(1), request(value)).unwrap();
+        let boosts = |value| serve_boosts(&automation, SCOPE, request(value)).unwrap();
+        let drops = |value| serve_drops(&automation, SCOPE, request(value)).unwrap();
         boosts(json!({ "op": "register", "items": ["XP Boost"] }));
         assert_eq!(
             boosts(json!({ "op": "configure", "enabled": false })),

@@ -104,6 +104,7 @@ pub(crate) enum ToPlayer {
 pub(crate) struct Call {
     pub(crate) run: RunId,
     pub(crate) id: CallId,
+    pub(super) temporary_options: bool,
     pub(crate) request: ScriptRequest,
     pub(crate) reply: Replier,
 }
@@ -239,25 +240,13 @@ pub(crate) struct GameSession {
 }
 
 pub(crate) async fn answer(session: Rc<GameSession>, state: Rc<RunState>, call: Call) {
-    let Call {
-        id, request, reply, ..
-    } = call;
     if !matches!(
-        request,
+        call.request,
         ScriptRequest::Feeds(feeds::Request::Close { .. })
             | ScriptRequest::FileWatch(file_watch::Request::Close { .. })
     ) {
         session.bridge.ready().await;
     }
-    reply.send(serve(&session, &state, id, request).await);
-}
-
-async fn serve(
-    session: &GameSession,
-    state: &RunState,
-    id: CallId,
-    request: ScriptRequest,
-) -> CallResult {
     let GameSession {
         bridge,
         logins,
@@ -266,27 +255,37 @@ async fn serve(
         counter_attacks,
         cooldown,
         profiles,
-    } = session;
+    } = &*session;
     let automation = &state.automation;
     let run = state.run;
+    let scope = if call.temporary_options {
+        automation::EditScope::Run(run)
+    } else {
+        automation::EditScope::ByRequest(run)
+    };
+    let id = call.id;
     let feeds = &state.feeds;
     let subscribe = |wants| bridge.subscribe(wants);
-    match request {
+    let result = match call.request {
         ScriptRequest::Army(request) => {
             army::serve(armies, bridge, subscribe, run, &state.army, id, request).await
         }
         ScriptRequest::Auth(request) => auth::serve(bridge, logins, request).await,
-        ScriptRequest::AutoRelogin(request) => automation::serve_relogin(automation, request),
-        ScriptRequest::Settings(request) => automation::serve_settings(automation, run, request),
+        ScriptRequest::AutoRelogin(request) => {
+            automation::serve_relogin(automation, scope.owner(false), request)
+        }
+        ScriptRequest::Settings(request) => automation::serve_settings(automation, scope, request),
         ScriptRequest::ScriptOptions(request) => {
             automation::serve_script_options(automation, request)
         }
         ScriptRequest::QuestRegistry(request) => {
-            environment::serve_quests(automation, run, request)
+            environment::serve_quests(automation, scope, request)
         }
-        ScriptRequest::DropRegistry(request) => environment::serve_drops(automation, run, request),
+        ScriptRequest::DropRegistry(request) => {
+            environment::serve_drops(automation, scope, request)
+        }
         ScriptRequest::BoostRegistry(request) => {
-            environment::serve_boosts(automation, run, request)
+            environment::serve_boosts(automation, scope, request)
         }
         ScriptRequest::Packets(request) => packets::serve(
             bridge,
@@ -370,7 +369,8 @@ async fn serve(
         ScriptRequest::Shops(request) => {
             shops::serve(bridge, subscribe, automation.scripts().rooms, request).await
         }
-    }
+    };
+    call.reply.send(result);
 }
 
 #[derive(Serialize)]
@@ -411,6 +411,7 @@ mod tests {
         let message = ToPlayer::Call(Call {
             run: RunId(run),
             id: CallId(id),
+            temporary_options: false,
             request: ScriptRequest::Player(player::Request::Hp),
             reply: Replier::new(CallId(id), commands),
         });
@@ -513,6 +514,7 @@ mod tests {
             let call = Call {
                 run,
                 id,
+                temporary_options: false,
                 request: request.clone(),
                 reply: Replier::new(id, commands),
             };

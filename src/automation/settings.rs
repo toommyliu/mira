@@ -21,6 +21,7 @@ use crate::ids::RunId;
 struct RunOverrides {
     run: Option<RunId>,
     game: Option<GameOverrides>,
+    relogin: Option<auto_relogin::Settings>,
     quests: Option<QuestRegistryState>,
     drops: Option<DropRegistryState>,
     boosts: Option<BoostRegistryState>,
@@ -104,6 +105,7 @@ impl Automation {
         if let Some(game) = overrides.game.take() {
             self.publish_game_settings(game.saved);
         }
+        restore(&self.relogin, overrides.relogin.take());
         restore(&self.quests, overrides.quests.take());
         restore(&self.drops, overrides.drops.take());
         restore(&self.boosts, overrides.boosts.take());
@@ -113,12 +115,26 @@ impl Automation {
 
     pub(crate) fn update_auto_relogin(
         &self,
-        change: impl FnOnce(&mut auto_relogin::Settings),
+        change: impl FnOnce(&mut auto_relogin::Settings) + Clone,
     ) -> auto_relogin::Settings {
-        update(&self.relogin, |settings| {
-            change(settings);
-            *settings = std::mem::take(settings).normalized();
-        })
+        self.edit_auto_relogin(None, change)
+    }
+
+    pub(crate) fn edit_auto_relogin(
+        &self,
+        run: Option<RunId>,
+        change: impl FnOnce(&mut auto_relogin::Settings) + Clone,
+    ) -> auto_relogin::Settings {
+        self.edit_registry(
+            run,
+            &self.relogin,
+            |s| &mut s.relogin,
+            |settings| {
+                change(settings);
+                *settings = std::mem::take(settings).normalized();
+            },
+            Clone::clone,
+        )
     }
 
     watch_setting!(attack: auto_attack::Settings => watch_auto_attack, auto_attack);
@@ -225,7 +241,44 @@ impl Automation {
         &self,
         change: impl FnOnce(&mut QuestRegistryState) + Clone,
     ) -> QuestRegistryState {
-        self.edit_registry(None, &self.quests, |s| &mut s.quests, change, Clone::clone)
+        let mut overrides = self.overrides_for(None);
+        let Some(saved) = &mut overrides.quests else {
+            return update(&self.quests, change);
+        };
+        let live = self.quests.borrow();
+        let mut next = live.clone();
+        change.clone()(&mut next);
+        if *live == next {
+            // An explicit add or clear can still change the saved list. A stale
+            // edit must never replace a row that's only in the saved list.
+            let mut replay = saved.clone();
+            change(&mut replay);
+            if replay.quests.is_empty()
+                || saved.quests.iter().all(|row| {
+                    replay.quests.contains(row)
+                        || live.quests.iter().any(|q| q.quest_id == row.quest_id)
+                })
+            {
+                *saved = replay;
+            }
+            return next;
+        }
+        // Give the edit its original row in front of the next saved quest.
+        // Unchanged run registrations must stay temporary.
+        if !next.quests.is_empty() && !next.quests.starts_with(&live.quests) {
+            let mut at = saved.quests.len();
+            for row in live.quests.iter().rev() {
+                if let Some(index) = saved.quests.iter().position(|q| q.quest_id == row.quest_id) {
+                    at = index;
+                } else if !next.quests.contains(row) {
+                    saved.quests.insert(at, *row);
+                }
+            }
+        }
+        drop(live);
+        change(saved);
+        publish(&self.quests, next.clone());
+        next
     }
 
     pub(crate) fn edit_quests(
@@ -324,7 +377,7 @@ impl Automation {
                 overrides.boosts.clone().unwrap_or_else(|| source.boosts()),
             )
         };
-        self.update_quests(|state| {
+        self.edit_quests(None, |state| {
             state.quests = quests.quests;
             state.config = QuestConfig {
                 enabled: state.config.enabled,
@@ -606,6 +659,45 @@ mod tests {
         assert_eq!(tab.drops(), target.drops());
         assert_eq!(tab.quests(), target.quests());
         assert_eq!(tab.boosts(), target.boosts());
+    }
+
+    #[test]
+    fn editing_a_run_quest_keeps_the_replacement_and_ignores_stale_edits() {
+        let tab = Automation::default();
+        let run = RunId(1);
+        let quest = |quest_id, reward_item_id| Registered {
+            quest_id,
+            reward_item_id,
+        };
+        tab.update_quests(|s| s.register([quest(7, None)]));
+        tab.edit_quests(Some(run), |s| {
+            s.unregister(&[7]);
+            s.register([quest(8, None), quest(10, None), quest(12, None)]);
+            s.config.accept_rewards = true;
+        });
+        tab.update_quests(|s| s.register([quest(12, None)]));
+        let edit = |id, replacement| {
+            tab.update_quests(|s| {
+                if let Some(row) = s.quests.iter_mut().find(|q| q.quest_id == id) {
+                    *row = replacement;
+                }
+            })
+        };
+        edit(7, quest(11, None));
+        let edited = edit(8, quest(9, Some(50)));
+        assert_eq!(
+            edited.quests,
+            [quest(9, Some(50)), quest(10, None), quest(12, None)]
+        );
+        tab.update_quests(|s| s.config.accept_requirements = true);
+        tab.end_run(run);
+        let restored = tab.quests();
+        assert_eq!(
+            restored.quests,
+            [quest(7, None), quest(9, Some(50)), quest(12, None)]
+        );
+        assert!(restored.config.accept_requirements);
+        assert!(!restored.config.accept_rewards);
     }
 
     #[test]

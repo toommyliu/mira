@@ -928,7 +928,7 @@ export default function* () {
             };
             Some(scripting::environment::serve_quests(
                 &tab,
-                RunId(1),
+                scripting::automation::EditScope::ByRequest(RunId(1)),
                 request.clone(),
             ))
         }),
@@ -939,8 +939,6 @@ export default function* () {
 
 #[test]
 fn script_edits_take_one_call_each_and_only_temporary_changes_end_with_the_run() {
-    use crate::automation::settings::Automation;
-
     let temporary = "{ temporary: true }";
     for (options, end) in [
         ("undefined", "return"),
@@ -953,16 +951,17 @@ fn script_edits_take_one_call_each_and_only_temporary_changes_end_with_the_run()
         (temporary, "while (true) {}"),
     ] {
         let automation = Automation::default();
-        let mut calls = scripting::Calls::new(
-            crate::worker::LocalTasks::new(|task| {
-                task.run();
-            }),
+        let player = player_with_loader(
             automation.clone(),
+            Rc::new(FakeLoader::new(|name, _| {
+                panic!("unexpected game call {name}")
+            })),
         );
-        let source = r#"import { Settings, Drops, Quests, Player, Script } from "mira";
+        let source = r#"import { AutoRelogin, Settings, Drops, Quests, Player, Script } from "mira";
 
 export default function* () {
   const options = OPTIONS;
+  yield* AutoRelogin.update({ enabled: true, server: "Twilly" });
   const settings = yield* Settings.update({ hidePlayers: true, frameRate: 75 }, options);
   const dropResult = yield* Drops.register(["Gem"], options);
   const drops = yield* Drops.configure({ rejectOthers: true }, options);
@@ -984,26 +983,8 @@ export default function* () {
         let folder = Folder::new(&[("main.ts", &source)]);
         let (started, messages) = start_forwarding(&folder);
         let next = || messages.recv_timeout(Duration::from_secs(10)).unwrap();
-        for _ in 0..7 {
-            let tab = automation.clone();
-            calls.handle(next(), |call, _| async move {
-                let reply = match call.request {
-                    Request::Settings(r) => {
-                        scripting::automation::serve_settings(&tab, call.run, r)
-                    }
-                    Request::QuestRegistry(r) => {
-                        scripting::environment::serve_quests(&tab, call.run, r)
-                    }
-                    Request::DropRegistry(r) => {
-                        scripting::environment::serve_drops(&tab, call.run, r)
-                    }
-                    Request::BoostRegistry(r) => {
-                        scripting::environment::serve_boosts(&tab, call.run, r)
-                    }
-                    request => panic!("unexpected request {request:?}"),
-                };
-                call.reply.send(reply);
-            });
+        for _ in 0..8 {
+            player(next());
         }
         let check_edits = || {
             let game = automation.game_settings();
@@ -1039,7 +1020,9 @@ export default function* () {
         }
         let ended = next();
         assert!(matches!(ended, ToPlayer::Ended(_)));
-        calls.handle(ended, |_, _| async { unreachable!() });
+        player(ended);
+        assert!(automation.auto_relogin().enabled);
+        assert_eq!(automation.auto_relogin().server.as_deref(), Some("Twilly"));
         if options == temporary {
             assert_eq!(automation.game_settings(), Default::default());
             assert_eq!(automation.frame_rate(), None);

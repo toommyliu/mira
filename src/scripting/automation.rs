@@ -13,6 +13,21 @@ use crate::{
     ids::RunId,
 };
 
+#[derive(Clone, Copy)]
+pub(super) enum EditScope {
+    ByRequest(RunId),
+    Run(RunId),
+}
+
+impl EditScope {
+    pub(super) fn owner(self, temporary: bool) -> Option<RunId> {
+        match self {
+            Self::ByRequest(run) => temporary.then_some(run),
+            Self::Run(run) => Some(run),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Change<P> {
@@ -92,7 +107,11 @@ impl RulePatch {
     }
 }
 
-pub(super) fn serve_relogin(automation: &Automation, request: ReloginRequest) -> CallResult {
+pub(super) fn serve_relogin(
+    automation: &Automation,
+    run: Option<RunId>,
+    request: ReloginRequest,
+) -> CallResult {
     let mut settings = match request {
         ReloginRequest::Get => automation.auto_relogin(),
         ReloginRequest::Update {
@@ -102,7 +121,7 @@ pub(super) fn serve_relogin(automation: &Automation, request: ReloginRequest) ->
             retries,
             backoff_seconds,
             backoff_cap_seconds,
-        } => automation.update_auto_relogin(|settings| {
+        } => automation.edit_auto_relogin(run, |settings| {
             apply(&mut settings.enabled, enabled);
             apply(
                 &mut settings.server,
@@ -156,11 +175,11 @@ pub(super) fn serve_script_options(
 
 pub(super) fn serve_settings(
     automation: &Automation,
-    run: RunId,
+    scope: EditScope,
     request: SettingsRequest,
 ) -> CallResult {
     if let SettingsRequest::Update(Change { patch, temporary }) = request {
-        if temporary {
+        if let Some(run) = scope.owner(temporary) {
             automation.update_game_settings_for_run(run, patch);
         } else {
             let frame_rate = patch.frame_rate;
@@ -202,8 +221,31 @@ mod tests {
 
     use super::*;
 
+    const RUN: RunId = RunId(1);
+    const SCOPE: EditScope = EditScope::ByRequest(RUN);
+
     fn relogin_request(value: serde_json::Value) -> ReloginRequest {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn replacing_a_run_keeps_explicit_relogin_edits_and_ignores_late_cleanup() {
+        let tab = Automation::default();
+        let update = |run, value| serve_relogin(&tab, run, relogin_request(value)).unwrap();
+        let first = RunId(1);
+        let second = RunId(2);
+        update(
+            Some(first),
+            json!({ "op": "update", "enabled": true, "server": "Twilly" }),
+        );
+        update(None, json!({ "op": "update", "enabled": true }));
+        let live = update(Some(second), json!({ "op": "update", "retries": 5 }));
+        assert_eq!(live["server"], json!(null));
+        tab.end_run(first);
+        assert_eq!(tab.auto_relogin().retries, 5);
+        tab.end_run(second);
+        assert!(tab.auto_relogin().enabled);
+        assert_eq!(tab.auto_relogin().retries, 3);
     }
 
     #[test]
@@ -212,6 +254,7 @@ mod tests {
         automation.update_auto_relogin(|settings| settings.server = Some("Twilly".into()));
         let reply = serve_relogin(
             &automation,
+            None,
             relogin_request(json!({ "op": "update", "enabled": true, "retries": 5 })),
         );
         assert_eq!(
@@ -234,6 +277,7 @@ mod tests {
         automation.update_auto_relogin(|settings| settings.server = Some("Twilly".into()));
         let reply = serve_relogin(
             &automation,
+            None,
             relogin_request(json!({ "op": "update", "server": null, "delaySeconds": 99999 })),
         )
         .unwrap();
@@ -260,7 +304,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            serve_settings(&automation, RunId(1), update),
+            serve_settings(&automation, SCOPE, update),
             Ok(json!({
                 "infiniteRange": false,
                 "provokeCell": false,
@@ -282,7 +326,7 @@ mod tests {
         );
         let clear = serde_json::from_value(json!({ "op": "update", "customName": null })).unwrap();
         assert_eq!(
-            serve_settings(&automation, RunId(1), clear).unwrap()["customName"],
+            serve_settings(&automation, SCOPE, clear).unwrap()["customName"],
             json!(null)
         );
         assert!(automation.game_settings().hide_players);
@@ -291,22 +335,21 @@ mod tests {
     #[test]
     fn updating_settings_returns_live_values_but_only_keeps_the_fields_given() {
         let tab = Automation::default();
-        let run = RunId(1);
         let temporary = serde_json::from_value(json!({
             "op": "update", "temporary": true, "hidePlayers": true, "walkSpeed": 12, "antiCounter": false
         }))
         .unwrap();
-        let reply = serve_settings(&tab, run, temporary).unwrap();
+        let reply = serve_settings(&tab, SCOPE, temporary).unwrap();
         assert_eq!(reply["antiCounter"], false);
         assert_eq!(reply["hidePlayers"], true);
         assert_eq!(reply["walkSpeed"], 12);
         let update = serde_json::from_value(json!({ "op": "update", "walkSpeed": 20 })).unwrap();
-        let reply = serve_settings(&tab, run, update).unwrap();
+        let reply = serve_settings(&tab, SCOPE, update).unwrap();
         assert_eq!(reply["hidePlayers"], true);
         assert_eq!(reply["walkSpeed"], 20);
 
-        tab.end_run(run);
-        let reply = serve_settings(&tab, run, SettingsRequest::Get).unwrap();
+        tab.end_run(RUN);
+        let reply = serve_settings(&tab, SCOPE, SettingsRequest::Get).unwrap();
         assert_eq!(reply["antiCounter"], true);
         assert_eq!(reply["hidePlayers"], false);
         assert_eq!(reply["walkSpeed"], 20);
@@ -316,7 +359,7 @@ mod tests {
     fn restoring_settings_saved_before_load_keeps_the_current_frame_rate() {
         let tab = Automation::default();
         let settings =
-            |value| serve_settings(&tab, RunId(1), serde_json::from_value(value).unwrap()).unwrap();
+            |value| serve_settings(&tab, SCOPE, serde_json::from_value(value).unwrap()).unwrap();
         let mut saved = settings(json!({ "op": "get" }));
         assert_eq!(saved.get("frameRate"), Some(&json!(null)));
 
@@ -333,13 +376,12 @@ mod tests {
         let tab = Automation::default();
         tab.set_online(true);
         tab.observe_frame_rate(24.0);
-        let run = RunId(1);
         let settings =
-            |value| serve_settings(&tab, run, serde_json::from_value(value).unwrap()).unwrap();
+            |value| serve_settings(&tab, SCOPE, serde_json::from_value(value).unwrap()).unwrap();
         let reply = settings(json!({ "op": "update", "rendering": "minimal", "temporary": true }));
         assert_eq!(reply["frameRate"], 2);
         assert_eq!(settings(json!({ "op": "get" }))["frameRate"], 2);
-        tab.end_run(run);
+        tab.end_run(RUN);
         assert_eq!(settings(json!({ "op": "get" }))["frameRate"], 24);
     }
 
@@ -349,7 +391,7 @@ mod tests {
         tab.set_online(true);
         tab.observe_frame_rate(24.0);
         let settings =
-            |value| serve_settings(&tab, RunId(1), serde_json::from_value(value).unwrap()).unwrap();
+            |value| serve_settings(&tab, SCOPE, serde_json::from_value(value).unwrap()).unwrap();
         let reply = settings(json!({ "op": "update", "frameRate": 47.8, "temporary": true }));
         assert_eq!(reply["frameRate"], 48);
         tab.set_unfocused(true);
@@ -357,7 +399,7 @@ mod tests {
         let reply = settings(json!({ "op": "update", "rendering": "minimal", "temporary": true }));
         assert_eq!(reply["frameRate"], 2);
         assert_eq!(*tab.watch_frame_rate_requests().borrow(), None);
-        tab.end_run(RunId(1));
+        tab.end_run(RUN);
         tab.set_unfocused(false);
         assert_eq!(settings(json!({ "op": "get" }))["frameRate"], 24);
     }
@@ -365,13 +407,8 @@ mod tests {
     #[test]
     fn negative_fractional_and_huge_numbers_come_back_rounded_and_clamped() {
         let automation = Automation::default();
-        let settings = |value| {
-            serve_settings(
-                &automation,
-                RunId(1),
-                serde_json::from_value(value).unwrap(),
-            )
-        };
+        let settings =
+            |value| serve_settings(&automation, SCOPE, serde_json::from_value(value).unwrap());
         let reply =
             settings(json!({ "op": "update", "walkSpeed": -1, "frameRate": 29.6 })).unwrap();
         assert_eq!(
@@ -391,6 +428,7 @@ mod tests {
 
         let reply = serve_relogin(
             &automation,
+            None,
             relogin_request(json!({
                 "op": "update",
                 "delaySeconds": -3,
