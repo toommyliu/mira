@@ -82,6 +82,7 @@ pub(crate) struct Client {
     io: Transport,
     combat: Combat,
     walk_speed: u32,
+    house_replay: Option<preferences::HouseReplay>,
     arriving: bool,
     map_request: u64,
     loading_map: bool,
@@ -108,6 +109,7 @@ impl Client {
             io: Transport::default(),
             combat: Combat::default(),
             walk_speed: 8,
+            house_replay: None,
             arriving: false,
             map_request: 0,
             loading_map: false,
@@ -162,6 +164,7 @@ impl Client {
         self.combat = Combat::default();
         self.combat.set_walk_speed(self.walk_speed);
         self.server = None;
+        self.house_replay = None;
         self.arriving = false;
         self.loading_map = false;
         self.loading_bank = None;
@@ -485,6 +488,7 @@ impl Client {
                 Combat::entered(&mut game.world, |packet| self.io.send(packet))?;
             }
             "moveToArea" => {
+                self.house_replay = preferences::HouseReplay::expected(&game.world, body);
                 if game.world.area().is_none() || game.world.map.is_empty() {
                     return Err(BridgeError::Native(
                         "The game server sent an incomplete room.".into(),
@@ -537,6 +541,54 @@ mod tests {
         map::{Cell, Pad},
     };
 
+    fn offline_client() -> Client {
+        let network = PlayerNetwork::offline("127.0.0.1:1".parse().unwrap());
+        Client::new(network.open(tokio::runtime::Handle::current()).unwrap())
+    }
+
+    fn room(area: i32) -> Json {
+        json!({"areaId":area,"strMapName":"cave","strMapFileName":"Cave/Fixture.swf",
+            "uoBranch":[{"entID":"7","uoName":"hero","strFrame":"Vault","strPad":"Left"}]})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_level_display_cannot_change_server_progress() {
+        let mut client = offline_client();
+        let out = client.io.open();
+        let mut game = GameState::default();
+        let now = Instant::now().into_std();
+        game.apply(
+            "loginResponse",
+            &json!(["loginResponse", "-1", "true", "7", "Hero"]),
+            now,
+        );
+        game.apply("moveToArea", &room(42), now);
+        game.apply("levelUp", &json!({"intLevel":30,"intExpToLevel":1200}), now);
+        let replay = |body| {
+            [
+                Value::String(json!({"t":"xt","b":{"r":-1,"o":body}}).to_string()),
+                Value::String("json".into()),
+            ]
+        };
+        let mut display = json!({"cmd":"levelUp","intExpToLevel":"0","intLevel":100});
+        assert_eq!(
+            client.call(
+                &mut game,
+                "flash.sendClientPacket",
+                &replay(display.clone())
+            ),
+            Some(Ok(Value::Undefined))
+        );
+        display["xp"] = json!(5);
+        assert_eq!(
+            client.call(&mut game, "flash.sendClientPacket", &replay(display)),
+            None
+        );
+        assert_eq!(game.world.me().unwrap().level, Some(30));
+        assert_eq!(game.world.character.experience_to_level, Some(1200));
+        assert!(out.is_empty());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_cached_map_cannot_skip_the_character_and_inventory_phases() {
         use mira_protocol::model::auth::Readiness;
@@ -545,13 +597,47 @@ mod tests {
         let mut game = GameState::default();
         let _out = client.io.open();
         game.world.identify(EntityId(7), "Hero");
-        game.apply(
-            "moveToArea",
-            &json!({"areaId":42,"strMapName":"house","houseData":{"unm":"hero"}}),
-            Instant::now().into_std(),
-        );
+        let house = json!({
+            "areaId":42,"strMapName":"house","strMapFileName":"House.swf","houseData":{"unm":"hero"},
+            "uoBranch":[{"entID":"7","uoName":"hero","strFrame":"Vault","strPad":"Left"}]
+        });
+        game.apply("moveToArea", &house, Instant::now().into_std());
+        client.house_replay = preferences::HouseReplay::expected(&game.world, &house);
         client.phase(Phase::Joining);
         client.entered(&mut game).unwrap();
+        let house_packet = |body: Json| {
+            [
+                Value::String(json!({"t":"xt","b":{"r":-1,"o":body}}).to_string()),
+                Value::String("json".into()),
+            ]
+        };
+        let replay = json!({
+            "cmd":"moveToArea","areaName":"house","uoBranch":house["uoBranch"],
+            "strMapFileName":house["strMapFileName"],"intType":"1","monBranch":[],
+            "houseData":{"unm":"Skua user"},"sExtra":"","areaId":42,"strMapName":"house"
+        });
+        assert_eq!(
+            client.call(
+                &mut game,
+                "flash.sendClientPacket",
+                &house_packet(replay.clone())
+            ),
+            Some(Ok(Value::Undefined))
+        );
+        assert_eq!(game.world.house.as_deref(), Some("hero"));
+        for (path, value) in [
+            ("/areaId", json!(7)),
+            ("/uoBranch/0/strFrame", json!("Enter")),
+            ("/houseData/unm", json!("Another player")),
+        ] {
+            let mut changed = replay.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert_eq!(
+                client.call(&mut game, "flash.sendClientPacket", &house_packet(changed)),
+                None,
+                "{path}"
+            );
+        }
         assert_eq!(client.readiness(), Readiness::Connected);
         assert_eq!(
             client.call(&mut game, "world.getJumpChoices", &[Value::Bool(true)]),
@@ -603,6 +689,56 @@ mod tests {
         assert_eq!(active["cd"], 3000);
         tokio::time::advance(Duration::from_millis(3000)).await;
         assert_eq!(lock(&mut client, &mut game)["ts"], 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn corebots_actions_observe_the_same_cooldowns_as_script_actions() {
+        use mira_protocol::{AreaId, ItemId, QuestId, ShopId, ShopItemId};
+        let mut client = offline_client();
+        let _out = client.io.open();
+        let mut game = GameState::default();
+        client.phase(Phase::Ready);
+        let area = AreaId(42);
+        game.apply(
+            "moveToArea",
+            &json!({"areaId":42}),
+            Instant::now().into_std(),
+        );
+        game.apply(
+            "loadInventoryBig",
+            &json!({"items":[]}),
+            Instant::now().into_std(),
+        );
+        for (packet, args) in [
+            (
+                encode::buy_item(area, ItemId(5), ShopId(7), ShopItemId(9), 1),
+                json!(["world.sendBuyItemRequestWithQuantity", {"accept":1,"iSel":{"ItemID":5},"iQty":1}]),
+            ),
+            (
+                encode::try_quest_complete(area, QuestId(2), None, 1),
+                json!(["world.tryQuestComplete", 2, -1, false, 1]),
+            ),
+        ] {
+            let Value::List(args) = from_json(args) else {
+                unreachable!()
+            };
+            client.loading_map = true;
+            assert_eq!(
+                client.call(&mut game, "flash.callGameFunction", &args),
+                Some(Ok(Value::from("null")))
+            );
+            client.loading_map = false;
+            client.send(packet).unwrap();
+            assert_eq!(
+                client.call(&mut game, "flash.callGameFunction", &args),
+                Some(Ok(Value::from("null")))
+            );
+            tokio::time::advance(Duration::from_millis(1250)).await;
+            assert_eq!(
+                client.call(&mut game, "flash.callGameFunction", &args),
+                None
+            );
+        }
     }
 
     #[tokio::test]

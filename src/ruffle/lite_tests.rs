@@ -415,6 +415,10 @@ using Skua.Core.Interfaces;
 public class CheckInventory {
     public void ScriptMain(IScriptInterface bot) {
         var core = CoreBots.Instance;
+        var servers = bot.Servers.ServerList;
+        if (!string.IsNullOrEmpty(bot.Player.Password) || servers.Count != 3
+            || servers[0].IP != "one.aq.com" || servers[0].Port != 5588 || !servers[1].Upgrade)
+            throw new System.Exception("Wrong login details");
         var weapon = bot.Inventory.GetItem(78457) ?? throw new System.Exception("Missing weapon");
         if (core.GetItemProperty<int>(weapon, "ProcID") != 419 || core.GetItemProperty<int>(weapon, "iEnh") != 9)
             throw new System.Exception("Wrong weapon enhancement");

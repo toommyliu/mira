@@ -12,7 +12,7 @@ public sealed class Servers(Game game, Paths paths, Func<IScriptInterface> bot) 
     public string LastIP { get; set; } = string.Empty;
     public string LastName { get; set; } = string.Empty;
 
-    public List<Server> ServerList => paths.Get<List<Server>>("serialCmd.servers", null!);
+    public List<Server> ServerList => paths.Get<List<Server>>(GamePath.ServerDirectory, null!);
     public List<Server> CachedServers => ServerList ?? [];
     public bool IsConnected => game.Send(Request.SkuaIsConnected())?.GetValue<bool>() ?? false;
 

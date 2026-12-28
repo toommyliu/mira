@@ -51,7 +51,9 @@ pub struct Server {
     #[serde(rename = "membersOnly")]
     pub members: bool,
     #[serde(skip)]
-    pub chat: bool,
+    pub chat: u32,
+    #[serde(skip)]
+    pub language: Option<String>,
     #[serde(skip)]
     pub level: i32,
     #[serde(skip)]
@@ -81,7 +83,8 @@ impl Server {
             capacity: flex::int(&row["iMax"]).unwrap_or_default(),
             online: flag(&row["bOnline"]),
             members: flag(&row["bUpg"]),
-            chat: flag(&row["iChat"]),
+            chat: flex::int(&row["iChat"]).unwrap_or_else(|_| u32::from(flag(&row["iChat"]))),
+            language: row["sLang"].as_str().map(str::to_owned),
             level: flex::int(&row["iLevel"]).unwrap_or_default(),
             address,
             ping: None,
@@ -207,12 +210,12 @@ impl Account {
             (Refusal::Offline, "Server is offline")
         } else if server.players >= server.capacity {
             (Refusal::Full, "Server is full")
-        } else if server.chat && self.grant.canned {
+        } else if server.chat > 0 && self.grant.canned {
             (
                 Refusal::ChatRestricted,
                 "This account requires a canned-chat server",
             )
-        } else if server.chat && self.grant.age.is_some_and(|age| age < 13) && !member {
+        } else if server.chat > 0 && self.grant.age.is_some_and(|age| age < 13) && !member {
             (
                 Refusal::ChatRestricted,
                 "This account cannot join chat-enabled servers",

@@ -15,6 +15,7 @@ internal static class GamePath
     internal const string ServerName = "objServerInfo.sName";
     internal const string KickSeconds = "mcLogin.warning.n";
     internal const string ServerList = "mcLogin.sl.iList";
+    internal const string ServerDirectory = "serialCmd.servers";
     internal const string HasDefinition = "loaderInfo.applicationDomain.hasDefinition";
     internal const string GetDefinition = "loaderInfo.applicationDomain.getDefinition";
     internal const string SendString = "sfc.sendString";
@@ -33,6 +34,9 @@ internal static class GamePath
     internal const string WalkSpeed = "world.WALKSPEED";
     internal const string Scale = "world.SCALE";
     internal const string PlayerId = "world.myAvatar.uid";
+    internal const string CharacterId = "world.myAvatar.objData.CharID";
+    internal const string CharacterLevel = "world.myAvatar.objData.intLevel";
+    internal const string AqUpgrade = "world.myAvatar.objData.intAQ";
     internal const string Guild = "world.myAvatar.objData.guild.Name";
     internal const string Experience = "world.myAvatar.objData.intExp";
     internal const string ExperienceToLevel = "world.myAvatar.objData.intExpToLevel";
@@ -66,7 +70,12 @@ internal static class GamePath
     internal const string ShopItems = "world.shopinfo.items";
     internal const string BankArray = "world.bankinfo.BankArray";
     internal const string Shop = "world.shopinfo";
+    internal const string BuyItemWithQuantity = "world.sendBuyItemRequestWithQuantity";
     internal const string QuestValue = "world.getQuestValue";
+    internal const string MaxQuestTurnIns = "world.maximumQuestTurnIns";
+    internal const string TryQuestComplete = "world.tryQuestComplete";
+    internal const string AbandonQuest = "world.abandonQuest";
+    internal const string ToggleQuestLog = "world.toggleQuestLog";
     internal const string Achievement = "world.getAchievement";
     internal const string ShowFps = "ui.mcFPS.visible";
     internal const string NameColor = "world.myAvatar.pMC.pname.ti.textColor";

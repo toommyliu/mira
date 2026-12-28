@@ -1,6 +1,18 @@
 use super::{BridgeError, Client, GameState, Instant, Phase, Value, maps};
 use crate::bridge::{GameAction, paths};
-use mira_protocol::model::auth::Readiness;
+use mira_protocol::model::auth::{Readiness, Server};
+
+fn server_row(server: &Server) -> serde_json::Value {
+    let (host, port) = server
+        .address
+        .as_ref()
+        .map_or(("", 0), |(host, port)| (host.as_str(), *port));
+    serde_json::json!({
+        "sName": server.name, "sIP": host, "iPort": port,
+        "bOnline": server.online, "iCount": server.players, "iMax": server.capacity,
+        "bUpg": server.members, "iLevel": server.level, "iChat": server.chat, "sLang":server.language
+    })
+}
 
 impl Client {
     pub(crate) fn readiness(&self) -> Readiness {
@@ -24,6 +36,7 @@ impl Client {
         args: &[Value],
     ) -> Option<Result<Value, BridgeError>> {
         let kicked = || self.kicked.filter(|at| *at > Instant::now());
+        let can_act = || self.readiness() == Readiness::Ready && game.world.area().is_some();
         let json_string = |value: Option<&str>| {
             value.map_or(Value::Null, |s| {
                 Value::String(serde_json::to_string(s).unwrap())
@@ -69,6 +82,8 @@ impl Client {
                 }
             }
             ("flash.getConnMcText", []) => Value::Null,
+            // Scripts can request a relogin through the tab without handling its password.
+            ("flash.getGameObjectS", [Value::String(key)]) if key == paths::PASSWORD => Value::Null,
             ("flash.getGameObjectS", [Value::String(key)]) if key == paths::USERNAME => {
                 json_string(
                     self.account
@@ -99,14 +114,7 @@ impl Client {
                 }
             }
             ("flash.callGameFunction0", [Value::String(key)]) if key == paths::IS_MY_HOUSE => {
-                let world = &game.world;
-                let own = world.map.eq_ignore_ascii_case("house")
-                    && world
-                        .house
-                        .as_deref()
-                        .zip(world.me())
-                        .is_some_and(|(name, me)| me.username.eq_ignore_ascii_case(name));
-                Value::String(own.to_string())
+                Value::String(super::preferences::own_house(&game.world).to_string())
             }
             ("flash.isNull", [Value::String(key)]) if key == paths::RETURN_INFO => {
                 Value::Bool(true)
@@ -141,6 +149,15 @@ impl Client {
             ("flash.isNull", [Value::String(key)]) if key == paths::SERVER_LIST => {
                 Value::Bool(self.phase != Phase::Selection)
             }
+            ("flash.getGameObject", [Value::String(key)]) if key == paths::SERVER_DIRECTORY => {
+                let servers: Vec<_> = self
+                    .account
+                    .iter()
+                    .flat_map(|a| &a.servers)
+                    .map(server_row)
+                    .collect();
+                Value::String(serde_json::Value::Array(servers).to_string())
+            }
             ("flash.callGameFunction", [Value::String(function), Value::String(packet)])
                 if function == paths::SEND_STRING =>
             {
@@ -164,8 +181,27 @@ impl Client {
             ("quests.accept", _) if self.io.deadline(GameAction::AcceptQuest).is_some() => {
                 Value::Bool(false)
             }
+            ("flash.callGameFunction", [Value::String(function), _, _, Value::Bool(false), _])
+                if function == paths::TRY_QUEST_COMPLETE
+                    && (!can_act() || self.io.deadline(GameAction::TryQuestComplete).is_some()) =>
+            {
+                Value::from("null")
+            }
+            ("flash.callGameFunction", [Value::String(function), _])
+                if function == paths::ABANDON_QUEST && !can_act() =>
+            {
+                Value::from("null")
+            }
             ("shops.buy", _) if self.io.deadline(GameAction::BuyItem).is_some() => {
                 Value::Bool(false)
+            }
+            ("flash.callGameFunction", [Value::String(function), _])
+                if function == paths::BUY_ITEM_WITH_QUANTITY
+                    && (!can_act()
+                        || !game.inventory.loaded()
+                        || self.io.deadline(GameAction::BuyItem).is_some()) =>
+            {
+                Value::from("null")
             }
             ("inventory.wear", _) if self.io.deadline(GameAction::WearItem).is_some() => {
                 Value::Bool(false)
@@ -194,7 +230,9 @@ impl Client {
             ("bank.isLoaded", []) => Value::Bool(game.inventory.bank_loaded()),
             ("bank.loadItems", []) => return Some(self.load_bank(game).map(|_| Value::Undefined)),
             _ => {
-                if let Some(value) = super::preferences::apply(callback, args) {
+                if let Some(value) =
+                    super::preferences::apply(self.house_replay.as_ref(), callback, args)
+                {
                     return Some(Ok(value));
                 }
                 if let Some(value) = maps::read(&game.world, self.readiness(), callback, args) {

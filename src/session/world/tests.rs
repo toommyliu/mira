@@ -51,6 +51,38 @@ fn regular_reads_require_known_fields_and_leave_movie_state_to_ruffle() {
 }
 
 #[test]
+fn lite_avatar_object_reads_follow_the_local_character_and_level_updates() {
+    let mut world = world();
+    let now = Instant::now();
+    world.apply(
+        "initUserData",
+        &json!({"uid":7,"data":{"intLevel":"42","intAQ":2}}),
+        now,
+    );
+    let get = |world: &World, path: &'static str, lite| {
+        read(world, "flash.getGameObject", &[Value::from(path)], lite)
+    };
+    let level = "world.myAvatar.objData.intLevel";
+    for (path, expected) in [
+        ("world.myAvatar.objData.CharID", "99"),
+        (level, "42"),
+        ("world.myAvatar.objData.intAQ", "2"),
+    ] {
+        assert_eq!(
+            get(&World::default(), path, true),
+            Some(Value::from("null"))
+        );
+        assert_eq!(get(&world, path, true), Some(Value::from(expected)));
+        assert_eq!(get(&world, path, false), None);
+    }
+    assert_eq!(get(&world, "world.myAvatar.objData", true), None);
+    world.apply("levelUp", &json!({"intLevel":43}), now);
+    assert_eq!(get(&world, level, true), Some(Value::from("43")));
+    world.apply("uotls", &json!({"unm":"hero","o":{"intLevel":44}}), now);
+    assert_eq!(get(&world, level, true), Some(Value::from("44")));
+}
+
+#[test]
 fn hunt_prefers_the_local_match_and_selects_living_monsters_after_a_jump() {
     let mut world = world();
     let query = Value::String("skeleton warrior".into());

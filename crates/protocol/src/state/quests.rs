@@ -306,20 +306,26 @@ impl Quests {
     }
 
     pub fn max_turn_ins(&self, quest: &QuestDefinition, inventory: &Inventory) -> i64 {
-        let mut most = if quest.once || quest.period.is_some() || quest.requirements.is_empty() {
-            1
+        let held = self.turn_ins_held(quest, inventory).unwrap_or(1);
+        if quest.once || quest.period.is_some() {
+            held.min(1)
         } else {
-            250
-        };
+            held
+        }
+    }
+
+    /// Number of complete sets before quest limits, or None for a quest without items.
+    pub fn turn_ins_held(&self, quest: &QuestDefinition, inventory: &Inventory) -> Option<i64> {
+        let mut most = 250;
         for need in &quest.requirements {
             let Some(item) = inventory.held(need.id()) else {
-                return 0;
+                return Some(0);
             };
             if item.qty < i64::from(need.quantity) || item.flag("bEquip") {
-                return 0;
+                return Some(0);
             }
             most = most.min(item.qty / i64::from(need.quantity));
         }
-        most
+        (!quest.requirements.is_empty()).then_some(most)
     }
 }

@@ -1,3 +1,5 @@
+mod classes;
+
 use std::{
     collections::VecDeque,
     sync::{Arc, OnceLock, Weak},
@@ -544,11 +546,7 @@ impl Quests {
         if quantity == 0 {
             return Err(Ineligible);
         }
-        if !character.initialized
-            || !inventory.loaded()
-            || item.quantity < 1
-            || matches!(item.item_id.0, 319 | 2083 | 407..=410)
-        {
+        if !character.initialized || !inventory.loaded() || item.quantity < 1 {
             return Err(Unsupported);
         }
         if shop.limited && gates.remaining.ok_or(Unsupported)? < count
@@ -561,9 +559,7 @@ impl Quests {
             || gates
                 .quest
                 .is_some_and(|(slot, value)| self.progress.value(slot).unwrap_or(-1) < value)
-            || gates
-                .class
-                .is_some_and(|(id, points)| owned_quantity(inventory, id).unwrap_or(-1) < points)
+            || !classes::eligible(item, inventory).ok_or(Unsupported)?
             || item.faction.as_ref().is_some_and(|f| {
                 self.progress.reputation(FactionId(i64::from(f.id))) < i64::from(f.rep)
             })
