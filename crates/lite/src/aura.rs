@@ -149,6 +149,11 @@ impl Auras {
                     }
                     let incoming = data.to_aura(caster, now);
                     if data.is_new {
+                        self.active.retain(|held| {
+                            held.is_live(now)
+                                || held.name != incoming.name
+                                || held.caster != incoming.caster
+                        });
                         deltas.push(AuraDelta::Added {
                             name: incoming.name.clone(),
                             stacks: incoming.stacks,
@@ -211,7 +216,11 @@ impl Auras {
             "aura=" => {
                 for data in change.entries() {
                     if let Some(stacks) = data.stacks {
-                        for held in self.active.iter_mut().filter(|a| a.name == data.name) {
+                        for held in self
+                            .active
+                            .iter_mut()
+                            .filter(|a| a.is_live(now) && a.name == data.name)
+                        {
                             held.stacks = stacks.max(1);
                         }
                     }
@@ -220,7 +229,11 @@ impl Auras {
             "aura-" | "aura--" => {
                 for data in change.entries() {
                     if let Some(stacks) = data.stacks.filter(|&stacks| stacks > 0) {
-                        for held in self.active.iter_mut().filter(|a| a.name == data.name) {
+                        for held in self
+                            .active
+                            .iter_mut()
+                            .filter(|a| a.is_live(now) && a.name == data.name)
+                        {
                             held.stacks = stacks;
                             if let (Some(duration), Some(_)) = (data.duration, held.expires) {
                                 held.expires = expiry(duration, now);
@@ -230,7 +243,7 @@ impl Auras {
                         continue;
                     }
                     remove_first(&mut self.passive, &data.name);
-                    if remove_first(&mut self.active, &data.name) {
+                    if remove_first_live(&mut self.active, &data.name, now) {
                         deltas.push(AuraDelta::Removed {
                             name: data.name.clone(),
                         });
@@ -266,6 +279,14 @@ fn expiry(secs: f64, now: Instant) -> Option<Instant> {
 
 fn remove_first(auras: &mut Vec<Aura>, name: &str) -> bool {
     let at = auras.iter().position(|aura| aura.name == name);
+    at.map(|at| auras.remove(at)).is_some()
+}
+
+fn remove_first_live(auras: &mut Vec<Aura>, name: &str, now: Instant) -> bool {
+    let at = auras
+        .iter()
+        .position(|aura| aura.name == name && aura.is_live(now))
+        .or_else(|| auras.iter().position(|aura| aura.name == name));
     at.map(|at| auras.remove(at)).is_some()
 }
 
@@ -545,5 +566,28 @@ mod tests {
             locked.active[0].value,
             Some(AuraValue::Text("Strike".into()))
         );
+    }
+
+    #[test]
+    fn removal_prefers_live_aura_over_expired_grace_entry() {
+        let t0 = Instant::now();
+        let mut auras = Auras::default();
+        auras.apply(
+            &change(serde_json::json!({"cmd": "aura+", "cInf": "m:1",
+                "auras": [{"nam": "Stun", "cat": "stun", "dur": 2, "isNew": true}]})),
+            t0,
+        );
+        // Different caster applies a new live Stun while m:1's Stun is expired inside grace.
+        auras.apply(
+            &change(serde_json::json!({"cmd": "aura+", "cInf": "m:2",
+                "auras": [{"nam": "Stun", "cat": "stun", "dur": 5, "isNew": true}]})),
+            t0 + Duration::from_secs(3),
+        );
+        auras.apply(
+            &change(serde_json::json!({"cmd": "aura-", "aura": {"nam": "Stun"}})),
+            t0 + Duration::from_secs(4),
+        );
+        assert!(auras.hud(t0 + Duration::from_secs(4)).is_empty());
+        assert_eq!(auras.live(t0 + Duration::from_secs(4)).count(), 0);
     }
 }
