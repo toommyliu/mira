@@ -282,7 +282,7 @@ fn the_login_server_can_be_changed_while_redact_is_on(cx: &mut gpui::TestAppCont
     cx.update(|_, cx| {
         crate::settings::set_redact(true, cx);
         cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
-            crate::ruffle::net::Server::sample("Safiria", 42, 100, 20),
+            crate::net::Server::sample("Safiria", 42, 100, 20),
         ]));
     });
     manager.update(cx, |manager, cx| {

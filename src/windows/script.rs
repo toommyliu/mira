@@ -1643,7 +1643,6 @@ export default function* () {
             packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
             client::init(
                 folder.clone(),
-                reqwest::header::HeaderValue::from_static("test"),
                 crate::army::Armies::new(folder.join("armies")),
                 cx,
             );
@@ -1730,7 +1729,7 @@ export default function* () {
         tab.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
         cx.update(|cx| {
             cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
-                crate::ruffle::net::Server::sample("Twig", 42, 100, 20),
+                crate::net::Server::sample("Twig", 42, 100, 20),
             ]));
             assert!(matches!(
                 commands::select_server(

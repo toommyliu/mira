@@ -13,9 +13,9 @@ use crate::{
     accounts::{Account, AccountId, AccountsStore, account_settings, setups::SetupId},
     army::Armies,
     domain::roster::Roster,
+    net::PlayerNetwork,
     ruffle::{
         extras::{ExtrasStore, Presentation},
-        net::PlayerNetwork,
         shared_objects::Folders,
     },
     scripting::Run,
@@ -153,20 +153,14 @@ pub(crate) struct TabRegistry {
 impl Global for TabRegistry {}
 
 impl TabRegistry {
-    pub(crate) fn new(
-        data: PathBuf,
-        device: reqwest::header::HeaderValue,
-        armies: Armies,
-        io: Arc<AppIoRuntime>,
-        cx: &App,
-    ) -> Self {
+    pub(crate) fn new(data: PathBuf, armies: Armies, io: Arc<AppIoRuntime>, cx: &App) -> Self {
         let resources = TabResources {
             extras: Rc::new(ExtrasStore::new(Presentation {
                 extras: settings::extras(cx),
                 redact: settings::redact(cx),
             })),
             data,
-            network: Arc::new(PlayerNetwork::new(io, device)),
+            network: Arc::new(PlayerNetwork::new(io)),
             armies,
             roster: Roster::default(),
         };

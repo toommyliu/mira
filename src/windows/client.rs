@@ -52,7 +52,8 @@ use crate::{
     accounts::{Account, AccountId, account_settings},
     army::Armies,
     domain::roster::Roster,
-    ruffle::{extras::ExtrasStore, net::PlayerNetwork, shared_objects},
+    net::PlayerNetwork,
+    ruffle::{extras::ExtrasStore, shared_objects},
     settings,
     tabs::{
         access::PendingRuns,
@@ -359,17 +360,12 @@ impl Tile {
 }
 
 #[cfg(test)]
-pub(crate) fn init(
-    data: PathBuf,
-    device: reqwest::header::HeaderValue,
-    armies: Armies,
-    cx: &mut App,
-) {
+pub(crate) fn init(data: PathBuf, armies: Armies, cx: &mut App) {
     cx.set_global(ScriptCatalog::new(data.join("scripts")));
     if !cx.has_global::<crate::accounts::AccountsStore>() {
         crate::accounts::install_from(&data, cx);
     }
-    let tabs = TabRegistry::new(data, device, armies, Default::default(), cx);
+    let tabs = TabRegistry::new(data, armies, Default::default(), cx);
     register(tabs, cx);
 }
 
@@ -729,10 +725,7 @@ impl Client {
                 extras: Rc::new(ExtrasStore::new(Default::default())),
                 data: folder.to_path_buf(),
                 group: WindowTabs::new(cx),
-                network: Arc::new(PlayerNetwork::new(
-                    Arc::default(),
-                    reqwest::header::HeaderValue::from_static("test"),
-                )),
+                network: Arc::new(PlayerNetwork::new(Arc::default())),
                 armies: Armies::new(folder.join("armies")),
                 roster: Roster::default(),
                 sessions: Vec::new(),

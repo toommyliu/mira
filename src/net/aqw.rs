@@ -1,4 +1,4 @@
-use std::{fs, io, path::Path, time::Duration};
+use std::time::Duration;
 
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use serde::Deserialize;
@@ -31,42 +31,11 @@ impl GameHost {
     }
 }
 
-pub(crate) fn load_device_id(path: &Path) -> anyhow::Result<HeaderValue> {
-    if !path.try_exists()? {
-        let mut bytes = [0; 16];
-        getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!(e.to_string()))?;
-        let mut id = hex::encode(bytes);
-        id.push('\n');
-        let staged = crate::data_file::stage(path, id.as_bytes(), 0o600)?;
-        if let Err(error) = staged.persist_noclobber(path)
-            && error.error.kind() != io::ErrorKind::AlreadyExists
-        {
-            return Err(error.error.into());
-        }
-    }
-    let text = fs::read_to_string(path)?;
-    let id = text.trim();
-    anyhow::ensure!(
-        id.len() == 32
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
-        "Invalid device ID in {}. Delete the file to generate a new ID.",
-        path.display()
-    );
-    Ok(HeaderValue::from_str(id)?)
-}
-
-pub(super) fn identify(url: &Url, headers: &mut HeaderMap, device: &HeaderValue) -> bool {
+pub(super) fn identify(url: &Url, headers: &mut HeaderMap) -> bool {
     headers.insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
     headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
     headers.remove(header::ACCEPT_ENCODING);
-    headers.remove("x-device-id");
-    let game = url.host_str().and_then(GameHost::parse).is_some();
-    if game {
-        headers.insert("x-device-id", device.clone());
-    }
-    game
+    url.host_str().and_then(GameHost::parse).is_some()
 }
 
 pub(super) async fn dial(host: &GameHost, port: u16) -> std::io::Result<tokio::net::TcpStream> {
@@ -103,10 +72,10 @@ impl Server {
     }
 }
 
-pub(crate) async fn servers(device: HeaderValue) -> anyhow::Result<Vec<Server>> {
+pub(crate) async fn servers() -> anyhow::Result<Vec<Server>> {
     let url = Url::parse(SERVERS)?;
     let mut headers = HeaderMap::new();
-    identify(&url, &mut headers, &device);
+    identify(&url, &mut headers);
     let body = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()?
@@ -249,45 +218,5 @@ mod tests {
         let (client, server) = tokio::io::duplex(1024);
         let (rtt, ()) = tokio::join!(round_trip(client), serve(server, &[300]));
         assert!(rtt.is_err());
-    }
-
-    #[test]
-    fn device_id_is_stable_and_invalid_files_are_reported() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("device-id");
-        let first = load_device_id(&path).unwrap();
-        assert_eq!(first, load_device_id(&path).unwrap());
-        fs::write(&path, "invalid").unwrap();
-        assert!(load_device_id(&path).is_err());
-    }
-
-    #[test]
-    fn a_first_launch_on_a_full_disk_does_not_block_the_next_launch() {
-        use std::{env, process};
-
-        const CHILD: &str = "MIRA_TEST_FULL_DISK";
-        if let Some(path) = env::var_os(CHILD) {
-            let limit = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            unsafe {
-                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
-                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
-            }
-            load_device_id(Path::new(&path)).unwrap_err();
-            return;
-        }
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("device-id");
-        let first = process::Command::new(env::current_exe().unwrap())
-            .args(["--exact", "--nocapture"])
-            .arg(std::thread::current().name().unwrap())
-            .env(CHILD, &path)
-            .output()
-            .unwrap();
-        assert!(first.status.success());
-        assert!(!path.exists());
-        load_device_id(&path).unwrap();
     }
 }

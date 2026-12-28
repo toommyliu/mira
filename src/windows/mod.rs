@@ -196,7 +196,7 @@ pub struct PlayerView {
 impl PlayerView {
     pub fn new(
         storage: PlayerStorage,
-        network: std::sync::Arc<crate::ruffle::net::PlayerNetwork>,
+        network: std::sync::Arc<crate::net::PlayerNetwork>,
         armies: crate::army::Armies,
         roster: &Roster,
         extras: Rc<ExtrasStore>,

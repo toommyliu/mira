@@ -1753,7 +1753,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(|cx| {
-            let twig = crate::ruffle::net::Server::sample("Twig", 23, 100, 42);
+            let twig = crate::net::Server::sample("Twig", 23, 100, 42);
             cx.set_global(ServerDirectory::sample(vec![twig]));
             let result: Value = serde_json::from_slice(&servers(cx)).unwrap();
             assert_eq!(result["status"], "done");

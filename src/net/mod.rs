@@ -16,24 +16,22 @@ use url::Url;
 
 use crate::worker::AppIoRuntime;
 use aqw::{GameHost, dial, identify};
-pub(crate) use aqw::{Server, load_device_id, servers};
+pub(crate) use aqw::{Server, servers};
 
 pub(crate) struct PlayerNetwork {
     pub(crate) io: Arc<AppIoRuntime>,
     http: OnceCell<reqwest::Client>,
-    pub(crate) device: reqwest::header::HeaderValue,
 }
 
 impl PlayerNetwork {
-    pub(crate) fn new(io: Arc<AppIoRuntime>, device: reqwest::header::HeaderValue) -> Self {
+    pub(crate) fn new(io: Arc<AppIoRuntime>) -> Self {
         Self {
             io,
             http: OnceCell::new(),
-            device,
         }
     }
 
-    pub(super) fn open(&self, rt: tokio::runtime::Handle) -> Result<Net, NetError> {
+    pub(crate) fn open(&self, rt: tokio::runtime::Handle) -> Result<Net, NetError> {
         let http = self
             .http
             .get_or_try_init(|| http_client(reqwest::Client::builder()))?;
@@ -42,7 +40,6 @@ impl PlayerNetwork {
             http: http.clone(),
             cookies: Default::default(),
             cache: cache::Cache::shared(),
-            device: self.device.clone(),
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -61,23 +58,22 @@ fn http_client(builder: reqwest::ClientBuilder) -> reqwest::Result<reqwest::Clie
         .build()
 }
 
-pub(super) struct Net {
+pub(crate) struct Net {
     rt: tokio::runtime::Handle,
     http: reqwest::Client,
     cookies: Arc<reqwest::cookie::Jar>,
     cache: Option<Arc<cache::Cache>>,
-    device: reqwest::header::HeaderValue,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
 }
 
-pub(super) struct HttpRequest {
+pub(crate) struct HttpRequest {
     pub method: Method,
     pub url: Url,
     pub headers: Vec<(String, String)>,
     pub body: Option<(Vec<u8>, String)>,
 }
 
-pub(super) struct HttpResponse {
+pub(crate) struct HttpResponse {
     pub url: Url,
     pub status: u16,
     pub content_type: Option<String>,
@@ -86,13 +82,13 @@ pub(super) struct HttpResponse {
 }
 
 #[derive(Clone)]
-pub(super) struct HttpBody {
+pub(crate) struct HttpBody {
     chunks: async_channel::Receiver<Vec<u8>>,
     failure: Arc<OnceLock<NetError>>,
 }
 
 impl HttpBody {
-    pub(super) async fn next_chunk(&self) -> Result<Option<Vec<u8>>, NetError> {
+    pub(crate) async fn next_chunk(&self) -> Result<Option<Vec<u8>>, NetError> {
         match self.chunks.recv().await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(_) => match self.failure.get() {
@@ -104,7 +100,7 @@ impl HttpBody {
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
-pub(super) enum NetError {
+pub(crate) enum NetError {
     #[error("{0}")]
     Http(String),
     #[error("the request timed out")]
@@ -124,7 +120,7 @@ impl From<reqwest::Error> for NetError {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum SocketEvent {
+pub(crate) enum SocketEvent {
     Connected,
     Failed,
     TimedOut,
@@ -133,7 +129,7 @@ pub(super) enum SocketEvent {
 }
 
 impl Net {
-    pub(super) fn connect(
+    pub(crate) fn connect(
         &self,
         host: String,
         port: u16,
@@ -212,10 +208,7 @@ mod tests {
 
     #[test]
     fn closing_one_tab_cancels_only_its_tasks_on_the_app_runtime() {
-        let network = PlayerNetwork::new(
-            Arc::default(),
-            reqwest::header::HeaderValue::from_static("test"),
-        );
+        let network = PlayerNetwork::new(Arc::default());
         let runtime = network.io.handle().unwrap();
         let _timers = runtime.enter();
         let first = network.open(runtime.clone()).unwrap();

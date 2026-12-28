@@ -34,12 +34,11 @@ impl Net {
     ) -> impl Future<Output = Result<HttpResponse, NetError>> + 'static {
         let http = self.http.clone();
         let cookies = self.cookies.clone();
-        let device = self.device.clone();
         let cache = self.cache.clone();
         let deadline = tokio::time::Instant::now() + DEADLINE;
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.spawn(async move {
-            let load = load(&http, &cookies, &device, cache, request);
+            let load = load(&http, &cookies, cache, request);
             let (mut response, mut download) = match tokio::time::timeout_at(deadline, load).await {
                 Ok(Ok(Source::Network(response, download))) => (response, download),
                 Ok(Ok(Source::Cached(head))) => {
@@ -122,7 +121,6 @@ enum Source {
 async fn load(
     http: &reqwest::Client,
     cookies: &reqwest::cookie::Jar,
-    device: &HeaderValue,
     cache: Option<Arc<cache::Cache>>,
     request: HttpRequest,
 ) -> Result<Source, NetError> {
@@ -132,7 +130,7 @@ async fn load(
     };
     let Some((slot, previous)) = slot else {
         return Ok(Source::Network(
-            send(http, cookies, device, request, None).await?,
+            send(http, cookies, request, None).await?,
             None,
         ));
     };
@@ -144,7 +142,7 @@ async fn load(
     };
     let url = request.url.clone();
     let etag = previous.as_ref().map(cache::Entry::etag);
-    let response = send(http, cookies, device, request, etag).await?;
+    let response = send(http, cookies, request, etag).await?;
     if response.url() == &url {
         if response.status() == 304
             && let Some(entry) = previous
@@ -167,7 +165,6 @@ async fn load(
 async fn send(
     http: &reqwest::Client,
     cookies: &reqwest::cookie::Jar,
-    device: &HeaderValue,
     request: HttpRequest,
     etag: Option<&str>,
 ) -> Result<reqwest::Response, NetError> {
@@ -181,7 +178,7 @@ async fn send(
     for hop in 0..=REDIRECT_LIMIT {
         http_url(&url)?;
         let mut hop_headers = headers.clone();
-        let game = identify(&url, &mut hop_headers, device);
+        let game = identify(&url, &mut hop_headers);
         if !game {
             hop_headers.remove(header::COOKIE);
         } else if !hop_headers.contains_key(header::COOKIE)
@@ -262,7 +259,7 @@ async fn send(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ruffle::net::origin::Origin;
+    use crate::net::origin::Origin;
 
     #[tokio::test]
     async fn aqw_requests_use_player_headers_and_keep_game_cookies() {
@@ -277,7 +274,6 @@ mod tests {
             send(
                 &net.http,
                 &net.cookies,
-                &net.device,
                 HttpRequest {
                     method: method.clone(),
                     url: Url::parse(&format!(
@@ -306,8 +302,7 @@ mod tests {
         for request in &requests {
             assert!(request.contains("user-agent: ruffle/0.7.1 (https://ruffle.rs)\r\n"));
             assert!(request.contains("accept: */*\r\n"));
-            assert!(request.contains("x-device-id: 0123456789abcdef0123456789abcdef\r\n"));
-            for absent in ["origin:", "referer:", "accept-encoding:"] {
+            for absent in ["origin:", "referer:", "accept-encoding:", "x-device-id:"] {
                 assert!(!request.contains(absent), "Unexpected header: {absent}");
             }
         }
@@ -316,23 +311,5 @@ mod tests {
         assert!(requests[0].contains("content-type: \r\n"));
         assert!(requests[1].contains("content-type: application/x-www-form-urlencoded\r\n"));
         assert!(requests[1].contains("cookie: __cflb=fixture\r\n"));
-    }
-
-    #[test]
-    fn device_id_is_removed_when_a_request_leaves_game_hosts() {
-        let device = HeaderValue::from_static("0123456789abcdef0123456789abcdef");
-        let mut headers = HeaderMap::new();
-        assert!(identify(
-            &Url::parse("https://game.aq.com/").unwrap(),
-            &mut headers,
-            &device
-        ));
-        assert!(headers.contains_key("x-device-id"));
-        assert!(!identify(
-            &Url::parse("https://aq.com.example.org/").unwrap(),
-            &mut headers,
-            &device
-        ));
-        assert!(!headers.contains_key("x-device-id"));
     }
 }
