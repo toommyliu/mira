@@ -39,6 +39,7 @@ struct Shared {
     dialog: tokio::sync::watch::Sender<bool>,
     events: Events,
     moves: Moves,
+    boost_uses: bridge::BoostUses,
 }
 
 enum Backend {
@@ -71,6 +72,7 @@ impl Shared {
         self.identity.take().retire();
         self.game.take();
         self.moves.land_all();
+        self.boost_uses.clear();
     }
 }
 
@@ -131,6 +133,7 @@ impl Session {
             }
             Event::ExtensionResponse { packet } => {
                 packet.set_identity(self.0.identity.borrow().clone());
+                self.0.boost_uses.observe(packet);
                 let client = self.0.client();
                 if let Some(cmd) = packet.command()
                     && (client.is_some() || GameState::observes(cmd))
@@ -422,6 +425,11 @@ impl Loader for Session {
         self.0.client()?.borrow().bank_error()
     }
 
+    fn purchase_receipt(&self) -> Option<mira_protocol::state::quests::PurchaseReceipt> {
+        self.0.client()?;
+        Some(self.0.game.borrow_mut().quests.watch_purchase())
+    }
+
     fn servers(&self) -> Option<Vec<mira_protocol::model::auth::Server>> {
         Some(self.0.client()?.borrow().servers())
     }
@@ -436,6 +444,10 @@ impl Loader for Session {
 
     fn moves(&self) -> &Moves {
         &self.0.moves
+    }
+
+    fn boost_uses(&self) -> &bridge::BoostUses {
+        &self.0.boost_uses
     }
 }
 
