@@ -461,11 +461,7 @@ impl Session {
             "addItems" => {
                 for (key, item) in read::<AddedItems>(&json)?.items {
                     let event = if item.bank {
-                        let added = self
-                            .bank
-                            .as_mut()
-                            .and_then(|bank| Inventory::add_bank(bank, key, item));
-                        if let Some(added) = added {
+                        if let Some(added) = Inventory::add_bank(self.bank.as_mut(), key, item) {
                             if added.new_stack {
                                 self.stored(added.coins, 1);
                             }

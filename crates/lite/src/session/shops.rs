@@ -1,13 +1,16 @@
 use std::task::Poll;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use mira_protocol::{CharItemId, ItemId, ShopItemId, packet};
 
 use super::{ActionError, Limit, Op, Session};
 use crate::REPLY_TIMEOUT;
-use crate::event::Place;
+use crate::event::{Event, Place};
 use crate::inventory::{Inventory, Pool};
 use crate::shop::{Bought, PurchaseRefusal, ShopItem};
+
+const PENDING_BUY_TTL: Duration = Duration::from_secs(120);
+const MAX_PENDING_BUYS: usize = 32;
 
 pub(super) enum Trade {
     Buy { listing: ShopItemId, qty: u32 },
@@ -19,7 +22,7 @@ pub(super) enum TradeStage {
         wake: Option<Instant>,
     },
     Bought {
-        listed: Box<ShopItem>,
+        item: ItemId,
         deadline: Instant,
     },
     Sold {
@@ -72,7 +75,15 @@ impl Session {
         self.send(&packet);
         let deadline = now + REPLY_TIMEOUT;
         *stage = match sent {
-            Sent::Buy(listed) => TradeStage::Bought { listed, deadline },
+            Sent::Buy(listed) => {
+                let item = listed.id;
+                self.prune_pending_buys(now);
+                while self.pending_buys.len() >= MAX_PENDING_BUYS {
+                    self.pending_buys.pop_front();
+                }
+                self.pending_buys.push_back((now, *listed));
+                TradeStage::Bought { item, deadline }
+            }
             Sent::Sell(char_item_id) => TradeStage::Sold {
                 char_item_id,
                 deadline,
@@ -183,31 +194,34 @@ impl Session {
         Ok((Limit::SellItem, packet, Sent::Sell(held.char_item_id)))
     }
 
+    fn prune_pending_buys(&mut self, now: Instant) {
+        while self
+            .pending_buys
+            .front()
+            .is_some_and(|(sent, _)| now.saturating_duration_since(*sent) > PENDING_BUY_TTL)
+        {
+            self.pending_buys.pop_front();
+        }
+    }
+
     pub(super) fn on_bought(&mut self, bought: Bought) {
         if bought.ok
             && let Some(char_item_id) = bought.char_item_id
         {
-            self.emit(crate::Event::ItemBought { char_item_id });
+            self.emit(Event::ItemBought { char_item_id });
         }
-        let Some(Op::Trade {
-            stage: TradeStage::Bought { listed, .. },
-            ..
-        }) = &self.current
-        else {
-            return;
+        self.prune_pending_buys(Instant::now());
+        let listed = match bought.id {
+            Some(id) => self
+                .pending_buys
+                .iter()
+                .position(|(_, item)| item.id == id)
+                .and_then(|at| self.pending_buys.remove(at).map(|(_, item)| item)),
+            None => self.pending_buys.pop_front().map(|(_, item)| item),
         };
-        if bought.id.is_some_and(|id| id != listed.id) {
-            return;
-        }
-        let Some(Op::Trade {
-            reply,
-            stage: TradeStage::Bought { listed, .. },
-            ..
-        }) = self.current.take()
-        else {
-            return;
-        };
-        let result = if bought.ok {
+        if bought.ok
+            && let Some(listed) = &listed
+        {
             if let Some(me) = self.me_mut() {
                 me.spend(
                     listed
@@ -218,28 +232,52 @@ impl Session {
                     listed.info.coins,
                 );
             }
-            let (items, place) = if bought.bank {
-                (self.bank.as_mut(), Place::Bank)
-            } else {
-                (Some(&mut self.inventory.items), Place::Inventory)
-            };
-            if let Some(items) = items {
-                let new_stack = !items.iter().any(|i| i.id == listed.id);
-                if let Some(event) = Inventory::buy(items, &listed, &bought, place) {
-                    if bought.bank && new_stack {
-                        self.stored(listed.info.coins, 1);
+            if bought.bank {
+                match self.bank.as_mut() {
+                    Some(bank) => {
+                        let new_stack = !bank.iter().any(|i| i.id == listed.id);
+                        if let Some(event) = Inventory::buy(bank, listed, &bought, Place::Bank) {
+                            if new_stack {
+                                self.stored(listed.info.coins, 1);
+                            }
+                            self.emit(event);
+                        }
                     }
-                    self.emit(event);
+                    None => {
+                        self.stored(listed.info.coins, 1);
+                        self.emit(Event::ItemChanged {
+                            id: listed.id,
+                            name: listed.info.name.clone(),
+                            qty: bought.qty,
+                            place: Place::Bank,
+                        });
+                    }
                 }
+            } else if let Some(event) =
+                Inventory::buy(&mut self.inventory.items, listed, &bought, Place::Inventory)
+            {
+                self.emit(event);
             }
-            Ok(())
-        } else {
-            let why = bought.message.filter(|m| !m.is_empty());
-            Err(ActionError::Refused(why.unwrap_or_else(|| {
-                format!("the shop wouldn't sell {}", listed.info.name)
-            })))
-        };
-        self.replies.push((reply, result));
+        }
+        let matches = matches!(
+            &self.current,
+            Some(Op::Trade { stage: TradeStage::Bought { item, .. }, .. })
+                if bought.id.is_none_or(|id| id == *item)
+        );
+        if matches && let Some(Op::Trade { reply, .. }) = self.current.take() {
+            let result = if bought.ok {
+                Ok(())
+            } else {
+                let why = bought.message.filter(|m| !m.is_empty());
+                let name = listed
+                    .as_ref()
+                    .map_or("that item", |item| item.info.name.as_str());
+                Err(ActionError::Refused(why.unwrap_or_else(|| {
+                    format!("the shop wouldn't sell {name}")
+                })))
+            };
+            self.replies.push((reply, result));
+        }
     }
 
     pub(super) fn on_sold(&mut self, char_item_id: CharItemId, ok: bool) {

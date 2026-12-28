@@ -250,11 +250,29 @@ impl Inventory {
     }
 
     pub fn add_bank(
-        bank: &mut Arc<Vec<Item>>,
+        bank: Option<&mut Arc<Vec<Item>>>,
         key: Option<ItemId>,
         added: AddedItem,
     ) -> Option<Added> {
-        Self::add_stack(bank, key, added, Place::Bank)
+        if let Some(bank) = bank {
+            return Self::add_stack(bank, key, added, Place::Bank);
+        }
+        let id = added.id.or(key)?;
+        let delta = added.qty.max(0).unsigned_abs();
+        let qty = added.qty_now.unwrap_or(delta);
+        let new_stack = delta > 0 && added.qty_now.is_none_or(|now| now <= delta);
+        let coins = added.info.coins;
+        Some(Added {
+            event: Event::ItemChanged {
+                id,
+                name: added.info.name,
+                qty,
+                place: Place::Bank,
+            },
+            qty,
+            new_stack,
+            coins,
+        })
     }
 
     fn add_stack(
@@ -336,7 +354,25 @@ impl Inventory {
             .position(|d| d.id == picked.id)
             .map(|at| self.drops.remove(at));
         let (target, place) = if picked.bank {
-            (bank?, Place::Bank)
+            let Some(bank) = bank else {
+                let offer = offer?;
+                let qty = picked.qty_now.unwrap_or(picked.qty);
+                let new_stack =
+                    picked.qty > 0 && picked.qty_now.is_none_or(|now| now <= picked.qty);
+                let coins = offer.info.coins;
+                return Some(Added {
+                    event: Event::ItemChanged {
+                        id: picked.id,
+                        name: offer.info.name,
+                        qty,
+                        place: Place::Bank,
+                    },
+                    qty,
+                    new_stack,
+                    coins,
+                });
+            };
+            (bank, Place::Bank)
         } else {
             (&mut self.items, Place::Inventory)
         };

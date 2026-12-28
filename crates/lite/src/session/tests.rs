@@ -981,3 +981,173 @@ fn disabling_auto_relogin_during_reconnecting_closes_without_relogging() {
         })
     )));
 }
+
+#[test]
+fn late_buy_reply_still_updates_gold_and_inventory() {
+    let http = FakeHttp::new();
+    let (sent_tx, sent_rx) = mpsc::channel();
+    let (reply_tx, reply_rx) = mpsc::channel();
+    let harness = Harness::start(http, Options::default(), move |listener| {
+        let mut peer = Peer::accept(&listener);
+        peer.serve_to_ready();
+        peer.expect(&packet::load_shop(AreaId(42), ShopId(10)));
+        peer.send(&json_message(json!({
+            "cmd": "loadShop",
+            "shopinfo": {
+                "ShopID": 10,
+                "sName": "Potions",
+                "items": [{
+                    "ShopItemID": 500,
+                    "ItemID": 400,
+                    "sName": "Late Potion",
+                    "iCost": 250,
+                    "iQty": 1,
+                    "iStk": 10,
+                    "sType": "Item",
+                    "sES": "None",
+                    "bCoins": 0
+                }]
+            }
+        })));
+        peer.expect(&packet::buy_item(
+            AreaId(42),
+            ItemId(400),
+            ShopId(10),
+            ShopItemId(500),
+            None,
+        ));
+        sent_tx.send(()).unwrap();
+        reply_rx.recv().unwrap();
+        peer.send(&json_message(json!({
+            "cmd": "buyItem",
+            "bitSuccess": 1,
+            "ItemID": 400,
+            "CharItemID": 9400,
+            "iQty": 1
+        })));
+        peer.expect(&packet::logout());
+        peer.send("<msg t='sys'><body action='logout' r='0'></body></msg>");
+    });
+
+    harness.session.ready().wait().unwrap();
+    harness.session.load_shop(ShopId(10)).wait().unwrap();
+    let buy = harness.session.buy(ShopItemId(500), 1);
+    sent_rx.recv().unwrap();
+    harness.session.cancel(buy.id());
+    assert!(matches!(buy.wait(), Err(ActionError::Cancelled)));
+
+    reply_tx.send(()).unwrap();
+    while !harness
+        .session
+        .snapshot()
+        .inventory
+        .iter()
+        .any(|i| i.id == ItemId(400))
+    {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let world = harness.session.snapshot();
+    assert_eq!(world.me.as_ref().unwrap().gold, 950);
+    let bought = world
+        .inventory
+        .iter()
+        .find(|i| i.id == ItemId(400))
+        .unwrap();
+    assert_eq!(bought.qty, 1);
+
+    harness.session.logout();
+    let events = harness.finish();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ItemBought {
+            char_item_id: mira_protocol::CharItemId(9400)
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ItemChanged {
+            id: ItemId(400),
+            qty: 1,
+            place: crate::event::Place::Inventory,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn bank_bound_rewards_before_bank_load_keep_bank_count_accurate() {
+    let http = FakeHttp::new();
+    http.set_bank(
+        json!([
+            {"ItemID": 700, "CharItemID": 9700, "sName": "Bank Trophy", "iQty": 2, "iStk": 10,
+             "sType": "Resource", "sES": "None", "bCoins": 0},
+            {"ItemID": 701, "CharItemID": 9701, "sName": "Old Shield", "iQty": 1, "iStk": 1,
+             "sType": "Armor", "sES": "co", "bCoins": 0},
+            {"ItemID": 702, "CharItemID": 9702, "sName": "Iron Helm", "iQty": 1, "iStk": 1,
+             "sType": "Helm", "sES": "he", "bCoins": 0},
+            {"ItemID": 703, "CharItemID": 9703, "sName": "AC Cape", "iQty": 1, "iStk": 1,
+             "sType": "Cape", "sES": "ba", "bCoins": 1}
+        ])
+        .to_string(),
+    );
+    let harness = Harness::start(http, Options::default(), |listener| {
+        let mut peer = Peer::accept(&listener);
+        peer.serve_to_ready();
+        peer.send(&json_message(json!({
+            "cmd": "addItems",
+            "items": {
+                "700": {
+                    "ItemID": 700,
+                    "CharItemID": 9700,
+                    "sName": "Bank Trophy",
+                    "iQty": 1,
+                    "iQtyNow": 1,
+                    "bBank": 1,
+                    "bCoins": 0
+                }
+            }
+        })));
+        peer.send(&json_message(json!({
+            "cmd": "addItems",
+            "items": {
+                "700": {
+                    "ItemID": 700,
+                    "CharItemID": 9700,
+                    "sName": "Bank Trophy",
+                    "iQty": 1,
+                    "iQtyNow": 2,
+                    "bBank": 1,
+                    "bCoins": 0
+                }
+            }
+        })));
+        peer.send("%xt%uotls%-1%player1%afk:true%");
+        peer.expect(&packet::logout());
+        peer.send("<msg t='sys'><body action='logout' r='0'></body></msg>");
+    });
+
+    harness.session.ready().wait().unwrap();
+    while !harness.session.snapshot().me.as_ref().unwrap().away {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        harness.session.snapshot().me.as_ref().unwrap().bank_count,
+        2
+    );
+
+    harness.session.load_bank().wait().unwrap();
+    let world = harness.session.snapshot();
+    assert_eq!(world.me.as_ref().unwrap().bank_count, 3);
+    assert_eq!(world.bank.as_ref().unwrap().len(), 4);
+
+    harness.session.logout();
+    let events = harness.finish();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ItemReceived {
+            id: ItemId(700),
+            qty: 2,
+            place: crate::event::Place::Bank,
+        }
+    )));
+}

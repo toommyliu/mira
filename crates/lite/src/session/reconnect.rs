@@ -26,6 +26,7 @@ impl Session {
         self.afk_cleared = None;
         self.requested_spot = None;
         self.shop_maps.clear();
+        self.pending_buys.clear();
         self.procs = Arc::default();
     }
 

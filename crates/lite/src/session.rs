@@ -1344,6 +1344,7 @@ pub fn spawn(
         accepted_quests: BTreeSet::new(),
         shop: None,
         shop_maps: HashMap::new(),
+        pending_buys: VecDeque::new(),
         requested_spot: None,
         join_room: None,
         locate: None,
@@ -1437,6 +1438,7 @@ struct Session {
     accepted_quests: BTreeSet<QuestId>,
     shop: Option<Arc<Shop>>,
     shop_maps: HashMap<ShopId, Vec<String>>,
+    pending_buys: VecDeque<(Instant, crate::shop::ShopItem)>,
     requested_spot: Option<Spot>,
     join_room: Option<u32>,
     locate: Option<Locate>,
@@ -1526,7 +1528,12 @@ impl Session {
             }
             let loaded = self.ensure_ready().and_then(|()| {
                 let values = result.map_err(|e| ActionError::Http(e.to_string()))?;
-                self.bank = Some(Arc::new(self.parse_each("bank item", values)));
+                let items = self.parse_each::<Item>("bank item", values);
+                let count = items.iter().filter(|item| !item.info.coins).count() as u32;
+                self.bank = Some(Arc::new(items));
+                if let Some(me) = self.me_mut() {
+                    me.bank_count = count;
+                }
                 Ok(())
             });
             match (loaded, &mut self.current) {
@@ -2916,6 +2923,7 @@ impl Session {
         self.quests = Arc::default();
         self.accepted_quests.clear();
         self.shop = None;
+        self.pending_buys.clear();
         self.bank = None;
         self.combat = Combat::default();
         self.closing = None;
