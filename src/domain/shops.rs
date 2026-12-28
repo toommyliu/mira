@@ -617,7 +617,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn late_replies_settle_only_a_matching_purchase() {
-        use mira_protocol::state::{GameState, quests::PurchaseReceipt};
+        use mira_protocol::state::{GameState, Receipt};
         use tokio::time::Instant;
 
         struct Lite(FakeLoader, RefCell<GameState>);
@@ -638,7 +638,7 @@ mod tests {
             fn boost_uses(&self) -> &bridge::BoostUses {
                 self.0.boost_uses()
             }
-            fn purchase_receipt(&self) -> Option<PurchaseReceipt> {
+            fn purchase_receipt(&self) -> Option<Receipt> {
                 Some(self.1.borrow_mut().quests.watch_purchase())
             }
         }

@@ -2,7 +2,10 @@ pub mod inventory;
 pub mod quests;
 pub mod world;
 
-use std::time::Instant;
+use std::{
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
 
 use serde_json::Value;
 
@@ -10,6 +13,19 @@ use crate::{EntityId, ItemId, ShopId, ShopItemId};
 use inventory::Inventory;
 use quests::Quests;
 use world::World;
+
+// Keep late replies separate from fresh requests after a script stops waiting.
+const REPLY_RETENTION: Duration = Duration::from_secs(60);
+
+/// The result of a particular request, shared by callers waiting on its reply.
+#[derive(Clone, Debug, Default)]
+pub struct Receipt(Arc<OnceLock<bool>>);
+
+impl Receipt {
+    pub fn result(&self) -> Option<bool> {
+        self.0.get().copied()
+    }
+}
 
 #[derive(Clone, Debug)]
 struct OrderedItem {

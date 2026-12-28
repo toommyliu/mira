@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, OnceLock, Weak},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use serde::Serialize;
@@ -14,7 +14,7 @@ use crate::{
     model::{inventory::ItemCount, shops::FactionRequirement},
     packet::inventory::REPLY_TIMEOUT,
     state::{
-        OrderedItem,
+        OrderedItem, REPLY_RETENTION, Receipt,
         inventory::{Inventory, Materials, Place},
         world::{Character, World},
     },
@@ -127,15 +127,6 @@ impl Order {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct PurchaseReceipt(Arc<OnceLock<bool>>);
-
-impl PurchaseReceipt {
-    pub fn result(&self) -> Option<bool> {
-        self.0.get().copied()
-    }
-}
-
 // Keep enough information about evicted raw sends to distinguish a different item.
 #[derive(Debug)]
 struct Overflow {
@@ -152,15 +143,12 @@ pub(super) struct Orders {
 }
 
 impl Orders {
-    // An unanswered request can still arrive after the script stops waiting.
-    const RETENTION: Duration = Duration::from_secs(60);
-
     fn send(&mut self, order: Order) {
         const MAX_PENDING: usize = 64;
         let expired = self
             .overflow
             .as_ref()
-            .is_some_and(|old| order.sent.saturating_duration_since(old.sent) >= Self::RETENTION);
+            .is_some_and(|old| order.sent.saturating_duration_since(old.sent) >= REPLY_RETENTION);
         if expired {
             self.overflow = None;
         }
@@ -501,7 +489,7 @@ impl Quests {
         // a place in the response stream.
         self.orders.send(Order {
             sent: now,
-            expires: now + Orders::RETENTION,
+            expires: now + REPLY_RETENTION,
             position: Position::Ordered,
             shop: shop_id,
             listing,
@@ -516,8 +504,8 @@ impl Quests {
     }
 
     /// Called immediately after sending, before the next frame is processed.
-    pub fn watch_purchase(&mut self) -> PurchaseReceipt {
-        let receipt = PurchaseReceipt::default();
+    pub fn watch_purchase(&mut self) -> Receipt {
+        let receipt = Receipt::default();
         if let Some(order) = self.orders.pending.back_mut() {
             order.receipt = Some(Arc::downgrade(&receipt.0));
         }
