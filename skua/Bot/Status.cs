@@ -44,7 +44,10 @@ public sealed class Status(string script, string assembly, CancellationTokenSour
     public ValueTask StopScript(bool runScriptStoppingEvent = true)
     {
         RunStopping = runScriptStoppingEvent;
-        _ = Cancel();
+        // Pending game calls use linked tokens. Give those callbacks time to
+        // observe Stop before the caller resumes, even inside a script wait.
+        if (!run.IsCancellationRequested)
+            Task.WaitAny([Cancel()], TimeSpan.FromMilliseconds(250));
         return ValueTask.CompletedTask;
     }
 }
