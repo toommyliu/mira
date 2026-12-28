@@ -1,9 +1,19 @@
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read};
+
+use swf::avm2::types::{AbcFile, Index, Multiname, Namespace, Op, TraitKind};
+use swf::extensions::ReadSwfExt;
+use swf::{PlaceObjectAction, TagCode};
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_RECORDS: usize = 65_536;
 const MAX_CELLS: usize = 4096;
+const MAX_PADS_TOTAL: usize = 16_384;
+const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ABC_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SETTERS: usize = 4096;
+const MAX_SETTER_OPS: usize = 512;
 const STAGE_CENTER: (i32, i32) = (480, 275);
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -45,11 +55,20 @@ impl MapFile {
     }
 
     pub fn pad_in<'a>(&'a self, cell: &str, pad: &'a str) -> &'a str {
+        if pad.eq_ignore_ascii_case("none") {
+            return pad;
+        }
         let Some(pads) = self.cell(cell).map(|cell| &cell.pads) else {
             return pad;
         };
-        if pads.is_empty() || pads.iter().any(|p| p.name == pad) {
+        if pads.is_empty() {
             return pad;
+        }
+        if let Some(exact) = pads.iter().find(|p| p.name == pad) {
+            return exact.name.as_str();
+        }
+        if let Some(ci) = pads.iter().find(|p| p.name.eq_ignore_ascii_case(pad)) {
+            return ci.name.as_str();
         }
         pads.iter()
             .find(|p| p.name == "Left")
@@ -60,7 +79,12 @@ impl MapFile {
 
     pub fn arrival(&self, cell: &str, pad: &str) -> (i32, i32) {
         self.cell(cell)
-            .and_then(|cell| cell.pads.iter().find(|p| p.name == pad))
+            .and_then(|cell| {
+                cell.pads
+                    .iter()
+                    .find(|p| p.name == pad)
+                    .or_else(|| cell.pads.iter().find(|p| p.name.eq_ignore_ascii_case(pad)))
+            })
             .map_or(STAGE_CENTER, |pad| (pad.x, pad.y))
     }
 }
@@ -71,6 +95,10 @@ pub fn read(bytes: &[u8]) -> io::Result<MapFile> {
         return Err(invalid());
     }
     let header = bytes.get(..8).ok_or_else(invalid)?;
+    let version = header[3];
+    if version == 0 {
+        return Err(invalid());
+    }
     let mut decompressed = Vec::new();
     let body = match &header[..3] {
         b"FWS" => &bytes[8..],
@@ -85,84 +113,110 @@ pub fn read(bytes: &[u8]) -> io::Result<MapFile> {
         }
         _ => return Err(invalid()),
     };
-    timeline(body).ok_or_else(invalid)
+    parse_body(body, version).ok_or_else(invalid)
 }
 
-struct Placed {
-    character: u16,
-    name: Option<String>,
+fn take_budget(used: &mut usize, bytes: usize) -> Option<()> {
+    *used = used.checked_add(bytes).filter(|&n| n <= MAX_TEXT_BYTES)?;
+    Some(())
+}
+
+struct PlacedPad<'a> {
+    name: Option<Cow<'a, str>>,
     x: i32,
     y: i32,
 }
 
-struct Labeled {
-    frame: usize,
-    name: String,
-    stage: Vec<(String, u16, i32, i32)>,
+fn is_pad_class(class: &str) -> bool {
+    class
+        .rsplit_once(".Pad_")
+        .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn timeline(body: &[u8]) -> Option<MapFile> {
-    let bits = body.first()? >> 3;
-    let mut r = Reader::at(body, (5 + 4 * bits as usize).div_ceil(8) + 4);
-    let mut frame = 0;
-    let mut label = None;
-    let mut labeled: Vec<Labeled> = Vec::new();
-    let mut stage: BTreeMap<u16, Placed> = BTreeMap::new();
-    let mut classes: HashMap<u16, String> = HashMap::new();
-    let mut setters = Vec::new();
+fn scan_tags(body: &[u8], version: u8) -> Option<(&[u8], usize)> {
+    let mut reader = swf::read::Reader::new(body, version);
+    reader.read_rectangle().ok()?;
+    reader.read_u16().ok()?;
+    reader.read_u16().ok()?;
+    let tags = *reader.get_mut();
+    Some((tags, tags.len()))
+}
+
+fn next_tag<'a>(tags: &mut &'a [u8], version: u8) -> Option<(u16, &'a [u8])> {
+    let mut reader = swf::read::Reader::new(tags, version);
+    let (code, len) = reader.read_tag_code_and_length().ok()?;
+    let rest = *reader.get_mut();
+    let (data, tail) = rest.split_at_checked(len)?;
+    *tags = tail;
+    Some((code, data))
+}
+
+fn parse_body(body: &[u8], version: u8) -> Option<MapFile> {
+    let (tags_start, _) = scan_tags(body, version)?;
+
+    let mut document: Option<String> = None;
+    let mut pad_ids: HashSet<u16> = HashSet::new();
+    let mut scene_labels: HashMap<usize, String> = HashMap::new();
+    let mut abc_blobs: Vec<&[u8]> = Vec::new();
+    let mut abc_bytes = 0usize;
+
+    let mut cursor = tags_start;
     let mut ended = false;
     for _ in 0..MAX_RECORDS {
-        let tag = r.u16()?;
-        let mut len = (tag & 63) as usize;
-        if len == 63 {
-            len = r.u32()? as usize;
-        }
-        let data = r.bytes(len)?;
-        match tag >> 6 {
-            0 => {
+        let (code, data) = next_tag(&mut cursor, version)?;
+        match TagCode::from_u16(code) {
+            Some(TagCode::End) => {
                 ended = true;
                 break;
             }
-            1 => {
-                if let Some(name) = label.take()
-                    && !labeled.iter().any(|l| l.name == name)
-                {
-                    if labeled.len() >= MAX_CELLS {
-                        return None;
+            Some(TagCode::SymbolClass) => {
+                let mut r = swf::read::Reader::new(data, version);
+                let encoding = r.encoding();
+                let count = r.read_u16().ok()?;
+                for _ in 0..count {
+                    let id = r.read_u16().ok()?;
+                    let name = r.read_str().ok()?.to_str_lossy(encoding);
+                    if id == 0 {
+                        document = Some(name.into_owned());
+                    } else if is_pad_class(&name) {
+                        pad_ids.insert(id);
                     }
-                    let stage = stage
-                        .values()
-                        .filter_map(|p| Some((p.name.clone()?, p.character, p.x, p.y)))
-                        .collect();
-                    labeled.push(Labeled { frame, name, stage });
-                }
-                frame += 1;
-            }
-            43 => {
-                let name = Reader::at(data, 0).cstr()?;
-                if !name.is_empty() {
-                    label = Some(name);
                 }
             }
-            26 | 70 => place(&mut stage, data, tag >> 6 == 70)?,
-            5 => {
-                stage.remove(&Reader::at(data, 2).u16()?);
-            }
-            28 => {
-                stage.remove(&Reader::at(data, 0).u16()?);
-            }
-            76 => {
-                let mut r = Reader::at(data, 0);
-                for _ in 0..r.u16()? {
-                    let id = r.u16()?;
-                    classes.insert(id, r.cstr()?);
+            Some(TagCode::DefineSceneAndFrameLabelData) => {
+                let mut r = swf::read::Reader::new(data, version);
+                let encoding = r.encoding();
+                if let Ok(scene_data) = r.read_define_scene_and_frame_label_data() {
+                    for label in scene_data.frame_labels {
+                        if scene_labels.len() >= MAX_CELLS {
+                            break;
+                        }
+                        let name = label.label.to_str_lossy(encoding);
+                        if !name.is_empty() {
+                            scene_labels
+                                .entry(label.frame_num as usize)
+                                .or_insert_with(|| name.into_owned());
+                        }
+                    }
                 }
             }
-            72 => setters.extend(abc::setters(data).unwrap_or_default()),
-            82 => {
-                let mut r = Reader::at(data, 4);
-                r.cstr()?;
-                setters.extend(abc::setters(&data[r.at..]).unwrap_or_default());
+            Some(TagCode::DoAbc) => {
+                if let Some(next) = abc_bytes.checked_add(data.len())
+                    && next <= MAX_ABC_BYTES
+                {
+                    abc_bytes = next;
+                    abc_blobs.push(data);
+                }
+            }
+            Some(TagCode::DoAbc2) => {
+                let mut r = swf::read::Reader::new(data, version);
+                if let Ok(abc2) = r.read_do_abc_2()
+                    && let Some(next) = abc_bytes.checked_add(abc2.data.len())
+                    && next <= MAX_ABC_BYTES
+                {
+                    abc_bytes = next;
+                    abc_blobs.push(abc2.data);
+                }
             }
             _ => {}
         }
@@ -170,842 +224,899 @@ fn timeline(body: &[u8]) -> Option<MapFile> {
     if !ended {
         return None;
     }
-    let is_pad = |character: &u16| {
-        classes
-            .get(character)
-            .and_then(|class| class.rsplit_once(".Pad_"))
-            .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    };
-    let document = classes.get(&0);
-    let mut cells: Vec<Cell> = labeled
-        .iter()
-        .map(|l| Cell {
-            name: l.name.clone(),
-            pads: l
-                .stage
-                .iter()
-                .filter(|(_, character, _, _)| is_pad(character))
-                .map(|(name, _, x, y)| Pad {
-                    name: name.clone(),
-                    x: *x,
-                    y: *y,
-                })
-                .collect(),
-            doors: vec![],
-        })
-        .collect();
-    for setter in setters.into_iter().filter(|s| Some(&s.class) == document) {
-        let Some(at) = labeled.iter().rposition(|l| l.frame <= setter.frame) else {
-            continue;
-        };
-        cells[at].doors.extend(setter.door());
+
+    let mut stage: BTreeMap<u16, PlacedPad<'_>> = BTreeMap::new();
+    let mut cells: Vec<Cell> = Vec::new();
+    let mut cell_frames: Vec<usize> = Vec::new();
+    let mut seen_cells: HashSet<String> = HashSet::new();
+    let mut frame = 0usize;
+    let mut label: Option<String> = None;
+    let mut total_pads = 0usize;
+    let mut text_bytes = 0usize;
+
+    let mut cursor = tags_start;
+    for _ in 0..MAX_RECORDS {
+        let (code, data) = next_tag(&mut cursor, version)?;
+        match TagCode::from_u16(code) {
+            Some(TagCode::End) => break,
+            Some(TagCode::ShowFrame) => {
+                let frame_label = label.take().or_else(|| scene_labels.remove(&frame));
+                if let Some(name) = frame_label
+                    && seen_cells.insert(name.clone())
+                {
+                    if cells.len() >= MAX_CELLS {
+                        return None;
+                    }
+                    take_budget(&mut text_bytes, name.len())?;
+                    let mut pads = Vec::new();
+                    for placed in stage.values() {
+                        let Some(pad_name) = &placed.name else {
+                            continue;
+                        };
+                        total_pads = total_pads.checked_add(1).filter(|&n| n <= MAX_PADS_TOTAL)?;
+                        take_budget(&mut text_bytes, pad_name.len())?;
+                        pads.push(Pad {
+                            name: pad_name.as_ref().to_owned(),
+                            x: placed.x,
+                            y: placed.y,
+                        });
+                    }
+                    cells.push(Cell {
+                        name,
+                        pads,
+                        doors: Vec::new(),
+                    });
+                    cell_frames.push(frame);
+                }
+                frame += 1;
+            }
+            Some(TagCode::FrameLabel) => {
+                let mut r = swf::read::Reader::new(data, version);
+                let encoding = r.encoding();
+                let fl = r.read_frame_label().ok()?;
+                let name = fl.label.to_str_lossy(encoding);
+                if !name.is_empty() {
+                    label = Some(name.into_owned());
+                }
+            }
+            Some(TagCode::PlaceObject) => {
+                let mut r = swf::read::Reader::new(data, version);
+                let po = r.read_place_object().ok()?;
+                apply_place(&mut stage, po, &pad_ids, r.encoding());
+            }
+            Some(TagCode::PlaceObject2) => {
+                let mut r = swf::read::Reader::new(data, version);
+                let po = r.read_place_object_2_or_3(2).ok()?;
+                apply_place(&mut stage, po, &pad_ids, r.encoding());
+            }
+            Some(TagCode::PlaceObject3) => {
+                let mut r = swf::read::Reader::new(data, version);
+                let po = r.read_place_object_2_or_3(3).ok()?;
+                apply_place(&mut stage, po, &pad_ids, r.encoding());
+            }
+            Some(TagCode::RemoveObject) => {
+                let mut r = swf::read::Reader::new(data, version);
+                let ro = r.read_remove_object_1().ok()?;
+                stage.remove(&ro.depth);
+            }
+            Some(TagCode::RemoveObject2) => {
+                let mut r = swf::read::Reader::new(data, version);
+                let ro = r.read_remove_object_2().ok()?;
+                stage.remove(&ro.depth);
+            }
+            _ => {}
+        }
     }
+
+    if let Some(doc_class) = &document {
+        let mut remaining_setters = MAX_SETTERS;
+        for blob in abc_blobs {
+            if remaining_setters == 0 {
+                break;
+            }
+            for (setter_frame, door) in
+                extract_doors(blob, doc_class, &mut remaining_setters, &mut text_bytes)
+            {
+                let Some(at) = cell_frames.iter().rposition(|&f| f <= setter_frame) else {
+                    continue;
+                };
+                cells[at].doors.push(door);
+            }
+        }
+    }
+
     Some(MapFile { cells })
 }
 
-fn place(stage: &mut BTreeMap<u16, Placed>, data: &[u8], three: bool) -> Option<()> {
-    let mut r = Reader::at(data, 0);
-    let flags = r.u8()?;
-    let flags2 = if three { r.u8()? } else { 0 };
-    let depth = r.u16()?;
-    if flags2 & 8 != 0 || (flags2 & 16 != 0 && flags & 2 != 0) {
-        r.cstr()?;
-    }
-    let character = if flags & 2 != 0 { Some(r.u16()?) } else { None };
-    let position = if flags & 4 != 0 {
-        Some(r.translation()?)
-    } else {
-        None
-    };
-    if flags & 8 != 0 {
-        r.color_transform()?;
-    }
-    if flags & 16 != 0 {
-        r.u16()?;
-    }
-    let name = if flags & 32 != 0 {
-        Some(r.cstr()?)
-    } else {
-        None
-    };
-    match stage.get_mut(&depth) {
-        Some(placed) if flags & 1 != 0 => {
-            placed.character = character.unwrap_or(placed.character);
-            (placed.x, placed.y) = position.unwrap_or((placed.x, placed.y));
-            placed.name = name.or(placed.name.take());
-        }
-        _ => {
-            if let Some(character) = character {
-                let (x, y) = position.unwrap_or_default();
-                stage.insert(
-                    depth,
-                    Placed {
-                        character,
-                        name,
-                        x,
-                        y,
-                    },
-                );
-            }
-        }
-    }
-    Some(())
-}
-
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn at(data: &'a [u8], at: usize) -> Self {
-        Reader { data, at }
-    }
-
-    fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
-        let out = self.data.get(self.at..self.at.checked_add(n)?)?;
-        self.at += n;
-        Some(out)
-    }
-
-    fn u8(&mut self) -> Option<u8> {
-        Some(self.bytes(1)?[0])
-    }
-
-    fn u16(&mut self) -> Option<u16> {
-        Some(u16::from_le_bytes(self.bytes(2)?.try_into().ok()?))
-    }
-
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.bytes(4)?.try_into().ok()?))
-    }
-
-    fn f64(&mut self) -> Option<f64> {
-        Some(f64::from_le_bytes(self.bytes(8)?.try_into().ok()?))
-    }
-
-    fn u30(&mut self) -> Option<u32> {
-        let mut value = 0;
-        for shift in (0..35).step_by(7) {
-            let byte = self.u8()?;
-            value |= u32::from(byte & 127) << shift;
-            if byte & 128 == 0 {
-                break;
-            }
-        }
-        Some(value)
-    }
-
-    fn cstr(&mut self) -> Option<String> {
-        let rest = self.data.get(self.at..)?;
-        let end = rest.iter().position(|b| *b == 0)?;
-        self.at += end + 1;
-        String::from_utf8(rest[..end].to_vec()).ok()
-    }
-
-    fn translation(&mut self) -> Option<(i32, i32)> {
-        let mut bits = Bits::at(self);
-        if bits.read(1)? == 1 {
-            let n = bits.read(5)?;
-            bits.read(2 * n)?;
-        }
-        if bits.read(1)? == 1 {
-            let n = bits.read(5)?;
-            bits.read(2 * n)?;
-        }
-        let n = bits.read(5)?;
-        let x = bits.signed(n)?;
-        let y = bits.signed(n)?;
-        self.at = bits.end();
-        Some((x / 20, y / 20))
-    }
-
-    fn color_transform(&mut self) -> Option<()> {
-        let mut bits = Bits::at(self);
-        let add = bits.read(1)?;
-        let multiply = bits.read(1)?;
-        let n = bits.read(4)?;
-        bits.read(4 * n * (add + multiply))?;
-        self.at = bits.end();
-        Some(())
-    }
-}
-
-struct Bits<'a> {
-    data: &'a [u8],
-    bit: usize,
-}
-
-impl<'a> Bits<'a> {
-    fn at(r: &Reader<'a>) -> Self {
-        Bits {
-            data: r.data,
-            bit: r.at * 8,
-        }
-    }
-
-    fn read(&mut self, n: u32) -> Option<u32> {
-        let mut value: u64 = 0;
-        for _ in 0..n {
-            let byte = self.data.get(self.bit / 8)?;
-            value = (value << 1) | u64::from((byte >> (7 - self.bit % 8)) & 1);
-            self.bit += 1;
-        }
-        u32::try_from(value & 0xffff_ffff).ok()
-    }
-
-    fn signed(&mut self, n: u32) -> Option<i32> {
-        let value = self.read(n)?;
-        Some(if n > 0 && n < 32 && value >> (n - 1) & 1 == 1 {
-            (value as i64 - (1i64 << n)) as i32
-        } else {
-            value as i32
-        })
-    }
-
-    fn end(&self) -> usize {
-        self.bit.div_ceil(8)
-    }
-}
-
-mod abc {
-    use super::{Door, Reader};
-
-    pub(super) struct Setter {
-        pub(super) class: String,
-        pub(super) frame: usize,
-        target: Option<String>,
-        cell: Option<String>,
-        pad: Option<String>,
-        id: Option<i64>,
-    }
-
-    impl Setter {
-        fn set(&mut self, target: &str, property: &str, value: Option<Value>) {
-            self.target = Some(target.to_owned());
-            match (property, value) {
-                ("tCell", Some(Value::Str(cell))) => self.cell = Some(cell.to_owned()),
-                ("tPad", Some(Value::Str(pad))) => self.pad = Some(pad.to_owned()),
-                ("tID", Some(Value::Num(id))) if id.fract() == 0.0 => self.id = Some(id as i64),
-                ("tID", Some(Value::Str(id))) => self.id = id.parse().ok(),
-                _ => {}
-            }
-        }
-
-        pub(super) fn door(self) -> Option<Door> {
-            let id = self
-                .id
-                .or_else(|| self.target.as_deref()?.strip_prefix("ia")?.parse().ok())?;
-            Some(Door {
-                id,
-                cell: self.cell?,
-                pad: self.pad?,
-            })
-        }
-    }
-
-    #[derive(Clone, Copy)]
-    enum Value<'a> {
-        Str(&'a str),
-        Num(f64),
-    }
-
-    #[derive(Clone, Default)]
-    struct Name {
-        space: Option<u32>,
-        local: Option<String>,
-    }
-
-    struct Pool {
-        ints: Vec<f64>,
-        uints: Vec<f64>,
-        doubles: Vec<f64>,
-        strings: Vec<String>,
-        spaces: Vec<String>,
-        names: Vec<Name>,
-    }
-
-    impl Pool {
-        fn string(&self, i: u32) -> Option<&str> {
-            self.strings.get(i as usize).map(String::as_str)
-        }
-
-        fn local(&self, i: u32) -> Option<&str> {
-            self.names.get(i as usize)?.local.as_deref()
-        }
-
-        fn qualified(&self, i: u32) -> Option<String> {
-            let name = self.names.get(i as usize)?;
-            let local = name.local.as_deref()?;
-            let space = self.spaces.get(name.space? as usize)?;
-            Some(if space.is_empty() {
-                local.to_owned()
+fn apply_place<'a>(
+    stage: &mut BTreeMap<u16, PlacedPad<'a>>,
+    po: swf::PlaceObject<'a>,
+    pad_ids: &HashSet<u16>,
+    encoding: &'static swf::Encoding,
+) {
+    let pos = po.matrix.map(|m| (m.tx.get() / 20, m.ty.get() / 20));
+    let name = po.name.map(|n| n.to_str_lossy(encoding));
+    match po.action {
+        PlaceObjectAction::Place(id) => {
+            if pad_ids.contains(&id) {
+                let (x, y) = pos.unwrap_or_default();
+                stage.insert(po.depth, PlacedPad { name, x, y });
             } else {
-                format!("{space}.{local}")
-            })
+                stage.remove(&po.depth);
+            }
+        }
+        PlaceObjectAction::Replace(id) => {
+            if pad_ids.contains(&id) {
+                let existing = stage.get(&po.depth);
+                let (x, y) = pos.unwrap_or_else(|| existing.map_or((0, 0), |p| (p.x, p.y)));
+                let name = name.or_else(|| existing.and_then(|p| p.name.clone()));
+                stage.insert(po.depth, PlacedPad { name, x, y });
+            } else {
+                stage.remove(&po.depth);
+            }
+        }
+        PlaceObjectAction::Modify => {
+            if let Some(placed) = stage.get_mut(&po.depth) {
+                if let Some((x, y)) = pos {
+                    (placed.x, placed.y) = (x, y);
+                }
+                if name.is_some() {
+                    placed.name = name;
+                }
+            }
         }
     }
+}
 
-    pub(super) fn setters(data: &[u8]) -> Option<Vec<Setter>> {
-        let mut r = Reader::at(data, 4);
-        let pool = pool(&mut r)?;
-        for _ in 0..r.u30()? {
-            let params = r.u30()?;
-            r.u30()?;
-            for _ in 0..params {
-                r.u30()?;
-            }
-            r.u30()?;
-            let flags = r.u8()?;
-            if flags & 8 != 0 {
-                for _ in 0..r.u30()? {
-                    r.u30()?;
-                    r.u8()?;
-                }
-            }
-            if flags & 128 != 0 {
-                for _ in 0..params {
-                    r.u30()?;
-                }
-            }
+fn extract_doors(
+    abc_bytes: &[u8],
+    document: &str,
+    remaining_setters: &mut usize,
+    text_bytes: &mut usize,
+) -> Vec<(usize, Door)> {
+    let Ok(abc) = swf::avm2::read::Reader::new(abc_bytes).read() else {
+        return Vec::new();
+    };
+    let mut doors = Vec::new();
+    for instance in &abc.instances {
+        let Some(class_name) = qualified_name(&abc, instance.name) else {
+            continue;
+        };
+        if class_name != document {
+            continue;
         }
-        for _ in 0..r.u30()? {
-            r.u30()?;
-            for _ in 0..r.u30()? {
-                r.u30()?;
-                r.u30()?;
-            }
-        }
-        let classes = r.u30()?;
-        let mut methods = Vec::new();
-        for _ in 0..classes {
-            let class = pool.qualified(r.u30()?);
-            r.u30()?;
-            if r.u8()? & 8 != 0 {
-                r.u30()?;
-            }
-            for _ in 0..r.u30()? {
-                r.u30()?;
-            }
-            r.u30()?;
-            for (name, method) in traits(&mut r, &pool)? {
-                if let Some(class) = &class
-                    && name.starts_with("__setProp_")
-                {
-                    methods.push((class.clone(), name, method));
-                }
-            }
-        }
-        for _ in 0..classes {
-            r.u30()?;
-            traits(&mut r, &pool)?;
-        }
-        for _ in 0..r.u30()? {
-            r.u30()?;
-            traits(&mut r, &pool)?;
-        }
-        let mut bodies = std::collections::HashMap::new();
-        for _ in 0..r.u30()? {
-            let method = r.u30()?;
-            for _ in 0..4 {
-                r.u30()?;
-            }
-            let len = r.u30()? as usize;
-            bodies.insert(method, r.bytes(len)?);
-            for _ in 0..r.u30()? {
-                for _ in 0..5 {
-                    r.u30()?;
-                }
-            }
-            traits(&mut r, &pool)?;
-        }
-        Some(
-            methods
-                .into_iter()
-                .filter_map(|(class, name, method)| {
-                    let frame = name.rsplit('_').next()?.parse().ok()?;
-                    let mut setter = Setter {
-                        class,
-                        frame,
-                        target: None,
-                        cell: None,
-                        pad: None,
-                        id: None,
-                    };
-                    assign(&mut setter, bodies.get(&method)?, &pool);
-                    Some(setter)
-                })
-                .collect(),
-        )
-    }
-
-    fn pool(r: &mut Reader) -> Option<Pool> {
-        let mut ints = vec![0.0];
-        for _ in 1..r.u30()?.max(1) {
-            ints.push(f64::from(r.u30()? as i32));
-        }
-        let mut uints = vec![0.0];
-        for _ in 1..r.u30()?.max(1) {
-            uints.push(f64::from(r.u30()?));
-        }
-        let mut doubles = vec![0.0];
-        for _ in 1..r.u30()?.max(1) {
-            doubles.push(r.f64()?);
-        }
-        let mut strings = vec![String::new()];
-        for _ in 1..r.u30()?.max(1) {
-            let len = r.u30()? as usize;
-            strings.push(String::from_utf8_lossy(r.bytes(len)?).into_owned());
-        }
-        let mut spaces = vec![String::new()];
-        for _ in 1..r.u30()?.max(1) {
-            r.u8()?;
-            spaces.push(strings.get(r.u30()? as usize)?.clone());
-        }
-        for _ in 1..r.u30()?.max(1) {
-            for _ in 0..r.u30()? {
-                r.u30()?;
-            }
-        }
-        let mut names = vec![Name::default()];
-        for _ in 1..r.u30()?.max(1) {
-            let local = |r: &mut Reader| Some(strings.get(r.u30()? as usize)?.clone());
-            names.push(match r.u8()? {
-                7 | 13 => {
-                    let space = r.u30()?;
-                    Name {
-                        space: Some(space),
-                        local: local(r)?.into(),
-                    }
-                }
-                15 | 16 => Name {
-                    space: None,
-                    local: local(r)?.into(),
-                },
-                9 | 14 => {
-                    let local = local(r)?;
-                    r.u30()?;
-                    Name {
-                        space: None,
-                        local: Some(local),
-                    }
-                }
-                27 | 28 => {
-                    r.u30()?;
-                    Name::default()
-                }
-                17 | 18 => Name::default(),
-                29 => {
-                    r.u30()?;
-                    for _ in 0..r.u30()? {
-                        r.u30()?;
-                    }
-                    Name::default()
-                }
-                _ => return None,
-            });
-        }
-        Some(Pool {
-            ints,
-            uints,
-            doubles,
-            strings,
-            spaces,
-            names,
-        })
-    }
-
-    fn traits(r: &mut Reader, pool: &Pool) -> Option<Vec<(String, u32)>> {
-        let mut methods = Vec::new();
-        for _ in 0..r.u30()? {
-            let name = pool.local(r.u30()?).map(str::to_owned);
-            let kind = r.u8()?;
-            match kind & 15 {
-                0 | 6 => {
-                    r.u30()?;
-                    r.u30()?;
-                    if r.u30()? != 0 {
-                        r.u8()?;
-                    }
-                }
-                1..=3 => {
-                    r.u30()?;
-                    let method = r.u30()?;
-                    methods.extend(name.map(|name| (name, method)));
-                }
-                4 | 5 => {
-                    r.u30()?;
-                    r.u30()?;
-                }
-                _ => return None,
-            }
-            if kind & 0x40 != 0 {
-                for _ in 0..r.u30()? {
-                    r.u30()?;
-                }
-            }
-        }
-        Some(methods)
-    }
-
-    const BARE: &[u8] = &[
-        0x02, 0x09, 0x1d, 0x29, 0x2a, 0x2b, 0x30, 0x47, 0x48, 0x57, 0x64, 0x73, 0x82, 0x85, 0xd0,
-        0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0x96, 0xab, 0xae, 0xb0,
-    ];
-    const INDEXED: &[u8] = &[
-        0x08, 0x5a, 0x5d, 0x5e, 0x62, 0x63, 0x6c, 0x6d, 0x80, 0xf0, 0xf1,
-    ];
-
-    fn assign(setter: &mut Setter, code: &[u8], pool: &Pool) {
-        let mut r = Reader::at(code, 0);
-        let mut target = None;
-        let mut value = None;
-        let number = |numbers: &[f64], i: u32| numbers.get(i as usize).copied().map(Value::Num);
-        while let Some(op) = r.u8() {
-            let step = match op {
-                0x60 | 0x66 => r.u30().map(|i| target = pool.local(i)),
-                0x2c => r.u30().map(|i| value = pool.string(i).map(Value::Str)),
-                0x24 => r.u8().map(|b| value = Some(Value::Num(f64::from(b as i8)))),
-                0x25 => r
-                    .u30()
-                    .map(|v| value = Some(Value::Num(f64::from(v as u16 as i16)))),
-                0x2d => r.u30().map(|i| value = number(&pool.ints, i)),
-                0x2e => r.u30().map(|i| value = number(&pool.uints, i)),
-                0x2f => r.u30().map(|i| value = number(&pool.doubles, i)),
-                0x20 | 0x21 | 0x26 | 0x27 | 0x28 => {
-                    value = None;
-                    Some(())
-                }
-                0x61 | 0x68 => r.u30().map(|i| {
-                    if let (Some(name), Some(on)) = (pool.local(i), target) {
-                        setter.set(on, name, value);
-                    }
-                }),
-                op if BARE.contains(&op) => Some(()),
-                op if INDEXED.contains(&op) => r.u30().map(drop),
-                0x65 => r.u8().map(drop),
-                0x46 => r.u30().and(r.u30()).map(drop),
-                0x0c..=0x1a => r.bytes(3).map(drop),
-                0xef => r.u8().and(r.u30()).and(r.u8()).and(r.u30()).map(drop),
-                _ => None,
+        for trait_entry in &instance.traits {
+            let method_idx = match trait_entry.kind {
+                TraitKind::Method { method, .. }
+                | TraitKind::Getter { method, .. }
+                | TraitKind::Setter { method, .. }
+                | TraitKind::Function {
+                    function: method, ..
+                } => method,
+                _ => continue,
             };
-            if step.is_none() {
-                return;
+            let Some(name) = local_name(&abc, trait_entry.name) else {
+                continue;
+            };
+            if !name.starts_with("__setProp_") {
+                continue;
+            }
+            if *remaining_setters == 0 {
+                return doors;
+            }
+            *remaining_setters -= 1;
+            let Some(frame) = name
+                .rsplit('_')
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            let Some(body) = abc
+                .methods
+                .get(method_idx.0 as usize)
+                .and_then(|m| m.body)
+                .and_then(|b| abc.method_bodies.get(b.0 as usize))
+            else {
+                continue;
+            };
+            if let Some(door) = eval_door_setter(&abc, &body.code, text_bytes) {
+                doors.push((frame, door));
             }
         }
     }
+    doors
+}
+
+fn pool_string(abc: &AbcFile, index: Index<String>) -> Option<&str> {
+    if index.0 == 0 {
+        return Some("");
+    }
+    let bytes = abc.constant_pool.strings.get((index.0 - 1) as usize)?;
+    std::str::from_utf8(bytes).ok()
+}
+
+fn local_name(abc: &AbcFile, index: Index<Multiname>) -> Option<&str> {
+    let mn = abc
+        .constant_pool
+        .multinames
+        .get(index.0.checked_sub(1)? as usize)?;
+    match *mn {
+        Multiname::QName { name, .. }
+        | Multiname::QNameA { name, .. }
+        | Multiname::RTQName { name }
+        | Multiname::RTQNameA { name }
+        | Multiname::Multiname { name, .. }
+        | Multiname::MultinameA { name, .. } => pool_string(abc, name),
+        _ => None,
+    }
+}
+
+fn qualified_name(abc: &AbcFile, index: Index<Multiname>) -> Option<String> {
+    let mn = abc
+        .constant_pool
+        .multinames
+        .get(index.0.checked_sub(1)? as usize)?;
+    let Multiname::QName { namespace, name } = *mn else {
+        return None;
+    };
+    let local = pool_string(abc, name)?;
+    let ns_str = if namespace.0 == 0 {
+        ""
+    } else {
+        let ns = abc
+            .constant_pool
+            .namespaces
+            .get((namespace.0 - 1) as usize)?;
+        match *ns {
+            Namespace::Namespace(s)
+            | Namespace::Package(s)
+            | Namespace::PackageInternal(s)
+            | Namespace::Protected(s)
+            | Namespace::Explicit(s)
+            | Namespace::StaticProtected(s)
+            | Namespace::Private(s) => pool_string(abc, s)?,
+        }
+    };
+    Some(if ns_str.is_empty() {
+        local.to_owned()
+    } else {
+        format!("{ns_str}.{local}")
+    })
+}
+
+#[derive(Clone, Copy)]
+enum StackVal<'a> {
+    Local(u32),
+    Obj(&'a str),
+    Str(&'a str),
+    Num(f64),
+    Other,
+}
+
+fn eval_door_setter(abc: &AbcFile, code: &[u8], text_bytes: &mut usize) -> Option<Door> {
+    let mut reader = swf::avm2::read::Reader::new(code);
+    let mut stack: Vec<StackVal<'_>> = Vec::new();
+    let mut target: Option<&str> = None;
+    let mut cell: Option<&str> = None;
+    let mut pad: Option<&str> = None;
+    let mut id: Option<i64> = None;
+    let mut ops = 0usize;
+
+    while !reader.as_slice().is_empty() {
+        ops += 1;
+        if ops > MAX_SETTER_OPS {
+            return None;
+        }
+        let op = reader.read_op().ok()?;
+        match op {
+            Op::GetLocal { index } => stack.push(StackVal::Local(index)),
+            Op::PushScope | Op::PushWith | Op::Pop | Op::SetLocal { .. } => {
+                stack.pop();
+            }
+            Op::SetSlot { .. } => {
+                stack.pop();
+                stack.pop();
+            }
+            Op::PopScope
+            | Op::Nop
+            | Op::Debug { .. }
+            | Op::DebugFile { .. }
+            | Op::DebugLine { .. }
+            | Op::Kill { .. }
+            | Op::CoerceA
+            | Op::CoerceS
+            | Op::Coerce { .. } => {}
+            Op::Dup => {
+                let top = stack.last().copied().unwrap_or(StackVal::Other);
+                stack.push(top);
+            }
+            Op::Swap => {
+                let len = stack.len();
+                if len >= 2 {
+                    stack.swap(len - 1, len - 2);
+                }
+            }
+            Op::Label => {
+                stack.clear();
+            }
+            Op::Jump { offset } => {
+                let skip = usize::try_from(offset).ok()?;
+                let rest = reader
+                    .as_slice()
+                    .get(skip..)
+                    .filter(|rest| !rest.is_empty())?;
+                reader = swf::avm2::read::Reader::new(rest);
+                stack.clear();
+            }
+            Op::NewCatch { .. } => stack.push(StackVal::Other),
+            Op::GetLex { index } => {
+                stack.push(local_name(abc, index).map_or(StackVal::Other, StackVal::Obj));
+            }
+            Op::FindPropStrict { .. } | Op::FindProperty { .. } => stack.push(StackVal::Other),
+            Op::GetProperty { index } => {
+                let base = stack.pop();
+                let next = match (base, local_name(abc, index)) {
+                    (Some(StackVal::Local(0)), Some(name)) => StackVal::Obj(name),
+                    _ => StackVal::Other,
+                };
+                stack.push(next);
+            }
+            Op::PushString { value } => {
+                stack.push(pool_string(abc, value).map_or(StackVal::Other, StackVal::Str));
+            }
+            Op::PushByte { value } => stack.push(StackVal::Num(f64::from(value as i8))),
+            Op::PushShort { value } => stack.push(StackVal::Num(f64::from(value))),
+            Op::PushInt { value } => {
+                let n = value
+                    .0
+                    .checked_sub(1)
+                    .and_then(|i| abc.constant_pool.ints.get(i as usize))
+                    .copied()
+                    .unwrap_or(0);
+                stack.push(StackVal::Num(f64::from(n)));
+            }
+            Op::PushUint { value } => {
+                let n = value
+                    .0
+                    .checked_sub(1)
+                    .and_then(|i| abc.constant_pool.uints.get(i as usize))
+                    .copied()
+                    .unwrap_or(0);
+                stack.push(StackVal::Num(f64::from(n)));
+            }
+            Op::PushDouble { value } => {
+                let n = value
+                    .0
+                    .checked_sub(1)
+                    .and_then(|i| abc.constant_pool.doubles.get(i as usize))
+                    .copied()
+                    .unwrap_or(f64::NAN);
+                stack.push(StackVal::Num(n));
+            }
+            Op::PushNull | Op::PushUndefined | Op::PushTrue | Op::PushFalse => {
+                stack.push(StackVal::Other);
+            }
+            Op::SetProperty { index } | Op::InitProperty { index } => {
+                let val = stack.pop()?;
+                let obj = stack.pop()?;
+                let Some(prop) = local_name(abc, index) else {
+                    continue;
+                };
+                if !matches!(prop, "tCell" | "tPad" | "tID") {
+                    continue;
+                }
+                let StackVal::Obj(on) = obj else {
+                    return None;
+                };
+                if let Some(prev) = target
+                    && prev != on
+                {
+                    return None;
+                }
+                target = Some(on);
+                match (prop, val) {
+                    ("tCell", StackVal::Str(s)) => cell = Some(s),
+                    ("tPad", StackVal::Str(s)) => pad = Some(s),
+                    ("tID", StackVal::Num(n)) if n.is_finite() && n.fract() == 0.0 => {
+                        id = Some(n as i64);
+                    }
+                    ("tID", StackVal::Str(s)) => id = s.parse().ok(),
+                    _ => return None,
+                }
+            }
+            Op::ReturnVoid => break,
+            _ => return None,
+        }
+    }
+
+    let id = id.or_else(|| target?.strip_prefix("ia")?.parse().ok())?;
+    let (cell, pad) = (cell?, pad?);
+    take_budget(text_bytes, cell.len().checked_add(pad.len())?)?;
+    Some(Door {
+        id,
+        cell: cell.to_owned(),
+        pad: pad.to_owned(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Write;
 
+    use swf::avm2::types::{
+        AbcFile, Class, ConstantPool, Instance, Method, MethodBody, MethodFlags, Multiname,
+        Namespace, Op, Script, Trait, TraitKind,
+    };
+    use swf::{
+        Compression, DefineSceneAndFrameLabelData, DoAbc2, DoAbc2Flag, FrameLabel, FrameLabelData,
+        Header, Matrix, PlaceObject, PlaceObjectAction, Rectangle, SwfStr, SymbolClassLink, Tag,
+        Twips,
+    };
+
     use super::*;
 
-    struct MapCell<'a> {
-        name: &'a str,
-        pads: &'a [(&'a str, i32, i32)],
-        doors: &'a [(i64, &'a str, &'a str)],
-    }
-
-    impl<'a> MapCell<'a> {
-        fn named(name: &'a str) -> Self {
-            Self {
-                name,
-                pads: &[],
-                doors: &[],
-            }
-        }
-    }
-
-    fn tag(out: &mut Vec<u8>, kind: u16, data: &[u8]) {
-        if data.len() < 63 {
-            out.extend_from_slice(&((kind << 6) | data.len() as u16).to_le_bytes());
-        } else {
-            out.extend_from_slice(&((kind << 6) | 63).to_le_bytes());
-            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        }
-        out.extend_from_slice(data);
-    }
-
-    fn matrix_xy(x: i32, y: i32) -> Vec<u8> {
-        let tx = x * 20;
-        let ty = y * 20;
-        let bits_for = |v: i32| -> u32 {
-            if v == 0 {
-                return 0;
-            }
-            for b in 1..=31 {
-                let min = -(1i64 << (b - 1));
-                let max = (1i64 << (b - 1)) - 1;
-                if (min..=max).contains(&i64::from(v)) {
-                    return b;
-                }
-            }
-            31
+    fn swf_bytes(tags: &[Tag<'_>], compression: Compression) -> Vec<u8> {
+        let header = Header {
+            compression,
+            version: 10,
+            stage_size: Rectangle::default(),
+            frame_rate: swf::Fixed8::from_f32(24.0),
+            num_frames: 1,
         };
-        let n = bits_for(tx).max(bits_for(ty));
-        let mut packed = Vec::new();
-        let mut cur = 0u8;
-        let mut used = 0u8;
-        let mut push = |val: u32, count: u32| {
-            for shift in (0..count).rev() {
-                cur = (cur << 1) | ((val >> shift) & 1) as u8;
-                used += 1;
-                if used == 8 {
-                    packed.push(cur);
-                    cur = 0;
-                    used = 0;
-                }
+        let mut out = Vec::new();
+        swf::write_swf(&header, tags, &mut out).unwrap();
+        out
+    }
+
+    fn door_abc(class_ns: &str, class_name: &str, methods: Vec<(&str, Vec<Op>)>) -> Vec<u8> {
+        let mut strings: Vec<Vec<u8>> = Vec::new();
+        let mut add_str = |s: &str| -> Index<String> {
+            if let Some(pos) = strings.iter().position(|existing| existing == s.as_bytes()) {
+                return Index::new((pos + 1) as u32);
             }
+            strings.push(s.as_bytes().to_vec());
+            Index::new(strings.len() as u32)
         };
-        push(0, 1);
-        push(0, 1);
-        push(n, 5);
-        push((tx as u32) & ((1u32 << n).wrapping_sub(1)), n);
-        push((ty as u32) & ((1u32 << n).wrapping_sub(1)), n);
-        if used > 0 {
-            packed.push(cur << (8 - used));
-        }
-        packed
-    }
+        let empty_s = add_str("");
+        let ns_s = add_str(class_ns);
+        let cls_s = add_str(class_name);
+        let obj_s = add_str("Object");
+        let t_cell_s = add_str("tCell");
+        let t_pad_s = add_str("tPad");
+        let t_id_s = add_str("tID");
+        let ia5_s = add_str("ia5");
+        let ia6_s = add_str("ia6");
+        let r2_s = add_str("r2");
+        let left_s = add_str("Left");
+        let comp_s = add_str("componentInspectorSetting");
 
-    fn u30(out: &mut Vec<u8>, mut value: u32) {
-        loop {
-            let mut byte = (value & 0x7f) as u8;
-            value >>= 7;
-            if value != 0 {
-                byte |= 0x80;
-            }
-            out.push(byte);
-            if value == 0 {
-                break;
-            }
+        let mut method_names = Vec::new();
+        for (name, _) in &methods {
+            method_names.push(add_str(name));
         }
-    }
 
-    fn abc_doors(cells: &[MapCell<'_>]) -> Vec<u8> {
-        let mut strings: Vec<String> = vec![String::new()];
-        let mut str_id = |s: &str| -> u32 {
-            if let Some(i) = strings.iter().position(|e| e == s) {
-                return i as u32;
-            }
-            strings.push(s.to_owned());
-            (strings.len() - 1) as u32
-        };
-        let mut names: Vec<(u32, u32)> = vec![(0, 0)];
-        let mut qname = |ns: u32, name: u32| -> u32 {
-            if let Some(i) = names.iter().position(|&e| e == (ns, name)) {
-                return i as u32;
-            }
-            names.push((ns, name));
-            (names.len() - 1) as u32
-        };
-        let ns_pkg = str_id("map_fla");
-        let ns_empty = str_id("");
-        let doc_local = str_id("MainTimeline");
-        let doc_qn = qname(1, doc_local);
-        let t_cell = qname(2, str_id("tCell"));
-        let t_pad = qname(2, str_id("tPad"));
-        let t_id = qname(2, str_id("tID"));
+        let namespaces = vec![Namespace::Package(empty_s), Namespace::Package(ns_s)];
+        let pkg_empty = Index::new(1);
+        let pkg_ns = Index::new(2);
 
-        let mut setters: Vec<(u32, Vec<u8>)> = Vec::new();
-        for (frame, cell) in cells.iter().enumerate() {
-            for (idx, &(door_id, target_cell, target_pad)) in cell.doors.iter().enumerate() {
-                let target_qn = qname(2, str_id(&format!("door_{frame}_{idx}")));
-                let method_qn = qname(2, str_id(&format!("__setProp_door_{idx}_f_{frame}")));
-                let c_str = str_id(target_cell);
-                let p_str = str_id(target_pad);
-                let id_str = str_id(&door_id.to_string());
-                let mut code = Vec::new();
-                code.push(0x60);
-                u30(&mut code, target_qn);
-                code.push(0x2c);
-                u30(&mut code, c_str);
-                code.push(0x61);
-                u30(&mut code, t_cell);
-                code.push(0x2c);
-                u30(&mut code, p_str);
-                code.push(0x61);
-                u30(&mut code, t_pad);
-                code.push(0x2c);
-                u30(&mut code, id_str);
-                code.push(0x61);
-                u30(&mut code, t_id);
-                setters.push((method_qn, code));
-            }
-        }
-        let mut abc = vec![0x10, 0x00, 0x2e, 0x00];
-        u30(&mut abc, 0);
-        u30(&mut abc, 0);
-        u30(&mut abc, 0);
-        u30(&mut abc, strings.len() as u32);
-        for s in &strings[1..] {
-            u30(&mut abc, s.len() as u32);
-            abc.extend_from_slice(s.as_bytes());
-        }
-        u30(&mut abc, 3);
-        abc.push(0x16);
-        u30(&mut abc, ns_pkg);
-        abc.push(0x16);
-        u30(&mut abc, ns_empty);
-        u30(&mut abc, 0);
-        u30(&mut abc, names.len() as u32);
-        for &(ns, local) in &names[1..] {
-            abc.push(7);
-            u30(&mut abc, ns);
-            u30(&mut abc, local);
-        }
-        u30(&mut abc, setters.len() as u32);
-        for _ in &setters {
-            u30(&mut abc, 0);
-            u30(&mut abc, 0);
-            u30(&mut abc, 0);
-            abc.push(0);
-        }
-        u30(&mut abc, 0);
-        u30(&mut abc, 1);
-        u30(&mut abc, doc_qn);
-        u30(&mut abc, 0);
-        abc.push(0);
-        u30(&mut abc, 0);
-        u30(&mut abc, 0);
-        u30(&mut abc, setters.len() as u32);
-        for (i, (name, _)) in setters.iter().enumerate() {
-            u30(&mut abc, *name);
-            abc.push(1);
-            u30(&mut abc, 0);
-            u30(&mut abc, i as u32);
-        }
-        u30(&mut abc, 0);
-        u30(&mut abc, 0);
-        u30(&mut abc, 0);
-        u30(&mut abc, setters.len() as u32);
-        for (i, (_, code)) in setters.iter().enumerate() {
-            u30(&mut abc, i as u32);
-            for _ in 0..4 {
-                u30(&mut abc, 0);
-            }
-            u30(&mut abc, code.len() as u32);
-            abc.extend_from_slice(code);
-            u30(&mut abc, 0);
-            u30(&mut abc, 0);
-        }
-        abc
-    }
-
-    fn build_swf(cells: &[MapCell<'_>]) -> Vec<u8> {
-        let mut body = vec![0, 0, 24, 1, 0];
-        let mut symbols = Vec::new();
-        symbols.extend_from_slice(&2u16.to_le_bytes());
-        symbols.extend_from_slice(&0u16.to_le_bytes());
-        symbols.extend_from_slice(b"map_fla.MainTimeline\0");
-        symbols.extend_from_slice(&1u16.to_le_bytes());
-        symbols.extend_from_slice(b"map_fla.Pad_1\0");
-        tag(&mut body, 76, &symbols);
-
-        let mut prev_depths = 0u16;
-        for cell in cells {
-            for d in 1..=prev_depths {
-                tag(&mut body, 28, &d.to_le_bytes());
-            }
-            prev_depths = cell.pads.len() as u16;
-            let mut label = cell.name.as_bytes().to_vec();
-            label.push(0);
-            tag(&mut body, 43, &label);
-            for (i, &(pad, x, y)) in cell.pads.iter().enumerate() {
-                let mut data = vec![2 | 4 | 32];
-                data.extend_from_slice(&((i + 1) as u16).to_le_bytes());
-                data.extend_from_slice(&1u16.to_le_bytes());
-                data.extend_from_slice(&matrix_xy(x, y));
-                data.extend_from_slice(pad.as_bytes());
-                data.push(0);
-                tag(&mut body, 26, &data);
-            }
-            tag(&mut body, 1, &[]);
-        }
-        let mut do_abc = vec![1, 0, 0, 0, 0];
-        do_abc.extend_from_slice(&abc_doors(cells));
-        tag(&mut body, 82, &do_abc);
-        tag(&mut body, 0, &[]);
-
-        let mut swf = Vec::with_capacity(8 + body.len());
-        swf.extend_from_slice(b"FWS\x0a");
-        swf.extend_from_slice(&((8 + body.len()) as u32).to_le_bytes());
-        swf.extend_from_slice(&body);
-        swf
-    }
-
-    #[test]
-    fn map_cells_come_from_frame_labels() {
-        let cells = [
-            MapCell::named("Enter"),
-            MapCell::named("Side1"),
-            MapCell::named("Blank"),
-            MapCell::named("Enter"),
+        let mut multinames = vec![
+            Multiname::QName {
+                namespace: pkg_ns,
+                name: cls_s,
+            }, // 1
+            Multiname::QName {
+                namespace: pkg_empty,
+                name: obj_s,
+            }, // 2
+            Multiname::QName {
+                namespace: pkg_empty,
+                name: t_cell_s,
+            }, // 3
+            Multiname::QName {
+                namespace: pkg_empty,
+                name: t_pad_s,
+            }, // 4
+            Multiname::QName {
+                namespace: pkg_empty,
+                name: t_id_s,
+            }, // 5
+            Multiname::QName {
+                namespace: pkg_empty,
+                name: ia5_s,
+            }, // 6
+            Multiname::QName {
+                namespace: pkg_empty,
+                name: ia6_s,
+            }, // 7
+            Multiname::QName {
+                namespace: pkg_empty,
+                name: comp_s,
+            }, // 8
         ];
-        let bytes = build_swf(&cells);
-        let names = |map: MapFile| map.cells.into_iter().map(|c| c.name).collect::<Vec<_>>();
-        assert_eq!(names(read(&bytes).unwrap()), ["Enter", "Side1", "Blank"]);
-        let mut encoded =
-            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        encoded.write_all(&bytes[8..]).unwrap();
-        let compressed = [b"CWS\x0a\0\0\0\0".as_slice(), &encoded.finish().unwrap()].concat();
-        assert_eq!(
-            names(read(&compressed).unwrap()),
-            ["Enter", "Side1", "Blank"]
-        );
-        assert!(read(b"FWS").is_err());
-        assert!(read(&bytes[..bytes.len() - 1]).is_err());
+
+        let mut abc_methods = vec![Method {
+            params: vec![],
+            return_type: Index::new(0),
+            name: empty_s,
+            flags: MethodFlags::empty(),
+            body: None,
+        }];
+        let mut traits = Vec::new();
+        let mut method_bodies = Vec::new();
+        let _ = (r2_s, left_s);
+
+        for ((_, ops), name_idx) in methods.into_iter().zip(method_names) {
+            multinames.push(Multiname::QName {
+                namespace: pkg_empty,
+                name: name_idx,
+            });
+            let mn_idx = Index::new(multinames.len() as u32);
+            let method_idx = Index::new(abc_methods.len() as u32);
+            let mut code = Vec::new();
+            let mut writer = swf::avm2::write::Writer::new(&mut code);
+            for op in &ops {
+                writer.write_op(op).unwrap();
+            }
+            let body_idx = Index::new(method_bodies.len() as u32);
+            abc_methods.push(Method {
+                params: vec![],
+                return_type: Index::new(0),
+                name: name_idx,
+                flags: MethodFlags::empty(),
+                body: Some(body_idx),
+            });
+            method_bodies.push(MethodBody {
+                method: method_idx,
+                max_stack: 4,
+                num_locals: 2,
+                init_scope_depth: 0,
+                max_scope_depth: 2,
+                code,
+                exceptions: vec![],
+                traits: vec![],
+            });
+            traits.push(Trait {
+                name: mn_idx,
+                kind: TraitKind::Method {
+                    disp_id: 0,
+                    method: method_idx,
+                },
+                metadata: vec![],
+                is_final: false,
+                is_override: false,
+            });
+        }
+
+        let abc = AbcFile {
+            major_version: 46,
+            minor_version: 16,
+            constant_pool: ConstantPool {
+                ints: vec![],
+                uints: vec![],
+                doubles: vec![],
+                strings,
+                namespaces,
+                namespace_sets: vec![],
+                multinames,
+            },
+            methods: abc_methods,
+            metadata: vec![],
+            instances: vec![Instance {
+                name: Index::new(1),
+                super_name: Index::new(2),
+                is_sealed: false,
+                is_final: false,
+                is_interface: false,
+                protected_namespace: None,
+                interfaces: vec![],
+                init_method: Index::new(0),
+                traits,
+            }],
+            classes: vec![Class {
+                init_method: Index::new(0),
+                traits: vec![],
+            }],
+            scripts: vec![Script {
+                init_method: Index::new(0),
+                traits: vec![],
+            }],
+            method_bodies,
+        };
+        let mut out = Vec::new();
+        swf::avm2::write::Writer::new(&mut out).write(abc).unwrap();
+        out
     }
 
     #[test]
-    fn map_cells_list_their_pads_and_doors() {
-        let bytes = build_swf(&[
-            MapCell {
-                name: "Enter",
-                pads: &[("Spawn", 322, 350), ("Right", 788, 350)],
-                doors: &[(5, "r2", "Left"), (6, "r3", "Top")],
+    fn reads_frame_labels_scene_labels_pads_and_conservative_doors() {
+        // String indices in door_abc: 1="", 2="map_fla", 3="MainTimeline", 4="Object",
+        // 5="tCell", 6="tPad", 7="tID", 8="ia5", 9="ia6", 10="r2", 11="Left", 12="componentInspectorSetting"
+        // Multiname indices: 3=tCell, 4=tPad, 5=tID, 6=ia5, 7=ia6, 8=componentInspectorSetting
+        let valid_setter = vec![
+            Op::GetLocal { index: 0 },
+            Op::PushScope,
+            Op::GetLex {
+                index: Index::new(6),
             },
-            MapCell {
-                name: "r2",
-                pads: &[("Left", 190, 350)],
-                doors: &[(7, "Enter", "Right")],
+            Op::PushTrue,
+            Op::SetProperty {
+                index: Index::new(8),
             },
-            MapCell::named("Blank"),
-        ]);
-        let map = read(&bytes).unwrap();
-        let pad = |name: &str, x, y| Pad {
-            name: name.into(),
-            x,
-            y,
-        };
-        let door = |id, cell: &str, pad: &str| Door {
-            id,
-            cell: cell.into(),
-            pad: pad.into(),
-        };
-        assert_eq!(
-            map.cells,
-            [
-                Cell {
-                    name: "Enter".into(),
-                    pads: vec![pad("Spawn", 322, 350), pad("Right", 788, 350)],
-                    doors: vec![door(5, "r2", "Left"), door(6, "r3", "Top")],
+            Op::Jump { offset: 0 },
+            Op::GetLex {
+                index: Index::new(6),
+            },
+            Op::PushString {
+                value: Index::new(10),
+            },
+            Op::SetProperty {
+                index: Index::new(3),
+            },
+            Op::GetLex {
+                index: Index::new(6),
+            },
+            Op::PushString {
+                value: Index::new(11),
+            },
+            Op::SetProperty {
+                index: Index::new(4),
+            },
+            Op::GetLex {
+                index: Index::new(6),
+            },
+            Op::PushByte { value: 5 },
+            Op::SetProperty {
+                index: Index::new(5),
+            },
+            Op::ReturnVoid,
+        ];
+        let conflicting_setter = vec![
+            Op::GetLex {
+                index: Index::new(6),
+            },
+            Op::PushString {
+                value: Index::new(10),
+            },
+            Op::SetProperty {
+                index: Index::new(3),
+            },
+            Op::GetLex {
+                index: Index::new(7),
+            },
+            Op::PushString {
+                value: Index::new(11),
+            },
+            Op::SetProperty {
+                index: Index::new(4),
+            },
+            Op::ReturnVoid,
+        ];
+        let mut skipped_body = Vec::new();
+        {
+            let mut w = swf::avm2::write::Writer::new(&mut skipped_body);
+            for op in [
+                Op::GetLex {
+                    index: Index::new(7),
                 },
-                Cell {
-                    name: "r2".into(),
-                    pads: vec![pad("Left", 190, 350)],
-                    doors: vec![door(7, "Enter", "Right")],
+                Op::PushString {
+                    value: Index::new(10),
                 },
-                Cell {
-                    name: "Blank".into(),
-                    pads: vec![],
-                    doors: vec![],
+                Op::SetProperty {
+                    index: Index::new(3),
                 },
-            ]
+                Op::GetLex {
+                    index: Index::new(7),
+                },
+                Op::PushString {
+                    value: Index::new(11),
+                },
+                Op::SetProperty {
+                    index: Index::new(4),
+                },
+            ] {
+                w.write_op(&op).unwrap();
+            }
+        }
+        let jumped_over_setter = vec![
+            Op::Jump {
+                offset: skipped_body.len() as i32,
+            },
+            Op::GetLex {
+                index: Index::new(7),
+            },
+            Op::PushString {
+                value: Index::new(10),
+            },
+            Op::SetProperty {
+                index: Index::new(3),
+            },
+            Op::GetLex {
+                index: Index::new(7),
+            },
+            Op::PushString {
+                value: Index::new(11),
+            },
+            Op::SetProperty {
+                index: Index::new(4),
+            },
+            Op::ReturnVoid,
+        ];
+        let abc = door_abc(
+            "map_fla",
+            "MainTimeline",
+            vec![
+                ("__setProp_ia5_Scene1_Layer1_0", valid_setter),
+                ("__setProp_ia6_Scene1_Layer1_1", conflicting_setter),
+                ("__setProp_ia6_Scene1_Layer1_1", jumped_over_setter),
+            ],
         );
-        assert_eq!(map.arrival("enter", "Spawn"), (322, 350));
-        assert_eq!(map.pad_in("r2", "Missing"), "Left");
+
+        let tags = vec![
+            Tag::DefineSceneAndFrameLabelData(DefineSceneAndFrameLabelData {
+                scenes: vec![],
+                frame_labels: vec![FrameLabelData {
+                    frame_num: 1,
+                    label: SwfStr::from_utf8_str("r2"),
+                }],
+            }),
+            Tag::FrameLabel(FrameLabel {
+                label: SwfStr::from_utf8_str("Enter"),
+                is_anchor: false,
+            }),
+            Tag::PlaceObject(Box::new(PlaceObject {
+                version: 2,
+                action: PlaceObjectAction::Place(1),
+                depth: 1,
+                matrix: Some(Matrix::translate(
+                    Twips::from_pixels(322.0),
+                    Twips::from_pixels(350.0),
+                )),
+                color_transform: None,
+                ratio: None,
+                name: Some(SwfStr::from_utf8_str("Spawn")),
+                clip_depth: None,
+                class_name: None,
+                filters: None,
+                background_color: None,
+                blend_mode: None,
+                clip_actions: None,
+                has_image: false,
+                is_bitmap_cached: None,
+                is_visible: None,
+                amf_data: None,
+            })),
+            Tag::ShowFrame,
+            Tag::PlaceObject(Box::new(PlaceObject {
+                version: 2,
+                action: PlaceObjectAction::Replace(1),
+                depth: 1,
+                matrix: Some(Matrix::translate(
+                    Twips::from_pixels(190.0),
+                    Twips::from_pixels(350.0),
+                )),
+                color_transform: None,
+                ratio: None,
+                name: Some(SwfStr::from_utf8_str("Left")),
+                clip_depth: None,
+                class_name: None,
+                filters: None,
+                background_color: None,
+                blend_mode: None,
+                clip_actions: None,
+                has_image: false,
+                is_bitmap_cached: None,
+                is_visible: None,
+                amf_data: None,
+            })),
+            Tag::ShowFrame,
+            Tag::SymbolClass(vec![
+                SymbolClassLink {
+                    id: 0,
+                    class_name: SwfStr::from_utf8_str("map_fla.MainTimeline"),
+                },
+                SymbolClassLink {
+                    id: 1,
+                    class_name: SwfStr::from_utf8_str("map_fla.Pad_1"),
+                },
+            ]),
+            Tag::DoAbc2(DoAbc2 {
+                flags: DoAbc2Flag::LAZY_INITIALIZE,
+                name: SwfStr::from_utf8_str(""),
+                data: &abc,
+            }),
+        ];
+
+        for compression in [Compression::None, Compression::Zlib] {
+            let map = read(&swf_bytes(&tags, compression)).unwrap();
+            assert_eq!(
+                map.cells,
+                [
+                    Cell {
+                        name: "Enter".into(),
+                        pads: vec![Pad {
+                            name: "Spawn".into(),
+                            x: 322,
+                            y: 350,
+                        }],
+                        doors: vec![Door {
+                            id: 5,
+                            cell: "r2".into(),
+                            pad: "Left".into(),
+                        }],
+                    },
+                    Cell {
+                        name: "r2".into(),
+                        pads: vec![Pad {
+                            name: "Left".into(),
+                            x: 190,
+                            y: 350,
+                        }],
+                        doors: vec![],
+                    },
+                ]
+            );
+            assert_eq!(map.arrival("enter", "spawn"), (322, 350));
+            assert_eq!(map.pad_in("r2", "left"), "Left");
+            assert_eq!(map.pad_in("r2", "None"), "None");
+            assert_eq!(map.pad_in("r2", "Missing"), "Left");
+        }
+    }
+
+    #[test]
+    fn rejects_non_pad_and_oversized_repeated_pad_amplification() {
+        let huge = "P".repeat(64 * 1024);
+        let huge_str = SwfStr::from_utf8_str(&huge);
+        let frame_names: Vec<String> = (0..40).map(|i| format!("c{i}")).collect();
+        let mut tags = vec![
+            Tag::SymbolClass(vec![SymbolClassLink {
+                id: 1,
+                class_name: SwfStr::from_utf8_str("map_fla.Pad_1"),
+            }]),
+            Tag::PlaceObject(Box::new(PlaceObject {
+                version: 2,
+                action: PlaceObjectAction::Place(1),
+                depth: 1,
+                matrix: None,
+                color_transform: None,
+                ratio: None,
+                name: Some(huge_str),
+                clip_depth: None,
+                class_name: None,
+                filters: None,
+                background_color: None,
+                blend_mode: None,
+                clip_actions: None,
+                has_image: false,
+                is_bitmap_cached: None,
+                is_visible: None,
+                amf_data: None,
+            })),
+        ];
+        for name in &frame_names {
+            tags.push(Tag::FrameLabel(FrameLabel {
+                label: SwfStr::from_utf8_str(name),
+                is_anchor: false,
+            }));
+            tags.push(Tag::ShowFrame);
+        }
+        assert!(read(&swf_bytes(&tags, Compression::None)).is_err());
+
+        // Non-pad placements with huge names are ignored completely.
+        tags[0] = Tag::SymbolClass(vec![SymbolClassLink {
+            id: 2,
+            class_name: SwfStr::from_utf8_str("map_fla.Pad_1"),
+        }]);
+        let map = read(&swf_bytes(&tags, Compression::None)).unwrap();
+        assert_eq!(map.cells.len(), 40);
+        assert!(map.cells.iter().all(|c| c.pads.is_empty()));
+
+        // Corrupted/truncated inputs fail cleanly.
+        assert!(read(b"FWS").is_err());
+        let mut corrupt = Vec::new();
+        corrupt
+            .write_all(b"CWS\x0a\x20\x00\x00\x00not-zlib")
+            .unwrap();
+        assert!(read(&corrupt).is_err());
     }
 }

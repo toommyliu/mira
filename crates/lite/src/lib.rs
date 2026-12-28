@@ -10,9 +10,9 @@ pub mod player;
 pub mod rank;
 pub mod room;
 
-pub use aura::{Actor, Aura, Auras, HudAura, StatEffect};
+pub use aura::{Actor, Aura, AuraValue, Auras, HudAura, StatEffect};
 pub use combat::Readiness;
-pub use event::{Direction, Event, Holder, NoticeKind, Place};
+pub use event::{Direction, Event, NoticeKind, Place};
 pub use faction::Faction;
 pub use mira_protocol::packet::Aim;
 pub use mira_protocol::{
@@ -20,6 +20,6 @@ pub use mira_protocol::{
     ShopItemId,
 };
 pub use player::{BoostKind, Boosts, Me, Origin, Skill, SkillDetails, SkillTarget, Stats};
-pub use room::{CombatState, Monster, Player, Room, Spot};
+pub use room::{CombatState, Monster, Player, PlayerPatch, Room, Spot};
 
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(10);

@@ -1,12 +1,7 @@
 use mira_protocol::{CharItemId, ItemId, MonMapId, QuestId};
 use serde::Serialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Holder {
-    Me,
-    Monster(MonMapId),
-}
+use crate::aura::Actor;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -107,12 +102,12 @@ pub enum Event {
         id: QuestId,
     },
     AuraAdded {
-        on: Holder,
+        on: Actor,
         name: String,
         stacks: u32,
     },
     AuraRemoved {
-        on: Holder,
+        on: Actor,
         name: String,
     },
     CounterStarted {

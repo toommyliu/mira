@@ -1,25 +1,31 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use mira_protocol::{AreaId, EntityId, MonId, MonMapId, XmlUser, flex};
-use serde::de::{self, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use mira_protocol::{AreaId, EntityId, MonId, MonMapId, flex};
+use serde::de::{self, DeserializeOwned, Deserializer, SeqAccess, Visitor};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::aura::{AuraChange, AuraDelta, Auras};
-use crate::combat::ActionResult;
+use crate::combat::{ActionResult, SaraEntry};
 use crate::event::Event;
-use crate::map::MapFile;
+use crate::map::{Cell, MapFile};
 
-pub const SPAWN: (&str, &str) = ("Enter", "Spawn");
+const SPAWN: (&str, &str) = ("Enter", "Spawn");
+const COUNTER_WARNING: &str = "prepares a counter attack";
+const COUNTER_GRACE: Duration = Duration::from_secs(7);
+const COUNTER_AURA_DEFAULT: Duration = Duration::from_secs(12);
+const MAX_COUNTER_HOLD: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Room {
-    #[serde(skip)]
     pub area: AreaId,
     pub name: String,
+    pub map_name: String,
     pub file: String,
     pub cells: Vec<String>,
+    #[serde(skip)]
     pub cells_loaded: bool,
     pub cell: String,
     pub pad: String,
@@ -31,12 +37,12 @@ pub struct Room {
     #[serde(skip)]
     pub spawn_point: (String, String),
     #[serde(skip)]
-    kill_locks: HashMap<String, i64>,
+    pub kill_locks: BTreeMap<String, i64>,
     #[serde(skip)]
-    kills: i64,
+    pub kills: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Player {
     pub eid: EntityId,
     pub name: String,
@@ -44,21 +50,20 @@ pub struct Player {
     pub pad: Option<String>,
     pub x: i32,
     pub y: i32,
-    pub level: Option<u32>,
-    pub class_name: Option<String>,
+    pub level: u32,
+    pub class_name: String,
     pub hp: u32,
     pub max_hp: u32,
     pub mp: u32,
     pub max_mp: u32,
     pub state: CombatState,
     pub away: bool,
-    pub auras: Auras,
     #[serde(skip)]
-    fetched: bool,
+    pub fetched: bool,
 }
 
 impl Player {
-    fn new(eid: EntityId, name: String, cell: Option<String>, fetched: bool) -> Player {
+    pub fn new(eid: EntityId, name: String, cell: Option<String>, fetched: bool) -> Player {
         Player {
             eid,
             name,
@@ -66,15 +71,14 @@ impl Player {
             pad: None,
             x: 0,
             y: 0,
-            level: None,
-            class_name: None,
+            level: 0,
+            class_name: String::new(),
             hp: 0,
             max_hp: 0,
             mp: 0,
             max_mp: 0,
-            state: CombatState::default(),
+            state: CombatState::Idle,
             away: false,
-            auras: Auras::default(),
             fetched,
         }
     }
@@ -86,13 +90,12 @@ impl Player {
         self.max_mp = patch.max_mp.unwrap_or(self.max_mp);
         self.state = patch.state.unwrap_or(self.state);
     }
+}
 
-    pub fn learn(&mut self, data: &PlayerData) {
-        self.level = data.level.or(self.level);
-        if let Some(class) = &data.class_name {
-            self.class_name = Some(class.clone());
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CounterWindow {
+    started: Instant,
+    until: Instant,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -101,7 +104,7 @@ pub struct Monster {
     pub mon_id: MonId,
     pub name: String,
     pub race: String,
-    pub file: String,
+    pub level: u32,
     pub cell: String,
     pub hp: u32,
     pub max_hp: u32,
@@ -109,66 +112,98 @@ pub struct Monster {
     pub aggressive: bool,
     pub auras: Auras,
     #[serde(skip)]
-    pub counter: Option<Counter>,
+    counter: Option<CounterWindow>,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Counter {
-    Warned(Instant),
-    Active,
-}
-
-pub const COUNTER_AURA: &str = "Counter Attack";
-const COUNTER_WARNING: &str = "prepares a counter attack";
-const COUNTER_WINDOW: Duration = Duration::from_secs(7);
 
 impl Monster {
     pub fn alive(&self) -> bool {
-        self.hp > 0 && self.state != CombatState::Dead
+        self.state != CombatState::Dead && self.hp > 0
     }
 
     pub fn countering(&self, now: Instant) -> bool {
-        self.alive()
-            && match self.counter {
-                Some(Counter::Warned(at)) => now < at + COUNTER_WINDOW,
-                Some(Counter::Active) => true,
-                None => false,
-            }
+        self.counter.is_some_and(|window| now < window.until)
     }
 
     pub fn warn_counter(&mut self, now: Instant) {
-        if self.counter != Some(Counter::Active) {
-            self.counter = Some(Counter::Warned(now));
+        self.bump_counter(COUNTER_GRACE, now, true);
+    }
+
+    pub fn warn_counter_with_cast(&mut self, cast_time: Duration, now: Instant) {
+        self.bump_counter(cast_time.saturating_add(COUNTER_GRACE), now, true);
+    }
+
+    pub fn extend_counter(&mut self, cast_time: Duration, now: Instant) {
+        if self.countering(now) {
+            self.bump_counter(cast_time.saturating_add(COUNTER_GRACE), now, false);
         }
     }
 
-    pub fn apply_aura(&mut self, change: AuraChange, now: Instant) -> Vec<AuraDelta> {
-        let counter = change.names().any(|name| name == COUNTER_AURA);
-        let removed = change.removes();
+    fn bump_counter(&mut self, hold: Duration, now: Instant, allow_restart: bool) {
+        let active = match self.counter {
+            Some(window) if now < window.until || !allow_restart => Some(window),
+            _ => None,
+        };
+        let started = active.map_or(now, |window| window.started);
+        let Some(ceiling) = started.checked_add(MAX_COUNTER_HOLD) else {
+            return;
+        };
+        if now >= ceiling {
+            return;
+        }
+        let target = now
+            .checked_add(hold.min(MAX_COUNTER_HOLD))
+            .map_or(ceiling, |at| at.min(ceiling));
+        let until = active.map_or(target, |window| window.until.max(target));
+        self.counter = Some(CounterWindow { started, until });
+    }
+
+    pub fn apply_aura(&mut self, change: &AuraChange, now: Instant) -> Vec<AuraDelta> {
         let deltas = self.auras.apply(change, now);
-        let aura = self
-            .auras
-            .active
-            .iter()
-            .any(|a| a.name == COUNTER_AURA && a.is_live(now));
-        match (counter, removed, aura) {
-            (true, true, _) => self.counter = None,
-            (true, false, true) => self.counter = Some(Counter::Active),
-            _ => {}
+        for entry in change
+            .entries()
+            .filter(|entry| is_counter_aura(&entry.name))
+        {
+            if change.is_final_removal(&entry.name) {
+                self.counter = None;
+            } else if !change.removes() {
+                let hold = entry
+                    .duration
+                    .filter(|&dur| dur > 0.0)
+                    .and_then(|dur| Duration::try_from_secs_f64(dur).ok())
+                    .map_or(COUNTER_AURA_DEFAULT, |dur| {
+                        dur.saturating_add(COUNTER_GRACE)
+                    });
+                self.bump_counter(hold, now, entry.is_new);
+            }
         }
         deltas
     }
 
     pub fn counter_deadline(&self) -> Option<Instant> {
-        match self.counter? {
-            Counter::Warned(at) => Some(at + COUNTER_WINDOW),
-            Counter::Active => None,
-        }
+        self.counter.map(|window| window.until)
     }
 }
 
+pub fn is_counter_aura(name: &str) -> bool {
+    name.eq_ignore_ascii_case("Counter Attack")
+        || name.eq_ignore_ascii_case("Empowered Counter Attack")
+}
+
 pub fn counter_warning(message: &str) -> bool {
-    message.to_ascii_lowercase().contains(COUNTER_WARNING)
+    let mut normalized = String::with_capacity(message.len());
+    let mut space = false;
+    for ch in message.chars() {
+        if ch.is_ascii_whitespace() {
+            if !space && !normalized.is_empty() {
+                normalized.push(' ');
+                space = true;
+            }
+        } else {
+            normalized.push(ch.to_ascii_lowercase());
+            space = false;
+        }
+    }
+    normalized.contains(COUNTER_WARNING)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -211,13 +246,13 @@ fn without_room(name: &str) -> &str {
     name.rsplit_once('-').map_or(name, |(base, _)| base)
 }
 
-fn names_map(area: &str, map: &str) -> bool {
-    area.eq_ignore_ascii_case(map) || without_room(area).eq_ignore_ascii_case(map)
-}
-
 impl MoveToArea {
-    pub fn is_for(&self, map: &str) -> bool {
-        without_room(&self.name).eq_ignore_ascii_case(without_room(map))
+    pub fn is_for(&self, requested: &str) -> bool {
+        if names_room(requested) {
+            return self.name.eq_ignore_ascii_case(requested);
+        }
+        without_room(&self.name).eq_ignore_ascii_case(requested)
+            || (!self.map_name.is_empty() && self.map_name.eq_ignore_ascii_case(requested))
     }
 }
 
@@ -230,18 +265,26 @@ impl Room {
         let requested = requested.filter(|spot| area.is_for(&spot.map));
         let (mine, others): (Vec<AreaPlayer>, Vec<AreaPlayer>) =
             area.players.into_iter().partition(|p| Some(p.eid) == me);
-        let (x, y) = mine.first().map_or((0, 0), |p| (p.tx, p.ty));
         let placed = mine.first().filter(|p| !p.cell.is_empty()).map(|p| {
             let pad = if p.pad.is_empty() { SPAWN.1 } else { &p.pad };
             (p.cell.clone(), pad.to_owned())
         });
-        let (cell, pad) = requested
-            .map(|spot| (spot.cell, spot.pad))
-            .or(placed)
-            .unwrap_or_else(|| (SPAWN.0.to_owned(), SPAWN.1.to_owned()));
+        let ((cell, pad), (x, y)) = match requested {
+            Some(spot) => ((spot.cell, spot.pad), (0, 0)),
+            None => (
+                placed.unwrap_or_else(|| (SPAWN.0.to_owned(), SPAWN.1.to_owned())),
+                mine.first().map_or((0, 0), |p| (p.tx, p.ty)),
+            ),
+        };
+        let map_name = if area.map_name.is_empty() {
+            without_room(&area.name).to_owned()
+        } else {
+            area.map_name
+        };
         let room = Room {
             area: area.area,
             name: area.name,
+            map_name,
             file: area.file,
             cells: vec![],
             cells_loaded: false,
@@ -286,42 +329,37 @@ impl Room {
 
     pub fn locked(&self, cell: &str) -> bool {
         self.kill_locks
-            .get(cell)
-            .is_some_and(|needed| *needed > self.kills)
+            .iter()
+            .find(|(locked, _)| locked.eq_ignore_ascii_case(cell))
+            .is_some_and(|(_, needed)| self.kills < *needed)
     }
 
-    pub fn is_in(&self, map: &str) -> bool {
-        names_map(&self.name, map)
+    pub fn has_cell(&self, cell: &str) -> bool {
+        !self.cells_loaded || self.cells.iter().any(|c| c.eq_ignore_ascii_case(cell))
     }
 
-    pub fn unfetched_cellmates(&mut self) -> Vec<EntityId> {
-        let cell = &self.cell;
-        self.players
-            .iter_mut()
-            .filter(|p| {
-                !p.fetched
-                    && p.cell
-                        .as_deref()
-                        .is_some_and(|here| here.eq_ignore_ascii_case(cell))
-            })
-            .map(|p| {
-                p.fetched = true;
-                p.eid
-            })
-            .collect()
+    pub fn monster(&self, id: MonMapId) -> Option<&Monster> {
+        self.monsters.iter().find(|m| m.id == id)
     }
 
-    pub fn add_player(&mut self, user: &XmlUser) -> Option<String> {
-        let name = user.name.as_ref()?;
-        if self.players.iter().any(|p| p.eid == user.id) {
+    pub fn monster_mut(&mut self, id: MonMapId) -> Option<&mut Monster> {
+        self.monsters.iter_mut().find(|m| m.id == id)
+    }
+
+    pub fn is_known(&self, name: &str) -> bool {
+        self.map_name.eq_ignore_ascii_case(name) || self.name.eq_ignore_ascii_case(name)
+    }
+
+    pub fn add_player(&mut self, eid: EntityId, name: String) -> Option<Event> {
+        if self.players.iter().any(|p| p.eid == eid) {
             return None;
         }
-        self.players
-            .push(Player::new(user.id, name.clone(), None, true));
-        Some(name.clone())
+        let event = Event::PlayerEntered { name: name.clone() };
+        self.players.push(Player::new(eid, name, None, false));
+        Some(event)
     }
 
-    pub fn player(&mut self, eid: EntityId) -> Option<&mut Player> {
+    pub fn player_by_id(&mut self, eid: EntityId) -> Option<&mut Player> {
         self.players.iter_mut().find(|p| p.eid == eid)
     }
 
@@ -336,59 +374,43 @@ impl Room {
         Some(self.players.remove(at).name)
     }
 
-    pub fn move_player(&mut self, name: &str, fields: &str) -> Option<Event> {
-        let field = |wanted: &str| {
-            fields
-                .split(',')
-                .filter_map(|pair| pair.split_once(':'))
-                .find_map(|(key, value)| (key == wanted).then(|| value.to_owned()))
-        };
-        let jumped = self.place_player(name, field("strFrame"), field("strPad"));
-        let at = |key| field(key).and_then(|value| value.parse().ok());
-        if let Some(away) = field("afk").map(|value| value == "true")
-            && let Some(player) = self.player_named(name)
-        {
+    pub fn apply_player_patch(&mut self, name: &str, patch: PlayerPatch) -> Option<Event> {
+        let player = self.player_named(name)?;
+        player.apply(&patch.vitals);
+        if let Some(away) = patch.afk {
             player.away = away;
         }
-        if let Some(jumped) = jumped {
-            return Some(jumped);
+        if let Some(level) = patch.level {
+            player.level = level;
         }
-        let (Some(x), Some(y)) = (at("tx"), at("ty")) else {
-            return None;
-        };
-        let player = self.player_named(name)?;
-        (player.x, player.y) = (x, y);
-        Some(Event::PlayerWalked {
-            name: player.name.clone(),
-            cell: player.cell.clone().unwrap_or_default(),
-            x,
-            y,
-        })
-    }
-
-    pub fn place_player(
-        &mut self,
-        name: &str,
-        cell: Option<String>,
-        pad: Option<String>,
-    ) -> Option<Event> {
-        let player = self.player_named(name)?;
-        let jumped = cell.is_some() && pad.is_some();
-        if let Some(cell) = cell {
+        let jumped = patch.cell.is_some() && patch.pad.is_some();
+        if let Some(cell) = patch.cell {
             let changed = player.cell.as_deref() != Some(cell.as_str());
             player.cell = Some(cell);
             if changed {
                 (player.x, player.y) = (0, 0);
             }
         }
-        if let Some(pad) = pad {
+        if let Some(pad) = patch.pad {
             player.pad = Some(pad);
             (player.x, player.y) = (0, 0);
         }
-        jumped.then(|| Event::PlayerJumped {
+        if jumped {
+            return Some(Event::PlayerJumped {
+                name: player.name.clone(),
+                cell: player.cell.clone().unwrap_or_default(),
+                pad: player.pad.clone().unwrap_or_default(),
+            });
+        }
+        let (Some(x), Some(y)) = (patch.tx, patch.ty) else {
+            return None;
+        };
+        (player.x, player.y) = (x, y);
+        Some(Event::PlayerWalked {
             name: player.name.clone(),
             cell: player.cell.clone().unwrap_or_default(),
-            pad: player.pad.clone().unwrap_or_default(),
+            x,
+            y,
         })
     }
 
@@ -419,7 +441,7 @@ impl Room {
             }
         }
         if was_alive && !monster.alive() {
-            self.kills += 1;
+            self.kills = self.kills.saturating_add(1);
             if monster.cell.eq_ignore_ascii_case(&self.cell) {
                 monster.auras.clear();
                 monster.counter = None;
@@ -428,111 +450,74 @@ impl Room {
     }
 
     pub fn respawn_monster(&mut self, id: MonMapId) {
-        let Some(monster) = self.monsters.iter_mut().find(|m| m.id == id) else {
-            return;
-        };
-        monster.hp = monster.max_hp.max(1);
-        monster.state = CombatState::Idle;
-        monster.auras.clear();
-        monster.counter = None;
+        if let Some(monster) = self.monsters.iter_mut().find(|m| m.id == id) {
+            monster.hp = monster.max_hp.max(1);
+            monster.state = CombatState::Idle;
+            monster.auras.clear();
+            monster.counter = None;
+        }
     }
 
-    pub fn monster(&mut self, id: MonMapId) -> Option<&mut Monster> {
-        self.monsters.iter_mut().find(|m| m.id == id)
+    pub fn aggro_candidates(&self) -> Vec<MonMapId> {
+        self.monsters
+            .iter()
+            .filter(|m| m.cell.eq_ignore_ascii_case(&self.cell) && m.alive())
+            .map(|m| m.id)
+            .collect()
     }
+
+    pub fn unfetched_cellmates(&self) -> Vec<EntityId> {
+        self.players
+            .iter()
+            .filter(|p| {
+                !p.fetched
+                    && p.cell
+                        .as_deref()
+                        .is_some_and(|cell| cell.eq_ignore_ascii_case(&self.cell))
+            })
+            .map(|p| p.eid)
+            .collect()
+    }
+}
+
+pub fn cell_names(cells: &[Cell]) -> Vec<String> {
+    cells.iter().map(|cell| cell.name.clone()).collect()
 }
 
 fn monsters(
     types: Vec<MonsterType>,
     spots: Vec<MonsterSpot>,
-    monsters: Vec<MonsterBranch>,
+    branches: Vec<MonsterBranch>,
 ) -> Vec<Monster> {
-    let types: HashMap<MonId, MonsterType> = types.into_iter().map(|t| (t.id, t)).collect();
-    let spots: HashMap<MonMapId, MonsterSpot> = spots.into_iter().map(|s| (s.id, s)).collect();
-    monsters
+    let by_id: HashMap<MonId, MonsterType> = types.into_iter().map(|t| (t.mon_id, t)).collect();
+    let by_map: HashMap<MonMapId, MonsterSpot> = spots.into_iter().map(|s| (s.id, s)).collect();
+    branches
         .into_iter()
-        .filter_map(|m| {
-            let spot = spots.get(&m.id)?;
-            let max_hp = if m.max_hp == 0 { m.hp } else { m.max_hp };
-            Some(Monster {
-                id: m.id,
-                mon_id: m.kind,
-                name: types
-                    .get(&m.kind)
-                    .map(|t| t.name.clone())
-                    .unwrap_or_default(),
-                race: types
-                    .get(&m.kind)
-                    .map(|t| t.race.clone())
-                    .unwrap_or_default(),
-                file: types
-                    .get(&m.kind)
-                    .map(|t| t.file.clone())
-                    .unwrap_or_default(),
-                cell: spot.cell.clone(),
-                hp: m.hp,
+        .map(|branch| {
+            let kind = by_id.get(&branch.mon_id);
+            let spot = by_map.get(&branch.id);
+            let max_hp = if branch.max_hp > 0 {
+                branch.max_hp
+            } else {
+                branch.hp
+            };
+            Monster {
+                id: branch.id,
+                mon_id: branch.mon_id,
+                name: kind.map_or_else(String::new, |k| k.name.clone()),
+                race: kind.map_or_else(String::new, |k| k.race.clone()),
+                level: branch.level.or_else(|| kind.map(|k| k.level)).unwrap_or(0),
+                cell: spot.map_or_else(String::new, |s| s.cell.clone()),
+                hp: branch.hp,
                 max_hp,
-                state: m.state,
-                aggressive: spot.aggressive,
+                state: branch.state,
+                aggressive: spot.is_some_and(|s| s.aggressive)
+                    || kind.is_some_and(|k| k.aggressive),
                 auras: Auras::default(),
                 counter: None,
-            })
+            }
         })
         .collect()
-}
-
-#[derive(Deserialize)]
-pub struct Vitals {
-    #[serde(rename = "intHP", default, deserialize_with = "flex::opt_int")]
-    pub hp: Option<u32>,
-    #[serde(rename = "intHPMax", default, deserialize_with = "flex::opt_int")]
-    pub max_hp: Option<u32>,
-    #[serde(rename = "intMP", default, deserialize_with = "flex::opt_int")]
-    pub mp: Option<u32>,
-    #[serde(rename = "intMPMax", default, deserialize_with = "flex::opt_int")]
-    pub max_mp: Option<u32>,
-    #[serde(rename = "intState", default)]
-    pub state: Option<CombatState>,
-}
-
-#[derive(Deserialize)]
-pub struct MoveToArea {
-    #[serde(rename = "areaId")]
-    area: AreaId,
-    #[serde(rename = "areaName")]
-    name: String,
-    #[serde(rename = "strMapFileName", default)]
-    file: String,
-    #[serde(rename = "uoBranch", default)]
-    players: Vec<AreaPlayer>,
-    #[serde(rename = "mondef", default)]
-    monster_types: Vec<MonsterType>,
-    #[serde(rename = "monmap", default)]
-    monster_spots: Vec<MonsterSpot>,
-    #[serde(rename = "monBranch", default)]
-    monsters: Vec<MonsterBranch>,
-    #[serde(rename = "objLock", default, deserialize_with = "kill_locks")]
-    kill_locks: HashMap<String, i64>,
-    #[serde(rename = "intKillCount", default, deserialize_with = "kill_count")]
-    kills: i64,
-}
-
-fn count(value: &serde_json::Value) -> Option<i64> {
-    value.as_i64().or_else(|| value.as_str()?.parse().ok())
-}
-
-fn kill_locks<'de, D: Deserializer<'de>>(d: D) -> Result<HashMap<String, i64>, D::Error> {
-    Ok(match serde_json::Value::deserialize(d)? {
-        serde_json::Value::Object(locks) => locks
-            .into_iter()
-            .filter_map(|(cell, needed)| Some((cell, count(&needed)?)))
-            .collect(),
-        _ => HashMap::new(),
-    })
-}
-
-fn kill_count<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
-    Ok(count(&serde_json::Value::deserialize(d)?).unwrap_or(0))
 }
 
 pub struct Mine {
@@ -542,10 +527,50 @@ pub struct Mine {
 }
 
 #[derive(Deserialize)]
+pub struct MoveToArea {
+    #[serde(rename = "areaId")]
+    pub area: AreaId,
+    #[serde(rename = "areaName")]
+    pub name: String,
+    #[serde(rename = "strMapName", default)]
+    pub map_name: String,
+    #[serde(rename = "strMapFileName", default)]
+    pub file: String,
+    #[serde(rename = "uoBranch", default, deserialize_with = "tolerant_vec")]
+    players: Vec<AreaPlayer>,
+    #[serde(rename = "mondef", default, deserialize_with = "tolerant_vec")]
+    monster_types: Vec<MonsterType>,
+    #[serde(rename = "monmap", default, deserialize_with = "tolerant_vec")]
+    monster_spots: Vec<MonsterSpot>,
+    #[serde(rename = "monBranch", default, deserialize_with = "tolerant_vec")]
+    monsters: Vec<MonsterBranch>,
+    #[serde(rename = "objLock", default, deserialize_with = "kill_locks")]
+    kill_locks: BTreeMap<String, i64>,
+    #[serde(rename = "intKillCount", default, deserialize_with = "nullable_i64")]
+    kills: i64,
+}
+
+fn kill_locks<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, i64>, D::Error> {
+    let mut locks = BTreeMap::new();
+    if let Value::Object(raw) = Value::deserialize(d)? {
+        for (cell, value) in raw {
+            if let Ok(needed) = flex::int::<_, i64>(value) {
+                locks.insert(cell, needed);
+            }
+        }
+    }
+    Ok(locks)
+}
+
+fn nullable_i64<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    Ok(flex::opt_int(d)?.unwrap_or(0))
+}
+
+#[derive(Deserialize)]
 struct AreaPlayer {
     #[serde(rename = "entID")]
     eid: EntityId,
-    #[serde(rename = "strUsername")]
+    #[serde(rename = "strUsername", default)]
     name: String,
     #[serde(rename = "strFrame", default)]
     cell: String,
@@ -555,8 +580,8 @@ struct AreaPlayer {
     tx: i32,
     #[serde(default, deserialize_with = "flex::int")]
     ty: i32,
-    #[serde(rename = "intLevel", default, deserialize_with = "flex::opt_int")]
-    level: Option<u32>,
+    #[serde(rename = "intLevel", default, deserialize_with = "flex::int")]
+    level: u32,
     #[serde(default, deserialize_with = "flex::bool")]
     afk: bool,
     #[serde(flatten)]
@@ -564,35 +589,17 @@ struct AreaPlayer {
 }
 
 #[derive(Deserialize)]
-pub struct PlayerData {
-    #[serde(rename = "intLevel", default, deserialize_with = "flex::opt_int")]
-    level: Option<u32>,
-    #[serde(rename = "strClassName", default)]
-    class_name: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct UserEntry {
-    pub uid: EntityId,
-    pub data: PlayerData,
-}
-
-#[derive(Deserialize)]
-pub struct UserList {
-    #[serde(default)]
-    pub a: Vec<UserEntry>,
-}
-
-#[derive(Deserialize)]
 struct MonsterType {
     #[serde(rename = "MonID")]
-    id: MonId,
-    #[serde(rename = "strMonName")]
+    mon_id: MonId,
+    #[serde(rename = "strMonName", default)]
     name: String,
     #[serde(rename = "sRace", default)]
     race: String,
-    #[serde(rename = "strMonFileName", default)]
-    file: String,
+    #[serde(rename = "iLvl", default, deserialize_with = "flex::int")]
+    level: u32,
+    #[serde(rename = "bRed", default, deserialize_with = "flex::bool")]
+    aggressive: bool,
 }
 
 #[derive(Deserialize)]
@@ -610,19 +617,29 @@ struct MonsterBranch {
     #[serde(rename = "MonMapID")]
     id: MonMapId,
     #[serde(rename = "MonID")]
-    kind: MonId,
+    mon_id: MonId,
     #[serde(rename = "intHP", default, deserialize_with = "flex::int")]
     hp: u32,
     #[serde(rename = "intHPMax", default, deserialize_with = "flex::int")]
     max_hp: u32,
+    #[serde(rename = "iLvl", default, deserialize_with = "flex::opt_int")]
+    level: Option<u32>,
     #[serde(rename = "intState", default)]
     state: CombatState,
 }
 
-#[derive(Deserialize)]
-pub struct MonsterUpdate {
-    pub id: MonMapId,
-    pub o: Vitals,
+#[derive(Debug, Default, Deserialize)]
+pub struct Vitals {
+    #[serde(rename = "intHP", default, deserialize_with = "flex::opt_int")]
+    pub hp: Option<u32>,
+    #[serde(rename = "intHPMax", default, deserialize_with = "flex::opt_int")]
+    pub max_hp: Option<u32>,
+    #[serde(rename = "intMP", default, deserialize_with = "flex::opt_int")]
+    pub mp: Option<u32>,
+    #[serde(rename = "intMPMax", default, deserialize_with = "flex::opt_int")]
+    pub max_mp: Option<u32>,
+    #[serde(rename = "intState", default)]
+    pub state: Option<CombatState>,
 }
 
 #[derive(Deserialize)]
@@ -632,7 +649,7 @@ pub struct PlayerUpdate {
     pub o: PlayerPatch,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct PlayerPatch {
     #[serde(flatten)]
     pub vitals: Vitals,
@@ -640,54 +657,189 @@ pub struct PlayerPatch {
     pub cell: Option<String>,
     #[serde(rename = "strPad", default)]
     pub pad: Option<String>,
+    #[serde(default, deserialize_with = "flex::opt_int")]
+    pub tx: Option<i32>,
+    #[serde(default, deserialize_with = "flex::opt_int")]
+    pub ty: Option<i32>,
+    #[serde(default, deserialize_with = "flex::opt_bool")]
+    pub afk: Option<bool>,
+    #[serde(rename = "intLevel", default, deserialize_with = "flex::opt_int")]
+    pub level: Option<u32>,
+}
+
+impl PlayerPatch {
+    pub fn from_xt(fields: &str) -> PlayerPatch {
+        let mut patch = PlayerPatch::default();
+        for (key, value) in fields.split(',').filter_map(|pair| pair.split_once(':')) {
+            match key {
+                "intHP" => patch.vitals.hp = value.parse().ok(),
+                "intHPMax" => patch.vitals.max_hp = value.parse().ok(),
+                "intMP" => patch.vitals.mp = value.parse().ok(),
+                "intMPMax" => patch.vitals.max_mp = value.parse().ok(),
+                "intState" => {
+                    patch.vitals.state = match value {
+                        "0" => Some(CombatState::Dead),
+                        "1" => Some(CombatState::Idle),
+                        "2" => Some(CombatState::InCombat),
+                        _ => None,
+                    };
+                }
+                "strFrame" if !value.is_empty() => patch.cell = Some(value.to_owned()),
+                "strPad" if !value.is_empty() => patch.pad = Some(value.to_owned()),
+                "tx" => patch.tx = value.parse().ok(),
+                "ty" => patch.ty = value.parse().ok(),
+                "afk" => patch.afk = Some(value.eq_ignore_ascii_case("true") || value == "1"),
+                "intLevel" => patch.level = value.parse().ok(),
+                _ => {}
+            }
+        }
+        patch
+    }
+}
+
+#[derive(Deserialize)]
+pub struct MonsterUpdate {
+    pub id: MonMapId,
+    pub o: Vitals,
+}
+
+#[derive(Deserialize)]
+pub struct PeerData {
+    #[serde(rename = "a", default)]
+    pub data: Vec<PeerEntry>,
+}
+
+#[derive(Deserialize)]
+pub struct PeerEntry {
+    pub uid: EntityId,
+    pub data: PeerInfo,
+}
+
+#[derive(Deserialize)]
+pub struct PeerInfo {
+    #[serde(rename = "intLevel", default, deserialize_with = "flex::int")]
+    pub level: u32,
+    #[serde(rename = "strClassName", default)]
+    pub class_name: String,
+    #[serde(rename = "strUsername", default)]
+    pub name: String,
 }
 
 #[derive(Deserialize)]
 pub struct Tick {
-    #[serde(rename = "m", default)]
-    pub monsters: HashMap<MonMapId, Vitals>,
-    #[serde(rename = "p", default)]
+    #[serde(rename = "m", default, deserialize_with = "tolerant_map")]
+    pub monsters: HashMap<String, Vitals>,
+    #[serde(rename = "p", default, deserialize_with = "tolerant_map")]
     pub players: HashMap<String, Vitals>,
-    #[serde(rename = "a", default)]
+    #[serde(rename = "a", default, deserialize_with = "tolerant_vec")]
     pub auras: Vec<AuraChange>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "tolerant_vec")]
     pub sarsa: Vec<ActionResult>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "tolerant_vec")]
+    pub sara: Vec<SaraEntry>,
+    #[serde(default, deserialize_with = "tolerant_vec")]
     pub anims: Vec<Anim>,
+}
+
+pub struct DecodedTick {
+    pub results: Vec<ActionResult>,
+    pub cast_times: Vec<(MonMapId, Duration)>,
+    pub auras: Vec<AuraChange>,
+    pub anims: Vec<Anim>,
+    pub monsters: HashMap<String, Vitals>,
+    pub players: HashMap<String, Vitals>,
+}
+
+impl Tick {
+    pub fn into_decoded(self) -> DecodedTick {
+        let mut cast_times = Vec::new();
+        let mut results = self.sarsa;
+        for entry in self.sara {
+            if let Some(ct) = entry.monster_cast_time() {
+                cast_times.push(ct);
+            }
+            if let Some(result) = entry.into_result() {
+                results.push(result);
+            }
+        }
+        DecodedTick {
+            results,
+            cast_times,
+            auras: self.auras,
+            anims: self.anims,
+            monsters: self.monsters,
+            players: self.players,
+        }
+    }
+}
+
+fn tolerant_vec<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let Value::Array(items) = Value::deserialize(d)? else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter(|raw| !raw.is_null())
+        .filter_map(|raw| serde_json::from_value(raw).ok())
+        .collect())
+}
+
+fn tolerant_map<'de, D, T>(d: D) -> Result<HashMap<String, T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let raw = Value::deserialize(d)?;
+    let Value::Object(map) = raw else {
+        return Ok(HashMap::new());
+    };
+    let mut out = HashMap::with_capacity(map.len());
+    for (key, value) in map {
+        if !value.is_null()
+            && let Ok(item) = serde_json::from_value(value)
+        {
+            out.insert(key, item);
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Deserialize)]
 pub struct Anim {
-    #[serde(default, deserialize_with = "anim_message")]
-    pub msg: Option<String>,
     #[serde(rename = "cInf", default)]
-    pub caster: Option<String>,
+    pub caster: String,
+    #[serde(default, deserialize_with = "anim_message")]
+    pub msg: String,
 }
 
-fn anim_message<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    struct AnimMessageVisitor;
+fn anim_message<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    struct AnimMessage;
 
-    impl<'de> Visitor<'de> for AnimMessageVisitor {
-        type Value = Option<String>;
+    impl<'de> Visitor<'de> for AnimMessage {
+        type Value = String;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a string, string list, or null")
-        }
-
-        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-            Ok(None)
+            f.write_str("a string or null")
         }
 
         fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-            Ok(Some(v.to_owned()))
+            Ok(v.to_owned())
         }
 
         fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
-            Ok(Some(v))
+            Ok(v)
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(String::new())
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(String::new())
         }
 
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
@@ -695,29 +847,41 @@ fn anim_message<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Er
             while let Some(line) = seq.next_element::<String>()? {
                 lines.push(line);
             }
-            Ok(Some(lines.join(",")))
+            Ok(lines.join(","))
         }
     }
 
-    d.deserialize_any(AnimMessageVisitor)
+    d.deserialize_any(AnimMessage)
+}
+
+#[derive(Deserialize)]
+pub struct UserEntry {
+    pub uid: EntityId,
+    #[serde(rename = "strUsername")]
+    pub name: String,
+    #[serde(rename = "strFrame", default)]
+    pub cell: String,
+    #[serde(rename = "strPad", default)]
+    pub pad: String,
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
-    fn a_counter_lasts_through_its_aura_or_seven_seconds_after_the_warning() {
+    fn counter_holds_are_bounded_and_survive_partial_stack_removal() {
         let now = Instant::now();
         let at = |ms| now + Duration::from_millis(ms);
-        let change =
-            |json: serde_json::Value| -> AuraChange { serde_json::from_value(json).unwrap() };
+        let change = |json: Value| -> AuraChange { serde_json::from_value(json).unwrap() };
         let mut monster = Monster {
             id: MonMapId(1),
             mon_id: MonId(10),
             name: "Mosquito".into(),
             race: String::new(),
-            file: String::new(),
+            level: 50,
             cell: "Enter".into(),
             hp: 10,
             max_hp: 10,
@@ -726,122 +890,141 @@ mod tests {
             auras: Auras::default(),
             counter: None,
         };
+        assert!(counter_warning("<mon> prepares   a Counter Attack!"));
         monster.warn_counter(now);
         assert!(monster.countering(at(6900)));
-        assert!(!monster.countering(at(7100)));
+        monster.extend_counter(Duration::from_millis(4500), now);
+        assert!(monster.countering(at(11_400)));
+        assert!(!monster.countering(at(11_600)));
+
         monster.apply_aura(
-            change(serde_json::json!({"cmd": "aura++", "tInf": "m:1",
-                "auras": [{"nam": "Counter Attack", "dur": 6}]})),
-            at(500),
-        );
-        assert_eq!(monster.counter, Some(Counter::Warned(now)));
-        monster.apply_aura(
-            change(serde_json::json!({"cmd": "aura++", "tInf": "m:1",
-                "auras": [{"nam": "Counter Attack", "dur": 6, "isNew": true}]})),
+            &change(json!({"cmd": "aura++", "tInf": "m:1",
+                "auras": [{"nam": "Empowered Counter Attack", "dur": 6, "stk": 2}]})),
             at(1000),
         );
-        assert!(monster.countering(at(7500)));
-        monster.warn_counter(at(2000));
-        assert!(monster.countering(at(9500)));
+        assert!(monster.countering(at(13_900)));
         monster.apply_aura(
-            change(serde_json::json!({"cmd": "aura--", "tInf": "m:1",
-                "aura": {"nam": "Counter Attack"}})),
+            &change(json!({"cmd": "aura++", "tInf": "m:1",
+                "auras": [{"nam": "Empowered Counter Attack", "dur": 20}]})),
+            at(10_000),
+        );
+        monster.apply_aura(
+            &change(json!({"cmd": "aura++", "tInf": "m:1",
+                "auras": [{"nam": "Empowered Counter Attack", "dur": 20}]})),
+            at(25_000),
+        );
+        assert!(monster.countering(at(29_900)));
+        assert!(!monster.countering(at(30_000)));
+        // A non-new refresh arriving at or after the 30s ceiling does not reopen the same window.
+        monster.apply_aura(
+            &change(json!({"cmd": "aura++", "tInf": "m:1",
+                "auras": [{"nam": "Empowered Counter Attack", "dur": 20}]})),
+            at(30_000),
+        );
+        assert!(!monster.countering(at(30_500)));
+
+        monster.apply_aura(
+            &change(json!({"cmd": "aura--", "tInf": "m:1",
+                "aura": {"nam": "Empowered Counter Attack", "stk": 1}})),
+            at(2000),
+        );
+        assert!(monster.countering(at(13_900)));
+
+        monster.apply_aura(
+            &change(json!({"cmd": "aura--", "tInf": "m:1",
+                "aura": {"nam": "Empowered Counter Attack"}})),
             at(3000),
         );
         assert!(!monster.countering(at(3000)));
-        monster.warn_counter(at(4000));
-        let area: MoveToArea = serde_json::from_value(serde_json::json!({
-            "areaId": 1, "areaName": "farm-1", "intType": "0",
-            "uoBranch": [{"entID": 7, "strUsername": "player1", "strFrame": "Enter", "strPad": "Spawn"}],
-        }))
-        .unwrap();
-        let (mut room, _) = Room::arriving(area, Some(EntityId(7)), None);
-        monster.cell.clone_from(&room.cell);
-        room.monsters.push(monster);
-        let vitals = |json| -> Vitals { serde_json::from_value(json).unwrap() };
-        room.patch_monster(
-            MonMapId(1),
-            &vitals(serde_json::json!({"intHP": 0, "intState": 0})),
-        );
-        assert!(!room.monsters[0].countering(at(4000)));
-        room.patch_monster(
-            MonMapId(1),
-            &vitals(serde_json::json!({"intHP": 10, "intState": 1})),
-        );
-        assert!(!room.monsters[0].countering(at(4500)));
     }
 
     #[test]
-    fn respawn_restores_monster_even_when_max_hp_was_omitted() {
-        let area: MoveToArea = serde_json::from_value(serde_json::json!({
-            "areaId": 1, "areaName": "farm-1",
-            "uoBranch": [{"entID": 7, "strUsername": "player1", "strFrame": "Enter", "strPad": "Spawn"}],
-            "mondef": [{"MonID": 10, "strMonName": "Slime"}],
-            "monmap": [{"MonMapID": 1, "strFrame": "Enter"}],
-            "monBranch": [{"MonMapID": 1, "MonID": 10, "intHP": 500, "intState": 1}],
-            "objLock": {"r2": 1}
+    fn tick_tolerates_null_or_unexpected_sections_and_array_anim_messages() {
+        let tick: Tick = serde_json::from_value(json!({
+            "m": {"1": {"intHP": 42}},
+            "a": [null, {"cmd": "aura+", "tInf": "m:1", "auras": [{"nam": "Burn", "dur": 4}]}],
+            "anims": [
+                {"cInf": "m:2", "msg": ["Swordhaven falls", " and so do you."]}
+            ],
+            "sara": [
+                null,
+                {"actionResult": {"cInf": "m:3", "ct": 4500}},
+                {"actionResult": {"actID": 9, "cInf": "p:7", "tInf": "m:1"}, "iRes": 1},
+                {"actionResult": {"cInf": "p:7"}, "actID": 10, "iRes": 0}
+            ],
+            "sarsa": {"unexpected": true}
         }))
         .unwrap();
-        let (mut room, _) = Room::arriving(area, Some(EntityId(7)), None);
-        assert_eq!(room.monsters[0].max_hp, 500);
-        let vitals = |json| -> Vitals { serde_json::from_value(json).unwrap() };
-        room.patch_monster(MonMapId(1), &vitals(serde_json::json!({"intHP": 0})));
-        room.patch_monster(
-            MonMapId(1),
-            &vitals(serde_json::json!({"intHP": 0, "intState": 0})),
+        let decoded = tick.into_decoded();
+        assert_eq!(decoded.monsters["1"].hp, Some(42));
+        assert_eq!(decoded.auras.len(), 1);
+        assert_eq!(decoded.anims[0].msg, "Swordhaven falls, and so do you.");
+        assert_eq!(
+            decoded.cast_times,
+            [(MonMapId(3), Duration::from_millis(4500))]
         );
-        assert!(!room.monsters[0].alive());
-        assert!(!room.locked("r2"));
-        assert_eq!(room.kills, 1);
+        let acts: Vec<_> = decoded.results.iter().map(|r| (r.act, r.result)).collect();
+        assert_eq!(acts, [(9, 1), (10, 0)]);
 
-        room.respawn_monster(MonMapId(1));
-        assert!(room.monsters[0].alive());
-        assert_eq!(room.monsters[0].hp, 500);
-        assert_eq!(room.monsters[0].state, CombatState::Idle);
+        let peers: PeerData = serde_json::from_value(json!({
+            "a": [{"uid": 8, "data": {"intLevel": 90, "strClassName": "VHL", "strUsername": "ally"}}]
+        }))
+        .unwrap();
+        assert_eq!(peers.data.len(), 1);
+        assert_eq!(peers.data[0].data.class_name, "VHL");
     }
 
     #[test]
-    fn a_requested_cell_applies_only_to_its_own_map() {
+    fn arrival_matches_explicit_rooms_and_clears_coords_on_requested_jump() {
         let area = |name: &str| -> MoveToArea {
-            serde_json::from_value(serde_json::json!({
-                "areaId": 1, "areaName": name, "intType": "1",
-                "uoBranch": [{"entID": 7, "strUsername": "player1", "strFrame": "r3", "strPad": "Right"}],
+            serde_json::from_value(json!({
+                "areaId": 1, "areaName": name, "strMapName": "xantown",
+                "uoBranch": [{"entID": 7, "strUsername": "player1", "strFrame": "r3", "strPad": "Right", "tx": 222, "ty": 333}],
             }))
             .unwrap()
         };
-        let spot = || Spot {
-            map: "xantown".into(),
+        let spot = |map: &str| Spot {
+            map: map.into(),
             cell: "r7".into(),
             pad: "Left".into(),
         };
         let me = Some(EntityId(7));
-        let (room, _) = Room::arriving(area("tavern-1"), me, Some(spot()));
-        assert_eq!((room.cell.as_str(), room.pad.as_str()), ("r3", "Right"));
-        let (room, _) = Room::arriving(area("xantown-2"), me, Some(spot()));
-        assert_eq!((room.cell.as_str(), room.pad.as_str()), ("r7", "Left"));
-        let spot = Spot {
-            map: "xantown-100000".into(),
-            ..spot()
-        };
-        let (room, _) = Room::arriving(area("xantown-98367"), me, Some(spot));
-        assert_eq!((room.cell.as_str(), room.pad.as_str()), ("r7", "Left"));
+        let (room, _) = Room::arriving(area("xantown-1111"), me, Some(spot("xantown-2222")));
+        assert_eq!(
+            (room.cell.as_str(), room.pad.as_str(), room.x, room.y),
+            ("r3", "Right", 222, 333)
+        );
+
+        let (room, _) = Room::arriving(area("xantown-2222"), me, Some(spot("xantown-2222")));
+        assert_eq!(
+            (room.cell.as_str(), room.pad.as_str(), room.x, room.y),
+            ("r7", "Left", 0, 0)
+        );
+
+        let (room, _) = Room::arriving(area("xantown-2"), me, Some(spot("xantown")));
+        assert_eq!(
+            (room.cell.as_str(), room.pad.as_str(), room.x, room.y),
+            ("r7", "Left", 0, 0)
+        );
     }
 
     #[test]
-    fn move_player_distinguishes_cell_jumps_from_walks() {
-        let area: MoveToArea = serde_json::from_value(serde_json::json!({
+    fn player_patch_unifies_xt_and_json_updates() {
+        let area: MoveToArea = serde_json::from_value(json!({
             "areaId": 1, "areaName": "battleon-1",
             "uoBranch": [
                 {"entID": 7, "strUsername": "player1", "strFrame": "Enter", "strPad": "Spawn"},
-                {"entID": 8, "strUsername": "ally", "strFrame": "Enter", "strPad": "Spawn"}
+                {"entID": 8, "strUsername": "ally", "strFrame": "Enter", "strPad": "Spawn", "intHP": 100, "intState": 2}
             ],
         }))
         .unwrap();
         let (mut room, _) = Room::arriving(area, Some(EntityId(7)), None);
 
-        let jumped = room.move_player(
+        let jumped = room.apply_player_patch(
             "ally",
-            "strFrame:r2,strPad:Right,px:500,py:375,mvts:-1,mvtd:0,tx:0,ty:0,bResting:false",
+            PlayerPatch::from_xt(
+                "strFrame:r2,strPad:Right,px:500,py:375,mvts:-1,mvtd:0,tx:0,ty:0,bResting:false",
+            ),
         );
         assert_eq!(
             jumped,
@@ -853,7 +1036,10 @@ mod tests {
         );
         assert_eq!((room.players[0].x, room.players[0].y), (0, 0));
 
-        let walked = room.move_player("ally", "tx:793,ty:353,sp:8,strFrame:r2");
+        let walked = room.apply_player_patch(
+            "ally",
+            PlayerPatch::from_xt("tx:793,ty:353,sp:8,strFrame:r2,intState:0,intHP:0,afk:true"),
+        );
         assert_eq!(
             walked,
             Some(Event::PlayerWalked {
@@ -863,7 +1049,37 @@ mod tests {
                 y: 353,
             })
         );
-        assert_eq!((room.players[0].x, room.players[0].y), (793, 353));
-        assert_eq!(room.players[0].pad.as_deref(), Some("Right"));
+        assert_eq!(room.players[0].hp, 0);
+        assert_eq!(room.players[0].state, CombatState::Dead);
+        assert!(room.players[0].away);
+    }
+
+    #[test]
+    fn respawn_restores_monster_even_when_max_hp_was_omitted() {
+        let area: MoveToArea = serde_json::from_value(json!({
+            "areaId": 1, "areaName": "farm-1",
+            "uoBranch": [{"entID": 7, "strUsername": "player1", "strFrame": "Enter", "strPad": "Spawn"}],
+            "mondef": [{"MonID": 10, "strMonName": "Slime", "iLvl": 25}],
+            "monmap": [{"MonMapID": 1, "strFrame": "Enter", "bRed": 1}],
+            "monBranch": [{"MonMapID": 1, "MonID": 10, "intHP": 500, "intState": 1}],
+            "objLock": {"r2": 1},
+            "intKillCount": null
+        }))
+        .unwrap();
+        let (mut room, _) = Room::arriving(area, Some(EntityId(7)), None);
+        assert_eq!(room.monsters[0].max_hp, 500);
+        assert_eq!(room.monsters[0].level, 25);
+        assert!(room.monsters[0].aggressive);
+        let vitals = |json| -> Vitals { serde_json::from_value(json).unwrap() };
+        room.patch_monster(MonMapId(1), &vitals(json!({"intHP": 0})));
+        room.patch_monster(MonMapId(1), &vitals(json!({"intHP": 0, "intState": 0})));
+        assert!(!room.monsters[0].alive());
+        assert!(!room.locked("r2"));
+        assert_eq!(room.kills, 1);
+
+        room.respawn_monster(MonMapId(1));
+        assert!(room.monsters[0].alive());
+        assert_eq!(room.monsters[0].hp, 500);
+        assert_eq!(room.monsters[0].state, CombatState::Idle);
     }
 }

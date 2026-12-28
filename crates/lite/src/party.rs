@@ -26,27 +26,50 @@ impl Party {
                 if self.owner.is_empty() {
                     self.owner = owner;
                 }
-                self.members.extend(
-                    ul.into_iter()
-                        .filter(|name| !name.eq_ignore_ascii_case(username))
-                        .map(|name| name.to_lowercase()),
-                );
+                for name in ul {
+                    if name.eq_ignore_ascii_case(username) {
+                        continue;
+                    }
+                    let lowered = name.to_lowercase();
+                    if !self.members.contains(&lowered) {
+                        self.members.push(lowered);
+                    }
+                }
             }
             PartyUpdate::Removed { unm, .. } if unm.eq_ignore_ascii_case(username) => {
                 *self = Self::default();
             }
             PartyUpdate::Removed { owner, unm } => {
                 self.owner = owner;
-                if let Some(index) = self
-                    .members
-                    .iter()
-                    .position(|name| name.eq_ignore_ascii_case(&unm))
-                {
-                    self.members.remove(index);
-                }
+                self.members.retain(|name| !name.eq_ignore_ascii_case(&unm));
             }
             PartyUpdate::Promoted { owner } => self.owner = owner,
             PartyUpdate::Disbanded => *self = Self::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_party_joins_do_not_leave_ghost_members() {
+        let mut party = Party::default();
+        let join = || PartyUpdate::Joined {
+            owner: "leader".into(),
+            ul: vec!["me".into(), "Ally".into(), "ally".into(), "Mage".into()],
+        };
+        party.apply(join(), "me");
+        party.apply(join(), "me");
+        assert_eq!(party.members, ["ally", "mage"]);
+        party.apply(
+            PartyUpdate::Removed {
+                owner: "leader".into(),
+                unm: "ALLY".into(),
+            },
+            "me",
+        );
+        assert_eq!(party.members, ["mage"]);
     }
 }

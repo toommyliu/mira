@@ -37,7 +37,9 @@ pub struct CatchResult {
 
 pub fn add_rep(factions: &mut [Faction], id: FactionId, gained: i64) {
     if let Some(faction) = factions.iter_mut().find(|f| f.id == id) {
-        let rep = (i64::from(faction.rep) + gained).clamp(0, i64::from(u32::MAX));
+        let rep = i64::from(faction.rep)
+            .saturating_add(gained)
+            .clamp(0, i64::from(u32::MAX));
         faction.set_rep(rep as u32);
     }
 }

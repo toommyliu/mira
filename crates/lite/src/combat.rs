@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::REPLY_TIMEOUT;
-use crate::aura::{self, Actor};
+use crate::aura::{self, Actor, AuraValue};
 use crate::player::{Me, Skill, SkillTarget};
 use crate::room::{CombatState, Room};
 
@@ -28,16 +28,27 @@ const LAST_ACT: u8 = 250;
 const DISABLING: [&str; 5] = ["stun", "stone", "paralyze", "disable", "disabled"];
 const SLOW_DOWN: [&str; 3] = ["slow down", "too soon", "spamming"];
 
-pub fn slow_down(warning: &str) -> bool {
-    let warning = warning.to_ascii_lowercase();
-    SLOW_DOWN.iter().any(|phrase| warning.contains(phrase))
+#[derive(Default)]
+struct Backoff {
+    extra: Duration,
+    since: Option<Instant>,
 }
 
-fn is_player_caster(caster: &str, eid: EntityId) -> bool {
-    caster
-        .strip_prefix("p:")
-        .and_then(|id| id.parse::<i64>().ok())
-        == Some(eid.0)
+impl Backoff {
+    fn now(&self, now: Instant) -> Duration {
+        let Some(since) = self.since else {
+            return Duration::ZERO;
+        };
+        let quiet = now.saturating_duration_since(since).as_secs() / BACKOFF_QUIET.as_secs();
+        let quiet = u32::try_from(quiet).unwrap_or(u32::MAX);
+        self.extra
+            .saturating_sub(BACKOFF_STEP.saturating_mul(quiet))
+    }
+
+    fn bump(&mut self, now: Instant) {
+        self.extra = (self.now(now) + BACKOFF_STEP).min(MAX_BACKOFF);
+        self.since = Some(now);
+    }
 }
 
 #[derive(Default)]
@@ -54,9 +65,15 @@ pub struct Combat {
     respawn_at: Option<Instant>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CastStamp {
+    at: Instant,
+    cooldown_ms: u32,
+}
+
 #[derive(Default)]
 struct Clock {
-    from: Option<Instant>,
+    last: Option<CastStamp>,
     shot: Shot,
 }
 
@@ -67,7 +84,8 @@ enum Shot {
     Flying {
         act: u8,
         sent: Instant,
-        before: Option<Instant>,
+        cooldown_ms: u32,
+        before: Option<CastStamp>,
     },
     Settled {
         act: u8,
@@ -102,32 +120,10 @@ pub enum Readiness {
     Ready,
     At(Instant),
     Casting,
+    Dead,
     Disabled,
-    Locked,
     NoMana,
-}
-
-#[derive(Default)]
-struct Backoff {
-    extra: Duration,
-    since: Option<Instant>,
-}
-
-impl Backoff {
-    fn now(&self, now: Instant) -> Duration {
-        let Some(since) = self.since else {
-            return Duration::ZERO;
-        };
-        let quiet = now.saturating_duration_since(since).as_secs() / BACKOFF_QUIET.as_secs();
-        let quiet = u32::try_from(quiet).unwrap_or(u32::MAX);
-        self.extra
-            .saturating_sub(BACKOFF_STEP.saturating_mul(quiet))
-    }
-
-    fn bump(&mut self, now: Instant) {
-        self.extra = (self.now(now) + BACKOFF_STEP).min(MAX_BACKOFF);
-        self.since = Some(now);
-    }
+    Locked,
 }
 
 #[derive(Deserialize)]
@@ -137,21 +133,87 @@ pub struct ActionResult {
         default = "unmatched",
         deserialize_with = "flex::int"
     )]
-    act: i64,
+    pub act: i64,
     #[serde(rename = "cInf", default)]
-    caster: String,
-    #[serde(rename = "iRes", default, deserialize_with = "flex::int")]
-    result: i64,
+    pub caster: String,
+    #[serde(rename = "iRes", default = "unmatched", deserialize_with = "flex::int")]
+    pub result: i64,
     #[serde(rename = "a", default)]
-    targets: Vec<ActionTarget>,
+    pub targets: Vec<Hit>,
 }
 
 #[derive(Deserialize)]
-struct ActionTarget {
+pub struct Hit {
     #[serde(rename = "tInf", default)]
-    target: String,
+    pub target: String,
     #[serde(default)]
-    hp: Value,
+    pub hp: Value,
+}
+
+#[derive(Deserialize)]
+pub struct SaraEntry {
+    #[serde(rename = "actionResult", default)]
+    pub action: Option<SaraAction>,
+    #[serde(rename = "actID", default, deserialize_with = "flex::opt_int")]
+    pub act: Option<i64>,
+    #[serde(rename = "iRes", default, deserialize_with = "flex::opt_int")]
+    pub result: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct SaraAction {
+    #[serde(rename = "actID", default, deserialize_with = "flex::opt_int")]
+    pub act: Option<i64>,
+    #[serde(rename = "cInf", default)]
+    pub caster: String,
+    #[serde(rename = "tInf", default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub hp: Value,
+    #[serde(rename = "ct", default, deserialize_with = "flex::opt_int")]
+    pub cast_time_ms: Option<u64>,
+}
+
+impl SaraEntry {
+    pub fn into_result(self) -> Option<ActionResult> {
+        let action = self.action?;
+        let result = self.result?;
+        let act = if result == 0 {
+            self.act.or(action.act)?
+        } else {
+            action.act.or(self.act)?
+        };
+        let targets = action
+            .target
+            .into_iter()
+            .map(|target| Hit {
+                target,
+                hp: action.hp.clone(),
+            })
+            .collect();
+        Some(ActionResult {
+            act,
+            caster: action.caster,
+            result,
+            targets,
+        })
+    }
+
+    pub fn monster_cast_time(&self) -> Option<(MonMapId, Duration)> {
+        let action = self.action.as_ref()?;
+        let ms = action.cast_time_ms.filter(|&ms| ms > 0)?;
+        let Actor::Monster(id) = aura::target(&action.caster)? else {
+            return None;
+        };
+        Some((id, Duration::from_millis(ms)))
+    }
+}
+
+fn is_player_caster(caster: &str, eid: EntityId) -> bool {
+    caster
+        .strip_prefix("p:")
+        .and_then(|id| id.parse::<i64>().ok())
+        == Some(eid.0)
 }
 
 impl ActionResult {
@@ -161,7 +223,7 @@ impl ActionResult {
         }
         self.targets
             .iter()
-            .filter(|t| t.hp.as_f64().is_some_and(|hp| hp > 0.0))
+            .filter(|t| t.hp.is_null() || t.hp.as_f64().is_some_and(|hp| hp > 0.0))
             .find_map(|t| match aura::target(&t.target) {
                 Some(Actor::Monster(id)) => Some(id),
                 _ => None,
@@ -187,7 +249,15 @@ impl Combat {
     }
 
     fn gate_paced(&self, me: &Me, skill: &Skill, now: Instant, paced: bool) -> Readiness {
-        if !skill.unlocked || skill.details.skill_lock || skill.details.locked {
+        if me.state == CombatState::Dead {
+            return Readiness::Dead;
+        }
+        if !skill.unlocked
+            || skill.details.skill_lock
+            || skill.details.locked
+            || (skill.slot == ITEM_SLOT && me.item_slot.is_none())
+            || skill_locked_by_aura(me, skill, now)
+        {
             return Readiness::Locked;
         }
         if !affordable(me, skill) {
@@ -218,21 +288,26 @@ impl Combat {
         self.item_lock = None;
     }
 
-    pub fn set_last_use(&mut self, slot: &str, at: Option<Instant>) {
+    pub fn set_last_use(&mut self, slot: &str, at: Option<Instant>, cooldown_ms: u32) {
+        let stamp = at.map(|at| CastStamp { at, cooldown_ms });
         let clock = self.clocks.entry(slot.to_owned()).or_default();
-        clock.from = at;
+        clock.last = stamp;
         if let Shot::Flying { before, .. } = &mut clock.shot {
-            *before = at;
+            *before = stamp;
         }
     }
 
     pub fn last_use(&self, slot: &str) -> Option<Instant> {
-        self.clocks.get(slot).and_then(|clock| clock.from)
+        self.clocks
+            .get(slot)
+            .and_then(|clock| clock.last.map(|stamp| stamp.at))
     }
 
     pub fn cooldown(&self, me: &Me, skill: &Skill) -> Option<Instant> {
-        self.last_use(&skill.slot)
-            .map(|from| from + me.cooldown(skill))
+        self.clocks
+            .get(&skill.slot)
+            .and_then(|clock| clock.last)
+            .map(|stamp| stamp.at + scaled(stamp.cooldown_ms, me))
     }
 
     pub fn global_cooldown(&self, me: &Me) -> Option<Instant> {
@@ -250,7 +325,7 @@ impl Combat {
 
     pub fn restart_clock(&mut self, slot: &str) {
         if let Some(clock) = self.clocks.get_mut(slot) {
-            clock.from = None;
+            clock.last = None;
             if let Shot::Flying { before, .. } = &mut clock.shot {
                 *before = None;
             }
@@ -272,16 +347,20 @@ impl Combat {
         self.cooldown(me, skill).is_some_and(|at| at > now)
     }
 
-    pub fn cast(&mut self, slot: &str, now: Instant) -> u8 {
+    pub fn cast(&mut self, slot: &str, cooldown_ms: u32, now: Instant) -> u8 {
         let act = self.next_act;
         self.next_act = if act >= LAST_ACT { 0 } else { act + 1 };
         let clock = self.clocks.entry(slot.to_owned()).or_default();
         clock.shot = Shot::Flying {
             act,
             sent: now,
-            before: clock.from,
+            cooldown_ms,
+            before: clock.last,
         };
-        clock.from = Some(now);
+        clock.last = Some(CastStamp {
+            at: now,
+            cooldown_ms,
+        });
         self.auto_last = slot == AUTO_ATTACK;
         if !self.auto_last {
             self.global_from = Some(now);
@@ -290,6 +369,11 @@ impl Combat {
     }
 
     pub fn settle(&mut self, result: &ActionResult, eid: EntityId, me: &Me, now: Instant) {
+        let outcome = match result.result {
+            0 => Outcome::Refused,
+            1 => Outcome::Landed,
+            _ => return,
+        };
         if !is_player_caster(&result.caster, eid) {
             return;
         }
@@ -303,11 +387,6 @@ impl Combat {
         else {
             return;
         };
-        let outcome = if result.result == 0 {
-            Outcome::Refused
-        } else {
-            Outcome::Landed
-        };
         self.finish(&slot, outcome, me, now);
     }
 
@@ -315,23 +394,31 @@ impl Combat {
         let Some(clock) = self.clocks.get_mut(slot) else {
             return;
         };
-        let Shot::Flying { act, sent, before } = clock.shot else {
+        let Shot::Flying {
+            act,
+            sent,
+            cooldown_ms,
+            before,
+        } = clock.shot
+        else {
             return;
         };
         let trip = now.saturating_duration_since(sent);
         match outcome {
-            Outcome::Landed => clock.from = Some(sent + (trip / 2).max(MIN_ONE_WAY)),
-            Outcome::Refused => clock.from = before,
+            Outcome::Landed => {
+                clock.last = Some(CastStamp {
+                    at: sent + (trip / 2).max(MIN_ONE_WAY),
+                    cooldown_ms,
+                });
+            }
+            Outcome::Refused => clock.last = before,
             Outcome::Lost => {}
         }
         clock.shot = Shot::Settled { act, outcome };
         if slot == AUTO_ATTACK && outcome == Outcome::Landed {
-            let cooldown = me
-                .skills
-                .iter()
-                .find(|s| s.slot == AUTO_ATTACK)
-                .map_or(Duration::ZERO, |s| scaled(s.cooldown_ms, me));
-            let due = now + cooldown.saturating_sub(trip.min(AUTO_SLACK));
+            let cooldown = scaled(cooldown_ms, me);
+            let wait = cooldown.saturating_sub(trip.min(AUTO_SLACK));
+            let due = now + wait;
             self.auto_rest = Some(due);
             if let Some(auto) = &mut self.auto {
                 auto.due = due;
@@ -339,24 +426,23 @@ impl Combat {
         }
     }
 
-    pub fn expire(&mut self, me: &Me, now: Instant) {
-        let lost: Vec<String> = self
+    pub fn expire_casts(&mut self, me: &Me, now: Instant) {
+        let expired: Vec<String> = self
             .clocks
             .iter()
-            .filter(|(_, c)| c.sent().is_some_and(|sent| now >= sent + REPLY_TIMEOUT))
-            .map(|(slot, _)| slot.clone())
+            .filter_map(|(slot, clock)| {
+                let sent = clock.sent()?;
+                (now.saturating_duration_since(sent) >= REPLY_TIMEOUT).then(|| slot.clone())
+            })
             .collect();
-        for slot in lost {
+        for slot in expired {
             self.finish(&slot, Outcome::Lost, me, now);
         }
     }
 
-    pub fn outcome(&self, slot: &str, act: u8) -> Option<Outcome> {
+    pub fn outcome(&self, slot: &str, wanted: u8) -> Option<Outcome> {
         match self.clocks.get(slot)?.shot {
-            Shot::Settled {
-                act: settled,
-                outcome,
-            } if settled == act => Some(outcome),
+            Shot::Settled { act, outcome } if act == wanted => Some(outcome),
             _ => None,
         }
     }
@@ -423,17 +509,38 @@ impl Combat {
         )
     }
 
-    pub fn auto_ready(&mut self, me: &Me, now: Instant) -> bool {
+    pub fn auto_ready(&mut self, me: &Me, skill_waiting: bool, now: Instant) -> bool {
+        if me.state == CombatState::Dead {
+            return false;
+        }
         if self.auto_due(now).is_none_or(|due| due > now) {
+            return false;
+        }
+        if skill_waiting && self.auto_last {
+            if let Some(until) = self.gap(SKILL_GAP, now)
+                && until > now
+            {
+                self.defer_auto(until);
+            }
             return false;
         }
         if disabled(me, now) {
             if let Some(auto) = &mut self.auto {
-                auto.due = now + DISABLED_RETRY;
+                let wake = disabling_expiry(me, now).unwrap_or(now + DISABLED_RETRY);
+                auto.due = auto.due.max(wake);
             }
             return false;
         }
         true
+    }
+
+    pub fn wake_auto(&mut self, now: Instant) {
+        if let Some(auto) = &mut self.auto
+            && auto.running
+        {
+            let rest = self.auto_rest.map_or(now, |rest| rest.max(now));
+            auto.due = auto.due.min(rest);
+        }
     }
 
     pub fn died(&mut self, now: Instant) {
@@ -476,7 +583,7 @@ impl Combat {
 
 impl Me {
     pub fn cooldown(&self, skill: &Skill) -> Duration {
-        scaled(skill.old_cooldown_ms.unwrap_or(skill.cooldown_ms), self)
+        scaled(skill.cooldown_ms, self)
     }
 }
 
@@ -486,44 +593,106 @@ fn scaled(ms: u32, me: &Me) -> Duration {
 }
 
 fn affordable(me: &Me, skill: &Skill) -> bool {
-    me.mana_rate
-        .is_none_or(|rate| (f64::from(skill.mana) * rate).round() <= f64::from(me.mp))
+    let rate = me.mana_rate.unwrap_or(1.0);
+    (f64::from(skill.mana) * rate).round() <= f64::from(me.mp)
 }
 
-pub fn disabled(me: &Me, now: Instant) -> bool {
-    me.auras.active.iter().any(|aura| {
-        aura.is_live(now)
-            && aura.category.as_deref().is_some_and(|category| {
-                let category: String = category.split_whitespace().collect();
-                DISABLING.contains(&category.to_lowercase().as_str())
-            })
+fn is_disabling_category(category: Option<&str>) -> bool {
+    category.is_some_and(|category| {
+        let normalized: String = category.split_whitespace().collect();
+        DISABLING.contains(&normalized.to_lowercase().as_str())
     })
 }
 
-pub fn aims(skill: &Skill, primary: Option<Aim>, me: &Me, room: &Room) -> Vec<Aim> {
-    let most = usize::try_from(skill.max_targets.max(1)).unwrap_or(usize::MAX);
+pub fn disabled(me: &Me, now: Instant) -> bool {
+    me.auras
+        .live(now)
+        .any(|aura| is_disabling_category(aura.category.as_deref()))
+}
+
+fn disabling_expiry(me: &Me, now: Instant) -> Option<Instant> {
+    let mut latest = None;
+    for aura in me
+        .auras
+        .live(now)
+        .filter(|aura| is_disabling_category(aura.category.as_deref()))
+    {
+        let expires = aura.expires?;
+        latest = Some(latest.map_or(expires, |cur: Instant| cur.max(expires)));
+    }
+    latest
+}
+
+fn skill_locked_by_aura(me: &Me, skill: &Skill, now: Instant) -> bool {
+    me.auras.live(now).any(|aura| {
+        aura.name.eq_ignore_ascii_case("Skill Locked")
+            && matches!(
+                &aura.value,
+                Some(AuraValue::Text(name)) if name.eq_ignore_ascii_case(&skill.name)
+            )
+    })
+}
+
+pub fn aims(skill: &Skill, primary: Option<Aim>, me: &Me, room: &Room, now: Instant) -> Vec<Aim> {
+    let min = usize::try_from(skill.min_targets).unwrap_or(0);
+    let most = usize::try_from(skill.max_targets.max(1))
+        .unwrap_or(usize::MAX)
+        .max(min);
     match skill.target {
         SkillTarget::Hostile => {
             let Some(Aim::Monster(primary)) = primary else {
                 return Vec::new();
             };
+            let primary_valid = room
+                .monsters
+                .iter()
+                .any(|m| m.id == primary && m.cell.eq_ignore_ascii_case(&room.cell) && m.alive());
+            if !primary_valid {
+                return Vec::new();
+            }
+            if most == 1 {
+                return vec![Aim::Monster(primary)];
+            }
             let mut others: Vec<_> = room
                 .monsters
                 .iter()
-                .filter(|m| m.id != primary && m.cell.eq_ignore_ascii_case(&room.cell) && m.alive())
+                .filter(|m| {
+                    m.id != primary
+                        && m.cell.eq_ignore_ascii_case(&room.cell)
+                        && m.alive()
+                        && !m.countering(now)
+                })
                 .collect();
             others.sort_by_key(|m| m.hp);
-            iter::once(primary)
+            let aims: Vec<Aim> = iter::once(primary)
                 .chain(others.into_iter().map(|m| m.id))
                 .take(most)
                 .map(Aim::Monster)
-                .collect()
+                .collect();
+            if aims.len() < min { Vec::new() } else { aims }
         }
         SkillTarget::Friendly => {
             let primary = match primary {
                 Some(Aim::Player(eid)) => eid,
                 _ => me.id,
             };
+            let primary_valid = if primary == me.id {
+                me.state != CombatState::Dead
+            } else {
+                room.players.iter().any(|p| {
+                    p.eid == primary
+                        && p.cell
+                            .as_deref()
+                            .is_some_and(|here| here.eq_ignore_ascii_case(&room.cell))
+                        && p.state != CombatState::Dead
+                })
+            };
+            if !primary_valid {
+                return Vec::new();
+            }
+            if most == 1 {
+                return vec![Aim::Player(primary)];
+            }
             let mut others: Vec<_> = room
                 .players
                 .iter()
@@ -534,23 +703,39 @@ pub fn aims(skill: &Skill, primary: Option<Aim>, me: &Me, room: &Room) -> Vec<Ai
                         && p.state != CombatState::Dead
                 })
                 .map(|p| (p.eid, p.hp))
-                .chain(iter::once((me.id, me.hp)))
+                .chain((me.state != CombatState::Dead).then_some((me.id, me.hp)))
                 .filter(|&(eid, _)| eid != primary)
                 .collect();
             others.sort_by_key(|&(_, hp)| hp);
-            iter::once(primary)
+            let aims: Vec<Aim> = iter::once(primary)
                 .chain(others.into_iter().map(|(eid, _)| eid))
                 .take(most)
                 .map(Aim::Player)
-                .collect()
+                .collect();
+            if aims.len() < min { Vec::new() } else { aims }
         }
-        SkillTarget::Myself => vec![Aim::Player(me.id)],
+        SkillTarget::Myself => {
+            if me.state == CombatState::Dead {
+                Vec::new()
+            } else {
+                vec![Aim::Player(me.id)]
+            }
+        }
     }
+}
+
+pub fn slow_down(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    SLOW_DOWN.iter().any(|phrase| text.contains(phrase))
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::aura::AuraChange;
+    use crate::room::{MoveToArea, Room};
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
@@ -563,15 +748,21 @@ mod tests {
             cooldown_ms,
             mana: 0,
             target: SkillTarget::Hostile,
+            min_targets: 1,
             max_targets: 1,
             unlocked: true,
-            old_cooldown_ms: None,
             details: Default::default(),
         }
     }
 
     fn fighter() -> Me {
         Me {
+            id: EntityId(7),
+            hp: 100,
+            max_hp: 100,
+            mp: 100,
+            max_mp: 100,
+            state: CombatState::Idle,
             stats: crate::player::Stats {
                 haste: 0.84,
                 ..Default::default()
@@ -583,94 +774,223 @@ mod tests {
 
     fn landed(act: u8) -> ActionResult {
         ActionResult {
-            act: act.into(),
+            act: i64::from(act),
             caster: "p:7".into(),
             result: 1,
-            targets: Vec::new(),
+            targets: vec![],
         }
     }
 
     fn refused(act: u8) -> ActionResult {
         ActionResult {
-            act: act.into(),
+            act: i64::from(act),
             caster: "p:7".into(),
             result: 0,
-            targets: Vec::new(),
+            targets: vec![],
         }
     }
 
     fn gate_at(combat: &Combat, me: &Me, slot: &str, now: Instant) -> Option<Instant> {
         let skill = me.skills.iter().find(|s| s.slot == slot).unwrap();
         match combat.gate(me, skill, now) {
-            Readiness::Ready => Some(now),
             Readiness::At(at) => Some(at),
             _ => None,
         }
     }
 
     #[test]
-    fn the_action_counter_wraps_after_250() {
-        let mut combat = Combat::default();
-        let now = Instant::now();
-        let acts: Vec<u8> = (0..252).map(|_| combat.cast("a1", now)).collect();
-        assert_eq!(acts[..3], [0, 1, 2]);
-        assert_eq!(acts[250..], [250, 0]);
-    }
-
-    #[test]
-    fn a_cast_that_reuses_an_action_id_waits_for_its_own_result() {
-        let (me, t0) = (fighter(), Instant::now());
-        let mut combat = Combat::default();
-        let first = combat.cast("a1", t0);
-        combat.settle(&landed(first), EntityId(7), &me, t0);
-        assert_eq!(combat.outcome("a1", first), Some(Outcome::Landed));
-        for _ in 0..LAST_ACT {
-            combat.cast("a2", t0);
-        }
-        assert_eq!(combat.cast("a1", t0), first);
-        assert_eq!(combat.outcome("a1", first), None);
-    }
-
-    #[test]
-    fn item_skills_wait_for_the_fill_reply_or_five_seconds() {
-        let me = fighter();
-        let now = Instant::now();
-        let mut combat = Combat::default();
-        let item = skill("i1", 0);
-        combat.lock_item_slot(now);
-        assert_eq!(
-            combat.readiness(&me, &item, now),
-            Readiness::At(now + ms(5000))
-        );
-        assert_eq!(
-            combat.readiness(&me, &item, now + ms(5001)),
-            Readiness::Ready
-        );
-        combat.unlock_item_slot();
-        assert_eq!(combat.readiness(&me, &item, now), Readiness::Ready);
-    }
-
-    #[test]
     fn cooldowns_scale_with_haste_capped_at_half() {
         let (me, t0) = (fighter(), Instant::now());
         let mut combat = Combat::default();
-        combat.cast("a1", t0);
-        combat.settle(&landed(0), EntityId(7), &me, t0);
-        let later = t0 + ms(10);
+        let act = combat.cast("a1", 4000, t0);
+        combat.settle(&landed(act), EntityId(7), &me, t0 + ms(40));
         assert_eq!(
-            gate_at(&combat, &me, "a1", later),
-            Some(t0 + ms(20) + ms(2000))
+            gate_at(&combat, &me, "a1", t0 + ms(40)),
+            Some(t0 + ms(2020))
         );
-        assert_eq!(gate_at(&combat, &me, "a2", later), Some(t0 + ms(750)));
-        assert_eq!(combat.global_cooldown(&me), Some(t0 + ms(750)));
+        assert_eq!(gate_at(&combat, &me, "a2", t0 + ms(40)), Some(t0 + ms(750)));
+        let low = Me {
+            stats: crate::player::Stats {
+                haste: -2.0,
+                ..Default::default()
+            },
+            ..me
+        };
         assert_eq!(
-            combat.cooldown(&me, &me.skills[1]),
-            Some(t0 + ms(20) + ms(2000))
+            gate_at(&combat, &low, "a1", t0 + ms(40)),
+            Some(t0 + ms(8020))
         );
-        assert_eq!(combat.last_use("a1"), Some(t0 + ms(20)));
-        combat.set_last_use("a1", None);
-        assert_eq!(combat.cooldown(&me, &me.skills[1]), None);
-        assert_eq!(gate_at(&combat, &me, "a1", later), Some(t0 + ms(750)));
+    }
+
+    #[test]
+    fn swapped_item_retains_running_cooldown_without_affecting_next_cast() {
+        let mut me = Me {
+            item_slot: Some(mira_protocol::ItemId(1)),
+            skills: vec![skill(ITEM_SLOT, 10_000)],
+            ..fighter()
+        };
+        let t0 = Instant::now();
+        let mut combat = Combat::default();
+        let act = combat.cast(ITEM_SLOT, me.skills[0].cooldown_ms, t0);
+        combat.settle(&landed(act), EntityId(7), &me, t0 + ms(40));
+
+        let shorter: crate::player::SlotSkill =
+            serde_json::from_value(json!({"cd": 3000, "mp": 0, "tgt": "s"})).unwrap();
+        me.fill_item_slot(mira_protocol::ItemId(2), &shorter);
+        assert_eq!(combat.cooldown(&me, &me.skills[0]), Some(t0 + ms(5020)));
+
+        let next = combat.cast(ITEM_SLOT, me.skills[0].cooldown_ms, t0 + ms(5100));
+        combat.settle(&landed(next), EntityId(7), &me, t0 + ms(5140));
+        assert_eq!(combat.cooldown(&me, &me.skills[0]), Some(t0 + ms(6620)));
+    }
+
+    #[test]
+    fn castability_checks_life_item_slot_mana_and_skill_lock_aura() {
+        let t0 = Instant::now();
+        let combat = Combat::default();
+        let mut me = Me {
+            mp: 0,
+            mana_rate: None,
+            skills: vec![
+                Skill {
+                    name: "Strike".into(),
+                    mana: 20,
+                    ..skill("a1", 2000)
+                },
+                skill(ITEM_SLOT, 5000),
+            ],
+            ..fighter()
+        };
+        assert_eq!(combat.readiness(&me, &me.skills[0], t0), Readiness::NoMana);
+        assert_eq!(combat.readiness(&me, &me.skills[1], t0), Readiness::Locked);
+
+        me.mp = 50;
+        assert_eq!(combat.readiness(&me, &me.skills[0], t0), Readiness::Ready);
+
+        let lock: AuraChange = serde_json::from_value(json!({
+            "cmd": "aura+", "cInf": "m:1",
+            "auras": [{"nam": "Skill Locked", "val": "Strike", "dur": 5}]
+        }))
+        .unwrap();
+        me.auras.apply(&lock, t0);
+        assert_eq!(combat.readiness(&me, &me.skills[0], t0), Readiness::Locked);
+        assert_eq!(
+            combat.readiness(&me, &me.skills[0], t0 + ms(6000)),
+            Readiness::Ready
+        );
+
+        me.state = CombatState::Dead;
+        assert_eq!(
+            combat.readiness(&me, &me.skills[0], t0 + ms(6000)),
+            Readiness::Dead
+        );
+    }
+
+    #[test]
+    fn aims_validates_primary_enforces_min_targets_and_skips_countering_secondaries() {
+        let t0 = Instant::now();
+        let area: MoveToArea = serde_json::from_value(json!({
+            "areaId": 1, "areaName": "farm-1",
+            "uoBranch": [{"entID": 7, "strUsername": "player1", "strFrame": "Enter", "strPad": "Spawn"}],
+            "mondef": [{"MonID": 10, "strMonName": "Slime"}],
+            "monmap": [
+                {"MonMapID": 1, "strFrame": "Enter"},
+                {"MonMapID": 2, "strFrame": "Enter"},
+                {"MonMapID": 3, "strFrame": "Enter"}
+            ],
+            "monBranch": [
+                {"MonMapID": 1, "MonID": 10, "intHP": 500, "intHPMax": 500, "intState": 1},
+                {"MonMapID": 2, "MonID": 10, "intHP": 100, "intHPMax": 500, "intState": 1},
+                {"MonMapID": 3, "MonID": 10, "intHP": 300, "intHPMax": 500, "intState": 1}
+            ]
+        }))
+        .unwrap();
+        let (mut room, _) = Room::arriving(area, Some(EntityId(7)), None);
+        room.monsters[1].warn_counter(t0);
+        let me = fighter();
+
+        let single = skill("a1", 2000);
+        assert!(aims(&single, Some(Aim::Monster(MonMapId(99))), &me, &room, t0).is_empty());
+        assert_eq!(
+            aims(&single, Some(Aim::Monster(MonMapId(1))), &me, &room, t0),
+            [Aim::Monster(MonMapId(1))]
+        );
+
+        let multi = Skill {
+            min_targets: 2,
+            max_targets: 3,
+            ..skill("a2", 2000)
+        };
+        assert_eq!(
+            aims(&multi, Some(Aim::Monster(MonMapId(1))), &me, &room, t0),
+            [Aim::Monster(MonMapId(1)), Aim::Monster(MonMapId(3))]
+        );
+
+        let need_three = Skill {
+            min_targets: 3,
+            max_targets: 3,
+            ..skill("a3", 2000)
+        };
+        assert!(aims(&need_three, Some(Aim::Monster(MonMapId(1))), &me, &room, t0).is_empty());
+    }
+
+    #[test]
+    fn auto_attack_yields_to_waiting_skills_and_wakes_on_stun_expiry() {
+        let mut me = fighter();
+        let t0 = Instant::now();
+        let mut combat = Combat::default();
+        combat.engage(MonMapId(1), t0);
+        combat.warned("slow down", t0);
+        combat.warned("slow down", t0);
+        combat.sent(t0);
+        combat.cast("aa", 2000, t0);
+        combat.settle(&landed(0), EntityId(7), &me, t0 + ms(400));
+        assert_eq!(
+            combat.next_deadline(t0 + ms(400), true),
+            Some(t0 + ms(1300))
+        );
+        assert!(!combat.auto_ready(&me, true, t0 + ms(1300)));
+        assert!(!combat.auto_ready(&me, true, t0 + ms(5000)));
+        assert!(combat.auto_ready(&me, false, t0 + ms(1300)));
+
+        assert_eq!(combat.backoff(t0), ms(600));
+        assert_eq!(combat.backoff(t0 + Duration::from_secs(60)), ms(300));
+        assert_eq!(
+            combat.backoff(t0 + Duration::from_secs(120)),
+            Duration::ZERO
+        );
+
+        let stun: AuraChange = serde_json::from_value(json!({
+            "cmd": "aura+", "cInf": "m:1",
+            "auras": [{"nam": "Stun", "cat": "stun", "dur": 2, "isNew": true}]
+        }))
+        .unwrap();
+        me.auras.apply(&stun, t0 + ms(1300));
+        assert!(!combat.auto_ready(&me, false, t0 + ms(1300)));
+        assert_eq!(
+            combat.next_deadline(t0 + ms(1300), true),
+            Some(t0 + ms(3300))
+        );
+    }
+
+    #[test]
+    fn sara_entries_normalize_accepted_and_refused_replies() {
+        let accepted: SaraEntry = serde_json::from_value(json!({
+            "actionResult": {"actID": 9, "cInf": "p:7", "tInf": "m:4"}, "iRes": 1
+        }))
+        .unwrap();
+        let res = accepted.into_result().unwrap();
+        assert_eq!(res.act, 9);
+        assert_eq!(res.result, 1);
+        assert_eq!(res.monster_hit(EntityId(7)), Some(MonMapId(4)));
+
+        let refused_entry: SaraEntry = serde_json::from_value(json!({
+            "actionResult": {"actID": 1, "cInf": "p:7"}, "actID": 9, "iRes": 0
+        }))
+        .unwrap();
+        let res = refused_entry.into_result().unwrap();
+        assert_eq!(res.act, 9);
+        assert_eq!(res.result, 0);
     }
 
     #[test]
@@ -678,58 +998,37 @@ mod tests {
         let (me, t0) = (fighter(), Instant::now());
         let mut combat = Combat::default();
         combat.engage(MonMapId(1), t0);
-        let act = combat.cast("aa", t0);
-        combat.settle(&refused(act), EntityId(7), &me, t0 + ms(40));
-        assert_eq!(combat.outcome("aa", act), Some(Outcome::Refused));
-        assert_eq!(combat.last_use("aa"), None);
-        assert!(combat.auto_ready(&me, t0 + ms(40)));
+        let first = combat.cast("aa", 2000, t0);
+        combat.settle(&landed(first), EntityId(7), &me, t0 + ms(40));
+        let due_after_landed = combat.next_deadline(t0 + ms(40), true);
 
-        let flying = combat.cast("a1", t0 + ms(50));
+        let second = combat.cast("aa", 2000, t0 + ms(1000));
+        combat.settle(&refused(second), EntityId(7), &me, t0 + ms(1040));
+        assert_eq!(combat.outcome("aa", second), Some(Outcome::Refused));
+        assert_eq!(combat.next_deadline(t0 + ms(1040), true), due_after_landed);
+
+        let flying = combat.cast("a1", 4000, t0 + ms(1050));
         assert_eq!(
-            combat.readiness(&me, &me.skills[1], t0 + ms(60)),
+            combat.readiness(&me, &me.skills[1], t0 + ms(1060)),
             Readiness::Casting
         );
         combat.clear_pending();
         assert_eq!(combat.outcome("a1", flying), Some(Outcome::Lost));
         assert_ne!(
-            combat.readiness(&me, &me.skills[1], t0 + ms(60)),
+            combat.readiness(&me, &me.skills[1], t0 + ms(1060)),
             Readiness::Casting
         );
     }
 
     #[test]
-    fn the_auto_attack_repeats_a_cooldown_after_each_result_less_the_round_trip() {
+    fn the_action_counter_wraps_after_250() {
         let (me, t0) = (fighter(), Instant::now());
         let mut combat = Combat::default();
-        combat.engage(MonMapId(1), t0);
-        assert!(combat.auto_ready(&me, t0));
-        combat.cast("aa", t0);
-        assert!(!combat.auto_ready(&me, t0 + ms(5000)));
-        combat.settle(&landed(0), EntityId(7), &me, t0 + ms(40));
-        assert_eq!(combat.next_deadline(t0, true), Some(t0 + ms(1000)));
-        combat.cast("aa", t0 + ms(1000));
-        combat.settle(&landed(1), EntityId(7), &me, t0 + ms(1400));
-        assert_eq!(combat.next_deadline(t0, true), Some(t0 + ms(2300)));
-        combat.disengage();
-        combat.engage(MonMapId(2), t0 + ms(1500));
-        assert_eq!(combat.next_deadline(t0, true), Some(t0 + ms(2300)));
-    }
-
-    #[test]
-    fn slow_down_warnings_widen_the_gap_until_a_quiet_minute() {
-        let (me, t0) = (fighter(), Instant::now());
-        let mut combat = Combat::default();
-        combat.sent(t0);
-        combat.warned("Last action was too soon!", t0);
-        combat.warned("Please slow down", t0);
-        combat.warned("You can't do that here.", t0);
-        assert_eq!(gate_at(&combat, &me, "a2", t0), Some(t0 + ms(700 + 600)));
-        let quiet = t0 + Duration::from_secs(60);
-        combat.sent(quiet);
-        assert_eq!(
-            gate_at(&combat, &me, "a2", quiet),
-            Some(quiet + ms(700 + 300))
-        );
+        for expected in 0..=250 {
+            assert_eq!(combat.cast("a2", 1000, t0), expected);
+            combat.settle(&landed(expected), EntityId(7), &me, t0);
+        }
+        assert_eq!(combat.cast("a2", 1000, t0), 0);
     }
 
     #[test]

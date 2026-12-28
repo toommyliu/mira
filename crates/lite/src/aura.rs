@@ -1,49 +1,80 @@
 use std::time::{Duration, Instant};
 
 use mira_protocol::{EntityId, MonMapId, flex};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+
+const STALE_GRACE: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum AuraValue {
+    Number(f64),
+    Text(String),
+}
+
+impl AuraValue {
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            AuraValue::Number(n) => Some(*n),
+            AuraValue::Text(_) => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            AuraValue::Text(s) => Some(s),
+            AuraValue::Number(_) => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Aura {
     pub name: String,
+    pub category: Option<String>,
     pub icon: String,
     pub description: String,
     pub duration: f64,
     pub stacks: u32,
-    pub value: Option<f64>,
-    pub category: Option<String>,
-    pub persist: bool,
-    pub caster: Option<Actor>,
+    pub value: Option<AuraValue>,
     pub effects: Vec<StatEffect>,
-    #[serde(skip)]
-    pub expires: Option<Instant>,
+    pub persistent: bool,
+    pub caster: Option<Actor>,
     #[serde(skip)]
     pub applied: Instant,
+    #[serde(rename = "remaining_ms", serialize_with = "remaining_ms")]
+    pub expires: Option<Instant>,
 }
 
 impl Aura {
     pub fn is_live(&self, now: Instant) -> bool {
-        self.expires.is_none_or(|end| end > now)
+        self.expires.is_none_or(|expires| expires > now)
+    }
+
+    fn is_stale(&self, now: Instant) -> bool {
+        self.expires
+            .is_some_and(|expires| expires.checked_add(STALE_GRACE).is_some_and(|at| now >= at))
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HudAura {
     pub name: String,
+    pub stacks: u32,
+    pub duration: f64,
     pub icon: String,
     pub description: String,
-    pub stacks: u32,
-    pub persist: bool,
-    pub duration: f64,
-    #[serde(skip)]
+    pub persistent: bool,
+    #[serde(rename = "remaining_ms", serialize_with = "remaining_ms")]
     pub expires: Option<Instant>,
 }
 
-impl HudAura {
-    pub fn is_live(&self, now: Instant) -> bool {
-        self.expires.is_none_or(|end| end > now)
-    }
+fn remaining_ms<S: Serializer>(expires: &Option<Instant>, s: S) -> Result<S::Ok, S::Error> {
+    let now = Instant::now();
+    expires
+        .map(|at| at.saturating_duration_since(now).as_millis() as u64)
+        .serialize(s)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67,58 +98,118 @@ pub enum Actor {
 pub struct Auras {
     pub active: Vec<Aura>,
     pub passive: Vec<Aura>,
-    pub hud: Vec<HudAura>,
 }
 
 impl Auras {
-    pub fn prune_expired(&mut self, now: Instant) {
-        self.active.retain(|aura| aura.is_live(now));
-        self.hud.retain(|hud| hud.is_live(now));
+    pub fn live(&self, now: Instant) -> impl Iterator<Item = &Aura> {
+        self.active.iter().filter(move |aura| aura.is_live(now))
     }
 
-    pub fn apply(&mut self, change: AuraChange, now: Instant) -> Vec<AuraDelta> {
-        self.prune_expired(now);
+    pub fn hud(&self, now: Instant) -> Vec<HudAura> {
+        let mut grouped: Vec<HudAura> = Vec::new();
+        for aura in self.live(now) {
+            if let Some(existing) = grouped.iter_mut().find(|entry| entry.name == aura.name) {
+                existing.stacks = existing.stacks.max(aura.stacks);
+                existing.duration = existing.duration.max(aura.duration);
+                existing.persistent |= aura.persistent;
+                if existing.icon.is_empty() && !aura.icon.is_empty() {
+                    existing.icon.clone_from(&aura.icon);
+                }
+                if existing.description.is_empty() && !aura.description.is_empty() {
+                    existing.description.clone_from(&aura.description);
+                }
+                existing.expires = match (existing.expires, aura.expires) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    _ => None,
+                };
+            } else {
+                grouped.push(HudAura {
+                    name: aura.name.clone(),
+                    stacks: aura.stacks,
+                    duration: aura.duration,
+                    icon: aura.icon.clone(),
+                    description: aura.description.clone(),
+                    persistent: aura.persistent,
+                    expires: aura.expires,
+                });
+            }
+        }
+        grouped
+    }
+
+    pub fn apply(&mut self, change: &AuraChange, now: Instant) -> Vec<AuraDelta> {
+        self.active.retain(|aura| !aura.is_stale(now));
         let caster = change.caster.as_deref().and_then(target);
         let mut deltas = Vec::new();
-        let entries = match (change.auras, change.aura) {
-            (Some(auras), _) => auras,
-            (None, Some(aura)) => vec![aura],
-            (None, None) => Vec::new(),
-        };
-        for data in &entries {
-            self.sync_hud(&change.cmd, data, now);
-        }
         match change.cmd.as_str() {
             "aura+" | "aura++" => {
-                for data in entries {
-                    let is_new = data.is_new;
-                    let aura = data.into_aura(caster, now);
-                    if is_new {
-                        deltas.push(AuraDelta::Added {
-                            name: aura.name.clone(),
-                            stacks: aura.stacks,
-                        });
-                        self.active.push(aura);
+                for data in change.entries() {
+                    if data.name.is_empty() {
                         continue;
                     }
+                    let incoming = data.to_aura(caster, now);
+                    if data.is_new {
+                        deltas.push(AuraDelta::Added {
+                            name: incoming.name.clone(),
+                            stacks: incoming.stacks,
+                        });
+                        self.active.push(incoming);
+                        continue;
+                    }
+                    let explicit_persistent = data.persist || data.kind.as_deref() == Some("p");
+                    let mut updated = false;
                     for held in self
                         .active
                         .iter_mut()
-                        .filter(|held| held.name == aura.name && held.caster == aura.caster)
+                        .filter(|held| held.name == incoming.name && held.caster == incoming.caster)
                     {
-                        held.duration = aura.duration;
-                        held.stacks = aura.stacks;
-                        held.value = aura.value;
-                        held.expires = aura.expires;
+                        if let Some(dur) = data.duration {
+                            held.duration = dur;
+                            held.expires = incoming.expires;
+                            if dur <= 0.0 {
+                                held.persistent = true;
+                            }
+                        }
+                        if data.stacks.is_some() {
+                            held.stacks = incoming.stacks;
+                        }
+                        if data.value.is_some() {
+                            held.value = incoming.value.clone();
+                        }
+                        if data.category.is_some() {
+                            held.category = incoming.category.clone();
+                        }
+                        if !incoming.icon.is_empty() {
+                            held.icon.clone_from(&incoming.icon);
+                        }
+                        if !incoming.description.is_empty() {
+                            held.description.clone_from(&incoming.description);
+                        }
+                        if !incoming.effects.is_empty() {
+                            held.effects.clone_from(&incoming.effects);
+                        }
+                        held.persistent |= explicit_persistent;
+                        updated = true;
+                    }
+                    if !updated {
+                        deltas.push(AuraDelta::Added {
+                            name: incoming.name.clone(),
+                            stacks: incoming.stacks,
+                        });
+                        self.active.push(incoming);
                     }
                 }
             }
             "aura+p" => {
-                self.passive
-                    .extend(entries.into_iter().map(|data| data.into_aura(caster, now)));
+                self.passive.extend(
+                    change
+                        .entries()
+                        .filter(|data| !data.name.is_empty())
+                        .map(|data| data.to_aura(caster, now)),
+                );
             }
             "aura=" => {
-                for data in entries {
+                for data in change.entries() {
                     if let Some(stacks) = data.stacks {
                         for held in self.active.iter_mut().filter(|a| a.name == data.name) {
                             held.stacks = stacks.max(1);
@@ -127,7 +218,7 @@ impl Auras {
                 }
             }
             "aura-" | "aura--" => {
-                for data in entries {
+                for data in change.entries() {
                     if let Some(stacks) = data.stacks.filter(|&stacks| stacks > 0) {
                         for held in self.active.iter_mut().filter(|a| a.name == data.name) {
                             held.stacks = stacks;
@@ -140,89 +231,29 @@ impl Auras {
                     }
                     remove_first(&mut self.passive, &data.name);
                     if remove_first(&mut self.active, &data.name) {
-                        deltas.push(AuraDelta::Removed { name: data.name });
+                        deltas.push(AuraDelta::Removed {
+                            name: data.name.clone(),
+                        });
                     }
                 }
             }
             _ => {}
         }
+        self.active.retain(|aura| !aura.is_stale(now));
         deltas
-    }
-
-    fn sync_hud(&mut self, cmd: &str, data: &AuraData, now: Instant) {
-        if data.name.is_empty() {
-            return;
-        }
-        let at = self.hud.iter().position(|hud| hud.name == data.name);
-        match (cmd, at) {
-            ("aura=", Some(at)) => {
-                if let Some(stacks) = data.stacks {
-                    self.hud[at].stacks = stacks.max(1);
-                }
-            }
-            ("aura-" | "aura--", Some(at)) => match data.stacks.filter(|stacks| *stacks > 0) {
-                Some(stacks) => {
-                    let hud = &mut self.hud[at];
-                    hud.stacks = stacks;
-                    if let (Some(duration), Some(_)) = (data.duration, hud.expires) {
-                        hud.expires = expiry(duration, now);
-                        hud.duration = hud.duration.max(duration);
-                    }
-                }
-                None => {
-                    self.hud.remove(at);
-                }
-            },
-            ("aura+" | "aura++", at) => {
-                let at = at.unwrap_or_else(|| {
-                    self.hud.push(HudAura {
-                        name: data.name.clone(),
-                        icon: String::new(),
-                        description: String::new(),
-                        stacks: 1,
-                        persist: false,
-                        duration: 0.0,
-                        expires: None,
-                    });
-                    self.hud.len() - 1
-                });
-                let hud = &mut self.hud[at];
-                hud.stacks = data.stacks.unwrap_or(1);
-                if !data.icon.is_empty() {
-                    hud.icon = data.icon.clone();
-                }
-                if !data.description.is_empty() {
-                    hud.description = data.description.clone();
-                }
-                hud.persist = data.persist;
-                let duration = data.duration.unwrap_or(0.0);
-                let timed = data.timing.as_ref().and_then(Value::as_str) == Some("s");
-                if timed && duration > 0.0 {
-                    if data.is_new || hud.duration <= duration {
-                        hud.duration = duration;
-                    }
-                    hud.expires = expiry(duration, now);
-                } else {
-                    hud.duration = 0.0;
-                    hud.expires = None;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub fn clear_passives(&mut self) {
-        self.passive.clear();
     }
 
     pub fn clear(&mut self) {
         self.active.clear();
-        self.hud.clear();
+        self.passive.clear();
     }
 
     pub fn clear_unless_persistent(&mut self) {
-        self.active.retain(|aura| aura.persist);
-        self.hud.retain(|hud| hud.persist);
+        self.active.retain(|aura| aura.persistent);
+    }
+
+    pub fn clear_passives(&mut self) {
+        self.passive.clear();
     }
 }
 
@@ -245,104 +276,141 @@ pub enum AuraDelta {
 }
 
 pub fn target(info: &str) -> Option<Actor> {
-    let (kind, id) = info.split_once(':')?;
-    let id = id.parse().ok()?;
-    match kind {
+    let (kind, id) = info.trim().split_once(':')?;
+    let id = id.trim().parse().ok()?;
+    match kind.trim() {
         "m" => Some(Actor::Monster(MonMapId(id))),
         "p" => Some(Actor::Player(EntityId(id))),
         _ => None,
     }
 }
 
-#[derive(Deserialize)]
-pub struct AuraChange {
-    #[serde(default)]
-    cmd: String,
-    #[serde(rename = "cInf", default)]
-    caster: Option<String>,
-    #[serde(rename = "tInf", default)]
-    pub target: Option<String>,
-    #[serde(default)]
-    auras: Option<Vec<AuraData>>,
-    #[serde(default)]
-    aura: Option<AuraData>,
+pub fn targets(info: &str) -> impl Iterator<Item = Actor> + '_ {
+    info.split(',').filter_map(target)
 }
 
 #[derive(Deserialize)]
-struct AuraData {
-    #[serde(rename = "nam", default)]
-    name: String,
+pub struct AuraChange {
+    pub cmd: String,
+    #[serde(rename = "tInf", default)]
+    pub target: Option<String>,
+    #[serde(rename = "cInf", default)]
+    pub caster: Option<String>,
     #[serde(default)]
-    icon: String,
-    #[serde(rename = "desc", default)]
-    description: String,
-    #[serde(rename = "dur", default, deserialize_with = "flex::opt_float")]
-    duration: Option<f64>,
-    #[serde(rename = "t", default)]
-    timing: Option<Value>,
-    #[serde(rename = "stk", default, deserialize_with = "flex::opt_int")]
-    stacks: Option<u32>,
-    #[serde(rename = "val", default)]
-    value: Option<Value>,
-    #[serde(rename = "cat", default)]
-    category: Option<String>,
-    #[serde(rename = "isNew", default, deserialize_with = "flex::bool")]
-    is_new: bool,
-    #[serde(default, deserialize_with = "flex::bool")]
-    persist: bool,
-    #[serde(rename = "e", default)]
-    effects: Vec<StatEffect>,
+    pub auras: Option<Vec<AuraData>>,
+    #[serde(default)]
+    pub aura: Option<AuraData>,
 }
 
 impl AuraChange {
-    pub fn removes(&self) -> bool {
-        self.cmd.starts_with("aura-")
+    pub fn entries(&self) -> impl Iterator<Item = &AuraData> {
+        self.auras
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .chain(self.auras.is_none().then_some(self.aura.as_ref()).flatten())
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        let added = self.auras.iter().flatten().map(|a| a.name.as_str());
-        added.chain(self.aura.iter().map(|a| a.name.as_str()))
+        self.entries().map(|a| a.name.as_str())
+    }
+
+    pub fn removes(&self) -> bool {
+        matches!(self.cmd.as_str(), "aura-" | "aura--")
+    }
+
+    pub fn is_final_removal(&self, name: &str) -> bool {
+        self.removes()
+            && self
+                .entries()
+                .any(|a| a.name.eq_ignore_ascii_case(name) && a.stacks.unwrap_or(0) == 0)
+    }
+
+    pub fn target_actors(&self) -> impl Iterator<Item = Actor> + '_ {
+        self.target.as_deref().into_iter().flat_map(targets)
     }
 }
 
+#[derive(Deserialize)]
+pub struct AuraData {
+    #[serde(rename = "nam", default)]
+    pub name: String,
+    #[serde(rename = "cat", default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(rename = "desc", default)]
+    pub description: String,
+    #[serde(rename = "dur", default, deserialize_with = "flex::opt_float")]
+    pub duration: Option<f64>,
+    #[serde(rename = "stk", default, deserialize_with = "flex::opt_int")]
+    pub stacks: Option<u32>,
+    #[serde(rename = "val", default, deserialize_with = "aura_value")]
+    pub value: Option<AuraValue>,
+    #[serde(rename = "e", default)]
+    pub effects: Vec<StatEffect>,
+    #[serde(rename = "isNew", default, deserialize_with = "flex::bool")]
+    pub is_new: bool,
+    #[serde(rename = "t", default)]
+    pub kind: Option<String>,
+    #[serde(rename = "persist", default, deserialize_with = "flex::bool")]
+    pub persist: bool,
+}
+
 impl AuraData {
-    fn into_aura(self, caster: Option<Actor>, now: Instant) -> Aura {
+    fn to_aura(&self, caster: Option<Actor>, now: Instant) -> Aura {
         let duration = self.duration.unwrap_or(0.0);
+        let persistent = self.persist || self.kind.as_deref() == Some("p") || duration <= 0.0;
         Aura {
-            expires: expiry(duration, now),
-            applied: now,
-            name: self.name,
-            icon: self.icon,
-            description: self.description,
+            name: self.name.clone(),
+            category: self.category.clone(),
+            icon: self.icon.clone(),
+            description: self.description.clone(),
             duration,
-            stacks: self.stacks.unwrap_or(1),
-            value: self.value.and_then(|v| flex::float(v).ok()),
-            category: self.category,
-            persist: self.persist,
+            stacks: self.stacks.unwrap_or(1).max(1),
+            value: self.value.clone(),
+            effects: self.effects.clone(),
+            persistent,
             caster,
-            effects: self.effects,
+            applied: now,
+            expires: expiry(duration, now),
         }
     }
+}
+
+fn aura_value<'de, D: Deserializer<'de>>(d: D) -> Result<Option<AuraValue>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Null => None,
+        Value::Number(n) => n.as_f64().filter(|v| v.is_finite()).map(AuraValue::Number),
+        Value::String(s) => match s.trim().parse::<f64>() {
+            Ok(n) if n.is_finite() => Some(AuraValue::Number(n)),
+            _ if !s.is_empty() => Some(AuraValue::Text(s)),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn change(json: serde_json::Value) -> AuraChange {
+        serde_json::from_value(json).unwrap()
+    }
+
     #[test]
-    fn a_refresh_moves_the_expiry() {
-        let change =
-            |json: serde_json::Value| -> AuraChange { serde_json::from_value(json).unwrap() };
+    fn refresh_moves_expiry_and_preserves_metadata() {
         let t0 = Instant::now();
         let mut auras = Auras::default();
         auras.apply(
-            change(serde_json::json!({"cmd": "aura+", "cInf": "m:1",
+            &change(serde_json::json!({"cmd": "aura+", "cInf": "m:1",
                 "auras": [{"nam": "Burn", "dur": 6, "icon": "burn", "desc": "Burn description", "isNew": true}]})),
             t0,
         );
         assert_eq!(auras.active[0].expires, Some(t0 + Duration::from_secs(6)));
         auras.apply(
-            change(serde_json::json!({"cmd": "aura+", "cInf": "m:1",
+            &change(serde_json::json!({"cmd": "aura+", "cInf": "m:1",
                 "auras": [{"nam": "Burn", "dur": 10}]})),
             t0 + Duration::from_secs(1),
         );
@@ -351,7 +419,7 @@ mod tests {
         assert_eq!(auras.active[0].icon, "burn");
         assert_eq!(auras.active[0].description, "Burn description");
         auras.apply(
-            change(serde_json::json!({"cmd": "aura+", "cInf": "m:1",
+            &change(serde_json::json!({"cmd": "aura+", "cInf": "m:1",
                 "auras": [{"nam": "Burn", "dur": 1e300}]})),
             t0,
         );
@@ -359,45 +427,46 @@ mod tests {
     }
 
     #[test]
-    fn partial_removal_keeps_both_active_and_hud_in_sync() {
-        let change =
-            |json: serde_json::Value| -> AuraChange { serde_json::from_value(json).unwrap() };
-        let stacks = |auras: &Auras| -> Vec<(String, u32)> {
-            auras
-                .hud
-                .iter()
-                .map(|hud| (hud.name.clone(), hud.stacks))
-                .collect()
-        };
+    fn partial_removal_and_hud_projection_stay_consistent() {
         let t0 = Instant::now();
         let mut auras = Auras::default();
         auras.apply(
-            change(serde_json::json!({"cmd": "aura+", "cInf": "p:1",
+            &change(serde_json::json!({"cmd": "aura+", "cInf": "p:1",
                 "auras": [{"nam": "Feeding", "dur": 10, "t": "s", "stk": 5, "isNew": true},
                           {"nam": "Doom", "dur": 0, "isNew": true}]})),
             t0,
         );
         auras.apply(
-            change(serde_json::json!({"cmd": "aura=", "auras": [{"nam": "Doom", "stk": 9}]})),
+            &change(serde_json::json!({"cmd": "aura=", "auras": [{"nam": "Doom", "stk": 9}]})),
             t0,
         );
-        assert_eq!(stacks(&auras), [("Feeding".into(), 5), ("Doom".into(), 9)]);
-        assert_eq!(auras.active[1].stacks, 9);
+        let stacks = |auras: &Auras, at: Instant| -> Vec<(String, u32)> {
+            auras
+                .hud(at)
+                .into_iter()
+                .map(|hud| (hud.name, hud.stacks))
+                .collect()
+        };
+        assert_eq!(
+            stacks(&auras, t0),
+            [("Feeding".into(), 5), ("Doom".into(), 9)]
+        );
 
         let deltas = auras.apply(
-            change(
+            &change(
                 serde_json::json!({"cmd": "aura-", "aura": {"nam": "Feeding", "stk": 3, "dur": 4}}),
             ),
             t0 + Duration::from_secs(1),
         );
         assert!(deltas.is_empty());
-        assert_eq!(stacks(&auras), [("Feeding".into(), 3), ("Doom".into(), 9)]);
-        assert_eq!(auras.active[0].stacks, 3);
+        assert_eq!(
+            stacks(&auras, t0 + Duration::from_secs(1)),
+            [("Feeding".into(), 3), ("Doom".into(), 9)]
+        );
         assert_eq!(auras.active[0].expires, Some(t0 + Duration::from_secs(5)));
-        assert_eq!(auras.hud[0].expires, Some(t0 + Duration::from_secs(5)));
 
         let deltas = auras.apply(
-            change(serde_json::json!({"cmd": "aura-", "aura": {"nam": "Feeding"}})),
+            &change(serde_json::json!({"cmd": "aura-", "aura": {"nam": "Feeding"}})),
             t0 + Duration::from_secs(2),
         );
         assert_eq!(
@@ -406,25 +475,75 @@ mod tests {
                 name: "Feeding".into()
             }]
         );
-        assert_eq!(stacks(&auras), [("Doom".into(), 9)]);
+        assert_eq!(
+            stacks(&auras, t0 + Duration::from_secs(2)),
+            [("Doom".into(), 9)]
+        );
     }
 
     #[test]
-    fn expired_auras_prune_cleanly() {
-        let change =
-            |json: serde_json::Value| -> AuraChange { serde_json::from_value(json).unwrap() };
+    fn late_refresh_and_multi_target_packets_work_from_single_store() {
         let t0 = Instant::now();
         let mut auras = Auras::default();
         auras.apply(
-            change(serde_json::json!({"cmd": "aura+", "cInf": "p:1",
-                "auras": [{"nam": "Short", "dur": 2, "t": "s", "isNew": true},
-                          {"nam": "Permanent", "dur": 0, "isNew": true}]})),
+            &change(serde_json::json!({"cmd": "aura+", "cInf": "m:1",
+                "auras": [{"nam": "Stun", "cat": "stun", "dur": 2, "isNew": true}]})),
             t0,
         );
-        auras.prune_expired(t0 + Duration::from_secs(3));
-        assert_eq!(auras.active.len(), 1);
-        assert_eq!(auras.active[0].name, "Permanent");
-        assert_eq!(auras.hud.len(), 1);
-        assert_eq!(auras.hud[0].name, "Permanent");
+        assert!(auras.hud(t0 + Duration::from_secs(3)).is_empty());
+
+        auras.apply(
+            &change(serde_json::json!({"cmd": "aura+", "cInf": "m:1",
+                "auras": [{"nam": "Stun", "dur": 4}]})),
+            t0 + Duration::from_secs(3),
+        );
+        assert_eq!(auras.hud(t0 + Duration::from_secs(3)).len(), 1);
+        assert_eq!(auras.active[0].category.as_deref(), Some("stun"));
+        assert_eq!(auras.active[0].expires, Some(t0 + Duration::from_secs(7)));
+        assert!(!auras.active[0].persistent);
+
+        auras.apply(
+            &change(serde_json::json!({"cmd": "aura+", "cInf": "m:1",
+                "auras": [{"nam": "Stun", "stk": 2}]})),
+            t0 + Duration::from_secs(4),
+        );
+        assert!(!auras.active[0].persistent);
+        auras.clear_unless_persistent();
+        assert!(auras.active.is_empty());
+
+        auras.apply(
+            &change(serde_json::json!({"cmd": "aura+", "cInf": "m:1",
+                "auras": [{"nam": "Stun", "cat": "stun", "dur": 2, "isNew": true}]})),
+            t0,
+        );
+        let deltas = auras.apply(
+            &change(serde_json::json!({"cmd": "aura+", "cInf": "m:1",
+                "auras": [{"nam": "Stun", "dur": 5}]})),
+            t0 + Duration::from_secs(20),
+        );
+        assert_eq!(
+            deltas,
+            [AuraDelta::Added {
+                name: "Stun".into(),
+                stacks: 1,
+            }]
+        );
+        assert_eq!(auras.active[0].applied, t0 + Duration::from_secs(20));
+
+        let multi = change(serde_json::json!({
+            "cmd": "aura+", "tInf": "p:1,p:2", "cInf": "m:3",
+            "auras": [{"nam": "Skill Locked", "val": "Strike", "dur": 5}]
+        }));
+        let actors: Vec<_> = multi.target_actors().collect();
+        assert_eq!(
+            actors,
+            [Actor::Player(EntityId(1)), Actor::Player(EntityId(2))]
+        );
+        let mut locked = Auras::default();
+        locked.apply(&multi, t0);
+        assert_eq!(
+            locked.active[0].value,
+            Some(AuraValue::Text("Strike".into()))
+        );
     }
 }

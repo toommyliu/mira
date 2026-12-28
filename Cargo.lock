@@ -3602,6 +3602,7 @@ dependencies = [
  "mira-protocol",
  "serde",
  "serde_json",
+ "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=e968671d2461b551f94605ba3a167ac87524efe8)",
 ]
 
 [[package]]

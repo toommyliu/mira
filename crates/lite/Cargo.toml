@@ -13,6 +13,7 @@ flate2 = "1"
 mira-protocol.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+swf.workspace = true
 
 [lints]
 workspace = true

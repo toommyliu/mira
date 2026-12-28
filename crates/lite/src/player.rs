@@ -85,6 +85,9 @@ impl Me {
         self.coins = data.coins;
         self.member = data.member_days >= 0;
         self.member_days = data.member_days;
+        if !data.class_name.is_empty() {
+            self.class_name.clone_from(&data.class_name);
+        }
         self.class_points = data.class_points;
         self.char_id = data.char_id;
         self.aq = data.aq;
@@ -107,10 +110,14 @@ impl Me {
     }
 
     pub fn level_up(&mut self, level: &LevelUp, origin: Origin) -> Option<u32> {
-        self.exp = level.exp;
-        self.exp_to_level = level.exp_to_level;
         match origin {
             Origin::Server => {
+                if let Some(exp) = level.exp {
+                    self.exp = exp;
+                }
+                if let Some(exp_to_level) = level.exp_to_level {
+                    self.exp_to_level = exp_to_level;
+                }
                 self.level = level.level;
                 self.injected_level = None;
                 Some(self.level)
@@ -122,53 +129,44 @@ impl Me {
         }
     }
 
-    pub fn receive(&mut self, amount: u64, coins: bool) {
-        let purse = if coins {
-            &mut self.coins
-        } else {
-            &mut self.gold
-        };
-        *purse = purse.saturating_add(amount);
-    }
-
-    pub fn spend(&mut self, amount: u64, coins: bool) {
-        let purse = if coins {
-            &mut self.coins
-        } else {
-            &mut self.gold
-        };
-        *purse = purse.saturating_sub(amount);
-    }
-
     pub fn apply_stats(&mut self, update: StatUpdate) {
-        let sta = update.sta;
-        let stats = &mut self.stats;
-        for (to, from) in [
-            (&mut stats.strength, sta.strength),
-            (&mut stats.endurance, sta.endurance),
-            (&mut stats.dexterity, sta.dexterity),
-            (&mut stats.intellect, sta.intellect),
-            (&mut stats.wisdom, sta.wisdom),
-            (&mut stats.luck, sta.luck),
-            (&mut stats.hit, sta.hit),
-            (&mut stats.evasion, sta.evasion),
-            (&mut stats.crit, sta.crit),
-            (&mut stats.haste, sta.haste),
-            (&mut stats.attack_power, sta.attack_power),
-            (&mut stats.spell_power, sta.spell_power),
-            (&mut stats.critical_multiplier, sta.critical_multiplier),
-        ] {
-            *to = from.unwrap_or(*to);
+        if let Some(s) = update.sta {
+            self.stats.strength = s.strength.unwrap_or(self.stats.strength);
+            self.stats.endurance = s.endurance.unwrap_or(self.stats.endurance);
+            self.stats.dexterity = s.dexterity.unwrap_or(self.stats.dexterity);
+            self.stats.intellect = s.intellect.unwrap_or(self.stats.intellect);
+            self.stats.wisdom = s.wisdom.unwrap_or(self.stats.wisdom);
+            self.stats.luck = s.luck.unwrap_or(self.stats.luck);
+            self.stats.hit = s.hit.unwrap_or(self.stats.hit);
+            self.stats.evasion = s.evasion.unwrap_or(self.stats.evasion);
+            self.stats.crit = s.crit.unwrap_or(self.stats.crit);
+            self.stats.haste = s.haste.unwrap_or(self.stats.haste);
+            self.stats.attack_power = s.attack_power.unwrap_or(self.stats.attack_power);
+            self.stats.spell_power = s.spell_power.unwrap_or(self.stats.spell_power);
+            self.stats.critical_multiplier = s
+                .critical_multiplier
+                .unwrap_or(self.stats.critical_multiplier);
+            self.mana_rate = s.mana_rate.or(self.mana_rate);
         }
-        self.mana_rate = sta.mana_rate.or(self.mana_rate);
+        self.max_hp = update.max_hp.unwrap_or(self.max_hp);
+        self.max_mp = update.max_mp.unwrap_or(self.max_mp);
     }
 
-    pub fn learn_skills(&mut self, list: SkillList) -> bool {
-        let slot = self.skills.iter().find(|s| s.slot == ITEM_SLOT).cloned();
-        self.skills = list.actions.active;
-        let Some(slot) = slot else {
+    pub fn learn_skills(&mut self, list: SkillList) -> Option<ItemId> {
+        let mut skills = list.actions.active;
+        for skill in &mut skills {
+            if skill.slot == ITEM_SLOT {
+                skill.unlocked = self.item_slot.is_some();
+            }
+        }
+        self.skills = skills;
+        self.item_slot
+    }
+
+    pub fn load_item_slot(&mut self, slot: Skill) -> bool {
+        if slot.slot != ITEM_SLOT {
             return false;
-        };
+        }
         match self.skills.iter_mut().find(|s| s.slot == ITEM_SLOT) {
             Some(incoming) => *incoming = slot,
             None => self.skills.push(slot),
@@ -176,7 +174,7 @@ impl Me {
         true
     }
 
-    pub fn fill_item_slot(&mut self, item: ItemId, update: &SlotSkill, cooling: bool) {
+    pub fn fill_item_slot(&mut self, item: ItemId, update: &SlotSkill) {
         self.item_slot = Some(item);
         let skill = match self.skills.iter_mut().find(|s| s.slot == ITEM_SLOT) {
             Some(skill) => skill,
@@ -187,21 +185,24 @@ impl Me {
                     cooldown_ms: 0,
                     mana: 0,
                     target: SkillTarget::Myself,
+                    min_targets: 1,
                     max_targets: 1,
                     unlocked: true,
-                    old_cooldown_ms: None,
                     details: SkillDetails::default(),
                 });
                 self.skills.last_mut().unwrap()
             }
         };
-        if cooling && skill.old_cooldown_ms.is_none() {
-            skill.old_cooldown_ms = Some(skill.cooldown_ms);
-        }
+        skill.unlocked = true;
         skill.cooldown_ms = update.cd.unwrap_or(skill.cooldown_ms);
         skill.mana = update.mp.unwrap_or(skill.mana);
         skill.target = update.tgt.unwrap_or(skill.target);
-        skill.max_targets = update.max_targets.unwrap_or(1).max(1);
+        skill.min_targets = update.min_targets.unwrap_or(1);
+        skill.max_targets = update
+            .max_targets
+            .unwrap_or(1)
+            .max(1)
+            .max(skill.min_targets);
     }
 
     pub fn change_class(&mut self, class: &ClassChange) {
@@ -235,15 +236,12 @@ impl BoostKind {
     ];
 
     fn from_cmd(cmd: &str) -> Option<BoostKind> {
-        BoostKind::ALL.into_iter().find(|kind| kind.cmd() == cmd)
-    }
-
-    pub fn cmd(self) -> &'static str {
-        match self {
-            BoostKind::Xp => "xpboost",
-            BoostKind::Gold => "gboost",
-            BoostKind::Rep => "repboost",
-            BoostKind::ClassPoints => "cpboost",
+        match cmd {
+            "xpboost" => Some(BoostKind::Xp),
+            "gboost" => Some(BoostKind::Gold),
+            "repboost" => Some(BoostKind::Rep),
+            "cpboost" => Some(BoostKind::ClassPoints),
+            _ => None,
         }
     }
 }
@@ -265,7 +263,9 @@ impl Boosts {
     }
 
     fn set(&mut self, kind: BoostKind, secs: u64, now: Instant) {
-        self.ends[kind as usize] = (secs > 0).then(|| now + Duration::from_secs(secs));
+        self.ends[kind as usize] = (secs > 0)
+            .then(|| now.checked_add(Duration::from_secs(secs)))
+            .flatten();
     }
 
     pub fn apply(&mut self, cmd: &str, update: &BoostUpdate, now: Instant) {
@@ -312,9 +312,15 @@ pub struct Skill {
     #[serde(rename(deserialize = "tgt"))]
     pub target: SkillTarget,
     #[serde(
+        rename(deserialize = "tgtMin"),
+        default = "one",
+        deserialize_with = "flex::int"
+    )]
+    pub min_targets: u32,
+    #[serde(
         rename(deserialize = "tgtMax"),
         default = "one",
-        deserialize_with = "max_targets"
+        deserialize_with = "positive_count"
     )]
     pub max_targets: u32,
     #[serde(
@@ -323,8 +329,6 @@ pub struct Skill {
         deserialize_with = "flex::bool"
     )]
     pub unlocked: bool,
-    #[serde(skip)]
-    pub old_cooldown_ms: Option<u32>,
     #[serde(flatten)]
     pub details: SkillDetails,
 }
@@ -343,16 +347,10 @@ pub struct SkillDetails {
     pub description: String,
     #[serde(default, deserialize_with = "flex::int")]
     pub range: u32,
+    #[serde(default)]
+    pub anim: String,
     #[serde(rename(deserialize = "typ"), default)]
     pub kind: String,
-    #[serde(rename(deserialize = "anim"), default)]
-    pub animation: String,
-    #[serde(
-        rename(deserialize = "tgtMin"),
-        default,
-        deserialize_with = "flex::int"
-    )]
-    pub min_targets: u32,
     #[serde(
         rename(deserialize = "skillLock"),
         default,
@@ -361,30 +359,42 @@ pub struct SkillDetails {
     pub skill_lock: bool,
     #[serde(rename(deserialize = "lock"), default, deserialize_with = "flex::bool")]
     pub locked: bool,
-}
-
-#[derive(Deserialize)]
-pub struct SlotSkill {
-    #[serde(default, deserialize_with = "flex::opt_int")]
-    pub cd: Option<u32>,
-    #[serde(default, deserialize_with = "flex::opt_int")]
-    pub mp: Option<i32>,
-    #[serde(default)]
-    pub tgt: Option<SkillTarget>,
-    #[serde(rename = "tgtMax", default, deserialize_with = "flex::opt_int")]
-    pub max_targets: Option<u32>,
+    #[serde(rename(deserialize = "sp"), default, deserialize_with = "flex::int")]
+    pub spirit_power: u32,
+    #[serde(rename(deserialize = "strl"), default)]
+    pub strl: String,
+    #[serde(rename(deserialize = "fx"), default)]
+    pub fx: String,
+    #[serde(rename(deserialize = "auto"), default, deserialize_with = "flex::bool")]
+    pub auto: bool,
+    #[serde(
+        rename(deserialize = "forceResult"),
+        default,
+        deserialize_with = "flex::bool"
+    )]
+    pub force_result: bool,
+    #[serde(rename(deserialize = "hide"), default, deserialize_with = "flex::bool")]
+    pub hide: bool,
+    #[serde(default, deserialize_with = "flex::int")]
+    pub dps: i64,
+    #[serde(default, deserialize_with = "flex::int")]
+    pub aura_id: i64,
 }
 
 fn one() -> u32 {
     1
 }
 
-fn max_targets<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+fn positive_count<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     Ok(flex::opt_int::<_, u32>(d)?.map_or(1, |count| count.max(1)))
 }
 
 fn yes() -> bool {
     true
+}
+
+fn not_member() -> i64 {
+    -1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -415,8 +425,14 @@ pub struct UserData {
     exp: u64,
     #[serde(rename = "intExpToLevel", default, deserialize_with = "flex::int")]
     exp_to_level: u64,
-    #[serde(rename = "iUpgDays", default, deserialize_with = "flex::int")]
+    #[serde(
+        rename = "iUpgDays",
+        default = "not_member",
+        deserialize_with = "flex::int"
+    )]
     member_days: i64,
+    #[serde(rename = "strClassName", default)]
+    class_name: String,
     #[serde(rename = "iCP", default, deserialize_with = "flex::int")]
     class_points: u32,
     #[serde(rename = "CharID", default, deserialize_with = "flex::int")]
@@ -466,12 +482,15 @@ pub struct Stats {
 
 #[derive(Deserialize)]
 pub struct StatUpdate {
-    #[serde(default)]
-    sta: StatValues,
+    pub sta: Option<StatValues>,
+    #[serde(rename = "intHPMax", default, deserialize_with = "flex::opt_int")]
+    pub max_hp: Option<u32>,
+    #[serde(rename = "intMPMax", default, deserialize_with = "flex::opt_int")]
+    pub max_mp: Option<u32>,
 }
 
-#[derive(Deserialize, Default)]
-struct StatValues {
+#[derive(Deserialize)]
+pub struct StatValues {
     #[serde(rename = "$STR", default, deserialize_with = "flex::opt_float")]
     strength: Option<f64>,
     #[serde(rename = "$END", default, deserialize_with = "flex::opt_float")]
@@ -504,13 +523,46 @@ struct StatValues {
 
 #[derive(Deserialize)]
 pub struct SkillList {
-    actions: Actions,
+    pub actions: Actions,
 }
 
 #[derive(Deserialize)]
-struct Actions {
+pub struct Actions {
     #[serde(default)]
-    active: Vec<Skill>,
+    pub active: Vec<Skill>,
+}
+
+#[derive(Deserialize)]
+pub struct SlotFilled {
+    #[serde(rename = "sES", default)]
+    pub slot: String,
+    #[serde(rename = "ItemID", default)]
+    pub item: Option<ItemId>,
+    #[serde(flatten)]
+    pub skill: SlotSkill,
+}
+
+#[derive(Deserialize)]
+pub struct SlotSkill {
+    #[serde(default, deserialize_with = "flex::opt_int")]
+    cd: Option<u32>,
+    #[serde(default, deserialize_with = "flex::opt_int")]
+    mp: Option<i32>,
+    #[serde(default)]
+    tgt: Option<SkillTarget>,
+    #[serde(rename = "tgtMin", default, deserialize_with = "flex::opt_int")]
+    min_targets: Option<u32>,
+    #[serde(rename = "tgtMax", default, deserialize_with = "flex::opt_int")]
+    max_targets: Option<u32>,
+}
+
+#[derive(Deserialize)]
+pub struct ClassChange {
+    pub uid: EntityId,
+    #[serde(rename = "sClassName")]
+    pub class_name: String,
+    #[serde(rename = "iCP", default, deserialize_with = "flex::int")]
+    pub class_points: u32,
 }
 
 #[derive(Deserialize)]
@@ -519,45 +571,34 @@ pub struct Reward {
     pub gold: u64,
     #[serde(rename = "intExp", default, deserialize_with = "flex::int")]
     pub exp: u64,
-    #[serde(rename = "typ", default)]
-    pub source: String,
-    #[serde(default)]
-    pub id: Option<MonMapId>,
+    #[serde(rename = "iCP", default, deserialize_with = "flex::opt_int")]
+    pub class_points: Option<u32>,
     #[serde(rename = "FactionID", default)]
     pub faction: Option<FactionId>,
     #[serde(rename = "iRep", default, deserialize_with = "flex::int")]
     pub rep: i64,
-    #[serde(rename = "iCP", default, deserialize_with = "flex::opt_int")]
-    class_points: Option<u32>,
-}
-
-#[derive(Deserialize)]
-pub struct ClassChange {
-    pub uid: EntityId,
-    #[serde(rename = "sClassName", default)]
-    pub class_name: String,
-    #[serde(rename = "iCP", deserialize_with = "flex::int")]
-    pub class_points: u32,
+    #[serde(default)]
+    pub id: Option<MonMapId>,
 }
 
 #[derive(Deserialize)]
 pub struct LevelUp {
     #[serde(rename = "intLevel", deserialize_with = "flex::int")]
-    level: u32,
-    #[serde(rename = "xp", default, deserialize_with = "flex::int")]
-    exp: u64,
-    #[serde(rename = "intExpToLevel", default, deserialize_with = "flex::int")]
-    exp_to_level: u64,
+    pub level: u32,
+    #[serde(rename = "xp", default, deserialize_with = "flex::opt_int")]
+    pub exp: Option<u64>,
+    #[serde(rename = "intExpToLevel", default, deserialize_with = "flex::opt_int")]
+    pub exp_to_level: Option<u64>,
 }
 
 #[derive(Deserialize)]
 pub struct Balance {
     #[serde(rename = "intGold", default, deserialize_with = "flex::opt_int")]
-    gold: Option<u64>,
+    pub gold: Option<u64>,
     #[serde(rename = "intCoins", default, deserialize_with = "flex::opt_int")]
-    coins: Option<u64>,
+    pub coins: Option<u64>,
     #[serde(rename = "intExp", default, deserialize_with = "flex::opt_int")]
-    exp: Option<u64>,
+    pub exp: Option<u64>,
 }
 
 #[cfg(test)]
@@ -566,39 +607,66 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn account_link_and_verification_follow_user_data() {
+    fn user_data_defaults_missing_membership_to_false_and_preserves_class_name() {
         for (activation, verified) in [(0, false), (4, false), (5, true)] {
-            let data: UserData = serde_json::from_value(
-                json!({"intLevel": 1, "intGold": 0, "intAQ": "1", "intActivationFlag": activation}),
-            )
+            let data: UserData = serde_json::from_value(json!({
+                "intLevel": 1, "intGold": 0, "intAQ": "1",
+                "intActivationFlag": activation, "strClassName": "Legion Revenant",
+                "iBoostXP": i64::MAX
+            }))
             .unwrap();
             let mut me = Me::default();
             me.load(&data, Instant::now());
-            let value = serde_json::to_value(me).unwrap();
-            assert_eq!(value["aq"], 1);
-            assert_eq!(value["email_verified"], verified);
+            assert!(!me.member);
+            assert_eq!(me.class_name, "Legion Revenant");
+            assert_eq!(
+                me.boosts.remaining(BoostKind::Xp, Instant::now()),
+                Duration::ZERO
+            );
+            assert_eq!(me.aq, 1);
+            assert_eq!(me.email_verified, verified);
         }
     }
 
     #[test]
-    fn skill_metadata_clamps_max_targets_and_initializes_missing_item_slot() {
+    fn injected_level_up_preserves_authoritative_xp() {
+        let mut me = Me {
+            level: 10,
+            exp: 18,
+            exp_to_level: 50,
+            ..Me::default()
+        };
+        let injected: LevelUp = serde_json::from_value(json!({"intLevel": 100})).unwrap();
+        assert_eq!(me.level_up(&injected, Origin::Injected), None);
+        assert_eq!(me.injected_level, Some(100));
+        assert_eq!((me.level, me.exp, me.exp_to_level), (10, 18, 50));
+
+        let server: LevelUp =
+            serde_json::from_value(json!({"intLevel": 11, "xp": 0, "intExpToLevel": 80})).unwrap();
+        assert_eq!(me.level_up(&server, Origin::Server), Some(11));
+        assert_eq!(
+            (me.level, me.injected_level, me.exp, me.exp_to_level),
+            (11, None, 0, 80)
+        );
+    }
+
+    #[test]
+    fn skill_metadata_clamps_target_bounds_and_initializes_missing_item_slot() {
         let skill: Skill = serde_json::from_value(json!({
             "ref":"a1", "nam":"Strike", "tgt":"h", "typ":"s", "id":"7", "actID":9,
             "damage":"1.5", "icon":"strike", "desc":"Strike description", "range":301,
-            "anim":"Cast,Attack", "tgtMin":1, "tgtMax":0, "skillLock":true
+            "anim":"Cast,Attack", "tgtMin":0, "tgtMax":0, "skillLock":true, "lock":true, "sp":25
         }))
         .unwrap();
+        assert_eq!(skill.min_targets, 0);
         assert_eq!(skill.max_targets, 1);
-        let value = serde_json::to_value(skill).unwrap();
-        assert_eq!(value["kind"], "s");
-        assert_eq!(value["id"], 7);
-        assert_eq!(value["damage"], 1.5);
-        assert_eq!(value["skill_lock"], true);
+        assert!(skill.details.locked);
+        assert_eq!(skill.details.spirit_power, 25);
 
         let mut me = Me::default();
         let update: SlotSkill =
             serde_json::from_value(json!({"cd": 6000, "mp": 0, "tgt": "h", "tgtMax": 0})).unwrap();
-        me.fill_item_slot(ItemId(600), &update, false);
+        me.fill_item_slot(ItemId(600), &update);
         assert_eq!(me.item_slot, Some(ItemId(600)));
         assert_eq!(me.skills.len(), 1);
         assert_eq!(me.skills[0].slot, ITEM_SLOT);
