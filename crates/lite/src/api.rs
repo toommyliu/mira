@@ -125,14 +125,23 @@ pub fn login(
     username: &str,
     password: &str,
 ) -> Result<Account, ApiError> {
-    let base = api_base(host);
+    login_at(http, &api_base(host), username, password)
+}
+
+pub fn login_at(
+    http: &dyn HttpClient,
+    base: &str,
+    username: &str,
+    password: &str,
+) -> Result<Account, ApiError> {
+    let base = base.trim_end_matches('/');
     let url = format!("{base}/login/now?ran={}", cache_buster());
     let body = http.post_form(
         &url,
         &[],
         &[("user", username), ("pass", password), ("option", "1")],
     )?;
-    parse_login(&base, username, &body)
+    parse_login(base, username, &body)
 }
 
 pub fn map_file(http: &dyn HttpClient, account: &Account, file: &str) -> Result<Vec<u8>, ApiError> {

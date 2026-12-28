@@ -10,11 +10,15 @@ doctest = false
 
 [dependencies]
 flate2 = "1"
+mio = { version = "1", features = ["net", "os-poll"] }
 mira-protocol.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 swf.workspace = true
 thiserror = "2"
+
+[dev-dependencies]
+base64 = "0.22"
 
 [lints]
 workspace = true

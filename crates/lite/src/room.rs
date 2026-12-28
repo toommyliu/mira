@@ -12,7 +12,7 @@ use crate::combat::{ActionResult, SaraEntry};
 use crate::event::Event;
 use crate::map::{Cell, MapFile};
 
-const SPAWN: (&str, &str) = ("Enter", "Spawn");
+pub const SPAWN: (&str, &str) = ("Enter", "Spawn");
 const COUNTER_WARNING: &str = "prepares a counter attack";
 const COUNTER_GRACE: Duration = Duration::from_secs(7);
 const COUNTER_AURA_DEFAULT: Duration = Duration::from_secs(12);
@@ -42,7 +42,7 @@ pub struct Room {
     pub kills: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Player {
     pub eid: EntityId,
     pub name: String,
@@ -58,6 +58,7 @@ pub struct Player {
     pub max_mp: u32,
     pub state: CombatState,
     pub away: bool,
+    pub auras: Auras,
     #[serde(skip)]
     pub fetched: bool,
 }
@@ -79,6 +80,7 @@ impl Player {
             max_mp: 0,
             state: CombatState::Idle,
             away: false,
+            auras: Auras::default(),
             fetched,
         }
     }
@@ -89,6 +91,19 @@ impl Player {
         self.mp = patch.mp.unwrap_or(self.mp);
         self.max_mp = patch.max_mp.unwrap_or(self.max_mp);
         self.state = patch.state.unwrap_or(self.state);
+    }
+
+    pub fn learn(&mut self, info: &PeerInfo) {
+        if !info.name.is_empty() {
+            self.name.clone_from(&info.name);
+        }
+        if info.level > 0 {
+            self.level = info.level;
+        }
+        if !info.class_name.is_empty() {
+            self.class_name.clone_from(&info.class_name);
+        }
+        self.fetched = true;
     }
 }
 
@@ -346,8 +361,12 @@ impl Room {
         self.monsters.iter_mut().find(|m| m.id == id)
     }
 
-    pub fn is_known(&self, name: &str) -> bool {
-        self.map_name.eq_ignore_ascii_case(name) || self.name.eq_ignore_ascii_case(name)
+    pub fn is_in(&self, requested: &str) -> bool {
+        if names_room(requested) {
+            return self.name.eq_ignore_ascii_case(requested);
+        }
+        without_room(&self.name).eq_ignore_ascii_case(requested)
+            || (!self.map_name.is_empty() && self.map_name.eq_ignore_ascii_case(requested))
     }
 
     pub fn add_player(&mut self, eid: EntityId, name: String) -> Option<Event> {
@@ -852,17 +871,6 @@ fn anim_message<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     }
 
     d.deserialize_any(AnimMessage)
-}
-
-#[derive(Deserialize)]
-pub struct UserEntry {
-    pub uid: EntityId,
-    #[serde(rename = "strUsername")]
-    pub name: String,
-    #[serde(rename = "strFrame", default)]
-    pub cell: String,
-    #[serde(rename = "strPad", default)]
-    pub pad: String,
 }
 
 #[cfg(test)]

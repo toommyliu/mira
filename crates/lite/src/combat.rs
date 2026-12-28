@@ -426,7 +426,7 @@ impl Combat {
         }
     }
 
-    pub fn expire_casts(&mut self, me: &Me, now: Instant) {
+    pub fn expire_casts(&mut self, me: &Me, now: Instant) -> bool {
         let expired: Vec<String> = self
             .clocks
             .iter()
@@ -435,9 +435,11 @@ impl Combat {
                 (now.saturating_duration_since(sent) >= REPLY_TIMEOUT).then(|| slot.clone())
             })
             .collect();
+        let any = !expired.is_empty();
         for slot in expired {
             self.finish(&slot, Outcome::Lost, me, now);
         }
+        any
     }
 
     pub fn outcome(&self, slot: &str, wanted: u8) -> Option<Outcome> {
@@ -610,7 +612,7 @@ pub fn disabled(me: &Me, now: Instant) -> bool {
         .any(|aura| is_disabling_category(aura.category.as_deref()))
 }
 
-fn disabling_expiry(me: &Me, now: Instant) -> Option<Instant> {
+pub fn disabling_expiry(me: &Me, now: Instant) -> Option<Instant> {
     let mut latest = None;
     for aura in me
         .auras

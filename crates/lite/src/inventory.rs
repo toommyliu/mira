@@ -197,6 +197,14 @@ impl DropOffer {
     }
 }
 
+#[derive(Debug)]
+pub struct Added {
+    pub event: Event,
+    pub qty: u32,
+    pub new_stack: bool,
+    pub coins: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Inventory {
     pub items: Arc<Vec<Item>>,
@@ -210,59 +218,91 @@ impl Inventory {
         if added.bank {
             return None;
         }
-        let (name, qty, place) = match added.char_item_id.filter(|_| !added.temp) {
-            None => match self.temp.iter_mut().find(|i| i.id == id) {
-                Some(held) => {
-                    // Server temp-item bursts omit or lag iQtyNow; the client always adds iQty.
-                    held.qty = held.qty.saturating_add_signed(added.qty);
-                    (held.info.name.clone(), held.qty, Place::Temp)
-                }
-                None => {
-                    let qty = 0u32.saturating_add_signed(added.qty);
-                    let name = added.info.name.clone();
-                    self.temp.push(TempItem {
-                        id,
-                        qty,
-                        info: added.info,
-                    });
-                    (name, qty, Place::Temp)
-                }
-            },
-            Some(char_item_id) => {
-                let existing = self.items.iter().position(|i| i.id == id);
-                let items = Arc::make_mut(&mut self.items);
-                match existing {
-                    Some(at) => {
-                        let held = &mut items[at];
-                        held.qty = added
-                            .qty_now
-                            .unwrap_or(held.qty.saturating_add_signed(added.qty));
-                        (held.info.name.clone(), held.qty, Place::Inventory)
+        match added.char_item_id.filter(|_| !added.temp) {
+            None => {
+                let (name, qty) = match self.temp.iter_mut().find(|i| i.id == id) {
+                    Some(held) => {
+                        // Server temp-item bursts omit or lag iQtyNow; the client always adds iQty.
+                        held.qty = held.qty.saturating_add_signed(added.qty);
+                        (held.info.name.clone(), held.qty)
                     }
                     None => {
-                        let qty = added
-                            .qty_now
-                            .unwrap_or(0u32.saturating_add_signed(added.qty));
+                        let qty = 0u32.saturating_add_signed(added.qty);
                         let name = added.info.name.clone();
-                        items.push(Item {
+                        self.temp.push(TempItem {
                             id,
-                            char_item_id,
                             qty,
-                            equipped: false,
-                            worn: false,
-                            enhancement: added.enhancement.enhancement(),
                             info: added.info,
                         });
-                        (name, qty, Place::Inventory)
+                        (name, qty)
                     }
-                }
+                };
+                Some(Event::ItemChanged {
+                    id,
+                    name,
+                    qty,
+                    place: Place::Temp,
+                })
+            }
+            Some(_) => Self::add_stack(&mut self.items, key, added, Place::Inventory)
+                .map(|added| added.event),
+        }
+    }
+
+    pub fn add_bank(
+        bank: &mut Arc<Vec<Item>>,
+        key: Option<ItemId>,
+        added: AddedItem,
+    ) -> Option<Added> {
+        Self::add_stack(bank, key, added, Place::Bank)
+    }
+
+    fn add_stack(
+        items: &mut Arc<Vec<Item>>,
+        key: Option<ItemId>,
+        added: AddedItem,
+        place: Place,
+    ) -> Option<Added> {
+        let id = added.id.or(key)?;
+        let char_item_id = added.char_item_id?;
+        let existing = items.iter().position(|i| i.id == id);
+        let list = Arc::make_mut(items);
+        let (name, qty, new_stack, coins) = match existing {
+            Some(at) => {
+                let held = &mut list[at];
+                held.qty = added
+                    .qty_now
+                    .unwrap_or(held.qty.saturating_add_signed(added.qty));
+                (held.info.name.clone(), held.qty, false, held.info.coins)
+            }
+            None => {
+                let qty = added
+                    .qty_now
+                    .unwrap_or(0u32.saturating_add_signed(added.qty));
+                let name = added.info.name.clone();
+                let coins = added.info.coins;
+                list.push(Item {
+                    id,
+                    char_item_id,
+                    qty,
+                    equipped: false,
+                    worn: false,
+                    enhancement: added.enhancement.enhancement(),
+                    info: added.info,
+                });
+                (name, qty, true, coins)
             }
         };
-        Some(Event::ItemChanged {
-            id,
-            name,
+        Some(Added {
+            event: Event::ItemChanged {
+                id,
+                name,
+                qty,
+                place,
+            },
             qty,
-            place,
+            new_stack,
+            coins,
         })
     }
 
@@ -286,7 +326,7 @@ impl Inventory {
         Some(event)
     }
 
-    pub fn pick(&mut self, picked: Picked) -> Option<Event> {
+    pub fn pick(&mut self, picked: Picked, bank: Option<&mut Arc<Vec<Item>>>) -> Option<Added> {
         if !picked.ok {
             return None;
         }
@@ -295,20 +335,23 @@ impl Inventory {
             .iter()
             .position(|d| d.id == picked.id)
             .map(|at| self.drops.remove(at));
-        if picked.bank {
-            return None;
-        }
-        let existing = self.items.iter().position(|i| i.id == picked.id);
-        let (name, qty) = if let Some(at) = existing {
-            let held = &mut Arc::make_mut(&mut self.items)[at];
+        let (target, place) = if picked.bank {
+            (bank?, Place::Bank)
+        } else {
+            (&mut self.items, Place::Inventory)
+        };
+        let existing = target.iter().position(|i| i.id == picked.id);
+        let (name, qty, new_stack, coins) = if let Some(at) = existing {
+            let held = &mut Arc::make_mut(target)[at];
             held.qty = picked
                 .qty_now
                 .unwrap_or_else(|| held.qty.saturating_add(picked.qty));
-            (held.info.name.clone(), held.qty)
+            (held.info.name.clone(), held.qty, false, held.info.coins)
         } else if let (Some(offer), Some(char_item_id)) = (offer, picked.char_item_id) {
             let qty = picked.qty_now.unwrap_or(picked.qty);
             let name = offer.info.name.clone();
-            Arc::make_mut(&mut self.items).push(Item {
+            let coins = offer.info.coins;
+            Arc::make_mut(target).push(Item {
                 id: offer.id,
                 char_item_id,
                 qty,
@@ -317,15 +360,20 @@ impl Inventory {
                 enhancement: picked.enhancement.or(offer.enhancement).enhancement(),
                 info: offer.info,
             });
-            (name, qty)
+            (name, qty, true, coins)
         } else {
             return None;
         };
-        Some(Event::ItemChanged {
-            id: picked.id,
-            name,
+        Some(Added {
+            event: Event::ItemChanged {
+                id: picked.id,
+                name,
+                qty,
+                place,
+            },
             qty,
-            place: Place::Inventory,
+            new_stack,
+            coins,
         })
     }
 
@@ -602,7 +650,7 @@ pub struct AddedItem {
     #[serde(rename = "iQty", default, deserialize_with = "flex::int")]
     qty: i32,
     #[serde(rename = "iQtyNow", default, deserialize_with = "flex::opt_int")]
-    pub qty_now: Option<u32>,
+    qty_now: Option<u32>,
     #[serde(flatten)]
     info: ItemInfo,
     #[serde(flatten)]
@@ -664,7 +712,7 @@ pub struct Picked {
     #[serde(rename = "iQty", default, deserialize_with = "flex::int")]
     pub qty: u32,
     #[serde(rename = "iQtyNow", default, deserialize_with = "flex::opt_int")]
-    pub qty_now: Option<u32>,
+    qty_now: Option<u32>,
     #[serde(rename = "bBank", default, deserialize_with = "flex::bool")]
     pub bank: bool,
     #[serde(flatten)]
@@ -676,6 +724,8 @@ pub struct Worn {
     pub uid: EntityId,
     #[serde(rename = "ItemID")]
     pub id: ItemId,
+    #[serde(rename = "success", default = "yes", deserialize_with = "flex::bool")]
+    pub ok: bool,
 }
 
 #[derive(Deserialize)]

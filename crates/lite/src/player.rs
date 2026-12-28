@@ -155,7 +155,10 @@ impl Me {
         self.max_mp = update.max_mp.unwrap_or(self.max_mp);
     }
 
-    pub fn learn_skills(&mut self, list: SkillList) -> Option<ItemId> {
+    pub fn learn_skills(&mut self, list: SkillList) -> bool {
+        let filled = self
+            .item_slot
+            .and_then(|_| self.skills.iter().find(|s| s.slot == ITEM_SLOT).cloned());
         let mut skills = list.actions.active;
         for skill in &mut skills {
             if skill.slot == ITEM_SLOT {
@@ -163,7 +166,14 @@ impl Me {
             }
         }
         self.skills = skills;
-        self.item_slot
+        let Some(slot) = filled else {
+            return false;
+        };
+        match self.skills.iter_mut().find(|s| s.slot == ITEM_SLOT) {
+            Some(incoming) => *incoming = slot,
+            None => self.skills.push(slot),
+        }
+        true
     }
 
     pub fn load_item_slot(&mut self, slot: Skill) -> bool {
@@ -219,6 +229,22 @@ impl Me {
         self.coins = balance.coins.unwrap_or(self.coins);
         self.exp = balance.exp.unwrap_or(self.exp);
     }
+
+    pub fn spend(&mut self, amount: u64, coins: bool) {
+        if coins {
+            self.coins = self.coins.saturating_sub(amount);
+        } else {
+            self.gold = self.gold.saturating_sub(amount);
+        }
+    }
+
+    pub fn receive(&mut self, amount: u64, coins: bool) {
+        if coins {
+            self.coins = self.coins.saturating_add(amount);
+        } else {
+            self.gold = self.gold.saturating_add(amount);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -245,6 +271,15 @@ impl BoostKind {
             "repboost" => Some(BoostKind::Rep),
             "cpboost" => Some(BoostKind::ClassPoints),
             _ => None,
+        }
+    }
+
+    pub fn cmd(self) -> &'static str {
+        match self {
+            BoostKind::Xp => "xpboost",
+            BoostKind::Gold => "gboost",
+            BoostKind::Rep => "repboost",
+            BoostKind::ClassPoints => "cpboost",
         }
     }
 }
@@ -574,6 +609,8 @@ pub struct Reward {
     pub gold: u64,
     #[serde(rename = "intExp", default, deserialize_with = "flex::int")]
     pub exp: u64,
+    #[serde(rename = "typ", default)]
+    pub source: String,
     #[serde(rename = "iCP", default, deserialize_with = "flex::opt_int")]
     pub class_points: Option<u32>,
     #[serde(rename = "FactionID", default)]

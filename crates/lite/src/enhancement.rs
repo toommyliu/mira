@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use mira_protocol::{ItemId, flex};
 use serde::{Deserialize, Serialize};
 
+pub(crate) const ENHANCED_SLOTS: [&str; 4] = ["Weapon", "he", "ar", "ba"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Enhancement {
     pub id: i64,

@@ -13,7 +13,9 @@ pub mod player;
 pub mod quest;
 pub mod rank;
 pub mod room;
+pub mod session;
 pub mod shop;
+pub mod world;
 
 pub use api::{Account, ApiError, HttpClient, Server, Token};
 pub use aura::{Actor, Aura, AuraValue, Auras, HudAura, StatEffect};
@@ -32,6 +34,11 @@ pub use quest::{
     Quest, QuestItem, QuestPeriod, QuestProgress, QuestReward, QuestStatus, RewardKind, TurnInError,
 };
 pub use room::{CombatState, Monster, Player, PlayerPatch, Room, Spot};
+pub use session::{
+    ActionError, ActionId, Aggro, CounterHold, DEFAULT_CLIENT_VERSION, Disconnect, Handle, Jump,
+    Load, Locate, MapCache, Options, Pending, Phase, Reconnect, Update, spawn,
+};
 pub use shop::{MergeCost, PurchaseRefusal, Shop, ShopItem};
+pub use world::{ActionLock, Settings, SkillTiming, World};
 
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(10);

@@ -2,10 +2,12 @@ use mira_protocol::{CharItemId, ItemId, MonMapId, QuestId};
 use serde::Serialize;
 
 use crate::aura::Actor;
+use crate::session::Phase;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
+    Phase(Phase),
     Joined {
         map: String,
         cell: String,
