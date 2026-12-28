@@ -145,6 +145,29 @@ impl Enhanced {
     pub fn targets(&self, id: ItemId) -> bool {
         self.items.contains(&id) || self.item == Some(id)
     }
+
+    pub fn apply(&self, current: Option<&Enhancement>) -> Option<Enhancement> {
+        if let Some(enhancement) = self.fields.enhancement() {
+            return Some(enhancement);
+        }
+        if !self.fields.has_metadata() {
+            return None;
+        }
+        Some(Enhancement {
+            id: current.map_or(0, |e| e.id),
+            level: self
+                .fields
+                .level
+                .unwrap_or_else(|| current.map_or(0, |e| e.level)),
+            pattern: self
+                .fields
+                .pattern
+                .or(self.fields.item_pattern)
+                .unwrap_or_else(|| current.map_or(0, |e| e.pattern)),
+            proc_id: self.fields.proc_id.unwrap_or(0),
+            plus: self.fields.plus(),
+        })
+    }
 }
 
 impl EnhancementFields {
@@ -160,19 +183,30 @@ impl EnhancementFields {
         }
     }
 
-    pub fn enhancement(&self) -> Option<Enhancement> {
-        let id = self.id.filter(|id| *id > 0)?;
-        let plus = match (self.rarity, self.item_rarity) {
+    fn has_metadata(&self) -> bool {
+        self.level.is_some()
+            || self.pattern.is_some()
+            || self.item_pattern.is_some()
+            || self.proc_id.is_some()
+            || self.rarity.is_some()
+    }
+
+    fn plus(&self) -> u32 {
+        match (self.rarity, self.item_rarity) {
             (Some(rarity), _) if rarity > 1 => rarity - 1,
             (_, Some(rarity)) if (2..10).contains(&rarity) => rarity - 1,
             _ => 0,
-        };
+        }
+    }
+
+    pub fn enhancement(&self) -> Option<Enhancement> {
+        let id = self.id.filter(|id| *id > 0)?;
         Some(Enhancement {
             id,
             level: self.level.unwrap_or(0),
             pattern: self.pattern.or(self.item_pattern).unwrap_or(0),
             proc_id: self.proc_id.unwrap_or(0),
-            plus,
+            plus: self.plus(),
         })
     }
 

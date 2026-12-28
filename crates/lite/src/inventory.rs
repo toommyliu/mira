@@ -390,18 +390,15 @@ impl Inventory {
     }
 
     pub fn apply_enhancement(&mut self, enhanced: &Enhanced) -> bool {
-        if !enhanced.ok {
+        if !enhanced.ok || enhanced.apply(None).is_none() {
             return false;
         }
-        let Some(enhancement) = enhanced.fields.enhancement() else {
-            return false;
-        };
         if !self.items.iter().any(|item| enhanced.targets(item.id)) {
             return true;
         }
         for item in Arc::make_mut(&mut self.items).iter_mut() {
             if enhanced.targets(item.id) {
-                item.enhancement = Some(enhancement.clone());
+                item.enhancement = enhanced.apply(item.enhancement.as_ref());
             }
         }
         true
@@ -432,34 +429,22 @@ impl Inventory {
     }
 
     fn freed_by(&self, listing: &ShopItem, qty: u32, pool: Pool) -> usize {
-        let held = |id: ItemId| self.items.iter().find(|i| i.id == id && i.pool() == pool);
         if self.items.iter().any(|i| i.id == listing.id) {
             return 0;
         }
+        let held = |id: ItemId| self.items.iter().find(|i| i.id == id && i.pool() == pool);
         let sets = u64::from((qty / listing.qty.max(1)).max(1));
-        let token = listing.tokens_needed(qty);
-        let mut token_counted = false;
-        let mut freed = 0;
-        for cost in &listing.merge {
-            let mut need = u64::from(cost.qty) * sets;
-            if let Some((id, more)) = token
-                && id == cost.id
-            {
-                token_counted = true;
-                need += more;
-            }
-            let used_up = held(cost.id)
-                .is_some_and(|item| item.info.slot == "ar" || u64::from(item.qty) <= need);
-            freed += usize::from(cost.id != GEAR_OF_DOOM && used_up);
-        }
-        if let Some((id, need)) = token
-            && !token_counted
-            && id != GEAR_OF_DOOM
-            && held(id).is_some_and(|item| u64::from(item.qty) <= need)
-        {
-            freed += 1;
-        }
-        freed
+        listing
+            .bundle_costs()
+            .into_iter()
+            .filter(|&(id, per_bundle, in_merge)| {
+                let need = per_bundle.saturating_mul(sets);
+                id != GEAR_OF_DOOM
+                    && held(id).is_some_and(|item| {
+                        (in_merge && item.info.slot == "ar") || u64::from(item.qty) <= need
+                    })
+            })
+            .count()
     }
 
     pub fn sell(&mut self, sold: &Sold) -> Option<Event> {
@@ -827,6 +812,24 @@ mod tests {
         let snapshot = Arc::clone(&inv.items);
         inv.set_worn(ItemId(1), true);
         assert!(Arc::ptr_eq(&inv.items, &snapshot));
+    }
+
+    #[test]
+    fn apply_enhancement_updates_items_even_when_reply_omits_enh_id() {
+        let mut inv = inventory(json!([
+            {"ItemID": 5, "CharItemID": 50, "sName": "Sword", "iQty": 1, "sES": "Weapon",
+             "EnhID": 7, "EnhLvl": 80, "EnhPID": 9, "ProcID": 2}
+        ]));
+        let reply: Enhanced = serde_json::from_value(json!({
+            "ItemIDs": [5], "EnhPID": 10, "ProcID": 0, "EnhLvl": 100
+        }))
+        .unwrap();
+        assert!(inv.apply_enhancement(&reply));
+        let enh = inv.items[0].enhancement.as_ref().unwrap();
+        assert_eq!(enh.id, 7);
+        assert_eq!(enh.level, 100);
+        assert_eq!(enh.pattern, 10);
+        assert_eq!(enh.proc_id, 0);
     }
 
     #[test]

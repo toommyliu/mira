@@ -367,13 +367,28 @@ fn parse(key: &str, value: Value) -> Result<Quest, serde_json::Error> {
             coins: meta.coins,
         })
     };
+    let required = if !data.reqd.is_empty() {
+        data.reqd.into_iter().filter_map(item).collect()
+    } else {
+        flex::keyed_rows(&data.required_items)
+            .into_iter()
+            .filter_map(|(row_key, row)| {
+                let req = RequiredRow::deserialize(row).ok()?;
+                let id = req.id.or(row_key.map(ItemId))?;
+                item(Need {
+                    id,
+                    qty: req.qty.unwrap_or(1),
+                })
+            })
+            .collect()
+    };
     Ok(Quest {
         id,
         name: data.name,
         description: data.description,
         end_text: data.end_text,
         turn_in: data.turnin.into_iter().filter_map(item).collect(),
-        required: data.reqd.into_iter().filter_map(item).collect(),
+        required,
         rewards: data
             .reward
             .into_iter()
@@ -440,8 +455,16 @@ fn collect_items(value: &Value, items: &mut HashMap<ItemId, QuestItemData>) {
             items.insert(id, item);
         }
     } else {
-        for nested in map.values() {
-            collect_items(nested, items);
+        for (key, nested) in map {
+            if let Ok(id) = key.parse::<i64>()
+                && nested.is_object()
+                && nested.get("ItemID").is_none()
+                && let Ok(item) = QuestItemData::deserialize(nested)
+            {
+                items.insert(ItemId(id), item);
+            } else {
+                collect_items(nested, items);
+            }
         }
     }
 }
@@ -510,6 +533,14 @@ struct Need {
     id: ItemId,
     #[serde(rename = "iQty", default, deserialize_with = "flex::int")]
     qty: i64,
+}
+
+#[derive(Deserialize)]
+struct RequiredRow {
+    #[serde(rename = "ItemID", default)]
+    id: Option<ItemId>,
+    #[serde(rename = "iQty", default, deserialize_with = "flex::opt_int")]
+    qty: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -629,5 +660,45 @@ mod tests {
             serde_json::from_value(json!({"field": "id10", "index": 1, "value": 1})).unwrap();
         me.quests.set_achievement(&done);
         assert_eq!(status(quest, &me, held, &[]), QuestStatus::DoneThisPeriod);
+    }
+
+    #[test]
+    fn quest_falls_back_to_o_reqd_when_reqd_is_absent() {
+        let mut quests = Arc::new(BTreeMap::new());
+        let list: QuestList = serde_json::from_value(json!({
+            "quests": {
+                "200": {
+                    "QuestID": 200,
+                    "sName": "Gated",
+                    "oReqd": {
+                        "7": {"ItemID": 7, "sName": "Key", "iQty": 2}
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        assert!(learn(&mut quests, list).is_empty());
+        let quest = &quests[&QuestId(200)];
+        assert_eq!(quest.required.len(), 1);
+        assert_eq!(quest.required[0].id, ItemId(7));
+        assert_eq!(quest.required[0].qty, 2);
+        assert_eq!(quest.required[0].name, "Key");
+
+        let me = Me::default();
+        let empty = Held {
+            items: &[],
+            temp: &[],
+        };
+        assert_eq!(status(quest, &me, empty, &[]), QuestStatus::Locked);
+
+        let key: Item = serde_json::from_value(json!({
+            "ItemID": 7, "CharItemID": 70, "sName": "Key", "iQty": 2
+        }))
+        .unwrap();
+        let held = Held {
+            items: &[key],
+            temp: &[],
+        };
+        assert_eq!(status(quest, &me, held, &[]), QuestStatus::Available);
     }
 }

@@ -201,14 +201,37 @@ impl ShopItem {
         None
     }
 
-    pub fn most_buyable(&self, me: &Me, held: Held) -> u32 {
-        if self.info.slot == "ar" {
-            return 1;
+    pub(crate) fn bundle_costs(&self) -> Vec<(ItemId, u64, bool)> {
+        let mut costs: Vec<(ItemId, u64, bool)> = Vec::with_capacity(self.merge.len() + 1);
+        for need in &self.merge {
+            let qty = u64::from(need.qty.max(1));
+            if let Some((_, total, in_merge)) = costs.iter_mut().find(|(id, ..)| *id == need.id) {
+                *total = total.saturating_add(qty);
+                *in_merge = true;
+            } else {
+                costs.push((need.id, qty, true));
+            }
         }
+        if let Some((id, per)) = self.token() {
+            let qty = u64::from(per);
+            if let Some((_, total, _)) = costs.iter_mut().find(|(existing, ..)| *existing == id) {
+                *total = total.saturating_add(qty);
+            } else {
+                costs.push((id, qty, false));
+            }
+        }
+        costs
+    }
+
+    pub fn most_buyable(&self, me: &Me, held: Held) -> u32 {
         let owned = |id: ItemId| held.items.iter().find(|i| i.id == id).map(|i| i.qty);
-        let room = owned(self.id).map_or(self.info.max_stack, |qty| {
-            self.info.max_stack.saturating_sub(qty)
-        });
+        let room = if self.info.slot == "ar" {
+            u32::from(owned(self.id).is_none())
+        } else {
+            owned(self.id).map_or(self.info.max_stack, |qty| {
+                self.info.max_stack.saturating_sub(qty)
+            })
+        };
         let mut most = u64::from(room);
         if most < 1 {
             return 0;
@@ -217,19 +240,14 @@ impl ShopItem {
         if let Some(affordable) = funds.checked_div(self.info.details.cost) {
             most = most.min(affordable);
         }
-        if !self.merge.is_empty() {
-            for need in &self.merge {
-                let sets = owned(need.id).map_or(0, |qty| qty / need.qty.max(1));
-                if sets == 0 {
-                    return 0;
-                }
-                most = most.min(u64::from(sets));
+        let bundle = u64::from(self.qty.max(1));
+        for (id, per_bundle, in_merge) in self.bundle_costs() {
+            let have = if in_merge { owned(id) } else { held.qty(id) }.unwrap_or(0);
+            let sets = u64::from(have) / per_bundle;
+            if sets == 0 {
+                return 0;
             }
-            most *= u64::from(self.qty);
-        }
-        if let Some((id, per)) = self.token() {
-            let have = held.qty(id).unwrap_or(0);
-            most = most.min(u64::from(have / per) * u64::from(self.qty));
+            most = most.min(sets.saturating_mul(bundle));
         }
         most.min(u64::from(MAX_BUY)).min(u64::from(room)) as u32
     }
@@ -346,5 +364,67 @@ mod tests {
             rank_progress_max: Some(900),
         };
         assert_eq!(item.refusal(&shop, &me, held, &[faction], 1, &inv), None);
+    }
+
+    #[test]
+    fn classes_check_funds_and_overlapping_merge_tokens_combine_costs() {
+        let shop: Shop = serde_json::from_value(json!({
+            "ShopID": 6,
+            "items": [
+                {
+                    "ItemID": 50, "ShopItemID": 500, "sName": "Paladin", "sES": "ar",
+                    "sType": "Class", "iCost": 1000, "iQty": 1, "iStk": 1
+                },
+                {
+                    "ItemID": 60, "ShopItemID": 600, "sName": "Merged Blade", "sES": "Weapon",
+                    "iCost": 0, "iQty": 1, "iStk": 1,
+                    "TokID": 70, "TokQty": 6,
+                    "turnin": [{"ItemID": 70, "iQty": 6}]
+                }
+            ]
+        }))
+        .unwrap();
+        let inv = Inventory {
+            items: std::sync::Arc::new(
+                serde_json::from_value(json!([
+                    {"ItemID": 70, "CharItemID": 700, "sName": "Token", "iQty": 10, "iStk": 100}
+                ]))
+                .unwrap(),
+            ),
+            ..Inventory::default()
+        };
+        let held = Held {
+            items: &inv.items,
+            temp: &inv.temp,
+        };
+        let mut me = Me {
+            gold: 0,
+            bag_slots: 10,
+            ..Me::default()
+        };
+        assert_eq!(shop.items[0].most_buyable(&me, held), 0);
+        assert_eq!(
+            shop.items[0].refusal(&shop, &me, held, &[], 1, &inv),
+            Some(PurchaseRefusal::InsufficientQuantity)
+        );
+        me.gold = 1000;
+        assert_eq!(shop.items[0].most_buyable(&me, held), 1);
+        assert_eq!(shop.items[0].refusal(&shop, &me, held, &[], 1, &inv), None);
+
+        assert_eq!(shop.items[1].most_buyable(&me, held), 0);
+        let enough = Inventory {
+            items: std::sync::Arc::new(
+                serde_json::from_value(json!([
+                    {"ItemID": 70, "CharItemID": 700, "sName": "Token", "iQty": 12, "iStk": 100}
+                ]))
+                .unwrap(),
+            ),
+            ..Inventory::default()
+        };
+        let enough_held = Held {
+            items: &enough.items,
+            temp: &enough.temp,
+        };
+        assert_eq!(shop.items[1].most_buyable(&me, enough_held), 1);
     }
 }
