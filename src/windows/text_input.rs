@@ -62,8 +62,7 @@ impl InputHandler for TextInput {
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut App) {
         self.view.update(cx, |view, _| {
             view.marked = None;
-            view.session
-                .send(ViewEvent::Ime(ImeEvent::Preedit(String::new(), None)));
+            view.send_view_event(ViewEvent::Ime(ImeEvent::Preedit(String::new(), None)));
         });
     }
 
@@ -79,7 +78,7 @@ impl InputHandler for TextInput {
                 Some(_) => ViewEvent::Ime(ImeEvent::Commit(text.to_owned())),
                 None => ViewEvent::Text(text.to_owned()),
             };
-            view.session.send(event);
+            view.send_view_event(event);
         });
     }
 
@@ -93,7 +92,7 @@ impl InputHandler for TextInput {
     ) {
         self.view.update(cx, |view, _| {
             view.marked = (!new_text.is_empty()).then(|| 0..new_text.encode_utf16().count());
-            view.session.send(ViewEvent::Ime(ImeEvent::Preedit(
+            view.send_view_event(ViewEvent::Ime(ImeEvent::Preedit(
                 new_text.to_owned(),
                 new_selected_range.map(|range| {
                     (

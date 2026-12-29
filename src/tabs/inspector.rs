@@ -80,7 +80,7 @@ fn read_until<S: Future<Output = ()> + Send + 'static>(
         });
         let _ = send.send(read);
     })
-    .map(|worker| TabRegistry::track(worker, (), None, cx));
+    .map(|worker| drop(TabRegistry::track(worker, (), None, cx)));
     async move {
         if let Err(error) = started {
             return Some(skua_read(Err(error.to_string())));

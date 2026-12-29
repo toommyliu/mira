@@ -11,11 +11,11 @@ use crate::{
     automation::watchdog::{Fired, WatchdogAction},
     bridge::BridgeError,
     packages::{self, is_skua_script},
-    ruffle::Runtime,
     script_inputs::{self, Declared},
     scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery, ToDialogs},
     session::Command,
     tabs::{
+        Runtime,
         access::PendingRuns,
         inspector::{self, InputRead, StartBlocker, ready_to_run},
         jobs::{
@@ -466,13 +466,13 @@ pub(crate) trait ScriptHost:
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, inspector::Inspected, bool, &mut Context<Self>) + 'static,
     ) {
-        if self.runtime().exit.stopped() {
+        if self.runtime().exit().stopped() {
             return;
         }
         let issued = self.script_mut().next_read();
         let preview = discovery == SkuaDiscovery::Automatic && is_skua_script(&entry);
         let read =
-            inspector::read_for_tab(entry.clone(), self.runtime().exit.clone(), discovery, cx);
+            inspector::read_for_tab(entry.clone(), self.runtime().exit().clone(), discovery, cx);
         let task = cx.spawn(async move |this, cx| {
             let Some(read) = read.await else {
                 return;
@@ -500,7 +500,7 @@ pub(crate) trait ScriptHost:
 
     fn retreat(&mut self, walk: RetreatId, cx: &mut Context<Self>) {
         let (moved, arrived) = async_channel::bounded(1);
-        if !self.runtime().exit.stopped() {
+        if !self.runtime().exit().stopped() {
             self.runtime().command(Command::Retreat(moved));
         }
         let span = self.span().clone();
@@ -587,7 +587,7 @@ pub(crate) trait ScriptHost:
         });
         match started {
             Ok((run, skua_inputs, worker)) => {
-                TabRegistry::track(worker, (), None, cx);
+                drop(TabRegistry::track(worker, (), None, cx));
                 let updates = Self::watch_activity(&run, cx);
                 self.start_dialogs(entry.clone(), asked, cx);
                 let inputs = match skua_inputs {

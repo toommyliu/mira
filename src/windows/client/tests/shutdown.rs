@@ -24,9 +24,9 @@ async fn relaunch_waits_for_final_saves_but_can_share_storage_with_a_live_player
         tab.update(cx, |tab, cx| {
             tab.adopt(&account("main"), Queue::default(), cx);
             let (session, player) = Runtime::observed();
-            tab.session = session;
+            tab.session = session.into();
             let save = options.clone();
-            TabRegistry::track(
+            drop(TabRegistry::track(
                 Worker::spawn("player", move || {
                     assert!(player.into_iter().any(|msg| matches!(msg, Msg::Stop)));
                     pending.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -36,7 +36,7 @@ async fn relaunch_waits_for_final_saves_but_can_share_storage_with_a_live_player
                 (),
                 Some((storage.clone(), tab.session.until_stop().unwrap())),
                 cx,
-            );
+            ));
             tab.signed_in(online_as("alt"), cx);
         });
         let (next, _) = Runtime::observed();
@@ -129,10 +129,10 @@ fn another_window_can_switch_tabs_while_a_player_is_stopping(cx: &mut gpui::Test
     let resource = Rc::downgrade(&retained);
     app.update(|cx| {
         TabRegistry::on_quit(cx, move || assert_eq!(exit.try_recv(), Ok(Ok(()))));
-        TabRegistry::track(worker, retained, None, cx);
+        drop(TabRegistry::track(worker, retained, None, cx));
     });
     let tab = opened_by_hand(&client, cx);
-    tab.update(cx, |tab, _| tab.session = session);
+    tab.update(cx, |tab, _| tab.session = session.into());
     let closed = tab.downgrade();
     drop(tab);
     cx.update(|window, cx| client.update(cx, |client, cx| client.close_session(0, window, cx)));
@@ -170,7 +170,7 @@ pub(super) fn player_channels(
     let (sample, stats) = tokio::sync::watch::channel(None);
     tab.update(cx, |tab, cx| {
         tab.outputs = Some(PlayerView::watch_player(
-            tab.session.exit.clone(),
+            tab.session.exit().clone(),
             exited,
             outputs,
             stats,
@@ -330,8 +330,8 @@ fn player_failure_before_initial_sign_in_keeps_the_account_and_its_queue(
         replace: false,
     });
     tab.update(cx, |tab, cx| {
-        tab.session = session;
-        tab.session.exit.fail("Renderer failed");
+        tab.session = session.into();
+        tab.session.exit().fail("Renderer failed");
         tab.sign_in(&main, queue, cx);
     });
     tab.read_with(cx, |tab, cx| {

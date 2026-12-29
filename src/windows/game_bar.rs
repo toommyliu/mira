@@ -1984,7 +1984,7 @@ mod tests {
             PlayerView::detached(window, cx)
         });
         let (session, player) = Runtime::observed();
-        tab.update(cx, |view, _| view.session = session);
+        tab.update(cx, |view, _| view.session = session.into());
         let move_to = |map: &str, cell: &str, cx: &mut gpui::VisualTestContext| {
             tab.update(cx, |view, cx| {
                 view.bar.located(Some(Arrival {

@@ -846,15 +846,7 @@ impl Client {
             .transpose()?;
         let storage =
             TabRegistry::storage(shared_objects::seed(&self.resources.data), character, cx);
-        let view = PlayerView::new(
-            storage,
-            self.resources.network.clone(),
-            self.resources.armies.clone(),
-            &self.resources.roster,
-            Rc::clone(&self.resources.extras),
-            window,
-            cx,
-        );
+        let view = PlayerView::new(storage, &self.resources, window, cx);
         #[cfg(test)]
         let view = match cx.default_global::<TabRegistry>().detached {
             true => Ok(cx.new(|cx| PlayerView::detached(window, cx))),

@@ -209,7 +209,7 @@ fn hold_player(
 ) -> Entity<PlayerView> {
     let tab = cx.new(|cx| {
         let mut view = PlayerView::detached(window, cx);
-        view.session = runtime;
+        view.session = runtime.into();
         view
     });
     client.hold(tab.clone(), window, cx);

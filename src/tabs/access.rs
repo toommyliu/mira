@@ -750,7 +750,7 @@ impl TabHandle {
             controls: TabControls::read(tab),
             account: tab.account_id(),
             log: tab.script_log().clone(),
-            exit: tab.runtime().exit.clone(),
+            exit: tab.runtime().exit().clone(),
             dispatch: Box::new(move |command, cx| {
                 match command {
                     TabCommand::Close => {

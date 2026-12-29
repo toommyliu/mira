@@ -131,7 +131,7 @@ impl PlayerView {
     }
 
     pub(super) fn login_status(&self) -> Result<Option<&ConnectionStatus>, &str> {
-        if let Some(error) = self.session.exit.failure() {
+        if let Some(error) = self.session.exit().failure() {
             return Err(error);
         }
         self.status

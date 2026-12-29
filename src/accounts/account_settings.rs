@@ -17,6 +17,14 @@ use crate::{
     settings::save::{Queue, SaveState, Writer},
 };
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ClientMode {
+    #[default]
+    Headed,
+    Headless,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct AccountSettings {

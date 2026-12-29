@@ -1787,7 +1787,7 @@ mod tests {
         let (session, player) = Runtime::observed();
         let tab = cx.update(|window, cx| {
             let tab = cx.new(|cx| super::super::PlayerView::detached(window, cx));
-            tab.update(cx, |tab, _| tab.session = session);
+            tab.update(cx, |tab, _| tab.session = session.into());
             grabber.update(cx, |grabber, cx| {
                 grabber
                     .client
@@ -1816,7 +1816,7 @@ mod tests {
         let before = cx.read_from_clipboard().and_then(|item| item.text());
         tab.update(cx, |tab, _| {
             reply.try_send(Ok(Some("buffered data".into()))).unwrap();
-            tab.session.exit.fail("Player stopped");
+            tab.session.exit().fail("Player stopped");
         });
         cx.run_until_parked();
         assert_eq!(

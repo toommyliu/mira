@@ -443,7 +443,7 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
     cx.update(|_, cx| {
         account_settings::init(root.clone(), cx);
         let folder = storage.clone();
-        TabRegistry::track(
+        drop(TabRegistry::track(
             Worker::spawn("player", move || {
                 pending.recv_timeout(Duration::from_secs(5)).unwrap();
                 fs::create_dir_all(&folder).unwrap();
@@ -453,7 +453,7 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
             released,
             Some((storage, tokio::sync::watch::channel(()).1)),
             cx,
-        );
+        ));
     });
     manager.update(cx, |manager, cx| {
         let account = accounts(cx, &["alt8"]).remove(0);

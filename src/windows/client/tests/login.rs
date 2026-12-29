@@ -169,7 +169,7 @@ fn a_paced_login_uses_the_latest_edit_without_rereading_accounts(cx: &mut gpui::
     let alt = account("alt");
     let tab = signed_out_tab(&client, &alt, cx);
     let (player, received) = crate::ruffle::Runtime::observed();
-    tab.update(cx, |tab, _| tab.session = player);
+    tab.update(cx, |tab, _| tab.session = player.into());
     let script = folder.join("hunt.ts");
     run(&client, &account("main"), &script, false, cx);
     run(&client, &alt, &script, false, cx);

@@ -64,9 +64,9 @@ use crate::{
         auto_attack, auto_relogin, game_settings, scripts::Settings as ScriptOptions,
         settings::Automation,
     },
-    domain::roster::{Roster, Seat},
+    domain::roster::Seat,
     ruffle::{
-        Msg, Output, PlayerLaunch, Runtime,
+        self, Msg, Output, PlayerLaunch,
         context_menu::{ContextMenu, MenuSelection},
         extras::ExtrasStore,
         shared_objects::PlayerStorage,
@@ -74,13 +74,17 @@ use crate::{
     },
     session,
     tabs::{
+        Runtime,
         jobs::RunEvent,
         presence::PresenceChanged,
-        registry::TabRegistry,
+        registry::{TabRegistry, TabResources},
         script::{Script, ScriptHost, TabRequest},
         script_log::ScriptLog,
     },
 };
+#[cfg(test)]
+use futures::FutureExt as _;
+use futures::future::Shared;
 use glance::Glance;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, CursorStyle, DispatchPhase, Entity,
@@ -149,6 +153,7 @@ impl<T> PlayerReply<T> {
 
 pub struct PlayerView {
     session: Runtime,
+    worker: Shared<gpui::Task<()>>,
     span: tracing::Span,
     loading: Loading,
     tiled: bool,
@@ -160,7 +165,7 @@ pub struct PlayerView {
     dialog_area: Option<script::DialogArea>,
     display: Display,
     covering_minimal: bool,
-    native: NativeView,
+    native: Option<NativeView>,
     focus: FocusHandle,
     hovered: bool,
     mouse: input::Mouse,
@@ -194,54 +199,59 @@ pub struct PlayerView {
     outputs: Option<gpui::Task<()>>,
 }
 
+type Exited = tokio::sync::oneshot::Receiver<anyhow::Result<session::Shutdown>>;
+type Stats = tokio::sync::watch::Receiver<Option<ruffle::stats::Report>>;
+
+struct Mounted {
+    session: Runtime,
+    native: Option<NativeView>,
+    worker: Shared<gpui::Task<()>>,
+    span: tracing::Span,
+    captured: crate::automation::packets::PacketInbox,
+    exited: Exited,
+    outputs: async_channel::Receiver<Output>,
+    stats: Stats,
+}
+
 impl PlayerView {
-    pub fn new(
+    fn mount(
         storage: PlayerStorage,
-        network: std::sync::Arc<crate::net::PlayerNetwork>,
-        armies: crate::army::Armies,
-        roster: &Roster,
-        extras: Rc<ExtrasStore>,
-        window: &mut Window,
+        resources: &TabResources,
+        automation: &Automation,
+        seat: &Seat,
+        window: &Window,
         cx: &mut App,
-    ) -> anyhow::Result<Entity<PlayerView>> {
-        let mut native = NativeView::attach(window)?;
-        let (exit, exited) = tokio::sync::oneshot::channel();
-        let (outputs_tx, outputs) = async_channel::unbounded();
-        let (captured_tx, captured) = crate::automation::packets::pending();
-        let (stats_tx, stats) = tokio::sync::watch::channel(None);
-        let automation = Automation::default();
-        let seat = roster.seat();
+    ) -> anyhow::Result<Mounted> {
         static SESSIONS: AtomicU64 = AtomicU64::new(1);
         // At error level the span stays enabled under any filter, so every event names its session.
         let span = tracing::error_span!("session", id = SESSIONS.fetch_add(1, Ordering::Relaxed));
-        let preferences = crate::settings::player(cx);
+        let mut native = NativeView::attach(window)?;
+        let (captured_tx, captured) = crate::automation::packets::pending();
+        let (exit, exited) = tokio::sync::oneshot::channel();
+        let launch = session::Launch {
+            captured: captured_tx,
+            automation: automation.clone(),
+            profiles: combat_profiles::watch(cx),
+            armies: resources.armies.clone(),
+            roster: seat.viewer(),
+            span: span.clone(),
+        };
+        let (outputs_tx, outputs) = async_channel::unbounded();
+        let (stats_tx, stats) = tokio::sync::watch::channel(None);
         let folder = storage.folder.clone();
         let launch = PlayerLaunch {
-            network,
-            session: session::Launch {
-                captured: captured_tx,
-                automation: Automation::clone(&automation),
-                profiles: combat_profiles::watch(cx),
-                armies,
-                roster: seat.viewer(),
-                span: span.clone(),
-            },
-            preferences,
+            network: resources.network.clone(),
+            session: launch,
+            preferences: crate::settings::player(cx),
             storage,
             outputs: outputs_tx,
             stats: stats_tx,
-            extras: extras.watch(),
+            extras: resources.extras.watch(),
         };
-        let (session, worker) = Runtime::spawn(launch, exit)?;
-        TabRegistry::track(
-            worker,
-            (),
-            session.until_stop().map(|running| (folder, running)),
-            cx,
-        );
-        let inbox = session.inbox();
-        let watched = session.inbox();
-        let occlusion = Automation::clone(&automation);
+        let (player, worker) = ruffle::Runtime::spawn(launch, exit)?;
+        let inbox = player.inbox();
+        let watched = player.inbox();
+        let occlusion = automation.clone();
         native.connect(
             move |shown_at| inbox.request_frame(shown_at),
             move |visible| {
@@ -249,6 +259,43 @@ impl PlayerView {
                 watched.post(Msg::View(ViewEvent::Visible(visible)));
             },
         );
+        let session = Runtime::from(player);
+        let worker = TabRegistry::track(
+            worker,
+            (),
+            session.until_stop().map(|running| (folder, running)),
+            cx,
+        );
+        Ok(Mounted {
+            session,
+            native: Some(native),
+            worker,
+            span,
+            captured,
+            exited,
+            outputs,
+            stats,
+        })
+    }
+
+    fn new(
+        storage: PlayerStorage,
+        resources: &TabResources,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> anyhow::Result<Entity<PlayerView>> {
+        let automation = Automation::default();
+        let seat = resources.roster.seat();
+        let Mounted {
+            session,
+            native,
+            worker,
+            span,
+            captured,
+            exited,
+            outputs,
+            stats,
+        } = Self::mount(storage, resources, &automation, &seat, window, cx)?;
         Ok(cx.new(|cx| {
             watch_changes(automation.watch_quests(), cx).detach();
             watch_changes(automation.watch_drops(), cx).detach();
@@ -266,9 +313,9 @@ impl PlayerView {
             watch_changes(automation.watch_frame_rate(), cx).detach();
             Self::watch_script_options(&automation, cx);
             let packets =
-                cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
+                cx.new(|cx| packet_log::PacketLog::new(captured, session.exit().clone(), cx));
             let outputs = Self::watch_player(
-                session.exit.clone(),
+                session.exit().clone(),
                 exited,
                 outputs,
                 stats,
@@ -276,7 +323,9 @@ impl PlayerView {
                 cx,
             );
             let full_screen = window.is_fullscreen();
-            session.set_full_screen(full_screen);
+            if let Some(player) = session.headed() {
+                player.set_full_screen(full_screen);
+            }
             let focus = cx.focus_handle();
             let observers = Self::watch_window(&focus, window, cx);
             let profiles = cx.observe_global::<CombatProfileStore>(|this: &mut Self, cx| {
@@ -285,6 +334,7 @@ impl PlayerView {
             });
             Self {
                 session,
+                worker,
                 span,
                 loading: Loading::Started,
                 tiled: false,
@@ -308,7 +358,7 @@ impl PlayerView {
                 packets,
                 settings_account: None,
                 script_options: ScriptOptions::default(),
-                extras,
+                extras: resources.extras.clone(),
                 login_captured: false,
                 servers: Vec::new(),
                 bar: game_bar::BarState::new(window, cx),
@@ -339,15 +389,17 @@ impl PlayerView {
     ) -> [Subscription; 4] {
         [
             cx.on_focus(focus, window, |this: &mut Self, window, _| {
-                this.session
-                    .send(ViewEvent::Focus(window.is_window_active()));
+                let Some(player) = this.session.headed() else {
+                    return;
+                };
+                player.send(ViewEvent::Focus(window.is_window_active()));
                 let held = if window.is_window_active() {
                     menu::modifiers()
                 } else {
                     Default::default()
                 };
                 for event in input::modifier_keys(this.modifiers, held) {
-                    this.session.send(event);
+                    player.send(event);
                 }
                 this.modifiers = held;
             }),
@@ -356,7 +408,7 @@ impl PlayerView {
                 this.match_full_screen(window)
             }),
             cx.observe_window_activation(window, |this: &mut Self, window, _| {
-                this.session.send(ViewEvent::Focus(
+                this.send_view_event(ViewEvent::Focus(
                     window.is_window_active() && this.focus.is_focused(window),
                 ));
                 this.throttle(window);
@@ -368,8 +420,10 @@ impl PlayerView {
     }
 
     fn lose_focus(&mut self) {
-        self.session.send(ViewEvent::Focus(false));
-        self.session.release_keys();
+        if let Some(player) = self.session.headed() {
+            player.send(ViewEvent::Focus(false));
+            player.release_keys();
+        }
         self.modifiers = Default::default();
     }
 
@@ -377,7 +431,9 @@ impl PlayerView {
         let full = window.is_fullscreen();
         if self.full_screen != full {
             self.full_screen = full;
-            self.session.set_full_screen(full);
+            if let Some(player) = self.session.headed() {
+                player.set_full_screen(full);
+            }
         }
     }
 
@@ -385,7 +441,9 @@ impl PlayerView {
         self.hide();
         self.lose_focus();
         self.mouse = input::Mouse::default();
-        if let Err(error) = self.native.move_to(window) {
+        if let Some(native) = &mut self.native
+            && let Err(error) = native.move_to(window)
+        {
             tracing::error!(%error, "couldn't draw the player in its new window");
         }
         self.window = window.window_handle();
@@ -396,9 +454,9 @@ impl PlayerView {
 
     fn watch_player(
         exit: session::PlayerExit,
-        mut exited: tokio::sync::oneshot::Receiver<anyhow::Result<session::Shutdown>>,
+        mut exited: Exited,
         outputs: async_channel::Receiver<Output>,
-        mut stats: tokio::sync::watch::Receiver<Option<crate::ruffle::stats::Report>>,
+        mut stats: Stats,
         present_menu: fn(&Self, ContextMenu, &mut Context<Self>) -> gpui::Task<()>,
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {
@@ -438,7 +496,9 @@ impl PlayerView {
                             this.update(cx, |_: &mut Self, cx| cx.open_url(url.as_str()))
                         }
                         Output::FrameClock(enabled) => this.update(cx, |this: &mut Self, _| {
-                            this.native.set_frame_clock(enabled)
+                            if let Some(native) = &this.native {
+                                native.set_frame_clock(enabled);
+                            }
                         }),
                         Output::Cursor(cursor) => this.update(cx, |this: &mut Self, cx| {
                             this.cursor = cursor;
@@ -525,8 +585,11 @@ impl PlayerView {
     }
 
     fn present_menu(&self, menu: ContextMenu, cx: &mut Context<Self>) -> gpui::Task<()> {
-        let view = self.native.input_view();
-        let exit = self.session.exit.clone();
+        let Some(native) = &self.native else {
+            return gpui::Task::ready(());
+        };
+        let view = native.input_view();
+        let exit = self.session.exit().clone();
         let (smooth_motion, stats) = (menu.smooth_motion, menu.stats);
         let selection = menu::show(view.clone(), self.player_bounds, menu, self.extras.get());
         cx.spawn(async move |this, cx| {
@@ -556,7 +619,9 @@ impl PlayerView {
                         }
                         _ => {}
                     }
-                    this.session.close_menu(selection);
+                    if let Some(player) = this.session.headed() {
+                        player.close_menu(selection);
+                    }
                     this.restore_modifiers(window);
                 });
             });
@@ -564,15 +629,15 @@ impl PlayerView {
     }
 
     pub(crate) fn player_running(&self) -> bool {
-        !self.session.exit.stopped()
+        !self.session.exit().stopped()
     }
 
     fn player_failed(&mut self, error: String, cx: &mut Context<Self>) {
         if self.status.is_err() {
             return;
         }
-        self.session.exit.fail(error);
-        let Some(error) = self.session.exit.failure().map(str::to_owned) else {
+        self.session.exit().fail(error);
+        let Some(error) = self.session.exit().failure().map(str::to_owned) else {
             return;
         };
         if let Some(entry) = self.disable_script(cx) {
@@ -588,7 +653,9 @@ impl PlayerView {
         self.automation
             .update_spammer(|settings| settings.enabled = false);
         self.automation.report_spammer(Default::default());
-        self.native.set_frame_clock(false);
+        if let Some(native) = &self.native {
+            native.set_frame_clock(false);
+        }
         self.display = Display::default();
         self.stats = None;
         self.cursor = MouseCursor::Arrow;
@@ -614,7 +681,7 @@ impl PlayerView {
         self.command(build(reply));
         PlayerReply {
             receiver,
-            exit: self.session.exit.clone(),
+            exit: self.session.exit().clone(),
         }
     }
 
@@ -625,10 +692,11 @@ impl PlayerView {
             crate::settings::preview(path, Default::default(), cx);
         }
         let (_, captured) = crate::automation::packets::pending();
-        let session = Runtime::detached();
-        let packets = cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
+        let session = Runtime::from(ruffle::Runtime::detached());
+        let packets = cx.new(|cx| packet_log::PacketLog::new(captured, session.exit().clone(), cx));
         Self {
             session,
+            worker: gpui::Task::ready(()).shared(),
             span: tracing::Span::none(),
             loading: Loading::Done,
             tiled: false,
@@ -640,7 +708,7 @@ impl PlayerView {
             dialog_area: None,
             display: Display::default(),
             covering_minimal: false,
-            native: NativeView::detached(),
+            native: Some(NativeView::detached()),
             focus: cx.focus_handle(),
             hovered: false,
             mouse: input::Mouse::default(),
@@ -663,7 +731,7 @@ impl PlayerView {
             script_log: cx.new(ScriptLog::new),
             account: None,
             status: Ok(None),
-            seat: Roster::default().seat(),
+            seat: crate::domain::roster::Roster::default().seat(),
             full_screen: false,
             control_revision: 0,
             window: window.window_handle(),
@@ -693,7 +761,7 @@ impl PlayerView {
         self.session.stop();
         self.seat.publish(None);
         self.display = Display::default();
-        self.native.detach();
+        self.native = None;
     }
 
     pub(super) fn bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -767,6 +835,12 @@ impl PlayerView {
         cx.notify();
     }
 
+    fn send_view_event(&self, event: ViewEvent) {
+        if let Some(player) = self.session.headed() {
+            player.send(event);
+        }
+    }
+
     fn restore_modifiers(&mut self, window: &mut Window) {
         self.modifiers = if window.is_window_active() && self.focus.is_focused(window) {
             menu::modifiers()
@@ -774,7 +848,7 @@ impl PlayerView {
             Default::default()
         };
         for event in input::modifier_keys(Default::default(), self.modifiers) {
-            self.session.send(event);
+            self.send_view_event(event);
         }
         window.refresh();
     }
@@ -833,17 +907,17 @@ impl PlayerView {
             {
                 cx.stop_propagation();
             }
-            self.session.send(ViewEvent::KeyDown(key));
+            self.send_view_event(ViewEvent::KeyDown(key));
         }
     }
 
     fn edit(&mut self, edit: Edit) {
-        self.session.send(ViewEvent::Edit(edit));
+        self.send_view_event(ViewEvent::Edit(edit));
     }
 
     fn key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
         if let Some(key) = input::key(&event.keystroke) {
-            self.session.send(ViewEvent::KeyUp(key));
+            self.send_view_event(ViewEvent::KeyUp(key));
         }
     }
 
@@ -854,7 +928,7 @@ impl PlayerView {
         _cx: &mut Context<Self>,
     ) {
         for event in input::modifier_keys(self.modifiers, event.modifiers) {
-            self.session.send(event);
+            self.send_view_event(event);
         }
         self.modifiers = event.modifiers;
     }
@@ -895,7 +969,7 @@ fn paint(this: Entity<PlayerView>, hitbox: Hitbox, window: &mut Window, cx: &mut
                 window.focus(&this.focus, cx);
                 this.hovered = true;
                 match this.mouse.down(event, down_hitbox.bounds) {
-                    input::Press::Game(event) => this.session.send(event),
+                    input::Press::Game(event) => this.send_view_event(event),
                     input::Press::ShowSingle => cx.emit(TabRequest::ShowSingle),
                 }
             });
@@ -909,7 +983,7 @@ fn paint(this: Entity<PlayerView>, hitbox: Hitbox, window: &mut Window, cx: &mut
             up_view.update(cx, |this, _| {
                 let over_game = up_hitbox.is_hovered(window) && !dragging && this.pointer_ready();
                 if let Some(event) = this.mouse.up(event, up_hitbox.bounds, over_game) {
-                    this.session.send(event);
+                    this.send_view_event(event);
                 }
             });
         }
@@ -925,12 +999,12 @@ fn paint(this: Entity<PlayerView>, hitbox: Hitbox, window: &mut Window, cx: &mut
             let captured = this.mouse.dragging(event.pressed_button);
             let hovered = hovered && this.pointer_ready();
             if hovered || captured {
-                this.session.send(ViewEvent::MouseMove(input::stage_point(
+                this.send_view_event(ViewEvent::MouseMove(input::stage_point(
                     event.position,
                     move_hitbox.bounds,
                 )));
             } else if this.hovered {
-                this.session.send(ViewEvent::MouseLeave);
+                this.send_view_event(ViewEvent::MouseLeave);
             }
             this.hovered = hovered || captured;
         });
@@ -939,7 +1013,7 @@ fn paint(this: Entity<PlayerView>, hitbox: Hitbox, window: &mut Window, cx: &mut
         if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
             this.update(cx, |this, _| {
                 if this.pointer_ready() {
-                    this.session.send(ViewEvent::Wheel(input::wheel(
+                    this.send_view_event(ViewEvent::Wheel(input::wheel(
                         event.delta,
                         window.scale_factor(),
                     )));

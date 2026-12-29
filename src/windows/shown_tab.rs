@@ -262,7 +262,7 @@ pub(super) fn refresh<W: TabTool>(
         view: view.downgrade(),
         title,
         numbered,
-        exit: view.read(cx).session.exit.clone(),
+        exit: view.read(cx).session.exit().clone(),
         watching: available.then(|| watch(&automation, cx)),
         automation,
         _renamed: cx.observe(&view, |tool, _, cx| tool.show(cx)),
