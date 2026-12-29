@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use tokio::sync::{Mutex as AsyncMutex, Notify, futures::Notified};
 
@@ -410,7 +410,7 @@ impl Worker {
         true
     }
 
-    pub(super) fn send(&self, frame: &Json) -> io::Result<()> {
+    pub(super) fn send(&self, frame: &impl Serialize) -> io::Result<()> {
         let mut writer = lock(&self.writer);
         let written = write(&mut *writer, frame);
         if let Err(error) = &written
@@ -607,7 +607,7 @@ pub(super) fn read(stream: &mut impl Read) -> io::Result<Option<Json>> {
         .map_err(io::Error::other)
 }
 
-pub(super) fn write(stream: &mut impl Write, frame: &Json) -> io::Result<()> {
+pub(super) fn write(stream: &mut impl Write, frame: &impl Serialize) -> io::Result<()> {
     let body = serde_json::to_vec(frame)?;
     let length = u32::try_from(body.len())
         .ok()

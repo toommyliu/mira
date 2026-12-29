@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use compile::Compiled;
@@ -652,13 +652,21 @@ impl Session {
     }
 
     fn reply(&self, id: CallId, reply: CallResult) {
+        #[derive(Serialize)]
+        #[serde(tag = "type", rename = "reply")]
+        struct Reply {
+            run: u64,
+            id: u64,
+            ok: Json,
+        }
+
         let run = self.channels.run.0;
-        let sent = self.worker.send(&match reply {
-            Ok(value) => json!({ "type": "reply", "run": run, "id": id.0, "ok": value }),
-            Err(error) => {
-                json!({ "type": "reply", "run": run, "id": id.0, "error": error.to_string() })
-            }
-        });
+        let sent = match reply {
+            Ok(ok) => self.worker.send(&Reply { run, id: id.0, ok }),
+            Err(error) => self.worker.send(&json!({
+                "type": "reply", "run": run, "id": id.0, "error": error.to_string()
+            })),
+        };
         if sent.is_err_and(|error| error.kind() == io::ErrorKind::InvalidInput) {
             self.refuse(id.0, "Mira's answer was larger than 16 MiB.");
         }
