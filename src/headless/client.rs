@@ -6,11 +6,10 @@ use std::{
 
 use futures::future::{AbortHandle, abortable};
 use mira_protocol::{
-    AreaId, MonMapId, World,
+    MonMapId, World,
     encode::{Boost, Target},
     session::{ActionError, SessionHandle},
-    wire::XtMessage,
-    world::Room,
+    world::{CellMove, Room},
 };
 use tokio::time::sleep;
 
@@ -29,7 +28,6 @@ pub(super) struct ClientState {
     pub bank_open: Cell<bool>,
     pub loading_bank: Cell<bool>,
     pub buying: Cell<bool>,
-    pub room: Cell<Option<AreaId>>,
     pub spawn: RefCell<Option<(String, String)>>,
     locks: [Cell<i64>; GameAction::COUNT],
     attack: Timer,
@@ -92,7 +90,6 @@ impl ClientState {
     }
 
     pub fn reset(&self) {
-        self.room.set(None);
         self.reset_area();
         for timer in &self.boosts {
             timer.cancel();
@@ -156,16 +153,18 @@ impl ClientState {
 }
 
 impl ProtocolBackend<'_> {
-    pub(super) fn server_move(&self, link: &Connection, xt: &XtMessage<'_>) -> Result<()> {
-        let Some(room) = link.client.room.get() else {
-            return Ok(());
-        };
-        let (expected, spawn) = match xt.cell_and_pad() {
-            Some(dest) => (dest, None),
-            None if xt.cmd == "resTimed" => {
-                (Room::DEFAULT_SPAWN, link.client.spawn.borrow().clone())
+    pub(super) fn server_move(&self, link: &Connection, movement: &CellMove) -> Result<()> {
+        let (room, expected, spawn) = match movement {
+            CellMove::Door | CellMove::Dungeon => {
+                link.client.disengage();
+                return Ok(());
             }
-            None => return Ok(()),
+            CellMove::GoTo { room, cell, pad } => (*room, (cell.as_str(), pad.as_str()), None),
+            CellMove::Respawn(room) => (
+                *room,
+                Room::DEFAULT_SPAWN,
+                link.client.spawn.borrow().clone(),
+            ),
         };
         let (cell, pad) = spawn
             .as_ref()
@@ -252,7 +251,6 @@ impl Session {
     pub(super) fn observe(self: &Rc<Self>, link: &Rc<Connection>, command: &str) {
         match command {
             "ct" | "cb" | "uotls" | "initUserData" | "initUserDatas" => self.player_changed(link),
-            "dungeonMTC" | "mtcid" => link.client.disengage(),
             "mtls" | "spcs" | "exitArea" | "sAct" | "stu" | "aura+" | "aura++" | "aura-"
             | "aura--" | "clearAuras" => {
                 self.auto_attack(link);

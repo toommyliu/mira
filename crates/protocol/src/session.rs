@@ -12,7 +12,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use crate::auth::{self, LoginTicket, ServerInfo, Token, resolve_server_addr};
 use crate::encode::{self, Action, ActionId, Boost, EncodeError, Target};
 use crate::map_cache::{MapCache, MapResult};
-use crate::world::{BankSnapshot, LoginFailure, is_slowdown};
+use crate::world::{BankSnapshot, CellMove, LoginFailure, is_slowdown};
 use crate::{
     AreaId, Clock, DecodeError, EntityId, Framer, ItemId, MAX_FRAME_BYTES, MapItemId, Message,
     MonMapId, QuestId, ShopId, ShopItemId, World, WorldEvent, parse, unpack,
@@ -80,8 +80,8 @@ impl From<io::Error> for DisconnectReason {
 
 pub enum SessionEvent {
     Phase(Phase),
-    Inbound(String),
-    Injected(String),
+    Inbound(String, Option<CellMove>),
+    Injected(String, Option<CellMove>),
     Outbound(String),
     World(WorldEvent),
     MapLoaded,
@@ -936,9 +936,8 @@ impl Driver {
     ) -> Result<(), DisconnectReason> {
         let request = match input {
             DriverInput::Injected(text, effects) => {
-                self.emit(SessionEvent::Injected(text))?;
                 self.effects.extend(effects);
-                return self.publish_effects();
+                return self.publish_packet(text, SessionEvent::Injected);
             }
             DriverInput::Request(request) => request,
         };
@@ -1043,6 +1042,20 @@ impl Driver {
             .apply_into(message, self.clock.now_ms(), &mut self.effects);
     }
 
+    fn publish_packet(
+        &mut self,
+        text: String,
+        packet: fn(String, Option<CellMove>) -> SessionEvent,
+    ) -> Result<(), DisconnectReason> {
+        // The client must announce a departure before delivering the packet's response.
+        let movement = match self.effects.pop_if(|e| matches!(e, WorldEvent::Moved(_))) {
+            Some(WorldEvent::Moved(movement)) => Some(movement),
+            _ => None,
+        };
+        self.emit(packet(text, movement))?;
+        self.publish_effects()
+    }
+
     fn publish_effects(&mut self) -> Result<(), DisconnectReason> {
         let mut effects = std::mem::take(&mut self.effects);
         for event in effects.drain(..) {
@@ -1086,8 +1099,7 @@ impl Driver {
         };
         self.apply(&message);
         let result = self.react(&message, startup);
-        self.emit(SessionEvent::Inbound(text))?;
-        self.publish_effects()?;
+        self.publish_packet(text, SessionEvent::Inbound)?;
         result
     }
 

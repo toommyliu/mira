@@ -16,7 +16,7 @@ pub use combat::{ActionResult, Animation, Aura, Auras, CombatText, Target, Vital
 pub(crate) use inventory::BankSnapshot;
 pub use inventory::{Enhancement, Faction, InvCat, Inventory, Item};
 pub use quest::{Quest, QuestProgress, Reward, Rewards};
-pub use room::{Monster, MonsterDef, Player, Room};
+pub use room::{CellMove, Monster, MonsterDef, Player, Room};
 pub use shop::{Listing, Material, Shop};
 pub use skills::{Boosts, Skill, Skills};
 
@@ -38,6 +38,7 @@ pub enum WorldEvent {
     Warning(String),
     Notify(String),
     AreaChanged,
+    Moved(CellMove),
     UnresolvedDoor(i64),
     PlayerLeft(EntityId),
     MonsterKilled(MonMapId),
@@ -135,7 +136,9 @@ impl World {
 
     pub fn record_outgoing(&mut self, cmd: &str, args: &[&str], now_ms: i64) {
         match (cmd, args) {
-            ("moveToCell", [cell, pad, ..]) => self.jump_local(cell, pad),
+            ("moveToCell", [cell, pad, ..]) => {
+                self.jump_local(cell, pad);
+            }
             ("mv", [x, y, ..]) => {
                 if let (Ok(x), Ok(y), Some(me)) = (x.parse(), y.parse(), self.me_mut()) {
                     (me.x, me.y) = (x, y);
