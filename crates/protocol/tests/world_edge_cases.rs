@@ -38,6 +38,24 @@ fn login() -> World {
 }
 
 #[test]
+fn login_distinguishes_success_from_unknown_flags() {
+    for flag in ["1", "true", "True"] {
+        let mut w = World::new();
+        let packet = format!("%xt%loginResponse%-1%{flag}%8%Oak%Welcome%");
+        assert_eq!(send(&mut w, 0, &packet), [WorldEvent::LoggedIn]);
+        assert_eq!(w.uid, Some(EntityId(8)));
+    }
+
+    let mut w = World::new();
+    let packet = parse("%xt%loginResponse%-1%yes%8%Oak%Welcome%").unwrap();
+    assert_eq!(
+        w.apply(&packet, 0),
+        [WorldEvent::Malformed("loginResponse")]
+    );
+    assert_eq!(w.uid, None);
+}
+
+#[test]
 fn classifies_login_failures_without_echoing_server_credentials() {
     let mut w = World::new();
     for (packet, reason) in [
@@ -309,6 +327,23 @@ fn newer_movement_cancels_queued_doors() {
     send(&mut w, 0, "%xt%mtcid%-1%99%");
     w.record_outgoing("moveToCell", &["Hall", "Left"], 1);
     assert!(w.set_map_file(Arc::default()).is_empty());
+}
+
+#[test]
+fn xt_afk_ignores_unknown_values_without_losing_other_player_fields() {
+    let mut w = login();
+    send(&mut w, 0, "%xt%uotls%-1%Oak%afk:1%");
+    assert!(!w.me().unwrap().afk);
+    send(&mut w, 0, r#"{"cmd":"uotls","unm":"Oak","o":{"afk":1}}"#);
+    assert!(w.me().unwrap().afk);
+    send(&mut w, 0, "%xt%uotls%-1%Oak%afk:0%");
+    send(&mut w, 0, "%xt%uotls%-1%Oak%afk:unknown,bResting:true%");
+    let me = w.me().unwrap();
+    assert!(me.afk && me.resting);
+    send(&mut w, 0, "%xt%uotls%-1%Oak%afk:false%");
+    assert!(!w.me().unwrap().afk);
+    send(&mut w, 0, "%xt%uotls%-1%Elm%afk:1%");
+    assert!(!w.room.players.contains_key("elm"));
 }
 
 #[test]

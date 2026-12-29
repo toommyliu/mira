@@ -795,6 +795,10 @@ mod tests {
             (json("player1", true), afk("player1", true, true)),
             (json("player1", false), afk("player1", true, false)),
             (
+                json!({ "type": "json", "dataObj": { "cmd": "uotls", "unm": "player1", "o": { "afk": 1 } } }),
+                afk("player1", true, true),
+            ),
+            (
                 line("player1", "strFrame:r2,afk:true"),
                 afk("player1", true, true),
             ),
@@ -808,6 +812,9 @@ mod tests {
             );
         }
         for packet in [
+            line("player1", "afk:1"),
+            line("player1", "afk:0"),
+            line("player1", "afk:unknown"),
             line("player1", "strFrame:r2"),
             json!({ "type": "json", "dataObj": { "cmd": "uotls", "unm": "player1", "o": { "tx": 5 } } }),
         ] {
@@ -918,6 +925,12 @@ mod tests {
         assert_eq!(
             read(GameEventKind::PlayerState, update),
             [state("player1", true, State::Idle)]
+        );
+        let line =
+            json!({ "type": "str", "dataObj": ["uotls", "-1", "player1", "afk:1,intState:2"] });
+        assert_eq!(
+            read(GameEventKind::PlayerState, line),
+            [state("player1", true, State::Combat)]
         );
     }
 

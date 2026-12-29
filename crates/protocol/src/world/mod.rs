@@ -295,8 +295,8 @@ impl World {
     fn xt(&mut self, xt: &XtMessage<'_>, out: &mut Events) -> Checked {
         let first = || xt.arg(0).ok_or("argument");
         match xt.cmd {
-            "loginResponse" => match first()? {
-                "1" | "true" => {
+            "loginResponse" => match crate::wire::xt_login_success(first()?) {
+                Some(true) => {
                     let uid = xt
                         .arg(1)
                         .and_then(|s| s.parse().ok())
@@ -309,8 +309,8 @@ impl World {
                     self.room.player_mut(name).uid = self.uid;
                     out.push(WorldEvent::LoggedIn);
                 }
-                "0" | "false" => self.login_failure(xt.arg(3).unwrap_or_default(), out),
-                _ => return Err("loginResponse"),
+                Some(false) => self.login_failure(xt.arg(3).unwrap_or_default(), out),
+                None => return Err("loginResponse"),
             },
             "multiLoginWarning" => out.push(WorldEvent::LoginFailed(LoginFailure::MultiLogin)),
             "logoutWarning" => out.push(WorldEvent::LogoutWarning(

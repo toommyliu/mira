@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{Auras, Checked, Events, Fields, Target, Vitals, World, WorldEvent, rows};
 use crate::swf_scan::MapFile;
-use crate::wire::XtMessage;
+use crate::wire::{XtMessage, xt_afk, xt_leaf};
 use crate::{AreaId, EntityId, MonId, MonMapId, flex};
 
 #[derive(Debug, Default)]
@@ -236,13 +236,16 @@ impl Room {
     }
 }
 
-fn leaf(text: &str) -> Value {
-    Value::Object(
-        text.split(',')
-            .filter_map(|field| field.split_once(':'))
-            .map(|(key, value)| (key.into(), Value::String(value.into())))
-            .collect(),
-    )
+fn player_leaf(text: &str) -> serde_json::Map<String, Value> {
+    xt_leaf(text)
+        .filter_map(|(key, value)| {
+            let value = match key {
+                "afk" => Value::Bool(xt_afk(value)?),
+                _ => Value::from(value),
+            };
+            Some((key.into(), value))
+        })
+        .collect()
 }
 
 impl World {
@@ -316,7 +319,13 @@ impl World {
         let arg = |i| xt.arg(i).ok_or("argument");
         let id = |idx| arg(idx)?.parse().map_err(|_| "id");
         match xt.cmd {
-            "uotls" => self.room.update_player(arg(0)?, &leaf(arg(1)?))?,
+            "uotls" => {
+                let name = arg(0)?;
+                let changes = player_leaf(arg(1)?);
+                if !changes.is_empty() {
+                    self.room.update_player(name, &Value::Object(changes))?;
+                }
+            }
             "exitArea" => {
                 let uid = EntityId(id(0)?);
                 let key = arg(1)?.to_ascii_lowercase();
@@ -356,7 +365,7 @@ impl World {
             }
             "mtcid" => self.move_through_door(id(0)?, out),
             "mtls" => {
-                self.monster_update(MonMapId(id(0)?), &leaf(arg(1)?), out)?;
+                self.monster_update(MonMapId(id(0)?), &xt_leaf(arg(1)?).collect(), out)?;
             }
             "respawnMon" => {
                 for key in arg(0)?.split(',') {
