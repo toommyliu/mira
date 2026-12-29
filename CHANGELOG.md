@@ -2,6 +2,23 @@
 
 # Changelog
 
+## 0.7.3
+
+December 29, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.7.3)
+
+### New
+
+- **Retry map load.** Right-click the game while a map is stuck loading to reload it without leaving the room.
+- Scripts can use Fs.json to update a JSON file from several tabs without losing changes.
+- Scripts can react when a file in the data folder changes with Fs.watch.
+- Scripts can create a file only when it doesn't exist yet with Fs.create.
+- Scripts can read a large or growing file in chunks by passing an offset to Fs.read.
+
+### Bugfixes and improvements
+
+- Shortcuts set in Settings → Shortcuts no longer trigger while typing in the game's chat or login fields.
+- Checkboxes and switches line up with their labels, including account names in Manager.
+
 ## 0.7.2
 
 December 27, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.7.2)
