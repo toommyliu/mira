@@ -379,6 +379,16 @@ enum JobState<R> {
 }
 
 impl<R> JobState<R> {
+    fn bound_job(&self) -> Option<(&Job, &AccountId)> {
+        match self {
+            Self::Starting { job, character, .. }
+            | Self::Running { job, character, .. }
+            | Self::Stopping { job, character, .. } => Some((job, character.as_ref()?)),
+            Self::Held { job, character, .. } => Some((job, character)),
+            Self::Disabled { .. } | Self::Loaded { .. } | Self::Ended(_) => None,
+        }
+    }
+
     fn job(&self) -> Option<&Job> {
         match self {
             JobState::Disabled { .. } | JobState::Loaded { .. } => None,
@@ -974,16 +984,32 @@ impl<R> Jobs<R> {
         self.edit(|queue| queue.take(pending_jobs), tab)
     }
 
-    pub(crate) fn take_waiting(&mut self) -> Self {
-        let mut held = Self::default();
-        held.queue.waiting = mem::take(&mut self.queue.waiting);
-        held.queue.playing = mem::take(&mut self.queue.playing);
+    pub(crate) fn take_for_switch(&mut self) -> Self {
+        let mut held = Self {
+            owner: self.owner.clone(),
+            queue: mem::take(&mut self.queue),
+            ..Self::default()
+        };
+        if self.status.keeps
+            && let Some((job, character)) = self.current.as_ref().and_then(JobState::bound_job)
+            && !matches!(job.inputs, JobInputs::Saved)
+        {
+            held.current = Some(JobState::Held {
+                job: job.clone(),
+                character: character.clone(),
+                until: ResumeCondition::Online,
+                since: ScriptTimestamp::now(),
+            });
+        }
         held.publish();
         held
     }
 
-    pub(super) fn capture_waiting(&self) -> CapturedWork {
-        self.queue.capture()
+    pub(crate) fn settle_switch(&mut self, outcome: &Outcome) {
+        if *outcome != Outcome::Stopped && matches!(self.current, Some(JobState::Held { .. })) {
+            self.current = None;
+            self.publish();
+        }
     }
 
     pub(crate) fn enqueue(&mut self, request: JobRequest, tab: &Tab) -> Vec<Effect> {
@@ -1023,24 +1049,14 @@ impl<R> Jobs<R> {
         if self.closing || self.owner.as_ref() != Some(account) {
             return None;
         }
+        if let Some((_, character)) = self.current.as_ref().and_then(JobState::bound_job)
+            && character != account
+        {
+            return None;
+        }
         let restarts = |job: &Job| job.saved().map_or(CapturedJob::None, CapturedJob::Restarts);
         let current = match &self.current {
             Some(JobState::Disabled { .. }) => return None,
-            Some(
-                JobState::Starting {
-                    character: Some(character),
-                    ..
-                }
-                | JobState::Running {
-                    character: Some(character),
-                    ..
-                }
-                | JobState::Stopping {
-                    character: Some(character),
-                    ..
-                }
-                | JobState::Held { character, .. },
-            ) if character != account => return None,
             None
             | Some(
                 JobState::Loaded { .. }

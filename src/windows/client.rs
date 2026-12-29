@@ -1214,9 +1214,8 @@ impl Client {
                     _ => format!("Switch {} tabs to {}?", views.len(), to.label()),
                 };
                 let description = match running {
-                    1 => "Switching stops the running script and logs you back in.".into(),
-                    _ => format!("Switching stops {running} running scripts and logs you back in.")
-                        .into(),
+                    1 => "Mira logs you back in and starts the script over.".into(),
+                    _ => format!("Mira logs you back in and starts {running} scripts over.").into(),
                 };
                 (title.into(), description, to.switch_label())
             }

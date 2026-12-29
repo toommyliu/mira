@@ -238,7 +238,7 @@ pub(crate) trait ScriptHost:
     fn watched_run(&self) -> Option<Instant>;
 
     fn held_jobs(&self) -> Option<&Jobs<Run>>;
-    fn queue_jobs_mut(&mut self) -> &mut Jobs<Run>;
+    fn held_jobs_mut(&mut self) -> Option<&mut Jobs<Run>>;
 
     fn queue_jobs(&self) -> &Jobs<Run> {
         self.held_jobs().unwrap_or(&self.script().jobs)
@@ -717,12 +717,17 @@ pub(crate) trait ScriptHost:
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Jobs<Run>, &Tab) -> Vec<Effect>,
     ) {
-        if !self.switching() && !self.ensure_player(cx) {
-            return;
+        let mut tab = self.tab();
+        if let Some(held) = self.held_jobs_mut() {
+            tab.online = false;
+            change(held, &tab);
+        } else {
+            if !self.ensure_player(cx) {
+                return;
+            }
+            let effects = change(&mut self.script_mut().jobs, &tab);
+            self.carry_out(effects, cx);
         }
-        let tab = self.tab();
-        let effects = change(self.queue_jobs_mut(), &tab);
-        self.carry_out(effects, cx);
         self.changed(cx);
     }
 
@@ -773,10 +778,7 @@ pub(crate) trait ScriptHost:
     }
 
     fn stop_restored(&mut self, ids: &HashSet<QueuedJobId>, cx: &mut Context<Self>) {
-        let tab = self.tab();
-        let effects = self.queue_jobs_mut().stop_restored(ids, &tab);
-        self.carry_out(effects, cx);
-        self.changed(cx);
+        self.change_jobs(cx, |jobs, tab| jobs.stop_restored(ids, tab));
     }
 
     fn stop_script(&mut self, cx: &mut Context<Self>)
@@ -789,18 +791,12 @@ pub(crate) trait ScriptHost:
     }
 
     fn halt_script(&mut self, cx: &mut Context<Self>) {
-        if self.switching() {
-            self.apply_queue_edit(cx, Queue::pause);
-            return;
-        }
         self.script_mut().forget_reads();
-        self.script_event(JobEvent::Stop, cx);
-        self.changed(cx);
+        self.change_jobs(cx, |jobs, tab| jobs.handle(JobEvent::Stop, tab));
     }
 
     fn skip_script(&mut self, cx: &mut Context<Self>) {
-        self.script_event(JobEvent::Skip, cx);
-        self.changed(cx);
+        self.change_jobs(cx, |jobs, tab| jobs.handle(JobEvent::Skip, tab));
     }
 
     fn watchdog_fired(&mut self, fired: Fired, cx: &mut Context<Self>) {

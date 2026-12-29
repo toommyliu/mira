@@ -97,10 +97,8 @@ impl ScriptHost for PlayerView {
         self.switch.as_ref().map(|switch| switch.held.as_ref())
     }
 
-    fn queue_jobs_mut(&mut self) -> &mut Jobs<Run> {
-        self.switch
-            .as_mut()
-            .map_or(&mut self.script.jobs, |switch| &mut switch.held)
+    fn held_jobs_mut(&mut self) -> Option<&mut Jobs<Run>> {
+        self.switch.as_mut().map(|switch| switch.held.as_mut())
     }
 
     fn ensure_player(&mut self, cx: &mut Context<Self>) -> bool {
