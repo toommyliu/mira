@@ -15,6 +15,7 @@ use crate::world::BankSnapshot;
 
 pub const DEFAULT_BASE_URL: &str = "https://game.aq.com/game/";
 const PLAYER: &str = "Ruffle/0.7.1 (https://ruffle.rs)";
+pub(crate) const MEMBERSHIP_REQUIRED: &str = "Membership required";
 
 #[derive(Clone)]
 pub struct Token(pub(crate) String);
@@ -92,7 +93,7 @@ impl ServerRefusal {
     pub fn message(self) -> &'static str {
         match self {
             Self::Offline => "Server is offline",
-            Self::MembersOnly => "Membership required",
+            Self::MembersOnly => MEMBERSHIP_REQUIRED,
             Self::Full => "Server is full",
         }
     }
