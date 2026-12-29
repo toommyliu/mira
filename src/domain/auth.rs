@@ -118,14 +118,19 @@ impl Refusal {
     }
 }
 
+pub(crate) fn retryable_call(error: &BridgeError) -> bool {
+    !matches!(
+        error,
+        BridgeError::Unsupported(_) | BridgeError::LoginRejected(_)
+    )
+}
+
 impl ConnectError {
     pub(crate) fn retryable(&self) -> bool {
         match self {
             Self::Refused { refusal, .. } => matches!(refusal, Refusal::Full | Refusal::Offline),
-            Self::Call(BridgeError::Unsupported(_)) => false,
-            Self::SelectionNotReady | Self::PlayerUnready | Self::WrongServer | Self::Call(_) => {
-                true
-            }
+            Self::Call(error) => retryable_call(error),
+            Self::SelectionNotReady | Self::PlayerUnready | Self::WrongServer => true,
         }
     }
 }

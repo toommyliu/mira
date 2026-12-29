@@ -1,5 +1,6 @@
 mod auth;
 mod bank;
+mod client;
 mod combat;
 mod inventory;
 mod items;
@@ -150,7 +151,7 @@ impl ProtocolBackend<'_> {
 
     fn send_once(
         &self,
-        pending: fn(&pump::ClientState) -> &Cell<bool>,
+        pending: fn(&client::ClientState) -> &Cell<bool>,
         command: impl AsyncFnOnce(&SessionHandle) -> std::result::Result<(), ActionError> + 'static,
     ) -> Result<()> {
         let link = self.connection()?;

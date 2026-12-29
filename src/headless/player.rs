@@ -1,6 +1,6 @@
 use super::{ProtocolBackend, Result, field, list, object, optional, rank};
 use crate::{
-    bridge::{BridgeError, PlayerBackend, PlayersBackend, Value},
+    bridge::{BridgeError, GameAction, PlayerBackend, PlayersBackend, Value},
     domain::{Readiness, same_name},
 };
 use mira_protocol::{
@@ -286,8 +286,7 @@ impl PlayerBackend for ProtocolBackend<'_> {
         if self.me(|p| p.vitals.state) != Some(Some(1)) {
             return Ok(false);
         }
-        self.send(async |h| h.rest().await)?;
-        Ok(true)
+        self.send_action(GameAction::Rest, async |h| h.rest().await)
     }
 
     fn walk_to(&self, x: i32, y: i32, walk_speed: f64) -> Result<bool> {
@@ -303,10 +302,12 @@ impl PlayerBackend for ProtocolBackend<'_> {
     }
 
     fn jump_local(&self, cell: String, pad: String) -> Result<()> {
-        self.connection()?
-            .handle
+        let link = self.connection()?;
+        link.handle
             .jump_local(&cell, &pad)
-            .map_err(|e| self.error(e))
+            .map_err(|e| self.error(e))?;
+        link.client.disengage();
+        Ok(())
     }
 
     fn jump(&self, cell: String, pad: String) -> Result<()> {
@@ -325,9 +326,11 @@ impl PlayerBackend for ProtocolBackend<'_> {
         }
         let (room, user) = self.read(|w| (w.room.id, w.username.clone()));
         let room = room.ok_or(BridgeError::NotReady(self.callback))?;
-        self.packet(
-            encode::transfer_to(room, &user, &map, &cell, &pad).map_err(|e| self.error(e))?,
-        )?;
+        let packet =
+            encode::transfer_to(room, &user, &map, &cell, &pad).map_err(|e| self.error(e))?;
+        if !self.action(GameAction::Tfer, || self.packet(packet))? {
+            return Ok(());
+        }
         self.connection()?.client.return_info.replace(Some(object([
             field("strMap", map),
             field("strCell", cell),

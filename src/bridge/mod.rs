@@ -65,6 +65,8 @@ pub(crate) const MAILBOX_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub(crate) enum BridgeError {
+    #[error("{0}")]
+    LoginRejected(String),
     #[error("{0} is not supported in this mode")]
     Unsupported(&'static str),
     #[error("the loader hasn't registered {0}")]

@@ -370,7 +370,7 @@ async fn character_actions_use_their_expected_rooms_and_arguments() {
     h.res_player_timed(EntityId(101)).await.unwrap();
     peer.expect("%xt%zm%resPlayerTimed%42%101%").await;
     h.end_boost(Boost::Gold).await.unwrap();
-    peer.expect("%xt%zm%serverUseItem%42%-%gboost%").await;
+    peer.expect("%xt%zm%serverUseItem%-1%-%gboost%").await;
     h.geia("potion", None, ItemId(12)).await.unwrap();
     peer.expect("%xt%zm%geia%42%potion%%12%").await;
     for name in ["", "A%B", "A\0B"] {

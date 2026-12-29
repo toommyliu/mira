@@ -330,11 +330,13 @@ impl World {
                         out.push(WorldEvent::Malformed("MonMapID"));
                         continue;
                     };
-                    if let Some(mon) = self.room.monsters.get_mut(&MonMapId(n))
-                        && mon.vitals.dead()
-                    {
-                        mon.vitals.state = Some(1);
-                        mon.vitals.hp = mon.vitals.max_hp;
+                    let id = MonMapId(n);
+                    if let Some(mon) = self.room.monsters.get_mut(&id) {
+                        if mon.vitals.dead() {
+                            mon.vitals.state = Some(1);
+                            mon.vitals.hp = mon.vitals.max_hp;
+                        }
+                        out.push(WorldEvent::MonsterRespawned(id));
                     }
                 }
             }
@@ -371,7 +373,7 @@ impl World {
         Ok(())
     }
 
-    fn init_user(&mut self, row: &Value, now_ms: i64) -> Checked {
+    fn init_user(&mut self, row: &Value, now_ms: i64, out: &mut Events) -> Checked {
         let uid = EntityId(row.required("uid")?);
         let data = &row["data"];
         let name = data.text("strUsername");
@@ -414,7 +416,7 @@ impl World {
                 .num("iHouseSlots")?
                 .unwrap_or(self.inventory.house_slots);
             self.progress.load(data);
-            self.boosts.load(data, now_ms)?;
+            self.boosts.load(data, now_ms, out)?;
         }
         Ok(())
     }
@@ -474,8 +476,10 @@ impl World {
                 let id = MonMapId(data.required("id")?);
                 self.monster_update(id, &data["o"], out)?;
             }
-            "initUserData" => self.init_user(data, now_ms)?,
-            "initUserDatas" => rows(data, "a", out, |_, row, _| self.init_user(row, now_ms)),
+            "initUserData" => self.init_user(data, now_ms, out)?,
+            "initUserDatas" => rows(data, "a", out, |_, row, out| {
+                self.init_user(row, now_ms, out)
+            }),
             "updateClass" => {
                 let uid = EntityId(data.required("uid")?);
                 if let Some(player) = self.room.players.values_mut().find(|p| p.uid == Some(uid)) {

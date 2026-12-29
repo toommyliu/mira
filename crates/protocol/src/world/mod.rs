@@ -41,6 +41,8 @@ pub enum WorldEvent {
     UnresolvedDoor(i64),
     PlayerLeft(EntityId),
     MonsterKilled(MonMapId),
+    MonsterRespawned(MonMapId),
+    BoostChanged(crate::encode::Boost),
     Action(ActionResult),
     SkillResult {
         caster: Target,
@@ -240,7 +242,7 @@ impl World {
             | "updateClass" => self.room_update(cmd, &data()?, now_ms, out),
             "sAct" | "stu" | "seia" => self.skills.update(cmd, &data()?, now_ms, out),
             "xpboost" | "gboost" | "repboost" | "cpboost" => {
-                self.boosts.update(cmd, &data()?, now_ms)
+                self.boosts.update(cmd, &data()?, now_ms, out)
             }
             "loadShop" | "loadHairShop" | "buyItem" | "enhanceItemShop" | "enhanceItemLocal" => {
                 self.shop_update(cmd, &data()?, now_ms, out)

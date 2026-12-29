@@ -43,6 +43,7 @@ const TIMER_OWNERS = new Set([
   "domain/player.rs::walk_and_arrive",
   "domain/quests.rs::retry",
   "domain/retreat.rs::retreat",
+  "headless/client.rs::schedule",
   "scripting/loop_taunt.rs::turn",
   "scripting/skua/compile.rs::finish",
   "scripting/skua/worker.rs::abandon",

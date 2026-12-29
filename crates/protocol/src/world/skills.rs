@@ -11,16 +11,24 @@ pub struct Boosts {
 }
 
 impl Boosts {
+    pub fn expires_ms(&self, boost: Boost) -> Option<i64> {
+        self.ends[boost as usize]
+    }
+
     pub fn remaining_ms(&self, boost: Boost, now_ms: i64) -> i64 {
-        self.ends[boost as usize].map_or(0, |end| end.saturating_sub(now_ms).max(0))
+        self.expires_ms(boost)
+            .map_or(0, |end| end.saturating_sub(now_ms).max(0))
     }
 
-    fn set(&mut self, boost: Boost, seconds: u32, now_ms: i64) {
-        self.ends[boost as usize] =
-            (seconds > 0).then(|| now_ms.saturating_add(i64::from(seconds) * 1000));
+    fn set(&mut self, boost: Boost, seconds: u32, now_ms: i64, out: &mut Events) {
+        let end = (seconds > 0).then(|| now_ms.saturating_add(i64::from(seconds) * 1000));
+        if self.expires_ms(boost) != end {
+            self.ends[boost as usize] = end;
+            out.push(WorldEvent::BoostChanged(boost));
+        }
     }
 
-    pub(super) fn load(&mut self, data: &Value, now_ms: i64) -> Checked {
+    pub(super) fn load(&mut self, data: &Value, now_ms: i64, out: &mut Events) -> Checked {
         for (key, kind) in [
             ("iBoostXP", Boost::Experience),
             ("iBoostG", Boost::Gold),
@@ -28,13 +36,19 @@ impl Boosts {
             ("iBoostCP", Boost::ClassPoints),
         ] {
             if let Some(seconds) = data.num(key)? {
-                self.set(kind, seconds, now_ms);
+                self.set(kind, seconds, now_ms, out);
             }
         }
         Ok(())
     }
 
-    pub(super) fn update(&mut self, cmd: &str, data: &Value, now_ms: i64) -> Checked {
+    pub(super) fn update(
+        &mut self,
+        cmd: &str,
+        data: &Value,
+        now_ms: i64,
+        out: &mut Events,
+    ) -> Checked {
         let boost = match cmd {
             "xpboost" => Boost::Experience,
             "gboost" => Boost::Gold,
@@ -47,7 +61,7 @@ impl Boosts {
             "-" => 0,
             _ => return Err("op"),
         };
-        self.set(boost, seconds, now_ms);
+        self.set(boost, seconds, now_ms, out);
         Ok(())
     }
 }

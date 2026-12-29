@@ -8,24 +8,11 @@ use mira_protocol::{
     session::{DisconnectReason, Phase, SessionEvent, SessionEvents, SessionHandle},
 };
 
-use super::{ProtocolBackend, Result, Session, auth::Login};
+use super::{ProtocolBackend, Result, Session, auth::Login, client::ClientState};
 use crate::{
-    bridge::{Event, Format, PacketsBackend, Response},
+    bridge::{Event, Format, GameAction, PacketsBackend, Response},
     domain::{Readiness, world},
 };
-
-#[derive(Default)]
-pub(super) struct ClientState {
-    pub casting: Cell<u8>,
-    pub last_load: Cell<Option<i64>>,
-    pub bank_open: Cell<bool>,
-    pub loading_bank: Cell<bool>,
-    pub buying: Cell<bool>,
-    pub auto_attack: Cell<bool>,
-    pub walk_speed: Cell<u32>,
-    pub spawn: RefCell<Option<(String, String)>>,
-    pub return_info: RefCell<Option<crate::bridge::Value>>,
-}
 
 pub(super) struct Connection {
     pub client: ClientState,
@@ -56,15 +43,12 @@ impl Connection {
         }
     }
 
-    fn on_world(&self, event: WorldEvent) {
-        if event == WorldEvent::AreaChanged {
-            self.client.spawn.take();
-            self.client.auto_attack.set(false);
-            self.map_loaded
-                .set(self.handle.with_world(|w| w.room.filename.is_empty()));
-            self.readiness.set(Readiness::InWorld);
-            self.loaded();
-        }
+    fn area_changed(&self) {
+        self.client.reset();
+        self.map_loaded
+            .set(self.handle.with_world(|w| w.room.filename.is_empty()));
+        self.readiness.set(Readiness::InWorld);
+        self.loaded();
     }
 
     fn suppress(&self, text: &str) -> bool {
@@ -114,7 +98,7 @@ impl Session {
         }
     }
 
-    pub(super) async fn pump(&self, link: Rc<Connection>, mut events: SessionEvents) {
+    pub(super) async fn pump(self: &Rc<Self>, link: Rc<Connection>, mut events: SessionEvents) {
         let mut processed = 0;
         while let Some(event) = events.recv().await {
             match event {
@@ -131,15 +115,20 @@ impl Session {
                             line: format!("[ RECEIVED ]: {text}"),
                         });
                     }
-                    self.response(&text);
+                    self.response(&link, &text);
                 }
-                SessionEvent::Injected(text) => self.response(&text),
+                SessionEvent::Injected(text) => self.response(&link, &text),
                 SessionEvent::Outbound(text) => {
                     if !link.suppress(&text) {
                         self.deliver(sent(&text));
                     }
                 }
-                SessionEvent::World(event) => link.on_world(event),
+                SessionEvent::World(event) => match event {
+                    WorldEvent::AreaChanged => link.area_changed(),
+                    WorldEvent::BoostChanged(boost) => self.boost_changed(&link, boost),
+                    WorldEvent::MonsterRespawned(id) => self.respawn_monster(&link, id),
+                    _ => {}
+                },
                 SessionEvent::MapLoaded | SessionEvent::MapFailed => {
                     link.map_loaded.set(true);
                     link.loaded();
@@ -153,6 +142,7 @@ impl Session {
                 }
             }
         }
+        link.client.reset();
         self.connection.take();
         self.status(if link.readiness.get() == Readiness::Offline {
             "OnConnectionFailed"
@@ -161,7 +151,7 @@ impl Session {
         });
     }
 
-    fn response(&self, text: &str) {
+    fn response(self: &Rc<Self>, link: &Rc<Connection>, text: &str) {
         if text.starts_with('<') {
             return;
         }
@@ -185,6 +175,7 @@ impl Session {
             }
             _ => return,
         };
+        self.observe(link, &command);
         self.deliver(Event::ExtensionResponse {
             packet: Response::from_parts(Some(format), Some(command), text),
         });
@@ -218,6 +209,7 @@ impl ProtocolBackend<'_> {
                 result
             })
             .map_err(|e| self.error(e))?;
+        self.connection()?.client.disengage();
         self.session.deliver(event);
         Ok(())
     }
@@ -235,7 +227,24 @@ impl PacketsBackend for ProtocolBackend<'_> {
     }
 
     fn send_to_server(&self, packet: String) -> Result<()> {
-        self.packet(packet)
+        let action = match parse(packet.trim_end_matches('\0')) {
+            Ok(Message::Xt(xt)) => match xt.cmd {
+                "cmd" => xt.arg(0).and_then(GameAction::named),
+                "ia" | "castr" => Some(GameAction::DoIA),
+                "restRequest" => Some(GameAction::Rest),
+                "enhanceItemShop" => Some(GameAction::BuyItem),
+                name => GameAction::named(name),
+            },
+            _ => None,
+        };
+        if let Some(action) = action {
+            if !self.action(action, || self.packet(packet))? {
+                return Err(self.error("action is cooling down"));
+            }
+            Ok(())
+        } else {
+            self.packet(packet)
+        }
     }
 
     fn set_server_lines(&self, enabled: bool) -> Result<()> {

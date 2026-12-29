@@ -140,12 +140,13 @@ async fn selection_reports_rejection_and_distinguishes_full_from_missing() {
         r#"{"login":{"bSuccess":0,"sMsg":"wrong password"}}"#,
     ))
     .await;
-    game.until(|| backend.is_server_selection_shown().is_err())
+    game.until(|| !matches!(*game.session.login.borrow(), Login::Pending))
         .await;
-    assert!(matches!(
+    assert_eq!(
         backend.is_server_selection_shown(),
-        Err(BridgeError::Threw { message, .. }) if message == "wrong password"
-    ));
+        Err(BridgeError::LoginRejected("wrong password".into()))
+    );
+    assert_eq!(backend.is_server_selection_shown(), Ok(false));
     game.login();
     game.serve(game.server.http.reply(
         LOGIN,
@@ -745,4 +746,255 @@ async fn writes_observe_closure_before_the_pump_delivers_connection_loss() {
     assert_eq!(send(), Err(backend.error(ActionError::Closed)));
     game.until(|| !backend.is_logged_in().unwrap()).await;
     assert_eq!(game.session.readiness(), Readiness::Offline);
+}
+
+const ARENA: &str = r#""cmd":"moveToArea","areaId":42,"areaName":"arena-1","strMapName":"arena",
+    "uoBranch":[{"strUsername":"Aster","entID":101,"intState":1,"intHP":800,"intMP":100,"strFrame":"Enter"}],
+    "mondef":[{"MonID":8,"strMonName":"Wolf","intHPMax":400}],
+    "monmap":[
+        {"MonID":8,"MonMapID":3,"strFrame":"Enter","intState":1,"intHP":250,"bRed":1},
+        {"MonID":8,"MonMapID":4,"strFrame":"Enter","intState":0,"intHP":0},
+        {"MonID":8,"MonMapID":5,"strFrame":"Hall","intState":0,"intHP":0,"bRed":1}
+    ]"#;
+
+impl Game {
+    async fn arena(&self) -> (Peer, mpsc::Sender<()>) {
+        let (manual_time, waiting) = mpsc::channel();
+        tokio::task::spawn_blocking(move || {
+            waiting.recv_timeout(std::time::Duration::from_secs(5))
+        });
+        let peer = self.ready("[]").await;
+        self.inject(ARENA).await;
+        self.inject(
+            r#""cmd":"sAct","actions":{"active":[
+            {"ref":"aa","tgt":"h","cd":2000},
+            {"ref":"a1","tgt":"h","cd":4000},
+            {"ref":"a2","tgt":"s","cd":1000}
+        ]}"#,
+        )
+        .await;
+        self.inject(r#""cmd":"stu","sta":{"$tha":0.25}"#).await;
+        (peer, manual_time)
+    }
+
+    fn drain(&self) {
+        for task in self.tasks.try_iter() {
+            task.run();
+        }
+    }
+
+    async fn advance(&self, ms: i64) {
+        self.drain();
+        self.clock.advance(ms);
+        tokio::time::advance(std::time::Duration::from_millis(ms as u64)).await;
+        tokio::task::yield_now().await;
+    }
+
+    async fn quiet(&self, ms: i64) {
+        self.advance(ms).await;
+        assert!(
+            self.tasks.try_recv().is_err(),
+            "unexpected wake after {ms} ms"
+        );
+    }
+}
+
+fn wolf() -> Value {
+    object([field("monsterMapId", 3)])
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_attack_follows_haste_and_sleeps_only_while_engaged() {
+    use crate::bridge::CombatBackend;
+
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    let backend = game.backend();
+    game.quiet(60_000).await;
+    assert!(backend.attack_monster(wolf()).unwrap());
+    peer.expect("%xt%zm%gar%1%0%aa>m:3%wvz%").await;
+    game.quiet(1499).await;
+    game.advance(1).await;
+    game.serve(peer.expect("%xt%zm%gar%1%1%aa>m:3%wvz%")).await;
+    game.inject(r#""cmd":"stu","sta":{"$tha":0.5}"#).await;
+    game.quiet(999).await;
+    game.advance(1).await;
+    game.serve(peer.expect("%xt%zm%gar%1%2%aa>m:3%wvz%")).await;
+    backend.cancel_auto_attack().unwrap();
+    assert!(backend.has_target().unwrap());
+    game.quiet(10_000).await;
+    assert!(backend.use_skill("2".into(), None, false).unwrap());
+    peer.expect("%xt%zm%gar%1%3%a2>p:101%wvz%").await;
+    game.quiet(2000).await;
+    assert!(backend.use_skill("1".into(), Some(wolf()), false).unwrap());
+    peer.expect("%xt%zm%gar%1%4%a1>m:3%wvz%").await;
+    peer.expect("%xt%zm%gar%1%5%aa>m:3%wvz%").await;
+    game.drain();
+    backend.cancel_target().unwrap();
+    game.quiet(10_000).await;
+    assert!(!backend.has_target().unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn death_movement_and_teardown_cancel_the_attack_deadline() {
+    use crate::bridge::{CombatBackend, PlayerBackend};
+
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    let backend = game.backend();
+    for id in 0..5 {
+        assert!(backend.attack_monster(wolf()).unwrap());
+        peer.expect(&format!("%xt%zm%gar%1%{id}%aa>m:3%wvz%")).await;
+        game.drain();
+        match id {
+            0 => {
+                game.inject(r#""cmd":"ct","m":{"3":{"intState":0,"intHP":0}}"#)
+                    .await
+            }
+            1 => backend.jump_local("Hall".into(), "Left".into()).unwrap(),
+            2 => game.inject(ARENA).await,
+            3 => {
+                game.inject(r#""cmd":"ct","p":{"aster":{"intHP":0}}"#).await;
+                game.inject(r#""cmd":"ct","p":{"aster":{"intHP":500}}"#)
+                    .await;
+            }
+            _ => {
+                backend.logout().unwrap();
+                peer.expect("%xt%zm%cmd%1%logout%").await;
+                peer.eof().await;
+            }
+        }
+        game.quiet(20_000).await;
+        if id < 2 {
+            game.inject(ARENA).await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn respawn_is_one_shot_per_death_and_cancels_on_revival_or_area_change() {
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    let death = r#""cmd":"uotls","unm":"aster","o":{"intState":0}"#;
+    let alive = r#""cmd":"uotls","unm":"aster","o":{"intState":1,"intHP":500}"#;
+    game.inject(death).await;
+    game.quiet(4000).await;
+    game.inject(death).await;
+    game.quiet(5999).await;
+    game.advance(1).await;
+    game.serve(peer.expect("%xt%zm%resPlayerTimed%42%101%"))
+        .await;
+    game.inject(death).await;
+    game.quiet(30_000).await;
+    game.inject(alive).await;
+    game.inject(r#""cmd":"ct","p":{"aster":{"intHP":0}}"#).await;
+    game.quiet(9000).await;
+    game.inject(alive).await;
+    game.quiet(20_000).await;
+    game.inject(death).await;
+    game.inject(ARENA).await;
+    game.quiet(20_000).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn aggressive_respawns_require_a_living_player_in_the_cell() {
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    peer.send("%xt%respawnMon%-1%4,5,3%").await;
+    game.serve(peer.expect("%xt%zm%aggroMon%42%3%")).await;
+    game.inject(r#""cmd":"ct","p":{"aster":{"intState":0}}"#)
+        .await;
+    peer.send("%xt%respawnMon%-1%3%").await;
+    let event = game
+        .bridge
+        .subscribe(|e| matches!(e, Event::ExtensionResponse { .. }));
+    game.serve(event.next()).await.unwrap();
+    game.backend()
+        .send_to_server("%xt%zm%afk%1%false%".into())
+        .unwrap();
+    peer.expect("%xt%zm%afk%1%false%").await;
+    game.inject(r#""cmd":"ct","p":{"aster":{"intState":2}}"#)
+        .await;
+    game.quiet(2000).await;
+    peer.send("%xt%respawnMon%-1%3%").await;
+    game.serve(peer.expect("%xt%zm%aggroMon%42%3%")).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn boost_expiry_tracks_extensions_and_cancels_cleared_and_old_area_deadlines() {
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    game.inject(r#""cmd":"xpboost","op":"+","iSecsLeft":5"#)
+        .await;
+    game.inject(r#""cmd":"gboost","op":"+","iSecsLeft":6"#)
+        .await;
+    game.quiet(2000).await;
+    game.inject(r#""cmd":"xpboost","op":"+","iSecsLeft":8"#)
+        .await;
+    game.inject(r#""cmd":"gboost","op":"-""#).await;
+    game.quiet(6999).await;
+    game.advance(1).await;
+    game.serve(peer.expect("%xt%zm%serverUseItem%-1%-%xpboost%"))
+        .await;
+    game.quiet(20_000).await;
+    game.inject(r#""cmd":"repboost","op":"+","iSecsLeft":4"#)
+        .await;
+    game.inject(ARENA).await;
+    game.quiet(10_000).await;
+    game.inject(r#""cmd":"cpboost","op":"+","iSecsLeft":4"#)
+        .await;
+    game.backend().logout().unwrap();
+    peer.expect("%xt%zm%cmd%1%logout%").await;
+    peer.eof().await;
+    game.quiet(10_000).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn action_locks_are_independent_and_rejections_do_not_extend_them() {
+    use crate::bridge::{GameAction, PlayerBackend, ShopsBackend, WorldBackend};
+
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    let backend = game.backend();
+    let ready = |action| backend.is_action_available(action).unwrap();
+    assert!(ready(GameAction::Rest));
+    assert!(backend.rest().unwrap());
+    peer.expect("%xt%zm%restRequest%1%%").await;
+    peer.expect("%xt%zm%emotea%1%rest%").await;
+    backend.load(5).unwrap();
+    backend.load(7).unwrap();
+    peer.expect("%xt%zm%loadShop%42%5%").await;
+    backend.get_map_item(9).unwrap();
+    peer.expect("%xt%zm%getMapItem%42%9%").await;
+    backend
+        .join_map("town".into(), "Enter".into(), "Spawn".into())
+        .unwrap();
+    peer.expect("%xt%zm%cmd%42%tfer%aster%town%Enter%Spawn%")
+        .await;
+    for packet in [
+        "%xt%zm%ia%1%1%door%Hall%",
+        "%xt%zm%dungeonQueue%42%1%",
+        "%xt%zm%dungeonRejoin%42%",
+    ] {
+        backend.send_to_server(packet.into()).unwrap();
+        assert!(backend.send_to_server(packet.into()).is_err());
+        peer.expect(packet).await;
+    }
+    game.quiet(999).await;
+    assert!(!ready(GameAction::GetMapItem) && !ready(GameAction::DoIA));
+    game.quiet(1).await;
+    assert!(ready(GameAction::GetMapItem) && ready(GameAction::DoIA));
+    game.quiet(899).await;
+    assert!(!backend.rest().unwrap());
+    game.quiet(1).await;
+    assert!(ready(GameAction::Rest));
+    game.quiet(1099).await;
+    assert!(!ready(GameAction::LoadShop) && !ready(GameAction::Tfer));
+    game.quiet(1).await;
+    assert!(ready(GameAction::LoadShop) && ready(GameAction::Tfer));
+    backend.load(7).unwrap();
+    peer.expect("%xt%zm%loadShop%42%7%").await;
+    assert!(!ready(GameAction::DungeonQueue) && !ready(GameAction::DungeonRejoin));
+    game.quiet(2000).await;
+    assert!(ready(GameAction::DungeonQueue) && ready(GameAction::DungeonRejoin));
 }

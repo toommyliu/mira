@@ -1,5 +1,5 @@
 use super::{ProtocolBackend, Result, field, ids, list, object, optional};
-use crate::bridge::{QuestsBackend, Value};
+use crate::bridge::{GameAction, QuestsBackend, Value};
 use mira_protocol::{
     ItemId, QuestId, World,
     world::{Item, Quest},
@@ -166,8 +166,10 @@ impl ProtocolBackend<'_> {
             Err(status) => return Ok(status),
             Ok(values) => values,
         };
-        self.send(async move |h| h.complete_quest(id, reward, false, times).await)?;
-        Ok("sent")
+        let sent = self.send_action(GameAction::TryQuestComplete, async move |h| {
+            h.complete_quest(id, reward, false, times).await
+        })?;
+        Ok(if sent { "sent" } else { "blocked" })
     }
 }
 
@@ -285,8 +287,9 @@ impl QuestsBackend for ProtocolBackend<'_> {
         }) {
             return Ok(false);
         }
-        self.send(async move |h| h.accept_quest(id).await)?;
-        Ok(true)
+        self.send_action(GameAction::AcceptQuest, async move |h| {
+            h.accept_quest(id).await
+        })
     }
 
     fn complete(&self, id: i32, times: i32, reward: i32) -> Result<bool> {

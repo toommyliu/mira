@@ -248,8 +248,12 @@ impl WorldBackend for ProtocolBackend<'_> {
         }))
     }
 
-    fn is_action_available(&self, _: GameAction) -> Result<bool> {
-        Ok(self.session.readiness() == Readiness::Ready)
+    fn is_action_available(&self, action: GameAction) -> Result<bool> {
+        Ok(self.session.readiness() == Readiness::Ready
+            && self
+                .connection()?
+                .client
+                .available(action, self.session.now()))
     }
 
     fn is_cell_ready(&self, cell: String, pad: Option<String>) -> Result<bool> {
@@ -266,7 +270,10 @@ impl WorldBackend for ProtocolBackend<'_> {
         if id == 0 {
             return Ok(());
         }
-        self.send(async move |h| h.get_map_item(MapItemId(id.into())).await)
+        self.send_action(GameAction::GetMapItem, async move |h| {
+            h.get_map_item(MapItemId(id.into())).await
+        })?;
+        Ok(())
     }
 
     fn request_monster_drops(&self, id: f64) -> Result<bool> {

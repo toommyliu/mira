@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     bridge::{
-        BridgeError, DropsBackend, HouseBackend, ItemsBackend, OutfitsBackend,
+        BridgeError, DropsBackend, GameAction, HouseBackend, ItemsBackend, OutfitsBackend,
         TempInventoryBackend, Value, from_json,
     },
     domain::same_name,
@@ -289,15 +289,17 @@ impl OutfitsBackend for ProtocolBackend<'_> {
         if !self.read(|w| w.loadouts.contains_key(&name)) {
             return Ok(false);
         }
-        self.send(async move |h| h.equip_loadout(&name, keep_colors).await)?;
-        Ok(true)
+        self.send_action(GameAction::EquipLoadout, async move |h| {
+            h.equip_loadout(&name, keep_colors).await
+        })
     }
 
     fn wear(&self, name: String, keep_colors: bool) -> Result<bool> {
         if !self.read(|w| w.loadouts.contains_key(&name)) {
             return Ok(false);
         }
-        self.send(async move |h| h.wear_loadout(&name, keep_colors).await)?;
-        Ok(true)
+        self.send_action(GameAction::WearLoadout, async move |h| {
+            h.wear_loadout(&name, keep_colors).await
+        })
     }
 }

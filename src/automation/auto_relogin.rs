@@ -134,9 +134,8 @@ impl AttemptError {
     fn retryable(&self) -> bool {
         match self {
             Self::Connect(error) => error.retryable(),
-            Self::Login(LoginError::Call(BridgeError::Unsupported(_)))
-            | Self::Call(BridgeError::Unsupported(_)) => false,
-            Self::Login(_) | Self::Call(_) => true,
+            Self::Login(LoginError::Call(error)) | Self::Call(error) => auth::retryable_call(error),
+            Self::Login(_) => true,
         }
     }
 }
@@ -284,11 +283,15 @@ pub(crate) mod tests {
     use crate::domain::testing::{FakeLoader, readiness};
 
     #[test]
-    fn unsupported_operations_stop_recovery_at_every_login_step() {
-        let error = BridgeError::Unsupported("auth.login");
-        assert!(!AttemptError::Call(error.clone()).retryable());
-        assert!(!AttemptError::Login(LoginError::Call(error.clone())).retryable());
-        assert!(!AttemptError::Connect(ConnectError::Call(error)).retryable());
+    fn permanent_failures_stop_recovery_at_every_login_step() {
+        for error in [
+            BridgeError::Unsupported("auth.login"),
+            BridgeError::LoginRejected("invalid credentials".into()),
+        ] {
+            assert!(!AttemptError::Call(error.clone()).retryable());
+            assert!(!AttemptError::Login(LoginError::Call(error.clone())).retryable());
+            assert!(!AttemptError::Connect(ConnectError::Call(error)).retryable());
+        }
     }
 
     #[derive(Default)]

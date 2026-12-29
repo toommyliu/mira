@@ -1,6 +1,6 @@
 use super::{ProtocolBackend, Result, field, list, object, optional, rank};
 use crate::{
-    bridge::{InventoryBackend, Value},
+    bridge::{GameAction, InventoryBackend, Value},
     domain::same_name,
 };
 use mira_protocol::{
@@ -223,10 +223,10 @@ impl InventoryBackend for ProtocolBackend<'_> {
         };
         if let Some((link, meta)) = usable {
             self.send(async move |h| h.geia(&link, Some(&meta), id).await)?;
+            Ok(true)
         } else {
-            self.send(async move |h| h.equip_item(id).await)?;
+            self.send_action(GameAction::EquipItem, async move |h| h.equip_item(id).await)
         }
-        Ok(true)
     }
 
     fn unequip(&self, selector: Value) -> Result<bool> {
@@ -242,10 +242,12 @@ impl InventoryBackend for ProtocolBackend<'_> {
                 .handle
                 .unequip_consumable(id)
                 .map_err(|e| self.error(e))?;
+            Ok(true)
         } else {
-            self.send(async move |h| h.unequip_item(id).await)?;
+            self.send_action(GameAction::UnequipItem, async move |h| {
+                h.unequip_item(id).await
+            })
         }
-        Ok(true)
     }
 
     fn wear(&self, selector: Value) -> Result<bool> {
@@ -256,8 +258,7 @@ impl InventoryBackend for ProtocolBackend<'_> {
         }) else {
             return Ok(false);
         };
-        self.send(async move |h| h.wear_item(id).await)?;
-        Ok(true)
+        self.send_action(GameAction::WearItem, async move |h| h.wear_item(id).await)
     }
 
     fn r#use(&self, selector: Value) -> Result<bool> {

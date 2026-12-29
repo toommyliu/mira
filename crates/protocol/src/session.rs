@@ -507,7 +507,8 @@ impl SessionHandle {
     }
 
     pub async fn end_boost(&self, boost: Boost) -> Outcome {
-        self.send(|room| Ok(encode::end_boost(room, boost))).await
+        self.submit(Command::Send(encode::end_boost(AreaId(-1), boost)))
+            .await
     }
 
     pub async fn use_item(&self, item: ItemId, room: Option<AreaId>) -> Outcome {

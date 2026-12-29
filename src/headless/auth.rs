@@ -8,7 +8,7 @@ use mira_protocol::{
 
 use super::{Connection, ProtocolBackend, Result, Session, field, list, object};
 use crate::{
-    bridge::{AuthBackend, Value},
+    bridge::{AuthBackend, BridgeError, Value},
     domain::{Readiness, auth::Credentials, same_name},
 };
 
@@ -17,7 +17,7 @@ pub(super) enum Login {
     #[default]
     Offline,
     Pending,
-    Failed(String),
+    Failed(BridgeError),
     Selecting(Rc<LoginTicket>),
     Selected(Rc<LoginTicket>),
     Kicked {
@@ -41,6 +41,7 @@ impl Session {
             task.abort();
         }
         if let Some(link) = self.connection.take() {
+            link.client.reset();
             link.handle.close();
             self.closing.replace(Some(link.handle.clone()));
             if link.readiness.get() != Readiness::Offline {
@@ -51,7 +52,7 @@ impl Session {
         }
     }
 
-    async fn connect(&self, ticket: Rc<LoginTicket>, server: ServerInfo) {
+    async fn connect(self: &Rc<Self>, ticket: Rc<LoginTicket>, server: ServerInfo) {
         let old = self.closing.borrow().clone();
         if let Some(old) = old {
             old.close();
@@ -63,7 +64,10 @@ impl Session {
             match auth::fetch_game_version(&config.http, &config.base_url, &self.version).await {
                 Ok(version) => version,
                 Err(e) => {
-                    self.login.replace(Login::Failed(e.to_string()));
+                    self.login.replace(Login::Failed(BridgeError::Threw {
+                        callback: "auth.connectTo",
+                        message: e.to_string(),
+                    }));
                     self.status("OnConnectionFailed");
                     return;
                 }
@@ -137,8 +141,13 @@ impl AuthBackend for ProtocolBackend<'_> {
             .await;
             session.login.replace(match result {
                 Ok(ticket) => Login::Selecting(Rc::new(ticket)),
-                Err(AuthError::Rejected(message)) => Login::Failed(message),
-                Err(e) => Login::Failed(e.to_string()),
+                Err(AuthError::Rejected(message)) => {
+                    Login::Failed(BridgeError::LoginRejected(message))
+                }
+                Err(e) => Login::Failed(BridgeError::Threw {
+                    callback: "auth.login",
+                    message: e.to_string(),
+                }),
             });
         });
         Ok(())
@@ -153,9 +162,14 @@ impl AuthBackend for ProtocolBackend<'_> {
     }
 
     fn is_server_selection_shown(&self) -> Result<bool> {
-        match &*self.session.login.borrow() {
+        let mut login = self.session.login.borrow_mut();
+        match &*login {
             Login::Selecting(_) => Ok(true),
-            Login::Failed(message) => Err(self.error(message)),
+            Login::Failed(error) => {
+                let error = error.clone();
+                *login = Login::Offline;
+                Err(error)
+            }
             _ => Ok(false),
         }
     }

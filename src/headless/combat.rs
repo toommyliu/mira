@@ -21,7 +21,7 @@ fn player(w: &World, id: mira_protocol::EntityId) -> Option<&Player> {
     w.room.players.values().find(|p| p.uid == Some(id))
 }
 
-fn enemy(w: &World, target: Target) -> bool {
+pub(super) fn enemy(w: &World, target: Target) -> bool {
     match target {
         Target::Monster(id) => {
             w.room.monsters.get(&id).is_some_and(|m| {
@@ -239,7 +239,7 @@ impl ProtocolBackend<'_> {
             .with_world(|w| read(Fight::new(w, now, casting)?))
     }
 
-    fn cast(
+    pub(super) fn cast(
         &self,
         index: usize,
         selector: Option<&Value>,
@@ -271,14 +271,21 @@ impl ProtocolBackend<'_> {
             } else {
                 Action::Skill(slot)
             };
-            Some((w.next_action.value(), action, targets, target))
+            Some((
+                w.next_action.value(),
+                action,
+                targets,
+                target,
+                skill.target == "h",
+            ))
         });
-        let Some((id, action, targets, selected)) = prepared else {
+        let Some((id, action, targets, selected, hostile)) = prepared else {
             return Ok(None);
         };
         let link = self.connection()?;
         let primary = targets[0];
         let pending = link.clone();
+        let session = self.session.clone();
         link.client
             .casting
             .set(link.client.casting.get() | (1 << index));
@@ -289,6 +296,9 @@ impl ProtocolBackend<'_> {
                     .client
                     .casting
                     .set(pending.client.casting.get() & !(1 << index));
+                if result.is_ok() && index == 0 {
+                    session.auto_attack(&pending);
+                }
                 result
             })
             .map_err(|e| self.error(e))?;
@@ -296,6 +306,9 @@ impl ProtocolBackend<'_> {
             link.handle
                 .set_target(selected)
                 .map_err(|e| self.error(e))?;
+        }
+        if hostile {
+            self.session.engage(&link, primary);
         }
         Ok(Some((id, primary)))
     }
@@ -334,21 +347,20 @@ impl CombatBackend for ProtocolBackend<'_> {
         link.handle
             .set_target(Some(Target::Monster(id)))
             .map_err(|e| self.error(e))?;
-        link.client.auto_attack.set(true);
-        self.cast(0, None, None, false)?;
+        self.session.engage(&link, Target::Monster(id));
         Ok(true)
     }
 
     fn cancel_auto_attack(&self) -> Result<()> {
         if let Ok(link) = self.connection() {
-            link.client.auto_attack.set(false)
+            link.client.disengage()
         }
         Ok(())
     }
 
     fn cancel_target(&self) -> Result<()> {
         if let Ok(link) = self.connection() {
-            link.client.auto_attack.set(false);
+            link.client.disengage();
             link.handle.set_target(None).map_err(|e| self.error(e))?;
         }
         Ok(())

@@ -3,7 +3,7 @@ use super::{
     inventory::{find, matches},
     list, object, optional,
 };
-use crate::bridge::{BridgeError, ShopsBackend, Value};
+use crate::bridge::{BridgeError, GameAction, ShopsBackend, Value};
 use mira_protocol::{
     ItemId, ShopId, World,
     world::{Item, Listing, Shop},
@@ -214,11 +214,17 @@ impl ShopsBackend for ProtocolBackend<'_> {
     }
 
     fn load(&self, id: i32) -> Result<()> {
-        self.send(async move |h| h.load_shop(ShopId(id.into())).await)
+        self.send_action(GameAction::LoadShop, async move |h| {
+            h.load_shop(ShopId(id.into())).await
+        })?;
+        Ok(())
     }
 
     fn load_hair_shop(&self, id: i32) -> Result<()> {
-        self.send(async move |h| h.load_hair_shop(ShopId(id.into())).await)
+        self.send_action(GameAction::LoadHairShop, async move |h| {
+            h.load_hair_shop(ShopId(id.into())).await
+        })?;
+        Ok(())
     }
 
     fn open_armor_customizer(&self) -> Result<()> {
@@ -240,14 +246,15 @@ impl ShopsBackend for ProtocolBackend<'_> {
         let Some(id) = listing else {
             return Ok(false);
         };
-        if pending {
+        if pending || self.connection()?.client.buying.get() {
             return Err(self.error(mira_protocol::session::ActionError::Pending));
         }
-        self.send_once(
-            |client| &client.buying,
-            async move |h| h.buy_item(id, qty as u32).await,
-        )?;
-        Ok(true)
+        self.action(GameAction::BuyItem, || {
+            self.send_once(
+                |client| &client.buying,
+                async move |h| h.buy_item(id, qty as u32).await,
+            )
+        })
     }
 
     fn can_enhance(&self, selector: Value) -> Result<bool> {
@@ -261,8 +268,9 @@ impl ShopsBackend for ProtocolBackend<'_> {
         else {
             return Ok(false);
         };
-        self.send(async move |h| h.enhance_item_shop(&[id], enh, shop).await)?;
-        Ok(true)
+        self.send_action(GameAction::BuyItem, async move |h| {
+            h.enhance_item_shop(&[id], enh, shop).await
+        })
     }
 
     fn sell(&self, selector: Value, qty: i32) -> Result<bool> {
@@ -272,7 +280,8 @@ impl ShopsBackend for ProtocolBackend<'_> {
         }) else {
             return Ok(false);
         };
-        self.send(async move |h| h.sell_item(id, qty).await)?;
-        Ok(true)
+        self.send_action(GameAction::SellItem, async move |h| {
+            h.sell_item(id, qty).await
+        })
     }
 }
