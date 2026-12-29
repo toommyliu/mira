@@ -14,7 +14,6 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
         init_schedules(&dir, fixed_now, cx);
         client::init(
             dir.clone(),
-            HeaderValue::from_static("test"),
             crate::army::Armies::new(dir.join("armies")),
             cx,
         );
@@ -778,7 +777,6 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     cx.update(|_, cx| {
         client::init(
             dir.clone(),
-            HeaderValue::from_static("test"),
             crate::army::Armies::new(dir.join("armies")),
             cx,
         )

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use reqwest::{Method, header::HeaderValue};
+use reqwest::Method;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use url::Url;
 
@@ -34,10 +34,7 @@ impl Origin {
                     .unwrap();
             }
         });
-        let network = PlayerNetwork::new(
-            Arc::default(),
-            HeaderValue::from_static("0123456789abcdef0123456789abcdef"),
-        );
+        let network = PlayerNetwork::new(Arc::default());
         network
             .http
             .set(

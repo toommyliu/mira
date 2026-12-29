@@ -47,12 +47,7 @@ fn app_folder(name: &str, cx: &mut gpui::TestAppContext) -> PathBuf {
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(folder.join("settings.json"), cx);
-        init(
-            folder.clone(),
-            reqwest::header::HeaderValue::from_static("test"),
-            Armies::new(folder.join("armies")),
-            cx,
-        );
+        init(folder.clone(), Armies::new(folder.join("armies")), cx);
     });
     folder
 }
