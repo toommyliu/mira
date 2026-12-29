@@ -32,6 +32,7 @@ function demo(): Plugin {
     const stream: Stream = { response, tabId: null };
     response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
     emit(stream, "hello", { api: API, instance: "demo", streamId });
+    emit(stream, "servers", servers);
     emit(stream, "fleet", mira.fleet());
     streams.set(streamId, stream);
     response.on("close", () => streams.delete(streamId));
@@ -57,8 +58,6 @@ function demo(): Plugin {
     switch (path) {
       case "/api/v1/scripts":
         return { status: 200, body: library };
-      case "/api/v1/servers":
-        return { status: 200, body: servers };
       case "/api/v1/pair":
         return { status: 200, body: { token: "demo" } };
       case "/api/v1/events/follow":

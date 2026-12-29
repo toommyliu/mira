@@ -1108,7 +1108,7 @@ fn choosing_a_server_connects_this_tab_to_it(cx: &mut gpui::TestAppContext) {
 fn the_server_menu_keeps_focus_while_it_checks_servers(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_page("account-server-check", cx);
     let unchecked = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| cx.set_global(ServerDirectory::sample_after_failure(servers())));
+        cx.update(|_, cx| cx.set_global(ServerDirectory::sample_after_failure(servers(), cx)));
         cx.run_until_parked();
     };
     let list_arrives = |cx: &mut VisualTestContext| {

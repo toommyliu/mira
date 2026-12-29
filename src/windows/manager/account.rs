@@ -31,6 +31,7 @@ use crate::{
     accounts::{Account, AccountId, AccountsStore},
     fleet::{
         commands::{self, TabRefusal},
+        servers::ServerDirectory,
         view::FleetSnapshot,
     },
     scripting::DialogId,
@@ -378,7 +379,7 @@ impl Manager {
         detail.missing = MissingInputs::follow(detail.missing, blocker.as_ref(), tab, cx);
         let choosing = matches!(blocker, Some(Blocker::ChooseServer { .. }));
         if choosing && !detail.choosing_server {
-            self.check_stale_servers(cx);
+            ServerDirectory::refresh_if_stale(cx);
         }
         detail.choosing_server = choosing;
         self.detail = Some(detail);
@@ -726,7 +727,7 @@ impl Manager {
                 if let Some(detail) = &this.detail {
                     detail.servers.set_offset(Default::default());
                 }
-                this.check_stale_servers(cx)
+                ServerDirectory::refresh_if_stale(cx)
             }
         });
         let connect = Rc::new(with(cx, move |this, server, cx| {

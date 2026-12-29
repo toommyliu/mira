@@ -137,7 +137,7 @@ pub(crate) fn open(cx: &mut App) -> Task<Option<WindowHandle<Manager>>> {
                     }
                 })
                 .detach();
-                ServerDirectory::refresh(cx);
+                ServerDirectory::refresh_if_stale(cx);
                 manager
             })
         },
@@ -704,12 +704,6 @@ impl Manager {
         }
     }
 
-    fn check_stale_servers(&mut self, cx: &mut Context<Self>) {
-        if ServerDirectory::status(cx).stale() {
-            ServerDirectory::refresh(cx);
-        }
-    }
-
     fn leave_missing_page(&mut self, cx: &mut Context<Self>) {
         let store = AccountsStore::read(cx);
         let scope = match self.page.scope() {
@@ -1252,7 +1246,7 @@ impl Manager {
             return;
         }
         self.checked = self.shown(cx).iter().map(Account::id).collect();
-        self.check_stale_servers(cx);
+        ServerDirectory::refresh_if_stale(cx);
         cx.notify();
     }
 
@@ -1269,7 +1263,7 @@ impl Manager {
             self.checked.retain(|id| !reached.contains(id));
         } else {
             self.checked.extend(reached.iter().cloned());
-            self.check_stale_servers(cx);
+            ServerDirectory::refresh_if_stale(cx);
         }
         self.cursor = Some(id);
         cx.notify();
@@ -1556,7 +1550,7 @@ impl Manager {
             error: None,
             _inputs: inputs,
         });
-        self.check_stale_servers(cx);
+        ServerDirectory::refresh_if_stale(cx);
         cx.notify();
     }
 

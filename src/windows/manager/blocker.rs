@@ -510,7 +510,7 @@ impl RenderOnce for ServerList {
                         Button::new((self.id, 1_usize), "Check again")
                             .variant(Variant::Ghost)
                             .size(Size::Small)
-                            .disabled(!status.ready())
+                            .disabled(!ServerDirectory::ready(cx))
                             .on_click(move |_, window, cx| {
                                 window.focus(&recheck, cx);
                                 ServerDirectory::refresh(cx)

@@ -164,9 +164,7 @@ export function inputs(id: string): typeof ScriptInputs.Encoded | null {
 
 export const servers: typeof Servers.Encoded = {
   status: "done",
-  ageMs: 4_000,
-  ready: true,
-  stale: false,
+  canCheck: false,
   servers: [
     server("Artix", 1840, 42),
     server("Galanoth", 2000, 45),

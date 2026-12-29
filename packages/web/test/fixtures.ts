@@ -5,6 +5,7 @@ import { API, type Entry, type Fleet, ScriptId, StreamId, Token, decodeFleet } f
 export const token = Schema.decodeSync(Token)("token");
 export const live = {
   kind: "live" as const,
+  instance: fleet().instance,
   streamId: Schema.decodeSync(StreamId)("stream"),
 };
 

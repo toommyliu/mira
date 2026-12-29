@@ -648,7 +648,7 @@ impl Manager {
             .variant(Variant::Ghost)
             .size(Size::Small)
             .busy(checking)
-            .disabled(!checking && !ServerDirectory::status(cx).ready())
+            .disabled(!checking && !ServerDirectory::ready(cx))
             .on_click(cx.listener(|_, _, _, cx| ServerDirectory::refresh(cx)));
         let body =
             v_flex()

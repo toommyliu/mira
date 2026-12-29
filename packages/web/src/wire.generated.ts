@@ -1,4 +1,4 @@
-export type API = 6;
+export type API = 7;
 export type Values = Readonly<Record<string, unknown>>;
 export type AccountId = string;
 export type SetupId = string;
@@ -192,9 +192,7 @@ export type Server = {
 export type Servers = {
   readonly servers: ReadonlyArray<Server>;
   readonly status: ServerState;
-  readonly ageMs: number | null;
-  readonly ready: boolean;
-  readonly stale: boolean;
+  readonly canCheck: boolean;
 };
 export type Level = "debug" | "info" | "warn" | "error";
 export type LineJson = {
@@ -333,6 +331,7 @@ export type Action =
       readonly dialogId: DialogId;
       readonly reply: Answer;
     })
+  | { readonly type: "check_servers" }
   | ({ readonly type: "select_server" } & {
       readonly tabId: number;
       readonly revision: number;

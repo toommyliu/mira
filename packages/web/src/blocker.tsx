@@ -16,6 +16,7 @@ import {
   createMemo,
   createSignal,
   onCleanup,
+  untrack,
 } from "solid-js";
 
 import {
@@ -26,7 +27,6 @@ import {
   type Server,
   type TabId,
   inputs,
-  servers,
 } from "./api.ts";
 import type { Answer, Values } from "./commands.ts";
 import {
@@ -381,10 +381,6 @@ function MissingInputs(props: { member: Member; request: Extract<Fix, { kind: "i
   );
 }
 
-const SERVER_POLL_MS = 1_500;
-const SERVER_POLLS = 8;
-const SERVER_RECHECK_MS = 5_000;
-
 function population({ online, players, capacity }: Server): string {
   if (!online) return "Offline";
   return players >= capacity ? "Full" : players.toLocaleString();
@@ -401,50 +397,30 @@ export function ServerPicker(props: {
   onSent?: (failed: Keys) => void;
 }) {
   const remote = useRemote();
-  const load = createLoad(
-    () => true,
-    () => servers(remote.token),
-  );
-  const [polls, setPolls] = createSignal(0);
-  let readyAt = 0;
-  createEffect(load.state, (state) => {
-    if (state?.kind !== "ok") return;
-    readyAt =
-      state.value.ready || state.value.ageMs === null
-        ? 0
-        : performance.now() + Math.max(0, SERVER_RECHECK_MS - state.value.ageMs);
-    if (state.value.status !== "running" || polls() >= SERVER_POLLS) return;
-    const timer = setTimeout(() => {
-      setPolls((count) => count + 1);
-      load.retry();
-    }, SERVER_POLL_MS);
-    return () => clearTimeout(timer);
+  const directory = remote.servers;
+  const rows = () => directory()?.servers ?? [];
+  const connected = () => directory()?.stream === remote.link();
+  const [request, setRequest] = createSignal<"pending" | "failed" | null>(() => {
+    directory();
+    return null;
   });
+  const check = async () => {
+    const snapshot = directory();
+    if (!snapshot?.canCheck || !connected() || request() === "pending") return;
+    setRequest("pending");
+    const sent = await remote.send({ type: "check_servers" }, snapshot.stream.instance);
+    if (sent.kind !== "ok" && snapshot === directory()) setRequest("failed");
+  };
+  createEffect(connected, (live, wasLive) => {
+    if (live && !wasLive) void untrack(check);
+  });
+  const failed = () =>
+    request() === "failed" || (request() !== "pending" && directory()?.status === "failed");
   const on = (server: string) =>
     props.members.filter((member) => serverOf(member) === server).length;
   const current = () => {
     const [first, ...rest] = new Set(props.members.map(serverOf));
     return rest.length === 0 ? (first ?? null) : null;
-  };
-  const list = () => {
-    const state = load.state();
-    return state?.kind === "ok" ? state.value : null;
-  };
-  const [rechecking, setRechecking] = createSignal(false);
-  let recheck: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(recheck));
-  const checking = () => rechecking() || (list()?.status === "running" && polls() < SERVER_POLLS);
-  const stalled = () => !rechecking() && list()?.status === "running" && polls() >= SERVER_POLLS;
-  const failed = () => !rechecking() && list()?.status === "failed";
-  const checkAgain = () => {
-    const wait = Math.max(0, readyAt - performance.now());
-    setPolls(0);
-    setRechecking(true);
-    clearTimeout(recheck);
-    recheck = setTimeout(() => {
-      setRechecking(false);
-      load.retry();
-    }, wait);
   };
   const [sending, setSending] = createSignal<string | null>(null);
   let shown = true;
@@ -452,7 +428,6 @@ export function ServerPicker(props: {
     shown = false;
   });
   const choose = async (server: string) => {
-    if (sending() !== null) return;
     setSending(server);
     const failed = await sendBulk(remote, { action: "select_server", server }, props.members);
     setSending(null);
@@ -461,7 +436,7 @@ export function ServerPicker(props: {
   const options = createListboxController<string>();
   let panel: HTMLElement | undefined;
   createEffect(
-    () => list() !== null,
+    () => rows().length > 0,
     (loaded) => {
       const popup = panel?.closest('[role="dialog"]') ?? null;
       // The listbox ignores focus() until its own mount effects have run.
@@ -477,81 +452,76 @@ export function ServerPicker(props: {
         panel = element;
       }}
     >
-      <Show when={list() === null}>
-        <LoadProblem state={load.state()} onRetry={load.retry} loading="Checking servers…" />
-      </Show>
-      <Show when={list()}>
-        {(loaded) => (
-          <>
-            <Show when={checking()}>
-              <p class="muted note">
-                <Icon name="spinner" />
-                Checking servers…
-              </p>
-            </Show>
-            <Show when={failed() || stalled()}>
-              <div class="blocker-actions">
-                <p class="note" data-tone={stalled() ? undefined : "danger"}>
-                  {stalled()
-                    ? "Servers are slow to answer. These counts may be old."
-                    : "Couldn't check servers. These counts may be old."}
-                </p>
-                <Act variant="ghost" onPress={checkAgain}>
-                  Check again
-                </Act>
-              </div>
-            </Show>
-            <Show
-              when={loaded().servers.length > 0}
-              fallback={<p class="empty">No servers found.</p>}
-            >
-              <Listbox
-                class="servers"
-                controller={options}
-                activation="manual"
-                aria-label="Servers"
-                value={current()}
-                onValueChange={(server) => {
-                  if (server !== null) void choose(server);
-                }}
+      <Switch>
+        <Match when={failed()}>
+          <div class="blocker-actions">
+            <p class="note" data-tone="danger">
+              {rows().length === 0
+                ? "Couldn't check servers."
+                : "Couldn't check servers. These counts may be old."}
+            </p>
+            <Act variant="ghost" onPress={check} disabled={!connected() || !directory()?.canCheck}>
+              Check again
+            </Act>
+          </div>
+        </Match>
+        <Match when={rows().length === 0 && directory()?.status === "done"}>
+          <p class="empty">No servers found.</p>
+        </Match>
+        <Match when={rows().length === 0}>
+          <p class="muted note" role="status">
+            <Icon name="spinner" />
+            Checking servers…
+          </p>
+        </Match>
+      </Switch>
+      <Show when={rows().length > 0}>
+        <Listbox
+          class="servers"
+          controller={options}
+          activation="manual"
+          aria-label="Servers"
+          value={sending()}
+          readOnly={sending() !== null}
+          onValueChange={(server) => {
+            if (server !== null) void choose(server);
+          }}
+        >
+          <For each={rows()} keyed={(server: Server) => server.name}>
+            {(server) => (
+              <ListboxItem
+                class="btn server"
+                data-variant="ghost"
+                data-pending={sending() === server().name ? "" : undefined}
+                value={server().name}
+                label={server().name}
+                aria-current={server().name === current() ? "true" : undefined}
+                disabled={
+                  remote.blocked() !== null || !server().online || server().name === current()
+                }
               >
-                <For each={loaded().servers} keyed={(server: Server) => server.name}>
-                  {(server) => (
-                    <ListboxItem
-                      class="btn server"
-                      data-variant="ghost"
-                      data-pending={sending() === server().name ? "" : undefined}
-                      value={server().name}
-                      label={server().name}
-                      disabled={
-                        remote.blocked() !== null || !server().online || server().name === current()
-                      }
-                    >
-                      <strong class="server-name">{server().name}</strong>
-                      <Show when={server().members}>
-                        <span class="server-note members">Members</span>
-                      </Show>
-                      <Show when={on(server().name) > 0}>
-                        <span class="server-note">
-                          {server().name === current() ? "Current" : `${on(server().name)} here`}
-                        </span>
-                      </Show>
-                      <span class="server-count tnum">{population(server())}</span>
-                      <span class="server-ping tnum">
-                        {server().pingMs === null ? null : `${server().pingMs} ms`}
-                      </span>
-                      <span class="signal" data-level={signal(server().pingMs)} aria-hidden="true">
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                    </ListboxItem>
-                  )}
-                </For>
-              </Listbox>
-            </Show>
-          </>
-        )}
+                <strong class="server-name">{server().name}</strong>
+                <Show when={server().members}>
+                  <span class="server-note members">Members</span>
+                </Show>
+                <Show when={on(server().name) > 0}>
+                  <span class="server-note">
+                    {server().name === current() ? "Current" : `${on(server().name)} here`}
+                  </span>
+                </Show>
+                <span class="server-count tnum">{population(server())}</span>
+                <span class="server-ping tnum">
+                  {server().pingMs === null ? null : `${server().pingMs} ms`}
+                </span>
+                <span class="signal" data-level={signal(server().pingMs)} aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              </ListboxItem>
+            )}
+          </For>
+        </Listbox>
       </Show>
     </div>
   );

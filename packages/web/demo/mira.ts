@@ -515,7 +515,9 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
     }
   }
 
-  function onTab(order: Exclude<Order, { setupId: string } | { type: "create_setup" }>): Reply {
+  function onTab(
+    order: Exclude<Order, { setupId: string } | { type: "create_setup" | "check_servers" }>,
+  ): Reply {
     const target = "target" in order ? order.target : order;
     const owner = ownerOf(target);
     if (owner === undefined) return refused("This tab closed. Open the account again.");
@@ -591,6 +593,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
   }
 
   function dispatch(order: Order): Reply {
+    if (order.type === "check_servers") return OK;
     if (order.type === "create_setup") {
       const id = crypto.randomUUID();
       setups.push(saved(id, order.setup, null));
