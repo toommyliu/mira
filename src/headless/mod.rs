@@ -10,6 +10,7 @@ mod quests;
 mod runtime;
 mod settings;
 mod shops;
+mod skua;
 mod world;
 
 use std::{
@@ -59,6 +60,7 @@ struct Session {
     before_dispatch: Box<dyn Fn()>,
     server_lines: Cell<bool>,
     credentials: RefCell<Option<Credentials>>,
+    preferences: skua::Preferences,
     login: RefCell<Login>,
     task: Cell<Option<AbortHandle>>,
     connection: RefCell<Option<Rc<Connection>>>,
@@ -81,6 +83,7 @@ impl Session {
             version: VersionCache::default(),
             server_lines: Cell::default(),
             credentials: RefCell::default(),
+            preferences: Default::default(),
             login: RefCell::default(),
             task: Cell::default(),
             connection: RefCell::default(),
@@ -187,11 +190,12 @@ fn list(rows: impl Iterator<Item = Value>) -> Value {
     Value::List(rows.collect())
 }
 
+const RANK_POINTS: [u32; 10] = [
+    0, 900, 3600, 10000, 22500, 44100, 78400, 129600, 202500, 302500,
+];
+
 fn rank(points: u32) -> i32 {
-    [
-        0, 900, 3600, 10000, 22500, 44100, 78400, 129600, 202500, 302500,
-    ]
-    .partition_point(|&threshold| threshold <= points) as i32
+    RANK_POINTS.partition_point(|&threshold| threshold <= points) as i32
 }
 
 fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {

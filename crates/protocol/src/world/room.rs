@@ -459,7 +459,7 @@ impl World {
                 }
                 self.room = room;
                 self.target = None;
-                self.pending_purchase = None;
+                self.pending_purchases.clear();
                 out.push(WorldEvent::AreaChanged);
             }
             "ga" | "gr" => {

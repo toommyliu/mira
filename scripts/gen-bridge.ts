@@ -499,7 +499,7 @@ function renderBackend(namespaces: ReadonlyMap<string, RustExport[]>): string {
   const mocks = [];
   const names = [];
   for (const [namespace, entries] of namespaces) {
-    if (["skua", "extras", "flash"].includes(namespace)) {
+    if (namespace === "extras") {
       arms.push(
         `${entries.map((entry) => JSON.stringify(entry.name)).join(" | ")} => return Err(BridgeError::Unsupported(callback)),`,
       );

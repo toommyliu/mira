@@ -122,7 +122,12 @@ pub struct SessionHandle {
     clock: Arc<dyn Clock>,
     phase: watch::Receiver<Phase>,
     shutdown: watch::Sender<()>,
-    commands: mpsc::Sender<Request>,
+    commands: mpsc::Sender<DriverInput>,
+}
+
+enum DriverInput {
+    Request(Request),
+    Injected(String, Vec<WorldEvent>),
 }
 
 struct Request {
@@ -133,7 +138,6 @@ struct Request {
 
 enum Command {
     Send(String),
-    Inject(String),
     Cast {
         id: ActionId,
         slot: String,
@@ -245,22 +249,24 @@ impl SessionHandle {
         self.dispatch(room, Command::Send(build(room)?))?.await
     }
 
+    fn reserve(&self) -> Result<mpsc::Permit<'_, DriverInput>, ActionError> {
+        self.commands.try_reserve().map_err(|e| match e {
+            TrySendError::Full(_) => ActionError::QueueFull,
+            TrySendError::Closed(_) => ActionError::Closed,
+        })
+    }
+
     fn dispatch(
         &self,
         room: AreaId,
         command: Command,
     ) -> Result<impl Future<Output = Outcome> + use<>, ActionError> {
         let (reply, rx) = oneshot::channel();
-        self.commands
-            .try_send(Request {
-                room,
-                command,
-                reply,
-            })
-            .map_err(|e| match e {
-                TrySendError::Full(_) => ActionError::QueueFull,
-                TrySendError::Closed(_) => ActionError::Closed,
-            })?;
+        self.reserve()?.send(DriverInput::Request(Request {
+            room,
+            command,
+            reply,
+        }));
         Ok(async move { rx.await.unwrap_or(Err(ActionError::Closed)) })
     }
 
@@ -296,12 +302,16 @@ impl SessionHandle {
         self.submit(command).await
     }
 
-    pub async fn inject_client_packet(&self, text: &str) -> Outcome {
+    pub fn inject_client_packet(&self, text: &str) -> Outcome {
+        self.room()?;
         let text = text.strip_suffix('\0').unwrap_or(text);
-        if text.len() > MAX_FRAME_BYTES {
-            return Err(DecodeError::TooLarge.into());
-        }
-        self.submit(Command::Inject(text.into())).await
+        let message = parse(text)?;
+        let permit = self.reserve()?;
+        let text = text.to_owned();
+        let mut world = self.world.write().unwrap();
+        let effects = world.apply(&message, self.clock.now_ms());
+        permit.send(DriverInput::Injected(text, effects));
+        Ok(())
     }
 
     pub async fn move_to_cell(&self, cell: &str, pad: &str) -> Outcome {
@@ -395,6 +405,14 @@ impl SessionHandle {
     pub fn abandon_quest(&self, id: QuestId) -> Result<bool, ActionError> {
         self.ready()?;
         Ok(self.world.write().unwrap().accepted_quests.remove(&id))
+    }
+
+    pub fn forget_quests(&self) -> Outcome {
+        self.ready()?;
+        let mut world = self.world.write().unwrap();
+        world.quests.clear();
+        world.accepted_quests.clear();
+        Ok(())
     }
 
     pub fn close_shop(&self, id: ShopId) -> Result<bool, ActionError> {
@@ -582,7 +600,7 @@ impl Command {
                 .ok_or(ActionError::Encode(EncodeError::MissingCharItem))
         };
         Ok(match self {
-            Self::Inject(_) | Self::LoadBank => unreachable!(),
+            Self::LoadBank => unreachable!(),
             Self::Send(packet) => packet,
             Self::Cast {
                 id,
@@ -724,10 +742,10 @@ struct Driver {
     token: Token,
     phase: watch::Sender<Phase>,
     events: mpsc::Sender<SessionEvent>,
-    requests: mpsc::Receiver<Request>,
+    requests: mpsc::Receiver<DriverInput>,
     clock: Arc<dyn Clock>,
     maps: MapCache,
-    loading: JoinSet<MapResult>,
+    loading: JoinSet<(AreaId, String, MapResult)>,
     effects: Vec<WorldEvent>,
     outbox: Outbox,
 }
@@ -864,16 +882,18 @@ impl Driver {
                     let request = self.outbox.queue.pop_front().unwrap();
                     self.send_request(stream, request).await?;
                 }
-                Some(result) = self.loading.join_next(), if !self.loading.is_empty() => {
-                    let (events, status) = match result {
-                        Ok(Ok(map)) => {
-                            let events = self.world.write().unwrap().set_map_file(map);
-                            (events, SessionEvent::MapLoaded)
+                Some(Ok((room_id, filename, result))) = self.loading.join_next(), if !self.loading.is_empty() => {
+                    let (events, status) = {
+                        let mut world = self.world.write().unwrap();
+                        if world.room.id != Some(room_id) || world.room.filename != filename {
+                            continue;
                         }
-                        _ => {
-                            tracing::warn!("map metadata unavailable");
-                            let events = self.world.write().unwrap().fail_map_file();
-                            (events, SessionEvent::MapFailed)
+                        match result {
+                            Ok(map) => (world.set_map_file(map), SessionEvent::MapLoaded),
+                            Err(_) => {
+                                tracing::warn!("map metadata unavailable");
+                                (world.fail_map_file(), SessionEvent::MapFailed)
+                            }
                         }
                     };
                     self.effects.extend(events);
@@ -910,25 +930,21 @@ impl Driver {
 
     fn enqueue(
         &mut self,
-        request: Request,
+        input: DriverInput,
         bank: &mut JoinSet<BankLoad>,
     ) -> Result<(), DisconnectReason> {
+        let request = match input {
+            DriverInput::Injected(text, effects) => {
+                self.emit(SessionEvent::Injected(text))?;
+                self.effects.extend(effects);
+                return self.publish_effects();
+            }
+            DriverInput::Request(request) => request,
+        };
         if request.reply.is_closed() {
             return Ok(());
         }
         match request.command {
-            Command::Inject(text) => {
-                let result = match parse(&text) {
-                    Ok(message) => {
-                        self.apply(&message);
-                        self.emit(SessionEvent::Injected(text))?;
-                        self.publish_effects()?;
-                        Ok(())
-                    }
-                    Err(e) => Err(e.into()),
-                };
-                let _ = request.reply.send(result);
-            }
             Command::LoadBank => {
                 let world = self.world.read().unwrap();
                 let error = if world.room.id != Some(request.room) {
@@ -1034,10 +1050,16 @@ impl Driver {
             }
             if let WorldEvent::AreaChanged = event {
                 self.loading = JoinSet::new();
-                let file = self.world.read().unwrap().room.filename.clone();
-                if !file.is_empty() {
+                let room = &self.world.read().unwrap().room;
+                if let Some(room_id) = room.id
+                    && !room.filename.is_empty()
+                {
+                    let filename = room.filename.clone();
                     let maps = self.maps.clone();
-                    self.loading.spawn(async move { maps.get(&file).await });
+                    self.loading.spawn(async move {
+                        let result = maps.get(&filename).await;
+                        (room_id, filename, result)
+                    });
                 }
             }
             self.emit(SessionEvent::World(event))?;

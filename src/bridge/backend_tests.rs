@@ -57,7 +57,7 @@ pub(super) use mock;
 fn every_export_dispatches_to_its_namespace_or_reports_unsupported() {
     for &name in EXPORTS {
         let backend = Mock(Cell::default());
-        if name.starts_with("flash.") || name.starts_with("extras.") || name.starts_with("skua.") {
+        if name.starts_with("extras.") {
             assert_eq!(
                 dispatch(&backend, name, vec![]),
                 Err(BridgeError::Unsupported(name))

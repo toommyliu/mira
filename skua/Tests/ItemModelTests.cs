@@ -100,13 +100,15 @@ public class ItemModelTests
         {
             ["flash.getGameObject:world.shopinfo.items"] = """
                 [{"ItemID":32,"ShopItemID":13,"iLvl":20,"iCost":80,"sFaction":" Vale ","iReqRep":300,
-                  "TokID":7,"TokName":"Shard","TokQty":1.5,"turnin":[{"ItemID":8,"iQty":12}]}]
+                  "TokID":7,"TokName":"Shard","TokQty":1.5,"turnin":[{"ItemID":8,"iQty":12}]},
+                 {"ItemID":33,"ShopItemID":14,"iQty":10,"iCost":100,"iStk":1000}]
                 """,
         });
         var items = game.Bot().Shops.Items;
         var shop = new ShopInfo(id: 5, name: "Weaver", items: items);
-        var row = Assert.Single(shop.Items);
+        var row = Assert.Single(shop.Items, item => item.ShopItemID == 13);
 
+        Assert.Empty(Assert.Single(shop.Items, item => item.ShopItemID == 14).Requirements);
         Assert.Equal((32, 13, 20, 80, " Vale ", 300), (row.ID, row.ShopItemID, row.Level, row.Cost, row.Faction, row.RequiredReputation));
         Assert.Equal((7, "Shard", 1.5), (row.TokenID, row.TokenName, row.TokenQuantity));
         var material = Assert.Single(row.Requirements);

@@ -388,6 +388,33 @@ pub(crate) trait DropsBackend {
     fn reject(&self, selector: Value) -> Result<bool, BridgeError>;
     fn toggle_ui(&self) -> Result<(), BridgeError>;
 }
+pub(crate) trait FlashBackend {
+    fn call_game_function(
+        &self,
+        path: String,
+        args: Vec<Value>,
+    ) -> Result<Option<String>, BridgeError>;
+    fn call_game_function0(&self, path: String) -> Result<Option<String>, BridgeError>;
+    fn get_array_object(&self, path: String, index: i32) -> Result<Option<String>, BridgeError>;
+    fn get_game_object(&self, path: String) -> Result<Option<String>, BridgeError>;
+    fn get_game_object_key(&self, path: String, key: String)
+    -> Result<Option<String>, BridgeError>;
+    fn get_game_object_s(&self, path: String) -> Result<Option<String>, BridgeError>;
+    fn is_null(&self, path: String) -> Result<bool, BridgeError>;
+    fn select_array_objects(
+        &self,
+        path: String,
+        selector: String,
+    ) -> Result<Option<String>, BridgeError>;
+    fn set_array_object(&self, path: String, index: i32, value: Value) -> Result<(), BridgeError>;
+    fn set_game_object(&self, path: String, value: Value) -> Result<(), BridgeError>;
+    fn set_game_object_key(
+        &self,
+        path: String,
+        key: String,
+        value: Value,
+    ) -> Result<(), BridgeError>;
+}
 pub(crate) trait HouseBackend {
     fn get_available_slots(&self) -> Result<i32, BridgeError>;
     fn get_item(&self, selector: Value) -> Result<Value, BridgeError>;
@@ -551,6 +578,96 @@ pub(crate) trait ShopsBackend {
     fn open_armor_customizer(&self) -> Result<(), BridgeError>;
     fn sell(&self, selector: Value, quantity: i32) -> Result<bool, BridgeError>;
 }
+pub(crate) trait SkuaBackend {
+    fn active_quests(&self) -> Result<Option<String>, BridgeError>;
+    fn attack_player(&self, name: String) -> Result<Option<String>, BridgeError>;
+    fn available_monsters(&self) -> Result<Option<String>, BridgeError>;
+    fn can_use_skill(&self, index: i32, ignore_target: bool)
+    -> Result<Option<String>, BridgeError>;
+    fn cell_players(&self) -> Result<Option<String>, BridgeError>;
+    fn completed_quests(&self) -> Result<Option<String>, BridgeError>;
+    fn current_class_candidates(&self) -> Result<Option<String>, BridgeError>;
+    fn current_monsters(&self) -> Result<Option<String>, BridgeError>;
+    fn disable_death_ad(&self, enable: bool) -> Result<(), BridgeError>;
+    fn drop_ready(&self, query: Value, present: bool) -> Result<bool, BridgeError>;
+    fn find_added_item(&self, item_id: i32) -> Result<Option<String>, BridgeError>;
+    fn find_items_by_id(&self, path: String, item_id: i32) -> Result<Option<String>, BridgeError>;
+    fn find_items_by_name(&self, path: String, name: String)
+    -> Result<Option<String>, BridgeError>;
+    fn free_slots(&self, kind: String) -> Result<i32, BridgeError>;
+    fn get_aura_rule_stacks(
+        &self,
+        subject: String,
+        aura_name: String,
+    ) -> Result<Option<String>, BridgeError>;
+    fn get_aura_snapshots(&self, subject: String) -> Result<Option<String>, BridgeError>;
+    fn get_aura_stacks(&self, subject: String, aura_name: String) -> Result<i32, BridgeError>;
+    fn get_auras_value(&self, subject: String, aura_name: String) -> Result<f64, BridgeError>;
+    fn get_monster_aura_by_id(&self, mon_id: i32) -> Result<Option<String>, BridgeError>;
+    fn get_monster_aura_by_name(&self, monster_name: String)
+    -> Result<Option<String>, BridgeError>;
+    fn get_monsters(&self) -> Result<Option<String>, BridgeError>;
+    fn get_player_aura(&self, player_name: String) -> Result<Option<String>, BridgeError>;
+    fn get_target_monster(&self) -> Result<Option<String>, BridgeError>;
+    fn get_unmet_purchase_requirements(
+        &self,
+        item_id: i32,
+        shop_item_id: i32,
+        quantity: i32,
+    ) -> Result<Option<String>, BridgeError>;
+    fn global_cooldown_remaining(&self) -> Result<Option<String>, BridgeError>;
+    fn has_active_aura(&self, subject: String, names: Value) -> Result<bool, BridgeError>;
+    fn has_any_active_aura(
+        &self,
+        subject: String,
+        aura_names: String,
+    ) -> Result<Option<String>, BridgeError>;
+    fn has_inventory_categories(&self) -> Result<Option<String>, BridgeError>;
+    fn has_item(&self, name: String, quantity: i32, temporary: bool) -> Result<bool, BridgeError>;
+    fn has_target(&self) -> Result<bool, BridgeError>;
+    fn house_item_stacks(&self, name: String) -> Result<Option<String>, BridgeError>;
+    fn inventory_bag_used_slots(&self) -> Result<i32, BridgeError>;
+    fn inventory_has_space_for(
+        &self,
+        item_json: String,
+        quantity: i32,
+        purchase: bool,
+        outgoing_json: Option<String>,
+    ) -> Result<Option<String>, BridgeError>;
+    fn inventory_misc_slots(&self) -> Result<i32, BridgeError>;
+    fn inventory_misc_used_slots(&self) -> Result<i32, BridgeError>;
+    fn inventory_pool(&self, item_json: String) -> Result<Option<String>, BridgeError>;
+    fn is_favorite_item(&self, item_id: i32) -> Result<Option<String>, BridgeError>;
+    fn is_kicked(&self) -> Result<Option<String>, BridgeError>;
+    fn is_logged_in(&self) -> Result<Option<String>, BridgeError>;
+    fn is_player_loaded(&self) -> Result<bool, BridgeError>;
+    fn jump_correct_room(
+        &self,
+        cell: String,
+        pad: String,
+        auto_correct: bool,
+        client_only: bool,
+    ) -> Result<(), BridgeError>;
+    fn map_loaded(&self) -> Result<bool, BridgeError>;
+    fn map_title(&self) -> Result<Option<String>, BridgeError>;
+    fn monster_death(&self) -> Result<bool, BridgeError>;
+    fn monster_spawn_ready(&self, query: Value) -> Result<Value, BridgeError>;
+    fn quest_range_ready(
+        &self,
+        start_id: i32,
+        end_id: i32,
+        initial: f64,
+    ) -> Result<Value, BridgeError>;
+    fn quest_ready(&self, quest_id: i32, in_progress: bool) -> Result<bool, BridgeError>;
+    fn reject_except(&self, whitelist: String) -> Result<Option<String>, BridgeError>;
+    fn rest_ready(&self) -> Result<Value, BridgeError>;
+    fn self_auras(&self) -> Result<Option<String>, BridgeError>;
+    fn send_client_packet(&self, packet: String, r#type: String) -> Result<(), BridgeError>;
+    fn skill_turn(&self, ignore_target: bool) -> Result<Value, BridgeError>;
+    fn target_auras(&self) -> Result<Option<String>, BridgeError>;
+    fn untarget_self(&self) -> Result<(), BridgeError>;
+    fn walk_to(&self, x_pos: i32, y_pos: i32, walk_speed: i32) -> Result<(), BridgeError>;
+}
 pub(crate) trait TempInventoryBackend {
     fn get_item(&self, selector: Value) -> Result<Value, BridgeError>;
     fn get_items(&self) -> Result<Value, BridgeError>;
@@ -596,6 +713,7 @@ pub(crate) trait Backend:
     + BankBackend
     + CombatBackend
     + DropsBackend
+    + FlashBackend
     + HouseBackend
     + InventoryBackend
     + ItemsBackend
@@ -606,6 +724,7 @@ pub(crate) trait Backend:
     + QuestsBackend
     + SettingsBackend
     + ShopsBackend
+    + SkuaBackend
     + TempInventoryBackend
     + WorldBackend
 {
@@ -615,6 +734,7 @@ impl<
         + BankBackend
         + CombatBackend
         + DropsBackend
+        + FlashBackend
         + HouseBackend
         + InventoryBackend
         + ItemsBackend
@@ -625,6 +745,7 @@ impl<
         + QuestsBackend
         + SettingsBackend
         + ShopsBackend
+        + SkuaBackend
         + TempInventoryBackend
         + WorldBackend,
 > Backend for T
@@ -747,17 +868,42 @@ pub(crate) fn dispatch(
         | "extras.setHideMusicButtonEnabled"
         | "extras.setPercentagesEnabled"
         | "extras.setTimersEnabled" => return Err(BridgeError::Unsupported(callback)),
-        "flash.callGameFunction"
-        | "flash.callGameFunction0"
-        | "flash.getArrayObject"
-        | "flash.getGameObject"
-        | "flash.getGameObjectKey"
-        | "flash.getGameObjectS"
-        | "flash.isNull"
-        | "flash.selectArrayObjects"
-        | "flash.setArrayObject"
-        | "flash.setGameObject"
-        | "flash.setGameObjectKey" => return Err(BridgeError::Unsupported(callback)),
+        "flash.callGameFunction" => {
+            FlashBackend::call_game_function(backend, args.take()?, args.values.collect())?
+                .map_or(Value::Null, Value::String)
+        }
+        "flash.callGameFunction0" => FlashBackend::call_game_function0(backend, args.take()?)?
+            .map_or(Value::Null, Value::String),
+        "flash.getArrayObject" => {
+            FlashBackend::get_array_object(backend, args.take()?, args.take()?)?
+                .map_or(Value::Null, Value::String)
+        }
+        "flash.getGameObject" => {
+            FlashBackend::get_game_object(backend, args.take()?)?.map_or(Value::Null, Value::String)
+        }
+        "flash.getGameObjectKey" => {
+            FlashBackend::get_game_object_key(backend, args.take()?, args.take()?)?
+                .map_or(Value::Null, Value::String)
+        }
+        "flash.getGameObjectS" => FlashBackend::get_game_object_s(backend, args.take()?)?
+            .map_or(Value::Null, Value::String),
+        "flash.isNull" => Value::Bool(FlashBackend::is_null(backend, args.take()?)?),
+        "flash.selectArrayObjects" => {
+            FlashBackend::select_array_objects(backend, args.take()?, args.take()?)?
+                .map_or(Value::Null, Value::String)
+        }
+        "flash.setArrayObject" => {
+            FlashBackend::set_array_object(backend, args.take()?, args.take()?, args.take()?)?;
+            Value::Undefined
+        }
+        "flash.setGameObject" => {
+            FlashBackend::set_game_object(backend, args.take()?, args.take()?)?;
+            Value::Undefined
+        }
+        "flash.setGameObjectKey" => {
+            FlashBackend::set_game_object_key(backend, args.take()?, args.take()?, args.take()?)?;
+            Value::Undefined
+        }
         "house.getAvailableSlots" => {
             Value::Number(f64::from(HouseBackend::get_available_slots(backend)?))
         }
@@ -1052,61 +1198,183 @@ pub(crate) fn dispatch(
             args.take()?,
             args.or_else(|| -1)?,
         )?),
-        "skua.activeQuests"
-        | "skua.attackPlayer"
-        | "skua.availableMonsters"
-        | "skua.canUseSkill"
-        | "skua.cellPlayers"
-        | "skua.completedQuests"
-        | "skua.currentClassCandidates"
-        | "skua.currentMonsters"
-        | "skua.disableDeathAd"
-        | "skua.dropReady"
-        | "skua.findAddedItem"
-        | "skua.findItemsById"
-        | "skua.findItemsByName"
-        | "skua.freeSlots"
-        | "skua.GetAuraRuleStacks"
-        | "skua.GetAuraSnapshots"
-        | "skua.getAuraStacks"
-        | "skua.GetAurasValue"
-        | "skua.GetMonsterAuraByID"
-        | "skua.GetMonsterAuraByName"
-        | "skua.getMonsters"
-        | "skua.GetPlayerAura"
-        | "skua.getTargetMonster"
-        | "skua.getUnmetPurchaseRequirements"
-        | "skua.globalCooldownRemaining"
-        | "skua.hasActiveAura"
-        | "skua.HasAnyActiveAura"
-        | "skua.hasInventoryCategories"
-        | "skua.hasItem"
-        | "skua.hasTarget"
-        | "skua.houseItemStacks"
-        | "skua.inventoryBagUsedSlots"
-        | "skua.inventoryHasSpaceFor"
-        | "skua.inventoryMiscSlots"
-        | "skua.inventoryMiscUsedSlots"
-        | "skua.inventoryPool"
-        | "skua.isFavoriteItem"
-        | "skua.isKicked"
-        | "skua.isLoggedIn"
-        | "skua.isPlayerLoaded"
-        | "skua.jumpCorrectRoom"
-        | "skua.mapLoaded"
-        | "skua.mapTitle"
-        | "skua.monsterDeath"
-        | "skua.monsterSpawnReady"
-        | "skua.questRangeReady"
-        | "skua.questReady"
-        | "skua.rejectExcept"
-        | "skua.restReady"
-        | "skua.selfAuras"
-        | "skua.sendClientPacket"
-        | "skua.skillTurn"
-        | "skua.targetAuras"
-        | "skua.untargetSelf"
-        | "skua.walkTo" => return Err(BridgeError::Unsupported(callback)),
+        "skua.activeQuests" => {
+            SkuaBackend::active_quests(backend)?.map_or(Value::Null, Value::String)
+        }
+        "skua.attackPlayer" => {
+            SkuaBackend::attack_player(backend, args.take()?)?.map_or(Value::Null, Value::String)
+        }
+        "skua.availableMonsters" => {
+            SkuaBackend::available_monsters(backend)?.map_or(Value::Null, Value::String)
+        }
+        "skua.canUseSkill" => {
+            SkuaBackend::can_use_skill(backend, args.take()?, args.or_else(|| false)?)?
+                .map_or(Value::Null, Value::String)
+        }
+        "skua.cellPlayers" => {
+            SkuaBackend::cell_players(backend)?.map_or(Value::Null, Value::String)
+        }
+        "skua.completedQuests" => {
+            SkuaBackend::completed_quests(backend)?.map_or(Value::Null, Value::String)
+        }
+        "skua.currentClassCandidates" => {
+            SkuaBackend::current_class_candidates(backend)?.map_or(Value::Null, Value::String)
+        }
+        "skua.currentMonsters" => {
+            SkuaBackend::current_monsters(backend)?.map_or(Value::Null, Value::String)
+        }
+        "skua.disableDeathAd" => {
+            SkuaBackend::disable_death_ad(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "skua.dropReady" => Value::Bool(SkuaBackend::drop_ready(
+            backend,
+            args.take()?,
+            args.take()?,
+        )?),
+        "skua.findAddedItem" => {
+            SkuaBackend::find_added_item(backend, args.take()?)?.map_or(Value::Null, Value::String)
+        }
+        "skua.findItemsById" => SkuaBackend::find_items_by_id(backend, args.take()?, args.take()?)?
+            .map_or(Value::Null, Value::String),
+        "skua.findItemsByName" => {
+            SkuaBackend::find_items_by_name(backend, args.take()?, args.take()?)?
+                .map_or(Value::Null, Value::String)
+        }
+        "skua.freeSlots" => {
+            Value::Number(f64::from(SkuaBackend::free_slots(backend, args.take()?)?))
+        }
+        "skua.GetAuraRuleStacks" => {
+            SkuaBackend::get_aura_rule_stacks(backend, args.take()?, args.take()?)?
+                .map_or(Value::Null, Value::String)
+        }
+        "skua.GetAuraSnapshots" => SkuaBackend::get_aura_snapshots(backend, args.take()?)?
+            .map_or(Value::Null, Value::String),
+        "skua.getAuraStacks" => Value::Number(f64::from(SkuaBackend::get_aura_stacks(
+            backend,
+            args.take()?,
+            args.take()?,
+        )?)),
+        "skua.GetAurasValue" => Value::Number(SkuaBackend::get_auras_value(
+            backend,
+            args.take()?,
+            args.take()?,
+        )?),
+        "skua.GetMonsterAuraByID" => SkuaBackend::get_monster_aura_by_id(backend, args.take()?)?
+            .map_or(Value::Null, Value::String),
+        "skua.GetMonsterAuraByName" => {
+            SkuaBackend::get_monster_aura_by_name(backend, args.take()?)?
+                .map_or(Value::Null, Value::String)
+        }
+        "skua.getMonsters" => {
+            SkuaBackend::get_monsters(backend)?.map_or(Value::Null, Value::String)
+        }
+        "skua.GetPlayerAura" => {
+            SkuaBackend::get_player_aura(backend, args.take()?)?.map_or(Value::Null, Value::String)
+        }
+        "skua.getTargetMonster" => {
+            SkuaBackend::get_target_monster(backend)?.map_or(Value::Null, Value::String)
+        }
+        "skua.getUnmetPurchaseRequirements" => SkuaBackend::get_unmet_purchase_requirements(
+            backend,
+            args.take()?,
+            args.take()?,
+            args.or_else(|| -1)?,
+        )?
+        .map_or(Value::Null, Value::String),
+        "skua.globalCooldownRemaining" => {
+            SkuaBackend::global_cooldown_remaining(backend)?.map_or(Value::Null, Value::String)
+        }
+        "skua.hasActiveAura" => Value::Bool(SkuaBackend::has_active_aura(
+            backend,
+            args.take()?,
+            args.take()?,
+        )?),
+        "skua.HasAnyActiveAura" => {
+            SkuaBackend::has_any_active_aura(backend, args.take()?, args.take()?)?
+                .map_or(Value::Null, Value::String)
+        }
+        "skua.hasInventoryCategories" => {
+            SkuaBackend::has_inventory_categories(backend)?.map_or(Value::Null, Value::String)
+        }
+        "skua.hasItem" => Value::Bool(SkuaBackend::has_item(
+            backend,
+            args.take()?,
+            args.take()?,
+            args.take()?,
+        )?),
+        "skua.hasTarget" => Value::Bool(SkuaBackend::has_target(backend)?),
+        "skua.houseItemStacks" => SkuaBackend::house_item_stacks(backend, args.take()?)?
+            .map_or(Value::Null, Value::String),
+        "skua.inventoryBagUsedSlots" => {
+            Value::Number(f64::from(SkuaBackend::inventory_bag_used_slots(backend)?))
+        }
+        "skua.inventoryHasSpaceFor" => SkuaBackend::inventory_has_space_for(
+            backend,
+            args.take()?,
+            args.or_else(|| 1)?,
+            args.or_else(|| false)?,
+            args.nullable()?,
+        )?
+        .map_or(Value::Null, Value::String),
+        "skua.inventoryMiscSlots" => {
+            Value::Number(f64::from(SkuaBackend::inventory_misc_slots(backend)?))
+        }
+        "skua.inventoryMiscUsedSlots" => {
+            Value::Number(f64::from(SkuaBackend::inventory_misc_used_slots(backend)?))
+        }
+        "skua.inventoryPool" => {
+            SkuaBackend::inventory_pool(backend, args.take()?)?.map_or(Value::Null, Value::String)
+        }
+        "skua.isFavoriteItem" => {
+            SkuaBackend::is_favorite_item(backend, args.take()?)?.map_or(Value::Null, Value::String)
+        }
+        "skua.isKicked" => SkuaBackend::is_kicked(backend)?.map_or(Value::Null, Value::String),
+        "skua.isLoggedIn" => SkuaBackend::is_logged_in(backend)?.map_or(Value::Null, Value::String),
+        "skua.isPlayerLoaded" => Value::Bool(SkuaBackend::is_player_loaded(backend)?),
+        "skua.jumpCorrectRoom" => {
+            SkuaBackend::jump_correct_room(
+                backend,
+                args.take()?,
+                args.take()?,
+                args.or_else(|| true)?,
+                args.or_else(|| false)?,
+            )?;
+            Value::Undefined
+        }
+        "skua.mapLoaded" => Value::Bool(SkuaBackend::map_loaded(backend)?),
+        "skua.mapTitle" => SkuaBackend::map_title(backend)?.map_or(Value::Null, Value::String),
+        "skua.monsterDeath" => Value::Bool(SkuaBackend::monster_death(backend)?),
+        "skua.monsterSpawnReady" => SkuaBackend::monster_spawn_ready(backend, args.take()?)?,
+        "skua.questRangeReady" => {
+            SkuaBackend::quest_range_ready(backend, args.take()?, args.take()?, args.take()?)?
+        }
+        "skua.questReady" => Value::Bool(SkuaBackend::quest_ready(
+            backend,
+            args.take()?,
+            args.take()?,
+        )?),
+        "skua.rejectExcept" => {
+            SkuaBackend::reject_except(backend, args.take()?)?.map_or(Value::Null, Value::String)
+        }
+        "skua.restReady" => SkuaBackend::rest_ready(backend)?,
+        "skua.selfAuras" => SkuaBackend::self_auras(backend)?.map_or(Value::Null, Value::String),
+        "skua.sendClientPacket" => {
+            SkuaBackend::send_client_packet(backend, args.take()?, args.take()?)?;
+            Value::Undefined
+        }
+        "skua.skillTurn" => SkuaBackend::skill_turn(backend, args.take()?)?,
+        "skua.targetAuras" => {
+            SkuaBackend::target_auras(backend)?.map_or(Value::Null, Value::String)
+        }
+        "skua.untargetSelf" => {
+            SkuaBackend::untarget_self(backend)?;
+            Value::Undefined
+        }
+        "skua.walkTo" => {
+            SkuaBackend::walk_to(backend, args.take()?, args.take()?, args.take()?)?;
+            Value::Undefined
+        }
         "tempInventory.getItem" => TempInventoryBackend::get_item(backend, args.take()?)?,
         "tempInventory.getItems" => TempInventoryBackend::get_items(backend)?,
         "tempInventory.getQuantity" => Value::Number(f64::from(
@@ -1233,6 +1501,19 @@ super::backend_tests::mock! {
         "drops.isUsingCustomDrops" => is_using_custom_drops() -> bool;
         "drops.reject" => reject(Value) -> bool;
         "drops.toggleUi" => toggle_ui() -> ();
+    }
+    FlashBackend {
+        "flash.callGameFunction" => call_game_function(String, Vec<Value>) -> Option<String>;
+        "flash.callGameFunction0" => call_game_function0(String) -> Option<String>;
+        "flash.getArrayObject" => get_array_object(String, i32) -> Option<String>;
+        "flash.getGameObject" => get_game_object(String) -> Option<String>;
+        "flash.getGameObjectKey" => get_game_object_key(String, String) -> Option<String>;
+        "flash.getGameObjectS" => get_game_object_s(String) -> Option<String>;
+        "flash.isNull" => is_null(String) -> bool;
+        "flash.selectArrayObjects" => select_array_objects(String, String) -> Option<String>;
+        "flash.setArrayObject" => set_array_object(String, i32, Value) -> ();
+        "flash.setGameObject" => set_game_object(String, Value) -> ();
+        "flash.setGameObjectKey" => set_game_object_key(String, String, Value) -> ();
     }
     HouseBackend {
         "house.getAvailableSlots" => get_available_slots() -> i32;
@@ -1376,6 +1657,63 @@ super::backend_tests::mock! {
         "shops.loadHairShop" => load_hair_shop(i32) -> ();
         "shops.openArmorCustomizer" => open_armor_customizer() -> ();
         "shops.sell" => sell(Value, i32) -> bool;
+    }
+    SkuaBackend {
+        "skua.activeQuests" => active_quests() -> Option<String>;
+        "skua.attackPlayer" => attack_player(String) -> Option<String>;
+        "skua.availableMonsters" => available_monsters() -> Option<String>;
+        "skua.canUseSkill" => can_use_skill(i32, bool) -> Option<String>;
+        "skua.cellPlayers" => cell_players() -> Option<String>;
+        "skua.completedQuests" => completed_quests() -> Option<String>;
+        "skua.currentClassCandidates" => current_class_candidates() -> Option<String>;
+        "skua.currentMonsters" => current_monsters() -> Option<String>;
+        "skua.disableDeathAd" => disable_death_ad(bool) -> ();
+        "skua.dropReady" => drop_ready(Value, bool) -> bool;
+        "skua.findAddedItem" => find_added_item(i32) -> Option<String>;
+        "skua.findItemsById" => find_items_by_id(String, i32) -> Option<String>;
+        "skua.findItemsByName" => find_items_by_name(String, String) -> Option<String>;
+        "skua.freeSlots" => free_slots(String) -> i32;
+        "skua.GetAuraRuleStacks" => get_aura_rule_stacks(String, String) -> Option<String>;
+        "skua.GetAuraSnapshots" => get_aura_snapshots(String) -> Option<String>;
+        "skua.getAuraStacks" => get_aura_stacks(String, String) -> i32;
+        "skua.GetAurasValue" => get_auras_value(String, String) -> f64;
+        "skua.GetMonsterAuraByID" => get_monster_aura_by_id(i32) -> Option<String>;
+        "skua.GetMonsterAuraByName" => get_monster_aura_by_name(String) -> Option<String>;
+        "skua.getMonsters" => get_monsters() -> Option<String>;
+        "skua.GetPlayerAura" => get_player_aura(String) -> Option<String>;
+        "skua.getTargetMonster" => get_target_monster() -> Option<String>;
+        "skua.getUnmetPurchaseRequirements" => get_unmet_purchase_requirements(i32, i32, i32) -> Option<String>;
+        "skua.globalCooldownRemaining" => global_cooldown_remaining() -> Option<String>;
+        "skua.hasActiveAura" => has_active_aura(String, Value) -> bool;
+        "skua.HasAnyActiveAura" => has_any_active_aura(String, String) -> Option<String>;
+        "skua.hasInventoryCategories" => has_inventory_categories() -> Option<String>;
+        "skua.hasItem" => has_item(String, i32, bool) -> bool;
+        "skua.hasTarget" => has_target() -> bool;
+        "skua.houseItemStacks" => house_item_stacks(String) -> Option<String>;
+        "skua.inventoryBagUsedSlots" => inventory_bag_used_slots() -> i32;
+        "skua.inventoryHasSpaceFor" => inventory_has_space_for(String, i32, bool, Option<String>) -> Option<String>;
+        "skua.inventoryMiscSlots" => inventory_misc_slots() -> i32;
+        "skua.inventoryMiscUsedSlots" => inventory_misc_used_slots() -> i32;
+        "skua.inventoryPool" => inventory_pool(String) -> Option<String>;
+        "skua.isFavoriteItem" => is_favorite_item(i32) -> Option<String>;
+        "skua.isKicked" => is_kicked() -> Option<String>;
+        "skua.isLoggedIn" => is_logged_in() -> Option<String>;
+        "skua.isPlayerLoaded" => is_player_loaded() -> bool;
+        "skua.jumpCorrectRoom" => jump_correct_room(String, String, bool, bool) -> ();
+        "skua.mapLoaded" => map_loaded() -> bool;
+        "skua.mapTitle" => map_title() -> Option<String>;
+        "skua.monsterDeath" => monster_death() -> bool;
+        "skua.monsterSpawnReady" => monster_spawn_ready(Value) -> Value;
+        "skua.questRangeReady" => quest_range_ready(i32, i32, f64) -> Value;
+        "skua.questReady" => quest_ready(i32, bool) -> bool;
+        "skua.rejectExcept" => reject_except(String) -> Option<String>;
+        "skua.restReady" => rest_ready() -> Value;
+        "skua.selfAuras" => self_auras() -> Option<String>;
+        "skua.sendClientPacket" => send_client_packet(String, String) -> ();
+        "skua.skillTurn" => skill_turn(bool) -> Value;
+        "skua.targetAuras" => target_auras() -> Option<String>;
+        "skua.untargetSelf" => untarget_self() -> ();
+        "skua.walkTo" => walk_to(i32, i32, i32) -> ();
     }
     TempInventoryBackend {
         "tempInventory.getItem" => get_item(Value) -> Value;

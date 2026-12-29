@@ -109,6 +109,17 @@ impl ClientState {
         now >= self.locks[action as usize].get()
     }
 
+    fn start_lock(&self, action: GameAction, now: i64) {
+        self.locks[action as usize].set(now.saturating_add(action.cooldown_ms()));
+    }
+
+    pub(super) fn lock_started(&self, action: GameAction) -> i64 {
+        match self.locks[action as usize].get() {
+            0 => 0,
+            until => until - action.cooldown_ms(),
+        }
+    }
+
     fn combat(&self, w: &World, now: i64) -> Combat {
         let Some(me) = w.me() else {
             return Combat::Idle;
@@ -188,7 +199,7 @@ impl ProtocolBackend<'_> {
             return Ok(false);
         }
         send()?;
-        link.client.locks[action as usize].set(now.saturating_add(action.cooldown_ms()));
+        link.client.start_lock(action, now);
         Ok(true)
     }
 

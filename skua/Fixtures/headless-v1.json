@@ -1,0 +1,479 @@
+{
+  "serialCmd.servers": [
+    {
+      "sName": "North",
+      "sIP": "example.test",
+      "iPort": 5588,
+      "iCount": 12,
+      "iMax": 100,
+      "bOnline": true,
+      "bUpg": true,
+      "iChat": 2,
+      "iLevel": 5
+    }
+  ],
+  "world.myAvatar.items": [
+    {
+      "ItemID": 8,
+      "CharItemID": 700,
+      "sName": "Pin",
+      "sDesc": "Brass",
+      "sType": "Cape",
+      "sES": "ba",
+      "sLink": "pin",
+      "sFile": "pin.swf",
+      "sIcon": "",
+      "sMeta": "ink",
+      "iQty": 3,
+      "iStk": 5,
+      "iLvl": 6,
+      "iCost": 0,
+      "bCoins": true,
+      "bTemp": false,
+      "bHouse": false,
+      "bUpg": true,
+      "bEquip": true,
+      "bWear": true,
+      "EnhPatternID": 16,
+      "EnhLvl": 7,
+      "ProcID": 419
+    }
+  ],
+  "world.myAvatar.houseitems": [
+    {
+      "ItemID": 9,
+      "sName": "Lamp",
+      "sDesc": "",
+      "sType": "Floor Item",
+      "sES": "",
+      "sLink": "",
+      "sFile": "",
+      "sIcon": "",
+      "sMeta": "",
+      "iQty": 1,
+      "iStk": 1,
+      "iLvl": 0,
+      "iCost": 0,
+      "bCoins": false,
+      "bTemp": false,
+      "bHouse": true,
+      "bUpg": false,
+      "bEquip": false,
+      "bWear": false
+    }
+  ],
+  "world.bankinfo.items": [
+    {
+      "ItemID": 10,
+      "CharItemID": 701,
+      "sName": "Ring",
+      "sDesc": "",
+      "sType": "Item",
+      "sES": "",
+      "sLink": "",
+      "sFile": "",
+      "sIcon": "",
+      "sMeta": "",
+      "iQty": 4,
+      "iStk": 1,
+      "iLvl": 0,
+      "iCost": 0,
+      "bCoins": false,
+      "bTemp": false,
+      "bHouse": false,
+      "bUpg": false,
+      "bEquip": false,
+      "bWear": false
+    }
+  ],
+  "world.myAvatar.factions": [
+    {
+      "FactionID": 5,
+      "sName": "Tide",
+      "iRank": 2,
+      "iRep": 1200,
+      "iSpillRep": 300,
+      "iRepToRank": 2700
+    },
+    {
+      "FactionID": 6,
+      "sName": "Hill",
+      "iRank": 10,
+      "iRep": 302500,
+      "iSpillRep": 0,
+      "iRepToRank": 0
+    }
+  ],
+  "world.questTree": {
+    "12": {
+      "QuestID": 12,
+      "iSlot": 7,
+      "iValue": 2,
+      "sName": "Light",
+      "sDesc": "Find pins",
+      "sEndText": "Done",
+      "bOnce": true,
+      "sField": "id0",
+      "iIndex": 3,
+      "bUpg": true,
+      "iLvl": 10,
+      "iClass": 15,
+      "iReqCP": 90,
+      "FactionID": 5,
+      "iReqRep": 30,
+      "iGold": 50,
+      "iExp": 60,
+      "status": "c",
+      "turnin": [
+        {
+          "ItemID": 8,
+          "iQty": 2,
+          "sName": "Pin"
+        }
+      ],
+      "oItems": {
+        "8": {
+          "ItemID": 8,
+          "sName": "Pin",
+          "sDesc": "",
+          "sType": "",
+          "sES": "",
+          "sLink": "",
+          "sFile": "",
+          "sIcon": "",
+          "sMeta": "",
+          "iQty": 2,
+          "iStk": 1,
+          "iLvl": 0,
+          "iCost": 0,
+          "bCoins": false,
+          "bTemp": false,
+          "bHouse": false,
+          "bUpg": false,
+          "bEquip": false,
+          "bWear": false
+        }
+      },
+      "oReqd": {
+        "7": {
+          "ItemID": 7,
+          "sName": "Badge",
+          "sDesc": "",
+          "sType": "",
+          "sES": "",
+          "sLink": "",
+          "sFile": "",
+          "sIcon": "",
+          "sMeta": "",
+          "iQty": 1,
+          "iStk": 1,
+          "iLvl": 0,
+          "iCost": 0,
+          "bCoins": false,
+          "bTemp": false,
+          "bHouse": false,
+          "bUpg": false,
+          "bEquip": false,
+          "bWear": false
+        }
+      },
+      "oRewards": {
+        "itemsC": {
+          "2": {
+            "ItemID": 2,
+            "sName": "Moon",
+            "sDesc": "",
+            "sType": "",
+            "sES": "",
+            "sLink": "",
+            "sFile": "",
+            "sIcon": "",
+            "sMeta": "",
+            "iQty": 1,
+            "iStk": 1,
+            "iLvl": 0,
+            "iCost": 0,
+            "bCoins": false,
+            "bTemp": false,
+            "bHouse": false,
+            "bUpg": false,
+            "bEquip": false,
+            "bWear": false
+          }
+        },
+        "itemsR": {
+          "3": {
+            "ItemID": 3,
+            "sName": "Sun",
+            "sDesc": "",
+            "sType": "",
+            "sES": "",
+            "sLink": "",
+            "sFile": "",
+            "sIcon": "",
+            "sMeta": "",
+            "iQty": 1,
+            "iStk": 1,
+            "iLvl": 0,
+            "iCost": 0,
+            "bCoins": false,
+            "bTemp": false,
+            "bHouse": false,
+            "bUpg": false,
+            "bEquip": false,
+            "bWear": false
+          }
+        },
+        "itemsS": {
+          "1": {
+            "ItemID": 1,
+            "sName": "Star",
+            "sDesc": "",
+            "sType": "",
+            "sES": "",
+            "sLink": "",
+            "sFile": "",
+            "sIcon": "",
+            "sMeta": "",
+            "iQty": 1,
+            "iStk": 1,
+            "iLvl": 0,
+            "iCost": 0,
+            "bCoins": false,
+            "bTemp": false,
+            "bHouse": false,
+            "bUpg": false,
+            "bEquip": false,
+            "bWear": false
+          }
+        },
+        "itemsrand": {
+          "4": {
+            "ItemID": 4,
+            "sName": "Sky",
+            "sDesc": "",
+            "sType": "",
+            "sES": "",
+            "sLink": "",
+            "sFile": "",
+            "sIcon": "",
+            "sMeta": "",
+            "iQty": 1,
+            "iStk": 1,
+            "iLvl": 0,
+            "iCost": 0,
+            "bCoins": false,
+            "bTemp": false,
+            "bHouse": false,
+            "bUpg": false,
+            "bEquip": false,
+            "bWear": false
+          }
+        }
+      },
+      "reward": [
+        {
+          "ItemID": 3,
+          "iQty": 1,
+          "iRate": 12.5,
+          "iType": 2
+        }
+      ]
+    },
+    "13": {
+      "QuestID": 13,
+      "iSlot": -1,
+      "iValue": 0,
+      "sName": "",
+      "sDesc": "",
+      "sEndText": "",
+      "bOnce": false,
+      "sField": "",
+      "iIndex": -1,
+      "bUpg": false,
+      "iLvl": 0,
+      "iReqCP": 0,
+      "iReqRep": 0,
+      "iGold": 0,
+      "iExp": 0,
+      "turnin": [],
+      "oItems": {},
+      "oReqd": {},
+      "oRewards": {},
+      "reward": []
+    }
+  },
+  "world.shopinfo": {
+    "ShopID": 45,
+    "sName": "Forge",
+    "sField": "ia1",
+    "iIndex": 8,
+    "items": [
+      {
+        "ItemID": 32,
+        "sName": "Shield",
+        "sDesc": "",
+        "sType": "",
+        "sES": "",
+        "sLink": "",
+        "sFile": "",
+        "sIcon": "",
+        "sMeta": "",
+        "iQty": 1,
+        "iStk": 1,
+        "iLvl": 20,
+        "iCost": 80,
+        "bCoins": false,
+        "bTemp": false,
+        "bHouse": false,
+        "bUpg": false,
+        "bEquip": false,
+        "bWear": false,
+        "ShopItemID": 13,
+        "sFaction": "Vale",
+        "iReqRep": 300,
+        "bStaff": false,
+        "sQuest": "Light",
+        "iQSindex": -1,
+        "iQSvalue": 0,
+        "turnin": [
+          {
+            "ItemID": 8,
+            "iQty": 12,
+            "sName": "Pin"
+          }
+        ],
+        "TokID": 7,
+        "TokName": "Shard",
+        "TokQty": 3
+      }
+    ]
+  },
+  "world.actions.active": [
+    {
+      "ref": "aa",
+      "nam": "Strike",
+      "desc": "",
+      "typ": "",
+      "tgt": "",
+      "tgtMin": 1,
+      "tgtMax": 1,
+      "range": 0,
+      "mp": 0,
+      "auto": true,
+      "isOK": true,
+      "lock": false,
+      "icon": "",
+      "anim": "",
+      "damage": 0.0,
+      "cd": 0
+    },
+    {
+      "ref": "a1",
+      "nam": "Mist",
+      "desc": "Slow",
+      "typ": "m",
+      "tgt": "",
+      "tgtMin": 1,
+      "tgtMax": 4,
+      "range": 500,
+      "mp": 12,
+      "auto": false,
+      "isOK": true,
+      "lock": true,
+      "icon": "fog",
+      "anim": "Cast,Glow",
+      "damage": 1.25,
+      "cd": 2700
+    },
+    {
+      "ref": "a2",
+      "nam": "Two",
+      "desc": "",
+      "typ": "",
+      "tgt": "",
+      "tgtMin": 1,
+      "tgtMax": 1,
+      "range": 0,
+      "mp": 0,
+      "auto": false,
+      "isOK": true,
+      "lock": false,
+      "icon": "",
+      "anim": "",
+      "damage": 0.0,
+      "cd": 0
+    },
+    {
+      "ref": "a3",
+      "nam": "Three",
+      "desc": "",
+      "typ": "",
+      "tgt": "",
+      "tgtMin": 1,
+      "tgtMax": 1,
+      "range": 0,
+      "mp": 0,
+      "auto": false,
+      "isOK": true,
+      "lock": false,
+      "icon": "",
+      "anim": "",
+      "damage": 0.0,
+      "cd": 0
+    },
+    {
+      "ref": "a4",
+      "nam": "Four",
+      "desc": "",
+      "typ": "",
+      "tgt": "",
+      "tgtMin": 1,
+      "tgtMax": 1,
+      "range": 0,
+      "mp": 0,
+      "auto": false,
+      "isOK": true,
+      "lock": false,
+      "icon": "",
+      "anim": "",
+      "damage": 0.0,
+      "cd": 0
+    },
+    {
+      "ref": "i1",
+      "nam": "Bottle",
+      "desc": "",
+      "typ": "",
+      "tgt": "",
+      "tgtMin": 1,
+      "tgtMax": 1,
+      "range": 0,
+      "mp": 0,
+      "auto": false,
+      "isOK": true,
+      "lock": false,
+      "icon": "",
+      "anim": "",
+      "damage": 0.0,
+      "cd": 0
+    }
+  ],
+  "world.lock.buyItem": {
+    "ts": 0,
+    "cd": 1000
+  },
+  "skua.selfAuras": [
+    {
+      "nam": "Guard",
+      "val": 3.0,
+      "icon": "shell",
+      "t": "s",
+      "dur": 5.0,
+      "isNew": true,
+      "ts": 100000,
+      "cat": "buff",
+      "cLeaf": "cycle_"
+    }
+  ]
+}

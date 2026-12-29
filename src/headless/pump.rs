@@ -245,7 +245,10 @@ impl PacketsBackend for ProtocolBackend<'_> {
         ) {
             return Err(self.error("invalid client packet type"));
         }
-        self.send(async move |h| h.inject_client_packet(&packet).await)
+        self.connection()?
+            .handle
+            .inject_client_packet(&packet)
+            .map_err(|e| self.error(e))
     }
 
     fn send_to_server(&self, packet: String) -> Result<()> {
