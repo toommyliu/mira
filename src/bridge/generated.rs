@@ -1,12 +1,18 @@
 // AUTO-GENERATED FILE. DO NOT EDIT.
 #![allow(dead_code)]
 
-use super::{DecodeError, Value, arg, decode};
+use super::{BridgeError, DecodeError, Value, arg, decode};
 
 pub(crate) const EXPORTS: &[&str] = &[
     "auth.connectTo",
+    "auth.getConnectionDialog",
+    "auth.getCurrentServer",
+    "auth.getKickSeconds",
+    "auth.getPassword",
     "auth.getServers",
+    "auth.getUsername",
     "auth.isLoggedIn",
+    "auth.isServerSelectionShown",
     "auth.isTemporarilyKicked",
     "auth.login",
     "auth.logout",
@@ -53,25 +59,21 @@ pub(crate) const EXPORTS: &[&str] = &[
     "flash.callGameFunction",
     "flash.callGameFunction0",
     "flash.getArrayObject",
-    "flash.getConnMcText",
     "flash.getGameObject",
     "flash.getGameObjectKey",
     "flash.getGameObjectS",
-    "flash.hideConnMc",
-    "flash.isConnMcBackButtonVisible",
     "flash.isNull",
     "flash.selectArrayObjects",
-    "flash.sendClientPacket",
     "flash.setArrayObject",
     "flash.setGameObject",
     "flash.setGameObjectKey",
-    "flash.setServerPacketLines",
     "house.getAvailableSlots",
     "house.getItem",
     "house.getItems",
     "house.getQuantity",
     "house.getSlots",
     "house.getUsedSlots",
+    "house.isOwn",
     "inventory.bestEnhancedItem",
     "inventory.equip",
     "inventory.getAvailableSlots",
@@ -86,6 +88,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "inventory.unequip",
     "inventory.use",
     "inventory.wear",
+    "items.getEnhancementPatterns",
     "items.held",
     "items.holdings",
     "items.locate",
@@ -94,6 +97,9 @@ pub(crate) const EXPORTS: &[&str] = &[
     "outfits.getNames",
     "outfits.isEquipped",
     "outfits.wear",
+    "packets.sendToClient",
+    "packets.sendToServer",
+    "packets.setServerLines",
     "player.getAcs",
     "player.getAura",
     "player.getAuras",
@@ -129,6 +135,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "player.isMember",
     "player.joinMap",
     "player.jump",
+    "player.jumpLocal",
     "player.rest",
     "player.walkTo",
     "players.get",
@@ -233,6 +240,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.rejectExcept",
     "skua.restReady",
     "skua.selfAuras",
+    "skua.sendClientPacket",
     "skua.skillTurn",
     "skua.targetAuras",
     "skua.untargetSelf",
@@ -253,14 +261,17 @@ pub(crate) const EXPORTS: &[&str] = &[
     "world.getMonster",
     "world.getMonsters",
     "world.getPendingMapLoad",
+    "world.hasPad",
     "world.isActionAvailable",
     "world.isCellReady",
     "world.isMonsterAvailable",
     "world.loadSwf",
     "world.reload",
     "world.requestMonsterDrops",
+    "world.restoreReturnInfo",
     "world.retryMapLoad",
     "world.setSpawnPoint",
+    "world.takeReturnInfo",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -301,6 +312,1104 @@ impl Event {
     }
 }
 
+pub(crate) trait AuthBackend {
+    fn connect_to(&self, server: String) -> Result<Value, BridgeError>;
+    fn get_connection_dialog(&self) -> Result<Option<String>, BridgeError>;
+    fn get_current_server(&self) -> Result<Option<String>, BridgeError>;
+    fn get_kick_seconds(&self) -> Result<f64, BridgeError>;
+    fn get_password(&self) -> Result<Option<String>, BridgeError>;
+    fn get_servers(&self) -> Result<Value, BridgeError>;
+    fn get_username(&self) -> Result<Option<String>, BridgeError>;
+    fn is_logged_in(&self) -> Result<bool, BridgeError>;
+    fn is_server_selection_shown(&self) -> Result<bool, BridgeError>;
+    fn is_temporarily_kicked(&self) -> Result<bool, BridgeError>;
+    fn login(&self, username: String, password: String) -> Result<(), BridgeError>;
+    fn logout(&self) -> Result<(), BridgeError>;
+}
+pub(crate) trait BankBackend {
+    fn deposit(&self, selector: Value) -> Result<bool, BridgeError>;
+    fn get_available_slots(&self) -> Result<i32, BridgeError>;
+    fn get_boost_candidates(&self) -> Result<Value, BridgeError>;
+    fn get_item(&self, selector: Value) -> Result<Value, BridgeError>;
+    fn get_items(&self) -> Result<Value, BridgeError>;
+    fn get_slots(&self) -> Result<i32, BridgeError>;
+    fn get_used_slots(&self) -> Result<i32, BridgeError>;
+    fn is_loaded(&self) -> Result<bool, BridgeError>;
+    fn is_open(&self) -> Result<bool, BridgeError>;
+    fn load_items(&self) -> Result<(), BridgeError>;
+    fn open(&self) -> Result<bool, BridgeError>;
+    fn swap(&self, inventory_selector: Value, bank_selector: Value) -> Result<bool, BridgeError>;
+    fn withdraw(&self, selector: Value) -> Result<bool, BridgeError>;
+}
+pub(crate) trait CombatBackend {
+    fn attack_monster(&self, selector: Value) -> Result<bool, BridgeError>;
+    fn cancel_auto_attack(&self) -> Result<(), BridgeError>;
+    fn cancel_target(&self) -> Result<(), BridgeError>;
+    fn can_use_skill(&self, index: i32) -> Result<bool, BridgeError>;
+    fn cast_consumable_on_monster(
+        &self,
+        selector: Value,
+        expected_item_id: i32,
+    ) -> Result<Value, BridgeError>;
+    fn engage_monster(
+        &self,
+        cell: String,
+        monster_map_id: f64,
+        first_attack: bool,
+        player_auras: bool,
+        target_auras: bool,
+        allies: bool,
+        skill_mask: i32,
+    ) -> Result<Value, BridgeError>;
+    fn get_consumable_skill_item(&self) -> Result<Value, BridgeError>;
+    fn get_skill_cooldown_remaining(&self, index: i32) -> Result<i32, BridgeError>;
+    fn get_snapshot(
+        &self,
+        player_auras: bool,
+        target_auras: bool,
+        include_allies: bool,
+        skill_mask: i32,
+    ) -> Result<Value, BridgeError>;
+    fn get_target(&self) -> Result<Value, BridgeError>;
+    fn has_target(&self) -> Result<bool, BridgeError>;
+    fn use_skill(
+        &self,
+        index: String,
+        selector: Option<Value>,
+        force: bool,
+    ) -> Result<bool, BridgeError>;
+}
+pub(crate) trait DropsBackend {
+    fn accept(&self, selector: Value) -> Result<i32, BridgeError>;
+    fn contains(&self, selector: Value, quantity: i32) -> Result<bool, BridgeError>;
+    fn get_item(&self, selector: Value) -> Result<Value, BridgeError>;
+    fn get_items(&self) -> Result<Value, BridgeError>;
+    fn is_using_custom_drops(&self) -> Result<bool, BridgeError>;
+    fn reject(&self, selector: Value) -> Result<bool, BridgeError>;
+    fn toggle_ui(&self) -> Result<(), BridgeError>;
+}
+pub(crate) trait HouseBackend {
+    fn get_available_slots(&self) -> Result<i32, BridgeError>;
+    fn get_item(&self, selector: Value) -> Result<Value, BridgeError>;
+    fn get_items(&self) -> Result<Value, BridgeError>;
+    fn get_quantity(&self, selector: Value) -> Result<i32, BridgeError>;
+    fn get_slots(&self) -> Result<i32, BridgeError>;
+    fn get_used_slots(&self) -> Result<i32, BridgeError>;
+    fn is_own(&self) -> Result<bool, BridgeError>;
+}
+pub(crate) trait InventoryBackend {
+    fn best_enhanced_item(&self, wanted: Value) -> Result<i32, BridgeError>;
+    fn equip(&self, selector: Value) -> Result<bool, BridgeError>;
+    fn get_available_slots(&self, pool: String) -> Result<i32, BridgeError>;
+    fn get_boost_candidates(&self) -> Result<Value, BridgeError>;
+    fn get_item(&self, selector: Value) -> Result<Value, BridgeError>;
+    fn get_items(&self) -> Result<Value, BridgeError>;
+    fn get_quantity(&self, selector: Value) -> Result<i32, BridgeError>;
+    fn get_slots(&self) -> Result<i32, BridgeError>;
+    fn get_used_slots(&self, pool: String) -> Result<i32, BridgeError>;
+    fn has_item(&self, selector: Value) -> Result<bool, BridgeError>;
+    fn is_equipped(&self, selector: Value) -> Result<bool, BridgeError>;
+    fn unequip(&self, selector: Value) -> Result<bool, BridgeError>;
+    fn r#use(&self, selector: Value) -> Result<bool, BridgeError>;
+    fn wear(&self, selector: Value) -> Result<bool, BridgeError>;
+}
+pub(crate) trait ItemsBackend {
+    fn get_enhancement_patterns(&self) -> Result<Value, BridgeError>;
+    fn held(&self, selector: Value) -> Result<Value, BridgeError>;
+    fn holdings(&self, ids: Value) -> Result<Value, BridgeError>;
+    fn locate(&self, selector: Value) -> Result<Value, BridgeError>;
+}
+pub(crate) trait OutfitsBackend {
+    fn equip(&self, name: String, keep_colors: bool) -> Result<bool, BridgeError>;
+    fn get(&self, name: String) -> Result<Value, BridgeError>;
+    fn get_names(&self) -> Result<Value, BridgeError>;
+    fn is_equipped(&self, item_ids: Value) -> Result<bool, BridgeError>;
+    fn wear(&self, name: String, keep_colors: bool) -> Result<bool, BridgeError>;
+}
+pub(crate) trait PacketsBackend {
+    fn send_to_client(&self, packet: String, r#type: String) -> Result<(), BridgeError>;
+    fn send_to_server(&self, packet: String) -> Result<(), BridgeError>;
+    fn set_server_lines(&self, enabled: bool) -> Result<(), BridgeError>;
+}
+pub(crate) trait PlayerBackend {
+    fn get_acs(&self) -> Result<i32, BridgeError>;
+    fn get_aura(&self, name: String) -> Result<Value, BridgeError>;
+    fn get_auras(&self) -> Result<Value, BridgeError>;
+    fn get_avatar_state(&self) -> Result<Value, BridgeError>;
+    fn get_cell(&self) -> Result<Option<String>, BridgeError>;
+    fn get_char_id(&self) -> Result<i32, BridgeError>;
+    fn get_class_name(&self) -> Result<Option<String>, BridgeError>;
+    fn get_data(&self) -> Result<Value, BridgeError>;
+    fn get_faction(&self, query: Value) -> Result<Value, BridgeError>;
+    fn get_faction_rank(&self, query: Value) -> Result<i32, BridgeError>;
+    fn get_faction_rep(&self, query: Value) -> Result<i32, BridgeError>;
+    fn get_factions(&self) -> Result<Value, BridgeError>;
+    fn get_gender(&self) -> Result<Option<String>, BridgeError>;
+    fn get_gold(&self) -> Result<i32, BridgeError>;
+    fn get_hp(&self) -> Result<i32, BridgeError>;
+    fn get_level(&self) -> Result<i32, BridgeError>;
+    fn get_map(&self) -> Result<Option<String>, BridgeError>;
+    fn get_max_hp(&self) -> Result<i32, BridgeError>;
+    fn get_max_mp(&self) -> Result<i32, BridgeError>;
+    fn get_mp(&self) -> Result<i32, BridgeError>;
+    fn get_pad(&self) -> Result<Option<String>, BridgeError>;
+    fn get_position(&self) -> Result<Value, BridgeError>;
+    fn get_readiness(&self) -> Result<i32, BridgeError>;
+    fn get_user_id(&self) -> Result<i32, BridgeError>;
+    fn go_to_player(&self, name: String) -> Result<Option<String>, BridgeError>;
+    fn has_active_boost(&self, boost_type: String) -> Result<bool, BridgeError>;
+    fn has_aura(&self, name: String) -> Result<bool, BridgeError>;
+    fn has_avatar(&self) -> Result<bool, BridgeError>;
+    fn is_afk(&self) -> Result<bool, BridgeError>;
+    fn is_alive(&self) -> Result<bool, BridgeError>;
+    fn is_fully_rested(&self) -> Result<Value, BridgeError>;
+    fn is_in_game_at(&self, cell: Option<String>) -> Result<bool, BridgeError>;
+    fn is_member(&self) -> Result<bool, BridgeError>;
+    fn join_map(&self, map: String, cell: String, pad: String) -> Result<(), BridgeError>;
+    fn jump(&self, cell: String, pad: String) -> Result<(), BridgeError>;
+    fn jump_local(&self, cell: String, pad: String) -> Result<(), BridgeError>;
+    fn rest(&self) -> Result<bool, BridgeError>;
+    fn walk_to(&self, x: i32, y: i32, walk_speed: f64) -> Result<bool, BridgeError>;
+}
+pub(crate) trait PlayersBackend {
+    fn get(&self, username: String) -> Result<Value, BridgeError>;
+    fn get_all(&self) -> Result<Value, BridgeError>;
+}
+pub(crate) trait QuestsBackend {
+    fn abandon(&self, quest_id: i32) -> Result<bool, BridgeError>;
+    fn accept(&self, quest_id: i32) -> Result<bool, BridgeError>;
+    fn can_complete(&self, quest_id: i32) -> Result<bool, BridgeError>;
+    fn complete(
+        &self,
+        quest_id: i32,
+        turn_ins: i32,
+        reward_item_id: i32,
+    ) -> Result<bool, BridgeError>;
+    fn complete_max(
+        &self,
+        quest_id: i32,
+        reward_item_id: i32,
+    ) -> Result<Option<String>, BridgeError>;
+    fn fake_complete(&self, quest_id: i32) -> Result<bool, BridgeError>;
+    fn get(&self, quest_id: i32) -> Result<Value, BridgeError>;
+    fn get_accepted(&self) -> Result<Value, BridgeError>;
+    fn get_drop_names(
+        &self,
+        quest_ids: Value,
+        include_rewards: bool,
+        include_requirements: bool,
+    ) -> Result<Value, BridgeError>;
+    fn get_eligibility(&self, quest_ids: Value) -> Result<Value, BridgeError>;
+    fn get_history(&self, quest_id: i32) -> Result<Value, BridgeError>;
+    fn get_loaded(&self) -> Result<Value, BridgeError>;
+    fn get_max_turn_ins(&self, quest_id: i32) -> Result<i32, BridgeError>;
+    fn get_presence(&self, quest_ids: Value) -> Result<Value, BridgeError>;
+    fn is_available(&self, quest_id: i32) -> Result<bool, BridgeError>;
+    fn is_in_progress(&self, quest_id: i32) -> Result<bool, BridgeError>;
+    fn load(&self, quest_ids: String, silent: bool) -> Result<Option<String>, BridgeError>;
+}
+pub(crate) trait SettingsBackend {
+    fn enemy_magnet(&self) -> Result<(), BridgeError>;
+    fn provoke_cell(&self) -> Result<(), BridgeError>;
+    fn refresh(
+        &self,
+        infinite_range: bool,
+        walk_speed: i32,
+        provoke: bool,
+        magnet: bool,
+    ) -> Result<(), BridgeError>;
+    fn reset_custom_guild(&self) -> Result<(), BridgeError>;
+    fn reset_custom_name(&self) -> Result<(), BridgeError>;
+    fn set_ads_visible(&self, visible: bool) -> Result<(), BridgeError>;
+    fn set_animations_enabled(&self, enabled: bool) -> Result<(), BridgeError>;
+    fn set_aura_huds_active(&self, active: bool) -> Result<(), BridgeError>;
+    fn set_collisions_enabled(&self, enabled: bool) -> Result<(), BridgeError>;
+    fn set_custom_guild(&self, name: String) -> Result<(), BridgeError>;
+    fn set_custom_name(&self, name: String) -> Result<(), BridgeError>;
+    fn set_frame_rate(&self, fps: i32) -> Result<(), BridgeError>;
+    fn set_infinite_range(&self, enabled: bool) -> Result<(), BridgeError>;
+    fn set_other_players_visible(&self, visible: bool) -> Result<(), BridgeError>;
+    fn set_presenting(&self, visible: bool) -> Result<(), BridgeError>;
+    fn set_redacted(&self, enabled: bool) -> Result<(), BridgeError>;
+    fn set_skip_cutscenes(&self, enabled: bool) -> Result<(), BridgeError>;
+    fn set_stage_frame_rate(&self, fps: i32) -> Result<(), BridgeError>;
+    fn set_walk_speed(&self, speed: i32) -> Result<(), BridgeError>;
+    fn set_world_visible(&self, visible: bool) -> Result<(), BridgeError>;
+}
+pub(crate) trait ShopsBackend {
+    fn buy(&self, selector: Value, quantity: i32) -> Result<bool, BridgeError>;
+    fn can_buy_item(&self, selector: Value, quantity: i32) -> Result<bool, BridgeError>;
+    fn can_enhance(&self, selector: Value) -> Result<bool, BridgeError>;
+    fn close(&self, shop_id: i32) -> Result<bool, BridgeError>;
+    fn enhance(&self, selector: Value, item_id: i32) -> Result<bool, BridgeError>;
+    fn get_item(&self, selector: Value) -> Result<Value, BridgeError>;
+    fn get_max_buy_quantity(&self, selector: Value) -> Result<i32, BridgeError>;
+    fn get_shop(&self) -> Result<Value, BridgeError>;
+    fn is_open(&self, shop_id: i32) -> Result<bool, BridgeError>;
+    fn load(&self, shop_id: i32) -> Result<(), BridgeError>;
+    fn load_hair_shop(&self, shop_id: i32) -> Result<(), BridgeError>;
+    fn open_armor_customizer(&self) -> Result<(), BridgeError>;
+    fn sell(&self, selector: Value, quantity: i32) -> Result<bool, BridgeError>;
+}
+pub(crate) trait TempInventoryBackend {
+    fn get_item(&self, selector: Value) -> Result<Value, BridgeError>;
+    fn get_items(&self) -> Result<Value, BridgeError>;
+    fn get_quantity(&self, selector: Value) -> Result<i32, BridgeError>;
+}
+pub(crate) trait WorldBackend {
+    fn find_monster(&self, selector: Value, here: bool) -> Result<Value, BridgeError>;
+    fn get_area_id(&self) -> Result<f64, BridgeError>;
+    fn get_area_name(&self) -> Result<Option<String>, BridgeError>;
+    fn get_available_monster_map_ids(&self, first_only: bool) -> Result<Value, BridgeError>;
+    fn get_available_monsters_here(&self, first: Option<Value>) -> Result<Value, BridgeError>;
+    fn get_cell_pads(&self) -> Result<Value, BridgeError>;
+    fn get_cells(&self) -> Result<Value, BridgeError>;
+    fn get_jump_choices(&self, include_cells: bool) -> Result<Value, BridgeError>;
+    fn get_location(&self) -> Result<Value, BridgeError>;
+    fn get_map_item(&self, item_id: i32) -> Result<(), BridgeError>;
+    fn get_monster(&self, selector: Value) -> Result<Value, BridgeError>;
+    fn get_monsters(
+        &self,
+        cell: Option<String>,
+        query: Option<Value>,
+        first_here: Option<String>,
+    ) -> Result<Value, BridgeError>;
+    fn get_pending_map_load(&self) -> Result<Option<String>, BridgeError>;
+    fn has_pad(&self, pad: String) -> Result<bool, BridgeError>;
+    fn is_action_available(
+        &self,
+        game_action: crate::bridge::GameAction,
+    ) -> Result<bool, BridgeError>;
+    fn is_cell_ready(&self, cell: String, pad: Option<String>) -> Result<bool, BridgeError>;
+    fn is_monster_available(&self, monster_map_id: f64) -> Result<bool, BridgeError>;
+    fn load_swf(&self, swf: String) -> Result<(), BridgeError>;
+    fn reload(&self) -> Result<(), BridgeError>;
+    fn request_monster_drops(&self, monster_map_id: f64) -> Result<bool, BridgeError>;
+    fn restore_return_info(&self, saved: Value) -> Result<(), BridgeError>;
+    fn retry_map_load(&self, loader_name: String) -> Result<(), BridgeError>;
+    fn set_spawn_point(&self, cell: Option<String>, pad: Option<String>)
+    -> Result<(), BridgeError>;
+    fn take_return_info(&self) -> Result<Value, BridgeError>;
+}
+pub(crate) trait Backend:
+    AuthBackend
+    + BankBackend
+    + CombatBackend
+    + DropsBackend
+    + HouseBackend
+    + InventoryBackend
+    + ItemsBackend
+    + OutfitsBackend
+    + PacketsBackend
+    + PlayerBackend
+    + PlayersBackend
+    + QuestsBackend
+    + SettingsBackend
+    + ShopsBackend
+    + TempInventoryBackend
+    + WorldBackend
+{
+}
+impl<
+    T: AuthBackend
+        + BankBackend
+        + CombatBackend
+        + DropsBackend
+        + HouseBackend
+        + InventoryBackend
+        + ItemsBackend
+        + OutfitsBackend
+        + PacketsBackend
+        + PlayerBackend
+        + PlayersBackend
+        + QuestsBackend
+        + SettingsBackend
+        + ShopsBackend
+        + TempInventoryBackend
+        + WorldBackend,
+> Backend for T
+{
+}
+pub(crate) fn dispatch(
+    backend: &impl Backend,
+    callback: &'static str,
+    args: Vec<Value>,
+) -> Result<Value, BridgeError> {
+    let mut args = super::decode::Arguments::new(callback, args);
+    Ok(match callback {
+        "auth.connectTo" => AuthBackend::connect_to(backend, args.take()?)?,
+        "auth.getConnectionDialog" => {
+            AuthBackend::get_connection_dialog(backend)?.map_or(Value::Null, Value::String)
+        }
+        "auth.getCurrentServer" => {
+            AuthBackend::get_current_server(backend)?.map_or(Value::Null, Value::String)
+        }
+        "auth.getKickSeconds" => Value::Number(AuthBackend::get_kick_seconds(backend)?),
+        "auth.getPassword" => {
+            AuthBackend::get_password(backend)?.map_or(Value::Null, Value::String)
+        }
+        "auth.getServers" => AuthBackend::get_servers(backend)?,
+        "auth.getUsername" => {
+            AuthBackend::get_username(backend)?.map_or(Value::Null, Value::String)
+        }
+        "auth.isLoggedIn" => Value::Bool(AuthBackend::is_logged_in(backend)?),
+        "auth.isServerSelectionShown" => {
+            Value::Bool(AuthBackend::is_server_selection_shown(backend)?)
+        }
+        "auth.isTemporarilyKicked" => Value::Bool(AuthBackend::is_temporarily_kicked(backend)?),
+        "auth.login" => {
+            AuthBackend::login(backend, args.take()?, args.take()?)?;
+            Value::Undefined
+        }
+        "auth.logout" => {
+            AuthBackend::logout(backend)?;
+            Value::Undefined
+        }
+        "bank.deposit" => Value::Bool(BankBackend::deposit(backend, args.take()?)?),
+        "bank.getAvailableSlots" => {
+            Value::Number(f64::from(BankBackend::get_available_slots(backend)?))
+        }
+        "bank.getBoostCandidates" => BankBackend::get_boost_candidates(backend)?,
+        "bank.getItem" => BankBackend::get_item(backend, args.take()?)?,
+        "bank.getItems" => BankBackend::get_items(backend)?,
+        "bank.getSlots" => Value::Number(f64::from(BankBackend::get_slots(backend)?)),
+        "bank.getUsedSlots" => Value::Number(f64::from(BankBackend::get_used_slots(backend)?)),
+        "bank.isLoaded" => Value::Bool(BankBackend::is_loaded(backend)?),
+        "bank.isOpen" => Value::Bool(BankBackend::is_open(backend)?),
+        "bank.loadItems" => {
+            BankBackend::load_items(backend)?;
+            Value::Undefined
+        }
+        "bank.open" => Value::Bool(BankBackend::open(backend)?),
+        "bank.swap" => Value::Bool(BankBackend::swap(backend, args.take()?, args.take()?)?),
+        "bank.withdraw" => Value::Bool(BankBackend::withdraw(backend, args.take()?)?),
+        "combat.attackMonster" => {
+            Value::Bool(CombatBackend::attack_monster(backend, args.take()?)?)
+        }
+        "combat.cancelAutoAttack" => {
+            CombatBackend::cancel_auto_attack(backend)?;
+            Value::Undefined
+        }
+        "combat.cancelTarget" => {
+            CombatBackend::cancel_target(backend)?;
+            Value::Undefined
+        }
+        "combat.canUseSkill" => Value::Bool(CombatBackend::can_use_skill(backend, args.take()?)?),
+        "combat.castConsumableOnMonster" => {
+            CombatBackend::cast_consumable_on_monster(backend, args.take()?, args.take()?)?
+        }
+        "combat.engageMonster" => CombatBackend::engage_monster(
+            backend,
+            args.take()?,
+            args.take()?,
+            args.take()?,
+            args.take()?,
+            args.take()?,
+            args.take()?,
+            args.take()?,
+        )?,
+        "combat.getConsumableSkillItem" => CombatBackend::get_consumable_skill_item(backend)?,
+        "combat.getSkillCooldownRemaining" => Value::Number(f64::from(
+            CombatBackend::get_skill_cooldown_remaining(backend, args.take()?)?,
+        )),
+        "combat.getSnapshot" => CombatBackend::get_snapshot(
+            backend,
+            args.take()?,
+            args.take()?,
+            args.take()?,
+            args.take()?,
+        )?,
+        "combat.getTarget" => CombatBackend::get_target(backend)?,
+        "combat.hasTarget" => Value::Bool(CombatBackend::has_target(backend)?),
+        "combat.useSkill" => Value::Bool(CombatBackend::use_skill(
+            backend,
+            args.take()?,
+            args.nullable()?,
+            args.or_else(|| false)?,
+        )?),
+        "drops.accept" => Value::Number(f64::from(DropsBackend::accept(backend, args.take()?)?)),
+        "drops.contains" => {
+            Value::Bool(DropsBackend::contains(backend, args.take()?, args.take()?)?)
+        }
+        "drops.getItem" => DropsBackend::get_item(backend, args.take()?)?,
+        "drops.getItems" => DropsBackend::get_items(backend)?,
+        "drops.isUsingCustomDrops" => Value::Bool(DropsBackend::is_using_custom_drops(backend)?),
+        "drops.reject" => Value::Bool(DropsBackend::reject(backend, args.take()?)?),
+        "drops.toggleUi" => {
+            DropsBackend::toggle_ui(backend)?;
+            Value::Undefined
+        }
+        "extras.setAuraTextEnabled"
+        | "extras.setBankSearchEnabled"
+        | "extras.setChatRecallEnabled"
+        | "extras.setCopyMenusEnabled"
+        | "extras.setDamageTextEnabled"
+        | "extras.setHideMusicButtonEnabled"
+        | "extras.setPercentagesEnabled"
+        | "extras.setTimersEnabled" => return Err(BridgeError::Unsupported(callback)),
+        "flash.callGameFunction"
+        | "flash.callGameFunction0"
+        | "flash.getArrayObject"
+        | "flash.getGameObject"
+        | "flash.getGameObjectKey"
+        | "flash.getGameObjectS"
+        | "flash.isNull"
+        | "flash.selectArrayObjects"
+        | "flash.setArrayObject"
+        | "flash.setGameObject"
+        | "flash.setGameObjectKey" => return Err(BridgeError::Unsupported(callback)),
+        "house.getAvailableSlots" => {
+            Value::Number(f64::from(HouseBackend::get_available_slots(backend)?))
+        }
+        "house.getItem" => HouseBackend::get_item(backend, args.take()?)?,
+        "house.getItems" => HouseBackend::get_items(backend)?,
+        "house.getQuantity" => Value::Number(f64::from(HouseBackend::get_quantity(
+            backend,
+            args.take()?,
+        )?)),
+        "house.getSlots" => Value::Number(f64::from(HouseBackend::get_slots(backend)?)),
+        "house.getUsedSlots" => Value::Number(f64::from(HouseBackend::get_used_slots(backend)?)),
+        "house.isOwn" => Value::Bool(HouseBackend::is_own(backend)?),
+        "inventory.bestEnhancedItem" => Value::Number(f64::from(
+            InventoryBackend::best_enhanced_item(backend, args.take()?)?,
+        )),
+        "inventory.equip" => Value::Bool(InventoryBackend::equip(backend, args.take()?)?),
+        "inventory.getAvailableSlots" => Value::Number(f64::from(
+            InventoryBackend::get_available_slots(backend, args.take()?)?,
+        )),
+        "inventory.getBoostCandidates" => InventoryBackend::get_boost_candidates(backend)?,
+        "inventory.getItem" => InventoryBackend::get_item(backend, args.take()?)?,
+        "inventory.getItems" => InventoryBackend::get_items(backend)?,
+        "inventory.getQuantity" => Value::Number(f64::from(InventoryBackend::get_quantity(
+            backend,
+            args.take()?,
+        )?)),
+        "inventory.getSlots" => Value::Number(f64::from(InventoryBackend::get_slots(backend)?)),
+        "inventory.getUsedSlots" => Value::Number(f64::from(InventoryBackend::get_used_slots(
+            backend,
+            args.take()?,
+        )?)),
+        "inventory.hasItem" => Value::Bool(InventoryBackend::has_item(backend, args.take()?)?),
+        "inventory.isEquipped" => {
+            Value::Bool(InventoryBackend::is_equipped(backend, args.take()?)?)
+        }
+        "inventory.unequip" => Value::Bool(InventoryBackend::unequip(backend, args.take()?)?),
+        "inventory.use" => Value::Bool(InventoryBackend::r#use(backend, args.take()?)?),
+        "inventory.wear" => Value::Bool(InventoryBackend::wear(backend, args.take()?)?),
+        "items.getEnhancementPatterns" => ItemsBackend::get_enhancement_patterns(backend)?,
+        "items.held" => ItemsBackend::held(backend, args.take()?)?,
+        "items.holdings" => ItemsBackend::holdings(backend, args.take()?)?,
+        "items.locate" => ItemsBackend::locate(backend, args.take()?)?,
+        "outfits.equip" => Value::Bool(OutfitsBackend::equip(
+            backend,
+            args.take()?,
+            args.or_else(|| false)?,
+        )?),
+        "outfits.get" => OutfitsBackend::get(backend, args.take()?)?,
+        "outfits.getNames" => OutfitsBackend::get_names(backend)?,
+        "outfits.isEquipped" => Value::Bool(OutfitsBackend::is_equipped(backend, args.take()?)?),
+        "outfits.wear" => Value::Bool(OutfitsBackend::wear(
+            backend,
+            args.take()?,
+            args.or_else(|| false)?,
+        )?),
+        "packets.sendToClient" => {
+            PacketsBackend::send_to_client(backend, args.take()?, args.take()?)?;
+            Value::Undefined
+        }
+        "packets.sendToServer" => {
+            PacketsBackend::send_to_server(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "packets.setServerLines" => {
+            PacketsBackend::set_server_lines(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "player.getAcs" => Value::Number(f64::from(PlayerBackend::get_acs(backend)?)),
+        "player.getAura" => PlayerBackend::get_aura(backend, args.take()?)?,
+        "player.getAuras" => PlayerBackend::get_auras(backend)?,
+        "player.getAvatarState" => PlayerBackend::get_avatar_state(backend)?,
+        "player.getCell" => PlayerBackend::get_cell(backend)?.map_or(Value::Null, Value::String),
+        "player.getCharId" => Value::Number(f64::from(PlayerBackend::get_char_id(backend)?)),
+        "player.getClassName" => {
+            PlayerBackend::get_class_name(backend)?.map_or(Value::Null, Value::String)
+        }
+        "player.getData" => PlayerBackend::get_data(backend)?,
+        "player.getFaction" => PlayerBackend::get_faction(backend, args.take()?)?,
+        "player.getFactionRank" => Value::Number(f64::from(PlayerBackend::get_faction_rank(
+            backend,
+            args.take()?,
+        )?)),
+        "player.getFactionRep" => Value::Number(f64::from(PlayerBackend::get_faction_rep(
+            backend,
+            args.take()?,
+        )?)),
+        "player.getFactions" => PlayerBackend::get_factions(backend)?,
+        "player.getGender" => {
+            PlayerBackend::get_gender(backend)?.map_or(Value::Null, Value::String)
+        }
+        "player.getGold" => Value::Number(f64::from(PlayerBackend::get_gold(backend)?)),
+        "player.getHp" => Value::Number(f64::from(PlayerBackend::get_hp(backend)?)),
+        "player.getLevel" => Value::Number(f64::from(PlayerBackend::get_level(backend)?)),
+        "player.getMap" => PlayerBackend::get_map(backend)?.map_or(Value::Null, Value::String),
+        "player.getMaxHp" => Value::Number(f64::from(PlayerBackend::get_max_hp(backend)?)),
+        "player.getMaxMp" => Value::Number(f64::from(PlayerBackend::get_max_mp(backend)?)),
+        "player.getMp" => Value::Number(f64::from(PlayerBackend::get_mp(backend)?)),
+        "player.getPad" => PlayerBackend::get_pad(backend)?.map_or(Value::Null, Value::String),
+        "player.getPosition" => PlayerBackend::get_position(backend)?,
+        "player.getReadiness" => Value::Number(f64::from(PlayerBackend::get_readiness(backend)?)),
+        "player.getUserId" => Value::Number(f64::from(PlayerBackend::get_user_id(backend)?)),
+        "player.goToPlayer" => {
+            PlayerBackend::go_to_player(backend, args.take()?)?.map_or(Value::Null, Value::String)
+        }
+        "player.hasActiveBoost" => {
+            Value::Bool(PlayerBackend::has_active_boost(backend, args.take()?)?)
+        }
+        "player.hasAura" => Value::Bool(PlayerBackend::has_aura(backend, args.take()?)?),
+        "player.hasAvatar" => Value::Bool(PlayerBackend::has_avatar(backend)?),
+        "player.isAfk" => Value::Bool(PlayerBackend::is_afk(backend)?),
+        "player.isAlive" => Value::Bool(PlayerBackend::is_alive(backend)?),
+        "player.isFullyRested" => PlayerBackend::is_fully_rested(backend)?,
+        "player.isInGameAt" => {
+            Value::Bool(PlayerBackend::is_in_game_at(backend, args.nullable()?)?)
+        }
+        "player.isMember" => Value::Bool(PlayerBackend::is_member(backend)?),
+        "player.joinMap" => {
+            PlayerBackend::join_map(
+                backend,
+                args.take()?,
+                args.or_else(|| "Enter".to_owned())?,
+                args.or_else(|| "Spawn".to_owned())?,
+            )?;
+            Value::Undefined
+        }
+        "player.jump" => {
+            PlayerBackend::jump(backend, args.take()?, args.or_else(|| "Spawn".to_owned())?)?;
+            Value::Undefined
+        }
+        "player.jumpLocal" => {
+            PlayerBackend::jump_local(backend, args.take()?, args.take()?)?;
+            Value::Undefined
+        }
+        "player.rest" => Value::Bool(PlayerBackend::rest(backend)?),
+        "player.walkTo" => Value::Bool(PlayerBackend::walk_to(
+            backend,
+            args.take()?,
+            args.take()?,
+            args.or_else(|| f64::NAN)?,
+        )?),
+        "players.get" => PlayersBackend::get(backend, args.take()?)?,
+        "players.getAll" => PlayersBackend::get_all(backend)?,
+        "quests.abandon" => Value::Bool(QuestsBackend::abandon(backend, args.take()?)?),
+        "quests.accept" => Value::Bool(QuestsBackend::accept(backend, args.take()?)?),
+        "quests.canComplete" => Value::Bool(QuestsBackend::can_complete(backend, args.take()?)?),
+        "quests.complete" => Value::Bool(QuestsBackend::complete(
+            backend,
+            args.take()?,
+            args.take()?,
+            args.take()?,
+        )?),
+        "quests.completeMax" => QuestsBackend::complete_max(backend, args.take()?, args.take()?)?
+            .map_or(Value::Null, Value::String),
+        "quests.fakeComplete" => Value::Bool(QuestsBackend::fake_complete(backend, args.take()?)?),
+        "quests.get" => QuestsBackend::get(backend, args.take()?)?,
+        "quests.getAccepted" => QuestsBackend::get_accepted(backend)?,
+        "quests.getDropNames" => {
+            QuestsBackend::get_drop_names(backend, args.take()?, args.take()?, args.take()?)?
+        }
+        "quests.getEligibility" => QuestsBackend::get_eligibility(backend, args.take()?)?,
+        "quests.getHistory" => QuestsBackend::get_history(backend, args.take()?)?,
+        "quests.getLoaded" => QuestsBackend::get_loaded(backend)?,
+        "quests.getMaxTurnIns" => Value::Number(f64::from(QuestsBackend::get_max_turn_ins(
+            backend,
+            args.take()?,
+        )?)),
+        "quests.getPresence" => QuestsBackend::get_presence(backend, args.take()?)?,
+        "quests.isAvailable" => Value::Bool(QuestsBackend::is_available(backend, args.take()?)?),
+        "quests.isInProgress" => Value::Bool(QuestsBackend::is_in_progress(backend, args.take()?)?),
+        "quests.load" => QuestsBackend::load(backend, args.take()?, args.take()?)?
+            .map_or(Value::Null, Value::String),
+        "settings.enemyMagnet" => {
+            SettingsBackend::enemy_magnet(backend)?;
+            Value::Undefined
+        }
+        "settings.provokeCell" => {
+            SettingsBackend::provoke_cell(backend)?;
+            Value::Undefined
+        }
+        "settings.refresh" => {
+            SettingsBackend::refresh(
+                backend,
+                args.take()?,
+                args.take()?,
+                args.take()?,
+                args.take()?,
+            )?;
+            Value::Undefined
+        }
+        "settings.resetCustomGuild" => {
+            SettingsBackend::reset_custom_guild(backend)?;
+            Value::Undefined
+        }
+        "settings.resetCustomName" => {
+            SettingsBackend::reset_custom_name(backend)?;
+            Value::Undefined
+        }
+        "settings.setAdsVisible" => {
+            SettingsBackend::set_ads_visible(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setAnimationsEnabled" => {
+            SettingsBackend::set_animations_enabled(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setAuraHudsActive" => {
+            SettingsBackend::set_aura_huds_active(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setCollisionsEnabled" => {
+            SettingsBackend::set_collisions_enabled(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setCustomGuild" => {
+            SettingsBackend::set_custom_guild(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setCustomName" => {
+            SettingsBackend::set_custom_name(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setFrameRate" => {
+            SettingsBackend::set_frame_rate(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setInfiniteRange" => {
+            SettingsBackend::set_infinite_range(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setOtherPlayersVisible" => {
+            SettingsBackend::set_other_players_visible(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setPresenting" => {
+            SettingsBackend::set_presenting(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setRedacted" => {
+            SettingsBackend::set_redacted(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setSkipCutscenes" => {
+            SettingsBackend::set_skip_cutscenes(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setStageFrameRate" => {
+            SettingsBackend::set_stage_frame_rate(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setWalkSpeed" => {
+            SettingsBackend::set_walk_speed(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "settings.setWorldVisible" => {
+            SettingsBackend::set_world_visible(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "shops.buy" => Value::Bool(ShopsBackend::buy(
+            backend,
+            args.take()?,
+            args.or_else(|| 1)?,
+        )?),
+        "shops.canBuyItem" => Value::Bool(ShopsBackend::can_buy_item(
+            backend,
+            args.take()?,
+            args.or_else(|| 1)?,
+        )?),
+        "shops.canEnhance" => Value::Bool(ShopsBackend::can_enhance(backend, args.take()?)?),
+        "shops.close" => Value::Bool(ShopsBackend::close(backend, args.or_else(|| 0)?)?),
+        "shops.enhance" => Value::Bool(ShopsBackend::enhance(backend, args.take()?, args.take()?)?),
+        "shops.getItem" => ShopsBackend::get_item(backend, args.take()?)?,
+        "shops.getMaxBuyQuantity" => Value::Number(f64::from(ShopsBackend::get_max_buy_quantity(
+            backend,
+            args.take()?,
+        )?)),
+        "shops.getShop" => ShopsBackend::get_shop(backend)?,
+        "shops.isOpen" => Value::Bool(ShopsBackend::is_open(backend, args.or_else(|| 0)?)?),
+        "shops.load" => {
+            ShopsBackend::load(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "shops.loadHairShop" => {
+            ShopsBackend::load_hair_shop(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "shops.openArmorCustomizer" => {
+            ShopsBackend::open_armor_customizer(backend)?;
+            Value::Undefined
+        }
+        "shops.sell" => Value::Bool(ShopsBackend::sell(
+            backend,
+            args.take()?,
+            args.or_else(|| -1)?,
+        )?),
+        "skua.activeQuests"
+        | "skua.attackPlayer"
+        | "skua.availableMonsters"
+        | "skua.canUseSkill"
+        | "skua.cellPlayers"
+        | "skua.completedQuests"
+        | "skua.currentClassCandidates"
+        | "skua.currentMonsters"
+        | "skua.disableDeathAd"
+        | "skua.dropReady"
+        | "skua.findAddedItem"
+        | "skua.findItemsById"
+        | "skua.findItemsByName"
+        | "skua.freeSlots"
+        | "skua.GetAuraRuleStacks"
+        | "skua.GetAuraSnapshots"
+        | "skua.getAuraStacks"
+        | "skua.GetAurasValue"
+        | "skua.GetMonsterAuraByID"
+        | "skua.GetMonsterAuraByName"
+        | "skua.getMonsters"
+        | "skua.GetPlayerAura"
+        | "skua.getTargetMonster"
+        | "skua.getUnmetPurchaseRequirements"
+        | "skua.globalCooldownRemaining"
+        | "skua.hasActiveAura"
+        | "skua.HasAnyActiveAura"
+        | "skua.hasInventoryCategories"
+        | "skua.hasItem"
+        | "skua.hasTarget"
+        | "skua.houseItemStacks"
+        | "skua.inventoryBagUsedSlots"
+        | "skua.inventoryHasSpaceFor"
+        | "skua.inventoryMiscSlots"
+        | "skua.inventoryMiscUsedSlots"
+        | "skua.inventoryPool"
+        | "skua.isFavoriteItem"
+        | "skua.isKicked"
+        | "skua.isLoggedIn"
+        | "skua.isPlayerLoaded"
+        | "skua.jumpCorrectRoom"
+        | "skua.mapLoaded"
+        | "skua.mapTitle"
+        | "skua.monsterDeath"
+        | "skua.monsterSpawnReady"
+        | "skua.questRangeReady"
+        | "skua.questReady"
+        | "skua.rejectExcept"
+        | "skua.restReady"
+        | "skua.selfAuras"
+        | "skua.sendClientPacket"
+        | "skua.skillTurn"
+        | "skua.targetAuras"
+        | "skua.untargetSelf"
+        | "skua.walkTo" => return Err(BridgeError::Unsupported(callback)),
+        "tempInventory.getItem" => TempInventoryBackend::get_item(backend, args.take()?)?,
+        "tempInventory.getItems" => TempInventoryBackend::get_items(backend)?,
+        "tempInventory.getQuantity" => Value::Number(f64::from(
+            TempInventoryBackend::get_quantity(backend, args.take()?)?,
+        )),
+        "world.findMonster" => WorldBackend::find_monster(backend, args.take()?, args.take()?)?,
+        "world.getAreaId" => Value::Number(WorldBackend::get_area_id(backend)?),
+        "world.getAreaName" => {
+            WorldBackend::get_area_name(backend)?.map_or(Value::Null, Value::String)
+        }
+        "world.getAvailableMonsterMapIds" => {
+            WorldBackend::get_available_monster_map_ids(backend, args.take()?)?
+        }
+        "world.getAvailableMonstersHere" => {
+            WorldBackend::get_available_monsters_here(backend, args.nullable()?)?
+        }
+        "world.getCellPads" => WorldBackend::get_cell_pads(backend)?,
+        "world.getCells" => WorldBackend::get_cells(backend)?,
+        "world.getJumpChoices" => WorldBackend::get_jump_choices(backend, args.take()?)?,
+        "world.getLocation" => WorldBackend::get_location(backend)?,
+        "world.getMapItem" => {
+            WorldBackend::get_map_item(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "world.getMonster" => WorldBackend::get_monster(backend, args.take()?)?,
+        "world.getMonsters" => WorldBackend::get_monsters(
+            backend,
+            args.nullable()?,
+            args.nullable()?,
+            args.nullable()?,
+        )?,
+        "world.getPendingMapLoad" => {
+            WorldBackend::get_pending_map_load(backend)?.map_or(Value::Null, Value::String)
+        }
+        "world.hasPad" => Value::Bool(WorldBackend::has_pad(backend, args.take()?)?),
+        "world.isActionAvailable" => {
+            Value::Bool(WorldBackend::is_action_available(backend, args.take()?)?)
+        }
+        "world.isCellReady" => Value::Bool(WorldBackend::is_cell_ready(
+            backend,
+            args.take()?,
+            args.nullable()?,
+        )?),
+        "world.isMonsterAvailable" => {
+            Value::Bool(WorldBackend::is_monster_available(backend, args.take()?)?)
+        }
+        "world.loadSwf" => {
+            WorldBackend::load_swf(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "world.reload" => {
+            WorldBackend::reload(backend)?;
+            Value::Undefined
+        }
+        "world.requestMonsterDrops" => {
+            Value::Bool(WorldBackend::request_monster_drops(backend, args.take()?)?)
+        }
+        "world.restoreReturnInfo" => {
+            WorldBackend::restore_return_info(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "world.retryMapLoad" => {
+            WorldBackend::retry_map_load(backend, args.take()?)?;
+            Value::Undefined
+        }
+        "world.setSpawnPoint" => {
+            WorldBackend::set_spawn_point(backend, args.nullable()?, args.nullable()?)?;
+            Value::Undefined
+        }
+        "world.takeReturnInfo" => WorldBackend::take_return_info(backend)?,
+        _ => return Err(BridgeError::Unavailable(callback)),
+    })
+}
+#[cfg(test)]
+super::backend_tests::mock! {
+    AuthBackend {
+        "auth.connectTo" => connect_to(String) -> Value;
+        "auth.getConnectionDialog" => get_connection_dialog() -> Option<String>;
+        "auth.getCurrentServer" => get_current_server() -> Option<String>;
+        "auth.getKickSeconds" => get_kick_seconds() -> f64;
+        "auth.getPassword" => get_password() -> Option<String>;
+        "auth.getServers" => get_servers() -> Value;
+        "auth.getUsername" => get_username() -> Option<String>;
+        "auth.isLoggedIn" => is_logged_in() -> bool;
+        "auth.isServerSelectionShown" => is_server_selection_shown() -> bool;
+        "auth.isTemporarilyKicked" => is_temporarily_kicked() -> bool;
+        "auth.login" => login(String, String) -> ();
+        "auth.logout" => logout() -> ();
+    }
+    BankBackend {
+        "bank.deposit" => deposit(Value) -> bool;
+        "bank.getAvailableSlots" => get_available_slots() -> i32;
+        "bank.getBoostCandidates" => get_boost_candidates() -> Value;
+        "bank.getItem" => get_item(Value) -> Value;
+        "bank.getItems" => get_items() -> Value;
+        "bank.getSlots" => get_slots() -> i32;
+        "bank.getUsedSlots" => get_used_slots() -> i32;
+        "bank.isLoaded" => is_loaded() -> bool;
+        "bank.isOpen" => is_open() -> bool;
+        "bank.loadItems" => load_items() -> ();
+        "bank.open" => open() -> bool;
+        "bank.swap" => swap(Value, Value) -> bool;
+        "bank.withdraw" => withdraw(Value) -> bool;
+    }
+    CombatBackend {
+        "combat.attackMonster" => attack_monster(Value) -> bool;
+        "combat.cancelAutoAttack" => cancel_auto_attack() -> ();
+        "combat.cancelTarget" => cancel_target() -> ();
+        "combat.canUseSkill" => can_use_skill(i32) -> bool;
+        "combat.castConsumableOnMonster" => cast_consumable_on_monster(Value, i32) -> Value;
+        "combat.engageMonster" => engage_monster(String, f64, bool, bool, bool, bool, i32) -> Value;
+        "combat.getConsumableSkillItem" => get_consumable_skill_item() -> Value;
+        "combat.getSkillCooldownRemaining" => get_skill_cooldown_remaining(i32) -> i32;
+        "combat.getSnapshot" => get_snapshot(bool, bool, bool, i32) -> Value;
+        "combat.getTarget" => get_target() -> Value;
+        "combat.hasTarget" => has_target() -> bool;
+        "combat.useSkill" => use_skill(String, Option<Value>, bool) -> bool;
+    }
+    DropsBackend {
+        "drops.accept" => accept(Value) -> i32;
+        "drops.contains" => contains(Value, i32) -> bool;
+        "drops.getItem" => get_item(Value) -> Value;
+        "drops.getItems" => get_items() -> Value;
+        "drops.isUsingCustomDrops" => is_using_custom_drops() -> bool;
+        "drops.reject" => reject(Value) -> bool;
+        "drops.toggleUi" => toggle_ui() -> ();
+    }
+    HouseBackend {
+        "house.getAvailableSlots" => get_available_slots() -> i32;
+        "house.getItem" => get_item(Value) -> Value;
+        "house.getItems" => get_items() -> Value;
+        "house.getQuantity" => get_quantity(Value) -> i32;
+        "house.getSlots" => get_slots() -> i32;
+        "house.getUsedSlots" => get_used_slots() -> i32;
+        "house.isOwn" => is_own() -> bool;
+    }
+    InventoryBackend {
+        "inventory.bestEnhancedItem" => best_enhanced_item(Value) -> i32;
+        "inventory.equip" => equip(Value) -> bool;
+        "inventory.getAvailableSlots" => get_available_slots(String) -> i32;
+        "inventory.getBoostCandidates" => get_boost_candidates() -> Value;
+        "inventory.getItem" => get_item(Value) -> Value;
+        "inventory.getItems" => get_items() -> Value;
+        "inventory.getQuantity" => get_quantity(Value) -> i32;
+        "inventory.getSlots" => get_slots() -> i32;
+        "inventory.getUsedSlots" => get_used_slots(String) -> i32;
+        "inventory.hasItem" => has_item(Value) -> bool;
+        "inventory.isEquipped" => is_equipped(Value) -> bool;
+        "inventory.unequip" => unequip(Value) -> bool;
+        "inventory.use" => r#use(Value) -> bool;
+        "inventory.wear" => wear(Value) -> bool;
+    }
+    ItemsBackend {
+        "items.getEnhancementPatterns" => get_enhancement_patterns() -> Value;
+        "items.held" => held(Value) -> Value;
+        "items.holdings" => holdings(Value) -> Value;
+        "items.locate" => locate(Value) -> Value;
+    }
+    OutfitsBackend {
+        "outfits.equip" => equip(String, bool) -> bool;
+        "outfits.get" => get(String) -> Value;
+        "outfits.getNames" => get_names() -> Value;
+        "outfits.isEquipped" => is_equipped(Value) -> bool;
+        "outfits.wear" => wear(String, bool) -> bool;
+    }
+    PacketsBackend {
+        "packets.sendToClient" => send_to_client(String, String) -> ();
+        "packets.sendToServer" => send_to_server(String) -> ();
+        "packets.setServerLines" => set_server_lines(bool) -> ();
+    }
+    PlayerBackend {
+        "player.getAcs" => get_acs() -> i32;
+        "player.getAura" => get_aura(String) -> Value;
+        "player.getAuras" => get_auras() -> Value;
+        "player.getAvatarState" => get_avatar_state() -> Value;
+        "player.getCell" => get_cell() -> Option<String>;
+        "player.getCharId" => get_char_id() -> i32;
+        "player.getClassName" => get_class_name() -> Option<String>;
+        "player.getData" => get_data() -> Value;
+        "player.getFaction" => get_faction(Value) -> Value;
+        "player.getFactionRank" => get_faction_rank(Value) -> i32;
+        "player.getFactionRep" => get_faction_rep(Value) -> i32;
+        "player.getFactions" => get_factions() -> Value;
+        "player.getGender" => get_gender() -> Option<String>;
+        "player.getGold" => get_gold() -> i32;
+        "player.getHp" => get_hp() -> i32;
+        "player.getLevel" => get_level() -> i32;
+        "player.getMap" => get_map() -> Option<String>;
+        "player.getMaxHp" => get_max_hp() -> i32;
+        "player.getMaxMp" => get_max_mp() -> i32;
+        "player.getMp" => get_mp() -> i32;
+        "player.getPad" => get_pad() -> Option<String>;
+        "player.getPosition" => get_position() -> Value;
+        "player.getReadiness" => get_readiness() -> i32;
+        "player.getUserId" => get_user_id() -> i32;
+        "player.goToPlayer" => go_to_player(String) -> Option<String>;
+        "player.hasActiveBoost" => has_active_boost(String) -> bool;
+        "player.hasAura" => has_aura(String) -> bool;
+        "player.hasAvatar" => has_avatar() -> bool;
+        "player.isAfk" => is_afk() -> bool;
+        "player.isAlive" => is_alive() -> bool;
+        "player.isFullyRested" => is_fully_rested() -> Value;
+        "player.isInGameAt" => is_in_game_at(Option<String>) -> bool;
+        "player.isMember" => is_member() -> bool;
+        "player.joinMap" => join_map(String, String, String) -> ();
+        "player.jump" => jump(String, String) -> ();
+        "player.jumpLocal" => jump_local(String, String) -> ();
+        "player.rest" => rest() -> bool;
+        "player.walkTo" => walk_to(i32, i32, f64) -> bool;
+    }
+    PlayersBackend {
+        "players.get" => get(String) -> Value;
+        "players.getAll" => get_all() -> Value;
+    }
+    QuestsBackend {
+        "quests.abandon" => abandon(i32) -> bool;
+        "quests.accept" => accept(i32) -> bool;
+        "quests.canComplete" => can_complete(i32) -> bool;
+        "quests.complete" => complete(i32, i32, i32) -> bool;
+        "quests.completeMax" => complete_max(i32, i32) -> Option<String>;
+        "quests.fakeComplete" => fake_complete(i32) -> bool;
+        "quests.get" => get(i32) -> Value;
+        "quests.getAccepted" => get_accepted() -> Value;
+        "quests.getDropNames" => get_drop_names(Value, bool, bool) -> Value;
+        "quests.getEligibility" => get_eligibility(Value) -> Value;
+        "quests.getHistory" => get_history(i32) -> Value;
+        "quests.getLoaded" => get_loaded() -> Value;
+        "quests.getMaxTurnIns" => get_max_turn_ins(i32) -> i32;
+        "quests.getPresence" => get_presence(Value) -> Value;
+        "quests.isAvailable" => is_available(i32) -> bool;
+        "quests.isInProgress" => is_in_progress(i32) -> bool;
+        "quests.load" => load(String, bool) -> Option<String>;
+    }
+    SettingsBackend {
+        "settings.enemyMagnet" => enemy_magnet() -> ();
+        "settings.provokeCell" => provoke_cell() -> ();
+        "settings.refresh" => refresh(bool, i32, bool, bool) -> ();
+        "settings.resetCustomGuild" => reset_custom_guild() -> ();
+        "settings.resetCustomName" => reset_custom_name() -> ();
+        "settings.setAdsVisible" => set_ads_visible(bool) -> ();
+        "settings.setAnimationsEnabled" => set_animations_enabled(bool) -> ();
+        "settings.setAuraHudsActive" => set_aura_huds_active(bool) -> ();
+        "settings.setCollisionsEnabled" => set_collisions_enabled(bool) -> ();
+        "settings.setCustomGuild" => set_custom_guild(String) -> ();
+        "settings.setCustomName" => set_custom_name(String) -> ();
+        "settings.setFrameRate" => set_frame_rate(i32) -> ();
+        "settings.setInfiniteRange" => set_infinite_range(bool) -> ();
+        "settings.setOtherPlayersVisible" => set_other_players_visible(bool) -> ();
+        "settings.setPresenting" => set_presenting(bool) -> ();
+        "settings.setRedacted" => set_redacted(bool) -> ();
+        "settings.setSkipCutscenes" => set_skip_cutscenes(bool) -> ();
+        "settings.setStageFrameRate" => set_stage_frame_rate(i32) -> ();
+        "settings.setWalkSpeed" => set_walk_speed(i32) -> ();
+        "settings.setWorldVisible" => set_world_visible(bool) -> ();
+    }
+    ShopsBackend {
+        "shops.buy" => buy(Value, i32) -> bool;
+        "shops.canBuyItem" => can_buy_item(Value, i32) -> bool;
+        "shops.canEnhance" => can_enhance(Value) -> bool;
+        "shops.close" => close(i32) -> bool;
+        "shops.enhance" => enhance(Value, i32) -> bool;
+        "shops.getItem" => get_item(Value) -> Value;
+        "shops.getMaxBuyQuantity" => get_max_buy_quantity(Value) -> i32;
+        "shops.getShop" => get_shop() -> Value;
+        "shops.isOpen" => is_open(i32) -> bool;
+        "shops.load" => load(i32) -> ();
+        "shops.loadHairShop" => load_hair_shop(i32) -> ();
+        "shops.openArmorCustomizer" => open_armor_customizer() -> ();
+        "shops.sell" => sell(Value, i32) -> bool;
+    }
+    TempInventoryBackend {
+        "tempInventory.getItem" => get_item(Value) -> Value;
+        "tempInventory.getItems" => get_items() -> Value;
+        "tempInventory.getQuantity" => get_quantity(Value) -> i32;
+    }
+    WorldBackend {
+        "world.findMonster" => find_monster(Value, bool) -> Value;
+        "world.getAreaId" => get_area_id() -> f64;
+        "world.getAreaName" => get_area_name() -> Option<String>;
+        "world.getAvailableMonsterMapIds" => get_available_monster_map_ids(bool) -> Value;
+        "world.getAvailableMonstersHere" => get_available_monsters_here(Option<Value>) -> Value;
+        "world.getCellPads" => get_cell_pads() -> Value;
+        "world.getCells" => get_cells() -> Value;
+        "world.getJumpChoices" => get_jump_choices(bool) -> Value;
+        "world.getLocation" => get_location() -> Value;
+        "world.getMapItem" => get_map_item(i32) -> ();
+        "world.getMonster" => get_monster(Value) -> Value;
+        "world.getMonsters" => get_monsters(Option<String>, Option<Value>, Option<String>) -> Value;
+        "world.getPendingMapLoad" => get_pending_map_load() -> Option<String>;
+        "world.hasPad" => has_pad(String) -> bool;
+        "world.isActionAvailable" => is_action_available(crate::bridge::GameAction) -> bool;
+        "world.isCellReady" => is_cell_ready(String, Option<String>) -> bool;
+        "world.isMonsterAvailable" => is_monster_available(f64) -> bool;
+        "world.loadSwf" => load_swf(String) -> ();
+        "world.reload" => reload() -> ();
+        "world.requestMonsterDrops" => request_monster_drops(f64) -> bool;
+        "world.restoreReturnInfo" => restore_return_info(Value) -> ();
+        "world.retryMapLoad" => retry_map_load(String) -> ();
+        "world.setSpawnPoint" => set_spawn_point(Option<String>, Option<String>) -> ();
+        "world.takeReturnInfo" => take_return_info() -> Value;
+    }
+}
+
 pub(crate) mod auth {
     use crate::bridge::{BridgeError, Loader, Value, decode};
 
@@ -310,16 +1419,54 @@ pub(crate) mod auth {
         Ok(decode("auth.connectTo", reply)?)
     }
 
+    pub(crate) fn get_connection_dialog(
+        loader: &impl Loader,
+    ) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("auth.getConnectionDialog", call_args)?;
+        Ok(decode("auth.getConnectionDialog", reply)?)
+    }
+
+    pub(crate) fn get_current_server(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("auth.getCurrentServer", call_args)?;
+        Ok(decode("auth.getCurrentServer", reply)?)
+    }
+
+    pub(crate) fn get_kick_seconds(loader: &impl Loader) -> Result<f64, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("auth.getKickSeconds", call_args)?;
+        Ok(decode("auth.getKickSeconds", reply)?)
+    }
+
+    pub(crate) fn get_password(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("auth.getPassword", call_args)?;
+        Ok(decode("auth.getPassword", reply)?)
+    }
+
     pub(crate) fn get_servers(loader: &impl Loader) -> Result<Value, BridgeError> {
         let call_args = vec![];
         let reply = loader.call("auth.getServers", call_args)?;
         Ok(decode("auth.getServers", reply)?)
     }
 
+    pub(crate) fn get_username(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("auth.getUsername", call_args)?;
+        Ok(decode("auth.getUsername", reply)?)
+    }
+
     pub(crate) fn is_logged_in(loader: &impl Loader) -> Result<bool, BridgeError> {
         let call_args = vec![];
         let reply = loader.call("auth.isLoggedIn", call_args)?;
         Ok(decode("auth.isLoggedIn", reply)?)
+    }
+
+    pub(crate) fn is_server_selection_shown(loader: &impl Loader) -> Result<bool, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("auth.isServerSelectionShown", call_args)?;
+        Ok(decode("auth.isServerSelectionShown", reply)?)
     }
 
     pub(crate) fn is_temporarily_kicked(loader: &impl Loader) -> Result<bool, BridgeError> {
@@ -719,12 +1866,6 @@ pub(crate) mod flash {
         Ok(decode("flash.getArrayObject", reply)?)
     }
 
-    pub(crate) fn get_conn_mc_text(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
-        let call_args = vec![];
-        let reply = loader.call("flash.getConnMcText", call_args)?;
-        Ok(decode("flash.getConnMcText", reply)?)
-    }
-
     pub(crate) fn get_game_object(
         loader: &impl Loader,
         path: &str,
@@ -756,20 +1897,6 @@ pub(crate) mod flash {
         Ok(decode("flash.getGameObjectS", reply)?)
     }
 
-    pub(crate) fn hide_conn_mc(loader: &impl Loader) -> Result<(), BridgeError> {
-        let call_args = vec![];
-        let reply = loader.call("flash.hideConnMc", call_args)?;
-        Ok(decode("flash.hideConnMc", reply)?)
-    }
-
-    pub(crate) fn is_conn_mc_back_button_visible(
-        loader: &impl Loader,
-    ) -> Result<bool, BridgeError> {
-        let call_args = vec![];
-        let reply = loader.call("flash.isConnMcBackButtonVisible", call_args)?;
-        Ok(decode("flash.isConnMcBackButtonVisible", reply)?)
-    }
-
     pub(crate) fn is_null(loader: &impl Loader, path: &str) -> Result<bool, BridgeError> {
         let call_args = vec![Value::String(path.to_owned())];
         let reply = loader.call("flash.isNull", call_args)?;
@@ -787,19 +1914,6 @@ pub(crate) mod flash {
         ];
         let reply = loader.call("flash.selectArrayObjects", call_args)?;
         Ok(decode("flash.selectArrayObjects", reply)?)
-    }
-
-    pub(crate) fn send_client_packet(
-        loader: &impl Loader,
-        packet: &str,
-        r#type: &str,
-    ) -> Result<(), BridgeError> {
-        let call_args = vec![
-            Value::String(packet.to_owned()),
-            Value::String(r#type.to_owned()),
-        ];
-        let reply = loader.call("flash.sendClientPacket", call_args)?;
-        Ok(decode("flash.sendClientPacket", reply)?)
     }
 
     pub(crate) fn set_array_object(
@@ -841,15 +1955,6 @@ pub(crate) mod flash {
         let reply = loader.call("flash.setGameObjectKey", call_args)?;
         Ok(decode("flash.setGameObjectKey", reply)?)
     }
-
-    pub(crate) fn set_server_packet_lines(
-        loader: &impl Loader,
-        enabled: bool,
-    ) -> Result<(), BridgeError> {
-        let call_args = vec![Value::Bool(enabled)];
-        let reply = loader.call("flash.setServerPacketLines", call_args)?;
-        Ok(decode("flash.setServerPacketLines", reply)?)
-    }
 }
 
 pub(crate) mod house {
@@ -889,6 +1994,12 @@ pub(crate) mod house {
         let call_args = vec![];
         let reply = loader.call("house.getUsedSlots", call_args)?;
         Ok(decode("house.getUsedSlots", reply)?)
+    }
+
+    pub(crate) fn is_own(loader: &impl Loader) -> Result<bool, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("house.isOwn", call_args)?;
+        Ok(decode("house.isOwn", reply)?)
     }
 }
 
@@ -989,6 +2100,12 @@ pub(crate) mod inventory {
 pub(crate) mod items {
     use crate::bridge::{BridgeError, Loader, Value, decode};
 
+    pub(crate) fn get_enhancement_patterns(loader: &impl Loader) -> Result<Value, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("items.getEnhancementPatterns", call_args)?;
+        Ok(decode("items.getEnhancementPatterns", reply)?)
+    }
+
     pub(crate) fn held(loader: &impl Loader, selector: Value) -> Result<Value, BridgeError> {
         let call_args = vec![selector];
         let reply = loader.call("items.held", call_args)?;
@@ -1053,6 +2170,35 @@ pub(crate) mod outfits {
         ];
         let reply = loader.call("outfits.wear", call_args)?;
         Ok(decode("outfits.wear", reply)?)
+    }
+}
+
+pub(crate) mod packets {
+    use crate::bridge::{BridgeError, Loader, Value, decode};
+
+    pub(crate) fn send_to_client(
+        loader: &impl Loader,
+        packet: &str,
+        r#type: &str,
+    ) -> Result<(), BridgeError> {
+        let call_args = vec![
+            Value::String(packet.to_owned()),
+            Value::String(r#type.to_owned()),
+        ];
+        let reply = loader.call("packets.sendToClient", call_args)?;
+        Ok(decode("packets.sendToClient", reply)?)
+    }
+
+    pub(crate) fn send_to_server(loader: &impl Loader, packet: &str) -> Result<(), BridgeError> {
+        let call_args = vec![Value::String(packet.to_owned())];
+        let reply = loader.call("packets.sendToServer", call_args)?;
+        Ok(decode("packets.sendToServer", reply)?)
+    }
+
+    pub(crate) fn set_server_lines(loader: &impl Loader, enabled: bool) -> Result<(), BridgeError> {
+        let call_args = vec![Value::Bool(enabled)];
+        let reply = loader.call("packets.setServerLines", call_args)?;
+        Ok(decode("packets.setServerLines", reply)?)
     }
 }
 
@@ -1292,6 +2438,19 @@ pub(crate) mod player {
         ];
         let reply = loader.call("player.jump", call_args)?;
         Ok(decode("player.jump", reply)?)
+    }
+
+    pub(crate) fn jump_local(
+        loader: &impl Loader,
+        cell: &str,
+        pad: &str,
+    ) -> Result<(), BridgeError> {
+        let call_args = vec![
+            Value::String(cell.to_owned()),
+            Value::String(pad.to_owned()),
+        ];
+        let reply = loader.call("player.jumpLocal", call_args)?;
+        Ok(decode("player.jumpLocal", reply)?)
     }
 
     pub(crate) fn rest(loader: &impl Loader) -> Result<bool, BridgeError> {
@@ -2185,6 +3344,19 @@ pub(crate) mod skua {
         Ok(decode("skua.selfAuras", reply)?)
     }
 
+    pub(crate) fn send_client_packet(
+        loader: &impl Loader,
+        packet: &str,
+        r#type: &str,
+    ) -> Result<(), BridgeError> {
+        let call_args = vec![
+            Value::String(packet.to_owned()),
+            Value::String(r#type.to_owned()),
+        ];
+        let reply = loader.call("skua.sendClientPacket", call_args)?;
+        Ok(decode("skua.sendClientPacket", reply)?)
+    }
+
     pub(crate) fn skill_turn(
         loader: &impl Loader,
         ignore_target: bool,
@@ -2349,6 +3521,12 @@ pub(crate) mod world {
         Ok(decode("world.getPendingMapLoad", reply)?)
     }
 
+    pub(crate) fn has_pad(loader: &impl Loader, pad: &str) -> Result<bool, BridgeError> {
+        let call_args = vec![Value::String(pad.to_owned())];
+        let reply = loader.call("world.hasPad", call_args)?;
+        Ok(decode("world.hasPad", reply)?)
+    }
+
     pub(crate) fn is_action_available(
         loader: &impl Loader,
         game_action: crate::bridge::GameAction,
@@ -2401,6 +3579,15 @@ pub(crate) mod world {
         Ok(decode("world.requestMonsterDrops", reply)?)
     }
 
+    pub(crate) fn restore_return_info(
+        loader: &impl Loader,
+        saved: Value,
+    ) -> Result<(), BridgeError> {
+        let call_args = vec![saved];
+        let reply = loader.call("world.restoreReturnInfo", call_args)?;
+        Ok(decode("world.restoreReturnInfo", reply)?)
+    }
+
     pub(crate) fn retry_map_load(
         loader: &impl Loader,
         loader_name: &str,
@@ -2421,5 +3608,11 @@ pub(crate) mod world {
         ];
         let reply = loader.call("world.setSpawnPoint", call_args)?;
         Ok(decode("world.setSpawnPoint", reply)?)
+    }
+
+    pub(crate) fn take_return_info(loader: &impl Loader) -> Result<Value, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("world.takeReturnInfo", call_args)?;
+        Ok(decode("world.takeReturnInfo", reply)?)
     }
 }

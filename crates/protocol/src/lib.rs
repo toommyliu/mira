@@ -7,6 +7,8 @@ mod ids;
 pub mod map_cache;
 pub mod session;
 pub mod swf_scan;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod wire;
 pub mod world;
 

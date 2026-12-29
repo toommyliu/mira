@@ -12,6 +12,7 @@ use serde::{
 };
 use tokio::time::{Instant, timeout_at};
 
+pub(crate) use super::generated::packets::{send_to_client, send_to_server, set_server_lines};
 use super::{Event, Lagged, Subscription, Value, decode::Decode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,7 +141,11 @@ impl PartialEq for Response {
 }
 
 impl Response {
-    fn new(format: Option<Format>, command: Option<String>, text: String) -> Self {
+    pub(crate) fn from_parts(
+        format: Option<Format>,
+        command: Option<String>,
+        text: String,
+    ) -> Self {
         Self(Rc::new(ResponseData {
             format,
             command,
@@ -233,9 +238,9 @@ impl Decode for Response {
                     Value::String(command),
                     Value::String(text),
                 ],
-            ) => Ok(Self::new(Format::read(&format), Some(command), text)),
+            ) => Ok(Self::from_parts(Format::read(&format), Some(command), text)),
             Ok([Value::String(format), Value::Null, Value::String(text)]) => {
-                Ok(Self::new(Format::read(&format), None, text))
+                Ok(Self::from_parts(Format::read(&format), None, text))
             }
             Ok(parts) => Err(Value::List(parts.into())),
             Err(parts) => Err(Value::List(parts)),
@@ -254,7 +259,7 @@ impl From<String> for Response {
             Some(Format::Str) => body[0].as_str(),
             None => None,
         };
-        Self::new(format, command.map(str::to_owned), text)
+        Self::from_parts(format, command.map(str::to_owned), text)
     }
 }
 
@@ -416,6 +421,28 @@ pub(crate) mod wire {
 mod tests {
     use super::*;
     use crate::bridge::Events;
+
+    #[test]
+    fn response_parts_match_the_game_envelope() {
+        for (format, command, text) in [
+            (
+                Format::Json,
+                Some("ct"),
+                r#"{"type":"json","dataObj":{"cmd":"ct","p":{}}}"#,
+            ),
+            (
+                Format::Str,
+                Some("move"),
+                r#"{"type":"str","dataObj":["move","3"]}"#,
+            ),
+            (Format::Str, None, r#"{"type":"str","dataObj":[]}"#),
+        ] {
+            assert_eq!(
+                Response::from_parts(Some(format), command.map(str::to_owned), text.into()),
+                Response::from(text)
+            );
+        }
+    }
 
     #[test]
     fn whole_rejects_fractions_and_saturating_casts() {

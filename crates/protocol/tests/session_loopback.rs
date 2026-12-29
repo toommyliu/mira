@@ -1,172 +1,73 @@
-mod support;
+#[cfg(feature = "testing")]
+use mira_protocol::testing;
+#[cfg(not(feature = "testing"))]
+#[path = "../src/testing.rs"]
+mod testing;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use mira_protocol::auth::{self, AuthError, VersionCache};
-use mira_protocol::encode::{Action, EncodeError, Target};
+use mira_protocol::encode::{Action, Boost, EncodeError, Target};
 use mira_protocol::map_cache::MapCache;
 use mira_protocol::session::{
     ActionError, DisconnectReason, Phase, SessionEvent, SessionEvents, SessionHandle,
 };
 use mira_protocol::{
-    AreaId, EntityId, ItemId, ManualClock, MonMapId, QuestId, ShopId, ShopItemId, WorldEvent,
+    AreaId, EntityId, ItemId, ManualClock, MapItemId, MonMapId, QuestId, ShopId, ShopItemId,
+    WorldEvent,
 };
-use reqwest::Client;
-use support::*;
-use swf::{Compression, Tag};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::time::timeout;
-use url::Url;
+use testing::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const LOGIN: &str = "POST /game/api/login/now?ran=";
-const BANK: &str = "POST /game/api/char/bank?v=";
 const CHARACTER: &str =
     r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","CharID":"201"}"#;
-const VERSION: &str = "GET /game/api/data/gameversion";
-const MAP: &str = "GET /game/gamefiles/maps/Town/Hall.swf";
 
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    timeout(Duration::from_secs(5), future)
-        .await
-        .expect("loopback timed out")
-}
-
-fn game_swf() -> Vec<u8> {
-    let mut file = abc(&["vParam", "5.40"]);
-    method(&mut file, 0, &[push(2), set(1)]);
-    movie(
-        Compression::Zlib,
-        &[Tag::DoAbc(&bytes(file)), Tag::ShowFrame],
-    )
-}
-
-fn map_swf() -> Vec<u8> {
-    let mut file = abc(&["__setProp_ia8_Scene_0", "tCell", "tPad", "Hall", "Left"]);
-    method(&mut file, 1, &[push(4), set(2), push(5), set(3)]);
-    movie(
-        Compression::Zlib,
-        &[
-            Tag::DoAbc(&bytes(file)),
-            label("Enter"),
-            Tag::ShowFrame,
-            label("Hall"),
-            Tag::ShowFrame,
-        ],
-    )
-}
-
-struct Http {
-    listener: TcpListener,
-    client: Client,
-    base: Url,
-}
-
-impl Http {
-    async fn new() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = Url::parse(&format!("http://{}/game/", listener.local_addr().unwrap())).unwrap();
-        Self {
-            listener,
-            base,
-            client: Client::builder().no_proxy().build().unwrap(),
-        }
-    }
-
-    fn maps(&self) -> MapCache {
-        MapCache::new(self.client.clone(), self.base.clone())
-    }
-
-    async fn request(&self, route: &str) -> TcpStream {
-        let (stream, _) = bounded(self.listener.accept()).await.unwrap();
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).await.unwrap();
-        let path = line.strip_suffix(" HTTP/1.1\r\n").unwrap();
-        if matches!(route, LOGIN | BANK) {
-            path.strip_prefix(route)
-                .unwrap()
-                .strip_prefix("0.")
-                .unwrap()
-                .parse::<u32>()
-                .unwrap();
-        } else {
-            assert_eq!(path, route);
-        }
-        let mut headers = std::collections::HashMap::new();
-        loop {
-            line.clear();
-            assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
-            if line == "\r\n" {
-                break;
-            }
-            let (key, value) = line.trim().split_once(": ").unwrap();
-            headers.insert(key.to_ascii_lowercase(), value.to_string());
-        }
-        assert!(!headers.contains_key("x-device-id"));
-        assert_eq!(headers["user-agent"], "Ruffle/0.7.1 (https://ruffle.rs)");
-        if matches!(route, LOGIN | BANK) {
-            assert_eq!(headers["content-type"], "application/x-www-form-urlencoded");
-            let mut body = vec![0; headers["content-length"].parse().unwrap()];
-            reader.read_exact(&mut body).await.unwrap();
-            if route == BANK {
-                assert_eq!(headers["ccid"], "201");
-                assert_eq!(headers["token"], "ticket-secret");
-                assert_eq!(body, b"layout=%7B%22cat%22%3A%22all%22%7D");
-            } else {
-                assert_eq!(body, b"user=Aster&pass=a%2Bb+%26c&option=1");
-            }
-        }
-        reader.into_inner()
-    }
-
-    async fn reply(&self, route: &str, status: u16, data: impl AsRef<[u8]>) {
-        respond(self.request(route).await, status, data.as_ref()).await;
-    }
-
-    fn no_more_requests(self) {
-        assert_eq!(
-            self.listener
-                .into_std()
-                .unwrap()
-                .accept()
-                .unwrap_err()
-                .kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-    }
-}
-
-async fn respond(mut stream: TcpStream, status: u16, data: &[u8]) {
-    let head = format!(
-        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        data.len()
-    );
-    stream.write_all(head.as_bytes()).await.unwrap();
-    stream.write_all(data).await.unwrap();
+fn maps(http: &Http) -> MapCache {
+    MapCache::new(http.client.clone(), http.base.clone())
 }
 
 #[tokio::test]
 async fn login_classifies_rejections_and_temporary_errors() {
     let http = Http::new().await;
-    for (status, body) in [
-        (401, ""),
-        (403, ""),
+    for (status, body, rejected) in [
+        (401, "", true),
         (
             200,
             r#"{"login":{"bSuccess":0,"sMsg":"denied","sToken":"unused"}}"#,
+            true,
         ),
-        (200, r#"{"login":{"bSuccess":"1","sToken":""}}"#),
-        (503, ""),
+        (200, r#"{"login":{"bSuccess":false}}"#, true),
+        (200, r#"{"login":null,"bSuccess":0,"sMsg":"denied"}"#, true),
+        (
+            200,
+            r#"{"bSuccess":0,"sMsg":"The username and password did not match"}"#,
+            true,
+        ),
+        (403, "", false),
+        (503, "", false),
+        (200, r#"{"login":{"bSuccess":"1","sToken":""}}"#, false),
+        (200, r#"{"login":{"bSuccess":true}}"#, false),
+        (200, r#"{"login":{"sToken":"unused"}}"#, false),
+        (
+            200,
+            r#"{"login":{"bSuccess":"bad","sToken":"unused"}}"#,
+            false,
+        ),
+        (200, "invalid JSON", false),
     ] {
         let (result, ()) = tokio::join!(
             auth::login(&http.client, &http.base, "Aster", "a+b &c"),
             http.reply(LOGIN, status, body)
         );
         let err = result.unwrap_err();
-        assert_eq!(err.retryable(), status == 503);
-        assert_eq!(matches!(err, AuthError::Rejected(_)), status != 503);
+        assert_eq!(err.retryable(), !rejected, "{status} {body}");
+        match err {
+            AuthError::Rejected(_) => assert!(rejected),
+            AuthError::HttpStatus(code) => assert_eq!(code, status),
+            AuthError::Invalid(_) => assert_eq!(status, 200),
+            _ => panic!("unexpected login error: {err}"),
+        }
     }
 }
 
@@ -224,8 +125,9 @@ async fn server_list_skips_bad_rows_and_allows_uncapped_servers() {
 #[tokio::test]
 async fn offline_and_full_servers_are_retryable_but_membership_is_required() {
     let http = Http::new().await;
-    let body = r#"{"login":{"bSuccess":1,"sToken":"token","iUpgDays":-1},"servers":[
-        {"sName":"Offline","sIP":"127.0.0.1","iPort":1,"bOnline":0},
+    let body = r#"{"login":{"bSuccess":1,"sToken":"token","iUpgDays":-1,
+        "iAge":"12","bCCOnly":1,"iEmailStatus":"0"},"servers":[
+        {"sName":"Offline","sIP":"127.0.0.1","iPort":1,"bOnline":0,"iChat":"2","iLevel":10},
         {"sName":"Full","sIP":"127.0.0.1","iPort":1,"bOnline":1,"iMax":2,"iCount":2},
         {"sName":"Members","sIP":"127.0.0.1","iPort":1,"bOnline":1,"bUpg":1}]}"#;
     let (result, ()) = tokio::join!(
@@ -234,12 +136,15 @@ async fn offline_and_full_servers_are_retryable_but_membership_is_required() {
     );
     let ticket = result.unwrap();
     assert_eq!(ticket.servers.len(), 3);
+    assert_eq!((ticket.age, ticket.email_status), (Some(12), Some(0)));
+    assert!(ticket.canned_chat_only);
+    assert_eq!((ticket.servers[0].chat, ticket.servers[0].level), (2, 10));
     for (server, retryable) in ticket.servers.iter().zip([true, true, false]) {
         let (session, _) = SessionHandle::connect(
             &ticket,
             server,
             "5.4".into(),
-            http.maps(),
+            maps(&http),
             Arc::new(ManualClock::default()),
         );
         let reason = bounded(session.closed()).await;
@@ -292,7 +197,7 @@ async fn game_version_rechecks_the_manifest_and_validates_each_filename() {
 #[tokio::test]
 async fn shared_map_fetch_deduplicates_in_flight_work_and_retries_after_failure() {
     let http = Http::new().await;
-    let cache = http.maps();
+    let cache = maps(&http);
     let second = cache.clone();
     assert!(cache.get("../bad.swf").await.is_err());
     let file = "Town/Hall.swf";
@@ -321,66 +226,30 @@ async fn shared_map_fetch_deduplicates_in_flight_work_and_retries_after_failure(
 }
 
 struct Game {
-    http: Http,
+    server: Server,
     maps: MapCache,
-    tcp: TcpListener,
     handle: SessionHandle,
     events: SessionEvents,
     clock: Arc<ManualClock>,
 }
 
-struct Peer(BufReader<TcpStream>);
-
-impl Peer {
-    async fn expect(&mut self, expected: &str) {
-        let mut frame = Vec::new();
-        bounded(self.0.read_until(0, &mut frame)).await.unwrap();
-        assert_eq!(String::from_utf8(frame).unwrap(), format!("{expected}\0"));
-    }
-
-    async fn send(&mut self, frame: &str) {
-        self.0
-            .get_mut()
-            .write_all(format!("{frame}\0").as_bytes())
-            .await
-            .unwrap();
-    }
-
-    async fn eof(&mut self) {
-        assert!(bounded(self.0.fill_buf()).await.unwrap().is_empty());
-    }
-}
-
-fn object(fields: &str) -> String {
-    format!(r#"{{"t":"xt","b":{{"r":-1,"o":{{{fields}}}}}}}"#)
-}
-
 impl Game {
     async fn connect() -> Self {
-        let http = Http::new().await;
-        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = tcp.local_addr().unwrap().port();
-        let body = format!(
-            r#"{{"login":{{"bSuccess":1,"sToken":"ticket-secret","iUpgDays":"9"}},
-            "servers":[{{"sName":"Alpha","sIP":"127.0.0.1","iPort":{port},"bOnline":1,"bUpg":1}}]}}"#
-        );
+        let server = Server::new().await;
+        let http = &server.http;
         let (result, ()) = tokio::join!(
             auth::login(&http.client, &http.base, "Aster", "a+b &c"),
-            http.reply(LOGIN, 200, body)
+            server.login()
         );
         let ticket = result.unwrap();
         assert!(!format!("{ticket:?}").contains("ticket-secret"));
         let cache = VersionCache::default();
         let (version, ()) = tokio::join!(
             auth::fetch_game_version(&http.client, &http.base, &cache),
-            async {
-                http.reply(VERSION, 200, r#"{"sFile":"Game.swf"}"#).await;
-                http.reply("GET /game/gamefiles/Game.swf", 200, game_swf())
-                    .await;
-            }
+            server.version()
         );
         let clock = Arc::new(ManualClock::new(10_000));
-        let maps = http.maps();
+        let maps = maps(http);
         let (handle, events) = SessionHandle::connect(
             &ticket,
             &ticket.servers[0],
@@ -389,8 +258,7 @@ impl Game {
             clock.clone(),
         );
         Self {
-            http,
-            tcp,
+            server,
             maps,
             handle,
             events,
@@ -401,7 +269,7 @@ impl Game {
     async fn phase(&mut self, expected: Phase) {
         loop {
             let event = bounded(self.events.recv()).await.unwrap();
-            match &*event {
+            match &event {
                 SessionEvent::Phase(phase) => {
                     assert_eq!(*phase, expected);
                     return;
@@ -426,21 +294,15 @@ impl Game {
 
     async fn version_check(&mut self) -> Peer {
         self.phase(Phase::Connecting).await;
-        let (socket, _) = bounded(self.tcp.accept()).await.unwrap();
-        socket.set_nodelay(true).unwrap();
-        let mut peer = Peer(BufReader::new(socket));
+        let peer = self.server.accept().await;
         self.phase(Phase::Handshaking).await;
-        peer.expect("<msg t='sys'><body action='verChk' r='0'><ver v='157' /></body></msg>")
-            .await;
         peer
     }
 
     async fn handshake(&mut self, version: &str) -> Peer {
         let mut peer = self.version_check().await;
-        peer.send("<msg t='sys'><body action='apiOK' r='0'/></msg>")
-            .await;
+        peer.login(version).await;
         self.phase(Phase::LoggingIn).await;
-        peer.expect(&format!("<msg t='sys'><body action='login' r='0'><login z='zone_master'><nick><![CDATA[SPIDER#0001~Aster~{version}]]></nick><pword><![CDATA[ticket-secret]]></pword></login></body></msg>")).await;
         peer
     }
 
@@ -450,22 +312,8 @@ impl Game {
     }
 
     async fn enter_area(&mut self, peer: &mut Peer, area: &str, items: &str) {
-        peer.send("%xt%loginResponse%-1%true%101%aster%Welcome!%")
-            .await;
+        peer.enter_area(area, items).await;
         self.phase(Phase::Loading).await;
-        peer.expect("%xt%zm%firstJoin%1%").await;
-        peer.expect("%xt%zm%cmd%1%ignoreList%$clearAll%").await;
-        peer.send("<msg t='sys'><body action='joinOK' r='3'/></msg>")
-            .await;
-        peer.send(&object(area)).await;
-        peer.expect("%xt%zm%moveToCell%42%Enter%Spawn%").await;
-        peer.expect("%xt%zm%retrieveUserData%42%101%").await;
-        peer.expect("%xt%zm%retrieveInventory%42%101%").await;
-        peer.send(&object(r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","iBankSlots":1,"iBagSlots":10,"intGold":500}"#)).await;
-        peer.send(&object(&format!(
-            r#""cmd":"loadInventoryBig","bankCount":0,"items":{items}"#
-        )))
-        .await;
         self.phase(Phase::Ready).await;
         assert_eq!(self.handle.phase(), Phase::Ready);
     }
@@ -486,6 +334,86 @@ impl Game {
     async fn update(&mut self, peer: &mut Peer, fields: &str) {
         self.receive(peer, &object(fields)).await;
     }
+}
+
+#[tokio::test]
+async fn unread_events_survive_a_burst_without_blocking_the_driver() {
+    let (mut game, mut peer) = Game::ready("[]").await;
+    for i in 0..1024 {
+        peer.send(&format!("%xt%server%-1%{i}%")).await;
+    }
+    drop(peer);
+    bounded(game.handle.closed()).await;
+    let mut received = 0;
+    while let Some(event) = bounded(game.events.recv()).await {
+        if let SessionEvent::Inbound(text) = event
+            && text.starts_with("%xt%server%")
+        {
+            assert_eq!(text, format!("%xt%server%-1%{received}%"));
+            received += 1;
+        }
+    }
+    assert_eq!(received, 1024);
+}
+
+#[tokio::test]
+async fn overflowing_the_event_queue_disconnects_a_stalled_session() {
+    let (mut game, mut peer) = Game::ready("[]").await;
+    peer.send(&"%xt%server%-1%burst%\0".repeat(game.events.max_capacity()))
+        .await;
+    let reason = DisconnectReason::ConnectionLost("event queue overflow".into());
+    assert_eq!(bounded(game.handle.closed()).await, reason);
+    game.phase(Phase::Closed(reason)).await;
+}
+
+#[tokio::test]
+async fn rejecting_a_drop_and_jumping_locally_leave_the_wire_idle() {
+    let (mut game, mut peer) = Game::ready("[]").await;
+    game.update(
+        &mut peer,
+        r#""cmd":"dropItem","items":{"12":{"sName":"Leaf"},"14":{"sName":"Twig"}}"#,
+    )
+    .await;
+    let h = &game.handle;
+    h.jump_local("Hall", "Left").unwrap();
+    h.reject_drop(ItemId(12)).unwrap();
+    assert_eq!(h.reject_drop(ItemId(12)), Err(ActionError::MissingItem));
+    h.with_world(|w| {
+        let me = w.me().unwrap();
+        assert_eq!((&*me.cell, &*me.pad), ("Hall", "Left"));
+        assert_eq!(w.inventory.drops.len(), 1);
+        assert_eq!(w.inventory.drops[0].id, ItemId(14));
+    });
+    h.get_monster_drops(MonMapId(9)).await.unwrap();
+    peer.expect("%xt%zm%getMonsterDrops%42%9%").await;
+    h.get_map_item(MapItemId(21)).await.unwrap();
+    peer.expect("%xt%zm%getMapItem%42%21%").await;
+}
+
+#[tokio::test]
+async fn character_actions_use_their_expected_rooms_and_arguments() {
+    let (game, mut peer) = Game::ready("[]").await;
+    let h = &game.handle;
+    h.house("Oak").await.unwrap();
+    peer.expect("%xt%zm%house%1%Oak%").await;
+    h.afk(true).await.unwrap();
+    peer.expect("%xt%zm%afk%1%true%").await;
+    h.res_player_timed(EntityId(101)).await.unwrap();
+    peer.expect("%xt%zm%resPlayerTimed%42%101%").await;
+    h.end_boost(Boost::Gold).await.unwrap();
+    peer.expect("%xt%zm%serverUseItem%-1%-%gboost%").await;
+    h.geia("potion", None, ItemId(12)).await.unwrap();
+    peer.expect("%xt%zm%geia%42%potion%%12%").await;
+    for name in ["", "A%B", "A\0B"] {
+        assert_eq!(
+            h.equip_loadout(name, false).await,
+            Err(ActionError::Encode(EncodeError::Argument))
+        );
+    }
+    h.equip_loadout("Boss Set", true).await.unwrap();
+    peer.expect("%xt%zm%equipLoadout%42%cmd%Boss Set%1%").await;
+    h.wear_loadout("Casual", false).await.unwrap();
+    peer.expect("%xt%zm%wearLoadout%42%cmd%Casual%0%").await;
 }
 
 #[tokio::test]
@@ -544,7 +472,7 @@ async fn ready_before_map_download_then_door_moves_locally_and_logout_closes_tcp
     let mut game = Game::connect().await;
     let mut peer = game.handshake("5.4").await;
     game.enter(&mut peer, "Town/Hall.swf", "[]").await;
-    let download = game.http.request(MAP).await;
+    let download = game.server.http.request(MAP).await;
     let h = game.handle.clone();
     h.with_world(|w| {
         assert!(w.inventory.loaded);
@@ -567,7 +495,7 @@ async fn ready_before_map_download_then_door_moves_locally_and_logout_closes_tcp
     assert_eq!(h.phase(), Phase::Closed(DisconnectReason::LoggedOut));
     peer.expect("%xt%zm%cmd%1%logout%").await;
     peer.eof().await;
-    game.http.no_more_requests();
+    game.server.http.no_more_requests();
 }
 
 #[tokio::test]
@@ -576,7 +504,7 @@ async fn failed_map_download_reports_queued_and_subsequent_doors() {
     let mut peer = game.handshake("5.4").await;
     game.enter(&mut peer, "Town/Hall.swf", "[]").await;
     game.receive(&mut peer, "%xt%mtcid%42%8%").await;
-    game.http.reply(MAP, 503, "").await;
+    game.server.http.reply(MAP, 503, "").await;
     game.until(|e| matches!(e, SessionEvent::World(WorldEvent::UnresolvedDoor(8))))
         .await;
     game.until(|e| matches!(e, SessionEvent::MapFailed)).await;
@@ -607,7 +535,7 @@ async fn demanded_version_reopens_only_tcp_and_reuses_the_http_ticket() {
     peer.eof().await;
     let mut next = game.handshake("5.6").await;
     game.enter(&mut next, "", "[]").await;
-    game.http.no_more_requests();
+    game.server.http.no_more_requests();
     drop(game.handle);
     next.expect("%xt%zm%cmd%1%logout%").await;
     next.eof().await;
@@ -629,7 +557,7 @@ async fn version_retry_is_bounded_to_three_reconnects() {
         bounded(game.handle.closed()).await,
         DisconnectReason::VersionRejected("5.8".into())
     );
-    game.http.no_more_requests();
+    game.server.http.no_more_requests();
 }
 
 #[tokio::test]
@@ -686,7 +614,7 @@ async fn obsolete_map_download_and_failed_scan_leave_the_current_room_usable() {
     let mut game = Game::connect().await;
     let mut peer = game.handshake("5.4").await;
     game.enter(&mut peer, "Town/Hall.swf", "[]").await;
-    let old = game.http.request(MAP).await;
+    let old = game.server.http.request(MAP).await;
     game.handle.join_map("forest-7").await.unwrap();
     peer.expect("%xt%zm%cmd%1%tfer%aster%forest-7%").await;
     game.update(
@@ -695,7 +623,8 @@ async fn obsolete_map_download_and_failed_scan_leave_the_current_room_usable() {
     )
     .await;
     peer.expect("%xt%zm%moveToCell%73%Enter%Spawn%").await;
-    game.http
+    game.server
+        .http
         .reply("GET /game/gamefiles/maps/Forest.swf", 200, "invalid")
         .await;
     game.until(|e| matches!(e, SessionEvent::MapFailed)).await;
@@ -878,7 +807,8 @@ async fn bank_failures_are_redacted_and_allow_retry() {
     for status in [503, 200] {
         let (result, ()) = tokio::join!(
             h.load_bank(),
-            game.http
+            game.server
+                .http
                 .reply(BANK, status, r#"{"private":"ticket-secret"}"#)
         );
         let error = result.unwrap_err();
@@ -888,7 +818,7 @@ async fn bank_failures_are_redacted_and_allow_retry() {
         h.with_world(|w| assert!(!w.inventory.bank_loaded));
     }
     let (result, ()) = tokio::join!(h.load_bank(), async {
-        let mut socket = game.http.request(BANK).await;
+        let mut socket = game.server.http.request(BANK).await;
         socket
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8388609\r\n\r\n")
             .await
@@ -896,7 +826,7 @@ async fn bank_failures_are_redacted_and_allow_retry() {
     });
     assert!(matches!(result, Err(ActionError::BankLoad(_))));
     let body = format!(r#"[{{"ItemID":1,"sDesc":"{}"}}]"#, "x".repeat(1024 * 1024));
-    let (result, ()) = tokio::join!(h.load_bank(), game.http.reply(BANK, 200, body));
+    let (result, ()) = tokio::join!(h.load_bank(), game.server.http.reply(BANK, 200, body));
     result.unwrap();
     h.with_world(|w| assert_eq!(w.inventory.bank[0].id, ItemId(1)));
 }
@@ -909,7 +839,7 @@ async fn closing_or_losing_the_socket_cancels_the_bank_request() {
         let h = &game.handle;
         let (result, ()) = bounded(async {
             tokio::join!(h.load_bank(), async {
-                let mut download = game.http.request(BANK).await;
+                let mut download = game.server.http.request(BANK).await;
                 if shutdown {
                     h.close();
                     peer.expect("%xt%zm%cmd%1%logout%").await;
@@ -941,7 +871,7 @@ async fn bank_actions_validate_at_send_and_reject_stale_loads() {
     game.update(&mut peer, CHARACTER).await;
     let (result, ()) = bounded(async {
         tokio::join!(h.load_bank(), async {
-            let download = game.http.request(BANK).await;
+            let download = game.server.http.request(BANK).await;
             assert_eq!(h.load_bank().await, Err(ActionError::Pending));
             h.bank_from_inv(ItemId(1)).await.unwrap();
             peer.expect("%xt%zm%bankFromInv%42%1%11%").await;
@@ -964,7 +894,7 @@ async fn bank_actions_validate_at_send_and_reject_stale_loads() {
         Err(ActionError::Encode(EncodeError::BankFull))
     );
     let items = r#"[{"ItemID":1,"CharItemID":11},{"ItemID":"bad"},{"ItemID":6,"sType":"Class"},{"ItemID":5,"CharItemID":0}]"#;
-    let (result, ()) = tokio::join!(h.load_bank(), game.http.reply(BANK, 200, items));
+    let (result, ()) = tokio::join!(h.load_bank(), game.server.http.reply(BANK, 200, items));
     result.unwrap();
     game.until(|e| matches!(e, SessionEvent::World(WorldEvent::Malformed("ItemID"))))
         .await;

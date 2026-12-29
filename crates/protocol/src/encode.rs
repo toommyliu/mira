@@ -67,6 +67,22 @@ pub fn goto(name: &str) -> Result<String, EncodeError> {
     Ok(format!("%xt%zm%cmd%1%goto%{}%\0", arg(name)?))
 }
 
+pub fn transfer_to(
+    room: AreaId,
+    user: &str,
+    map: &str,
+    cell: &str,
+    pad: &str,
+) -> Result<String, EncodeError> {
+    Ok(format!(
+        "%xt%zm%cmd%{room}%tfer%{}%{}%{}%{}%\0",
+        arg(user)?,
+        arg(map)?,
+        arg(cell)?,
+        arg(pad)?
+    ))
+}
+
 pub fn transfer(user: &str, map: &str) -> Result<String, EncodeError> {
     Ok(format!("%xt%zm%cmd%1%tfer%{}%{}%\0", arg(user)?, arg(map)?))
 }
@@ -125,8 +141,16 @@ pub fn rest_request() -> &'static str {
     "%xt%zm%restRequest%1%%\0%xt%zm%emotea%1%rest%\0"
 }
 
+pub const fn afk_text(away: bool) -> &'static str {
+    if away {
+        "%xt%zm%afk%1%true%"
+    } else {
+        "%xt%zm%afk%1%false%"
+    }
+}
+
 pub fn afk(away: bool) -> String {
-    format!("%xt%zm%afk%1%{away}%\0")
+    format!("{}\0", afk_text(away))
 }
 
 pub fn house(name: &str) -> Result<String, EncodeError> {
@@ -212,12 +236,21 @@ pub struct Listing {
     pub is_class: bool,
 }
 
-pub fn buy_item(room: AreaId, listing: Listing, qty: u32) -> Result<String, EncodeError> {
-    if qty == 0 || !qty.is_multiple_of(listing.bundle) || listing.is_class && qty > 1 {
-        return Err(EncodeError::Quantity);
+impl Listing {
+    pub fn units(self, qty: u32) -> Result<u32, EncodeError> {
+        let bundle = self.bundle.max(1);
+        let units = if qty == 1 { bundle } else { qty };
+        if units == 0 || !units.is_multiple_of(bundle) || self.is_class && units > 1 {
+            return Err(EncodeError::Quantity);
+        }
+        Ok(units)
     }
+}
+
+pub fn buy_item(room: AreaId, listing: Listing, qty: u32) -> Result<String, EncodeError> {
+    let units = listing.units(qty)?;
     Ok(format!(
-        "%xt%zm%buyItem%{room}%{}%{}%{}%{qty}%\0",
+        "%xt%zm%buyItem%{room}%{}%{}%{}%{units}%\0",
         listing.item, listing.shop, listing.shop_item
     ))
 }
@@ -337,6 +370,30 @@ pub fn unwear_item(room: AreaId, slot: &str) -> Result<String, EncodeError> {
     Ok(format!("%xt%zm%unwearItem%{room}%{}%\0", arg(slot)?))
 }
 
+fn loadout(
+    room: AreaId,
+    command: &str,
+    name: &str,
+    keep_colors: bool,
+) -> Result<String, EncodeError> {
+    if name.is_empty() {
+        return Err(EncodeError::Argument);
+    }
+    Ok(format!(
+        "%xt%zm%{command}%{room}%cmd%{}%{}%\0",
+        arg(name)?,
+        u8::from(keep_colors)
+    ))
+}
+
+pub fn equip_loadout(room: AreaId, name: &str, keep_colors: bool) -> Result<String, EncodeError> {
+    loadout(room, "equipLoadout", name, keep_colors)
+}
+
+pub fn wear_loadout(room: AreaId, name: &str, keep_colors: bool) -> Result<String, EncodeError> {
+    loadout(room, "wearLoadout", name, keep_colors)
+}
+
 pub fn geia(
     room: AreaId,
     link: &str,
@@ -376,6 +433,10 @@ pub fn try_quest_complete(
 
 pub fn get_map_item(room: AreaId, item: MapItemId) -> String {
     format!("%xt%zm%getMapItem%{room}%{item}%\0")
+}
+
+pub fn get_monster_drops(room: AreaId, monster: MonMapId) -> String {
+    format!("%xt%zm%getMonsterDrops%{room}%{monster}%\0")
 }
 
 pub fn get_drop(room: AreaId, item: ItemId) -> String {

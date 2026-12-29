@@ -256,7 +256,7 @@ function callbacks(source: string, bridge: Bridge) {
     previous = entry.name;
     flash.push(`"${match[2]}" => ${literal},`);
     // IFlashUtil supplies the path-based Flash methods as default interface implementations.
-    if (match[1] === "flash" && entry.name !== "flash.sendClientPacket") continue;
+    if (match[1] === "flash") continue;
     const args: string[] = [];
     const parameters = entry.parameters.map((param) => {
       if (param.kind === "rest") throw new Error(`Unsupported arguments for ${entry.name}`);

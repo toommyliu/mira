@@ -113,6 +113,11 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function sendClientPacket(packet:String, type:String):void {
+      Main.sendClientPacket(packet, type);
+    }
+
+    [BridgeExport]
     public static function jumpCorrectRoom(cell:String, pad:String, autoCorrect:Boolean = true, clientOnly:Boolean = false):void {
       Main.Game.world.moveToCell(cell, pad, clientOnly);
     }

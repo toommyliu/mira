@@ -31,6 +31,9 @@ pub struct LoginTicket {
     pub username: String,
     pub token: Token,
     pub member: bool,
+    pub age: Option<u32>,
+    pub canned_chat_only: bool,
+    pub email_status: Option<i32>,
     pub servers: Vec<ServerInfo>,
 }
 
@@ -50,6 +53,10 @@ pub struct ServerInfo {
     pub online: bool,
     #[serde(rename = "bUpg", default, deserialize_with = "flex::bool")]
     pub members_only: bool,
+    #[serde(rename = "iChat", default, deserialize_with = "flex::int")]
+    pub chat: i32,
+    #[serde(rename = "iLevel", default, deserialize_with = "flex::int")]
+    pub level: i32,
 }
 
 impl ServerInfo {
@@ -93,7 +100,10 @@ pub enum AuthError {
 
 impl AuthError {
     pub fn retryable(&self) -> bool {
-        matches!(self, Self::Transport(_) | Self::HttpStatus(_))
+        matches!(
+            self,
+            Self::Transport(_) | Self::HttpStatus(_) | Self::Invalid(_)
+        )
     }
 }
 
@@ -154,20 +164,28 @@ pub async fn login(
         .post(url)
         .form(&[("user", username), ("pass", password), ("option", "1")]);
     let reply = match json(request).await {
-        Err(AuthError::HttpStatus(status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN))) => {
+        Err(AuthError::HttpStatus(status @ StatusCode::UNAUTHORIZED)) => {
             return Err(AuthError::Rejected(status.to_string()));
         }
         result => result?,
     };
-    let grant = &reply["login"];
-    let token = grant["sToken"].as_str().unwrap_or_default();
-    if !matches!(flex::bool(&grant["bSuccess"]), Ok(true)) || token.trim().is_empty() {
+    let grant = reply
+        .get("login")
+        .filter(|v| v.is_object())
+        .unwrap_or(&reply);
+    let success =
+        flex::bool(&grant["bSuccess"]).map_err(|_| AuthError::Invalid("invalid login status"))?;
+    if !success {
         let message = grant["sMsg"]
             .as_str()
             .or_else(|| reply["sMsg"].as_str())
-            .unwrap_or("Login did not return a token");
+            .unwrap_or("Login refused");
         return Err(AuthError::Rejected(message.into()));
     }
+    let token = grant["sToken"]
+        .as_str()
+        .filter(|token| !token.trim().is_empty())
+        .ok_or(AuthError::Invalid("missing login token"))?;
     let member = match flex::int::<_, i64>(&grant["iUpgDays"]) {
         Ok(days) => days >= 0,
         Err(_) => flex::int::<_, i64>(&grant["iUpg"]).unwrap_or_default() > 0,
@@ -180,6 +198,9 @@ pub async fn login(
             .into(),
         token: Token(token.into()),
         member,
+        age: flex::int(&grant["iAge"]).ok(),
+        canned_chat_only: flex::bool(&grant["bCCOnly"]).unwrap_or_default(),
+        email_status: flex::int(&grant["iEmailStatus"]).ok(),
         servers: reply["servers"]
             .as_array()
             .map_or_else(Vec::new, |rows| servers(rows)),

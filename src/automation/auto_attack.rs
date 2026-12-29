@@ -5,7 +5,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use crate::bridge::{Event, Loader, Subscription};
+use crate::bridge::{self, Event, Loader, Subscription};
 use crate::domain::{
     combat::{self, TICK},
     counter_attack::CounterAttacks,
@@ -55,6 +55,11 @@ pub(crate) async fn run(
                     next = Instant::now() + TICK;
                 }
             }
+        }
+        if !settings.borrow().enabled
+            && let Err(error) = bridge::combat::cancel_auto_attack(&loader)
+        {
+            tracing::debug!(%error, "couldn't stop auto-attack");
         }
         fighter.pause();
         paused = Some((profile, fighter));
@@ -108,6 +113,7 @@ mod tests {
             let mut fight = state.borrow_mut();
             Ok(match callback {
                 "player.getReadiness" => readiness(fight.in_game, fight.in_game, fight.in_game),
+                "combat.cancelAutoAttack" => Value::Null,
                 "combat.hasTarget" => Value::Bool(fight.target.is_some()),
                 "player.hasAura" => {
                     assert_eq!(args, [Value::String("Sun's Heat".into())]);
@@ -453,6 +459,7 @@ mod tests {
         ticks(0).await;
         started.settings.send_replace(on(false));
         ticks(1).await;
+        assert_eq!(started.loader.count("combat.cancelAutoAttack"), 1);
         started.settings.send_replace(on(true));
         ticks(0).await;
         assert_eq!(started.fight.borrow().cast, [1, 2]);

@@ -3557,6 +3557,7 @@ dependencies = [
  "libc",
  "lru",
  "mira-platform",
+ "mira-protocol",
  "mira-ui",
  "notify",
  "objc2 0.6.5",

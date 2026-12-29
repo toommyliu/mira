@@ -15,7 +15,7 @@ use crate::{
     },
 };
 
-const BACK: &str = "%xt%zm%afk%1%false%";
+const BACK: &str = mira_protocol::encode::afk_text(false);
 const DELAY: Duration = Duration::from_millis(1000);
 const JITTER: Duration = Duration::from_millis(500);
 
@@ -104,8 +104,8 @@ mod tests {
             Ok(match (callback, args) {
                 ("auth.isLoggedIn", _) => Value::Bool(true),
                 ("player.isAfk", _) => Value::Bool(*state.borrow()),
-                ("flash.getGameObjectS", _) => Value::String(r#""Player1""#.into()),
-                ("flash.callGameFunction", [_, Value::String(packet)]) => {
+                ("auth.getUsername", _) => Value::String("Player1".into()),
+                ("packets.sendToServer", [Value::String(packet)]) => {
                     log.borrow_mut().push(packet.clone());
                     Value::Null
                 }
@@ -158,7 +158,7 @@ mod tests {
         after(980).await;
         assert!(running.sent.borrow().is_empty());
         after(520).await;
-        assert_eq!(*running.sent.borrow(), [BACK]);
+        assert_eq!(*running.sent.borrow(), ["%xt%zm%afk%1%false%"]);
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
@@ -197,7 +197,7 @@ mod tests {
             .settings
             .update_game_settings(|s| s.auto_zone = true);
         after(520).await;
-        assert_eq!(*running.sent.borrow(), [BACK]);
+        assert_eq!(*running.sent.borrow(), ["%xt%zm%afk%1%false%"]);
         assert_eq!(running.loader.count("player.isAfk"), 2);
     }
 }

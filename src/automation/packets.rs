@@ -114,7 +114,7 @@ pub(crate) async fn capture(
     outbox: PacketOutbox,
 ) {
     let send_server_lines = |on| {
-        if let Err(error) = bridge::flash::set_server_packet_lines(&loader, on) {
+        if let Err(error) = bridge::packets::set_server_lines(&loader, on) {
             tracing::debug!(%error, on, "couldn't switch the loader's server packet lines");
         }
     };
@@ -206,7 +206,7 @@ mod tests {
 
     fn quiet_loader() -> FakeLoader {
         FakeLoader::new(|callback, _| {
-            assert_eq!(callback, "flash.setServerPacketLines");
+            assert_eq!(callback, "packets.setServerLines");
             Ok(Value::Undefined)
         })
     }
@@ -217,7 +217,7 @@ mod tests {
         let server_lines = Rc::new(RefCell::new(Vec::new()));
         let toggled = Rc::clone(&server_lines);
         let loader = FakeLoader::new(move |callback, args| {
-            assert_eq!(callback, "flash.setServerPacketLines");
+            assert_eq!(callback, "packets.setServerLines");
             toggled.borrow_mut().push(args[0].clone());
             Ok(Value::Undefined)
         });

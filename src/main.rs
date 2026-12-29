@@ -9,6 +9,7 @@ mod bridge;
 mod data_file;
 mod domain;
 mod fleet;
+mod headless;
 mod ids;
 mod native_alert;
 mod net;

@@ -1297,7 +1297,7 @@ mod tests {
         let current = place.clone();
         let loader = Rc::new(FakeLoader::new(move |callback, _| {
             Ok(match callback {
-                "flash.getGameObjectS" => Value::String(json!("player1").to_string()),
+                "auth.getUsername" => Value::from("player1"),
                 "world.getLocation" => value(current.borrow().clone()),
                 other => panic!("unexpected call {other}"),
             })

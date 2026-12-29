@@ -3,7 +3,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer};
 
-use super::{Checked, Events, World, WorldEvent};
+use super::{Checked, Events, Monster, World, WorldEvent};
 use crate::{EntityId, MonMapId, flex};
 
 pub use crate::encode::Target;
@@ -324,7 +324,12 @@ fn entity(raw: Option<&str>) -> Option<Target> {
 }
 
 impl World {
-    pub(super) fn monster_patch(&mut self, id: MonMapId, patch: Vitals, out: &mut Events) {
+    pub(super) fn monster_patch(
+        &mut self,
+        id: MonMapId,
+        patch: Vitals,
+        out: &mut Events,
+    ) -> &mut Monster {
         let mon = self.room.monsters.entry(id).or_default();
         let alive = !mon.vitals.dead() && (mon.vitals.hp.is_some() || mon.vitals.state.is_some());
         mon.vitals.merge(patch);
@@ -341,13 +346,20 @@ impl World {
                 out.push(WorldEvent::MonsterKilled(id));
             }
         }
+        mon
     }
 
     pub(super) fn combat(&mut self, raw: &str, now_ms: i64, out: &mut Events) -> Checked {
         let [m, p, a, sara, sarsa, anims] = fields(raw, ["m", "p", "a", "sara", "sarsa", "anims"])?;
         each(m, "m", out, |key, row, out| {
             let id = MonMapId(key.parse().map_err(|_| "MonMapID")?);
-            self.monster_patch(id, decode(row, "m")?, out);
+            let team = self.room.pvp_team;
+            let mon = self.monster_patch(id, decode(row, "m")?, out);
+            if let Some(team) = team
+                && let [Some(react)] = fields(row, ["react"])?
+            {
+                mon.update_reaction(team, &decode(react, "react")?);
+            }
             Ok(())
         });
         each(p, "p", out, |name, row, _| {

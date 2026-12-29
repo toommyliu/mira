@@ -212,8 +212,8 @@ fn loader_callbacks() {
             game.call("flash.callGameFunction", json!(["showDialog", shown]));
             assert_eq!(*mounted.borrow(), shown);
             assert_eq!(
-                game.call("flash.getConnMcText", json!([])),
-                if shown { "Loading" } else { "null" }
+                game.call("auth.getConnectionDialog", json!([])),
+                if shown { json!("Loading") } else { Json::Null }
             );
         }
     });
@@ -292,6 +292,25 @@ fn with_game(root: &Path, check: impl FnOnce(&Callbacks, &mut dyn FnMut(u32))) {
 
 fn verify_callbacks(game: &Callbacks, advance: &mut dyn FnMut(u32)) {
     game.check_packets();
+    assert_eq!(game.call("auth.getUsername", json!([])), "Hero");
+    assert_eq!(game.call("auth.getPassword", json!([])), " secret ");
+    assert_eq!(game.call("auth.getCurrentServer", json!([])), "Twilly");
+    assert_eq!(game.call("auth.isServerSelectionShown", json!([])), true);
+    assert_eq!(game.call("auth.getKickSeconds", json!([])), 23.0);
+    assert_eq!(game.call("house.isOwn", json!([])), true);
+    assert_eq!(
+        game.call("items.getEnhancementPatterns", json!([])),
+        json!({"9":"Lucky"})
+    );
+    let saved = json!({"strCell":"Enter","strPad":"Spawn"});
+    game.set("world.returnInfo", saved.clone());
+    assert_eq!(game.call("world.takeReturnInfo", json!([])), saved);
+    assert_eq!(game.get("world.returnInfo"), Json::Null);
+    game.call("world.restoreReturnInfo", json!([saved]));
+    assert_eq!(game.get("world.returnInfo"), saved);
+    assert_eq!(game.call("world.hasPad", json!(["Forge"])), false);
+    game.set("world.map.Forge", json!({"x":42}));
+    assert_eq!(game.call("world.hasPad", json!(["Forge"])), true);
     game.check_player();
     game.check_inventory();
     game.check_quest_status();
@@ -455,12 +474,14 @@ impl Callbacks<'_> {
     }
 
     fn check_packets(&self) {
-        self.call("flash.sendClientPacket", json!(["%xt%move%3%", "str"]));
+        self.call("packets.sendToServer", json!(["%xt%zm%afk%1%false%"]));
+        assert_eq!(self.history(), json!([["send", "%xt%zm%afk%1%false%"]]));
+        self.call("packets.sendToClient", json!(["%xt%move%3%", "str"]));
         self.call(
-            "flash.sendClientPacket",
+            "packets.sendToClient",
             json!([r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"move"}}}"#, "json"]),
         );
-        self.call("flash.sendClientPacket", json!([r#"<msg t="xt"/>"#, "xml"]));
+        self.call("packets.sendToClient", json!([r#"<msg t="xt"/>"#, "xml"]));
         assert_eq!(
             self.history(),
             json!([
@@ -931,6 +952,7 @@ impl Callbacks<'_> {
                 json!(["r3", "Right", false, true]),
                 true,
             ),
+            ("player.jumpLocal", json!(["r3", "Right"]), true),
             ("player.jump", json!(["r3", "Right"]), false),
         ] {
             self.call("flash.callGameFunction0", json!(["enterMap"]));

@@ -16,6 +16,8 @@ package {
     // Only the monster copy menu has all its classes in this client.
     private static const LINKED:Array = [ExtHandler, cProto, MonsterMC, DFrame2MC, FavStore];
 
+    public static var loginInfo:Object = {strUsername: "Hero", strPassword: " secret "};
+    public var objServerInfo:Object = {sName: "Twilly"};
     public static var objLogin:Object = {iAge: 20, iUpgDays: 1, iEmailStatus: 3};
     public var params:Object = {};
     public var versionAtAttach:String;
@@ -39,11 +41,12 @@ package {
         mcConnDetail.txtDetail = {text: "Loading"};
         versionAtAttach = params.vars ? params.vars.sVersion : null;
       });
+      sfc.sendString = record("send");
       sfc.record = record("packet");
       sfc.isConnected = true;
       sfc.myUserName = "Hero";
       sfc.myUserId = 3;
-      mcLogin = {warning: {visible: false}, sl: {iList: new MovieClip()}};
+      mcLogin = {warning: {visible: false, n: 23}, sl: {iList: new MovieClip()}};
       var row:* = new MovieClip();
       row.obj = server;
       row.tName = {ti: {text: server.sName}};
@@ -103,6 +106,8 @@ package {
         turnin: [{ItemID: 2, sName: "Ore", iQty: 2}], TokID: 2, TokQty: 1, TokName: "Ore"
       };
       world = {
+        isMyHouse: function():Boolean { return true; },
+        enhp: [{ID: 9, sName: "Lucky"}],
         WALKSPEED: 13, myAvatar: me, avatars: {3: me, 4: guest}, uoTree: users,
         monTree: {9: rat.dataLeaf}, monsters: [rat], strFrame: "Enter", strMapName: "town",
         auraDescs: {Ward: "Shield"}, auraCatOf: function(aura:Object):String { return aura.cat; },

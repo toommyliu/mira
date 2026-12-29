@@ -17,7 +17,7 @@ pub(crate) use inventory::BankSnapshot;
 pub use inventory::{Enhancement, Faction, InvCat, Inventory, Item};
 pub use quest::{Quest, QuestProgress, Reward, Rewards};
 pub use room::{Monster, MonsterDef, Player, Room};
-pub use shop::{Listing, Shop};
+pub use shop::{Listing, Material, Shop};
 pub use skills::{Boosts, Skill, Skills};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -41,6 +41,8 @@ pub enum WorldEvent {
     UnresolvedDoor(i64),
     PlayerLeft(EntityId),
     MonsterKilled(MonMapId),
+    MonsterRespawned(MonMapId),
+    BoostChanged(crate::encode::Boost),
     Action(ActionResult),
     SkillResult {
         caster: Target,
@@ -88,6 +90,7 @@ pub struct World {
     pub server_time: String,
     pub room: Room,
     pub target: Option<Target>,
+    pub(crate) next_action: crate::encode::ActionId,
     pub skills: Skills,
     pub boosts: Boosts,
     pub gold: u64,
@@ -95,6 +98,9 @@ pub struct World {
     pub exp: u64,
     pub exp_to_level: u64,
     pub member_days: i64,
+    pub access_level: i32,
+    pub activation: i32,
+    pub loadouts: BTreeMap<String, serde_json::Map<String, Value>>,
     pub inventory: Inventory,
     pub quests: BTreeMap<QuestId, Quest>,
     pub accepted_quests: BTreeSet<QuestId>,
@@ -120,7 +126,7 @@ impl World {
 
     pub fn record_outgoing(&mut self, cmd: &str, args: &[&str], now_ms: i64) {
         match (cmd, args) {
-            ("moveToCell", [cell, pad, ..]) => self.move_to(cell, pad),
+            ("moveToCell", [cell, pad, ..]) => self.jump_local(cell, pad),
             ("mv", [x, y, ..]) => {
                 if let (Ok(x), Ok(y), Some(me)) = (x.parse(), y.parse(), self.me_mut()) {
                     (me.x, me.y) = (x, y);
@@ -134,6 +140,18 @@ impl World {
                         && !matches!(target, Target::Player(uid) if Some(uid) == self.uid)
                     {
                         self.target = Some(target);
+                    }
+                }
+            }
+            ("geia", [_, _, id, ..]) => {
+                if let Ok(id) = id.parse() {
+                    self.skills.equip_consumable(ItemId(id), now_ms);
+                    for item in &mut self.inventory.items {
+                        if item.kind.eq_ignore_ascii_case("Item")
+                            && !item.link.eq_ignore_ascii_case("none")
+                        {
+                            item.equipped = item.id == ItemId(id);
+                        }
                     }
                 }
             }
@@ -181,6 +199,29 @@ impl World {
         }
     }
 
+    fn load_preferences(&mut self, mut prefs: Value) -> Checked {
+        if prefs.flag("success")? != Some(true) {
+            return Ok(());
+        }
+        let result = prefs
+            .get_mut("result")
+            .and_then(Value::as_object_mut)
+            .ok_or("result")?;
+        let rows = match result.remove("loadouts") {
+            Some(Value::Object(rows)) => rows,
+            Some(Value::Null) | None => Default::default(),
+            _ => return Err("loadouts"),
+        };
+        self.loadouts = rows
+            .into_iter()
+            .filter_map(|(name, row)| match row {
+                Value::Object(fields) if !name.is_empty() => Some((name, fields)),
+                _ => None,
+            })
+            .collect();
+        Ok(())
+    }
+
     fn json(&mut self, cmd: &str, raw: &str, now_ms: i64, out: &mut Events) -> Checked {
         let data = || serde_json::from_str::<Value>(raw).map_err(|_| "object");
         match cmd {
@@ -195,15 +236,15 @@ impl World {
                 }
                 Ok(())
             }
-            "moveToArea" | "uotls" | "mtls" | "initUserData" | "initUserDatas" | "updateClass" => {
-                self.room_update(cmd, &data()?, now_ms, out)
-            }
+            "loadPrefs" => self.load_preferences(data()?),
+            "moveToArea" | "ga" | "gr" | "uotls" | "mtls" | "initUserData" | "initUserDatas"
+            | "updateClass" => self.room_update(cmd, &data()?, now_ms, out),
             "sAct" | "stu" | "seia" => self.skills.update(cmd, &data()?, now_ms, out),
             "xpboost" | "gboost" | "repboost" | "cpboost" => {
-                self.boosts.update(cmd, &data()?, now_ms)
+                self.boosts.update(cmd, &data()?, now_ms, out)
             }
             "loadShop" | "loadHairShop" | "buyItem" | "enhanceItemShop" | "enhanceItemLocal" => {
-                self.shop_update(cmd, &data()?, out)
+                self.shop_update(cmd, &data()?, now_ms, out)
             }
             "getQuests" | "getQuests2" | "acceptQuest" | "ccqr" | "updateQuest"
             | "setAchievement" => self.quest_update(cmd, &data()?, out),

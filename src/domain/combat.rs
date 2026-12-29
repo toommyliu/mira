@@ -1171,7 +1171,7 @@ mod tests {
                     fight.transfer_lock = fight.transfer_lock.saturating_sub(1);
                     Value::Bool(!locked)
                 }
-                "flash.isNull" => Value::Bool(false),
+                "world.hasPad" => Value::Bool(true),
                 "player.goToPlayer" => {
                     (fight.map, fight.cells, fight.cell) = ("yulgar", &[], "Enter");
                     publisher.publish(&packet(
@@ -1884,7 +1884,7 @@ mod tests {
                         *state.borrow_mut() = cell.clone();
                         Value::Undefined
                     }
-                    "flash.isNull" => Value::Bool(false),
+                    "world.hasPad" => Value::Bool(true),
                     "world.isCellReady" => {
                         Value::Bool(args[0] == Value::String(state.borrow().clone()))
                     }
@@ -2116,7 +2116,7 @@ mod tests {
                 "world.getMonsters" => Value::List(Vec::new()),
                 "combat.cancelAutoAttack" | "combat.cancelTarget" | "player.jump" => Value::Null,
                 "world.isCellReady" => Value::Bool(true),
-                "flash.getGameObjectS" => Value::String(r#""Hero""#.into()),
+                "auth.getUsername" => Value::String("Hero".into()),
                 other => panic!("unexpected call {other}"),
             })
         })

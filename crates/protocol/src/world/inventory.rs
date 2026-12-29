@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::{Checked, Events, Fields, Listing, World, WorldEvent, rows};
-use crate::{CharItemId, EntityId, FactionId, ItemId, encode};
+use crate::{CharItemId, EntityId, FactionId, ItemId, encode, flex};
 
 const KEPT_AT_ZERO: ItemId = ItemId(45739);
 const COSTUME: [&str; 4] = ["Weapon", "he", "ba", "co"];
@@ -69,7 +69,10 @@ pub struct Item {
     pub house: bool,
     pub member: bool,
     pub equipped: bool,
+    pub wearable: bool,
     pub worn: bool,
+    pub purchase_hours: Option<f64>,
+    pub purchased_at_ms: Option<i64>,
     pub quest_slot: i32,
     pub quest_value: i32,
     pub enhancement: Option<Enhancement>,
@@ -106,7 +109,10 @@ impl Item {
             house: row.flag("bHouse")?.unwrap_or(false),
             member: row.flag("bUpg")?.unwrap_or(false),
             equipped: row.flag("bEquip")?.unwrap_or(false),
+            wearable: row.get("bWear").is_some(),
             worn: row.flag("bWear")?.unwrap_or(false),
+            purchase_hours: flex::opt_float(&row["iHrs"]).map_err(|_| "iHrs")?,
+            purchased_at_ms: row.num("tPurchase")?,
             quest_slot: row.num("iQSIndex")?.or(row.num("iQSindex")?).unwrap_or(-1),
             quest_value: row.num("iQSValue")?.or(row.num("iQSvalue")?).unwrap_or(0),
             enhancement: Enhancement::read(row)?,
@@ -370,6 +376,10 @@ impl Inventory {
         }
     }
 
+    pub fn reject_drop(&mut self, item: ItemId) -> bool {
+        take(&mut self.drops, item).is_some()
+    }
+
     fn offer(&mut self, item: Item) {
         if let Some(held) = self.drops.iter_mut().find(|i| i.id == item.id) {
             held.qty = held.qty.saturating_add(item.qty);
@@ -413,6 +423,10 @@ impl Inventory {
             &mut self.items
         };
         if let Some(item) = items.iter_mut().find(|i| i.id == id) {
+            if let Some(source) = source {
+                item.purchase_hours = source.purchase_hours.or(item.purchase_hours);
+                item.purchased_at_ms = source.purchased_at_ms.or(item.purchased_at_ms);
+            }
             item.qty = now.unwrap_or_else(|| item.qty.saturating_add(qty));
             item.char_item_id = char_id.or(item.char_item_id);
             item.enhancement = enhancement.or(item.enhancement);

@@ -305,16 +305,8 @@ mod tests {
         let loader = Rc::new(FakeLoader::new({
             let username = username.clone();
             move |callback, args| {
-                assert_eq!(
-                    (callback, args),
-                    (
-                        "flash.getGameObjectS",
-                        &[Value::from("loginInfo.strUsername")][..]
-                    )
-                );
-                Ok(Value::String(
-                    serde_json::to_string(*username.borrow()).unwrap(),
-                ))
+                assert_eq!((callback, args), ("auth.getUsername", &[][..]));
+                Ok(Value::from(*username.borrow()))
             }
         }));
         let events = Events::default();
