@@ -1,3 +1,5 @@
+use mira_protocol::session::ActionError;
+
 use super::{ProtocolBackend, Result, world::available};
 use crate::bridge::SettingsBackend;
 
@@ -26,10 +28,16 @@ impl SettingsBackend for ProtocolBackend<'_> {
                 .map(|(id, _)| *id)
                 .collect()
         });
-        if !ids.is_empty() {
-            self.send(async move |h| h.aggro(&ids).await)?
+        if ids.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        self.send(async move |h| {
+            match h.aggro(&ids).await {
+                // Provoke ticks more often than the session allows identical requests.
+                Err(ActionError::Superseded) => Ok(()),
+                result => result,
+            }
+        })
     }
 
     fn enemy_magnet(&self) -> Result<()> {
