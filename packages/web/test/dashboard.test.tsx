@@ -2855,6 +2855,30 @@ test("clearing a queue warns that completed queue history is cleared too", async
   expect(body).toContain("finished queue history is cleared too");
 });
 
+test("closing from an account's page says what stops", async () => {
+  const finished = { ...row().script, phase: "finished", time: { kind: "ended", at: 0 } };
+  const start = fleet({
+    accounts: [
+      account("ruby", { tabId: 1, actions: ["close", "stop"] }),
+      account("opal", { tabId: 2, script: finished, actions: ["close"] }),
+      account("bo", { tabId: null, revision: null, actions: ["close", "stop"] }),
+    ],
+  });
+  await openDashboard("/account/ruby", start);
+  const ask = async (name: string) => {
+    history.pushState(null, "", `/account/${name}`);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await settle();
+    await pressIn(".account-actions", "Close");
+    const said = find('[role="alertdialog"] .dialog-body').textContent;
+    await pressIn('[role="alertdialog"]', "Cancel");
+    return said;
+  };
+  expect(await ask("ruby")).toBe("The game closes and its script stops.");
+  expect(await ask("opal")).toBe("The game closes.");
+  expect(await ask("bo")).toBe("1 account won't open.");
+});
+
 test("closing the selected account keeps its visible log until another account or new tab opens", async () => {
   const start = fleet({
     accounts: [account("ruby", { tabId: 1 }), account("bo", { tabId: 2 })],
@@ -4857,7 +4881,7 @@ test("closing asks first and keeps the accounts Mira refused ticked", async () =
   await tickOn("ruby", "opal", "jade");
   await pressIn(".bulk-bar", "Close");
   expect(asking()?.textContent).toContain("Close ruby and opal?");
-  expect(asking()?.textContent).toContain("1 script stops.");
+  expect(asking()?.textContent).toContain("The games close and 1 script stops.");
   expect(commands).toEqual([]);
   const dialog = asking();
   await pressIn('[role="alertdialog"]', "Close accounts");

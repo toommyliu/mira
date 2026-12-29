@@ -133,7 +133,7 @@ export function PaneTop(props: { lead?: JSX.Element; children?: JSX.Element }) {
 
 export type Confirmation = Captured & {
   readonly title: string;
-  readonly body: string | null;
+  readonly body: string;
   readonly confirm: string;
 };
 
@@ -239,7 +239,7 @@ export function Question(props: {
   open: boolean;
   onOpenChange: NonNullable<AlertDialogProps["onOpenChange"]>;
   title: string;
-  body: string | null;
+  body: string;
   children: JSX.Element;
   ref?: (element: HTMLElement) => void;
 }) {
@@ -251,13 +251,9 @@ export function Question(props: {
       <AlertDialogBackdrop class="backdrop" />
       <AlertDialogContent class="dialog narrow" ref={props.ref}>
         <AlertDialogTitle class="dialog-title">{props.title}</AlertDialogTitle>
-        <Show when={props.body}>
-          {(body) => (
-            <Scroller>
-              <AlertDialogDescription class="dialog-body">{body()}</AlertDialogDescription>
-            </Scroller>
-          )}
-        </Show>
+        <Scroller>
+          <AlertDialogDescription class="dialog-body">{props.body}</AlertDialogDescription>
+        </Scroller>
         <Blocked class="dialog-body" />
         <div class="dialog-foot">
           <AlertDialogClose class="btn" data-variant="ghost">
@@ -306,7 +302,7 @@ export function ConfirmOrders(props: { confirmation: Confirmation | null; onClos
         if (!open) props.onClose();
       }}
       title={shown()?.title ?? ""}
-      body={shown()?.body ?? null}
+      body={shown()?.body ?? ""}
     >
       <Answer variant="danger" onPress={confirm}>
         {shown()?.confirm}
