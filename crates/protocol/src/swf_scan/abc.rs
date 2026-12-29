@@ -5,7 +5,7 @@ use swf::avm2::types::{
     AbcFile, ConstantPool, DefaultValue, Index, Multiname, Op, Trait, TraitKind,
 };
 
-use super::{Door, MapFile, MapItem};
+use super::{Door, MapBudget, MapFile, MapItem, SwfError, consume};
 use crate::{MapItemId, QuestId, flex};
 
 fn entry<T>(values: &[T], index: u32) -> Option<&T> {
@@ -177,7 +177,12 @@ struct Destination<'a> {
     id: Option<i64>,
 }
 
-pub(super) fn scan_map(file: &AbcFile, document: Option<&str>, map: &mut MapFile) {
+pub(super) fn scan_map(
+    file: &AbcFile,
+    document: Option<&str>,
+    map: &mut MapFile,
+    budget: &mut MapBudget,
+) -> Result<(), SwfError> {
     let pool = &file.constant_pool;
     let mut setters = HashMap::new();
     for field in traits(file, document) {
@@ -216,6 +221,7 @@ pub(super) fn scan_map(file: &AbcFile, document: Option<&str>, map: &mut MapFile
                         continue;
                     };
                     if key.eq_ignore_ascii_case("mapItem") || key.eq_ignore_ascii_case("itemdrop") {
+                        consume(&mut budget.items, 1)?;
                         buttons.push((at, receiver, MapItemId(n)));
                     } else if key.eq_ignore_ascii_case("intQuest")
                         || key.eq_ignore_ascii_case("questnum")
@@ -227,6 +233,7 @@ pub(super) fn scan_map(file: &AbcFile, document: Option<&str>, map: &mut MapFile
                     checks.push((at, QuestId(n)))
                 }
                 Usage::Call(key, n) if n > 0 && key.eq_ignore_ascii_case("getMapItem") => {
+                    consume(&mut budget.items, 1)?;
                     calls.push((at, MapItemId(n)))
                 }
                 _ => {}
@@ -245,6 +252,11 @@ pub(super) fn scan_map(file: &AbcFile, document: Option<&str>, map: &mut MapFile
                         .id
                         .or_else(|| instance.strip_prefix("ia")?.parse().ok())
                 {
+                    consume(&mut budget.doors, 1)?;
+                    consume(
+                        &mut budget.string_bytes,
+                        instance.len() + cell.len() + pad.len(),
+                    )?;
                     map.doors.push(Door {
                         frame: source.frame,
                         id,
@@ -264,11 +276,13 @@ pub(super) fn scan_map(file: &AbcFile, document: Option<&str>, map: &mut MapFile
             map.items.push(MapItem { id, quest });
         }
         for (at, id) in calls {
-            let index = checks
+            let quest = checks
                 .partition_point(|(pos, _)| *pos < at)
-                .saturating_sub(1);
-            let quest = checks.get(index).map(|(_, quest)| *quest);
+                .checked_sub(1)
+                .and_then(|index| checks.get(index))
+                .map(|(_, quest)| *quest);
             map.items.push(MapItem { id, quest });
         }
     }
+    Ok(())
 }

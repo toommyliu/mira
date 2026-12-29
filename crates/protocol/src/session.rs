@@ -19,6 +19,7 @@ use crate::{
 };
 
 const QUEUE_LIMIT: usize = 64;
+const USER_DATA_BATCH_SIZE: usize = 50;
 const SLOW_GAP: Duration = Duration::from_millis(350);
 const SLOW_HOLD: Duration = Duration::from_secs(30);
 const AGGRO_REPEAT: Duration = Duration::from_secs(2);
@@ -1002,6 +1003,23 @@ impl Driver {
                     if !world.inventory.loaded {
                         startup.packets.push(encode::retrieve_user_data(room, uid));
                         startup.packets.push(encode::retrieve_inventory(room, uid));
+                    }
+                    let mut missing: Vec<_> = world
+                        .room
+                        .players
+                        .values()
+                        .filter(|player| player.class.is_empty())
+                        .filter_map(|player| player.uid)
+                        .filter(|&other| other != uid)
+                        .collect();
+                    drop(world);
+                    missing.sort_unstable();
+                    missing.dedup();
+                    for users in missing.chunks(USER_DATA_BATCH_SIZE) {
+                        startup.packets.push(
+                            encode::retrieve_user_datas(room, users)
+                                .map_err(|e| Reason::Protocol(e.to_string()))?,
+                        );
                     }
                 }
                 WorldEvent::Server(text) | WorldEvent::Warning(text) | WorldEvent::Notify(text)

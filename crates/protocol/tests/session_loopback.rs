@@ -445,6 +445,11 @@ impl Game {
     }
 
     async fn enter(&mut self, peer: &mut Peer, map: &str, items: &str) {
+        let area = format!(r#""cmd":"moveToArea","areaId":42,"strMapFileName":"{map}""#);
+        self.enter_area(peer, &area, items).await;
+    }
+
+    async fn enter_area(&mut self, peer: &mut Peer, area: &str, items: &str) {
         peer.send("%xt%loginResponse%-1%true%101%aster%Welcome!%")
             .await;
         self.phase(Phase::Loading).await;
@@ -452,10 +457,7 @@ impl Game {
         peer.expect("%xt%zm%cmd%1%ignoreList%$clearAll%").await;
         peer.send("<msg t='sys'><body action='joinOK' r='3'/></msg>")
             .await;
-        peer.send(&object(&format!(
-            r#""cmd":"moveToArea","areaId":42,"strMapFileName":"{map}""#
-        )))
-        .await;
+        peer.send(&object(area)).await;
         peer.expect("%xt%zm%moveToCell%42%Enter%Spawn%").await;
         peer.expect("%xt%zm%retrieveUserData%42%101%").await;
         peer.expect("%xt%zm%retrieveInventory%42%101%").await;
@@ -484,6 +486,57 @@ impl Game {
     async fn update(&mut self, peer: &mut Peer, fields: &str) {
         self.receive(peer, &object(fields)).await;
     }
+}
+
+#[tokio::test]
+async fn room_entry_requests_missing_player_classes_on_join_and_transfer() {
+    let mut game = Game::connect().await;
+    let mut peer = game.handshake("5.4").await;
+    game.enter_area(
+        &mut peer,
+        r#""cmd":"moveToArea","areaId":42,"uoBranch":[
+            {"strUsername":"Ash","entID":103},{"strUsername":"Birch","entID":102},
+            {"strUsername":"Cedar","entID":102},{"strUsername":"Elm"},
+            {"strUsername":"Fir","entID":104,"strClassName":"Warrior"}]"#,
+        "[]",
+    )
+    .await;
+    peer.expect("%xt%zm%retrieveUserDatas%42%102%103%").await;
+    game.update(
+        &mut peer,
+        r#""cmd":"initUserDatas","a":[{"uid":102,"data":{"strUsername":"Birch","strClassName":"Mage"}},
+            {"uid":103,"data":{"strUsername":"Ash","strClassName":"Rogue"}}]"#,
+    )
+    .await;
+    game.handle.with_world(|w| {
+        assert_eq!(w.room.players["birch"].class, "Mage");
+        assert_eq!(w.room.players["ash"].class, "Rogue");
+    });
+
+    let players = (1..=51)
+        .map(|id| format!(r#"{{"strUsername":"Player{id}","entID":{id}}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    game.update(
+        &mut peer,
+        &format!(r#""cmd":"moveToArea","areaId":43,"uoBranch":[{players}]"#),
+    )
+    .await;
+    peer.expect("%xt%zm%moveToCell%43%Enter%Spawn%").await;
+    let ids = (1..=50)
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join("%");
+    peer.expect(&format!("%xt%zm%retrieveUserDatas%43%{ids}%"))
+        .await;
+    peer.expect("%xt%zm%retrieveUserDatas%43%51%").await;
+    game.update(
+        &mut peer,
+        r#""cmd":"initUserDatas","a":[{"uid":51,"data":{"strUsername":"Player51","strClassName":"Healer"}}]"#,
+    )
+    .await;
+    game.handle
+        .with_world(|w| assert_eq!(w.room.players["player51"].class, "Healer"));
 }
 
 #[tokio::test]
@@ -780,6 +833,10 @@ async fn purchases_can_retry_after_expiry_area_change_or_slowdown() {
     game.clock.advance(1);
     buy().await.unwrap();
     peer.expect("%xt%zm%buyItem%42%12%8%37%1%").await;
+    game.update(&mut peer, r#""cmd":"buyItem","bitSuccess":0"#)
+        .await;
+    buy().await.unwrap();
+    peer.expect("%xt%zm%buyItem%42%12%8%37%1%").await;
     game.update(&mut peer, r#""cmd":"moveToArea","areaId":43"#)
         .await;
     peer.expect("%xt%zm%moveToCell%43%Enter%Spawn%").await;
@@ -796,6 +853,8 @@ async fn purchases_can_retry_after_expiry_area_change_or_slowdown() {
         r#""cmd":"buyItem","ItemID":12,"CharItemID":712,"bitSuccess":1,"iQty":1"#,
     )
     .await;
+    game.update(&mut peer, r#""cmd":"buyItem","bitSuccess":0"#)
+        .await;
     game.update(
         &mut peer,
         r#""cmd":"buyItem","ItemID":13,"CharItemID":713,"bitSuccess":1,"iQty":1"#,

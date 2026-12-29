@@ -178,6 +178,25 @@ fn root_cells_capture_named_pads_after_display_list_changes() {
 }
 
 #[test]
+fn persistent_pads_are_bounded_across_labeled_frames() {
+    let scan = |frames, name: &str| {
+        let cells: Vec<_> = (0..frames).map(|n| format!("Cell{n}")).collect();
+        let mut tags = vec![Tag::SymbolClass(vec![SymbolClassLink {
+            id: 1,
+            class_name: SwfStr::from_utf8_str("Pad_1"),
+        }])];
+        tags.extend((1..=128).map(|depth| place(2, depth, Place(1), Some(name), None)));
+        for cell in &cells {
+            tags.extend([label(cell), Tag::ShowFrame]);
+        }
+        scan_map(&movie(Compression::Zlib, &tags)).map(|map| map.pads.len())
+    };
+    assert_eq!(scan(64, "Spawn"), Ok(8192));
+    assert_eq!(scan(65, "Spawn"), Err(SwfError::TooLarge));
+    assert_eq!(scan(64, &"x".repeat(256)), Err(SwfError::TooLarge));
+}
+
+#[test]
 fn doors_use_trait_and_method_names_with_frame_local_targets() {
     let mut file = abc(&[
         "Main",
@@ -297,6 +316,8 @@ fn map_items_pair_with_same_object_properties_and_nearest_quest_checks() {
             get(7),
             int(51),
             set(4),
+            int(14),
+            collect.clone(),
             int(3),
             check.clone(),
             int(15),
@@ -327,6 +348,7 @@ fn map_items_pair_with_same_object_properties_and_nearest_quest_checks() {
         [
             (MapItemId(8), Some(QuestId(51))),
             (MapItemId(9), Some(QuestId(42))),
+            (MapItemId(14), None),
             (MapItemId(15), Some(QuestId(3))),
             (MapItemId(123), Some(QuestId(70_000))),
             (MapItemId(18), None)

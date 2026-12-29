@@ -12,9 +12,30 @@ use crate::{MapItemId, QuestId};
 
 pub const MAX_SWF_BYTES: usize = 32 * 1024 * 1024;
 
+struct MapBudget {
+    cells: usize,
+    pads: usize,
+    doors: usize,
+    items: usize,
+    string_bytes: usize,
+}
+
+const MAP_LIMITS: MapBudget = MapBudget {
+    cells: 2_048,
+    pads: 8_192,
+    doors: 4_096,
+    items: 4_096,
+    string_bytes: 2 * 1024 * 1024,
+};
+
+fn consume(remaining: &mut usize, amount: usize) -> Result<(), SwfError> {
+    *remaining = remaining.checked_sub(amount).ok_or(SwfError::TooLarge)?;
+    Ok(())
+}
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SwfError {
-    #[error("SWF exceeds {MAX_SWF_BYTES} bytes")]
+    #[error("SWF exceeds scan limits")]
     TooLarge,
     #[error("invalid SWF")]
     Invalid,
@@ -73,7 +94,7 @@ fn decompress(bytes: &[u8]) -> Result<SwfBuf, SwfError> {
 fn root_tags<'a>(
     buf: &'a SwfBuf,
     wanted: &[TagCode],
-    mut visit: impl FnMut(Tag<'a>),
+    mut visit: impl FnMut(Tag<'a>) -> Result<(), SwfError>,
 ) -> Result<(), SwfError> {
     let version = buf.header.version();
     let mut reader = Reader::new(&buf.data, version);
@@ -90,7 +111,7 @@ fn root_tags<'a>(
             let tag = Reader::new(start, version)
                 .read_tag()
                 .map_err(|_| SwfError::Invalid)?;
-            visit(tag);
+            visit(tag)?;
         }
     }
 }
@@ -113,6 +134,7 @@ pub fn extract_game_version(bytes: &[u8]) -> Result<String, SwfError> {
         {
             version = abc::version(&file).map(str::to_owned);
         }
+        Ok(())
     })?;
     version.ok_or(SwfError::NoVersion)
 }
@@ -188,6 +210,17 @@ pub fn scan_map(bytes: &[u8]) -> Result<MapFile, SwfError> {
     let buf = decompress(bytes)?;
     let encoding = SwfStr::encoding_for_version(buf.header.version());
     let mut map = MapFile::default();
+    let mut budget = MAP_LIMITS;
+    let mut add_cell = |frame, label: &SwfStr| {
+        consume(&mut budget.cells, 1)?;
+        let name = label.to_str_lossy(encoding);
+        consume(&mut budget.string_bytes, name.len())?;
+        map.cells.push(Cell {
+            frame,
+            name: name.into_owned(),
+        });
+        Ok(())
+    };
     let mut pad_symbols = HashSet::new();
     let mut document = None;
     let mut frame = 0;
@@ -200,18 +233,15 @@ pub fn scan_map(bytes: &[u8]) -> Result<MapFile, SwfError> {
             TagCode::SymbolClass,
         ],
         |tag| match tag {
-            Tag::ShowFrame => frame += 1,
-            Tag::FrameLabel(label) => map.cells.push(Cell {
-                frame,
-                name: label.label.to_string_lossy(encoding),
-            }),
-            Tag::DefineSceneAndFrameLabelData(data) => {
-                map.cells
-                    .extend(data.frame_labels.into_iter().map(|label| Cell {
-                        frame: label.frame_num,
-                        name: label.label.to_string_lossy(encoding),
-                    }));
+            Tag::ShowFrame => {
+                frame += 1;
+                Ok(())
             }
+            Tag::FrameLabel(label) => add_cell(frame, label.label),
+            Tag::DefineSceneAndFrameLabelData(data) => data
+                .frame_labels
+                .into_iter()
+                .try_for_each(|label| add_cell(label.frame_num, label.label)),
             Tag::SymbolClass(links) => {
                 for link in links {
                     let class = link.class_name.to_str_lossy(encoding);
@@ -224,8 +254,9 @@ pub fn scan_map(bytes: &[u8]) -> Result<MapFile, SwfError> {
                         pad_symbols.insert(link.id);
                     }
                 }
+                Ok(())
             }
-            _ => {}
+            _ => Ok(()),
         },
     )?;
     map.cells.sort_by_key(|c| c.frame);
@@ -267,7 +298,7 @@ pub fn scan_map(bytes: &[u8]) -> Result<MapFile, SwfError> {
                     }
                     PlaceObjectAction::Modify => {
                         let Some(placed) = stage.get_mut(&depth) else {
-                            return;
+                            return Ok(());
                         };
                         placed
                     }
@@ -276,9 +307,11 @@ pub fn scan_map(bytes: &[u8]) -> Result<MapFile, SwfError> {
                 if let Some(matrix) = placement.matrix {
                     object.matrix = matrix;
                 }
+                Ok(())
             }
             Tag::RemoveObject(remove) => {
                 stage.remove(&remove.depth);
+                Ok(())
             }
             Tag::ShowFrame => {
                 if map.cells.binary_search_by_key(&frame, |c| c.frame).is_ok() {
@@ -287,9 +320,12 @@ pub fn scan_map(bytes: &[u8]) -> Result<MapFile, SwfError> {
                             && !name.is_empty()
                             && pad_symbols.contains(&object.symbol)
                         {
+                            consume(&mut budget.pads, 1)?;
+                            let name = name.to_str_lossy(encoding);
+                            consume(&mut budget.string_bytes, name.len())?;
                             map.pads.push(Pad {
                                 frame,
-                                name: name.to_string_lossy(encoding),
+                                name: name.into_owned(),
                                 x: object.matrix.tx.to_pixels(),
                                 y: object.matrix.ty.to_pixels(),
                             });
@@ -297,11 +333,13 @@ pub fn scan_map(bytes: &[u8]) -> Result<MapFile, SwfError> {
                     }
                 }
                 frame += 1;
+                Ok(())
             }
             tag => {
                 if let Some(file) = read_abc(tag) {
-                    abc::scan_map(&file, document.as_deref(), &mut map);
+                    abc::scan_map(&file, document.as_deref(), &mut map, &mut budget)?;
                 }
+                Ok(())
             }
         },
     )?;
