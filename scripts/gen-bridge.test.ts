@@ -167,7 +167,7 @@ test("wrapped signatures keep metadata, comments out of parameters, and punctuat
   assert.deepEqual(events[0]?.parameters, [{ kind: "required", name: "name", type: "String" }]);
 });
 
-test("backend methods use resolved defaults and exclude player-specific namespaces", () => {
+test("backend methods use resolved defaults and exclude only extras", () => {
   const source = world(`
     [BridgeExport]
     public static function jump(cell:String, pad:String = "Spawn", target:Object = null):void {}
@@ -177,14 +177,17 @@ test("backend methods use resolved defaults and exclude player-specific namespac
     text: source.text.replace('"world"', JSON.stringify(name)),
   }));
   const rust = renderRust(parseBridge(sources));
-  assert.match(rust, /pub\(crate\) trait Backend: TempInventoryBackend \+ WorldBackend/);
+  assert.match(
+    rust,
+    /pub\(crate\) trait Backend:\s*FlashBackend \+ SkuaBackend \+ TempInventoryBackend \+ WorldBackend/,
+  );
   assert.match(
     rust,
     /fn jump\(\s*&self,\s*cell: String,\s*pad: String,\s*target: Option<Value>,?\s*\) -> Result<\(\), BridgeError>;/,
   );
   assert.match(rust, /WorldBackend::jump\([\s\S]*?args\.or_else\(\|\| "Spawn"\.to_owned\(\)\)\?/);
-  assert.doesNotMatch(rust, /trait (Flash|Extras|Skua)Backend/);
-  for (const name of ["flash", "extras", "skua"]) {
-    assert.ok(rust.includes(`"${name}.jump" => return Err(BridgeError::Unsupported(callback))`));
-  }
+  assert.doesNotMatch(rust, /trait ExtrasBackend/);
+  assert.ok(rust.includes('"extras.jump" => return Err(BridgeError::Unsupported(callback))'));
+  assert.match(rust, /"flash.jump" => \{\s*FlashBackend::jump/);
+  assert.match(rust, /"skua.jump" => \{\s*SkuaBackend::jump/);
 });

@@ -10,6 +10,7 @@ mod quests;
 mod runtime;
 mod settings;
 mod shops;
+mod skua;
 mod world;
 
 use std::{
