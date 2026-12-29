@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use mira_protocol::{ItemId, QuestId, ShopItemId, World};
+use mira_protocol::{ItemId, QuestId, ShopItemId, World, encode};
 use serde::Serialize;
 use serde_json::Value as Json;
 
@@ -291,10 +291,7 @@ impl<'a> Selection<'a> {
         let room = w.room.id?;
         let shop = w.shop.as_ref()?.id;
         let listing = ShopItemId(integer(self.row.get("ShopItemID")?)?);
-        Some(format!(
-            "%xt%zm%buyItem%{room}%{}%{shop}%{listing}%{qty}%",
-            self.item
-        ))
+        Some(encode::buy_item_raw(room, self.item, shop, listing, qty))
     }
 }
 
@@ -588,12 +585,12 @@ impl FlashBackend for ProtocolBackend<'_> {
                 let room = self
                     .read(|w| w.room.id)
                     .ok_or(BridgeError::NotReady(self.callback))?;
-                self.packet(format!(
-                    "%xt%zm%tryQuestComplete%{room}%{}%{}%{}%{}%wvz%",
-                    number(id)?,
-                    number(item)?,
+                self.packet(encode::try_quest_complete_raw(
+                    room,
+                    QuestId(number(id)?),
+                    ItemId(number(item)?),
                     flag(special),
-                    number(times)?
+                    number(times)?,
                 ))?;
             }
             ("world.abandonQuest", [id]) => {
