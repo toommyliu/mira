@@ -25,7 +25,7 @@ impl ProtocolBackend<'_> {
 #[cfg(test)]
 mod tests {
     use super::super::testing::Game;
-    use crate::bridge::{AuthBackend, BankBackend, flash, skua};
+    use crate::bridge::{AuthBackend, BankBackend, SkuaBackend, flash, skua};
     use mira_protocol::testing::{BANK, LOGIN};
     use serde_json::{Value, json};
 
@@ -39,8 +39,10 @@ mod tests {
                 {"ItemID":2,"sName":"Émeraude"}]"#,
         )
         .await;
-        let find = |name| {
-            let rows = skua::find_items_by_name(&game.bridge, "world.myAvatar.items", name)
+        let find = |name: &str| {
+            let rows = game
+                .backend()
+                .find_items_by_name("world.myAvatar.items".into(), name.into())
                 .unwrap()
                 .unwrap();
             serde_json::from_str::<Vec<Value>>(&rows).unwrap()
