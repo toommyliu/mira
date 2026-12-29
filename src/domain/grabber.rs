@@ -815,17 +815,10 @@ fn json(value: &impl Serialize) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }
 
-const RANKS: [i32; 10] = [
-    0, 900, 3_600, 10_000, 22_500, 44_100, 78_400, 129_600, 202_500, 302_500,
-];
-
 fn reputation(faction: &str, points: i32) -> String {
-    let reached = RANKS
-        .iter()
-        .rposition(|start| points >= *start)
-        .unwrap_or_default();
-    let rank = reached + 1;
-    match points - RANKS[reached] {
+    let rank = player::rank(points.max(0) as u32);
+    let floor = player::RANK_POINTS[rank as usize - 1] as i32;
+    match points - floor {
         0 => format!("Rank {rank} {faction}"),
         extra => format!("Rank {rank} {faction} + {} rep", grouped(extra)),
     }

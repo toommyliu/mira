@@ -4,6 +4,7 @@ use super::{
     list, object, optional,
 };
 use crate::bridge::{BridgeError, GameAction, ShopsBackend, Value};
+use crate::domain::player::MAX_RANK_POINTS;
 use mira_protocol::{
     ItemId, ShopId, ShopItemId, World,
     world::{Item, Listing, Shop},
@@ -90,7 +91,7 @@ fn class_unlocked(w: &World, l: &Listing) -> bool {
         319 | 2083 => {
             return [[16, 15654, 407], [20, 15651, 409]]
                 .iter()
-                .all(|group| group.iter().any(|&id| enough(id, 302500)));
+                .all(|group| group.iter().any(|&id| enough(id, MAX_RANK_POINTS)));
         }
         409 => [20, 15651],
         408 => [17, 15653],

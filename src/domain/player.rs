@@ -68,6 +68,15 @@ pub(crate) struct Faction {
     rep: i32,
 }
 
+pub(crate) const RANK_POINTS: [u32; 10] = [
+    0, 900, 3_600, 10_000, 22_500, 44_100, 78_400, 129_600, 202_500, 302_500,
+];
+pub(crate) const MAX_RANK_POINTS: u32 = RANK_POINTS[RANK_POINTS.len() - 1];
+
+pub(crate) fn rank(points: u32) -> i32 {
+    RANK_POINTS.partition_point(|&threshold| threshold <= points) as i32
+}
+
 pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, BridgeError> {
     Ok(match bridge::player::get_avatar_state(loader)? {
         Value::Number(state) => wire::whole(state).and_then(State::from_game),
