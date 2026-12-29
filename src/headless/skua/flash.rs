@@ -4,9 +4,7 @@ use mira_protocol::{ItemId, QuestId, ShopItemId, World, encode};
 use serde::Serialize;
 use serde_json::Value as Json;
 
-use super::super::{
-    Login, combat::SLOTS, field, inventory::bag, items::house, object, quests::held,
-};
+use super::super::{Login, combat, field, inventory::bag, items::house, object, quests::held};
 use super::{BridgeError, ProtocolBackend, Result, Value, rows};
 use crate::{
     bridge::{AuthBackend, FlashBackend, GameAction, InventoryBackend, PlayerBackend, to_json},
@@ -360,7 +358,7 @@ impl ProtocolBackend<'_> {
             },
             Root::Shop => shop(w, parts),
             Root::Skills => array(
-                SLOTS
+                combat::SLOTS
                     .into_iter()
                     .filter_map(|slot| w.skills.active.get(slot).map(|s| (slot, s))),
                 |(slot, s)| rows::skill(slot, s),
@@ -613,7 +611,7 @@ impl FlashBackend for ProtocolBackend<'_> {
                 }
             }
             ("world.testAction", [_]) => {
-                self.cast(5, None, None, false)?;
+                self.cast(combat::CONSUMABLE, None, None, false)?;
             }
             ("toggleItemEquip" | "world.toggleItemEquip", [Value::Object(row)]) => {
                 let id = row

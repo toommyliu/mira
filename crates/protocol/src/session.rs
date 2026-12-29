@@ -382,7 +382,7 @@ impl SessionHandle {
     ) -> Result<(ActionId, impl Future<Output = Outcome> + use<>), ActionError> {
         let (slot, item) = match action {
             Action::Skill(slot) => (slot, None),
-            Action::Item(id) => ("i1", Some(id)),
+            Action::Item(id) => (encode::CONSUMABLE_SLOT, Some(id)),
         };
         let slot = slot.into();
         self.queue_action(move |id| Command::Cast {
@@ -444,7 +444,7 @@ impl SessionHandle {
             .find(|i| i.id == id)
             .ok_or(ActionError::MissingItem)?;
         item.equipped = false;
-        if let Some(slot) = w.skills.active.get_mut("i1")
+        if let Some(slot) = w.skills.active.get_mut(encode::CONSUMABLE_SLOT)
             && slot.item == Some(id)
         {
             slot.item = None;

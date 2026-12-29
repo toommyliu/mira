@@ -5,6 +5,7 @@ use std::{
 };
 
 use futures::future::{AbortHandle, abortable};
+use mira_protocol::encode::AUTO_ATTACK_SLOT;
 use mira_protocol::{
     MonMapId, World,
     encode::{Boost, Target},
@@ -15,7 +16,7 @@ use tokio::time::sleep;
 
 use super::{
     Connection, ProtocolBackend, Result, Session,
-    combat::{disabling_auras, enemy},
+    combat::{AUTO_ATTACK, disabling_auras, enemy},
     world::here,
 };
 use crate::bridge::GameAction;
@@ -129,19 +130,16 @@ impl ClientState {
         if w.target != Some(target) || !enemy(w, target) {
             return Combat::Idle;
         }
-        if self.casting.get() & 1 != 0 {
+        if self.casting.get() & (1 << AUTO_ATTACK) != 0 {
             return Combat::Waiting;
         }
-        let Some(skill) = w.skills.active.get("aa") else {
+        let Some(skill) = w.skills.active.get(AUTO_ATTACK_SLOT) else {
             return Combat::Waiting;
         };
-        let mut at = now;
-        if let Some(last) = skill.last_use_ms {
-            let Some(cd) = w.skills.cooldown_ms("aa").filter(|cd| *cd > 0) else {
-                return Combat::Waiting;
-            };
-            at = last.saturating_add(cd);
+        if skill.last_use_ms.is_some() && skill.base_cooldown_ms() == 0 {
+            return Combat::Waiting;
         }
+        let mut at = w.skills.cooldown_until_ms(skill).unwrap_or(now);
         for aura in disabling_auras(me, now) {
             let Some(end) = aura.expires_ms() else {
                 return Combat::Waiting;
@@ -237,7 +235,7 @@ impl ProtocolBackend<'_> {
             }
             Combat::AttackAt(_) => {
                 client.attack.cancel();
-                if let Err(error) = self.cast(0, None, None, false) {
+                if let Err(error) = self.cast(AUTO_ATTACK, None, None, false) {
                     client.disengage();
                     return Err(error);
                 }
