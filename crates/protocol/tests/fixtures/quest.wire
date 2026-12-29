@@ -1,0 +1,24 @@
+> %xt%zm%getQuests%43%8543%
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"getQuests","quests":{"8543":{"QuestID":8543,"sName":"You /Chute, You Score","sDesc":"Time to test your kicking strength!  Get a score of 100 and earn an awesome character page badge (and Book of Lore Badge) to commemorate the day you kicked a soccer ball 100yds!","sEndText":"You did it!","iLvl":0,"iExp":0,"iGold":0,"iClass":0,"iReqCP":0,"FactionID":1,"sFaction":"None","iReqRep":0,"iRep":0,"iSlot":448,"iValue":1,"bUpg":false,"bOnce":false,"bStaff":false,"iWar":0,"bGuild":false,"turnin":[{"ItemID":68415,"iQty":1}],"metaValues":{},"oRewards":{},"oItems":{"68415":{"ItemID":68415,"sName":"100 Yards Kicked","sDesc":" ","iRng":10,"iDPS":0,"iLvl":1,"iRty":13,"iCost":0,"bTemp":true,"iStk":1,"bPTR":false,"bUpg":false,"bCoins":false,"bStaff":false,"sLink":"","iQSIndex":-1,"iQSValue":0,"sReqQuests":"","bHouse":false,"sType":"Quest Item","sIcon":"iibag","sES":"None","sElmt":"None","metaValues":{}}}}}}}}
+> %xt%zm%acceptQuest%43%8543%
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"acceptQuest","bSuccess":1,"QuestID":8543,"msg":"success"}}}
+> %xt%zm%getMapItem%43%9837%
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"addItems","items":{"68415":{"ItemID":68415,"sName":"100 Yards Kicked","sDesc":"Aha! You kicked a soccer ball EXACTLY 100 yards!","iRng":10,"iDPS":0,"iLvl":1,"iRty":13,"iCost":0,"bTemp":true,"iStk":1,"bPTR":false,"bUpg":false,"bCoins":false,"bStaff":false,"sLink":"","iQSIndex":-1,"iQSValue":0,"sReqQuests":"","bHouse":false,"sType":"Quest Item","sIcon":"iibag","sES":"None","sElmt":"None","metaValues":{},"iQty":1}}}}}
+> %xt%zm%tryQuestComplete%43%8543%-1%false%1%wvz%
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"turnIn","sItems":"68415:1"}}}
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"updateQuest","iIndex":448,"iValue":1}}}
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"ccqr","bSuccess":1,"QuestID":8543,"sName":"You /Chute, You Score","msg":"","rewardObj":{"intGold":0,"intExp":0,"iCP":0,"typ":"q","intCoins":0}}}}
+> %xt%zm%acceptQuest%43%8543%
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"acceptQuest","bSuccess":1,"QuestID":8543,"msg":"success"}}}
+> %xt%zm%getMapItem%43%9837%
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"addItems","items":{"68415":{"ItemID":68415,"sName":"100 Yards Kicked","sDesc":"Aha! You kicked a soccer ball EXACTLY 100 yards!","iRng":10,"iDPS":0,"iLvl":1,"iRty":13,"iCost":0,"bTemp":true,"iStk":1,"bPTR":false,"bUpg":false,"bCoins":false,"bStaff":false,"sLink":"","iQSIndex":-1,"iQSValue":0,"sReqQuests":"","bHouse":false,"sType":"Quest Item","sIcon":"iibag","sES":"None","sElmt":"None","metaValues":{},"iQty":1}}}}}
+> %xt%zm%tryQuestComplete%43%8543%-1%false%1%wvz%
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"turnIn","sItems":"68415:1"}}}
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"ccqr","bSuccess":1,"QuestID":8543,"sName":"You /Chute, You Score","msg":"","rewardObj":{"intGold":0,"intExp":0,"iCP":0,"typ":"q","intCoins":0}}}}
+> %xt%zm%acceptQuest%43%8543%
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"acceptQuest","bSuccess":1,"QuestID":8543,"msg":"success"}}}
+> %xt%zm%getMapItem%43%9837%
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"addItems","items":{"68415":{"ItemID":68415,"sName":"100 Yards Kicked","sDesc":"Aha! You kicked a soccer ball EXACTLY 100 yards!","iRng":10,"iDPS":0,"iLvl":1,"iRty":13,"iCost":0,"bTemp":true,"iStk":1,"bPTR":false,"bUpg":false,"bCoins":false,"bStaff":false,"sLink":"","iQSIndex":-1,"iQSValue":0,"sReqQuests":"","bHouse":false,"sType":"Quest Item","sIcon":"iibag","sES":"None","sElmt":"None","metaValues":{},"iQty":1}}}}}
+> %xt%zm%tryQuestComplete%43%8543%-1%false%1%wvz%
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"turnIn","sItems":"68415:1"}}}
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"ccqr","bSuccess":1,"QuestID":8543,"sName":"You /Chute, You Score","msg":"","rewardObj":{"intGold":0,"intExp":0,"iCP":0,"typ":"q","intCoins":0}}}}

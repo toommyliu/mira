@@ -1,0 +1,391 @@
+use std::fmt::{Display, Write};
+
+use crate::{
+    AreaId, CharItemId, EntityId, ItemId, MapItemId, MonMapId, QuestId, ShopId, ShopItemId,
+};
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EncodeError {
+    #[error("invalid login field")]
+    Login,
+    #[error("invalid XT argument")]
+    Argument,
+    #[error("missing item or target IDs")]
+    EmptyList,
+    #[error("invalid quantity")]
+    Quantity,
+    #[error("cannot bank a class or equipped item")]
+    NotBankable,
+    #[error("no free bank slots")]
+    BankFull,
+    #[error("missing character item ID")]
+    MissingCharItem,
+}
+
+pub fn version_check() -> &'static str {
+    "<msg t='sys'><body action='verChk' r='0'><ver v='157' /></body></msg>\0"
+}
+
+pub fn login(user: &str, version: &str, token: &str) -> Result<String, EncodeError> {
+    for field in [user, version, token] {
+        if field.is_empty() || field.contains("]]>") || field.contains(['~', '\0', '\r', '\n']) {
+            return Err(EncodeError::Login);
+        }
+    }
+    let version = version
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .ok_or(EncodeError::Login)?;
+    Ok(format!(
+        "<msg t='sys'><body action='login' r='0'><login z='zone_master'>\
+         <nick><![CDATA[SPIDER#0001~{user}~{version}]]></nick>\
+         <pword><![CDATA[{token}]]></pword></login></body></msg>\0"
+    ))
+}
+
+fn arg(text: &str) -> Result<&str, EncodeError> {
+    if text.contains(['%', '\0']) {
+        return Err(EncodeError::Argument);
+    }
+    Ok(text)
+}
+
+pub fn first_join() -> &'static str {
+    "%xt%zm%firstJoin%1%\0"
+}
+
+pub fn clear_ignore_list() -> &'static str {
+    "%xt%zm%cmd%1%ignoreList%$clearAll%\0"
+}
+
+pub fn logout() -> &'static str {
+    "%xt%zm%cmd%1%logout%\0"
+}
+
+pub fn goto(name: &str) -> Result<String, EncodeError> {
+    Ok(format!("%xt%zm%cmd%1%goto%{}%\0", arg(name)?))
+}
+
+pub fn transfer(user: &str, map: &str) -> Result<String, EncodeError> {
+    Ok(format!("%xt%zm%cmd%1%tfer%{}%{}%\0", arg(user)?, arg(map)?))
+}
+
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct ActionId(u8);
+
+impl ActionId {
+    pub fn value(self) -> u8 {
+        self.0
+    }
+
+    pub fn next(self) -> Self {
+        Self((self.0 + 1) % 251)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Monster(MonMapId),
+    Player(EntityId),
+}
+
+pub enum Action<'a> {
+    Skill(&'a str),
+    Item(ItemId),
+}
+
+pub fn gar(id: ActionId, action: Action<'_>, targets: &[Target]) -> Result<String, EncodeError> {
+    let slot = match action {
+        Action::Skill(s) if s.is_empty() || s == "i1" || s.contains([',', '>']) => {
+            return Err(EncodeError::Argument);
+        }
+        Action::Skill(s) => arg(s)?,
+        Action::Item(_) => "i1",
+    };
+    let mut packet = format!("%xt%zm%gar%1%{}%{slot}>", id.value());
+    for (i, target) in targets.iter().enumerate() {
+        if i > 0 {
+            write!(packet, ",{slot}>").unwrap();
+        }
+        match target {
+            Target::Monster(mon) => write!(packet, "m:{mon}"),
+            Target::Player(user) => write!(packet, "p:{user}"),
+        }
+        .unwrap();
+    }
+    if let Action::Item(item) = action {
+        write!(packet, "%{item}").unwrap();
+    }
+    packet.push_str("%wvz%\0");
+    Ok(packet)
+}
+
+pub fn rest_request() -> &'static str {
+    "%xt%zm%restRequest%1%%\0%xt%zm%emotea%1%rest%\0"
+}
+
+pub fn afk(away: bool) -> String {
+    format!("%xt%zm%afk%1%{away}%\0")
+}
+
+pub fn house(name: &str) -> Result<String, EncodeError> {
+    Ok(format!("%xt%zm%house%1%{}%\0", arg(name)?))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Boost {
+    Experience,
+    Gold,
+    Reputation,
+    ClassPoints,
+}
+
+pub fn use_item(room: AreaId, item: ItemId) -> String {
+    format!("%xt%zm%serverUseItem%{room}%+%{item}%\0")
+}
+
+pub fn end_boost(room: AreaId, boost: Boost) -> String {
+    let name = match boost {
+        Boost::Experience => "xpboost",
+        Boost::Gold => "gboost",
+        Boost::Reputation => "repboost",
+        Boost::ClassPoints => "cpboost",
+    };
+    format!("%xt%zm%serverUseItem%{room}%-%{name}%\0")
+}
+
+pub fn move_to_cell(room: AreaId, cell: &str, pad: &str) -> Result<String, EncodeError> {
+    Ok(format!(
+        "%xt%zm%moveToCell%{room}%{}%{}%\0",
+        arg(cell)?,
+        arg(pad)?
+    ))
+}
+
+pub fn walk(room: AreaId, x: i32, y: i32, speed: u32) -> String {
+    format!("%xt%zm%mv%{room}%{x}%{y}%{speed}%\0")
+}
+
+pub fn mtcid(room: AreaId, id: i64) -> String {
+    format!("%xt%zm%mtcid%{room}%{id}%\0")
+}
+
+fn list(cmd: &str, room: AreaId, ids: &[impl Display]) -> Result<String, EncodeError> {
+    if ids.is_empty() {
+        return Err(EncodeError::EmptyList);
+    }
+    let mut packet = format!("%xt%zm%{cmd}%{room}%");
+    for id in ids {
+        write!(packet, "{id}%").unwrap();
+    }
+    packet.push('\0');
+    Ok(packet)
+}
+
+pub fn retrieve_user_data(room: AreaId, user: EntityId) -> String {
+    format!("%xt%zm%retrieveUserData%{room}%{user}%\0")
+}
+
+pub fn retrieve_user_datas(room: AreaId, users: &[EntityId]) -> Result<String, EncodeError> {
+    list("retrieveUserDatas", room, users)
+}
+
+pub fn retrieve_inventory(room: AreaId, user: EntityId) -> String {
+    format!("%xt%zm%retrieveInventory%{room}%{user}%\0")
+}
+
+pub fn load_shop(room: AreaId, shop: ShopId) -> String {
+    format!("%xt%zm%loadShop%{room}%{shop}%\0")
+}
+
+pub fn load_hair_shop(room: AreaId, shop: ShopId) -> String {
+    format!("%xt%zm%loadHairShop%{room}%{shop}%\0")
+}
+
+#[derive(Clone, Copy)]
+pub struct Listing {
+    pub item: ItemId,
+    pub shop: ShopId,
+    pub shop_item: ShopItemId,
+    pub bundle: u32,
+    pub is_class: bool,
+}
+
+pub fn buy_item(room: AreaId, listing: Listing, qty: u32) -> Result<String, EncodeError> {
+    if qty == 0 || !qty.is_multiple_of(listing.bundle) || listing.is_class && qty > 1 {
+        return Err(EncodeError::Quantity);
+    }
+    Ok(format!(
+        "%xt%zm%buyItem%{room}%{}%{}%{}%{qty}%\0",
+        listing.item, listing.shop, listing.shop_item
+    ))
+}
+
+pub fn sell_item(
+    room: AreaId,
+    item: ItemId,
+    qty: u32,
+    stack: CharItemId,
+) -> Result<String, EncodeError> {
+    if qty == 0 {
+        return Err(EncodeError::Quantity);
+    }
+    Ok(format!("%xt%zm%sellItem%{room}%{item}%{qty}%{stack}%\0"))
+}
+
+pub fn remove_item(
+    room: AreaId,
+    item: ItemId,
+    stack: CharItemId,
+    qty: u32,
+) -> Result<String, EncodeError> {
+    match qty {
+        0 => Err(EncodeError::Quantity),
+        1 => Ok(format!("%xt%zm%removeItem%{room}%{item}%{stack}%\0")),
+        _ => Ok(format!("%xt%zm%removeItem%{room}%{item}%{stack}%{qty}%\0")),
+    }
+}
+
+pub fn enhance_item_shop(
+    room: AreaId,
+    items: &[ItemId],
+    enhancement: ItemId,
+    shop: ShopId,
+) -> Result<String, EncodeError> {
+    let (first, rest) = items.split_first().ok_or(EncodeError::EmptyList)?;
+    let mut packet = format!("%xt%zm%enhanceItemShop%{room}%{first}");
+    for item in rest {
+        write!(packet, ",{item}").unwrap();
+    }
+    write!(packet, "%{enhancement}%{shop}%\0").unwrap();
+    Ok(packet)
+}
+
+pub fn enhance_item_local(room: AreaId, item: ItemId, enhancement: ItemId) -> String {
+    format!("%xt%zm%enhanceItemLocal%{room}%{item}%{enhancement}%\0")
+}
+
+#[derive(Clone, Copy)]
+pub struct BankItem {
+    pub item: ItemId,
+    pub stack: CharItemId,
+    pub ac: bool,
+    pub equipped: bool,
+    pub is_class: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct BankSpace {
+    pub count: u32,
+    pub slots: u32,
+}
+
+impl BankSpace {
+    fn check_deposit(self, inv: BankItem, frees_slot: bool) -> Result<(), EncodeError> {
+        if inv.equipped || inv.is_class {
+            return Err(EncodeError::NotBankable);
+        }
+        if !inv.ac && !frees_slot && self.count >= self.slots {
+            return Err(EncodeError::BankFull);
+        }
+        Ok(())
+    }
+}
+
+pub fn bank_from_inv(room: AreaId, inv: BankItem, space: BankSpace) -> Result<String, EncodeError> {
+    space.check_deposit(inv, false)?;
+    Ok(format!(
+        "%xt%zm%bankFromInv%{room}%{}%{}%\0",
+        inv.item, inv.stack
+    ))
+}
+
+pub fn bank_to_inv(room: AreaId, item: ItemId, stack: CharItemId) -> String {
+    format!("%xt%zm%bankToInv%{room}%{item}%{stack}%\0")
+}
+
+pub fn bank_swap_inv(
+    room: AreaId,
+    inv: BankItem,
+    bank: BankItem,
+    space: BankSpace,
+) -> Result<String, EncodeError> {
+    if inv.stack.0 == 0 || bank.stack.0 == 0 {
+        return Err(EncodeError::MissingCharItem);
+    }
+    space.check_deposit(inv, !bank.ac)?;
+    Ok(format!(
+        "%xt%zm%bankSwapInv%{room}%{}%{}%{}%{}%\0",
+        inv.item, inv.stack, bank.item, bank.stack
+    ))
+}
+
+pub fn equip_item(room: AreaId, item: ItemId) -> String {
+    format!("%xt%zm%equipItem%{room}%{item}%\0")
+}
+
+pub fn unequip_item(room: AreaId, item: ItemId) -> String {
+    format!("%xt%zm%unequipItem%{room}%{item}%\0")
+}
+
+pub fn wear_item(room: AreaId, item: ItemId) -> String {
+    format!("%xt%zm%wearItem%{room}%{item}%\0")
+}
+
+pub fn unwear_item(room: AreaId, slot: &str) -> Result<String, EncodeError> {
+    Ok(format!("%xt%zm%unwearItem%{room}%{}%\0", arg(slot)?))
+}
+
+pub fn geia(
+    room: AreaId,
+    link: &str,
+    meta: Option<&str>,
+    item: ItemId,
+) -> Result<String, EncodeError> {
+    Ok(format!(
+        "%xt%zm%geia%{room}%{}%{}%{item}%\0",
+        arg(link)?,
+        arg(meta.unwrap_or_default())?
+    ))
+}
+
+pub fn accept_quest(room: AreaId, quest: QuestId) -> String {
+    format!("%xt%zm%acceptQuest%{room}%{quest}%\0")
+}
+
+pub fn get_quests(room: AreaId, quests: &[QuestId]) -> Result<String, EncodeError> {
+    list("getQuests", room, quests)
+}
+
+pub fn try_quest_complete(
+    room: AreaId,
+    quest: QuestId,
+    reward: Option<ItemId>,
+    special: bool,
+    times: u32,
+) -> Result<String, EncodeError> {
+    if times == 0 {
+        return Err(EncodeError::Quantity);
+    }
+    let reward = reward.unwrap_or(ItemId(-1));
+    Ok(format!(
+        "%xt%zm%tryQuestComplete%{room}%{quest}%{reward}%{special}%{times}%wvz%\0"
+    ))
+}
+
+pub fn get_map_item(room: AreaId, item: MapItemId) -> String {
+    format!("%xt%zm%getMapItem%{room}%{item}%\0")
+}
+
+pub fn get_drop(room: AreaId, item: ItemId) -> String {
+    format!("%xt%zm%getDrop%{room}%{item}%\0")
+}
+
+pub fn aggro_mon(room: AreaId, monsters: &[MonMapId]) -> Result<String, EncodeError> {
+    list("aggroMon", room, monsters)
+}
+
+pub fn res_player_timed(room: AreaId, user: EntityId) -> String {
+    format!("%xt%zm%resPlayerTimed%{room}%{user}%\0")
+}

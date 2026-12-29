@@ -1,0 +1,255 @@
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use super::{Checked, Events, Fields, WorldEvent, rows};
+use crate::{encode::Boost, flex};
+
+#[derive(Default)]
+pub struct Boosts {
+    ends: [Option<i64>; 4],
+}
+
+impl Boosts {
+    pub fn remaining_ms(&self, boost: Boost, now_ms: i64) -> i64 {
+        self.ends[boost as usize].map_or(0, |end| end.saturating_sub(now_ms).max(0))
+    }
+
+    fn set(&mut self, boost: Boost, seconds: u32, now_ms: i64) {
+        self.ends[boost as usize] =
+            (seconds > 0).then(|| now_ms.saturating_add(i64::from(seconds) * 1000));
+    }
+
+    pub(super) fn load(&mut self, data: &Value, now_ms: i64) -> Checked {
+        for (key, kind) in [
+            ("iBoostXP", Boost::Experience),
+            ("iBoostG", Boost::Gold),
+            ("iBoostRep", Boost::Reputation),
+            ("iBoostCP", Boost::ClassPoints),
+        ] {
+            if let Some(seconds) = data.num(key)? {
+                self.set(kind, seconds, now_ms);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn update(&mut self, cmd: &str, data: &Value, now_ms: i64) -> Checked {
+        let boost = match cmd {
+            "xpboost" => Boost::Experience,
+            "gboost" => Boost::Gold,
+            "repboost" => Boost::Reputation,
+            "cpboost" => Boost::ClassPoints,
+            _ => unreachable!(),
+        };
+        let seconds = match data.text("op") {
+            "+" => data.required("iSecsLeft")?,
+            "-" => 0,
+            _ => return Err("op"),
+        };
+        self.set(boost, seconds, now_ms);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Skill {
+    pub name: String,
+    pub kind: String,
+    pub description: String,
+    pub cooldown_ms: u32,
+    pub old_cd: Option<u32>,
+    pub mana: i32,
+    pub target: String,
+    pub max_targets: u32,
+    pub min_targets: u32,
+    pub range: u32,
+    pub unlocked: bool,
+    pub icon: String,
+    pub animation: String,
+    pub effect: String,
+    pub spell: String,
+    pub damage: f64,
+    pub cast_ms: u32,
+    pub last_use_ms: Option<i64>,
+    cast: Option<Cast>,
+}
+
+#[derive(Debug)]
+struct Cast {
+    id: i64,
+    previous: Option<i64>,
+}
+
+impl Skill {
+    fn patch(&mut self, data: &Value) -> Checked {
+        self.cooldown_ms = data.num("cd")?.unwrap_or(self.cooldown_ms);
+        self.old_cd = data.num("OldCD")?.or(self.old_cd);
+        self.mana = data.num("mp")?.unwrap_or(self.mana);
+        self.range = data.num("range")?.unwrap_or(self.range);
+        self.cast_ms = data.num("ct")?.unwrap_or(self.cast_ms);
+        self.damage = flex::opt_float(&data["damage"])
+            .map_err(|_| "damage")?
+            .unwrap_or(self.damage);
+        self.min_targets = data.num("tgtMin")?.unwrap_or(1);
+        self.max_targets = data.num("tgtMax")?.unwrap_or(1);
+        self.unlocked = data.flag("isOK")?.unwrap_or(self.unlocked);
+        for (key, field) in [
+            ("tgt", &mut self.target),
+            ("icon", &mut self.icon),
+            ("anim", &mut self.animation),
+            ("fx", &mut self.effect),
+            ("strl", &mut self.spell),
+        ] {
+            if let Some(value) = data[key].as_str() {
+                value.clone_into(field);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Skills {
+    pub active: BTreeMap<String, Skill>,
+    pub stats: BTreeMap<String, f64>,
+    pub gcd_until_ms: Option<i64>,
+}
+
+impl Skills {
+    pub fn haste(&self) -> f64 {
+        self.stats
+            .get("$tha")
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(-1.0, 0.5)
+    }
+
+    pub fn cooldown_ms(&self, slot: &str) -> Option<i64> {
+        let skill = self.active.get(slot)?;
+        let base = skill.old_cd.unwrap_or(skill.cooldown_ms);
+        Some((f64::from(base) * (1.0 - self.haste())).round() as i64)
+    }
+
+    pub fn gcd_ms(&self) -> i64 {
+        (1500.0 * (1.0 - self.haste())).round() as i64
+    }
+
+    pub fn cooling(&self, slot: &str, now_ms: i64) -> bool {
+        self.active
+            .get(slot)
+            .and_then(|s| s.last_use_ms)
+            .is_some_and(|start| now_ms < start.saturating_add(self.cooldown_ms(slot).unwrap_or(0)))
+    }
+
+    pub fn ready(&self, slot: &str, now_ms: i64) -> bool {
+        self.active.get(slot).is_some_and(|s| s.unlocked)
+            && !self.cooling(slot, now_ms)
+            && (slot == "aa" || self.gcd_until_ms.is_none_or(|end| now_ms >= end))
+    }
+
+    pub(super) fn cast(&mut self, slot: &str, id: i64, now_ms: i64) {
+        for skill in self.active.values_mut() {
+            if skill.cast.as_ref().is_some_and(|cast| cast.id == id) {
+                skill.cast = None;
+            }
+        }
+        let expired = !self.cooling(slot, now_ms);
+        if let Some(skill) = self.active.get_mut(slot) {
+            if expired && skill.last_use_ms.is_some() {
+                skill.old_cd = None;
+            }
+            skill.cast = Some(Cast {
+                id,
+                previous: skill.last_use_ms.replace(now_ms),
+            });
+            if slot != "aa" {
+                self.gcd_until_ms = Some(now_ms.saturating_add(self.gcd_ms()));
+            }
+        }
+    }
+
+    pub(super) fn settle(&mut self, id: i64, result: i32) {
+        for skill in self.active.values_mut() {
+            if let Some(cast) = skill.cast.take_if(|cast| cast.id == id) {
+                if result == 0 {
+                    skill.last_use_ms = cast.previous;
+                }
+                return;
+            }
+        }
+    }
+
+    pub(super) fn update(
+        &mut self,
+        cmd: &str,
+        data: &Value,
+        now_ms: i64,
+        out: &mut Events,
+    ) -> Checked {
+        match cmd {
+            "stu" => {
+                for (key, value) in data["sta"].as_object().ok_or("sta")? {
+                    match flex::opt_float(value) {
+                        Ok(Some(n)) => {
+                            self.stats.insert(key.clone(), n);
+                        }
+                        Ok(None) => {}
+                        Err(_) => out.push(WorldEvent::Malformed("stat")),
+                    }
+                }
+            }
+            "sAct" => {
+                let actions = &data["actions"];
+                if !actions["active"].is_array() {
+                    return Err("actions.active");
+                }
+                let mut active = BTreeMap::new();
+                if let Some(item) = self.active.remove("i1") {
+                    active.insert("i1".into(), item);
+                }
+                rows(actions, "active", out, |_, row, _| {
+                    let slot = row.text("ref");
+                    if slot.is_empty() {
+                        return Err("ref");
+                    }
+                    if slot == "i1" && active.contains_key(slot) {
+                        return Ok(());
+                    }
+                    let mut skill = Skill {
+                        name: row.text("nam").into(),
+                        kind: row.text("typ").into(),
+                        description: row.text("desc").into(),
+                        unlocked: true,
+                        ..Skill::default()
+                    };
+                    skill.patch(row)?;
+                    if let Some(prev) = self.active.remove(slot).filter(|s| s.name == skill.name) {
+                        skill.last_use_ms = prev.last_use_ms;
+                        skill.cast = prev.cast;
+                    }
+                    active.insert(slot.into(), skill);
+                    Ok(())
+                });
+                self.active = active;
+            }
+            "seia" if data.required::<i32>("iRes")? == 1 => {
+                if !data["o"].is_object() {
+                    return Err("seia.o");
+                }
+                let cooling = self.cooling("i1", now_ms);
+                if let Some(skill) = self.active.get_mut("i1") {
+                    if cooling {
+                        skill.old_cd.get_or_insert(skill.cooldown_ms);
+                    } else {
+                        skill.old_cd = None;
+                        skill.last_use_ms = None;
+                    }
+                    skill.patch(&data["o"])?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
