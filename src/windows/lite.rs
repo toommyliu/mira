@@ -178,6 +178,7 @@ mod tests {
                             username: "Walker".into(),
                             password: String::new(),
                             server: None,
+                            launch_in_lite: true,
                         },
                         Queue::default(),
                         cx,

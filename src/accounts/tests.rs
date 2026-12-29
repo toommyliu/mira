@@ -23,6 +23,7 @@ fn debug_output_hides_the_password() {
         username: "Artix".into(),
         password: "secret".into(),
         server: None,
+        launch_in_lite: false,
     };
     let debugged = format!("{account:?}");
     assert!(debugged.contains("Artix"), "{debugged}");
@@ -44,6 +45,7 @@ fn saved_accounts_come_back_after_a_restart_in_a_file_only_the_owner_can_read(
                 username: " player1 ".into(),
                 password: " pass word ".into(),
                 server: Some(" Twilly ".into()),
+                launch_in_lite: true,
             },
             cx,
         )
@@ -60,12 +62,14 @@ fn saved_accounts_come_back_after_a_restart_in_a_file_only_the_owner_can_read(
                 username: "player1".into(),
                 password: " pass word ".into(),
                 server: Some("Twilly".into()),
+                launch_in_lite: true,
             },
             Account {
                 name: "player2".into(),
                 username: "player2".into(),
                 password: "secret".into(),
                 server: None,
+                launch_in_lite: false,
             },
         ]
     );
@@ -188,6 +192,7 @@ fn accounts_and_setups_are_saved_as_version_2_and_read_back() {
         username: "main".into(),
         password: "secret".into(),
         server: None,
+        launch_in_lite: false,
     };
     let members = vec![main.id(), AccountId::of("alt2")];
     let step = setups::Step {

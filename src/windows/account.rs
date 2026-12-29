@@ -410,6 +410,7 @@ mod tests {
             username: username.into(),
             password: "hunter2".into(),
             server: None,
+            launch_in_lite: false,
         }
     }
 

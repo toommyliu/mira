@@ -20,7 +20,6 @@ use crate::{
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct AccountSettings {
-    pub(crate) launch_in_lite: bool,
     pub(crate) scripts: scripts::Settings,
     pub(crate) options: GameOptions,
 }

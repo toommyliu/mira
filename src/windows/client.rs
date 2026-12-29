@@ -918,7 +918,7 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Entity<PlayerView>> {
-        let lite = account.is_some_and(|a| account_settings::get(&a.id(), cx).launch_in_lite);
+        let lite = account.is_some_and(|a| a.launch_in_lite);
         let config = self.player_config(account, lite, cx)?;
         let view = PlayerView::new(config, &self.roster, Rc::clone(&self.extras), window, cx);
         #[cfg(test)]

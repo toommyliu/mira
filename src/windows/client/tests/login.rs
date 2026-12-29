@@ -362,12 +362,15 @@ fn an_error_opening_an_account_lasts_until_it_is_asked_for_again_or_a_tab_holds_
 #[gpui::test]
 fn only_opted_in_accounts_launch_without_frame_requests(cx: &mut gpui::TestAppContext) {
     let (client, cx, folder) = launching("lite-launch", cx);
-    let main = account("main");
-    cx.update(|_, cx| {
-        account_settings::change(&main.id(), cx, |settings| settings.launch_in_lite = true)
-    });
-    cx.run_until_parked();
     cx.update(|window, cx| {
+        let id = account("main").id();
+        let mut edit = crate::accounts::Draft::of(&account("main"));
+        edit.launch_in_lite = true;
+        crate::accounts::AccountsStore::save_account(Some(&id), edit, cx).unwrap();
+        let main = crate::accounts::AccountsStore::read(cx)
+            .account(&id)
+            .unwrap()
+            .clone();
         client.update(cx, |client, cx| {
             for (who, lite) in [
                 (Some(&main), true),
@@ -390,5 +393,6 @@ fn only_opted_in_accounts_launch_without_frame_requests(cx: &mut gpui::TestAppCo
             }
         })
     });
+    cx.run_until_parked();
     std::fs::remove_dir_all(folder).unwrap();
 }

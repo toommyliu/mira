@@ -75,6 +75,7 @@ fn account(name: &str) -> Account {
         username: name.into(),
         password: "hunter2".into(),
         server: None,
+        launch_in_lite: false,
     }
 }
 

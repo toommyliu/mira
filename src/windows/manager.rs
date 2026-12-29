@@ -48,7 +48,7 @@ use mira_ui::primitives::{Input, InputEvent, text_field};
 use crate::{
     accounts::{
         Account, AccountId, AccountsStore, Draft, Invalid, SaveError,
-        account_settings::{self, AccountSettingsStore},
+        account_settings::AccountSettingsStore,
         setups::{Setup, SetupError, SetupId, Step},
     },
     fleet::{
@@ -311,6 +311,7 @@ impl Form {
             username: text(&self.username),
             password: text(&self.password),
             server: self.server.clone(),
+            launch_in_lite: self.launch_in_lite,
         }
     }
 }
@@ -1553,8 +1554,7 @@ impl Manager {
             name,
             username,
             password,
-            launch_in_lite: account
-                .is_some_and(|account| account_settings::get(&account.id(), cx).launch_in_lite),
+            launch_in_lite: draft.launch_in_lite,
             server: draft.server,
             error: None,
             _inputs: inputs,
@@ -1620,13 +1620,6 @@ impl Manager {
         match AccountsStore::save_account(form.editing.as_ref(), draft, cx) {
             Ok(id) => {
                 form.open = false;
-                let lite = form.launch_in_lite;
-                let saved = id.clone();
-                AccountsStore::after_save(cx, move |cx| {
-                    account_settings::change(&saved, cx, move |settings| {
-                        settings.launch_in_lite = lite
-                    });
-                });
                 let username = form.username.entity_id();
                 let editing = form.editing.clone();
                 if let Some(old) = &editing {

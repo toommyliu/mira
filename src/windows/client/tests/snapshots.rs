@@ -1628,6 +1628,7 @@ fn snapshot_redacted_tabs() {
                         username: username.into(),
                         password: "canary".into(),
                         server: Some("Artix".into()),
+                        launch_in_lite: false,
                     };
                     let tab = cx.new(|cx| PlayerView::detached(window, cx));
                     tab.update(cx, |tab, cx| {

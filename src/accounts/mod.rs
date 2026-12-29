@@ -41,6 +41,8 @@ pub(crate) struct Account {
     pub(crate) password: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) server: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) launch_in_lite: bool,
 }
 
 impl AccountId {
@@ -76,6 +78,7 @@ pub(crate) struct Draft {
     pub(crate) username: String,
     pub(crate) password: String,
     pub(crate) server: Option<String>,
+    pub(crate) launch_in_lite: bool,
 }
 
 impl fmt::Debug for Account {
@@ -84,6 +87,7 @@ impl fmt::Debug for Account {
             .field("name", &self.name)
             .field("username", &self.username)
             .field("server", &self.server)
+            .field("launch_in_lite", &self.launch_in_lite)
             .finish_non_exhaustive()
     }
 }
@@ -95,6 +99,7 @@ impl Draft {
             username: account.username.clone(),
             password: account.password.clone(),
             server: account.server.clone(),
+            launch_in_lite: account.launch_in_lite,
         }
     }
 }
@@ -240,6 +245,7 @@ impl Accounts {
             username,
             password: draft.password,
             server: server_name(draft.server),
+            launch_in_lite: draft.launch_in_lite,
         };
         match editing.and_then(|editing| self.by_id.get(editing).copied()) {
             Some(index) => self.list[index] = account,

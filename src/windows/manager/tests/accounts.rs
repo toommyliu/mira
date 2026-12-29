@@ -347,6 +347,7 @@ fn lite_is_opt_in_and_follows_one_account_through_an_edit(cx: &mut gpui::TestApp
         form.launch_in_lite = true;
         set_text(&form.username, "renamed", cx);
         manager.save(cx);
+        assert!(accounts(cx, &["renamed"])[0].launch_in_lite);
     });
     cx.run_until_parked();
     manager.update(cx, |manager, cx| {
