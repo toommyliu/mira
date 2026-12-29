@@ -326,7 +326,7 @@ pub(crate) fn install_background_tasks(
         capture.await
     });
     let loading = bridge.subscribe(|event| matches!(event, Event::Progress { .. } | Event::Loaded));
-    let loading_bridge = bridge.clone();
+    let loading_bridge = bridge.downgrade();
     executor.spawn_local(async move {
         loop {
             match loading.next().await {
@@ -334,8 +334,14 @@ pub(crate) fn install_background_tasks(
                     emit(Output::Loading(percent.clamp(0, 100) as u8));
                 }
                 Ok(_) => break,
-                Err(_) if loading_bridge.loaded() => break,
-                Err(_) => {}
+                Err(_) => {
+                    let Some(bridge) = loading_bridge.upgrade() else {
+                        return;
+                    };
+                    if bridge.loaded() {
+                        break;
+                    }
+                }
             }
         }
         emit(Output::Loaded);

@@ -134,6 +134,8 @@ impl AttemptError {
     fn retryable(&self) -> bool {
         match self {
             Self::Connect(error) => error.retryable(),
+            Self::Login(LoginError::Call(BridgeError::Unsupported(_)))
+            | Self::Call(BridgeError::Unsupported(_)) => false,
             Self::Login(_) | Self::Call(_) => true,
         }
     }
@@ -280,6 +282,14 @@ pub(crate) mod tests {
     use crate::automation::sign_in::{self, ConnectionStatus};
     use crate::bridge::{Events, Value, tests::connection};
     use crate::domain::testing::{FakeLoader, readiness};
+
+    #[test]
+    fn unsupported_operations_stop_recovery_at_every_login_step() {
+        let error = BridgeError::Unsupported("auth.login");
+        assert!(!AttemptError::Call(error.clone()).retryable());
+        assert!(!AttemptError::Login(LoginError::Call(error.clone())).retryable());
+        assert!(!AttemptError::Connect(ConnectError::Call(error)).retryable());
+    }
 
     #[derive(Default)]
     pub(crate) struct Game {

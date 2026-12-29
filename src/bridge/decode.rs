@@ -55,6 +55,17 @@ impl Decode for i32 {
     }
 }
 
+impl Decode for u32 {
+    const EXPECTED: &'static str = "an unsigned int";
+
+    fn decode(value: Value) -> Result<Self, Value> {
+        match value {
+            Value::Number(number) => wire::whole(number).ok_or(value),
+            value => Err(value),
+        }
+    }
+}
+
 impl Decode for String {
     const EXPECTED: &'static str = "a string";
 
@@ -96,4 +107,44 @@ pub(super) fn decode<T: Decode>(name: &'static str, value: Value) -> Result<T, D
 
 pub(super) fn arg(args: &[Value], index: usize) -> Value {
     args.get(index).cloned().unwrap_or(Value::Undefined)
+}
+
+pub(super) struct Arguments {
+    callback: &'static str,
+    pub(super) values: std::vec::IntoIter<Value>,
+}
+
+impl Arguments {
+    pub(super) fn new(callback: &'static str, values: Vec<Value>) -> Self {
+        Self {
+            callback,
+            values: values.into_iter(),
+        }
+    }
+
+    pub(super) fn take<T: Decode>(&mut self) -> Result<T, DecodeError> {
+        let value = self.values.next().ok_or(DecodeError {
+            name: self.callback,
+            expected: T::EXPECTED,
+            value: Value::Undefined,
+        })?;
+        decode(self.callback, value)
+    }
+
+    pub(super) fn nullable<T: Decode>(&mut self) -> Result<Option<T>, DecodeError> {
+        match self.values.next() {
+            None | Some(Value::Null | Value::Undefined) => Ok(None),
+            Some(value) => decode(self.callback, value).map(Some),
+        }
+    }
+
+    pub(super) fn or_else<T: Decode>(
+        &mut self,
+        fallback: impl FnOnce() -> T,
+    ) -> Result<T, DecodeError> {
+        match self.values.next() {
+            None | Some(Value::Undefined) => Ok(fallback()),
+            Some(value) => decode(self.callback, value),
+        }
+    }
 }

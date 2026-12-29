@@ -1,46 +1,47 @@
-use super::Value;
+use super::{Value, decode::Decode};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GameAction {
-    AcceptQuest,
-    BuyItem,
-    EquipItem,
-    EquipLoadout,
-    GetMapItem,
-    LoadHairShop,
-    LoadShop,
-    Rest,
-    SellItem,
-    Tfer,
-    TryQuestComplete,
-    UnequipItem,
-    WearItem,
-    WearLoadout,
-}
-
-impl GameAction {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::AcceptQuest => "acceptQuest",
-            Self::BuyItem => "buyItem",
-            Self::EquipItem => "equipItem",
-            Self::EquipLoadout => "equipLoadout",
-            Self::GetMapItem => "getMapItem",
-            Self::LoadHairShop => "loadHairShop",
-            Self::LoadShop => "loadShop",
-            Self::Rest => "rest",
-            Self::SellItem => "sellItem",
-            Self::Tfer => "tfer",
-            Self::TryQuestComplete => "tryQuestComplete",
-            Self::UnequipItem => "unequipItem",
-            Self::WearItem => "wearItem",
-            Self::WearLoadout => "wearLoadout",
+macro_rules! actions {
+    ($($action:ident => $name:literal),* $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum GameAction {
+            $($action),*
         }
-    }
+
+        impl From<GameAction> for Value {
+            fn from(action: GameAction) -> Self {
+                match action {
+                    $(GameAction::$action => $name.into()),*
+                }
+            }
+        }
+
+        impl Decode for GameAction {
+            const EXPECTED: &'static str = "a game action";
+
+            fn decode(value: Value) -> Result<Self, Value> {
+                let Value::String(name) = &value else { return Err(value) };
+                match name.as_str() {
+                    $($name => Ok(Self::$action),)*
+                    _ => Err(value),
+                }
+            }
+        }
+    };
 }
 
-impl From<GameAction> for Value {
-    fn from(action: GameAction) -> Self {
-        Value::String(action.as_str().to_owned())
-    }
+actions! {
+    AcceptQuest => "acceptQuest",
+    BuyItem => "buyItem",
+    EquipItem => "equipItem",
+    EquipLoadout => "equipLoadout",
+    GetMapItem => "getMapItem",
+    LoadHairShop => "loadHairShop",
+    LoadShop => "loadShop",
+    Rest => "rest",
+    SellItem => "sellItem",
+    Tfer => "tfer",
+    TryQuestComplete => "tryQuestComplete",
+    UnequipItem => "unequipItem",
+    WearItem => "wearItem",
+    WearLoadout => "wearLoadout",
 }

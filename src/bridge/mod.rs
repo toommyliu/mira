@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod backend_tests;
 mod decode;
 mod game_action;
 #[expect(
@@ -63,6 +65,8 @@ pub(crate) const MAILBOX_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub(crate) enum BridgeError {
+    #[error("{0} is not supported in this mode")]
+    Unsupported(&'static str),
     #[error("the loader hasn't registered {0}")]
     Unavailable(&'static str),
     #[error("{0} ran before the loader was ready")]
@@ -93,6 +97,15 @@ pub(crate) trait Loader {
 #[derive(Clone, Default)]
 pub(crate) struct Bridge(Rc<Shared>);
 
+#[derive(Clone)]
+pub(crate) struct WeakBridge(Weak<Shared>);
+
+impl WeakBridge {
+    pub(crate) fn upgrade(&self) -> Option<Bridge> {
+        self.0.upgrade().map(Bridge)
+    }
+}
+
 type LoaderCall = Rc<dyn Fn(&'static str, Vec<Value>) -> Result<Value, BridgeError>>;
 
 #[derive(Default)]
@@ -112,6 +125,10 @@ impl Bridge {
         bridge.attach(move |callback, args| loader.call(callback, args));
         bridge.0.loaded.set(true);
         bridge
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakBridge {
+        WeakBridge(Rc::downgrade(&self.0))
     }
 
     pub(crate) fn attach(
@@ -134,7 +151,7 @@ impl Bridge {
         }
     }
 
-    fn deliver(&self, event: Event) {
+    pub(crate) fn deliver(&self, event: Event) {
         match &event {
             Event::ConnectionDialog { mounted } => {
                 self.0.dialog.send_replace(*mounted);
@@ -497,6 +514,25 @@ pub(crate) mod tests {
                 [Value::Number(10.0), Value::Number(20.0), Value::Number(speed)] if speed.is_nan()
             )
         ));
+    }
+
+    #[test]
+    fn dropping_the_bridge_releases_a_loader_that_delivers_events() {
+        let bridge = Bridge::default();
+        let weak = bridge.downgrade();
+        let retained = Rc::new(());
+        let released = Rc::downgrade(&retained);
+        bridge.attach(move |_, _| {
+            let _ = &retained;
+            weak.upgrade()
+                .ok_or(BridgeError::Stopped)?
+                .deliver(Event::Loaded);
+            Ok(Value::Undefined)
+        });
+        bridge.call("load", vec![]).unwrap();
+        assert!(bridge.loaded());
+        drop(bridge);
+        assert!(released.upgrade().is_none());
     }
 
     #[test]

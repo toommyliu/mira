@@ -122,6 +122,7 @@ impl ConnectError {
     pub(crate) fn retryable(&self) -> bool {
         match self {
             Self::Refused { refusal, .. } => matches!(refusal, Refusal::Full | Refusal::Offline),
+            Self::Call(BridgeError::Unsupported(_)) => false,
             Self::SelectionNotReady | Self::PlayerUnready | Self::WrongServer | Self::Call(_) => {
                 true
             }
