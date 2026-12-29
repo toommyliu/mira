@@ -358,3 +358,122 @@ fn an_error_opening_an_account_lasts_until_it_is_asked_for_again_or_a_tab_holds_
     assert_eq!(error(cx), None, "a tab holds the account");
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[gpui::test]
+async fn only_accounts_with_credentials_can_open_a_headless_tab(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let (client, cx, folder) = launching("client-mode", cx);
+    let saved = account("main");
+    let mut manual = saved.clone();
+    manual.password.clear();
+    cx.update(|_, cx| {
+        crate::accounts::combat_profiles::init(folder.join("combat-profiles.json"), cx);
+        account_settings::change(&saved.id(), cx, |settings| {
+            settings.client_mode = ClientMode::Headless
+        });
+    });
+    cx.run_until_parked();
+    let tab = cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            for account in [None, Some(&manual)] {
+                let tab = client
+                    .open_session(account, Attention::Front, window, cx)
+                    .unwrap();
+                assert_eq!(tab.read(cx).session.mode(), ClientMode::Headed);
+                assert!(tab.read(cx).native.is_some());
+            }
+            client
+                .open_session(Some(&saved), Attention::Front, window, cx)
+                .unwrap()
+        })
+    });
+    cx.run_until_parked();
+    tab.read_with(cx, |tab, cx| {
+        assert_eq!(tab.session.mode(), ClientMode::Headless);
+        assert!(tab.native.is_none());
+        assert!(!TabRegistry::uses_folder(&folder, cx));
+        assert!(!tab.display.waiting());
+        assert!(tab.game_size.width > Pixels::ZERO);
+    });
+    assert!(cx.update(|window, cx| tab.read(cx).focus.is_focused(window)));
+    assert!(cx.debug_bounds("show-game").is_none());
+    let (player, incoming) = crate::ruffle::Runtime::observed();
+    cx.update(|window, cx| {
+        bind_keys(cx);
+        client.update(cx, |client, cx| {
+            client.sessions[0]
+                .view
+                .update(cx, |view, _| view.session = player.into());
+            client.show(window, cx);
+        });
+    });
+    cx.simulate_keystrokes("cmd-1");
+    cx.run_until_parked();
+    let (slot, frames) = next_frame_request(&incoming);
+    assert!(tab.read_with(cx, |tab, _| tab.selected));
+    frames.try_send(crate::ruffle::Surface::new(slot)).unwrap();
+    cx.run_until_parked();
+    assert!(!tab.read_with(cx, |tab, _| tab.selected));
+    let worker = tab.update(cx, |tab, _| {
+        tab.shutdown();
+        tab.worker.clone()
+    });
+    worker.await;
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+async fn fleet_launch_opens_the_saved_headless_mode(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        fleet::commands,
+        tabs::setup::DispatchOutcome,
+        test_support::{until, write},
+    };
+
+    cx.executor().allow_parking();
+    let folder = crate::test_support::scratch("fleet-headless");
+    crate::accounts::write_accounts(&folder, &["main"]);
+    write(
+        &folder.join("characters/main/settings.json"),
+        r#"{"clientMode":"headless"}"#,
+    );
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        crate::settings::init(folder.join("settings.json"), cx);
+        script_inputs::init(folder.join("inputs"), cx);
+        init(folder.clone(), Armies::new(folder.join("armies")), cx);
+    });
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/game/", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    driver::open(Home::Shared, false, cx);
+    let id = AccountId::of("main");
+    let launch = cx.update(|cx| {
+        driver::in_window(&Home::Shared, cx, |client, _, _| {
+            client.resources.headless =
+                std::sync::Arc::new(crate::headless::Resources::for_server(base));
+        });
+        commands::launch_account(&id, Attention::Front, cx).unwrap()
+    });
+    assert_eq!(launch.await, DispatchOutcome::Reached);
+    driver::next_login(cx);
+    let tab = cx.update(|cx| driver::tab(Some(&id), cx)).unwrap();
+    until(cx, |cx| {
+        tab.read_with(cx, |tab, _| {
+            matches!(
+                tab.login_status(),
+                Ok(Some(ConnectionStatus::LoggingIn { .. }))
+            )
+        })
+    });
+    let worker = tab.update(cx, |tab, cx| {
+        assert_eq!(tab.session.mode(), ClientMode::Headless);
+        assert!(tab.native.is_none());
+        assert!(!TabRegistry::uses_folder(&folder, cx));
+        tab.shutdown();
+        tab.worker.clone()
+    });
+    worker.await;
+    std::fs::remove_dir_all(folder).unwrap();
+}

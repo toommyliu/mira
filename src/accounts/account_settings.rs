@@ -25,9 +25,19 @@ pub(crate) enum ClientMode {
     Headless,
 }
 
+impl ClientMode {
+    pub(crate) const ALL: [Self; 2] = [Self::Headed, Self::Headless];
+
+    pub(crate) fn label(self) -> &'static str {
+        const LABELS: [&str; ClientMode::ALL.len()] = ["Headed", "Headless"];
+        LABELS[self as usize]
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct AccountSettings {
+    pub(crate) client_mode: ClientMode,
     pub(crate) scripts: scripts::Settings,
     pub(crate) options: GameOptions,
 }
@@ -587,6 +597,20 @@ mod tests {
     };
 
     #[test]
+    fn existing_character_settings_open_headed() {
+        let settings: AccountSettings = from_value(json!({
+            "options": { "game": { "walkSpeed": 14 } }
+        }))
+        .unwrap();
+        assert_eq!(settings.client_mode, ClientMode::Headed);
+        assert_eq!(settings.options.game.walk_speed, 14);
+        assert_eq!(
+            ClientMode::ALL.map(|mode| json!(mode)),
+            [json!("headed"), json!("headless")]
+        );
+    }
+
+    #[test]
     fn each_account_keeps_its_own_settings_file_across_restarts() {
         let folder = scratch("characters");
         let mut store = AccountSettingsStore::open(folder.clone());
@@ -603,6 +627,7 @@ mod tests {
         );
         store
             .change(&alice, |settings| {
+                settings.client_mode = ClientMode::Headless;
                 settings.scripts.restart_after_reconnect = true;
                 settings.scripts.rooms = Rooms::Private {
                     room: PrivateRoom::parse("4242"),
@@ -621,6 +646,7 @@ mod tests {
         assert_eq!(names(&folder.join("alice")), ["settings.json"]);
         let reopened = AccountSettingsStore::open(folder.clone());
         let saved = reopened.saved.get(&AccountId::of("ALICE"));
+        assert_eq!(saved.client_mode, ClientMode::Headless);
         assert!(saved.scripts.restart_after_reconnect);
         assert_eq!(
             saved.scripts.rooms,

@@ -23,7 +23,6 @@ use crate::{
         packets::{Delivery, PacketTarget},
         roster::Roster,
     },
-    net::PlayerNetwork,
     script_inputs::Supplied,
     scripting::{self, ToPlayer},
     session::{self, Command, Launch, Output, Shutdown},
@@ -50,10 +49,7 @@ struct Running {
 impl Running {
     async fn start() -> Self {
         let server = Arc::new(Server::new().await);
-        let resources = Arc::new(Resources {
-            base_url: server.http.base.clone(),
-            ..Resources::new(Arc::new(PlayerNetwork::new(Arc::default())))
-        });
+        let resources = Arc::new(Resources::for_server(server.http.base.clone()));
         Self::with_resources(server, resources).await
     }
 

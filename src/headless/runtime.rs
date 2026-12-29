@@ -35,7 +35,6 @@ pub(super) enum Msg {
     Panic,
 }
 
-#[allow(dead_code)]
 impl Runtime {
     pub(crate) fn spawn(
         resources: Arc<Resources>,

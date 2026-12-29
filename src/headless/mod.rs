@@ -64,6 +64,14 @@ impl Resources {
             version: VersionCache::default(),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_server(base_url: Url) -> Self {
+        Self {
+            base_url,
+            ..Self::new(Arc::new(PlayerNetwork::new(Arc::default())))
+        }
+    }
 }
 
 struct Session {

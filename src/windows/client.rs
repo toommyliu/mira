@@ -52,8 +52,10 @@ use mira_ui::{
 };
 
 use crate::{
-    accounts::{Account, AccountId, account_settings},
-    ruffle::shared_objects,
+    accounts::{
+        Account, AccountId,
+        account_settings::{self, ClientMode},
+    },
     settings,
     tabs::{
         access::PendingRuns,
@@ -360,6 +362,12 @@ pub(crate) fn init(data: PathBuf, armies: Armies, cx: &mut App) {
     cx.set_global(ScriptCatalog::new(data.join("scripts")));
     if !cx.has_global::<crate::accounts::AccountsStore>() {
         crate::accounts::install_from(&data, cx);
+    }
+    if !cx.has_global::<account_settings::AccountSettingsStore>() {
+        account_settings::init(data.join("characters"), cx);
+    }
+    if !cx.has_global::<super::CombatProfileStore>() {
+        crate::accounts::combat_profiles::init(data.join("combat-profiles.json"), cx);
     }
     let tabs = TabRegistry::new(data, armies, Default::default(), cx);
     register(tabs, cx);
@@ -840,19 +848,12 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Entity<PlayerView>> {
-        let character = account
-            .filter(|_| settings::separate_aqw_settings(cx))
-            .map(|account| account_settings::folder(&account.id(), cx))
-            .transpose()?;
-        let storage =
-            TabRegistry::storage(shared_objects::seed(&self.resources.data), character, cx);
-        let view = PlayerView::new(storage, &self.resources, window, cx);
-        #[cfg(test)]
-        let view = match cx.default_global::<TabRegistry>().detached {
-            true => Ok(cx.new(|cx| PlayerView::detached(window, cx))),
-            false => view,
-        };
-        let view = view?;
+        let mode = account
+            .filter(|account| account.has_credentials())
+            .map_or(ClientMode::Headed, |account| {
+                account_settings::get(&account.id(), cx).client_mode
+            });
+        let view = PlayerView::new(mode, account.map(Account::id), &self.resources, window, cx)?;
         let player = self.games_area(window, cx);
         let bar = bar_layout(window, self.sidebar, cx.theme());
         view.update(cx, |view, _| {
@@ -1211,7 +1212,9 @@ impl Client {
         let from = self.shown();
         let can_hold = self.sessions.get(from.active).is_some_and(|tab| {
             let view = tab.view.read(cx);
-            view.picture().is_some() || view.covering_minimal
+            view.picture().is_some()
+                || view.covering_minimal
+                || view.session.mode() == ClientMode::Headless
         });
         let focusing_tile =
             from.layout == Layout::Grid && to.layout == Layout::Grid && from.sidebar == to.sidebar;

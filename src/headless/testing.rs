@@ -35,9 +35,8 @@ impl Game {
         });
         let session = Session::new(
             Arc::new(Resources {
-                base_url: server.http.base.clone(),
                 clock: clock.clone(),
-                ..Resources::new(Arc::new(PlayerNetwork::new(Arc::default())))
+                ..Resources::for_server(server.http.base.clone())
             }),
             executor,
             bridge.downgrade(),

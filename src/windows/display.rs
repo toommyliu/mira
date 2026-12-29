@@ -207,6 +207,9 @@ impl PlayerView {
     }
 
     pub(super) fn sync_minimal_state(&mut self) {
+        if self.session.headed().is_none() {
+            return;
+        }
         if self.automation.minimal_rendering() {
             self.clear_display();
             self.covering_minimal = true;
@@ -243,6 +246,9 @@ impl PlayerView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.session.headed().is_none() {
+            return true;
+        }
         let Some(slot) = input::viewport(area, window.scale_factor()) else {
             self.hide();
             return true;
