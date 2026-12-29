@@ -1140,6 +1140,7 @@ enum Loading {
 }
 
 const LOADING_SPINNER: Pixels = px(24.0);
+const SWITCHING_SPINNER: Pixels = px(14.0);
 
 fn loading(
     loading: Loading,
@@ -1307,6 +1308,66 @@ impl PlayerView {
     }
 }
 
+fn panel(title: SharedString, theme: &Theme) -> gpui::Div {
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .bg(theme.background)
+        .child(
+            div()
+                .w_full()
+                .px(theme.space(2.0))
+                .text_center()
+                .truncate()
+                .text_title(theme.typography)
+                .text_color(theme.foreground)
+                .child(title),
+        )
+}
+
+fn switching_panel(
+    title: SharedString,
+    to: ClientMode,
+    area: Size<Pixels>,
+    window: &Window,
+    theme: &Theme,
+) -> gpui::Div {
+    let typography = theme.typography;
+    let label = to.switching_label();
+    let gap = theme.space(1.5);
+    let text_size = typography.body - px(1.0);
+    let label_width = text_width(label, text_size, gpui::FontWeight::NORMAL, window, theme);
+    let labeled = SWITCHING_SPINNER + gap + label_width + theme.space(4.0) <= area.width;
+    panel(title, theme).when(
+        typography.body_line + typography.secondary_line <= area.height,
+        |panel| {
+            panel.child(
+                h_flex()
+                    .h(typography.secondary_line)
+                    .gap(gap)
+                    .child(
+                        Spinner::new("switching-spinner")
+                            .label(label)
+                            .color(theme.muted_foreground)
+                            .size(SWITCHING_SPINNER),
+                    )
+                    .when(labeled, |row| {
+                        row.child(
+                            div()
+                                .debug_selector(|| "switching-label".into())
+                                .text_caption(typography)
+                                .text_size(text_size)
+                                .text_color(theme.muted_foreground)
+                                .child(label),
+                        )
+                    }),
+            )
+        },
+    )
+}
+
 fn minimal_rendering(
     title: SharedString,
     glance: &Glance,
@@ -1332,22 +1393,7 @@ fn minimal_rendering(
                 + action.extra_width
                 <= area.width
     });
-    v_flex()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .overflow_hidden()
-        .bg(theme.background)
-        .child(
-            div()
-                .w_full()
-                .px(theme.space(2.0))
-                .text_center()
-                .truncate()
-                .text_title(typography)
-                .text_color(theme.foreground)
-                .child(title),
-        )
+    panel(title, theme)
         .when(shows_status, |panel| {
             panel.child(
                 h_flex()
@@ -1532,22 +1578,23 @@ impl Render for PlayerView {
             })
             .when(show_panel || inactive_tile, |view| {
                 let panel = show_panel.then(|| {
-                    let mut glance = self.glance(Instant::now(), cx);
-                    let action = if self.switching() {
-                        glance.standing = crate::tabs::presence::Standing::Starting;
-                        glance.problem = None;
-                        glance.detail = Some("Switching modes".into());
-                        None
-                    } else {
-                        self.panel_action(cx)
-                    };
+                    let title = redacted::tab(self, cx);
+                    if let Some(switch) = &self.switch {
+                        return switching_panel(
+                            title,
+                            switch.to,
+                            self.game_size,
+                            window,
+                            cx.theme(),
+                        );
+                    }
                     minimal_rendering(
-                        redacted::tab(self, cx),
-                        &glance,
+                        title,
+                        &self.glance(Instant::now(), cx),
                         self.game_size,
                         window,
                         cx.theme(),
-                        action,
+                        self.panel_action(cx),
                     )
                 });
                 let this = cx.weak_entity();
@@ -1886,6 +1933,25 @@ mod tests {
                     window,
                     cx.theme(),
                     Some(PanelAction::button("Show game", |_, _, _| {})),
+                )
+                .into_any_element()
+            },
+        );
+    }
+
+    #[gpui::test]
+    fn the_switching_label_shows_only_where_it_fits(cx: &mut gpui::TestAppContext) {
+        appears_only_where_it_fits(
+            cx,
+            "switching-label",
+            size(px(94.0), px(69.0)),
+            |area, window, cx| {
+                switching_panel(
+                    "Artix".into(),
+                    ClientMode::Standard,
+                    area,
+                    window,
+                    cx.theme(),
                 )
                 .into_any_element()
             },

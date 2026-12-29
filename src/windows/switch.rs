@@ -15,7 +15,7 @@ use crate::{
 };
 
 pub(super) struct Switch {
-    to: ClientMode,
+    pub(super) to: ClientMode,
     account: AccountId,
     server: Option<String>,
     pub(super) held: Box<Jobs<Run>>,
