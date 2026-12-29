@@ -168,8 +168,9 @@ struct Closing {
 
 enum CloseTarget {
     Switch {
-        view: EntityId,
+        views: Vec<EntityId>,
         to: ClientMode,
+        running: usize,
     },
     Tabs {
         views: Vec<EntityId>,
@@ -246,6 +247,52 @@ fn tool_menu(client: &WeakEntity<Client>, view: EntityId, title: &SharedString) 
         .collect()
 }
 
+fn mode_menu(client: &WeakEntity<Client>, tabs: &[EntityId], cx: &App) -> Vec<MenuItem> {
+    let Some(owner) = client.upgrade() else {
+        return Vec::new();
+    };
+    let targets: Vec<_> = owner
+        .read(cx)
+        .switch_targets(tabs, cx)
+        .map(|(tab, _)| (tab.view.entity_id(), tab.view.read(cx).session.mode()))
+        .collect();
+    let switch = |views: Vec<EntityId>, to| {
+        on_client(client, move |client, _, cx| {
+            client.request_switch(&views, to, false, cx);
+        })
+    };
+    let lite = settings::headless_tabs(cx);
+    if lite
+        && tabs.len() == 1
+        && let &[(view, current)] = targets.as_slice()
+    {
+        let choices = ClientMode::ALL
+            .map(|mode| MenuItem::radio(mode.label(), mode == current, switch(vec![view], mode)));
+        return vec![MenuItem::submenu("Tab mode", choices.into())];
+    }
+    let mut items = Vec::new();
+    for to in ClientMode::ALL {
+        if to == ClientMode::Headless && !lite {
+            continue;
+        }
+        let views: Vec<_> = targets
+            .iter()
+            .filter_map(|&(id, mode)| (mode != to).then_some(id))
+            .collect();
+        let label = match (tabs.len(), views.len()) {
+            (_, 0) => continue,
+            (1, _) => to.switch_label().to_owned(),
+            (_, 1) => format!("Switch 1 tab to {}", to.label()),
+            (_, count) => format!("Switch {count} tabs to {}", to.label()),
+        };
+        items.push(MenuItem::action(label, switch(views, to)));
+    }
+    if tabs.len() > 1 && !items.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    items
+}
+
 fn row_menu(
     client: &WeakEntity<Client>,
     view: EntityId,
@@ -262,30 +309,11 @@ fn row_menu(
     let mut items = if tabs.len() == 1 {
         let mut tools = tool_menu(client, view, title);
         tools.push(MenuItem::separator());
-        if let Some(owner) = client.upgrade()
-            && let Some((tab, _)) = owner.read(cx).switch_target(view, cx)
-        {
-            let current = tab.view.read(cx).session.mode();
-            let switch = |mode| {
-                on_client(client, move |client, _, cx| {
-                    client.request_switch(view, mode, false, cx);
-                })
-            };
-            if settings::headless_tabs(cx) {
-                let choices = ClientMode::ALL
-                    .map(|mode| MenuItem::radio(mode.label(), mode == current, switch(mode)));
-                tools.push(MenuItem::submenu("Tab mode", choices.into()));
-            } else if current == ClientMode::Headless {
-                tools.push(MenuItem::action(
-                    ClientMode::Headed.switch_label(),
-                    switch(ClientMode::Headed),
-                ));
-            }
-        }
         tools
     } else {
         Vec::new()
     };
+    items.extend(mode_menu(client, &tabs, cx));
     items.extend(carry::move_menu(client, &tabs, cx));
     let close = MenuItem::action(
         label,
@@ -1042,26 +1070,26 @@ impl Client {
         self.last_closed = Some(account);
     }
 
-    fn switch_target<'a>(
+    fn switch_targets<'a>(
         &'a self,
-        view: EntityId,
+        views: &[EntityId],
         cx: &'a App,
-    ) -> Option<(&'a GameTab<PlayerView>, &'a Account)> {
-        let tab = self
-            .sessions
-            .iter()
-            .find(|tab| tab.view.entity_id() == view)?;
-        let id = tab.account(cx)?;
-        let account = AccountsStore::read(cx).account(&id)?;
-        (account.has_credentials()
-            && !tab.view.read(cx).switching()
-            && !account_settings::move_failed(&id, cx))
-        .then_some((tab, account))
+    ) -> impl Iterator<Item = (&'a GameTab<PlayerView>, &'a Account)> {
+        let selected: HashSet<_> = views.iter().copied().collect();
+        self.sessions.iter().filter_map(move |tab| {
+            if !selected.contains(&tab.view.entity_id()) || tab.view.read(cx).switching() {
+                return None;
+            }
+            let id = tab.account(cx)?;
+            let account = AccountsStore::read(cx).account(&id)?;
+            (account.has_credentials() && !account_settings::move_failed(&id, cx))
+                .then_some((tab, account))
+        })
     }
 
     fn request_switch(
         &mut self,
-        view: EntityId,
+        views: &[EntityId],
         to: ClientMode,
         confirmed: bool,
         cx: &mut Context<Self>,
@@ -1069,27 +1097,33 @@ impl Client {
         if self.asking() || (to == ClientMode::Headless && !settings::headless_tabs(cx)) {
             return;
         }
-        let Some((tab, account)) = self.switch_target(view, cx) else {
-            return;
-        };
-        let player = tab.view.read(cx);
-        if player.session.mode() == to && player.player_running() {
-            return;
+        let mut targets = Vec::new();
+        let mut running = 0;
+        let ask = !confirmed && settings::confirm_close(cx);
+        for (tab, account) in self.switch_targets(views, cx) {
+            let player = tab.view.read(cx);
+            if player.session.mode() == to && player.player_running() {
+                continue;
+            }
+            if ask && tab.running_script(cx) {
+                running += 1;
+            }
+            targets.push((tab.view.clone(), account.id(), account.server.clone()));
         }
-        if !confirmed && settings::confirm_close(cx) && tab.running_script(cx) {
+        if running > 0 {
+            let views = targets.iter().map(|(view, ..)| view.entity_id()).collect();
             self.closing = Some(Closing {
                 open: true,
-                target: CloseTarget::Switch { view, to },
+                target: CloseTarget::Switch { views, to, running },
             });
             cx.notify();
             return;
         }
-        let id = account.id();
-        let server = account.server.clone();
-        let view = tab.view.clone();
-        account_settings::change(&id, cx, move |settings| settings.client_mode = to);
-        self.cancel_launch(&id, cx);
-        view.update(cx, |view, cx| view.switch_mode(to, id, server, cx));
+        for (view, id, server) in targets {
+            account_settings::change(&id, cx, move |settings| settings.client_mode = to);
+            self.cancel_launch(&id, cx);
+            view.update(cx, |view, cx| view.switch_mode(to, id, server, cx));
+        }
     }
 
     fn request_close(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1131,9 +1165,9 @@ impl Client {
         closing.open = false;
         cx.notify();
         match &closing.target {
-            CloseTarget::Switch { view, to } => {
-                let (view, to) = (*view, *to);
-                self.request_switch(view, to, true, cx);
+            CloseTarget::Switch { views, to, .. } => {
+                let (views, to) = (views.clone(), *to);
+                self.request_switch(&views, to, true, cx);
             }
             CloseTarget::Tabs { views, .. } => {
                 let views = views.clone();
@@ -1174,11 +1208,18 @@ impl Client {
     fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
         let closing = self.closing.as_ref()?;
         let (title, description, action) = match &closing.target {
-            CloseTarget::Switch { view, to } => (
-                format!("Switch {} to {}?", self.tab_name(*view, cx), to.label()).into(),
-                "Switching stops the running script and logs you back in.".into(),
-                to.switch_label(),
-            ),
+            CloseTarget::Switch { views, to, running } => {
+                let title = match views.as_slice() {
+                    [view] => format!("Switch {} to {}?", self.tab_name(*view, cx), to.label()),
+                    _ => format!("Switch {} tabs to {}?", views.len(), to.label()),
+                };
+                let description = match running {
+                    1 => "Switching stops the running script and logs you back in.".into(),
+                    _ => format!("Switching stops {running} running scripts and logs you back in.")
+                        .into(),
+                };
+                (title.into(), description, to.switch_label())
+            }
             CloseTarget::Tabs { views, description } => {
                 let action = if views.len() == 1 {
                     "Close tab"
@@ -1224,8 +1265,7 @@ impl Client {
             .closing
             .as_ref()
             .is_some_and(|closing| match &closing.target {
-                CloseTarget::Switch { view, .. } => *view == session.view.entity_id(),
-                CloseTarget::Tabs { views, .. } => !self
+                CloseTarget::Switch { views, .. } | CloseTarget::Tabs { views, .. } => !self
                     .sessions
                     .iter()
                     .any(|tab| views.contains(&tab.view.entity_id())),
@@ -2395,7 +2435,7 @@ impl Client {
                 super::game_bar::on_actions(root, view, can_edit, cx.weak_entity())
             })
             .on_action(cx.listener(|this, action: &SwitchMode, _, cx| {
-                this.request_switch(action.view, action.to, false, cx)
+                this.request_switch(&[action.view], action.to, false, cx)
             }))
             .on_action(cx.listener(|this, action: &SelectSession, window, cx| {
                 this.select(action.0, window, cx)

@@ -799,6 +799,7 @@ async fn redact_hides_names_when_moving_or_closing_a_tab(cx: &mut TestAppContext
 }
 
 fn picked_client(folder: &Path, window: &mut Window, cx: &mut App) -> Entity<Client> {
+    crate::accounts::install_from(folder, cx);
     crate::settings::init(folder.join("settings.json"), cx);
     bind_keys(cx);
     crate::windows::shortcuts::apply(cx);
