@@ -10,7 +10,7 @@ use mira_protocol::{
 
 use super::{ProtocolBackend, Result, Session, auth::Login, client::ClientState};
 use crate::{
-    bridge::{Event, Format, PacketsBackend, Response},
+    bridge::{Event, Format, PacketsBackend, Response, packets::SENT_STR_PREFIX},
     domain::{Readiness, world},
 };
 
@@ -206,19 +206,18 @@ impl Session {
 
 fn sent(packet: &str) -> Event {
     Event::SmartFoxDebug {
-        line: format!("[Sending - STR]: {packet}"),
+        line: [SENT_STR_PREFIX, packet].concat(),
     }
 }
 
 impl ProtocolBackend<'_> {
     pub(super) fn packet(&self, packet: String) -> Result<()> {
-        let text = packet.strip_suffix('\0').unwrap_or(&packet);
-        let event = sent(text);
-        if world::departure::<&str>(&event).is_none() {
+        let raw = packet.strip_suffix('\0').unwrap_or(&packet);
+        if world::packet_departure::<&str>(raw).is_none() {
             return self.send(async move |h| h.send_raw(&packet).await);
         }
         let link = self.connection()?;
-        let text: Rc<str> = text.into();
+        let text: Rc<str> = raw.into();
         link.departures.borrow_mut().push(text.clone());
         self.session
             .submit(async move {
@@ -232,7 +231,7 @@ impl ProtocolBackend<'_> {
             })
             .map_err(|e| self.error(e))?;
         self.connection()?.client.disengage();
-        self.session.deliver(event);
+        self.session.deliver(sent(raw));
         Ok(())
     }
 }

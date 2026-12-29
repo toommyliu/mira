@@ -38,6 +38,8 @@ pub(crate) struct Raw<'a> {
     pub(crate) text: &'a str,
 }
 
+pub(crate) const SENT_STR_PREFIX: &str = "[Sending - STR]: ";
+
 pub(crate) fn raw(event: &Event) -> Option<Raw<'_>> {
     let Event::SmartFoxDebug { line } = event else {
         return None;
@@ -46,7 +48,7 @@ pub(crate) fn raw(event: &Event) -> Option<Raw<'_>> {
 }
 
 fn read_line(line: &str) -> Option<Raw<'_>> {
-    const SENT: [&str; 3] = ["[Sending - STR]: ", "[Sending - JSON]: ", "[Sending]: "];
+    const SENT: [&str; 3] = [SENT_STR_PREFIX, "[Sending - JSON]: ", "[Sending]: "];
     const RECEIVED: &str = "[ RECEIVED ]: ";
     let line = line.trim();
     let (from, text) = match line.strip_prefix(RECEIVED) {
