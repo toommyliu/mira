@@ -125,8 +125,16 @@ pub fn rest_request() -> &'static str {
     "%xt%zm%restRequest%1%%\0%xt%zm%emotea%1%rest%\0"
 }
 
+pub const fn afk_text(away: bool) -> &'static str {
+    if away {
+        "%xt%zm%afk%1%true%"
+    } else {
+        "%xt%zm%afk%1%false%"
+    }
+}
+
 pub fn afk(away: bool) -> String {
-    format!("%xt%zm%afk%1%{away}%\0")
+    format!("{}\0", afk_text(away))
 }
 
 pub fn house(name: &str) -> Result<String, EncodeError> {
@@ -337,6 +345,30 @@ pub fn unwear_item(room: AreaId, slot: &str) -> Result<String, EncodeError> {
     Ok(format!("%xt%zm%unwearItem%{room}%{}%\0", arg(slot)?))
 }
 
+fn loadout(
+    room: AreaId,
+    command: &str,
+    name: &str,
+    keep_colors: bool,
+) -> Result<String, EncodeError> {
+    if name.is_empty() {
+        return Err(EncodeError::Argument);
+    }
+    Ok(format!(
+        "%xt%zm%{command}%{room}%cmd%{}%{}%\0",
+        arg(name)?,
+        u8::from(keep_colors)
+    ))
+}
+
+pub fn equip_loadout(room: AreaId, name: &str, keep_colors: bool) -> Result<String, EncodeError> {
+    loadout(room, "equipLoadout", name, keep_colors)
+}
+
+pub fn wear_loadout(room: AreaId, name: &str, keep_colors: bool) -> Result<String, EncodeError> {
+    loadout(room, "wearLoadout", name, keep_colors)
+}
+
 pub fn geia(
     room: AreaId,
     link: &str,
@@ -376,6 +408,10 @@ pub fn try_quest_complete(
 
 pub fn get_map_item(room: AreaId, item: MapItemId) -> String {
     format!("%xt%zm%getMapItem%{room}%{item}%\0")
+}
+
+pub fn get_monster_drops(room: AreaId, monster: MonMapId) -> String {
+    format!("%xt%zm%getMonsterDrops%{room}%{monster}%\0")
 }
 
 pub fn get_drop(room: AreaId, item: ItemId) -> String {

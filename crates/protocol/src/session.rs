@@ -5,17 +5,17 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::auth::{self, LoginTicket, ServerInfo, Token, resolve_server_addr};
-use crate::encode::{self, Action, ActionId, EncodeError, Target};
+use crate::encode::{self, Action, ActionId, Boost, EncodeError, Target};
 use crate::map_cache::{MapCache, MapResult};
 use crate::world::{BankSnapshot, LoginFailure, is_slowdown};
 use crate::{
-    AreaId, Clock, DecodeError, Framer, ItemId, MAX_FRAME_BYTES, MapItemId, Message, MonMapId,
-    QuestId, ShopId, ShopItemId, World, WorldEvent, parse, unpack, wire,
+    AreaId, Clock, DecodeError, EntityId, Framer, ItemId, MAX_FRAME_BYTES, MapItemId, Message,
+    MonMapId, QuestId, ShopId, ShopItemId, World, WorldEvent, parse, unpack, wire,
 };
 
 const QUEUE_LIMIT: usize = 64;
@@ -114,7 +114,7 @@ pub enum ActionError {
 }
 
 type Outcome = Result<(), ActionError>;
-pub type SessionEvents = broadcast::Receiver<Arc<SessionEvent>>;
+pub type SessionEvents = mpsc::UnboundedReceiver<SessionEvent>;
 
 #[derive(Clone)]
 pub struct SessionHandle {
@@ -155,7 +155,7 @@ impl SessionHandle {
         maps: MapCache,
         clock: Arc<dyn Clock>,
     ) -> (Self, SessionEvents) {
-        let (events, rx) = broadcast::channel(512);
+        let (events, rx) = mpsc::unbounded_channel();
         let (phase, state) = watch::channel(Phase::Connecting);
         let (shutdown, stop) = watch::channel(());
         let (commands, requests) = mpsc::channel(QUEUE_LIMIT);
@@ -218,12 +218,17 @@ impl SessionHandle {
         }
     }
 
-    fn room(&self) -> Result<AreaId, ActionError> {
-        match self.phase() {
-            Phase::Ready => self.with_world(|w| w.room.id).ok_or(ActionError::NotReady),
+    fn ready(&self) -> Outcome {
+        match &*self.phase.borrow() {
+            Phase::Ready => Ok(()),
             Phase::Closed(_) => Err(ActionError::Closed),
             _ => Err(ActionError::NotReady),
         }
+    }
+
+    fn room(&self) -> Result<AreaId, ActionError> {
+        self.ready()?;
+        self.with_world(|w| w.room.id).ok_or(ActionError::NotReady)
     }
 
     async fn submit(&self, command: Command) -> Outcome {
@@ -285,6 +290,25 @@ impl SessionHandle {
         self.submit(Command::Send(encode::goto(name)?)).await
     }
 
+    pub async fn house(&self, name: &str) -> Outcome {
+        self.submit(Command::Send(encode::house(name)?)).await
+    }
+
+    pub async fn afk(&self, away: bool) -> Outcome {
+        self.submit(Command::Send(encode::afk(away))).await
+    }
+
+    pub async fn res_player_timed(&self, user: EntityId) -> Outcome {
+        self.send(|room| Ok(encode::res_player_timed(room, user)))
+            .await
+    }
+
+    pub fn jump_local(&self, cell: &str, pad: &str) -> Outcome {
+        self.ready()?;
+        self.world.write().unwrap().jump_local(cell, pad);
+        Ok(())
+    }
+
     pub async fn jump_door(&self, id: i64) -> Outcome {
         self.send(|joined| Ok(encode::mtcid(joined, id))).await
     }
@@ -312,6 +336,20 @@ impl SessionHandle {
     pub async fn rest(&self) -> Outcome {
         self.submit(Command::Send(encode::rest_request().into()))
             .await
+    }
+
+    pub async fn get_monster_drops(&self, monster: MonMapId) -> Outcome {
+        self.send(|room| Ok(encode::get_monster_drops(room, monster)))
+            .await
+    }
+
+    pub fn reject_drop(&self, item: ItemId) -> Outcome {
+        self.ready()?;
+        if self.world.write().unwrap().inventory.reject_drop(item) {
+            Ok(())
+        } else {
+            Err(ActionError::MissingItem)
+        }
     }
 
     pub async fn get_drop(&self, item: ItemId) -> Outcome {
@@ -413,6 +451,24 @@ impl SessionHandle {
 
     pub async fn unwear_item(&self, slot: &str) -> Outcome {
         self.send(|joined| encode::unwear_item(joined, slot)).await
+    }
+
+    pub async fn equip_loadout(&self, name: &str, keep_colors: bool) -> Outcome {
+        self.send(|room| encode::equip_loadout(room, name, keep_colors))
+            .await
+    }
+
+    pub async fn wear_loadout(&self, name: &str, keep_colors: bool) -> Outcome {
+        self.send(|room| encode::wear_loadout(room, name, keep_colors))
+            .await
+    }
+
+    pub async fn geia(&self, link: &str, meta: Option<&str>, item: ItemId) -> Outcome {
+        self.send(|room| encode::geia(room, link, meta, item)).await
+    }
+
+    pub async fn end_boost(&self, boost: Boost) -> Outcome {
+        self.send(|room| Ok(encode::end_boost(room, boost))).await
     }
 
     pub async fn use_item(&self, item: ItemId, room: Option<AreaId>) -> Outcome {
@@ -587,7 +643,7 @@ struct Driver {
     world: Arc<RwLock<World>>,
     token: Token,
     phase: watch::Sender<Phase>,
-    events: broadcast::Sender<Arc<SessionEvent>>,
+    events: mpsc::UnboundedSender<SessionEvent>,
     requests: mpsc::Receiver<Request>,
     clock: Arc<dyn Clock>,
     maps: MapCache,
@@ -599,9 +655,7 @@ struct Driver {
 
 impl Driver {
     fn emit(&self, event: SessionEvent) {
-        if self.events.receiver_count() > 0 {
-            let _ = self.events.send(Arc::new(event));
-        }
+        let _ = self.events.send(event);
     }
 
     fn transition(&self, phase: Phase) {
@@ -870,7 +924,7 @@ impl Driver {
                     self.action = self.action.next();
                 }
             }
-            if self.events.receiver_count() > 0 {
+            if !self.events.is_closed() {
                 let visible = if let Some((head, _)) = text.split_once("<pword>") {
                     format!("{head}<pword>[redacted]</pword></login></body></msg>")
                 } else {
@@ -890,7 +944,6 @@ impl Driver {
     }
 
     fn publish_effects(&mut self) {
-        let listening = self.events.receiver_count() > 0;
         for event in self.effects.drain(..) {
             if let WorldEvent::Malformed(field) = &event {
                 tracing::warn!(field, "malformed packet section");
@@ -903,9 +956,7 @@ impl Driver {
                     self.loading.spawn(async move { maps.get(&file).await });
                 }
             }
-            if listening {
-                let _ = self.events.send(Arc::new(SessionEvent::World(event)));
-            }
+            let _ = self.events.send(SessionEvent::World(event));
         }
     }
 

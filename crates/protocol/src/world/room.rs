@@ -13,8 +13,12 @@ use crate::{AreaId, EntityId, MonId, MonMapId, flex};
 pub struct Player {
     pub uid: Option<EntityId>,
     pub name: String,
+    pub display_name: String,
     pub level: u32,
     pub class: String,
+    pub guild: Option<String>,
+    pub gender: String,
+    pub pvp_team: Option<i32>,
     pub class_points: u32,
     pub cell: String,
     pub pad: String,
@@ -51,8 +55,22 @@ pub struct Monster {
     pub mon_id: Option<MonId>,
     pub cell: String,
     pub aggressive: bool,
+    pub friendly: bool,
+    pub level: Option<u32>,
     pub vitals: Vitals,
     pub auras: Auras,
+}
+
+impl Monster {
+    pub(super) fn update_reaction(&mut self, team: i32, react: &Value) {
+        let Ok(team) = usize::try_from(team) else {
+            return;
+        };
+        self.friendly = match react {
+            Value::String(teams) => teams.split(',').nth(team).is_some_and(|s| s.trim() == "1"),
+            _ => flex::bool(&react[team]).unwrap_or(false),
+        };
+    }
 }
 
 #[derive(Debug, Default)]
@@ -61,6 +79,8 @@ pub struct Room {
     pub name: String,
     pub map_name: String,
     pub filename: String,
+    pub house_owner: Option<String>,
+    pub pvp_team: Option<i32>,
     pub map: Option<Arc<MapFile>>,
     map_failed: bool,
     pending_door: Option<i64>,
@@ -104,15 +124,17 @@ impl Room {
         let map = self.map.clone();
         let player = self.player_mut(name);
         if data["strUsername"].is_string() {
-            let old_uid = player.uid;
             *player = Player {
                 name: name.into(),
-                uid: old_uid,
+                uid: player.uid,
+                guild: player.guild.take(),
+                gender: std::mem::take(&mut player.gender),
                 ..Player::default()
             };
         }
         player.uid = uid.or(player.uid);
         player.vitals.merge(vitals);
+        player.pvp_team = data.num("pvpTeam")?.or(player.pvp_team);
         player.level = data.num("intLevel")?.unwrap_or(player.level);
         if data["strFrame"].is_string() || data["strPad"].is_string() {
             (player.x, player.y) = (0, 0);
@@ -122,6 +144,7 @@ impl Room {
         player.afk = data.flag("afk")?.unwrap_or(player.afk);
         player.resting = data.flag("bResting")?.unwrap_or(player.resting);
         for (key, dest) in [
+            ("uoName", &mut player.display_name),
             ("strFrame", &mut player.cell),
             ("strPad", &mut player.pad),
             ("strClassName", &mut player.class),
@@ -142,6 +165,8 @@ impl Room {
             name: data.text("areaName").into(),
             map_name: data.text("strMapName").into(),
             filename: data.text("strMapFileName").into(),
+            house_owner: data["houseData"]["unm"].as_str().map(str::to_owned),
+            pvp_team: data.num("pvpTeam")?,
             kills: data.num("intKillCount")?.unwrap_or(0),
             ..Self::default()
         };
@@ -181,6 +206,10 @@ impl Room {
                     cell.clone_into(&mut mon.cell);
                 }
                 mon.aggressive = row.flag("bRed")?.unwrap_or(mon.aggressive);
+                mon.level = row.num("iLvl")?.or(mon.level);
+                if let (Some(team), Some(react)) = (room.pvp_team, row.get("react")) {
+                    mon.update_reaction(team, react);
+                }
                 mon.vitals.merge(patch);
                 if let Some(def) = mon.mon_id.and_then(|id| room.definitions.get(&id)) {
                     mon.vitals.max_hp = mon.vitals.max_hp.or(def.max_hp);
@@ -237,7 +266,7 @@ impl World {
         if let Some(map) = self.room.map.clone()
             && let Some(door) = self.me().and_then(|me| map.door(&me.cell, id))
         {
-            self.move_to(&door.cell, &door.pad);
+            self.jump_local(&door.cell, &door.pad);
         } else if self.room.map.is_none() && !self.room.map_failed {
             self.room.pending_door = Some(id);
         } else {
@@ -245,7 +274,7 @@ impl World {
         }
     }
 
-    pub(super) fn move_to(&mut self, cell: &str, pad: &str) {
+    pub fn jump_local(&mut self, cell: &str, pad: &str) {
         self.room.pending_door = None;
         if self.room.locked(cell) || cell.is_empty() {
             return;
@@ -280,21 +309,20 @@ impl World {
                 }
                 out.push(WorldEvent::PlayerLeft(uid));
             }
-            "gtc" => self.move_to(arg(0)?, arg(1)?),
+            "gtc" => self.jump_local(arg(0)?, arg(1)?),
             "dungeonMTC" if arg(0)? == "true" => {
                 let (cell, pad) = arg(1)?.split_once(',').ok_or("dungeonMTC")?;
-                self.move_to(cell, pad);
+                self.jump_local(cell, pad);
             }
             "resTimed" => match (xt.arg(0), xt.arg(1)) {
                 (Some(cell), Some(pad)) if !cell.is_empty() && !pad.is_empty() => {
-                    self.move_to(cell, pad)
+                    self.jump_local(cell, pad)
                 }
-                _ => self.move_to("Enter", "Spawn"),
+                _ => self.jump_local("Enter", "Spawn"),
             },
             "mtcid" => self.move_through_door(id(0)?, out),
             "mtls" => {
-                let patch = Vitals::deserialize(&leaf(arg(1)?)).map_err(|_| "mtls")?;
-                self.monster_patch(MonMapId(id(0)?), patch, out);
+                self.monster_update(MonMapId(id(0)?), &leaf(arg(1)?), out)?;
             }
             "respawnMon" => {
                 for key in arg(0)?.split(',') {
@@ -333,6 +361,16 @@ impl World {
         Ok(())
     }
 
+    fn monster_update(&mut self, id: MonMapId, data: &Value, out: &mut Events) -> Checked {
+        let patch = Vitals::deserialize(data).map_err(|_| "mtls")?;
+        let team = self.room.pvp_team;
+        let mon = self.monster_patch(id, patch, out);
+        if let (Some(team), Some(react)) = (team, data.get("react")) {
+            mon.update_reaction(team, react);
+        }
+        Ok(())
+    }
+
     fn init_user(&mut self, row: &Value, now_ms: i64) -> Checked {
         let uid = EntityId(row.required("uid")?);
         let data = &row["data"];
@@ -341,6 +379,7 @@ impl World {
             return Err("strUsername");
         }
         let player = self.room.player_mut(name);
+        name.clone_into(&mut player.name);
         player.uid = Some(uid);
         let mut initial = Vitals::deserialize(data).map_err(|_| "vitals")?;
         initial.merge(player.vitals);
@@ -350,6 +389,12 @@ impl World {
             class.clone_into(&mut player.class);
         }
         player.class_points = data.num("iCP")?.unwrap_or(player.class_points);
+        if data.get("guild").is_some() {
+            player.guild = data["guild"]["Name"].as_str().map(str::to_owned);
+        }
+        if let Some(gender) = data["strGender"].as_str() {
+            gender.clone_into(&mut player.gender);
+        }
         if let Some(cell) = row["strFrame"].as_str() {
             cell.clone_into(&mut player.cell);
         }
@@ -358,6 +403,8 @@ impl World {
         }
         if Some(uid) == self.uid {
             self.char_id = data.num("CharID")?.or(self.char_id);
+            self.access_level = data.num("intAccessLevel")?.unwrap_or(self.access_level);
+            self.activation = data.num("intActivationFlag")?.unwrap_or(self.activation);
             self.balance(data)?;
             self.exp_to_level = data.num("intExpToLevel")?.unwrap_or(self.exp_to_level);
             self.inventory.bag_slots = data.num("iBagSlots")?.unwrap_or(self.inventory.bag_slots);
@@ -383,12 +430,20 @@ impl World {
             "moveToArea" => {
                 let mut room = Room::load(data, out)?;
                 if let Some(uid) = self.uid {
+                    let team = room.pvp_team;
                     let me = room.player_mut(&self.username);
+                    me.pvp_team = team.or(me.pvp_team);
                     me.uid = Some(uid);
                     if let Some(old) = self.me_mut() {
+                        if me.display_name.is_empty() {
+                            me.display_name = std::mem::take(&mut old.display_name);
+                            me.name = std::mem::take(&mut old.name);
+                        }
                         me.auras = std::mem::take(&mut old.auras);
                         me.class = std::mem::take(&mut old.class);
                         me.class_points = old.class_points;
+                        me.guild = old.guild.take();
+                        me.gender = std::mem::take(&mut old.gender);
                     }
                     if me.cell.is_empty() {
                         me.cell = "Enter".into();
@@ -402,11 +457,22 @@ impl World {
                 self.pending_purchase = None;
                 out.push(WorldEvent::AreaChanged);
             }
+            "ga" | "gr" => {
+                if let Some(player) = self
+                    .room
+                    .players
+                    .get_mut(&data.text("unm").to_ascii_lowercase())
+                {
+                    player.guild = data["guild"]["Name"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .filter(|_| cmd == "ga");
+                }
+            }
             "uotls" => self.room.update_player(data.text("unm"), &data["o"])?,
             "mtls" => {
                 let id = MonMapId(data.required("id")?);
-                let patch = Vitals::deserialize(&data["o"]).map_err(|_| "mtls")?;
-                self.monster_patch(id, patch, out);
+                self.monster_update(id, &data["o"], out)?;
             }
             "initUserData" => self.init_user(data, now_ms)?,
             "initUserDatas" => rows(data, "a", out, |_, row, _| self.init_user(row, now_ms)),

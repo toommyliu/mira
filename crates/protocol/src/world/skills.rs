@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{Checked, Events, Fields, WorldEvent, rows};
-use crate::{encode::Boost, flex};
+use crate::{ItemId, encode::Boost, flex};
 
 #[derive(Default)]
 pub struct Boosts {
@@ -65,6 +65,11 @@ pub struct Skill {
     pub min_targets: u32,
     pub range: u32,
     pub unlocked: bool,
+    pub auto: bool,
+    pub locked: bool,
+    pub skill_lock: bool,
+    pub filter: String,
+    pub item: Option<ItemId>,
     pub icon: String,
     pub animation: String,
     pub effect: String,
@@ -94,8 +99,18 @@ impl Skill {
         self.min_targets = data.num("tgtMin")?.unwrap_or(1);
         self.max_targets = data.num("tgtMax")?.unwrap_or(1);
         self.unlocked = data.flag("isOK")?.unwrap_or(self.unlocked);
+        self.auto = data.flag("auto")?.unwrap_or(self.auto);
+        self.locked = data.flag("lock")?.unwrap_or(self.locked);
+        self.skill_lock = data.flag("skillLock")?.unwrap_or(self.skill_lock);
+        if let Some(arg) = data.get("sArg1") {
+            self.item = flex::int::<_, i64>(arg)
+                .ok()
+                .filter(|&id| id > 0)
+                .map(ItemId);
+        }
         for (key, field) in [
             ("tgt", &mut self.target),
+            ("filter", &mut self.filter),
             ("icon", &mut self.icon),
             ("anim", &mut self.animation),
             ("fx", &mut self.effect),
@@ -114,9 +129,17 @@ pub struct Skills {
     pub active: BTreeMap<String, Skill>,
     pub stats: BTreeMap<String, f64>,
     pub gcd_until_ms: Option<i64>,
+    pub consumable_pending_since: Option<i64>,
 }
 
 impl Skills {
+    pub(super) fn equip_consumable(&mut self, item: ItemId, now_ms: i64) {
+        if let Some(skill) = self.active.get_mut("i1") {
+            skill.item = Some(item);
+            self.consumable_pending_since = Some(now_ms);
+        }
+    }
+
     pub fn haste(&self) -> f64 {
         self.stats
             .get("$tha")
@@ -143,7 +166,9 @@ impl Skills {
     }
 
     pub fn ready(&self, slot: &str, now_ms: i64) -> bool {
-        self.active.get(slot).is_some_and(|s| s.unlocked)
+        self.active
+            .get(slot)
+            .is_some_and(|s| s.unlocked && !s.locked && !s.skill_lock)
             && !self.cooling(slot, now_ms)
             && (slot == "aa" || self.gcd_until_ms.is_none_or(|end| now_ms >= end))
     }
@@ -221,6 +246,7 @@ impl Skills {
                         kind: row.text("typ").into(),
                         description: row.text("desc").into(),
                         unlocked: true,
+                        auto: slot == "aa",
                         ..Skill::default()
                     };
                     skill.patch(row)?;
@@ -233,7 +259,11 @@ impl Skills {
                 });
                 self.active = active;
             }
-            "seia" if data.required::<i32>("iRes")? == 1 => {
+            "seia" => {
+                self.consumable_pending_since = None;
+                if data.required::<i32>("iRes")? != 1 {
+                    return Ok(());
+                }
                 if !data["o"].is_object() {
                     return Err("seia.o");
                 }

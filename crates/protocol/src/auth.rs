@@ -31,6 +31,9 @@ pub struct LoginTicket {
     pub username: String,
     pub token: Token,
     pub member: bool,
+    pub age: Option<u32>,
+    pub canned_chat_only: bool,
+    pub email_status: Option<i32>,
     pub servers: Vec<ServerInfo>,
 }
 
@@ -50,6 +53,10 @@ pub struct ServerInfo {
     pub online: bool,
     #[serde(rename = "bUpg", default, deserialize_with = "flex::bool")]
     pub members_only: bool,
+    #[serde(rename = "iChat", default, deserialize_with = "flex::int")]
+    pub chat: i32,
+    #[serde(rename = "iLevel", default, deserialize_with = "flex::int")]
+    pub level: i32,
 }
 
 impl ServerInfo {
@@ -180,6 +187,9 @@ pub async fn login(
             .into(),
         token: Token(token.into()),
         member,
+        age: flex::int(&grant["iAge"]).ok(),
+        canned_chat_only: flex::bool(&grant["bCCOnly"]).unwrap_or_default(),
+        email_status: flex::int(&grant["iEmailStatus"]).ok(),
         servers: reply["servers"]
             .as_array()
             .map_or_else(Vec::new, |rows| servers(rows)),

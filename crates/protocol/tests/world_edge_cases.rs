@@ -4,7 +4,8 @@ use mira_protocol::encode::Boost;
 use mira_protocol::swf_scan::{Cell, Door, MapFile, Pad};
 use mira_protocol::world::{InvCat, LoginFailure, Target};
 use mira_protocol::{
-    Clock, EntityId, ItemId, ManualClock, MonMapId, QuestId, ShopId, World, WorldEvent, parse,
+    Clock, EntityId, FactionId, ItemId, ManualClock, MonMapId, QuestId, ShopId, World, WorldEvent,
+    parse,
 };
 
 fn packet(body: &str) -> String {
@@ -80,6 +81,85 @@ fn level_up_replaces_experience_and_level() {
         r#"{"cmd":"levelUp","xp":"17","intExpToLevel":480,"intLevel":"3"}"#,
     );
     assert_eq!((w.exp, w.exp_to_level, w.me().unwrap().level), (17, 480, 3));
+}
+
+#[test]
+fn character_data_survives_room_changes_and_guild_notifications_update_it() {
+    let mut w = login();
+    send(
+        &mut w,
+        0,
+        r#"{"cmd":"initUserData","uid":8,"data":{"strUsername":"Oak",
+        "guild":{"Name":"Forest"},"strGender":"F","intAccessLevel":"40","intActivationFlag":1}}"#,
+    );
+    send(
+        &mut w,
+        1,
+        r#"{"cmd":"moveToArea","areaId":1,"strMapName":"house","houseData":{"unm":"Oak"}}"#,
+    );
+    assert_eq!(w.room.house_owner.as_deref(), Some("Oak"));
+    assert_eq!((w.access_level, w.activation), (40, 1));
+    assert_eq!(w.me().unwrap().guild.as_deref(), Some("Forest"));
+    assert_eq!(w.me().unwrap().gender, "F");
+    send(&mut w, 2, r#"{"cmd":"gr","unm":"OAK"}"#);
+    assert!(w.me().unwrap().guild.is_none());
+    send(
+        &mut w,
+        3,
+        r#"{"cmd":"ga","unm":"oak","guild":{"Name":"Wood"}}"#,
+    );
+    send(
+        &mut w,
+        4,
+        r#"{"cmd":"moveToArea","areaId":2,"pvpTeam":"1",
+        "uoBranch":[{"strUsername":"ash","uoName":"Ash","entID":9,"pvpTeam":2}]}"#,
+    );
+    assert!(w.room.house_owner.is_none());
+    assert_eq!(w.me().unwrap().guild.as_deref(), Some("Wood"));
+    assert_eq!(w.me().unwrap().pvp_team, Some(1));
+    assert_eq!(w.room.players["ash"].pvp_team, Some(2));
+    assert_eq!(w.room.players["ash"].display_name, "Ash");
+    assert_eq!(w.room.players["ash"].name, "ash");
+}
+
+#[test]
+fn monsters_change_sides_relative_to_the_current_pvp_team() {
+    let mut w = login();
+    send(
+        &mut w,
+        1,
+        r#"{"cmd":"moveToArea","areaId":2,"pvpTeam":1,
+        "monBranch":[{"MonMapID":3,"react":[0,1],"iLvl":"55"}]}"#,
+    );
+    let id = MonMapId(3);
+    assert_eq!(w.room.monsters[&id].level, Some(55));
+    assert!(w.room.monsters[&id].friendly);
+    send(&mut w, 2, r#"{"cmd":"mtls","id":3,"o":{"react":"1,0"}}"#);
+    assert!(!w.room.monsters[&id].friendly);
+    send(
+        &mut w,
+        3,
+        r#"{"cmd":"cb","m":{"3":{"react":"0,1","intHP":345}}}"#,
+    );
+    assert!(w.room.monsters[&id].friendly);
+    assert_eq!(w.room.monsters[&id].vitals.hp, Some(345));
+}
+
+#[test]
+fn successful_preferences_replace_named_loadouts_and_keep_custom_fields() {
+    let mut w = login();
+    send(
+        &mut w,
+        0,
+        r#"{"cmd":"loadPrefs","success":true,"result":{"loadouts":{
+        "Boss":{"Weapon":9,"colors":{"hair":"red"}},"empty":null,"":{}}}}"#,
+    );
+    send(&mut w, 1, r#"{"cmd":"loadPrefs","success":0}"#);
+    assert_eq!(w.loadouts.len(), 1);
+    assert_eq!(w.loadouts["Boss"]["Weapon"], 9);
+    assert_eq!(w.loadouts["Boss"]["colors"]["hair"], "red");
+    send(&mut w, 2, r#"{"cmd":"loadPrefs","success":1,"result":{}}"#);
+    assert!(w.loadouts.is_empty());
 }
 
 #[test]
@@ -534,6 +614,43 @@ fn haste_gcd_and_refunds_match_the_caster_and_action() {
 }
 
 #[test]
+fn equipping_a_consumable_updates_the_slot_until_the_skill_reply() {
+    let mut w = login();
+    send(
+        &mut w,
+        0,
+        r#"{"cmd":"loadInventoryBig","items":[
+        {"ItemID":1,"sType":"Item","sLink":"hp","bEquip":1},
+        {"ItemID":2,"sType":"Item","sLink":"mp"}]}"#,
+    );
+    send(
+        &mut w,
+        1,
+        r#"{"cmd":"sAct","actions":{"active":[
+        {"ref":"i1","sArg1":"1","filter":"p","strl":"heal","fx":"fast"},
+        {"ref":"aa","auto":true,"lock":1},{"ref":"a1","skillLock":true}]}}"#,
+    );
+    let skill = &w.skills.active["i1"];
+    assert_eq!(skill.item, Some(ItemId(1)));
+    assert_eq!(
+        (&*skill.filter, &*skill.spell, &*skill.effect),
+        ("p", "heal", "fast")
+    );
+    assert!(w.skills.active["aa"].auto);
+    assert!(!w.skills.ready("aa", 1));
+    assert!(!w.skills.ready("a1", 1));
+    w.record_outgoing("geia", &["mp", "", "2"], 2);
+    assert!(!w.inventory.item(ItemId(1)).unwrap().equipped);
+    assert!(w.inventory.item(ItemId(2)).unwrap().equipped);
+    assert_eq!(w.skills.active["i1"].item, Some(ItemId(2)));
+    assert_eq!(w.skills.consumable_pending_since, Some(2));
+    send(&mut w, 3, r#"{"cmd":"seia","iRes":1,"o":{"strl":"mana"}}"#);
+    assert_eq!(w.skills.active["i1"].spell, "mana");
+    assert_eq!(w.skills.active["i1"].item, Some(ItemId(2)));
+    assert_eq!(w.skills.consumable_pending_since, None);
+}
+
+#[test]
 fn item_slot_retains_identity_and_the_cast_cooldown_across_reloads() {
     let mut w = login();
     let skills = r#"{"cmd":"sAct","actions":{"active":[{"ref":"i1","nam":"Potions","desc":"Equip","typ":"i","cd":3000,"mp":5,"range":120}]}}"#;
@@ -838,6 +955,58 @@ fn pools_have_independent_caps_and_keep_the_zero_quantity_resource_slot() {
 }
 
 #[test]
+fn shop_requirements_and_coin_purchase_times_survive_stacking() {
+    let mut w = login();
+    send(
+        &mut w,
+        0,
+        r#"{"cmd":"loadInventoryBig","items":[{"ItemID":6,"iHrs":"2.5",
+        "tPurchase":"1000","bWear":0,"EnhID":4,"EnhPatternID":"7","bCoins":1}]}"#,
+    );
+    let item = w.inventory.item(ItemId(6)).unwrap();
+    assert!(item.wearable && !item.worn);
+    assert_eq!(item.enhancement.unwrap().pattern, 7);
+    assert_eq!(
+        (item.purchase_hours, item.purchased_at_ms),
+        (Some(2.5), Some(1000))
+    );
+    send(
+        &mut w,
+        1,
+        r#"{"cmd":"loadShop","shopinfo":{"ShopID":4,"sField":"id0","iIndex":"7",
+        "bLimited":1,"bHouse":true,"items":[{"ItemID":6,"ShopItemID":15,"bCoins":1,
+        "sReqQuests":"1,2","bStaff":1,"bUpg":1,"FactionID":"5","sFaction":"Good","iReqRep":"900",
+        "iClass":17,"iReqCP":"420","PatternID":7,"ItemProcID":"11",
+        "turnin":[{"ItemID":12,"sName":"Seed","iQty":2}]}]}}"#,
+    );
+    let shop = w.shop.as_ref().unwrap();
+    assert_eq!((&*shop.field, shop.index), ("id0", 7));
+    assert!(shop.merge && shop.house && shop.limited);
+    let row = &shop.items[0];
+    assert!(row.staff && row.item.member);
+    assert_eq!(row.required_quests, "1,2");
+    assert_eq!(
+        (row.faction, &*row.faction_name, row.required_rep),
+        (Some(FactionId(5)), "Good", 900)
+    );
+    assert_eq!((row.class, row.required_cp), (Some(ItemId(17)), 420));
+    assert_eq!((row.pattern, row.proc_id), (Some(7), Some(11)));
+    assert_eq!(row.turn_in[0].name, "Seed");
+    w.record_outgoing("buyItem", &["6", "4", "15", "1"], 2000);
+    send(
+        &mut w,
+        2100,
+        r#"{"cmd":"buyItem","bitSuccess":1,"ItemID":6,"iQty":1}"#,
+    );
+    let item = w.inventory.item(ItemId(6)).unwrap();
+    assert_eq!(item.qty, 2);
+    assert_eq!(
+        (item.purchase_hours, item.purchased_at_ms),
+        (Some(0.0), Some(2100))
+    );
+}
+
+#[test]
 fn bundled_purchase_combines_token_and_turn_in_and_keeps_the_pending_listing() {
     let mut w = login();
     send(
@@ -949,7 +1118,7 @@ fn quest_requirements_use_quantities_separate_from_metadata_and_keep_reward_grou
         &mut w,
         0,
         r#"{"cmd":"getQuests2","quests":{"12":{"iSlot":102,"iValue":3,"sField":"id0","iIndex":7,
-        "iLvl":40,"bOnce":1,"bUpg":true,"FactionID":"6","iReqRep":80,"iClass":5,"iReqCP":9,
+        "sMeta":"email","bStaff":true,"bGuild":1,"iLvl":40,"bOnce":1,"bUpg":true,"FactionID":"6","iReqRep":80,"iClass":5,"iReqCP":9,
         "reqd":[{"ItemID":3,"iQty":7}],"oReqd":{"3":{"sName":"Key","iQty":1,"bTemp":true}},
         "reward":[{"ItemID":4,"iQty":3,"iRate":0.75,"iType":2}],
         "oRewards":{"itemsS":[{"ItemID":2}],"itemsC":{"4":{"sName":"Choice"}},
@@ -965,7 +1134,8 @@ fn quest_requirements_use_quantities_separate_from_metadata_and_keep_reward_grou
         ),
         ("Key", 7, true)
     );
-    assert!(q.member && q.once);
+    assert!(q.member && q.once && q.staff && q.guild);
+    assert_eq!(q.meta, "email");
     assert_eq!(
         (q.required_cp, q.required_rep, q.class, q.index),
         (9, 80, Some(ItemId(5)), 7)

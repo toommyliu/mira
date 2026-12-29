@@ -227,9 +227,10 @@ mod tests {
     #[test]
     fn the_client_is_sent_text_json_or_xml_in_its_own_format() {
         let (loader, sent) = sending(true);
+        let level_up = mira_protocol::testing::object(r#""cmd":"levelUp""#);
         for packet in [
             "%xt%server%-1%Hi%",
-            r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"levelUp"}}}"#,
+            &level_up,
             "<msg t='sys'><body action='apiOK' r='0'></body></msg>",
         ] {
             assert_eq!(

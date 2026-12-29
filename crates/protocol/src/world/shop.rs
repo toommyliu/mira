@@ -3,13 +3,25 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{Checked, Enhancement, Events, Fields, Item, World, WorldEvent, rows};
-use crate::{ItemId, ShopId, ShopItemId, encode, flex};
+use crate::{FactionId, ItemId, ShopId, ShopItemId, encode, flex};
 
 #[derive(Debug)]
 pub struct Shop {
     pub id: ShopId,
     pub name: String,
     pub items: Vec<Listing>,
+    pub field: String,
+    pub index: i32,
+    pub limited: bool,
+    pub house: bool,
+    pub merge: bool,
+}
+
+#[derive(Debug)]
+pub struct Material {
+    pub id: ItemId,
+    pub name: String,
+    pub qty: u32,
 }
 
 #[derive(Debug)]
@@ -17,17 +29,26 @@ pub struct Listing {
     pub id: ShopItemId,
     pub item: Item,
     pub remaining: i32,
-    pub turn_in: Vec<(ItemId, u32)>,
-    pub token: Option<(ItemId, u32)>,
+    pub staff: bool,
+    pub required_quests: String,
+    pub faction: Option<FactionId>,
+    pub faction_name: String,
+    pub required_rep: u32,
+    pub class: Option<ItemId>,
+    pub required_cp: u32,
+    pub pattern: Option<u32>,
+    pub proc_id: Option<u32>,
+    pub turn_in: Vec<Material>,
+    pub token: Option<Material>,
 }
 
 impl Listing {
     pub fn requirements(&self, qty: u32) -> BTreeMap<ItemId, u32> {
         let bundles = (qty / self.item.qty.max(1)).max(1);
         let mut needs = BTreeMap::<ItemId, u32>::new();
-        for &(id, cost) in self.turn_in.iter().chain(self.token.iter()) {
-            let count = needs.entry(id).or_default();
-            *count = count.saturating_add(cost.saturating_mul(bundles));
+        for material in self.turn_in.iter().chain(&self.token) {
+            let count = needs.entry(material.id).or_default();
+            *count = count.saturating_add(material.qty.saturating_mul(bundles));
         }
         needs
     }
@@ -45,17 +66,34 @@ impl Listing {
     fn read(row: &Value, out: &mut Events) -> Checked<Self> {
         let mut turn_in = Vec::new();
         rows(row, "turnin", out, |key, material, _| {
-            turn_in.push((Item::id(material, key)?, material.required("iQty")?));
+            turn_in.push(Material {
+                id: Item::id(material, key)?,
+                name: material.text("sName").into(),
+                qty: material.required("iQty")?,
+            });
             Ok(())
         });
         let token = match (row.num("TokID")?, row.num("TokQty")?) {
-            (Some(id), Some(qty)) if id > 0 && qty > 0 => Some((ItemId(id), qty)),
+            (Some(id), Some(qty)) if id > 0 && qty > 0 => Some(Material {
+                id: ItemId(id),
+                name: row.text("TokName").into(),
+                qty,
+            }),
             _ => None,
         };
         Ok(Self {
             id: ShopItemId(row.required("ShopItemID")?),
             item: Item::read(row, None)?,
             remaining: row.num("iQtyRemain")?.unwrap_or(-1),
+            staff: row.flag("bStaff")?.unwrap_or(false),
+            required_quests: row.text("sReqQuests").into(),
+            faction: row.num("FactionID")?.filter(|&id| id > 1).map(FactionId),
+            faction_name: row.text("sFaction").into(),
+            required_rep: row.num("iReqRep")?.unwrap_or(0),
+            class: row.num("iClass")?.filter(|&id| id > 0).map(ItemId),
+            required_cp: row.num("iReqCP")?.unwrap_or(0),
+            pattern: row.num("PatternID")?,
+            proc_id: row.num("ItemProcID")?,
             turn_in,
             token,
         })
@@ -63,19 +101,32 @@ impl Listing {
 }
 
 impl World {
-    pub(super) fn shop_update(&mut self, cmd: &str, data: &Value, out: &mut Events) -> Checked {
+    pub(super) fn shop_update(
+        &mut self,
+        cmd: &str,
+        data: &Value,
+        now_ms: i64,
+        out: &mut Events,
+    ) -> Checked {
         match cmd {
             "loadShop" => {
                 let info = &data["shopinfo"];
                 let id = ShopId(info.required("ShopID")?);
                 let mut items = Vec::new();
+                let mut merge = false;
                 rows(info, "items", out, |_, row, out| {
+                    merge |= row.get("turnin").is_some();
                     items.push(Listing::read(row, out)?);
                     Ok(())
                 });
                 self.shop = Some(Shop {
                     id,
                     name: info.text("sName").into(),
+                    field: info.text("sField").into(),
+                    index: info.num("iIndex")?.unwrap_or(-1),
+                    limited: info.flag("bLimited")?.unwrap_or(false),
+                    house: info.flag("bHouse")?.unwrap_or(false),
+                    merge,
                     items,
                 });
             }
@@ -96,11 +147,13 @@ impl World {
                     }
                     return Ok(());
                 }
-                let item = self.pending_purchase.take().unwrap().item;
+                let mut item = self.pending_purchase.take().unwrap().item;
                 let id = item.id;
                 let qty = data.required::<u32>("iQty")?;
                 let price = item.cost.saturating_mul(u64::from(qty));
                 let funds = if item.coins {
+                    item.purchase_hours = Some(0.0);
+                    item.purchased_at_ms = Some(now_ms);
                     &mut self.coins
                 } else {
                     &mut self.gold
