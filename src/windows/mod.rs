@@ -39,6 +39,7 @@ mod shown_tab;
 mod single_window;
 pub(crate) mod startup;
 mod stats;
+mod switch;
 mod text_input;
 mod tools;
 mod updates;
@@ -155,6 +156,7 @@ impl<T> PlayerReply<T> {
 pub struct PlayerView {
     session: Runtime,
     worker: Shared<gpui::Task<()>>,
+    switch: Option<switch::Switch>,
     span: tracing::Span,
     loading: Loading,
     tiled: bool,
@@ -203,6 +205,12 @@ pub struct PlayerView {
 type Exited = tokio::sync::oneshot::Receiver<anyhow::Result<session::Shutdown>>;
 type Stats = tokio::sync::watch::Receiver<Option<ruffle::stats::Report>>;
 
+#[cfg(test)]
+struct TestMount(fn(ClientMode, &Window, &mut App) -> anyhow::Result<Mounted>);
+
+#[cfg(test)]
+impl gpui::Global for TestMount {}
+
 struct Mounted {
     session: Runtime,
     native: Option<NativeView>,
@@ -228,6 +236,10 @@ impl PlayerView {
         window: &Window,
         cx: &mut App,
     ) -> anyhow::Result<Mounted> {
+        #[cfg(test)]
+        if let Some(mount) = cx.try_global::<TestMount>() {
+            return (mount.0)(mode, window, cx);
+        }
         static SESSIONS: AtomicU64 = AtomicU64::new(1);
         // At error level the span stays enabled under any filter, so every event names its session.
         let span = tracing::error_span!(
@@ -352,23 +364,7 @@ impl PlayerView {
             let packets =
                 cx.new(|cx| packet_log::PacketLog::new(captured, session.exit().clone(), cx));
             let exit = session.exit().clone();
-            let outputs = match outputs {
-                Outputs::Headed(outputs, stats) => {
-                    watch_changes(automation.watch_frame_rate(), cx).detach();
-                    Self::watch_player(exit, exited, outputs, stats, Self::present_menu, cx)
-                }
-                Outputs::Headless(outputs) => cx.spawn(async move |this, cx| {
-                    Self::listen(
-                        &this,
-                        cx,
-                        exit,
-                        exited,
-                        outputs,
-                        Self::handle_session_output,
-                    )
-                    .await;
-                }),
-            };
+            let outputs = Self::watch_outputs(outputs, exit, exited, &automation, cx);
             let full_screen = window.is_fullscreen();
             if let Some(player) = session.headed() {
                 player.set_full_screen(full_screen);
@@ -384,6 +380,7 @@ impl PlayerView {
             Self {
                 session,
                 worker,
+                switch: None,
                 span,
                 loading: Loading::Started,
                 tiled: false,
@@ -497,11 +494,42 @@ impl PlayerView {
         }
         self.window = window.window_handle();
         self._window_events = self
-            .session
-            .headed()
+            .native
+            .as_ref()
             .map(|_| Self::watch_window(&self.focus, window, cx));
         self.bar.move_to(window, cx);
         self.match_full_screen(window);
+    }
+
+    fn watch_outputs(
+        outputs: Outputs,
+        exit: session::PlayerExit,
+        exited: Exited,
+        automation: &Automation,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<()> {
+        match outputs {
+            Outputs::Headed(outputs, stats) => Self::watch_player(
+                exit,
+                exited,
+                outputs,
+                stats,
+                automation,
+                Self::present_menu,
+                cx,
+            ),
+            Outputs::Headless(outputs) => cx.spawn(async move |this, cx| {
+                Self::listen(
+                    &this,
+                    cx,
+                    exit,
+                    exited,
+                    outputs,
+                    Self::handle_session_output,
+                )
+                .await;
+            }),
+        }
     }
 
     fn watch_player(
@@ -509,9 +537,11 @@ impl PlayerView {
         exited: Exited,
         outputs: async_channel::Receiver<Output>,
         mut stats: Stats,
+        automation: &Automation,
         present_menu: fn(&Self, ContextMenu, &mut Context<Self>) -> gpui::Task<()>,
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {
+        let frame_rate = watch_changes(automation.watch_frame_rate(), cx);
         let stats_exit = exit.clone();
         let stats = cx.spawn(async move |this, cx| {
             while stats.changed().await.is_ok() {
@@ -572,7 +602,7 @@ impl PlayerView {
                 },
             )
             .await;
-            drop(stats);
+            drop((stats, frame_rate));
         })
     }
 
@@ -705,6 +735,10 @@ impl PlayerView {
         let Some(error) = self.session.exit().failure().map(str::to_owned) else {
             return;
         };
+        if self.retreating() {
+            self.finish_departure(cx);
+            return;
+        }
         if let Some(entry) = self.disable_script(cx) {
             self.log_run(&entry, RunEvent::PlayerFailed(error.clone()), cx);
         }
@@ -712,12 +746,9 @@ impl PlayerView {
         self.bar.located(None);
         self.bar.identified(None);
         self.login_captured = false;
-        self.automation.set_online(false);
+        self.reset_automation();
         self.automation.set_capture(false);
         self.packets.update(cx, |log, _| log.stop_capture());
-        self.automation
-            .update_spammer(|settings| settings.enabled = false);
-        self.automation.report_spammer(Default::default());
         if let Some(native) = &self.native {
             native.set_frame_clock(false);
         }
@@ -726,9 +757,7 @@ impl PlayerView {
         self.cursor = MouseCursor::Arrow;
         self.text_field_focused = false;
         cx.emit(TabRequest::CancelLogin);
-        if self.closing() {
-            cx.emit(TabRequest::Close);
-        }
+        self.finish_departure(cx);
         self.changed(cx);
     }
 
@@ -762,6 +791,7 @@ impl PlayerView {
         Self {
             session,
             worker: gpui::Task::ready(()).shared(),
+            switch: None,
             span: tracing::Span::none(),
             loading: Loading::Done,
             tiled: false,
@@ -816,17 +846,31 @@ impl PlayerView {
     }
 
     fn shutdown(&mut self) {
+        self.switch = None;
         if self.session.closing() {
             return;
         }
-        self.outputs = None;
         self.settings_account = None;
+        self.stop_player();
+    }
+
+    fn stop_player(&mut self) {
+        self.outputs = None;
+        self._window_events = None;
         self.script = Script::default();
         self.script_ui = script::ScriptUi::default();
         self.session.stop();
         self.seat.publish(None);
         self.display = Display::default();
         self.native = None;
+    }
+
+    fn reset_automation(&self) {
+        self.automation.set_online(false);
+        self.automation.set_script_run(None);
+        self.automation
+            .update_spammer(|settings| settings.enabled = false);
+        self.automation.report_spammer(Default::default());
     }
 
     pub(super) fn bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {

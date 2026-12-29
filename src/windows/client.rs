@@ -53,7 +53,7 @@ use mira_ui::{
 
 use crate::{
     accounts::{
-        Account, AccountId,
+        Account, AccountId, AccountsStore,
         account_settings::{self, ClientMode},
     },
     settings,
@@ -91,6 +91,13 @@ actions!(
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = mira, no_json)]
 struct SelectSession(usize);
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = mira, no_json)]
+pub(super) struct SwitchMode {
+    pub(super) view: EntityId,
+    pub(super) to: ClientMode,
+}
 
 const BAR_PADDING: Pixels = px(6.0);
 pub(super) const TRAFFIC_LIGHTS_WIDTH: Pixels = px(78.0);
@@ -160,6 +167,10 @@ struct Closing {
 }
 
 enum CloseTarget {
+    Switch {
+        view: EntityId,
+        to: ClientMode,
+    },
     Tabs {
         views: Vec<EntityId>,
         description: SharedString,
@@ -472,7 +483,7 @@ impl TabWindow for Client {
         if view.read(cx).closing() {
             return;
         }
-        if view.update(cx, PlayerView::defer_close) {
+        if view.update(cx, PlayerView::close_tab) {
             self.release_account(index, cx);
         } else {
             self.close_session(index, window, cx);
@@ -806,6 +817,9 @@ impl Client {
                             TabRequest::Select => this.select(index, window, cx),
                             TabRequest::ShowSingle => this.show_single(index, window, cx),
                             TabRequest::Close => this.close_session(index, window, cx),
+                            TabRequest::Reopen => {
+                                view.update(cx, |view, cx| view.reopen(&this.resources, cx))
+                            }
                             TabRequest::CancelLogin => {
                                 if let Some(account) = this.sessions[index].account(cx) {
                                     this.cancel_launch(&account, cx);
@@ -971,7 +985,7 @@ impl Client {
         self.cancel_pending_runs(cx);
         let mut waiting = 0;
         for session in &self.sessions {
-            if session.view.update(cx, PlayerView::defer_close) {
+            if session.view.update(cx, PlayerView::close_tab) {
                 waiting += 1;
             }
         }
@@ -1006,6 +1020,54 @@ impl Client {
             self.group.ended.insert(account.clone(), last);
         }
         self.last_closed = Some(account);
+    }
+
+    fn request_switch(
+        &mut self,
+        view: EntityId,
+        to: ClientMode,
+        confirmed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.asking() {
+            return;
+        }
+        let Some(tab) = self
+            .sessions
+            .iter()
+            .find(|tab| tab.view.entity_id() == view)
+        else {
+            return;
+        };
+        let player = tab.view.read(cx);
+        if player.switching() || player.session.mode() == to {
+            return;
+        }
+        let Some(id) = tab.account(cx) else {
+            return;
+        };
+        let Some(account) = AccountsStore::read(cx)
+            .account(&id)
+            .filter(|account| account.has_credentials())
+        else {
+            return;
+        };
+        if account_settings::move_failed(&id, cx) {
+            return;
+        }
+        if !confirmed && settings::confirm_close(cx) && tab.running_script(cx) {
+            self.closing = Some(Closing {
+                open: true,
+                target: CloseTarget::Switch { view, to },
+            });
+            cx.notify();
+            return;
+        }
+        let server = account.server.clone();
+        let view = tab.view.clone();
+        account_settings::change(&id, cx, move |settings| settings.client_mode = to);
+        self.cancel_launch(&id, cx);
+        view.update(cx, |view, cx| view.switch_mode(to, server, cx));
     }
 
     fn request_close(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1047,6 +1109,10 @@ impl Client {
         closing.open = false;
         cx.notify();
         match &closing.target {
+            CloseTarget::Switch { view, to } => {
+                let (view, to) = (*view, *to);
+                self.request_switch(view, to, true, cx);
+            }
             CloseTarget::Tabs { views, .. } => {
                 let views = views.clone();
                 self.close_tabs(&views, window, cx);
@@ -1082,6 +1148,11 @@ impl Client {
     fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
         let closing = self.closing.as_ref()?;
         let (title, description, action) = match &closing.target {
+            CloseTarget::Switch { to, .. } => (
+                format!("Switch to {}?", to.label()).into(),
+                "The running script stops and the tab logs back in.".into(),
+                "Switch modes",
+            ),
             CloseTarget::Tabs { views, description } => {
                 let action = if views.len() == 1 {
                     "Close tab"
@@ -1123,14 +1194,17 @@ impl Client {
         }
         let session = self.sessions.remove(index);
         cx.emit(TabsChanged);
-        if let Some(Closing {
-            target: CloseTarget::Tabs { views, .. },
-            ..
-        }) = &self.closing
-            && !self
-                .sessions
-                .iter()
-                .any(|session| views.contains(&session.view.entity_id()))
+        if self
+            .closing
+            .as_ref()
+            .is_some_and(|closing| match &closing.target {
+                CloseTarget::Switch { view, .. } => *view == session.view.entity_id(),
+                CloseTarget::Tabs { views, .. } => !self
+                    .sessions
+                    .iter()
+                    .any(|tab| views.contains(&tab.view.entity_id())),
+                CloseTarget::Window { .. } => false,
+            })
         {
             self.dismiss_close(cx);
         }
@@ -2294,6 +2368,9 @@ impl Client {
                 let can_edit = view.read(cx).can_edit_inputs(cx);
                 super::game_bar::on_actions(root, view, can_edit, cx.weak_entity())
             })
+            .on_action(cx.listener(|this, action: &SwitchMode, _, cx| {
+                this.request_switch(action.view, action.to, false, cx)
+            }))
             .on_action(cx.listener(|this, action: &SelectSession, window, cx| {
                 this.select(action.0, window, cx)
             }))

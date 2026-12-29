@@ -6,6 +6,7 @@ mod replacement;
 mod shutdown;
 mod sidebar;
 mod snapshots;
+mod switching;
 mod tabs;
 
 use super::*;

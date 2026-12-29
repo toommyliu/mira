@@ -19,7 +19,7 @@ use crate::{
     worker::Worker,
 };
 
-pub(super) enum Msg {
+pub(crate) enum Msg {
     Poll(async_task::Runnable),
     Script(ToPlayer),
     Command(Command),
@@ -36,6 +36,17 @@ pub(super) enum Msg {
 }
 
 impl Runtime {
+    #[cfg(test)]
+    pub(crate) fn observed() -> (Self, mpsc::Receiver<Msg>) {
+        let (inbox, rx) = mpsc::channel();
+        let runtime = Self {
+            inbox,
+            exit: PlayerExit::default(),
+            running: Some(watch::channel(()).0),
+        };
+        (runtime, rx)
+    }
+
     pub(crate) fn spawn(
         resources: Arc<Resources>,
         launch: Launch,

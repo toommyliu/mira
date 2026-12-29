@@ -37,6 +37,8 @@ use crate::{
 };
 use auth::Login;
 use pump::Connection;
+#[cfg(test)]
+pub(crate) use runtime::Msg;
 
 type Result<T> = std::result::Result<T, BridgeError>;
 

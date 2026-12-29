@@ -18,7 +18,7 @@ use crate::{
         Runtime,
         dialogs::{DialogQueue, DialogQueueChanged},
         inspector,
-        jobs::{JobEvent, ScriptPhase, ScriptTimestamp, Tab},
+        jobs::{JobEvent, Queue, ScriptPhase, ScriptTimestamp, Tab},
         script::{Finished, Purpose, Script, ScriptHost},
         script_log::ScriptLog,
     },
@@ -93,6 +93,14 @@ pub(super) fn failure(outcome: &Outcome) -> Option<SharedString> {
 }
 
 impl ScriptHost for PlayerView {
+    fn switching(&self) -> bool {
+        self.switch.is_some()
+    }
+
+    fn held_jobs(&mut self) -> Option<&mut Queue> {
+        self.switch.as_mut().map(|switch| &mut switch.held)
+    }
+
     fn ensure_player(&mut self, cx: &mut Context<Self>) -> bool {
         if self.session.closing() || self.status.is_err() {
             return false;

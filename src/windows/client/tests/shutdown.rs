@@ -174,6 +174,7 @@ pub(super) fn player_channels(
             exited,
             outputs,
             stats,
+            &tab.automation,
             |_, _, cx| {
                 let (close, selection) = async_channel::bounded(1);
                 cx.set_global(OpenMenu(close));

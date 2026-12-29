@@ -43,6 +43,7 @@ pub(crate) enum TabRequest {
     Select,
     ShowSingle,
     Close,
+    Reopen,
     CancelLogin,
     Return {
         account: AccountId,
@@ -66,7 +67,7 @@ pub(crate) struct Script {
     pub(crate) loading_options: Option<Task<()>>,
     reads: u64,
     retreat: Option<PendingRetreat>,
-    close_timeout: Option<Task<()>>,
+    departure: Option<Task<()>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -237,21 +238,34 @@ pub(crate) trait ScriptHost:
 
     fn watched_run(&self) -> Option<Instant>;
 
+    fn switching(&self) -> bool;
+    fn held_jobs(&mut self) -> Option<&mut Queue>;
+
     fn closing(&self) -> bool {
-        self.script().close_timeout.is_some()
+        self.script().departure.is_some() && !self.switching()
+    }
+
+    fn finish_departure(&self, cx: &mut Context<Self>) {
+        if self.script().departure.is_some() {
+            cx.emit(if self.switching() {
+                TabRequest::Reopen
+            } else {
+                TabRequest::Close
+            });
+        }
     }
 
     fn defer_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.closing() {
+        if self.script().departure.is_some() {
             return true;
         }
         let tab = self.tab();
         if !tab.online || !tab.safe || !self.ensure_player(cx) {
             return false;
         }
-        self.script_mut().close_timeout = Some(cx.spawn(async move |this, cx| {
+        self.script_mut().departure = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CLOSE_TIMEOUT).await;
-            let _ = this.update(cx, |_, cx| cx.emit(TabRequest::Close));
+            let _ = this.update(cx, |this, cx| this.finish_departure(cx));
         }));
         self.script_mut().forget_reads();
         let effects = self.script_mut().jobs.handle(JobEvent::Close, &tab);
@@ -269,7 +283,7 @@ pub(crate) trait ScriptHost:
         let acted = !effects.is_empty();
         self.carry_out(effects, cx);
         if self.script().jobs.ready_to_close(&tab) {
-            cx.emit(TabRequest::Close);
+            self.finish_departure(cx);
         }
         acted
     }
@@ -513,11 +527,7 @@ pub(crate) trait ScriptHost:
                 }
                 Ok(Ok(_)) => None,
                 Err(_) => {
-                    let _ = this.update(cx, |this, cx| {
-                        if this.closing() {
-                            cx.emit(TabRequest::Close);
-                        }
-                    });
+                    let _ = this.update(cx, |this, cx| this.finish_departure(cx));
                     return;
                 }
             };
@@ -644,7 +654,7 @@ pub(crate) trait ScriptHost:
     fn watch_activity(run: &Run, exit: PlayerExit, cx: &mut Context<Self>) -> Task<()> {
         let mut messages = run.activity.clone();
         cx.spawn(async move |this, cx| {
-            while messages.changed().await.is_ok() {
+            while messages.changed().await.is_ok() && !exit.stopped() {
                 let next = messages.borrow_and_update().clone().map(SharedString::from);
                 let result = this.update(cx, |this, cx| {
                     if !exit.same(this.runtime().exit()) || this.script().activity == next {
@@ -729,10 +739,18 @@ pub(crate) trait ScriptHost:
     }
 
     fn enqueue_script(&mut self, request: JobRequest, cx: &mut Context<Self>) {
+        if let Some(held) = self.held_jobs() {
+            held.enqueue_request(request);
+            return;
+        }
         self.change_jobs(cx, |jobs, tab| jobs.enqueue(request, tab));
     }
 
     fn run_batch(&mut self, mode: BatchMode, steps: &[ResolvedStep], cx: &mut Context<Self>) {
+        if let Some(held) = self.held_jobs() {
+            held.batch(mode, steps);
+            return;
+        }
         self.change_jobs(cx, |jobs, tab| match mode {
             BatchMode::Replace => jobs.replace_batch(steps, tab),
             BatchMode::Enqueue => jobs.enqueue_batch(steps, tab),
@@ -772,6 +790,10 @@ pub(crate) trait ScriptHost:
     }
 
     fn halt_script(&mut self, cx: &mut Context<Self>) {
+        if let Some(held) = self.held_jobs() {
+            held.clear();
+            return;
+        }
         self.script_mut().forget_reads();
         self.script_event(JobEvent::Stop, cx);
         self.changed(cx);

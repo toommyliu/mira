@@ -82,6 +82,9 @@ impl PlayerView {
         identity: Option<Identity>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.switching() {
+            return false;
+        }
         let unlinked = match &identity {
             Some(identity) => {
                 self.use_account_settings(AccountId::of(&identity.name), cx);
@@ -131,7 +134,9 @@ impl PlayerView {
     }
 
     pub(super) fn login_status(&self) -> Result<Option<&ConnectionStatus>, &str> {
-        if let Some(error) = self.session.exit().failure() {
+        if let Some(error) = self.session.exit().failure()
+            && !self.session.closing()
+        {
             return Err(error);
         }
         self.status
