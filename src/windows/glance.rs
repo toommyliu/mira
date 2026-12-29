@@ -498,6 +498,8 @@ pub(super) mod tests {
             (Presence::Closed(None), Offline),
             (Presence::Waiting(Waits::ToOpen(None)), Starting),
             (Presence::Unopened("No player".into()), NeedsYou),
+            (signing_in(Login::Switching), Starting),
+            (held_by(Login::Switching, ScriptPhase::NeedsInput), Starting),
             (signing_in(Login::Loading(Some(40))), Starting),
             (signing_in(Login::LoggingIn { attempt: 2, of: 3 }), Starting),
             (signing_in(Login::Joining), Starting),
@@ -834,6 +836,7 @@ pub(super) mod tests {
                 "Offline",
                 None,
             ),
+            (signing_in(Login::Switching), "Starting", None),
             (
                 signing_in(Login::Loading(None)),
                 "Starting",

@@ -264,6 +264,7 @@ pub(crate) trait ScriptHost:
 
     fn defer_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.script().departure.is_some() {
+            self.changed(cx);
             return true;
         }
         let tab = self.tab();

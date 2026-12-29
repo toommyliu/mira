@@ -717,6 +717,7 @@ impl Projection<'_> {
             }),
         });
         let (login, percent, attempt) = match live.map(|s| &s.login) {
+            Some(Login::Switching) => (LoginState::Loading, None, None),
             Some(Login::Loading(p)) => (LoginState::Loading, *p, None),
             Some(Login::LoggingIn { attempt, of }) => {
                 (LoginState::LoggingIn, None, Some([*attempt, *of]))
@@ -867,7 +868,8 @@ fn blocker<'a>(presence: &Presence, tab: Option<&'a TabSummary>) -> Option<Block
             Login::Broken(_) => Blocker::GameFailed {
                 label: "Couldn't start",
             },
-            Login::Loading(_)
+            Login::Switching
+            | Login::Loading(_)
             | Login::LoggingIn { .. }
             | Login::Joining
             | Login::Online

@@ -48,6 +48,7 @@ pub(crate) struct PlayerIdentified(pub(crate) String);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Login {
+    Switching,
     Loading(Option<u8>),
     LoggingIn { attempt: u32, of: u32 },
     ChooseServer,
@@ -399,7 +400,8 @@ impl Summary {
     }
 
     pub(crate) fn asking(&self) -> bool {
-        self.script.queued.is_none()
+        self.login != Login::Switching
+            && self.script.queued.is_none()
             && self
                 .script
                 .shown
@@ -438,9 +440,11 @@ impl Summary {
             };
         }
         match self.login {
-            Login::Loading(_) | Login::LoggingIn { .. } | Login::Joining | Login::Reconnecting => {
-                Standing::Starting
-            }
+            Login::Switching
+            | Login::Loading(_)
+            | Login::LoggingIn { .. }
+            | Login::Joining
+            | Login::Reconnecting => Standing::Starting,
             Login::ChooseServer | Login::Disconnected(_) | Login::Failed(_) | Login::Broken(_) => {
                 Standing::NeedsYou
             }

@@ -241,6 +241,7 @@ fn ages() -> Vec<Look> {
 
 fn every_tab_state() -> Vec<Look> {
     let logins = [
+        Login::Switching,
         Login::Loading(None),
         Login::Loading(Some(46)),
         Login::LoggingIn { attempt: 1, of: 4 },
