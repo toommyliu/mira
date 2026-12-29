@@ -22,7 +22,7 @@ use super::{
     shortcuts::keys_for,
     single_window::{self, Spec},
 };
-use crate::{automation::settings::Automation, tabs::script::ScriptHost as _};
+use crate::{accounts::account_settings::ClientMode, automation::settings::Automation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToolTarget {
@@ -37,14 +37,14 @@ pub(super) struct ShownTab {
     pub(super) exit: crate::session::PlayerExit,
     title: SharedString,
     numbered: Option<SharedString>,
-    switching: bool,
+    switching: Option<ClientMode>,
     watching: Option<Vec<Task<()>>>,
     _renamed: Subscription,
 }
 
 impl ShownTab {
     pub(super) fn available(&self) -> bool {
-        !self.switching && !self.exit.stopped()
+        self.switching.is_none() && !self.exit.stopped()
     }
 
     pub(super) fn player(&self) -> Option<Entity<PlayerView>> {
@@ -64,7 +64,7 @@ impl ShownTab {
             automation,
             title: title.into(),
             numbered: None,
-            switching: false,
+            switching: None,
             watching: Some(Vec::new()),
             _renamed: Subscription::new(|| {}),
         }
@@ -246,8 +246,8 @@ pub(super) fn refresh<W: TabTool>(
         return true;
     };
     let player = view.read(cx);
-    let switching = player.switching();
-    let available = !switching && player.player_running();
+    let switching = player.switch.as_ref().map(|switch| switch.to);
+    let available = switching.is_none() && player.player_running();
     if let Some(current) = shown
         && current.id == view.entity_id()
         && current.exit.same(player.session.exit())
@@ -278,9 +278,9 @@ pub(super) fn refresh<W: TabTool>(
 }
 
 pub(super) fn unavailable(shown: Option<&ShownTab>, hint: &'static str) -> Div {
-    let message = if shown.is_some_and(|shown| shown.switching) {
+    let message = if let Some(to) = shown.and_then(|shown| shown.switching) {
         Empty::new(
-            "Switching modes...",
+            to.switching_label(),
             "The tab will log back in automatically.",
         )
     } else if shown.is_some() {

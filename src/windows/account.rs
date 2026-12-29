@@ -217,14 +217,15 @@ impl TabPlayer for PlayerView {
 
     fn summary(&self, cx: &App) -> Summary {
         let status = self.login_status();
-        let login = match status {
-            Err(error) => Login::Broken(error.to_owned().into()),
-            Ok(None) => match self.loading {
+        let login = match (&self.switch, status) {
+            (Some(_), _) => Login::Switching,
+            (None, Err(error)) => Login::Broken(error.to_owned().into()),
+            (None, Ok(None)) => match self.loading {
                 Loading::Percent(percent) => Login::Loading(Some(percent)),
                 Loading::Done if self.account.is_none() => Login::LoggedOut,
                 Loading::Started | Loading::Done => Login::Loading(None),
             },
-            Ok(Some(status)) => match status {
+            (None, Ok(Some(status))) => match status {
                 ConnectionStatus::LoggedOut => Login::LoggedOut,
                 ConnectionStatus::LoggingIn { attempt, of } => Login::LoggingIn {
                     attempt: *attempt,

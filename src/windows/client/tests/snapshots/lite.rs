@@ -131,6 +131,33 @@ fn snapshot_lite_switching() {
 }
 
 #[test]
+fn snapshot_switching_tiles() {
+    mira_ui::snapshot(
+        "switching-tiles",
+        size(px(840.0), px(500.0)),
+        |window, cx| {
+            let mut tiles = Vec::new();
+            for (width, height) in TILE_SIZES {
+                for (name, to) in [
+                    ("Artix", ClientMode::Lite),
+                    ("Legion Revenant Farmer 02", ClientMode::Standard),
+                ] {
+                    let view = player(name, online_as(name), window, cx);
+                    view.update(cx, |view, cx| {
+                        view.game_size = size(px(width), px(height));
+                        view.tiled = true;
+                        view.selected = true;
+                        view.switch_mode(to, AccountId::of(name), None, cx);
+                    });
+                    tiles.push(view);
+                }
+            }
+            cx.new(|_| Tiles(tiles))
+        },
+    );
+}
+
+#[test]
 fn snapshot_lite_bar() {
     mira_ui::snapshot("lite-bar", size(px(920.0), px(174.0)), online);
 }

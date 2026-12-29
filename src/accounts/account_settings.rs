@@ -42,6 +42,13 @@ impl ClientMode {
             Self::Lite => "Switch to Lite",
         }
     }
+
+    pub(crate) fn switching_label(self) -> &'static str {
+        match self {
+            Self::Standard => "Switching to Standard",
+            Self::Lite => "Switching to Lite",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

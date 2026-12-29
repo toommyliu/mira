@@ -1,4 +1,4 @@
-use std::{sync::mpsc, time::SystemTime};
+use std::{cell::RefCell, rc::Rc, sync::mpsc, time::SystemTime};
 
 use futures::FutureExt as _;
 use gpui::{TestAppContext, VisualTestContext};
@@ -18,7 +18,7 @@ use crate::{
         Runtime,
         access::{Rejected, TabCommand},
         jobs::{BatchMode, ResolvedStep},
-        presence::Login,
+        presence::{Login, TabSummaryChanged},
         queue::QueuedJobId,
         resume::{RestoredRow, RestoredWork, ResumeFile},
         setup::DispatchOutcome,
@@ -231,8 +231,9 @@ fn switching_waits_for_the_worker_and_preserves_the_tab_and_logs(cx: &mut TestAp
         switch(game, &view, to, cx);
         assert_eq!(mounts(cx), before);
         assert!(old.stopped());
-        view.read_with(cx, |view, _| {
+        view.read_with(cx, |view, cx| {
             assert!(view.switching());
+            assert_eq!(view.summary(cx).login, Login::Switching);
             assert!(view.native.is_none());
             assert!(view.seat.viewer().get(name).is_none());
         });
@@ -366,9 +367,13 @@ fn a_confirmed_switch_restarts_the_running_script_after_login(cx: &mut TestAppCo
         });
         assert_eq!(mounts(cx), before);
         assert!(view.read_with(cx, |view, _| view.player_running() && view.switching()));
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.summary(cx).login, Login::Switching);
+        });
         reply.unwrap().try_send(Ok(true)).unwrap();
         assert_reopened(&view, to, cx);
         view.read_with(cx, |view, cx| {
+            assert_eq!(view.summary(cx).login, Login::Loading(None));
             assert_eq!(view.script.entry(), Some(&file));
             assert!(!view.script.status().live);
             let lines = view.script_log.read(cx).page(None).lines;
@@ -657,6 +662,31 @@ async fn closing_during_retreat_or_reopen_never_mounts_another_player(cx: &mut T
             );
         }
     }
+}
+
+#[gpui::test]
+fn closing_a_tab_mid_switch_updates_its_status(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Standard, cx);
+    view.update(cx, |view, cx| {
+        view.signed_in(online_as("main"), cx);
+        view.automation.update_scripts(|s| s.safe_start_stop = true);
+    });
+    let shown = Rc::new(RefCell::new(None));
+    let _changes = cx.update(|cx| {
+        let shown = shown.clone();
+        cx.subscribe(&view, move |view, _: &TabSummaryChanged, cx| {
+            shown.replace(Some(view.read(cx).summary(cx).login));
+        })
+    });
+    switch(game, &view, ClientMode::Lite, cx);
+    assert_eq!(shown.take(), Some(Login::Switching));
+    game.update(cx, |client, window, cx| {
+        client.close_tab(client.active, window, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown.take(), Some(Login::Online));
 }
 
 #[gpui::test]
