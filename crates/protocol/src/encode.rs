@@ -315,10 +315,14 @@ pub struct BankSpace {
 }
 
 impl BankSpace {
-    fn check_deposit(self, inv: BankItem, frees_slot: bool) -> Result<(), EncodeError> {
+    pub fn check_deposit(self, inv: BankItem, swap: Option<BankItem>) -> Result<(), EncodeError> {
+        if swap.is_some_and(|bank| inv.stack.0 == 0 || bank.stack.0 == 0) {
+            return Err(EncodeError::MissingCharItem);
+        }
         if inv.equipped || inv.is_class {
             return Err(EncodeError::NotBankable);
         }
+        let frees_slot = swap.is_some_and(|bank| !bank.ac);
         if !inv.ac && !frees_slot && self.count >= self.slots {
             return Err(EncodeError::BankFull);
         }
@@ -327,7 +331,7 @@ impl BankSpace {
 }
 
 pub fn bank_from_inv(room: AreaId, inv: BankItem, space: BankSpace) -> Result<String, EncodeError> {
-    space.check_deposit(inv, false)?;
+    space.check_deposit(inv, None)?;
     Ok(format!(
         "%xt%zm%bankFromInv%{room}%{}%{}%\0",
         inv.item, inv.stack
@@ -344,10 +348,7 @@ pub fn bank_swap_inv(
     bank: BankItem,
     space: BankSpace,
 ) -> Result<String, EncodeError> {
-    if inv.stack.0 == 0 || bank.stack.0 == 0 {
-        return Err(EncodeError::MissingCharItem);
-    }
-    space.check_deposit(inv, !bank.ac)?;
+    space.check_deposit(inv, Some(bank))?;
     Ok(format!(
         "%xt%zm%bankSwapInv%{room}%{}%{}%{}%{}%\0",
         inv.item, inv.stack, bank.item, bank.stack

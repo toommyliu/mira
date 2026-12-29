@@ -4,16 +4,10 @@ use super::{
     list, optional,
 };
 use crate::bridge::{BankBackend, Value};
-use mira_protocol::world::{InvCat, Inventory, Item};
+use mira_protocol::world::{Inventory, Item};
 
 fn banked<'a>(inv: &'a Inventory, selector: &Value) -> Option<&'a Item> {
     inv.bank.iter().find(|i| matches(i, selector))
-}
-
-fn can_store(inv: &Inventory, item: &Item, frees_slot: bool) -> bool {
-    !item.equipped
-        && item.pool() != InvCat::Class
-        && (item.coins || frees_slot || inv.bank_count < inv.bank_slots)
 }
 
 impl BankBackend for ProtocolBackend<'_> {
@@ -75,12 +69,12 @@ impl BankBackend for ProtocolBackend<'_> {
 
     fn deposit(&self, selector: Value) -> Result<bool> {
         let Some(id) = self.read(|w| {
-            w.inventory
-                .items
-                .iter()
-                .find(|i| matches(i, &selector))
-                .filter(|i| can_store(&w.inventory, i, false))
-                .map(|i| i.id)
+            let inv = &w.inventory;
+            let item = inv.items.iter().find(|i| matches(i, &selector))?;
+            inv.bank_space()
+                .check_deposit(item.bank_item(), None)
+                .ok()?;
+            Some(item.id)
         }) else {
             return Ok(false);
         };
@@ -105,11 +99,10 @@ impl BankBackend for ProtocolBackend<'_> {
             let inv = &w.inventory;
             let from = find(w, &inventory_selector)?;
             let to = banked(inv, &bank_selector)?;
-            (can_store(inv, from, !to.coins)
-                && from.char_item_id.is_some()
-                && to.char_item_id.is_some()
-                && inv.has_space(to, Some(from.id)))
-            .then_some((from.id, to.id))
+            inv.bank_space()
+                .check_deposit(from.bank_item(), Some(to.bank_item()))
+                .ok()?;
+            inv.has_space(to, Some(from.id)).then_some((from.id, to.id))
         }) else {
             return Ok(false);
         };
