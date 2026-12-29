@@ -159,7 +159,7 @@ pub struct Inventory {
     pub factions: Vec<Faction>,
     pub procs: BTreeMap<u32, String>,
     pub(super) epoch: u64,
-    pending_bank: Option<u64>,
+    pub(crate) pending_bank: Option<u64>,
 }
 
 fn take(items: &mut Vec<Item>, id: ItemId) -> Option<Item> {

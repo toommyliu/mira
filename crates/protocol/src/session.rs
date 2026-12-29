@@ -1,0 +1,944 @@
+use std::collections::VecDeque;
+use std::io;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep_until, timeout};
+
+use crate::auth::{LoginTicket, ServerInfo, Token, resolve_server_addr};
+use crate::encode::{self, Action, ActionId, EncodeError, Target};
+use crate::map_cache::{MapCache, MapResult};
+use crate::world::LoginFailure;
+use crate::{
+    AreaId, Clock, DecodeError, Framer, ItemId, MAX_FRAME_BYTES, MapItemId, Message, MonMapId,
+    QuestId, ShopId, ShopItemId, World, WorldEvent, parse, unpack, wire,
+};
+
+const QUEUE_LIMIT: usize = 64;
+const SLOW_GAP: Duration = Duration::from_millis(350);
+const SLOW_HOLD: Duration = Duration::from_secs(30);
+const AGGRO_REPEAT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    Connecting,
+    Handshaking,
+    LoggingIn,
+    Loading,
+    Ready,
+    Closed(DisconnectReason),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DisconnectReason {
+    #[error("logged out")]
+    LoggedOut,
+    #[error("logged in elsewhere")]
+    LoggedInElsewhere,
+    #[error("kicked for {secs} seconds")]
+    Kicked { secs: u32 },
+    #[error("server requires game version {0}")]
+    VersionRejected(String),
+    #[error("login rejected: {0}")]
+    Rejected(String),
+    #[error("temporarily locked out: {0}")]
+    LockedOut(String),
+    #[error("connection lost: {0}")]
+    ConnectionLost(String),
+    #[error("protocol error: {0}")]
+    Protocol(String),
+}
+
+impl DisconnectReason {
+    pub fn retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Kicked { .. } | Self::LockedOut(_) | Self::ConnectionLost(_)
+        )
+    }
+}
+
+impl From<io::Error> for DisconnectReason {
+    fn from(error: io::Error) -> Self {
+        Self::ConnectionLost(error.to_string())
+    }
+}
+
+pub enum SessionEvent {
+    Phase(Phase),
+    Inbound(String),
+    Injected(String),
+    Outbound(String),
+    World(WorldEvent),
+    MapLoaded,
+    MapFailed,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ActionError {
+    #[error("session is closed")]
+    Closed,
+    #[error("character is not ready")]
+    NotReady,
+    #[error("outbound queue is full")]
+    QueueFull,
+    #[error("action superseded")]
+    Superseded,
+    #[error("skill unavailable")]
+    SkillUnavailable,
+    #[error("item not found")]
+    MissingItem,
+    #[error("listing not found")]
+    MissingListing,
+    #[error("request already pending")]
+    Pending,
+    #[error(transparent)]
+    Encode(#[from] EncodeError),
+    #[error(transparent)]
+    Decode(#[from] DecodeError),
+}
+
+type Outcome = Result<(), ActionError>;
+pub type SessionEvents = broadcast::Receiver<Arc<SessionEvent>>;
+
+#[derive(Clone)]
+pub struct SessionHandle {
+    world: Arc<RwLock<World>>,
+    phase: watch::Receiver<Phase>,
+    shutdown: watch::Sender<()>,
+    commands: mpsc::Sender<Request>,
+}
+
+struct Request {
+    room: AreaId,
+    command: Command,
+    reply: oneshot::Sender<Outcome>,
+}
+
+enum Command {
+    Send(String),
+    Inject(String),
+    Cast {
+        slot: String,
+        item: Option<ItemId>,
+        targets: Vec<Target>,
+    },
+    Buy(ShopItemId, u32),
+    Sell(ItemId, u32),
+    Remove(ItemId, u32),
+    Deposit(ItemId),
+    Withdraw(ItemId),
+    Swap(ItemId, ItemId),
+    LoadBank,
+}
+
+impl SessionHandle {
+    pub fn connect(
+        ticket: &LoginTicket,
+        server: &ServerInfo,
+        version: String,
+        maps: MapCache,
+        clock: Arc<dyn Clock>,
+    ) -> (Self, SessionEvents) {
+        let (events, rx) = broadcast::channel(512);
+        let (phase, state) = watch::channel(Phase::Connecting);
+        let (shutdown, stop) = watch::channel(());
+        let (commands, requests) = mpsc::channel(QUEUE_LIMIT);
+        let handle = Self {
+            world: Arc::default(),
+            phase: state,
+            shutdown,
+            commands,
+        };
+        let mut driver = Driver {
+            world: handle.world.clone(),
+            phase,
+            events,
+            requests,
+            clock,
+            maps,
+            loading: JoinSet::new(),
+            effects: Vec::new(),
+            outbox: Outbox::default(),
+            action: ActionId::default(),
+        };
+        let server = server.clone();
+        let username = ticket.username.clone();
+        let token = ticket.token.clone();
+        let member = ticket.member;
+        tokio::spawn(async move {
+            let reason = if let Some(refusal) = server.refusal(member) {
+                DisconnectReason::Rejected(refusal.into())
+            } else {
+                driver.run(stop, server, username, token, version).await
+            };
+            driver.transition(Phase::Closed(reason));
+        });
+        (handle, rx)
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase.borrow().clone()
+    }
+
+    pub fn with_world<T>(&self, read: impl FnOnce(&World) -> T) -> T {
+        read(&self.world.read().unwrap())
+    }
+
+    pub fn close(&self) {
+        let _ = self.shutdown.send(());
+    }
+
+    pub async fn closed(&self) -> DisconnectReason {
+        let mut phase = self.phase.clone();
+        loop {
+            if let Phase::Closed(reason) = &*phase.borrow_and_update() {
+                return reason.clone();
+            }
+            if phase.changed().await.is_err() {
+                return DisconnectReason::ConnectionLost("session task stopped".into());
+            }
+        }
+    }
+
+    fn room(&self) -> Result<AreaId, ActionError> {
+        match self.phase() {
+            Phase::Ready => self.with_world(|w| w.room.id).ok_or(ActionError::NotReady),
+            Phase::Closed(_) => Err(ActionError::Closed),
+            _ => Err(ActionError::NotReady),
+        }
+    }
+
+    async fn submit(&self, command: Command) -> Outcome {
+        self.dispatch(self.room()?, command).await
+    }
+
+    async fn send(&self, build: impl FnOnce(AreaId) -> Result<String, EncodeError>) -> Outcome {
+        let room = self.room()?;
+        self.dispatch(room, Command::Send(build(room)?)).await
+    }
+
+    async fn dispatch(&self, room: AreaId, command: Command) -> Outcome {
+        let (reply, rx) = oneshot::channel();
+        self.commands
+            .try_send(Request {
+                room,
+                command,
+                reply,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => ActionError::QueueFull,
+                mpsc::error::TrySendError::Closed(_) => ActionError::Closed,
+            })?;
+        rx.await.unwrap_or(Err(ActionError::Closed))
+    }
+
+    pub async fn send_raw(&self, text: &str) -> Outcome {
+        let text = text.strip_suffix('\0').unwrap_or(text);
+        if text.is_empty() || text.len() > MAX_FRAME_BYTES || text.contains('\0') {
+            return Err(EncodeError::Argument.into());
+        }
+        self.submit(Command::Send(format!("{text}\0"))).await
+    }
+
+    pub async fn inject_client_packet(&self, text: &str) -> Outcome {
+        let text = text.strip_suffix('\0').unwrap_or(text);
+        if text.len() > MAX_FRAME_BYTES {
+            return Err(DecodeError::TooLarge.into());
+        }
+        self.submit(Command::Inject(text.into())).await
+    }
+
+    pub async fn move_to_cell(&self, cell: &str, pad: &str) -> Outcome {
+        self.send(|joined| encode::move_to_cell(joined, cell, pad))
+            .await
+    }
+
+    pub async fn walk(&self, x: i32, y: i32, speed: u32) -> Outcome {
+        self.send(|joined| Ok(encode::walk(joined, x, y, speed)))
+            .await
+    }
+
+    pub async fn join_map(&self, map: &str) -> Outcome {
+        let packet = self.with_world(|w| encode::transfer(&w.username, map))?;
+        self.submit(Command::Send(packet)).await
+    }
+
+    pub async fn go_to_player(&self, name: &str) -> Outcome {
+        self.submit(Command::Send(encode::goto(name)?)).await
+    }
+
+    pub async fn jump_door(&self, id: i64) -> Outcome {
+        self.send(|joined| Ok(encode::mtcid(joined, id))).await
+    }
+
+    pub async fn cast_skill(&self, action: Action<'_>, targets: &[Target]) -> Outcome {
+        let (slot, item) = match action {
+            Action::Skill(slot) => (slot, None),
+            Action::Item(id) => ("i1", Some(id)),
+        };
+        self.submit(Command::Cast {
+            slot: slot.into(),
+            item,
+            targets: targets.into(),
+        })
+        .await
+    }
+
+    pub async fn aggro(&self, monsters: &[MonMapId]) -> Outcome {
+        let mut ids = monsters.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        self.send(|joined| encode::aggro_mon(joined, &ids)).await
+    }
+
+    pub async fn rest(&self) -> Outcome {
+        self.submit(Command::Send(encode::rest_request().into()))
+            .await
+    }
+
+    pub async fn get_drop(&self, item: ItemId) -> Outcome {
+        self.send(|joined| Ok(encode::get_drop(joined, item))).await
+    }
+
+    pub async fn get_map_item(&self, item: MapItemId) -> Outcome {
+        self.send(|joined| Ok(encode::get_map_item(joined, item)))
+            .await
+    }
+
+    pub async fn accept_quest(&self, quest: QuestId) -> Outcome {
+        self.send(|joined| Ok(encode::accept_quest(joined, quest)))
+            .await
+    }
+
+    pub async fn load_quests(&self, quests: &[QuestId]) -> Outcome {
+        self.send(|joined| encode::get_quests(joined, quests)).await
+    }
+
+    pub async fn complete_quest(
+        &self,
+        quest: QuestId,
+        reward: Option<ItemId>,
+        special: bool,
+        times: u32,
+    ) -> Outcome {
+        self.send(|joined| encode::try_quest_complete(joined, quest, reward, special, times))
+            .await
+    }
+
+    pub async fn load_shop(&self, shop: ShopId) -> Outcome {
+        self.send(|joined| Ok(encode::load_shop(joined, shop)))
+            .await
+    }
+
+    pub async fn load_hair_shop(&self, shop: ShopId) -> Outcome {
+        self.send(|joined| Ok(encode::load_hair_shop(joined, shop)))
+            .await
+    }
+
+    pub async fn buy_item(&self, listing: ShopItemId, qty: u32) -> Outcome {
+        self.submit(Command::Buy(listing, qty)).await
+    }
+
+    pub async fn sell_item(&self, item: ItemId, qty: u32) -> Outcome {
+        self.submit(Command::Sell(item, qty)).await
+    }
+
+    pub async fn remove_item(&self, item: ItemId, qty: u32) -> Outcome {
+        self.submit(Command::Remove(item, qty)).await
+    }
+
+    pub async fn enhance_item_shop(
+        &self,
+        items: &[ItemId],
+        enhancement: ItemId,
+        shop: ShopId,
+    ) -> Outcome {
+        self.send(|joined| encode::enhance_item_shop(joined, items, enhancement, shop))
+            .await
+    }
+
+    pub async fn enhance_item_local(&self, item: ItemId, enhancement: ItemId) -> Outcome {
+        self.send(|joined| Ok(encode::enhance_item_local(joined, item, enhancement)))
+            .await
+    }
+
+    pub async fn bank_from_inv(&self, item: ItemId) -> Outcome {
+        self.submit(Command::Deposit(item)).await
+    }
+
+    pub async fn bank_to_inv(&self, item: ItemId) -> Outcome {
+        self.submit(Command::Withdraw(item)).await
+    }
+
+    pub async fn bank_swap_inv(&self, inv: ItemId, bank: ItemId) -> Outcome {
+        self.submit(Command::Swap(inv, bank)).await
+    }
+
+    pub async fn load_bank(&self) -> Outcome {
+        self.submit(Command::LoadBank).await
+    }
+
+    pub async fn equip_item(&self, item: ItemId) -> Outcome {
+        self.send(|joined| Ok(encode::equip_item(joined, item)))
+            .await
+    }
+
+    pub async fn unequip_item(&self, item: ItemId) -> Outcome {
+        self.send(|joined| Ok(encode::unequip_item(joined, item)))
+            .await
+    }
+
+    pub async fn wear_item(&self, item: ItemId) -> Outcome {
+        self.send(|joined| Ok(encode::wear_item(joined, item)))
+            .await
+    }
+
+    pub async fn unwear_item(&self, slot: &str) -> Outcome {
+        self.send(|joined| encode::unwear_item(joined, slot)).await
+    }
+
+    pub async fn use_item(&self, item: ItemId, room: Option<AreaId>) -> Outcome {
+        self.send(|joined| Ok(encode::use_item(room.unwrap_or(joined), item)))
+            .await
+    }
+}
+
+impl Command {
+    fn encode(
+        self,
+        w: &World,
+        room: AreaId,
+        action: ActionId,
+        now: i64,
+    ) -> Result<String, ActionError> {
+        if w.room.id != Some(room) {
+            return Err(ActionError::Superseded);
+        }
+        let inv = &w.inventory;
+        let held = |id| inv.item(id).ok_or(ActionError::MissingItem);
+        let banked = |id| {
+            inv.bank
+                .iter()
+                .find(|i| i.id == id)
+                .ok_or(ActionError::MissingItem)
+        };
+        let stack = |id| {
+            held(id)?
+                .char_item_id
+                .filter(|id| id.0 > 0)
+                .ok_or(ActionError::Encode(EncodeError::MissingCharItem))
+        };
+        Ok(match self {
+            Self::Inject(_) => unreachable!(),
+            Self::Send(packet) => packet,
+            Self::Cast {
+                slot,
+                item,
+                targets,
+            } => {
+                if !w.skills.ready(&slot, now) {
+                    return Err(ActionError::SkillUnavailable);
+                }
+                let skill = item.map_or(Action::Skill(&slot), Action::Item);
+                encode::gar(action, skill, &targets)?
+            }
+            Self::Buy(id, qty) => {
+                if w.pending_purchase.is_some() {
+                    return Err(ActionError::Pending);
+                }
+                let shop = w.shop.as_ref().ok_or(ActionError::MissingListing)?;
+                let row = shop
+                    .items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .ok_or(ActionError::MissingListing)?;
+                encode::buy_item(room, row.purchase(shop.id), qty)?
+            }
+            Self::Sell(id, qty) => encode::sell_item(room, id, qty, stack(id)?)?,
+            Self::Remove(id, qty) => encode::remove_item(room, id, stack(id)?, qty)?,
+            Self::Deposit(id) => {
+                encode::bank_from_inv(room, held(id)?.bank_item(), inv.bank_space())?
+            }
+            Self::Withdraw(id) => encode::bank_to_inv(room, id, banked(id)?.bank_item().stack),
+            Self::Swap(from, to) => encode::bank_swap_inv(
+                room,
+                held(from)?.bank_item(),
+                banked(to)?.bank_item(),
+                inv.bank_space(),
+            )?,
+            Self::LoadBank => {
+                if inv.pending_bank.is_some() {
+                    return Err(ActionError::Pending);
+                }
+                encode::load_bank(room)
+            }
+        })
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Lane {
+    Consumable,
+    Walk,
+    Normal,
+    Aggro,
+}
+
+impl Command {
+    fn lane(&self) -> Lane {
+        match self {
+            Self::Cast { item: Some(_), .. } => Lane::Consumable,
+            Self::Send(text) if text.starts_with("%xt%zm%mv%") => Lane::Walk,
+            Self::Send(text) if text.starts_with("%xt%zm%aggroMon%") => Lane::Aggro,
+            Self::Send(text)
+                if text.starts_with("%xt%zm%gar%")
+                    && text.split('%').nth(6).is_some_and(|a| a.starts_with("i1>")) =>
+            {
+                Lane::Consumable
+            }
+            _ => Lane::Normal,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Outbox {
+    queue: VecDeque<Request>,
+    last_aggro: Option<(String, Instant)>,
+    slow_until: Option<Instant>,
+    resume: Option<Instant>,
+}
+
+impl Outbox {
+    fn slow_down(&mut self) {
+        let now = Instant::now();
+        self.slow_until = Some(now + SLOW_HOLD);
+        self.resume = Some(now + SLOW_GAP);
+    }
+
+    fn sent(&mut self, packet: &str) {
+        let now = Instant::now();
+        if packet.starts_with("%xt%zm%aggroMon%") {
+            self.last_aggro = Some((packet.to_owned(), now));
+        }
+        self.resume = self
+            .slow_until
+            .filter(|end| *end > now)
+            .map(|end| end.min(now + SLOW_GAP));
+    }
+
+    fn enqueue(&mut self, request: Request) {
+        let lane = request.command.lane();
+        if lane == Lane::Aggro
+            && let Command::Send(text) = &request.command
+        {
+            let repeated = self
+                .last_aggro
+                .as_ref()
+                .is_some_and(|(last, at)| last == text && at.elapsed() < AGGRO_REPEAT);
+            if repeated
+                || self
+                    .queue
+                    .iter()
+                    .any(|r| matches!(&r.command, Command::Send(s) if s == text))
+            {
+                let _ = request.reply.send(Err(ActionError::Superseded));
+                return;
+            }
+        }
+        if lane == Lane::Walk
+            && let Some(old) = self
+                .queue
+                .iter_mut()
+                .find(|r| r.command.lane() == Lane::Walk)
+        {
+            let previous = std::mem::replace(old, request);
+            let _ = previous.reply.send(Err(ActionError::Superseded));
+            return;
+        }
+        if self.queue.len() >= QUEUE_LIMIT {
+            let _ = request.reply.send(Err(ActionError::QueueFull));
+            return;
+        }
+        let index = self.queue.partition_point(|r| r.command.lane() <= lane);
+        self.queue.insert(index, request);
+    }
+}
+
+struct Driver {
+    world: Arc<RwLock<World>>,
+    phase: watch::Sender<Phase>,
+    events: broadcast::Sender<Arc<SessionEvent>>,
+    requests: mpsc::Receiver<Request>,
+    clock: Arc<dyn Clock>,
+    maps: MapCache,
+    loading: JoinSet<MapResult>,
+    effects: Vec<WorldEvent>,
+    outbox: Outbox,
+    action: ActionId,
+}
+
+impl Driver {
+    fn emit(&self, event: SessionEvent) {
+        if self.events.receiver_count() > 0 {
+            let _ = self.events.send(Arc::new(event));
+        }
+    }
+
+    fn transition(&self, phase: Phase) {
+        self.phase.send_replace(phase.clone());
+        self.emit(SessionEvent::Phase(phase));
+    }
+
+    async fn run(
+        &mut self,
+        mut stop: watch::Receiver<()>,
+        server: ServerInfo,
+        username: String,
+        token: Token,
+        mut version: String,
+    ) -> DisconnectReason {
+        let mut retries = 0;
+        loop {
+            self.transition(Phase::Connecting);
+            let login = match encode::login(&username, &version, &token.0) {
+                Ok(packet) => packet,
+                Err(e) => return DisconnectReason::Protocol(e.to_string()),
+            };
+            let connect = async {
+                let addr = resolve_server_addr(&server.host, server.port).await?;
+                let stream = TcpStream::connect(addr).await?;
+                stream.set_nodelay(true)?;
+                Ok::<_, io::Error>(stream)
+            };
+            let mut stream = tokio::select! {
+                biased;
+                _ = stop.changed() => return DisconnectReason::LoggedOut,
+                result = timeout(Duration::from_secs(15), connect) => match result {
+                    Ok(Ok(stream)) => stream,
+                    Ok(Err(e)) => return e.into(),
+                    Err(_) => return DisconnectReason::ConnectionLost("connection timed out".into()),
+                }
+            };
+            let reason = tokio::select! {
+                biased;
+                _ = stop.changed() => {
+                    let _ = timeout(Duration::from_millis(500), async {
+                        self.write(&mut stream, encode::logout()).await?;
+                        stream.shutdown().await?;
+                        Ok::<_, DisconnectReason>(())
+                    }).await;
+                    return DisconnectReason::LoggedOut;
+                }
+                result = self.drive(&mut stream, login) => result.err().unwrap_or(DisconnectReason::LoggedOut),
+            };
+            drop(stream);
+            match reason {
+                DisconnectReason::VersionRejected(required)
+                    if retries < 3 && *self.phase.borrow() == Phase::LoggingIn =>
+                {
+                    retries += 1;
+                    version = required;
+                    self.world.write().unwrap().reset_session();
+                }
+                reason => return reason,
+            }
+        }
+    }
+
+    async fn drive(
+        &mut self,
+        stream: &mut TcpStream,
+        login: String,
+    ) -> Result<(), DisconnectReason> {
+        self.transition(Phase::Handshaking);
+        self.write(stream, encode::version_check()).await?;
+        let mut startup = Startup {
+            login: Some(login),
+            joined: false,
+            packets: Vec::new(),
+        };
+        let mut framer = Framer::default();
+        let mut buf = [0; 8192];
+        let deadline = tokio::time::sleep(Duration::from_secs(60));
+        tokio::pin!(deadline);
+        loop {
+            let resume = self.outbox.resume;
+            tokio::select! {
+                _ = &mut deadline, if *self.phase.borrow() != Phase::Ready => {
+                    return Err(DisconnectReason::ConnectionLost("character load timed out".into()));
+                }
+                read = stream.read(&mut buf) => {
+                    let len = read?;
+                    if len == 0 {
+                        return Err(DisconnectReason::ConnectionLost("server closed the socket".into()));
+                    }
+                    let mut result = Ok(());
+                    framer.push(&buf[..len], |frame| {
+                        if result.is_ok() {
+                            result = self.receive(frame, &mut startup);
+                        }
+                    }).map_err(|e| DisconnectReason::Protocol(e.to_string()))?;
+                    result?;
+                    for packet in startup.packets.drain(..) {
+                        self.write(stream, &packet).await?;
+                    }
+                }
+                Some(request) = self.requests.recv() => {
+                    self.enqueue(request);
+                    for _ in 1..QUEUE_LIMIT {
+                        let Ok(request) = self.requests.try_recv() else { break };
+                        self.enqueue(request);
+                    }
+                }
+                _ = async { if let Some(at) = resume { sleep_until(at).await } }, if !self.outbox.queue.is_empty() => {
+                    let request = self.outbox.queue.pop_front().unwrap();
+                    self.send_request(stream, request).await?;
+                }
+                Some(result) = self.loading.join_next(), if !self.loading.is_empty() => {
+                    match result {
+                        Ok(Ok(map)) => {
+                            self.world.write().unwrap().set_map_file(map);
+                            self.emit(SessionEvent::MapLoaded);
+                        }
+                        _ => {
+                            tracing::warn!("map metadata unavailable");
+                            self.emit(SessionEvent::MapFailed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn send_request(
+        &mut self,
+        stream: &mut TcpStream,
+        request: Request,
+    ) -> Result<(), DisconnectReason> {
+        if request.reply.is_closed() {
+            return Ok(());
+        }
+        let encoded = request.command.encode(
+            &self.world.read().unwrap(),
+            request.room,
+            self.action,
+            self.clock.now_ms(),
+        );
+        let result = match encoded {
+            Ok(packet) => {
+                self.write(stream, &packet).await?;
+                self.outbox.sent(&packet);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        };
+        let _ = request.reply.send(result);
+        Ok(())
+    }
+
+    fn enqueue(&mut self, request: Request) {
+        if request.reply.is_closed() {
+            return;
+        }
+        if let Command::Inject(text) = request.command {
+            let result = self.inject(text);
+            let _ = request.reply.send(result);
+        } else {
+            self.outbox.enqueue(request);
+        }
+    }
+
+    fn inject(&mut self, text: String) -> Outcome {
+        let message = parse(&text)?;
+        self.apply(&message);
+        self.emit(SessionEvent::Injected(text));
+        self.publish_effects();
+        Ok(())
+    }
+
+    async fn write(
+        &mut self,
+        stream: &mut TcpStream,
+        packet: &str,
+    ) -> Result<(), DisconnectReason> {
+        timeout(Duration::from_secs(5), stream.write_all(packet.as_bytes()))
+            .await
+            .map_err(|_| DisconnectReason::ConnectionLost("write timed out".into()))??;
+        for text in packet.split_terminator('\0') {
+            if text.starts_with("%xt%")
+                && let Ok(Message::Xt(xt)) = parse(text)
+            {
+                let mut args = [""; 3];
+                let mut count = 0;
+                for (dest, arg) in args.iter_mut().zip(xt.args()) {
+                    *dest = arg;
+                    count += 1;
+                }
+                self.world.write().unwrap().record_outgoing(
+                    xt.cmd,
+                    &args[..count],
+                    self.clock.now_ms(),
+                );
+                if xt.cmd == "gar" {
+                    self.action = self.action.next();
+                }
+            }
+            if self.events.receiver_count() > 0 {
+                let visible = if let Some((head, _)) = text.split_once("<pword>") {
+                    format!("{head}<pword>[redacted]</pword></login></body></msg>")
+                } else {
+                    text.to_owned()
+                };
+                self.emit(SessionEvent::Outbound(visible));
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, message: &Message<'_>) {
+        self.world
+            .write()
+            .unwrap()
+            .apply_into(message, self.clock.now_ms(), &mut self.effects);
+    }
+
+    fn publish_effects(&mut self) {
+        let listening = self.events.receiver_count() > 0;
+        for event in self.effects.drain(..) {
+            if let WorldEvent::Malformed(field) = &event {
+                tracing::warn!(field, "malformed packet section");
+            }
+            if let WorldEvent::AreaChanged = event {
+                self.loading = JoinSet::new();
+                let file = self.world.read().unwrap().room.filename.clone();
+                if !file.is_empty() {
+                    let maps = self.maps.clone();
+                    self.loading.spawn(async move { maps.get(&file).await });
+                }
+            }
+            if listening {
+                let _ = self.events.send(Arc::new(SessionEvent::World(event)));
+            }
+        }
+    }
+
+    fn receive(&mut self, frame: &[u8], startup: &mut Startup) -> Result<(), DisconnectReason> {
+        let text = match unpack(frame) {
+            Ok(text) => text,
+            Err(e) => {
+                tracing::warn!(frame = %wire::redacted(frame), %e);
+                return Ok(());
+            }
+        };
+        let message = match parse(&text) {
+            Ok(message) => message,
+            Err(e) => {
+                tracing::warn!(frame = %wire::redacted(frame), %e);
+                return Ok(());
+            }
+        };
+        self.apply(&message);
+        let result = self.react(&message, startup);
+        self.emit(SessionEvent::Inbound(text));
+        self.publish_effects();
+        result
+    }
+
+    fn react(
+        &mut self,
+        message: &Message<'_>,
+        startup: &mut Startup,
+    ) -> Result<(), DisconnectReason> {
+        use DisconnectReason as Reason;
+
+        match message {
+            Message::Xml(xml) => match xml.action.as_str() {
+                "apiOK" => {
+                    if let Some(login) = startup.login.take() {
+                        self.transition(Phase::LoggingIn);
+                        startup.packets.push(login);
+                    }
+                }
+                "apiKO" => return Err(Reason::VersionRejected("157".into())),
+                "joinOK" if *self.phase.borrow() == Phase::Loading => startup.joined = true,
+                "logout" => return Err(Reason::LoggedOut),
+                _ => {}
+            },
+            Message::Json { cmd, .. }
+                if cmd == "loadInventoryBig"
+                    && startup.joined
+                    && *self.phase.borrow() == Phase::Loading =>
+            {
+                let ready = {
+                    let w = self.world.read().unwrap();
+                    w.room.id.is_some() && w.inventory.loaded
+                };
+                if ready {
+                    self.transition(Phase::Ready);
+                }
+            }
+            _ => {}
+        }
+        for event in &self.effects {
+            match event {
+                WorldEvent::LoginFailed(reason) => {
+                    let detail = match message {
+                        Message::Xt(xt) => xt.arg(3),
+                        Message::Xml(xml) => xml.error.as_deref(),
+                        _ => None,
+                    }
+                    .unwrap_or("login refused");
+                    return Err(match reason {
+                        LoginFailure::GameVersion(version) => {
+                            Reason::VersionRejected(version.clone())
+                        }
+                        LoginFailure::TemporaryLockout => Reason::LockedOut(detail.into()),
+                        LoginFailure::MultiLogin => Reason::LoggedInElsewhere,
+                        LoginFailure::Rejected => Reason::Rejected(detail.into()),
+                    });
+                }
+                WorldEvent::LogoutWarning(secs) => return Err(Reason::Kicked { secs: *secs }),
+                WorldEvent::LoggedIn if *self.phase.borrow() == Phase::LoggingIn => {
+                    self.transition(Phase::Loading);
+                    startup.packets.push(encode::first_join().into());
+                    startup.packets.push(encode::clear_ignore_list().into());
+                }
+                WorldEvent::AreaChanged if startup.joined => {
+                    let world = self.world.read().unwrap();
+                    let (Some(room), Some(uid), Some(me)) = (world.room.id, world.uid, world.me())
+                    else {
+                        return Err(Reason::Protocol("missing room or player".into()));
+                    };
+                    startup.packets.push(
+                        encode::move_to_cell(room, &me.cell, &me.pad)
+                            .map_err(|e| Reason::Protocol(e.to_string()))?,
+                    );
+                    if !world.inventory.loaded {
+                        startup.packets.push(encode::retrieve_user_data(room, uid));
+                        startup.packets.push(encode::retrieve_inventory(room, uid));
+                    }
+                }
+                WorldEvent::Server(text) | WorldEvent::Warning(text) | WorldEvent::Notify(text) => {
+                    let lower = text.to_ascii_lowercase();
+                    if lower.contains("please slow down") || lower.contains("too soon") {
+                        self.outbox.slow_down();
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Startup {
+    login: Option<String>,
+    joined: bool,
+    packets: Vec<String>,
+}

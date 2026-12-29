@@ -3623,12 +3623,18 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
+ "getrandom 0.2.17",
+ "lru",
  "lzma-rs",
  "quick-xml",
+ "reqwest",
  "serde",
  "serde_json",
  "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=e968671d2461b551f94605ba3a167ac87524efe8)",
  "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

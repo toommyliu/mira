@@ -1,81 +1,14 @@
+mod support;
+
 use mira_protocol::swf_scan::*;
 use mira_protocol::{MapItemId, QuestId};
+use support::*;
 use swf::PlaceObjectAction::*;
 use swf::avm2::types::*;
-use swf::avm2::write::Writer;
 use swf::{
-    Compression, DefineSceneAndFrameLabelData, DoAbc2, DoAbc2Flag, FrameLabel, FrameLabelData,
-    Header, Matrix, PlaceObject, PlaceObjectAction, RemoveObject, Sprite, SwfStr, SymbolClassLink,
-    Tag, Twips,
+    Compression, DefineSceneAndFrameLabelData, DoAbc2, DoAbc2Flag, FrameLabelData, Matrix,
+    PlaceObject, PlaceObjectAction, RemoveObject, Sprite, SwfStr, SymbolClassLink, Tag, Twips,
 };
-
-fn movie(compression: Compression, tags: &[Tag]) -> Vec<u8> {
-    let header = Header {
-        compression,
-        num_frames: tags.iter().filter(|t| matches!(t, Tag::ShowFrame)).count() as u16,
-        ..Header::default_with_swf_version(15)
-    };
-    let mut bytes = vec![];
-    swf::write_swf(&header, tags, &mut bytes).unwrap();
-    bytes
-}
-
-fn abc(names: &[&str]) -> AbcFile {
-    AbcFile {
-        major_version: 46,
-        minor_version: 16,
-        constant_pool: ConstantPool {
-            ints: vec![70_000],
-            uints: vec![],
-            doubles: vec![123.0],
-            strings: names.iter().map(|s| s.as_bytes().to_vec()).collect(),
-            namespaces: vec![Namespace::Package(Index::new(0))],
-            namespace_sets: vec![],
-            multinames: (1..=names.len() as u32)
-                .map(|i| Multiname::QName {
-                    namespace: Index::new(1),
-                    name: Index::new(i),
-                })
-                .collect(),
-        },
-        methods: vec![],
-        method_bodies: vec![],
-        metadata: vec![],
-        scripts: vec![Script {
-            init_method: Index::new(0),
-            traits: vec![],
-        }],
-        instances: vec![],
-        classes: vec![],
-    }
-}
-
-fn method(file: &mut AbcFile, name: u32, ops: &[Op]) {
-    let index = file.methods.len() as u32;
-    let mut code = vec![];
-    let mut writer = Writer::new(&mut code);
-    for op in ops {
-        writer.write_op(op).unwrap();
-    }
-    writer.write_op(&Op::ReturnVoid).unwrap();
-    file.methods.push(Method {
-        name: Index::new(name),
-        params: vec![],
-        return_type: Index::new(0),
-        flags: MethodFlags::empty(),
-        body: None,
-    });
-    file.method_bodies.push(MethodBody {
-        method: Index::new(index),
-        max_stack: 4,
-        num_locals: 2,
-        init_scope_depth: 0,
-        max_scope_depth: 1,
-        code,
-        exceptions: vec![],
-        traits: vec![],
-    });
-}
 
 fn field(name: u32, kind: TraitKind) -> Trait {
     Trait {
@@ -85,12 +18,6 @@ fn field(name: u32, kind: TraitKind) -> Trait {
         is_final: false,
         is_override: false,
     }
-}
-
-fn bytes(file: AbcFile) -> Vec<u8> {
-    let mut bytes = vec![];
-    Writer::new(&mut bytes).write(file).unwrap();
-    bytes
 }
 
 fn do_abc(data: &[u8]) -> Tag<'_> {
@@ -120,16 +47,6 @@ fn version_defaults_survive_all_three_compression_formats() {
     }
 }
 
-fn push(index: u32) -> Op {
-    Op::PushString {
-        value: Index::new(index),
-    }
-}
-fn set(index: u32) -> Op {
-    Op::SetProperty {
-        index: Index::new(index),
-    }
-}
 fn get(index: u32) -> Op {
     Op::GetProperty {
         index: Index::new(index),
@@ -161,13 +78,6 @@ fn version_requires_a_valid_string_assigned_to_the_right_property() {
         let swf = movie(Compression::Zlib, &[Tag::DoAbc(b"bad"), do_abc(&valid)]);
         assert_eq!(extract_game_version(&swf).as_deref(), Ok("5.02"));
     }
-}
-
-fn label(name: &str) -> Tag<'_> {
-    Tag::FrameLabel(FrameLabel {
-        label: SwfStr::from_utf8_str(name),
-        is_anchor: false,
-    })
 }
 
 fn place(

@@ -1,8 +1,11 @@
+pub mod auth;
 pub mod clock;
 pub mod encode;
 pub mod flex;
 mod framer;
 mod ids;
+pub mod map_cache;
+pub mod session;
 pub mod swf_scan;
 pub mod wire;
 pub mod world;

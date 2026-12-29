@@ -88,7 +88,7 @@ pub struct World {
     pub progress: QuestProgress,
     pub shop: Option<Shop>,
     pub hair_shop: Option<ShopId>,
-    pending_purchase: Option<Item>,
+    pub(crate) pending_purchase: Option<Item>,
 }
 
 type Checked<T = ()> = Result<T, &'static str>;
