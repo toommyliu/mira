@@ -521,7 +521,8 @@ impl Worker {
     }
 
     fn forward(&self, reader: &mut UnixStream) -> io::Result<()> {
-        while let Some(frame) = read(reader)? {
+        let mut reader = BufReader::new(reader);
+        while let Some(frame) = read(&mut reader)? {
             match serde_json::from_value::<Inbound>(frame) {
                 Ok(frame) => self.route(frame),
                 Err(error) => {
