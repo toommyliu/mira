@@ -4,6 +4,8 @@ mod rows;
 
 use super::{BridgeError, ProtocolBackend, Result, Value};
 
+pub(super) type Preferences = std::cell::RefCell<serde_json::Map<String, serde_json::Value>>;
+
 impl ProtocolBackend<'_> {
     fn json(&self, value: impl serde::Serialize) -> Result<Option<String>> {
         serde_json::to_string(&value)

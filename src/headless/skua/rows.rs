@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use mira_protocol::{
-    MonMapId, World,
+    ItemId, MonMapId, World,
     auth::ServerInfo,
     world::{Aura, Faction, Item, Listing, Monster, Player, Quest, Shop, Skill},
 };
@@ -136,6 +136,52 @@ pub(super) fn status(w: &World, q: &Quest) -> Option<&'static str> {
     Some(if complete { "c" } else { "p" })
 }
 
+fn reward_groups(q: &Quest) -> [(&'static str, &[Item]); 4] {
+    let r = &q.rewards;
+    [
+        ("itemsS", &r.guaranteed),
+        ("itemsC", &r.chosen),
+        ("itemsR", &r.rolled),
+        ("itemsrand", &r.random),
+    ]
+}
+
+fn definitions(w: &World) -> impl Iterator<Item = &Item> {
+    w.inventory
+        .drops
+        .iter()
+        .chain(w.quests.values().flat_map(|q| {
+            q.required
+                .iter()
+                .chain(&q.turn_in)
+                .chain(reward_groups(q).into_iter().flat_map(|(_, group)| group))
+        }))
+}
+
+fn unowned(i: &Item) -> ItemRow<'_> {
+    ItemRow {
+        i_qty: 0,
+        ..item(i)
+    }
+}
+
+pub(super) fn inventory_item(w: &World, id: ItemId) -> Option<ItemRow<'_>> {
+    held(w, id)
+        .map(item)
+        .or_else(|| definitions(w).find(|i| i.id == id).map(unowned))
+}
+
+pub(super) fn inventory(w: &World) -> Items<'_> {
+    let mut items = BTreeMap::new();
+    for i in w.inventory.temp.iter().chain(&w.inventory.items) {
+        items.entry(i.id.0).or_insert_with(|| item(i));
+    }
+    for i in definitions(w) {
+        items.entry(i.id.0).or_insert_with(|| unowned(i));
+    }
+    items
+}
+
 fn keyed(items: &[Item]) -> Items<'_> {
     items.iter().map(|i| (i.id.0, item(i))).collect()
 }
@@ -172,16 +218,11 @@ pub(super) fn quest<'a>(q: &'a Quest, status: Option<&'static str>) -> QuestRow<
             .collect(),
         o_items: keyed(&q.turn_in),
         o_reqd: keyed(&q.required),
-        o_rewards: [
-            ("itemsS", &r.guaranteed),
-            ("itemsC", &r.chosen),
-            ("itemsR", &r.rolled),
-            ("itemsrand", &r.random),
-        ]
-        .into_iter()
-        .filter(|(_, items)| !items.is_empty())
-        .map(|(name, items)| (name, keyed(items)))
-        .collect(),
+        o_rewards: reward_groups(q)
+            .into_iter()
+            .filter(|(_, items)| !items.is_empty())
+            .map(|(name, items)| (name, keyed(items)))
+            .collect(),
         reward: r
             .entries
             .iter()
@@ -531,4 +572,62 @@ pub(super) fn snapshot((seq, (a, remaining)): (usize, (&Aura, Option<i64>))) -> 
 pub(super) struct Stack<'a> {
     pub i_qty: u32,
     pub s_type: &'a str,
+}
+
+#[derive(Serialize)]
+struct Guild<'a> {
+    #[serde(rename = "Name")]
+    name: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Avatar<'a> {
+    int_gold: u64,
+    int_coins: u64,
+    int_exp: u64,
+    int_exp_to_level: u64,
+    #[serde(rename = "intMP", skip_serializing_if = "Option::is_none")]
+    mp: Option<i64>,
+    int_level: u32,
+    int_access_level: i32,
+    i_rank: i32,
+    i_bag_slots: u32,
+    i_bank_slots: u32,
+    i_house_slots: u32,
+    i_upg_days: i64,
+    #[serde(rename = "CharID", skip_serializing_if = "Option::is_none")]
+    char_id: Option<i64>,
+    str_class_name: &'a str,
+    str_gender: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guild: Option<Guild<'a>>,
+}
+
+pub(super) fn avatar(w: &World) -> Option<impl Serialize + '_> {
+    let me = w.me()?;
+    Some(Avatar {
+        int_gold: w.gold,
+        int_coins: w.coins,
+        int_exp: w.exp,
+        int_exp_to_level: w.exp_to_level,
+        mp: me.vitals.mp,
+        int_level: me.level,
+        int_access_level: w.access_level,
+        i_rank: rank(me.class_points),
+        i_bag_slots: w.inventory.bag_slots,
+        i_bank_slots: w.inventory.bank_slots,
+        i_house_slots: w.inventory.house_slots,
+        i_upg_days: w.member_days,
+        char_id: w.char_id,
+        str_class_name: &me.class,
+        str_gender: &me.gender,
+        guild: me.guild.as_deref().map(|name| Guild { name }),
+    })
+}
+
+#[derive(Serialize)]
+pub(super) struct Position {
+    pub x: i32,
+    pub y: i32,
 }
