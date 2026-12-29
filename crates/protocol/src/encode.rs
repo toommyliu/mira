@@ -84,6 +84,7 @@ impl ActionId {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Monster(MonMapId),
     Player(EntityId),
@@ -132,6 +133,7 @@ pub fn house(name: &str) -> Result<String, EncodeError> {
     Ok(format!("%xt%zm%house%1%{}%\0", arg(name)?))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Boost {
     Experience,
     Gold,

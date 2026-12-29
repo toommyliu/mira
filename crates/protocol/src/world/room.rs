@@ -1,0 +1,387 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::{Auras, Checked, Events, Fields, Target, Vitals, World, WorldEvent, rows};
+use crate::swf_scan::MapFile;
+use crate::wire::XtMessage;
+use crate::{AreaId, EntityId, MonId, MonMapId, flex};
+
+#[derive(Debug, Default)]
+pub struct Player {
+    pub uid: Option<EntityId>,
+    pub name: String,
+    pub level: u32,
+    pub class: String,
+    pub class_points: u32,
+    pub cell: String,
+    pub pad: String,
+    pub x: i32,
+    pub y: i32,
+    pub afk: bool,
+    pub resting: bool,
+    pub vitals: Vitals,
+    pub auras: Auras,
+}
+
+#[derive(Debug)]
+pub struct MonsterDef {
+    pub name: String,
+    pub race: String,
+    pub file: String,
+    pub level: u32,
+    pub max_hp: Option<i64>,
+    pub max_mp: Option<i64>,
+}
+
+#[derive(Debug, Default)]
+pub struct Monster {
+    pub mon_id: Option<MonId>,
+    pub cell: String,
+    pub aggressive: bool,
+    pub vitals: Vitals,
+    pub auras: Auras,
+}
+
+#[derive(Debug, Default)]
+pub struct Room {
+    pub id: Option<AreaId>,
+    pub name: String,
+    pub map_name: String,
+    pub filename: String,
+    pub map: Option<Arc<MapFile>>,
+    pub players: BTreeMap<String, Player>,
+    pub definitions: BTreeMap<MonId, MonsterDef>,
+    pub monsters: BTreeMap<MonMapId, Monster>,
+    pub kill_locks: BTreeMap<String, u32>,
+    pub kills: u32,
+    pub spawn: Option<(String, String)>,
+}
+
+impl Room {
+    pub fn locked(&self, cell: &str) -> bool {
+        self.kill_locks
+            .get(cell)
+            .is_some_and(|&need| need > self.kills)
+    }
+
+    pub(super) fn player_mut(&mut self, name: &str) -> &mut Player {
+        if !self.players.contains_key(name) {
+            return self
+                .players
+                .entry(name.to_ascii_lowercase())
+                .or_insert_with(|| Player {
+                    name: name.into(),
+                    ..Player::default()
+                });
+        }
+        self.players.get_mut(name).unwrap()
+    }
+
+    fn update_player(&mut self, key: &str, data: &Value) -> Checked {
+        let name = data["strUsername"]
+            .as_str()
+            .or(data["uoName"].as_str())
+            .unwrap_or(key);
+        if name.is_empty() || !data.is_object() {
+            return Err("username");
+        }
+        let uid = data.num("entID")?.map(EntityId);
+        let vitals = Vitals::deserialize(data).map_err(|_| "vitals")?;
+        let player = self.player_mut(name);
+        if data["strUsername"].is_string() {
+            let old_uid = player.uid;
+            *player = Player {
+                name: name.into(),
+                uid: old_uid,
+                ..Player::default()
+            };
+        }
+        player.uid = uid.or(player.uid);
+        player.vitals.merge(vitals);
+        player.level = data.num("intLevel")?.unwrap_or(player.level);
+        player.x = data.num("tx")?.or(data.num("px")?).unwrap_or(player.x);
+        player.y = data.num("ty")?.or(data.num("py")?).unwrap_or(player.y);
+        player.afk = data.flag("afk")?.unwrap_or(player.afk);
+        player.resting = data.flag("bResting")?.unwrap_or(player.resting);
+        for (key, dest) in [
+            ("strFrame", &mut player.cell),
+            ("strPad", &mut player.pad),
+            ("strClassName", &mut player.class),
+        ] {
+            if let Some(value) = data[key].as_str() {
+                value.clone_into(dest);
+            }
+        }
+        Ok(())
+    }
+
+    fn load(data: &Value, out: &mut Events) -> Checked<Self> {
+        let mut room = Self {
+            id: Some(AreaId(data.required("areaId")?)),
+            name: data.text("areaName").into(),
+            map_name: data.text("strMapName").into(),
+            filename: data.text("strMapFileName").into(),
+            kills: data.num("intKillCount")?.unwrap_or(0),
+            ..Self::default()
+        };
+        if let Some(locks) = data["objLock"].as_object() {
+            for (cell, count) in locks {
+                if let Ok(kills) = flex::int(count) {
+                    room.kill_locks.insert(cell.clone(), kills);
+                } else {
+                    out.push(WorldEvent::Malformed("objLock"));
+                }
+            }
+        }
+        rows(data, "uoBranch", out, |_, row, _| {
+            room.update_player("", row)
+        });
+        rows(data, "mondef", out, |_, row, _| {
+            room.definitions.insert(
+                MonId(row.required("MonID")?),
+                MonsterDef {
+                    name: row.text("strMonName").into(),
+                    race: row.text("sRace").into(),
+                    file: row.text("strMonFileName").into(),
+                    level: row.num("intLevel")?.or(row.num("iLvl")?).unwrap_or(0),
+                    max_hp: row.num("intHPMax")?,
+                    max_mp: row.num("intMPMax")?,
+                },
+            );
+            Ok(())
+        });
+        for section in ["monmap", "monBranch"] {
+            rows(data, section, out, |_, row, _| {
+                let id = MonMapId(row.required("MonMapID")?);
+                let patch = Vitals::deserialize(row).map_err(|_| section)?;
+                let mon = room.monsters.entry(id).or_default();
+                mon.mon_id = row.num("MonID")?.map(MonId).or(mon.mon_id);
+                if let Some(cell) = row["strFrame"].as_str() {
+                    cell.clone_into(&mut mon.cell);
+                }
+                mon.aggressive = row.flag("bRed")?.unwrap_or(mon.aggressive);
+                mon.vitals.merge(patch);
+                if let Some(def) = mon.mon_id.and_then(|id| room.definitions.get(&id)) {
+                    mon.vitals.max_hp = mon.vitals.max_hp.or(def.max_hp);
+                    mon.vitals.max_mp = mon.vitals.max_mp.or(def.max_mp);
+                }
+                Ok(())
+            });
+        }
+        Ok(room)
+    }
+}
+
+fn leaf(text: &str) -> Value {
+    Value::Object(
+        text.split(',')
+            .filter_map(|field| field.split_once(':'))
+            .map(|(key, value)| (key.into(), Value::String(value.into())))
+            .collect(),
+    )
+}
+
+impl World {
+    pub fn me(&self) -> Option<&Player> {
+        self.room.players.get(&self.username)
+    }
+
+    pub(super) fn me_mut(&mut self) -> Option<&mut Player> {
+        self.room.players.get_mut(&self.username)
+    }
+
+    pub(super) fn move_to(&mut self, cell: &str, pad: &str) {
+        if self.room.locked(cell) || cell.is_empty() {
+            return;
+        }
+        let position = self
+            .room
+            .map
+            .as_ref()
+            .and_then(|m| m.pad(cell, pad))
+            .map(|p| (p.x as i32, p.y as i32))
+            .unwrap_or_default();
+        if let Some(me) = self.me_mut() {
+            let moved = !me.cell.eq_ignore_ascii_case(cell);
+            cell.clone_into(&mut me.cell);
+            pad.clone_into(&mut me.pad);
+            (me.x, me.y) = position;
+            if moved {
+                self.target = None;
+            }
+        }
+    }
+
+    pub(super) fn room_xt(&mut self, xt: &XtMessage<'_>, out: &mut Events) -> Checked {
+        let arg = |i| xt.arg(i).ok_or("argument");
+        let id = |idx| arg(idx)?.parse().map_err(|_| "id");
+        match xt.cmd {
+            "uotls" => self.room.update_player(arg(0)?, &leaf(arg(1)?))?,
+            "exitArea" => {
+                let uid = EntityId(id(0)?);
+                let key = arg(1)?.to_ascii_lowercase();
+                self.room
+                    .players
+                    .retain(|name, p| *name != key && p.uid != Some(uid));
+                if self.target == Some(Target::Player(uid)) {
+                    self.target = None;
+                }
+                out.push(WorldEvent::PlayerLeft(uid));
+            }
+            "gtc" => self.move_to(arg(0)?, arg(1)?),
+            "dungeonMTC" if arg(0)? == "true" => {
+                let (cell, pad) = arg(1)?.split_once(',').ok_or("dungeonMTC")?;
+                self.move_to(cell, pad);
+            }
+            "resTimed" => match (xt.arg(0), xt.arg(1)) {
+                (Some(cell), Some(pad)) if !cell.is_empty() && !pad.is_empty() => {
+                    self.move_to(cell, pad)
+                }
+                _ => {
+                    if let Some((cell, pad)) = self.room.spawn.clone() {
+                        self.move_to(&cell, &pad);
+                    } else {
+                        self.move_to("Enter", "Spawn");
+                    }
+                }
+            },
+            "mtcid" => {
+                let door_id = id(0)?;
+                if let Some(map) = self.room.map.clone()
+                    && let Some(door) = self.me().and_then(|me| map.door(&me.cell, door_id))
+                {
+                    self.move_to(&door.cell, &door.pad);
+                }
+            }
+            "mtls" => {
+                let patch = Vitals::deserialize(&leaf(arg(1)?)).map_err(|_| "mtls")?;
+                self.monster_patch(MonMapId(id(0)?), patch, out);
+            }
+            "respawnMon" => {
+                for key in arg(0)?.split(',') {
+                    let Ok(n) = key.trim().parse() else {
+                        out.push(WorldEvent::Malformed("MonMapID"));
+                        continue;
+                    };
+                    if let Some(mon) = self.room.monsters.get_mut(&MonMapId(n))
+                        && mon.vitals.dead()
+                    {
+                        mon.vitals.state = Some(1);
+                        mon.vitals.hp = mon.vitals.max_hp;
+                    }
+                }
+            }
+            "spcs" => {
+                let key = MonMapId(id(0)?);
+                let mon_id = MonId(id(1)?);
+                let def = self.room.definitions.get(&mon_id).ok_or("MonID")?;
+                let mon = self.room.monsters.entry(key).or_default();
+                mon.mon_id = Some(mon_id);
+                mon.vitals = Vitals {
+                    hp: Some(0),
+                    state: Some(0),
+                    mp: Some(0),
+                    max_hp: def.max_hp,
+                    max_mp: def.max_mp,
+                };
+                mon.auras = Auras::default();
+                if self.target == Some(Target::Monster(key)) {
+                    self.target = None;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn init_user(&mut self, row: &Value, now_ms: i64) -> Checked {
+        let uid = EntityId(row.required("uid")?);
+        let data = &row["data"];
+        let name = data.text("strUsername");
+        if name.is_empty() {
+            return Err("strUsername");
+        }
+        let player = self.room.player_mut(name);
+        player.uid = Some(uid);
+        let mut initial = Vitals::deserialize(data).map_err(|_| "vitals")?;
+        initial.merge(player.vitals);
+        player.vitals = initial;
+        player.level = data.num("intLevel")?.unwrap_or(player.level);
+        if let Some(class) = data["strClassName"].as_str() {
+            class.clone_into(&mut player.class);
+        }
+        player.class_points = data.num("iCP")?.unwrap_or(player.class_points);
+        if let Some(cell) = row["strFrame"].as_str() {
+            cell.clone_into(&mut player.cell);
+        }
+        if let Some(pad) = row["strPad"].as_str() {
+            pad.clone_into(&mut player.pad);
+        }
+        if Some(uid) == self.uid {
+            self.balance(data)?;
+            self.exp_to_level = data.num("intExpToLevel")?.unwrap_or(self.exp_to_level);
+            self.inventory.bag_slots = data.num("iBagSlots")?.unwrap_or(self.inventory.bag_slots);
+            self.inventory.bank_slots =
+                data.num("iBankSlots")?.unwrap_or(self.inventory.bank_slots);
+            self.inventory.house_slots = data
+                .num("iHouseSlots")?
+                .unwrap_or(self.inventory.house_slots);
+            self.progress.load(data);
+            self.boosts.load(data, now_ms)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn room_update(
+        &mut self,
+        cmd: &str,
+        data: &Value,
+        now_ms: i64,
+        out: &mut Events,
+    ) -> Checked {
+        match cmd {
+            "moveToArea" => {
+                let mut room = Room::load(data, out)?;
+                if let Some(uid) = self.uid {
+                    let me = room.player_mut(&self.username);
+                    me.uid = Some(uid);
+                    if let Some(old) = self.me_mut() {
+                        me.auras = std::mem::take(&mut old.auras);
+                        me.class = std::mem::take(&mut old.class);
+                        me.class_points = old.class_points;
+                    }
+                    if me.cell.is_empty() {
+                        me.cell = "Enter".into();
+                    }
+                    if me.pad.is_empty() {
+                        me.pad = "Spawn".into();
+                    }
+                }
+                self.room = room;
+                self.target = None;
+                out.push(WorldEvent::AreaChanged);
+            }
+            "uotls" => self.room.update_player(data.text("unm"), &data["o"])?,
+            "mtls" => {
+                let id = MonMapId(data.required("id")?);
+                let patch = Vitals::deserialize(&data["o"]).map_err(|_| "mtls")?;
+                self.monster_patch(id, patch, out);
+            }
+            "initUserData" => self.init_user(data, now_ms)?,
+            "initUserDatas" => rows(data, "a", out, |_, row, _| self.init_user(row, now_ms)),
+            "updateClass" => {
+                let uid = EntityId(data.required("uid")?);
+                if let Some(player) = self.room.players.values_mut().find(|p| p.uid == Some(uid)) {
+                    player.class = data.text("sClassName").into();
+                    player.class_points = data.num("iCP")?.unwrap_or(0);
+                    player.auras.passives.clear();
+                }
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+}
