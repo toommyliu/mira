@@ -37,7 +37,7 @@ use crate::{
     },
     bridge::BridgeError,
     domain::{inventory::ItemQuery, player::Boost, positive_id},
-    ruffle::Command,
+    session::Command,
 };
 
 const WIDTH: f32 = 800.0;

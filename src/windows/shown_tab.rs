@@ -34,7 +34,7 @@ pub(super) struct ShownTab {
     pub(super) id: EntityId,
     pub(super) view: WeakEntity<PlayerView>,
     pub(super) automation: Automation,
-    pub(super) exit: crate::ruffle::PlayerExit,
+    pub(super) exit: crate::session::PlayerExit,
     title: SharedString,
     numbered: Option<SharedString>,
     watching: Option<Vec<Task<()>>>,

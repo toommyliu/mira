@@ -25,9 +25,9 @@ use super::{
 use crate::{
     accounts::{Account, AccountId, AccountsStore, setups::SetupId},
     ids::TabId,
-    ruffle::PlayerExit,
     script_inputs::{Supplied, Values},
     scripting::{DialogId, Launch, SkuaDiscovery},
+    session::PlayerExit,
 };
 
 pub(super) struct PendingWork {

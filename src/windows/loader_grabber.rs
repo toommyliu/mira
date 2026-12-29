@@ -42,7 +42,7 @@ use crate::{
         inventory::ItemQuery,
         world::Location,
     },
-    ruffle::Command,
+    session::Command,
     settings,
 };
 

@@ -1,51 +1,53 @@
 use std::{cell::RefCell, rc::Rc, sync::mpsc};
 
-use super::{Inbox, Msg};
 use crate::worker::LocalTasks;
 
-#[derive(Clone)]
-pub(super) struct Executor {
-    pub(super) inbox: Inbox,
-    pub(super) local: Rc<LocalTasks>,
-    tasks: Rc<RefCell<Vec<async_task::Task<()>>>>,
+pub(crate) struct Executor {
+    local: Rc<LocalTasks>,
+    tasks: RefCell<Vec<async_task::Task<()>>>,
 }
 
 impl Executor {
-    pub(super) fn new(inbox: Inbox) -> Self {
-        let queue = inbox.clone();
-        Self {
-            inbox,
-            local: LocalTasks::new(move |runnable| queue.post(Msg::Poll(runnable))),
-            tasks: Rc::default(),
-        }
+    pub(crate) fn new(schedule: impl Fn(async_task::Runnable) + Send + Sync + 'static) -> Rc<Self> {
+        Rc::new(Self {
+            local: LocalTasks::new(schedule),
+            tasks: RefCell::default(),
+        })
     }
 
-    pub(super) fn spawn_local(&self, future: impl Future<Output = ()> + 'static) {
+    pub(crate) fn local(&self) -> Rc<LocalTasks> {
+        self.local.clone()
+    }
+
+    pub(crate) fn spawn_local(&self, future: impl Future<Output = ()> + 'static) {
         let task = self.local.spawn(future);
         let mut tasks = self.tasks.borrow_mut();
         tasks.retain(|task| !task.is_finished());
         tasks.push(task);
     }
 
-    pub(super) fn cancel_on_drop<'a>(&'a self, rx: &'a mpsc::Receiver<Msg>) -> Shutdown<'a> {
+    pub(crate) fn cancel_on_drop<'a, M>(&'a self, rx: &'a mpsc::Receiver<M>) -> Shutdown<'a, M> {
         Shutdown { executor: self, rx }
     }
 
-    pub(super) fn cancel(&self, rx: &mpsc::Receiver<Msg>) {
+    pub(crate) fn cancel<M>(&self, rx: &mpsc::Receiver<M>) {
         self.tasks.borrow_mut().clear();
         // A background wake can mark a local task scheduled before its runnable reaches the inbox.
         while !self.local.is_empty() {
-            drop(rx.recv().expect("the executor holds an inbox sender"));
+            drop(
+                rx.recv()
+                    .expect("executor channel closed with pending tasks"),
+            );
         }
     }
 }
 
-pub(super) struct Shutdown<'a> {
+pub(crate) struct Shutdown<'a, M> {
     executor: &'a Executor,
-    rx: &'a mpsc::Receiver<Msg>,
+    rx: &'a mpsc::Receiver<M>,
 }
 
-impl Drop for Shutdown<'_> {
+impl<M> Drop for Shutdown<'_, M> {
     fn drop(&mut self) {
         self.executor.cancel(self.rx);
     }
@@ -78,18 +80,16 @@ mod tests {
             }
         }
 
-        let (session, rx) = crate::ruffle::Runtime::observed();
-        let inbox = session.inbox.clone();
+        let (inbox, rx) = mpsc::channel();
         let owner = thread::current().id();
         let paused = Arc::new(Barrier::new(2));
         let wake = paused.clone();
-        let mut executor = Executor::new(inbox.clone());
-        executor.local = LocalTasks::new(move |runnable| {
+        let executor = Executor::new(move |runnable| {
             if thread::current().id() != owner {
                 wake.wait();
                 wake.wait();
             }
-            inbox.post(Msg::Poll(runnable));
+            inbox.send(runnable).unwrap();
         });
         let shutdown = executor.cancel_on_drop(&rx);
         let (send, dropped) = mpsc::channel();
@@ -98,9 +98,7 @@ mod tests {
             let _report = report;
             std::future::pending::<()>().await;
         });
-        let Msg::Poll(first) = rx.try_recv().unwrap() else {
-            panic!("expected the task to start");
-        };
+        let first = rx.try_recv().unwrap();
         let waker = first.waker();
         first.run();
         let worker = thread::spawn(move || waker.wake());

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{fleet::servers::ServerDirectory, ruffle::net::Server, tabs::access::AccountCommand};
+use crate::{fleet::servers::ServerDirectory, net::Server, tabs::access::AccountCommand};
 
 #[gpui::test]
 fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui::TestAppContext) {

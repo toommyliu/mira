@@ -72,6 +72,7 @@ use crate::{
         shared_objects::PlayerStorage,
         view::{Edit, ViewEvent},
     },
+    session,
     tabs::{
         jobs::RunEvent,
         presence::PresenceChanged,
@@ -133,7 +134,7 @@ impl gpui::EventEmitter<TabRequest> for PlayerView {}
 // closed channel even if the exit notification hasn't reached GPUI yet.
 struct PlayerReply<T> {
     receiver: async_channel::Receiver<T>,
-    exit: crate::ruffle::PlayerExit,
+    exit: session::PlayerExit,
 }
 
 impl<T> PlayerReply<T> {
@@ -196,7 +197,7 @@ pub struct PlayerView {
 impl PlayerView {
     pub fn new(
         storage: PlayerStorage,
-        network: std::sync::Arc<crate::ruffle::net::PlayerNetwork>,
+        network: std::sync::Arc<crate::net::PlayerNetwork>,
         armies: crate::army::Armies,
         roster: &Roster,
         extras: Rc<ExtrasStore>,
@@ -216,18 +217,20 @@ impl PlayerView {
         let preferences = crate::settings::player(cx);
         let folder = storage.folder.clone();
         let launch = PlayerLaunch {
+            session: session::Launch {
+                network,
+                captured: captured_tx,
+                automation: Automation::clone(&automation),
+                profiles: combat_profiles::watch(cx),
+                armies,
+                roster: seat.viewer(),
+                span: span.clone(),
+            },
             preferences,
             storage,
-            network,
             outputs: outputs_tx,
-            captured: captured_tx,
             stats: stats_tx,
-            automation: Automation::clone(&automation),
             extras: extras.watch(),
-            profiles: combat_profiles::watch(cx),
-            armies,
-            roster: seat.viewer(),
-            span: span.clone(),
         };
         let (session, worker) = Runtime::spawn(launch, exit)?;
         TabRegistry::track(
@@ -392,8 +395,8 @@ impl PlayerView {
     }
 
     fn watch_player(
-        exit: crate::ruffle::PlayerExit,
-        mut exited: tokio::sync::oneshot::Receiver<anyhow::Result<crate::ruffle::Shutdown>>,
+        exit: session::PlayerExit,
+        mut exited: tokio::sync::oneshot::Receiver<anyhow::Result<session::Shutdown>>,
         outputs: async_channel::Receiver<Output>,
         mut stats: tokio::sync::watch::Receiver<Option<crate::ruffle::stats::Report>>,
         present_menu: fn(&Self, ContextMenu, &mut Context<Self>) -> gpui::Task<()>,
@@ -430,48 +433,13 @@ impl PlayerView {
                         Output::Menu(menu) => this.update(cx, |this: &mut Self, cx| {
                             menu_task = Some(present_menu(this, menu, cx));
                         }),
-                        Output::Beep => {
-                            objc2_app_kit::NSBeep();
-                            Ok(())
-                        }
+                        Output::Session(output) => Self::handle_session_output(&this, output, cx),
                         Output::Link(url) => {
                             this.update(cx, |_: &mut Self, cx| cx.open_url(url.as_str()))
                         }
                         Output::FrameClock(enabled) => this.update(cx, |this: &mut Self, _| {
                             this.native.set_frame_clock(enabled)
                         }),
-                        Output::AutoRelogin(report) => this.update(cx, |this: &mut Self, cx| {
-                            match report {
-                                auto_relogin::Report::Servers(servers) => this.servers = servers,
-                                auto_relogin::Report::LoginCaptured => this.login_captured = true,
-                            }
-                            cx.notify();
-                        }),
-                        Output::Loading(_) | Output::Loaded => {
-                            this.update(cx, |this: &mut Self, cx| {
-                                this.loading = match output {
-                                    Output::Loading(percent) => Loading::Percent(percent),
-                                    _ => Loading::Done,
-                                };
-                                this.changed(cx);
-                            })
-                        }
-                        Output::Location(arrival) => this.update(cx, |this: &mut Self, cx| {
-                            let identity = this.bar.located(arrival);
-                            cx.emit(PresenceChanged);
-                            if this.identified(identity, cx) {
-                                this.changed(cx);
-                            } else {
-                                this.publish_status(cx);
-                                cx.notify();
-                            }
-                        }),
-                        Output::Connection(status) => {
-                            this.update(cx, |this: &mut Self, cx| this.signed_in(status, cx))
-                        }
-                        Output::Watchdog(fired) => {
-                            this.update(cx, |this: &mut Self, cx| this.watchdog_fired(fired, cx))
-                        }
                         Output::Cursor(cursor) => this.update(cx, |this: &mut Self, cx| {
                             this.cursor = cursor;
                             cx.notify();
@@ -505,10 +473,55 @@ impl PlayerView {
             let error = match result {
                 Ok(Ok(_)) => return,
                 Ok(Err(error)) => error.to_string(),
-                Err(_) => crate::ruffle::UNEXPECTED_EXIT.into(),
+                Err(_) => session::UNEXPECTED_EXIT.into(),
             };
             let _ = this.update(cx, |this, cx| this.player_failed(error, cx));
         })
+    }
+
+    fn handle_session_output(
+        this: &gpui::WeakEntity<Self>,
+        output: session::Output,
+        cx: &mut gpui::AsyncApp,
+    ) -> anyhow::Result<()> {
+        match output {
+            session::Output::Beep => {
+                objc2_app_kit::NSBeep();
+                Ok(())
+            }
+            session::Output::AutoRelogin(report) => this.update(cx, |this: &mut Self, cx| {
+                match report {
+                    auto_relogin::Report::Servers(servers) => this.servers = servers,
+                    auto_relogin::Report::LoginCaptured => this.login_captured = true,
+                }
+                cx.notify();
+            }),
+            session::Output::Loading(_) | session::Output::Loaded => {
+                this.update(cx, |this: &mut Self, cx| {
+                    this.loading = match output {
+                        session::Output::Loading(percent) => Loading::Percent(percent),
+                        _ => Loading::Done,
+                    };
+                    this.changed(cx);
+                })
+            }
+            session::Output::Location(arrival) => this.update(cx, |this: &mut Self, cx| {
+                let identity = this.bar.located(arrival);
+                cx.emit(PresenceChanged);
+                if this.identified(identity, cx) {
+                    this.changed(cx);
+                } else {
+                    this.publish_status(cx);
+                    cx.notify();
+                }
+            }),
+            session::Output::Connection(status) => {
+                this.update(cx, |this: &mut Self, cx| this.signed_in(status, cx))
+            }
+            session::Output::Watchdog(fired) => {
+                this.update(cx, |this: &mut Self, cx| this.watchdog_fired(fired, cx))
+            }
+        }
     }
 
     fn present_menu(&self, menu: ContextMenu, cx: &mut Context<Self>) -> gpui::Task<()> {
@@ -587,7 +600,7 @@ impl PlayerView {
         self.changed(cx);
     }
 
-    fn command(&self, command: crate::ruffle::Command) {
+    fn command(&self, command: session::Command) {
         if self.player_running() {
             self.session.command(command);
         }
@@ -595,7 +608,7 @@ impl PlayerView {
 
     fn request<T>(
         &self,
-        build: impl FnOnce(async_channel::Sender<T>) -> crate::ruffle::Command,
+        build: impl FnOnce(async_channel::Sender<T>) -> session::Command,
     ) -> PlayerReply<T> {
         let (reply, receiver) = async_channel::bounded(1);
         self.command(build(reply));

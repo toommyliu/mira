@@ -11,6 +11,7 @@ mod domain;
 mod fleet;
 mod ids;
 mod native_alert;
+mod net;
 mod packages;
 mod redact;
 mod remote;
@@ -18,6 +19,7 @@ mod ruffle;
 mod schedules;
 mod script_inputs;
 mod scripting;
+mod session;
 mod settings;
 mod tabs;
 #[cfg(test)]

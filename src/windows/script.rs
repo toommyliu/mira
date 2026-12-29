@@ -388,9 +388,10 @@ mod tests {
         bridge::BridgeError,
         domain::player::Identity,
         packages,
-        ruffle::{Command, Msg},
+        ruffle::Msg,
         script_inputs::{self, Values},
         scripting::{self, SkuaDiscovery},
+        session::Command,
         tabs::{
             access::PendingRuns,
             jobs::{JobRequest, Queue, ScriptStatus},
@@ -1729,7 +1730,7 @@ export default function* () {
         tab.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
         cx.update(|cx| {
             cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
-                crate::ruffle::net::Server::sample("Twig", 42, 100, 20),
+                crate::net::Server::sample("Twig", 42, 100, 20),
             ]));
             assert!(matches!(
                 commands::select_server(

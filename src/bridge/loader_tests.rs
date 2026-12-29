@@ -1,7 +1,7 @@
 use super::{Bridge, EXPORTS, Loader, from_json, to_json};
 use async_channel::{Receiver, Sender};
 use ruffle_core::{
-    PlayerBuilder,
+    Player, PlayerBuilder,
     backend::navigator::{
         ErrorResponse, NavigationMethod, NavigatorBackend, NullExecutor, NullSpawner, OwnedFuture,
         Request, SuccessResponse, fetch_path,
@@ -16,6 +16,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::Mutex,
     time::Duration,
 };
 use url::{ParseError, Url};
@@ -206,7 +207,7 @@ fn loader_callbacks() {
     });
     with_game(&root, |game, advance| {
         game.check_visuals(advance);
-        let mounted = game.0.watch_connection_dialog();
+        let mounted = game.bridge.watch_connection_dialog();
         for shown in [true, false, true, false] {
             game.call("flash.callGameFunction", json!(["showDialog", shown]));
             assert_eq!(*mounted.borrow(), shown);
@@ -251,7 +252,7 @@ fn with_game(root: &Path, check: impl FnOnce(&Callbacks, &mut dyn FnMut(u32))) {
         .with_navigator(Offline(executor.spawner(), root.to_owned()))
         .with_external_interface(Box::new(bridge.clone()))
         .build();
-    bridge.attach(&player);
+    super::tests::attach(&bridge, &player);
     player.lock().unwrap().set_is_playing(true);
     for _ in 0..12 {
         player.lock().unwrap().run_frame();
@@ -280,7 +281,13 @@ fn with_game(root: &Path, check: impl FnOnce(&Callbacks, &mut dyn FnMut(u32))) {
         }
     };
 
-    check(&Callbacks(&bridge), &mut advance);
+    check(
+        &Callbacks {
+            bridge: &bridge,
+            player: &player,
+        },
+        &mut advance,
+    );
 }
 
 fn verify_callbacks(game: &Callbacks, advance: &mut dyn FnMut(u32)) {
@@ -298,7 +305,10 @@ fn verify_callbacks(game: &Callbacks, advance: &mut dyn FnMut(u32)) {
     assert_eq!(game.get("world.arrSolid"), json!([3]));
 }
 
-struct Callbacks<'a>(&'a Bridge);
+struct Callbacks<'a> {
+    bridge: &'a Bridge,
+    player: &'a Mutex<Player>,
+}
 
 impl Callbacks<'_> {
     fn call(&self, name: &'static str, args: Json) -> Json {
@@ -309,7 +319,7 @@ impl Callbacks<'_> {
             .cloned()
             .map(from_json)
             .collect();
-        to_json(self.0.call(name, args).unwrap())
+        to_json(self.bridge.call(name, args).unwrap())
     }
 
     fn json_text(&self, name: &'static str, args: Json) -> Json {
@@ -330,12 +340,12 @@ impl Callbacks<'_> {
     }
 
     fn check_map_retry(&self) {
-        let pending = || self.0.pending_map_load().unwrap();
-        let retry = |load: &str| super::world::retry_map_load(self.0, load).unwrap();
+        let pending = || self.bridge.pending_map_load().unwrap();
+        let retry = |load: &str| super::world::retry_map_load(self.bridge, load).unwrap();
         let message = |text| self.set("mcConnDetail.txtDetail.text", json!(text));
         self.call("flash.callGameFunction0", json!(["startMapLoad"]));
         let first = pending().unwrap();
-        let mounted = self.0.watch_connection_dialog();
+        let mounted = self.bridge.watch_connection_dialog();
         message("Loading Map... 100%");
         self.set("world.mapLoadInProgress", json!(false));
         assert_eq!(pending().as_deref(), Some(first.as_str()));
@@ -373,8 +383,7 @@ impl Callbacks<'_> {
 
     fn check_extras(&self, advance: &mut dyn FnMut(u32)) {
         self.call("flash.callGameFunction0", json!(["setupExtras"]));
-        let Bridge(shared) = self.0;
-        let player = shared.player.borrow().upgrade().unwrap();
+        let player = self.player;
         for enabled in [true, false, true] {
             for setter in [
                 "extras.setCopyMenusEnabled",
@@ -666,8 +675,7 @@ impl Callbacks<'_> {
             assert_eq!(self.call("player.getAura", json!([missing])), Json::Null);
         }
 
-        let Bridge(shared) = self.0;
-        let player = shared.player.borrow().upgrade().unwrap();
+        let player = self.player;
         player
             .lock()
             .unwrap()
@@ -1632,8 +1640,7 @@ impl Callbacks<'_> {
         self.call("flash.callGameFunction0", json!(["setupNames"]));
         self.call("settings.setCustomName", json!(["Hero"]));
         self.call("settings.setCustomGuild", json!(["Test"]));
-        let Bridge(shared) = self.0;
-        let player = shared.player.borrow().upgrade().unwrap();
+        let player = self.player;
         for _ in 0..10 {
             advance(1);
             player.lock().unwrap().render();
@@ -1752,8 +1759,7 @@ impl Callbacks<'_> {
     fn check_redact(&self, advance: &mut dyn FnMut(u32)) {
         self.call("flash.callGameFunction0", json!(["setupRedact"]));
         self.call("extras.setChatRecallEnabled", json!([true]));
-        let Bridge(shared) = self.0;
-        let player = shared.player.borrow().upgrade().unwrap();
+        let player = self.player;
         let mut frame = || {
             advance(1);
             player.lock().unwrap().render();

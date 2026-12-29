@@ -81,7 +81,7 @@ fn wrong_password() -> Login {
 }
 
 fn crashed() -> Login {
-    Login::Broken(crate::ruffle::UNEXPECTED_EXIT.into())
+    Login::Broken(crate::session::UNEXPECTED_EXIT.into())
 }
 
 fn bank_is_full() -> ScriptPhase {

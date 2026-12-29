@@ -28,7 +28,7 @@ use crate::{
         core_bots::{self, ClassModes, CoreBotField, CoreBotFieldKind, CoreBotOptions, Gear, Role},
     },
     domain::{grabber::GrabJob, inventory::Item},
-    ruffle::Command,
+    session::Command,
 };
 
 const NONE: &str = "None";

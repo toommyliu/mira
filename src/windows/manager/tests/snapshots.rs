@@ -2,7 +2,7 @@ use gpui::Size;
 
 use super::{account_page::servers, *};
 use crate::fleet::servers::ServerDirectory;
-use crate::ruffle::net::Server;
+use crate::net::Server;
 
 fn waiting(name: &str) -> ScriptState {
     ScriptState::test(script(name).to_str().unwrap(), ScriptPhase::Queued, None)

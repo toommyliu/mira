@@ -42,7 +42,7 @@ use crate::{
     },
     bridge::packets::Sender,
     domain::packets::{self as packet, Delivery, PacketProblem, PacketTarget},
-    ruffle::Command,
+    session::Command,
     tabs::registry::TabWindow as _,
 };
 
