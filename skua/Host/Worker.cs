@@ -11,6 +11,7 @@ static partial class Worker
 {
     public const int ProtocolVersion = 1;
     private const int MaxFrame = 16 << 20;
+    private const int MaxRetained = 128 << 10;
     private const int Channel = 3;
     private const int Interrupted = 4;
 
@@ -90,8 +91,14 @@ static partial class Worker
 
         public void Listen()
         {
-            while (Read() is { } body)
+            byte[] buffer = [];
+            while (ReadSize() is { } size)
             {
+                if (buffer.Length < size)
+                    buffer = new byte[size];
+                var body = buffer.AsMemory(0, size);
+                if (!Fill(body.Span))
+                    break;
                 using var document = JsonDocument.Parse(body);
                 var frame = document.RootElement;
                 var run = frame.TryGetProperty("run", out var number) ? number.GetInt64() : 0;
@@ -109,6 +116,8 @@ static partial class Worker
                         _ = stopped.StopAsync();
                         break;
                 }
+                if (buffer.Length > MaxRetained)
+                    buffer = [];
             }
             foreach (var run in runs.Values)
                 _ = run.StopAsync();
@@ -151,7 +160,7 @@ static partial class Worker
                 ? JsonMarshal.GetRawUtf8Value(options).ToArray()
                 : "{}"u8.ToArray());
 
-        private byte[]? Read()
+        private int? ReadSize()
         {
             Span<byte> length = stackalloc byte[4];
             if (!Fill(length))
@@ -159,8 +168,7 @@ static partial class Worker
             var size = BinaryPrimitives.ReadInt32BigEndian(length);
             if (size is < 0 or > MaxFrame)
                 throw new InvalidDataException($"A frame of {size} bytes is out of range.");
-            var body = new byte[size];
-            return Fill(body) ? body : null;
+            return size;
         }
 
         private void Write(ReadOnlySpan<byte> buffer)
