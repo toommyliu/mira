@@ -13,7 +13,7 @@ use crate::{
     accounts::{Account, AccountId, AccountsStore, account_settings, setups::SetupId},
     army::Armies,
     domain::roster::Roster,
-    headless,
+    lite,
     net::PlayerNetwork,
     ruffle::{
         extras::{ExtrasStore, Presentation},
@@ -80,7 +80,7 @@ pub(crate) trait TabPlayer: ScriptHost + EventEmitter<PresenceChanged> {
 pub(crate) struct TabResources {
     pub(crate) data: PathBuf,
     pub(crate) network: Arc<PlayerNetwork>,
-    pub(crate) headless: Arc<headless::Resources>,
+    pub(crate) lite: Arc<lite::Resources>,
     pub(crate) armies: Armies,
     pub(crate) roster: Roster,
     pub(crate) extras: Rc<ExtrasStore>,
@@ -96,7 +96,7 @@ impl TabResources {
         let network = Arc::new(PlayerNetwork::new(io));
         Self {
             data,
-            headless: Arc::new(headless::Resources::new(network.clone())),
+            lite: Arc::new(lite::Resources::new(network.clone())),
             network,
             armies,
             roster: Roster::default(),

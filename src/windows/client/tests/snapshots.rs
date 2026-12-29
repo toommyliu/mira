@@ -1,4 +1,4 @@
-mod headless;
+mod lite;
 mod sidebar;
 
 use super::*;

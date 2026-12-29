@@ -188,7 +188,7 @@ impl PlayerView {
             &self.automation,
             cx,
         ));
-        if let Some(player) = self.session.headed() {
+        if let Some(player) = self.session.standard() {
             self.full_screen = window.is_fullscreen();
             player.set_full_screen(self.full_screen);
             self._window_events = Some(Self::watch_window(&self.focus, window, cx));

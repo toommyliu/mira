@@ -316,7 +316,7 @@ impl Form {
             username: text(&self.username),
             password: text(&self.password),
             server: self.server.clone(),
-            client_mode: self.mode.filter(|_| crate::settings::headless_tabs(cx)),
+            client_mode: self.mode.filter(|_| crate::settings::lite_tabs(cx)),
         }
     }
 }

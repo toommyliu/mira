@@ -261,7 +261,7 @@ fn mode_menu(client: &WeakEntity<Client>, tabs: &[EntityId], cx: &App) -> Vec<Me
             client.request_switch(&views, to, false, cx);
         })
     };
-    let lite = settings::headless_tabs(cx);
+    let lite = settings::lite_tabs(cx);
     if lite
         && tabs.len() == 1
         && let &[(view, current)] = targets.as_slice()
@@ -272,7 +272,7 @@ fn mode_menu(client: &WeakEntity<Client>, tabs: &[EntityId], cx: &App) -> Vec<Me
     }
     let mut items = Vec::new();
     for to in ClientMode::ALL {
-        if to == ClientMode::Headless && !lite {
+        if to == ClientMode::Lite && !lite {
             continue;
         }
         let views: Vec<_> = targets
@@ -911,8 +911,8 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Entity<PlayerView>> {
         let mode = account
-            .filter(|account| settings::headless_tabs(cx) && account.has_credentials())
-            .map_or(ClientMode::Headed, |account| {
+            .filter(|account| settings::lite_tabs(cx) && account.has_credentials())
+            .map_or(ClientMode::Standard, |account| {
                 account_settings::client_mode(&account.id(), cx)
             });
         let view = PlayerView::new(mode, account.map(Account::id), &self.resources, window, cx)?;
@@ -1094,7 +1094,7 @@ impl Client {
         confirmed: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.asking() || (to == ClientMode::Headless && !settings::headless_tabs(cx)) {
+        if self.asking() || (to == ClientMode::Lite && !settings::lite_tabs(cx)) {
             return;
         }
         let mut targets = Vec::new();
@@ -1353,7 +1353,7 @@ impl Client {
             let view = tab.view.read(cx);
             view.picture().is_some()
                 || view.covering_minimal
-                || view.session.mode() == ClientMode::Headless
+                || view.session.mode() == ClientMode::Lite
         });
         let focusing_tile =
             from.layout == Layout::Grid && to.layout == Layout::Grid && from.sidebar == to.sidebar;

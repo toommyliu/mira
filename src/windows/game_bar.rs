@@ -223,7 +223,7 @@ impl Setting {
     }
 
     fn supported(self, mode: ClientMode) -> bool {
-        mode == ClientMode::Headed
+        mode == ClientMode::Standard
             || !matches!(self, Self::FrameRate | Self::CustomName | Self::CustomGuild)
     }
 
@@ -303,7 +303,7 @@ impl GameOption {
     }
 
     fn supported(self, mode: ClientMode) -> bool {
-        mode == ClientMode::Headed
+        mode == ClientMode::Standard
             || matches!(
                 self,
                 Self::ProvokeCell | Self::AntiCounter | Self::AntiAfk | Self::AutoZone
@@ -343,7 +343,7 @@ impl Gameplay {
     fn supported(self, mode: ClientMode) -> bool {
         match self {
             Self::Option(option) => option.supported(mode),
-            Self::Rendering => mode == ClientMode::Headed,
+            Self::Rendering => mode == ClientMode::Standard,
             Self::WalkSpeed => Setting::WalkSpeed.supported(mode),
             Self::FrameRate => Setting::FrameRate.supported(mode),
         }
@@ -535,7 +535,7 @@ impl PlayerView {
     }
 
     fn open_bank(&mut self, _: &mut Context<Self>) {
-        if self.session.mode() == ClientMode::Headed && self.in_game() {
+        if self.session.mode() == ClientMode::Standard && self.in_game() {
             self.command(Command::OpenBank);
         }
     }
@@ -1112,7 +1112,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
                 }
             },
         )
-        .when(bar.mode == ClientMode::Headed, |menu| {
+        .when(bar.mode == ClientMode::Standard, |menu| {
             menu.child(super::client::bar_separator(cx)).button(
                 bar_button("bank", "Bank").disabled(!bar.live).on_click({
                     let this = this.clone();
@@ -1132,7 +1132,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
 #[cfg(test)]
 pub(super) fn preview(inset: Pixels, cx: &App) -> Menubar {
     let bar = Bar {
-        mode: ClientMode::Headed,
+        mode: ClientMode::Standard,
         inset,
         available: true,
         live: true,
@@ -1550,7 +1550,7 @@ fn options_panel(
                 .child(
                     h_flex()
                         .gap(layout.space(1.5))
-                        .when(client_mode == ClientMode::Headed, |row| {
+                        .when(client_mode == ClientMode::Standard, |row| {
                             row.child(command("reload-map", "Reload map", Command::ReloadMap))
                         })
                         .child(command(
@@ -2224,7 +2224,7 @@ mod tests {
 
     fn in_game_options(automation: &Automation, inputs: &GameBarInputs) -> Options {
         Options {
-            client_mode: ClientMode::Headed,
+            client_mode: ClientMode::Standard,
             automation: automation.clone(),
             live: true,
             name: "Artix".into(),
@@ -3028,7 +3028,7 @@ mod tests {
                         shown.font_family = font;
                         shown.typography = mira_ui::theme::Typography::sized(f32::from(body));
                         let bar = Bar {
-                            mode: ClientMode::Headed,
+                            mode: ClientMode::Standard,
                             inset: px(6.0),
                             activity: None,
                             available: true,
@@ -3072,7 +3072,7 @@ mod tests {
                 Bars(
                     || {
                         let bar = |relogin, relogin_detail, attack, script| Bar {
-                            mode: ClientMode::Headed,
+                            mode: ClientMode::Standard,
                             inset: px(84.0),
                             available: true,
                             live: true,

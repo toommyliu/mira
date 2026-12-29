@@ -18,27 +18,28 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub(crate) enum ClientMode {
     #[default]
-    Headed,
-    Headless,
+    #[serde(rename = "headed")]
+    Standard,
+    #[serde(rename = "headless")]
+    Lite,
 }
 
 impl ClientMode {
-    pub(crate) const ALL: [Self; 2] = [Self::Headed, Self::Headless];
+    pub(crate) const ALL: [Self; 2] = [Self::Standard, Self::Lite];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Headed => "Standard",
-            Self::Headless => "Lite",
+            Self::Standard => "Standard",
+            Self::Lite => "Lite",
         }
     }
 
     pub(crate) fn switch_label(self) -> &'static str {
         match self {
-            Self::Headed => "Switch to Standard",
-            Self::Headless => "Switch to Lite",
+            Self::Standard => "Switch to Standard",
+            Self::Lite => "Switch to Lite",
         }
     }
 }
@@ -490,7 +491,7 @@ pub(crate) fn client_mode(account: &AccountId, cx: &App) -> ClientMode {
         .lock()
         .unwrap()
         .get(account)
-        .map_or(ClientMode::Headed, |settings| settings.client_mode)
+        .map_or(ClientMode::Standard, |settings| settings.client_mode)
 }
 
 pub(crate) fn save_state(cx: &App) -> SaveState {
@@ -616,12 +617,12 @@ mod tests {
     };
 
     #[test]
-    fn existing_character_settings_open_headed() {
+    fn existing_character_settings_open_in_standard_mode() {
         let settings: AccountSettings = from_value(json!({
             "options": { "game": { "walkSpeed": 14 } }
         }))
         .unwrap();
-        assert_eq!(settings.client_mode, ClientMode::Headed);
+        assert_eq!(settings.client_mode, ClientMode::Standard);
         assert_eq!(settings.options.game.walk_speed, 14);
         assert_eq!(
             ClientMode::ALL.map(|mode| json!(mode)),
@@ -646,7 +647,7 @@ mod tests {
         );
         store
             .change(&alice, |settings| {
-                settings.client_mode = ClientMode::Headless;
+                settings.client_mode = ClientMode::Lite;
                 settings.scripts.restart_after_reconnect = true;
                 settings.scripts.rooms = Rooms::Private {
                     room: PrivateRoom::parse("4242"),
@@ -665,7 +666,7 @@ mod tests {
         assert_eq!(names(&folder.join("alice")), ["settings.json"]);
         let reopened = AccountSettingsStore::open(folder.clone());
         let saved = reopened.saved.get(&AccountId::of("ALICE"));
-        assert_eq!(saved.client_mode, ClientMode::Headless);
+        assert_eq!(saved.client_mode, ClientMode::Lite);
         assert!(saved.scripts.restart_after_reconnect);
         assert_eq!(
             saved.scripts.rooms,

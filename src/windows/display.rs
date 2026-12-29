@@ -179,7 +179,7 @@ impl PlayerView {
     }
 
     pub(super) fn throttle(&self, window: &Window) {
-        let Some(player) = self.session.headed() else {
+        let Some(player) = self.session.standard() else {
             return;
         };
         let focused = self.selected && window.is_window_active();
@@ -190,7 +190,7 @@ impl PlayerView {
     pub(super) fn hide(&mut self) {
         if !matches!(self.display.source, Source::Hidden) {
             self.display.source = Source::Hidden;
-            let Some(player) = self.session.headed() else {
+            let Some(player) = self.session.standard() else {
                 return;
             };
             player.hide();
@@ -207,7 +207,7 @@ impl PlayerView {
     }
 
     pub(super) fn sync_minimal_state(&mut self) {
-        if self.session.headed().is_none() {
+        if self.session.standard().is_none() {
             return;
         }
         if self.automation.minimal_rendering() {
@@ -246,7 +246,7 @@ impl PlayerView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.session.headed().is_none() {
+        if self.session.standard().is_none() {
             return true;
         }
         let Some(slot) = input::viewport(area, window.scale_factor()) else {
@@ -255,7 +255,7 @@ impl PlayerView {
         };
         if !self.can_draw() {
             self.clear_display();
-            if let Some(player) = self.session.headed_mut() {
+            if let Some(player) = self.session.standard_mut() {
                 player.resize(slot);
             }
             return true;
@@ -309,7 +309,7 @@ impl PlayerView {
         } else {
             FrameState::Waiting
         };
-        let Some(player) = self.session.headed_mut() else {
+        let Some(player) = self.session.standard_mut() else {
             return true;
         };
         let frames = player.prepare_frame(slot);
@@ -319,7 +319,7 @@ impl PlayerView {
 
     pub(super) fn seed_layout(&mut self, area: Bounds<Pixels>, window: &Window) {
         self.layout(area, window);
-        if let Some(player) = self.session.headed_mut()
+        if let Some(player) = self.session.standard_mut()
             && let Some(slot) = input::viewport(area, window.scale_factor())
         {
             player.resize(slot);

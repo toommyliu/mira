@@ -1,98 +1,98 @@
 use crate::{
     accounts::account_settings::ClientMode,
     domain::auth::Credentials,
-    headless, ruffle,
+    lite, ruffle,
     scripting::ToPlayer,
     session::{Command, PlayerExit},
 };
 use tokio::sync::watch;
 
 pub(crate) enum Runtime {
-    Headed(ruffle::Runtime),
-    Headless(headless::Runtime),
+    Standard(ruffle::Runtime),
+    Lite(lite::Runtime),
 }
 
 impl From<ruffle::Runtime> for Runtime {
     fn from(runtime: ruffle::Runtime) -> Self {
-        Self::Headed(runtime)
+        Self::Standard(runtime)
     }
 }
 
 impl Runtime {
     pub(crate) fn mode(&self) -> ClientMode {
         match self {
-            Self::Headed(_) => ClientMode::Headed,
-            Self::Headless(_) => ClientMode::Headless,
+            Self::Standard(_) => ClientMode::Standard,
+            Self::Lite(_) => ClientMode::Lite,
         }
     }
 
-    pub(crate) fn headed(&self) -> Option<&ruffle::Runtime> {
+    pub(crate) fn standard(&self) -> Option<&ruffle::Runtime> {
         match self {
-            Self::Headed(runtime) => Some(runtime),
-            Self::Headless(_) => None,
+            Self::Standard(runtime) => Some(runtime),
+            Self::Lite(_) => None,
         }
     }
 
-    pub(crate) fn headed_mut(&mut self) -> Option<&mut ruffle::Runtime> {
+    pub(crate) fn standard_mut(&mut self) -> Option<&mut ruffle::Runtime> {
         match self {
-            Self::Headed(runtime) => Some(runtime),
-            Self::Headless(_) => None,
+            Self::Standard(runtime) => Some(runtime),
+            Self::Lite(_) => None,
         }
     }
 
     pub(crate) fn exit(&self) -> &PlayerExit {
         match self {
-            Self::Headed(runtime) => &runtime.exit,
-            Self::Headless(runtime) => &runtime.exit,
+            Self::Standard(runtime) => &runtime.exit,
+            Self::Lite(runtime) => &runtime.exit,
         }
     }
 
     pub(crate) fn stop(&mut self) {
         match self {
-            Self::Headed(runtime) => runtime.stop(),
-            Self::Headless(runtime) => runtime.stop(),
+            Self::Standard(runtime) => runtime.stop(),
+            Self::Lite(runtime) => runtime.stop(),
         }
     }
 
     pub(crate) fn closing(&self) -> bool {
         match self {
-            Self::Headed(runtime) => runtime.closing(),
-            Self::Headless(runtime) => runtime.closing(),
+            Self::Standard(runtime) => runtime.closing(),
+            Self::Lite(runtime) => runtime.closing(),
         }
     }
 
     pub(crate) fn until_stop(&self) -> Option<watch::Receiver<()>> {
         match self {
-            Self::Headed(runtime) => runtime.until_stop(),
-            Self::Headless(runtime) => runtime.until_stop(),
+            Self::Standard(runtime) => runtime.until_stop(),
+            Self::Lite(runtime) => runtime.until_stop(),
         }
     }
 
     pub(crate) fn script_sender(&self) -> Box<dyn Fn(ToPlayer) + Send> {
         match self {
-            Self::Headed(runtime) => runtime.script_sender(),
-            Self::Headless(runtime) => runtime.script_sender(),
+            Self::Standard(runtime) => runtime.script_sender(),
+            Self::Lite(runtime) => runtime.script_sender(),
         }
     }
 
     pub(crate) fn command(&self, command: Command) {
         match self {
-            Self::Headed(runtime) => runtime.command(command),
-            Self::Headless(runtime) => runtime.command(command),
+            Self::Standard(runtime) => runtime.command(command),
+            Self::Lite(runtime) => runtime.command(command),
         }
     }
 
     pub(crate) fn sign_in(&self, credentials: Credentials, server: Option<String>) {
         match self {
-            Self::Headed(runtime) => runtime.sign_in(credentials, server),
-            Self::Headless(runtime) => runtime.sign_in(credentials, server),
+            Self::Standard(runtime) => runtime.sign_in(credentials, server),
+            Self::Lite(runtime) => runtime.sign_in(credentials, server),
         }
     }
 
     pub(crate) fn relog(&self) {
         match self {
-            Self::Headed(runtime) => runtime.relog(),
-            Self::Headless(runtime) => runtime.relog(),
+            Self::Standard(runtime) => runtime.relog(),
+            Self::Lite(runtime) => runtime.relog(),
         }
     }
 }

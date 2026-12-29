@@ -637,7 +637,7 @@ impl Manager {
                 .children(stats),
             )
             .items(move |_, cx| server_items(&servers, Some(current.as_deref()), &pick, cx));
-        let mode = settings::headless_tabs(cx).then(|| {
+        let mode = settings::lite_tabs(cx).then(|| {
             let this = cx.weak_entity();
             let mode = ToggleGroup::new(
                 "account-mode",

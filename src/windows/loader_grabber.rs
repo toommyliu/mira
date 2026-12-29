@@ -557,7 +557,7 @@ impl LoaderGrabber {
         self.shown
             .as_ref()
             .and_then(ShownTab::player)
-            .is_none_or(|view| view.read(cx).session.headed().is_some())
+            .is_none_or(|view| view.read(cx).session.standard().is_some())
     }
 
     fn load(&mut self, source: GrabSource, kind: LoadKind, cx: &mut Context<Self>) {
@@ -1817,12 +1817,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn headless_raw_copy_uses_the_selected_source_and_skips_flash_loads(cx: &mut TestAppContext) {
-        use crate::headless::{Msg, Runtime};
+    fn lite_raw_copy_uses_the_selected_source_and_skips_flash_loads(cx: &mut TestAppContext) {
+        use crate::lite::{Msg, Runtime};
 
         let (grabber, cx) = open(cx);
         let (session, player) = Runtime::observed();
-        attach(&grabber, crate::tabs::Runtime::Headless(session), cx);
+        attach(&grabber, crate::tabs::Runtime::Lite(session), cx);
         grabber.update(cx, |grabber, cx| {
             grabber
                 .shop
@@ -2263,17 +2263,16 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_headless_grabber_loads() {
-        let folder = crate::test_support::scratch("headless-grabber");
+    fn snapshot_lite_grabber_loads() {
+        let folder = crate::test_support::scratch("lite-grabber");
         mira_ui::snapshot(
-            "headless-grabber-loads",
+            "lite-grabber-loads",
             size(px(WIDTH), px(HEIGHT)),
             |window, cx| {
                 let client = Client::empty_for_tests(&folder, cx);
                 let tab = cx.new(|cx| {
                     let mut view = super::super::PlayerView::detached(window, cx);
-                    view.session =
-                        crate::tabs::Runtime::Headless(crate::headless::Runtime::observed().0);
+                    view.session = crate::tabs::Runtime::Lite(crate::lite::Runtime::observed().0);
                     view.native = None;
                     view
                 });

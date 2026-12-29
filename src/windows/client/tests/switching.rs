@@ -9,7 +9,7 @@ use crate::{
     automation::packets::{self, Captured},
     bridge::{BridgeError, packets::Sender},
     fleet::{commands, view::FleetView},
-    headless,
+    lite,
     ruffle::{self, Msg, view::ViewEvent},
     script_inputs::Supplied,
     scripting::Launch,
@@ -32,8 +32,8 @@ type Game = WindowHandle<Client>;
 type Retreat = async_channel::Sender<Result<bool, BridgeError>>;
 
 enum Inbox {
-    Headed(mpsc::Receiver<Msg>),
-    Headless(mpsc::Receiver<headless::Msg>),
+    Standard(mpsc::Receiver<Msg>),
+    Lite(mpsc::Receiver<lite::Msg>),
 }
 
 struct Player {
@@ -49,25 +49,25 @@ impl gpui::Global for Players {}
 
 fn mount(mode: ClientMode, window: &Window, cx: &mut App) -> anyhow::Result<Mounted> {
     let (session, inbox, native, outputs) = match mode {
-        ClientMode::Headed => {
+        ClientMode::Standard => {
             let (session, messages) = ruffle::Runtime::observed();
             (
-                Runtime::Headed(session),
-                Inbox::Headed(messages),
+                Runtime::Standard(session),
+                Inbox::Standard(messages),
                 Some(NativeView::detached()),
-                Outputs::Headed(
+                Outputs::Standard(
                     async_channel::unbounded().1,
                     tokio::sync::watch::channel(None).1,
                 ),
             )
         }
-        ClientMode::Headless => {
-            let (session, messages) = headless::Runtime::observed();
+        ClientMode::Lite => {
+            let (session, messages) = lite::Runtime::observed();
             (
-                Runtime::Headless(session),
-                Inbox::Headless(messages),
+                Runtime::Lite(session),
+                Inbox::Lite(messages),
                 None,
-                Outputs::Headless(async_channel::unbounded().1),
+                Outputs::Lite(async_channel::unbounded().1),
             )
         }
     };
@@ -90,12 +90,12 @@ fn mount(mode: ClientMode, window: &Window, cx: &mut App) -> anyhow::Result<Moun
 
 fn retreat(cx: &TestAppContext) -> Option<Retreat> {
     cx.read(|cx| match &cx.global::<Players>().0.last().unwrap().inbox {
-        Inbox::Headed(rx) => rx.try_iter().find_map(|msg| match msg {
+        Inbox::Standard(rx) => rx.try_iter().find_map(|msg| match msg {
             Msg::Command(Command::Retreat(reply)) => Some(reply),
             _ => None,
         }),
-        Inbox::Headless(rx) => rx.try_iter().find_map(|msg| match msg {
-            headless::Msg::Command(Command::Retreat(reply)) => Some(reply),
+        Inbox::Lite(rx) => rx.try_iter().find_map(|msg| match msg {
+            lite::Msg::Command(Command::Retreat(reply)) => Some(reply),
             _ => None,
         }),
     })
@@ -113,7 +113,7 @@ fn setup(cx: &mut TestAppContext) -> (tempfile::TempDir, Game) {
     cx.update(|cx| {
         mira_ui::init(cx);
         settings::init(folder.join("settings.json"), cx);
-        settings::enable_headless_tabs(cx);
+        settings::enable_lite_tabs(cx);
         script_inputs::init(folder.join("inputs"), cx);
         crate::packages::init_against(String::new(), folder.into(), folder.into(), cx);
         init(folder.into(), Armies::new(folder.join("armies")), cx);
@@ -127,8 +127,8 @@ fn setup(cx: &mut TestAppContext) -> (tempfile::TempDir, Game) {
 }
 
 const DIRECTIONS: [(&str, ClientMode, ClientMode); 2] = [
-    ("main", ClientMode::Headed, ClientMode::Headless),
-    ("alt", ClientMode::Headless, ClientMode::Headed),
+    ("main", ClientMode::Standard, ClientMode::Lite),
+    ("alt", ClientMode::Lite, ClientMode::Standard),
 ];
 
 fn open(game: Game, name: &str, from: ClientMode, cx: &mut TestAppContext) -> Entity<PlayerView> {
@@ -180,7 +180,7 @@ fn assert_reopened(view: &Entity<PlayerView>, to: ClientMode, cx: &mut TestAppCo
     until(cx, |cx| view.read_with(cx, |view, _| !view.switching()));
     view.read_with(cx, |view, _| {
         assert_eq!(view.session.mode(), to);
-        assert_eq!(view.native.is_some(), to == ClientMode::Headed);
+        assert_eq!(view.native.is_some(), to == ClientMode::Standard);
         assert!(view.player_running());
     });
 }
@@ -266,7 +266,7 @@ fn switching_waits_for_the_worker_and_preserves_the_tab_and_logs(cx: &mut TestAp
             let player = cx.global::<Players>().0.last().unwrap();
             let mut logins = Vec::new();
             match &player.inbox {
-                Inbox::Headed(rx) => {
+                Inbox::Standard(rx) => {
                     let (mut resized, mut focused, mut throttled, mut fullscreen) =
                         (false, false, false, false);
                     for message in rx.try_iter() {
@@ -286,11 +286,11 @@ fn switching_waits_for_the_worker_and_preserves_the_tab_and_logs(cx: &mut TestAp
                         }
                     }
                 }
-                Inbox::Headless(rx) => {
+                Inbox::Lite(rx) => {
                     let presentation = *view.automation.watch_presentation().borrow();
                     assert!(!presentation.unfocused_tab && !presentation.occluded_window);
                     for message in rx.try_iter() {
-                        if let headless::Msg::SignIn {
+                        if let lite::Msg::SignIn {
                             credentials,
                             server,
                         } = message
@@ -393,7 +393,7 @@ fn switching_without_retreat_restarts_a_standalone_script_and_leaves_the_queue_p
 ) {
     let (dir, game) = setup(cx);
     cx.update(|cx| settings::set_confirm_close(false, cx));
-    let view = open(game, "main", ClientMode::Headed, cx);
+    let view = open(game, "main", ClientMode::Standard, cx);
     let launch = Launch {
         entry: hunt(dir.path()),
         inputs: Supplied::Values(kills(7)),
@@ -413,8 +413,8 @@ fn switching_without_retreat_restarts_a_standalone_script_and_leaves_the_queue_p
         })
     };
     until(cx, running);
-    switch(game, &view, ClientMode::Headless, cx);
-    assert_reopened(&view, ClientMode::Headless, cx);
+    switch(game, &view, ClientMode::Lite, cx);
+    assert_reopened(&view, ClientMode::Lite, cx);
     view.update(cx, |view, cx| view.signed_in(online_as("main"), cx));
     until(cx, running);
     view.read_with(cx, |view, _| {
@@ -431,7 +431,7 @@ fn switching_does_not_repeat_a_script_that_finished_before_the_tab_heard_back(
     cx: &mut TestAppContext,
 ) {
     let (dir, game) = setup(cx);
-    let view = open(game, "main", ClientMode::Headed, cx);
+    let view = open(game, "main", ClientMode::Standard, cx);
     let file = dir.path().join("once.ts");
     std::fs::write(&file, "export default function* () {}").unwrap();
     game.update(cx, |client, _, cx| {
@@ -441,7 +441,7 @@ fn switching_does_not_repeat_a_script_that_finished_before_the_tab_heard_back(
                 .update_scripts(|s| s.safe_start_stop = false);
             view.queue_script(file, Values::new(), false, cx);
         });
-        let Inbox::Headed(rx) = &cx.global::<Players>().0.last().unwrap().inbox else {
+        let Inbox::Standard(rx) = &cx.global::<Players>().0.last().unwrap().inbox else {
             unreachable!()
         };
         loop {
@@ -450,10 +450,10 @@ fn switching_does_not_repeat_a_script_that_finished_before_the_tab_heard_back(
                 break;
             }
         }
-        client.request_switch(&[view.entity_id()], ClientMode::Headless, true, cx);
+        client.request_switch(&[view.entity_id()], ClientMode::Lite, true, cx);
     })
     .unwrap();
-    assert_reopened(&view, ClientMode::Headless, cx);
+    assert_reopened(&view, ClientMode::Lite, cx);
     view.update(cx, |view, cx| {
         view.signed_in(online_as("main"), cx);
         assert!(!view.script.status().running);
@@ -505,7 +505,7 @@ fn switching_keeps_waiting_jobs_in_order_and_preserves_playback(cx: &mut TestApp
 #[gpui::test]
 async fn fleet_can_edit_the_waiting_queue_while_the_player_reopens(cx: &mut TestAppContext) {
     let (dir, game) = setup(cx);
-    let view = open(game, "main", ClientMode::Headed, cx);
+    let view = open(game, "main", ClientMode::Standard, cx);
     let first = dir.path().join("first.ts");
     std::fs::write(&first, "export default function* () {}").unwrap();
     let restored = QueuedJobId::next();
@@ -538,7 +538,7 @@ async fn fleet_can_edit_the_waiting_queue_while_the_player_reopens(cx: &mut Test
         })
     };
     let resume = stall(&view, cx);
-    switch(game, &view, ClientMode::Headless, cx);
+    switch(game, &view, ClientMode::Lite, cx);
     assert!(view.read_with(cx, |view, _| view.switching() && !view.player_running()));
     assert_eq!(read(cx).input_job, Some(restored));
     commands::run_script(
@@ -581,7 +581,7 @@ async fn fleet_can_edit_the_waiting_queue_while_the_player_reopens(cx: &mut Test
     cx.update(|cx| commands::clear_queue(number, cx).unwrap());
     assert!(read(cx).queue.is_empty());
     resume.send(()).unwrap();
-    assert_reopened(&view, ClientMode::Headless, cx);
+    assert_reopened(&view, ClientMode::Lite, cx);
     assert!(read(cx).queue.is_empty());
 }
 
@@ -589,7 +589,7 @@ async fn fleet_can_edit_the_waiting_queue_while_the_player_reopens(cx: &mut Test
 fn blank_tabs_and_repeated_requests_do_not_start_another_player(cx: &mut TestAppContext) {
     let (_dir, game) = setup(cx);
     let blank = cx.read(|cx| driver::tab(None, cx)).unwrap();
-    switch(game, &blank, ClientMode::Headless, cx);
+    switch(game, &blank, ClientMode::Lite, cx);
     assert_eq!(mounts(cx), 1);
     assert!(!blank.read_with(cx, |view, _| view.switching()));
     for (name, from, to) in DIRECTIONS {
@@ -686,7 +686,7 @@ fn a_tab_that_moves_while_the_player_stops_reopens_in_its_new_window(cx: &mut Te
 #[gpui::test]
 fn stopping_mid_switch_keeps_existing_and_later_jobs_paused_after_login(cx: &mut TestAppContext) {
     let (dir, game) = setup(cx);
-    let view = open(game, "main", ClientMode::Headed, cx);
+    let view = open(game, "main", ClientMode::Standard, cx);
     let launch = Launch {
         entry: hunt(dir.path()),
         inputs: Supplied::Values(kills(3)),
@@ -695,7 +695,7 @@ fn stopping_mid_switch_keeps_existing_and_later_jobs_paused_after_login(cx: &mut
         view.signed_in(online_as("main"), cx);
         view.start_script(launch, cx);
     });
-    switch(game, &view, ClientMode::Headless, cx);
+    switch(game, &view, ClientMode::Lite, cx);
     let reply = retreat(cx).unwrap();
     view.update(cx, |view, cx| {
         view.queue_script("first.ts".into(), kills(4), false, cx);
@@ -715,7 +715,7 @@ fn stopping_mid_switch_keeps_existing_and_later_jobs_paused_after_login(cx: &mut
         }
     });
     reply.try_send(Ok(true)).unwrap();
-    assert_reopened(&view, ClientMode::Headless, cx);
+    assert_reopened(&view, ClientMode::Lite, cx);
     view.update(cx, |view, cx| {
         view.signed_in(online_as("main"), cx);
         assert!(!view.script.status().running);
@@ -730,19 +730,19 @@ fn stopping_mid_switch_keeps_existing_and_later_jobs_paused_after_login(cx: &mut
 #[gpui::test]
 fn skipping_mid_switch_waits_for_login_to_start_the_next_job(cx: &mut TestAppContext) {
     let (_dir, game) = setup(cx);
-    let view = open(game, "main", ClientMode::Headed, cx);
+    let view = open(game, "main", ClientMode::Standard, cx);
     let number = view.update(cx, |view, cx| {
         view.signed_in(online_as("main"), cx);
         view.queue_script("first.ts".into(), kills(4), false, cx);
         view.queue_script("second.ts".into(), kills(8), false, cx);
         view.tab_id().number()
     });
-    switch(game, &view, ClientMode::Headless, cx);
+    switch(game, &view, ClientMode::Lite, cx);
     let reply = retreat(cx).unwrap();
     cx.update(|cx| commands::skip_current(number, cx).unwrap());
     assert!(retreat(cx).is_none());
     reply.try_send(Ok(true)).unwrap();
-    assert_reopened(&view, ClientMode::Headless, cx);
+    assert_reopened(&view, ClientMode::Lite, cx);
     view.update(cx, |view, cx| {
         assert!(!view.script.status().running);
         view.signed_in(online_as("main"), cx);
@@ -879,10 +879,10 @@ fn a_failed_mount_keeps_the_account_and_held_queue(cx: &mut TestAppContext) {
 #[gpui::test]
 fn removing_the_account_during_a_switch_prevents_a_new_mount(cx: &mut TestAppContext) {
     let (_dir, game) = setup(cx);
-    let view = open(game, "main", ClientMode::Headed, cx);
+    let view = open(game, "main", ClientMode::Standard, cx);
     let before = mounts(cx);
     let resume = stall(&view, cx);
-    switch(game, &view, ClientMode::Headless, cx);
+    switch(game, &view, ClientMode::Lite, cx);
     cx.update(|cx| AccountsStore::remove_account(&AccountId::of("main"), cx).unwrap());
     resume.send(()).unwrap();
     until(cx, |cx| view.read_with(cx, |view, _| !view.switching()));
@@ -927,23 +927,23 @@ fn departure_timeout_lost_reply_and_player_failure_all_resume_the_switch(cx: &mu
 }
 
 #[gpui::test]
-fn switching_through_a_headless_worker_starts_login_and_joins_before_returning(
+fn switching_through_a_lite_worker_starts_login_and_joins_before_returning(
     cx: &mut TestAppContext,
 ) {
     let (_dir, game) = setup(cx);
-    let view = open(game, "main", ClientMode::Headed, cx);
+    let view = open(game, "main", ClientMode::Standard, cx);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/game/", listener.local_addr().unwrap())
         .parse()
         .unwrap();
     game.update(cx, |client, _, cx| {
-        client.resources.headless = std::sync::Arc::new(headless::Resources::for_server(base));
+        client.resources.lite = std::sync::Arc::new(lite::Resources::for_server(base));
         cx.remove_global::<TestMount>();
     })
     .unwrap();
     VisualTestContext::from_window(game.into(), cx).dispatch_action(SwitchMode {
         view: view.entity_id(),
-        to: ClientMode::Headless,
+        to: ClientMode::Lite,
     });
     until(cx, |cx| {
         view.read_with(cx, |view, _| {
@@ -954,13 +954,13 @@ fn switching_through_a_headless_worker_starts_login_and_joins_before_returning(
         })
     });
     let worker = view.read_with(cx, |view, _| {
-        assert_eq!(view.session.mode(), ClientMode::Headless);
+        assert_eq!(view.session.mode(), ClientMode::Lite);
         assert!(view.native.is_none());
         view.worker.clone()
     });
     cx.update(|cx| cx.set_global(TestMount(mount)));
-    switch(game, &view, ClientMode::Headed, cx);
-    assert_reopened(&view, ClientMode::Headed, cx);
+    switch(game, &view, ClientMode::Standard, cx);
+    assert_reopened(&view, ClientMode::Standard, cx);
     assert!(worker.peek().is_some());
 }
 
@@ -1054,7 +1054,7 @@ async fn switching_requires_saved_credentials_and_a_working_settings_folder(
     cx: &mut TestAppContext,
 ) {
     let (_dir, game) = setup(cx);
-    let view = open(game, "main", ClientMode::Headed, cx);
+    let view = open(game, "main", ClientMode::Standard, cx);
     let id = AccountId::of("main");
     let before = mounts(cx);
     let pending = cx.update(|cx| {
@@ -1063,21 +1063,21 @@ async fn switching_requires_saved_credentials_and_a_working_settings_folder(
     });
     pending.await;
     assert!(cx.read(|cx| account_settings::move_failed(&id, cx)));
-    switch(game, &view, ClientMode::Headless, cx);
+    switch(game, &view, ClientMode::Lite, cx);
     assert_eq!(mounts(cx), before);
-    let missing = open(game, "unsaved", ClientMode::Headed, cx);
-    switch(game, &missing, ClientMode::Headless, cx);
+    let missing = open(game, "unsaved", ClientMode::Standard, cx);
+    switch(game, &missing, ClientMode::Lite, cx);
     assert_eq!(mounts(cx), before + 1);
 }
 
 #[gpui::test]
-fn headless_shortcuts_leave_hidden_options_and_the_bank_alone(cx: &mut TestAppContext) {
+fn lite_shortcuts_leave_hidden_options_and_the_bank_alone(cx: &mut TestAppContext) {
     use crate::windows::game_bar::{
         GameOption, OpenBank, ToggleInterfaceRendering, ToggleMinimalRendering, ToggleOption,
     };
 
     let (_dir, game) = setup(cx);
-    let view = open(game, "main", ClientMode::Headless, cx);
+    let view = open(game, "main", ClientMode::Lite, cx);
     let id = AccountId::of("main");
     view.update(cx, |view, _| {
         view.bar.located(Some(crate::domain::world::Arrival {
@@ -1107,12 +1107,12 @@ fn headless_shortcuts_leave_hidden_options_and_the_bank_alone(cx: &mut TestAppCo
     expected.game.provoke_cell = true;
     cx.run_until_parked();
     view.read_with(cx, |view, cx| {
-        let Inbox::Headless(rx) = &cx.global::<Players>().0.last().unwrap().inbox else {
+        let Inbox::Lite(rx) = &cx.global::<Players>().0.last().unwrap().inbox else {
             unreachable!()
         };
         assert!(
             !rx.try_iter()
-                .any(|msg| matches!(msg, headless::Msg::Command(_)))
+                .any(|msg| matches!(msg, lite::Msg::Command(_)))
         );
         assert_eq!(view.automation.game_settings(), expected.game);
         assert_eq!(account_settings::get(&id, cx).options, expected);
@@ -1120,9 +1120,9 @@ fn headless_shortcuts_leave_hidden_options_and_the_bank_alone(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn headless_canvas_signs_in_once_for_each_login_and_server_choice(cx: &mut TestAppContext) {
+fn lite_canvas_signs_in_once_for_each_login_and_server_choice(cx: &mut TestAppContext) {
     let (_dir, game) = setup(cx);
-    let view = open(game, "main", ClientMode::Headless, cx);
+    let view = open(game, "main", ClientMode::Lite, cx);
     let mut window = VisualTestContext::from_window(game.into(), cx);
     for (status, server) in [
         (ConnectionStatus::Disconnected(Relogin::Off), None),
@@ -1140,13 +1140,13 @@ fn headless_canvas_signs_in_once_for_each_login_and_server_choice(cx: &mut TestA
         }
         cx.run_until_parked();
         cx.read(|cx| {
-            let Inbox::Headless(rx) = &cx.global::<Players>().0.last().unwrap().inbox else {
+            let Inbox::Lite(rx) = &cx.global::<Players>().0.last().unwrap().inbox else {
                 unreachable!()
             };
             let logins: Vec<_> = rx
                 .try_iter()
                 .filter_map(|msg| match msg {
-                    headless::Msg::SignIn {
+                    lite::Msg::SignIn {
                         credentials,
                         server,
                     } => Some((credentials.username, credentials.password, server)),
@@ -1164,9 +1164,9 @@ fn headless_canvas_signs_in_once_for_each_login_and_server_choice(cx: &mut TestA
 #[gpui::test]
 fn disabling_lite_still_allows_switching_back_to_standard(cx: &mut TestAppContext) {
     let (_dir, game) = setup(cx);
-    let view = open(game, "main", ClientMode::Headless, cx);
+    let view = open(game, "main", ClientMode::Lite, cx);
     view.update(cx, |view, cx| view.signed_in(online_as("main"), cx));
-    cx.update(|cx| settings::set_headless_tabs(false, cx));
+    cx.update(|cx| settings::set_lite_tabs(false, cx));
     cx.run_until_parked();
     let mut window = VisualTestContext::from_window(game.into(), cx);
     let button = window.debug_bounds("panel-action").unwrap();
@@ -1174,23 +1174,23 @@ fn disabling_lite_still_allows_switching_back_to_standard(cx: &mut TestAppContex
     cx.run_until_parked();
     assert!(window.debug_bounds("panel-action").is_none());
     retreat(cx).unwrap().try_send(Ok(true)).unwrap();
-    assert_reopened(&view, ClientMode::Headed, cx);
-    switch(game, &view, ClientMode::Headless, cx);
+    assert_reopened(&view, ClientMode::Standard, cx);
+    switch(game, &view, ClientMode::Lite, cx);
     assert!(!view.read_with(cx, |view, _| view.switching()));
     assert_eq!(
         view.read_with(cx, |view, _| view.session.mode()),
-        ClientMode::Headed
+        ClientMode::Standard
     );
 }
 
 #[gpui::test]
 fn a_disconnected_lite_tab_can_return_to_standard_after_disabling_lite(cx: &mut TestAppContext) {
     let (_dir, game) = setup(cx);
-    let view = open(game, "main", ClientMode::Headless, cx);
+    let view = open(game, "main", ClientMode::Lite, cx);
     view.update(cx, |view, cx| {
         view.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
     });
-    cx.update(|cx| settings::set_headless_tabs(false, cx));
+    cx.update(|cx| settings::set_lite_tabs(false, cx));
     cx.run_until_parked();
     let mut window = VisualTestContext::from_window(game.into(), cx);
     window.simulate_accessibility_activation();
@@ -1198,7 +1198,7 @@ fn a_disconnected_lite_tab_can_return_to_standard_after_disabling_lite(cx: &mut 
     assert!(!menu.contains("Tab mode"));
     assert!(menu.contains("Switch to Standard"), "{menu}");
     window.simulate_keystrokes("s w i enter");
-    assert_reopened(&view, ClientMode::Headed, cx);
+    assert_reopened(&view, ClientMode::Standard, cx);
     let menu = open_tab_menu(game, 1, &mut window, cx);
     assert!(menu.contains("Close tab"), "{menu}");
     assert!(!menu.contains("Tab mode"));
@@ -1237,9 +1237,9 @@ fn show_running_script(view: &Entity<PlayerView>, cx: &mut TestAppContext) {
 #[gpui::test]
 fn picked_tabs_switch_only_the_accounts_that_need_the_chosen_mode(cx: &mut TestAppContext) {
     let (_dir, game) = setup(cx);
-    let main = open(game, "main", ClientMode::Headed, cx);
-    let alt = open(game, "alt", ClientMode::Headless, cx);
-    let third = open(game, "third", ClientMode::Headed, cx);
+    let main = open(game, "main", ClientMode::Standard, cx);
+    let alt = open(game, "alt", ClientMode::Lite, cx);
+    let third = open(game, "third", ClientMode::Standard, cx);
     show_running_script(&alt, cx);
     let mut window = VisualTestContext::from_window(game.into(), cx);
     window.simulate_accessibility_activation();
@@ -1251,11 +1251,11 @@ fn picked_tabs_switch_only_the_accounts_that_need_the_chosen_mode(cx: &mut TestA
     assert!(menu.contains("Switch 2 tabs to Lite"));
     let before = mounts(cx);
     window.simulate_keystrokes("home down enter");
-    assert_reopened(&main, ClientMode::Headless, cx);
-    assert_reopened(&third, ClientMode::Headless, cx);
+    assert_reopened(&main, ClientMode::Lite, cx);
+    assert_reopened(&third, ClientMode::Lite, cx);
     assert_eq!(mounts(cx), before + 2);
     cx.update(|cx| {
-        settings::set_headless_tabs(false, cx);
+        settings::set_lite_tabs(false, cx);
         settings::set_confirm_close(false, cx);
     });
     cx.run_until_parked();
@@ -1263,7 +1263,7 @@ fn picked_tabs_switch_only_the_accounts_that_need_the_chosen_mode(cx: &mut TestA
     assert!(menu.contains("Switch 3 tabs to Standard"));
     window.simulate_keystrokes("s w i enter");
     for view in [main, alt, third] {
-        assert_reopened(&view, ClientMode::Headed, cx);
+        assert_reopened(&view, ClientMode::Standard, cx);
     }
     assert_eq!(mounts(cx), before + 5);
 }
@@ -1271,9 +1271,9 @@ fn picked_tabs_switch_only_the_accounts_that_need_the_chosen_mode(cx: &mut TestA
 #[gpui::test]
 fn picked_tabs_wait_for_one_confirmation_before_any_account_switches(cx: &mut TestAppContext) {
     let (_dir, game) = setup(cx);
-    let main = open(game, "main", ClientMode::Headed, cx);
-    let other = open(game, "third", ClientMode::Headed, cx);
-    let alt = open(game, "alt", ClientMode::Headed, cx);
+    let main = open(game, "main", ClientMode::Standard, cx);
+    let other = open(game, "third", ClientMode::Standard, cx);
+    let alt = open(game, "alt", ClientMode::Standard, cx);
     show_running_script(&alt, cx);
     let mut window = VisualTestContext::from_window(game.into(), cx);
     window.simulate_accessibility_activation();
@@ -1290,7 +1290,7 @@ fn picked_tabs_wait_for_one_confirmation_before_any_account_switches(cx: &mut Te
         for name in ["main", "alt"] {
             assert_eq!(
                 cx.read(|cx| account_settings::client_mode(&AccountId::of(name), cx)),
-                ClientMode::Headed
+                ClientMode::Standard
             );
         }
         if cancel {
@@ -1300,17 +1300,17 @@ fn picked_tabs_wait_for_one_confirmation_before_any_account_switches(cx: &mut Te
         }
     }
     crate::test_support::press(&mut window, "tab enter");
-    assert_reopened(&main, ClientMode::Headless, cx);
-    assert_reopened(&alt, ClientMode::Headless, cx);
+    assert_reopened(&main, ClientMode::Lite, cx);
+    assert_reopened(&alt, ClientMode::Lite, cx);
     assert_eq!(mounts(cx), before + 2);
     assert_eq!(
         other.read_with(cx, |view, _| view.session.mode()),
-        ClientMode::Headed
+        ClientMode::Standard
     );
     for name in ["main", "alt"] {
         assert_eq!(
             cx.read(|cx| account_settings::client_mode(&AccountId::of(name), cx)),
-            ClientMode::Headless
+            ClientMode::Lite
         );
     }
 }
@@ -1318,7 +1318,7 @@ fn picked_tabs_wait_for_one_confirmation_before_any_account_switches(cx: &mut Te
 #[gpui::test]
 fn only_a_saved_tab_offers_a_mode_menu_and_selecting_it_switches_in_place(cx: &mut TestAppContext) {
     let (_dir, game) = setup(cx);
-    let view = open(game, "main", ClientMode::Headless, cx);
+    let view = open(game, "main", ClientMode::Lite, cx);
     let mut window = VisualTestContext::from_window(game.into(), cx);
     window.simulate_accessibility_activation();
     for (index, saved) in [(0, false), (1, true)] {
@@ -1330,9 +1330,9 @@ fn only_a_saved_tab_offers_a_mode_menu_and_selecting_it_switches_in_place(cx: &m
         }
     }
     window.simulate_keystrokes("t a b right home enter");
-    assert_reopened(&view, ClientMode::Headed, cx);
+    assert_reopened(&view, ClientMode::Standard, cx);
     assert_eq!(
         cx.read(|cx| account_settings::get(&AccountId::of("main"), cx).client_mode),
-        ClientMode::Headed
+        ClientMode::Standard
     );
 }

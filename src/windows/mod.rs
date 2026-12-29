@@ -66,7 +66,7 @@ use crate::{
         settings::Automation, sign_in::ConnectionStatus,
     },
     domain::roster::Seat,
-    headless,
+    lite,
     ruffle::{
         self, Msg, Output, PlayerLaunch,
         context_menu::{ContextMenu, MenuSelection},
@@ -222,8 +222,8 @@ struct Mounted {
 }
 
 enum Outputs {
-    Headed(async_channel::Receiver<Output>, Stats),
-    Headless(async_channel::Receiver<session::Output>),
+    Standard(async_channel::Receiver<Output>, Stats),
+    Lite(async_channel::Receiver<session::Output>),
 }
 
 impl PlayerView {
@@ -258,19 +258,19 @@ impl PlayerView {
             span: span.clone(),
         };
         let (session, worker, native, storage, outputs) = match mode {
-            ClientMode::Headless => {
+            ClientMode::Lite => {
                 let (send, outputs) = async_channel::unbounded();
                 let (session, worker) =
-                    headless::Runtime::spawn(resources.headless.clone(), launch, send, exit)?;
+                    lite::Runtime::spawn(resources.lite.clone(), launch, send, exit)?;
                 (
-                    Runtime::Headless(session),
+                    Runtime::Lite(session),
                     worker,
                     None,
                     None,
-                    Outputs::Headless(outputs),
+                    Outputs::Lite(outputs),
                 )
             }
-            ClientMode::Headed => {
+            ClientMode::Standard => {
                 let character = account
                     .filter(|_| crate::settings::separate_aqw_settings(cx))
                     .map(|id| account_settings::folder(&id, cx))
@@ -308,7 +308,7 @@ impl PlayerView {
                     worker,
                     Some(native),
                     storage,
-                    Outputs::Headed(outputs, stats),
+                    Outputs::Standard(outputs, stats),
                 )
             }
         };
@@ -332,7 +332,7 @@ impl PlayerView {
         cx: &mut App,
     ) -> anyhow::Result<Entity<PlayerView>> {
         #[cfg(test)]
-        if mode == ClientMode::Headed && cx.default_global::<TabRegistry>().detached {
+        if mode == ClientMode::Standard && cx.default_global::<TabRegistry>().detached {
             return Ok(cx.new(|cx| Self::detached(window, cx)));
         }
         let automation = Automation::default();
@@ -366,12 +366,12 @@ impl PlayerView {
             let exit = session.exit().clone();
             let outputs = Self::watch_outputs(outputs, exit, exited, &automation, cx);
             let full_screen = window.is_fullscreen();
-            if let Some(player) = session.headed() {
+            if let Some(player) = session.standard() {
                 player.set_full_screen(full_screen);
             }
             let focus = cx.focus_handle();
             let observers = session
-                .headed()
+                .standard()
                 .map(|_| Self::watch_window(&focus, window, cx));
             let profiles = cx.observe_global::<CombatProfileStore>(|this: &mut Self, cx| {
                 this.follow_moved_profile(cx);
@@ -435,7 +435,7 @@ impl PlayerView {
     ) -> [Subscription; 4] {
         [
             cx.on_focus(focus, window, |this: &mut Self, window, _| {
-                let Some(player) = this.session.headed() else {
+                let Some(player) = this.session.standard() else {
                     return;
                 };
                 player.send(ViewEvent::Focus(window.is_window_active()));
@@ -466,7 +466,7 @@ impl PlayerView {
     }
 
     fn lose_focus(&mut self) {
-        if let Some(player) = self.session.headed() {
+        if let Some(player) = self.session.standard() {
             player.send(ViewEvent::Focus(false));
             player.release_keys();
         }
@@ -477,7 +477,7 @@ impl PlayerView {
         let full = window.is_fullscreen();
         if self.full_screen != full {
             self.full_screen = full;
-            if let Some(player) = self.session.headed() {
+            if let Some(player) = self.session.standard() {
                 player.set_full_screen(full);
             }
         }
@@ -509,7 +509,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {
         match outputs {
-            Outputs::Headed(outputs, stats) => Self::watch_player(
+            Outputs::Standard(outputs, stats) => Self::watch_player(
                 exit,
                 exited,
                 outputs,
@@ -518,7 +518,7 @@ impl PlayerView {
                 Self::present_menu,
                 cx,
             ),
-            Outputs::Headless(outputs) => cx.spawn(async move |this, cx| {
+            Outputs::Lite(outputs) => cx.spawn(async move |this, cx| {
                 Self::listen(
                     &this,
                     cx,
@@ -714,7 +714,7 @@ impl PlayerView {
                         }
                         _ => {}
                     }
-                    if let Some(player) = this.session.headed() {
+                    if let Some(player) = this.session.standard() {
                         player.close_menu(selection);
                     }
                     this.restore_modifiers(window);
@@ -945,7 +945,7 @@ impl PlayerView {
     }
 
     fn send_view_event(&self, event: ViewEvent) {
-        if let Some(player) = self.session.headed() {
+        if let Some(player) = self.session.standard() {
             player.send(event);
         }
     }
@@ -1244,7 +1244,7 @@ impl PanelAction {
 impl PlayerView {
     fn choose_server(&self, server: &str, cx: &App) {
         if !self.switching()
-            && self.session.mode() == ClientMode::Headless
+            && self.session.mode() == ClientMode::Lite
             && matches!(
                 self.login_status(),
                 Ok(Some(ConnectionStatus::ChooseServer))
@@ -1260,7 +1260,7 @@ impl PlayerView {
     }
 
     fn panel_action(&self, cx: &Context<Self>) -> Option<PanelAction> {
-        if self.session.mode() == ClientMode::Headed {
+        if self.session.mode() == ClientMode::Standard {
             return Some(PanelAction::button(
                 "Show game",
                 cx.listener(|this, _, _, cx| {
@@ -1291,7 +1291,7 @@ impl PlayerView {
             ConnectionStatus::Online { .. } => {
                 let action = client::SwitchMode {
                     view: view.entity_id(),
-                    to: ClientMode::Headed,
+                    to: ClientMode::Standard,
                 };
                 Some(PanelAction::button(
                     action.to.switch_label(),
@@ -1509,8 +1509,8 @@ impl Render for PlayerView {
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_minimal_state();
-        let headless = self.session.mode() == ClientMode::Headless;
-        let show_panel = headless
+        let lite = self.session.mode() == ClientMode::Lite;
+        let show_panel = lite
             || self.switching()
             || (self.covering_minimal
                 && !self.display.unavailable()
@@ -1527,7 +1527,7 @@ impl Render for PlayerView {
             .flex_1()
             .w_full()
             .track_focus(&self.focus)
-            .when(!headless && !self.switching(), |game| {
+            .when(!lite && !self.switching(), |game| {
                 self.game_canvas(game, window, cx)
             })
             .when(show_panel || inactive_tile, |view| {
@@ -1559,7 +1559,7 @@ impl Render for PlayerView {
                         if event.standard_click() && event.click_count() == 2 {
                             cx.emit(TabRequest::ShowSingle);
                         } else if !this.selected {
-                            if !headless && !this.covering_minimal {
+                            if !lite && !this.covering_minimal {
                                 this.mouse.select_tile();
                             }
                             cx.emit(TabRequest::Select);
