@@ -22,6 +22,7 @@ use mira_ui::{
     v_flex,
 };
 
+mod labs;
 mod previews;
 
 use super::{
@@ -443,14 +444,16 @@ enum Pane {
     Appearance,
     Shortcuts,
     Remote,
+    Labs,
 }
 
 impl Pane {
-    const ALL: [Pane; 4] = [
+    const ALL: [Pane; 5] = [
         Pane::General,
         Pane::Appearance,
         Pane::Shortcuts,
         Pane::Remote,
+        Pane::Labs,
     ];
 
     fn label(self) -> &'static str {
@@ -459,6 +462,7 @@ impl Pane {
             Pane::Appearance => "Appearance",
             Pane::Shortcuts => "Shortcuts",
             Pane::Remote => "Remote access",
+            Pane::Labs => "Labs",
         }
     }
 
@@ -468,6 +472,7 @@ impl Pane {
             Pane::Appearance => Icon::Palette,
             Pane::Shortcuts => Icon::Keyboard,
             Pane::Remote => Icon::MonitorSmartphone,
+            Pane::Labs => Icon::FlaskConical,
         }
     }
 
@@ -479,13 +484,13 @@ impl Pane {
         match self {
             Self::Appearance => settings.appearance_changed(),
             Self::Shortcuts => !settings.shortcuts.is_empty(),
-            Self::General | Self::Remote => false,
+            Self::General | Self::Remote | Self::Labs => false,
         }
     }
 
     fn reset_description(self) -> &'static str {
         match self {
-            Pane::General | Pane::Remote => "",
+            Pane::General | Pane::Remote | Pane::Labs => "",
             Pane::Appearance => {
                 "Mode, colors, fonts, font sizes, font smoothing and pointer cursors go back to their defaults."
             }
@@ -705,6 +710,7 @@ fn contains(text: &str, query: &str) -> bool {
 
 struct SettingsWindow {
     focus: FocusHandle,
+    panes: Rc<[Pane]>,
     page_scrolls: [ScrollHandle; Pane::ALL.len()],
     search_scroll: ScrollHandle,
     pane: Pane,
@@ -782,6 +788,10 @@ impl SettingsWindow {
         });
         Self {
             focus: cx.focus_handle(),
+            panes: Pane::ALL
+                .into_iter()
+                .filter(|pane| *pane != Pane::Labs || !settings::available_labs(cx).is_empty())
+                .collect(),
             page_scrolls: std::array::from_fn(|_| ScrollHandle::new()),
             search_scroll: ScrollHandle::new(),
             pane: Pane::General,
@@ -833,6 +843,7 @@ impl SettingsWindow {
                     .chain(paired_devices_section(cx))
                     .collect()
             }
+            Pane::Labs => labs::sections(cx),
         }
     }
 
@@ -1208,7 +1219,7 @@ impl SettingsWindow {
 
     fn results(&self, query: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut found = Vec::new();
-        for pane in Pane::ALL {
+        for &pane in self.panes.iter() {
             for section in self.blocks(pane, true, cx) {
                 let heading: SharedString =
                     match section.title.as_ref().or(section.search_title.as_ref()) {
@@ -1246,7 +1257,7 @@ impl SettingsWindow {
         match pane {
             Pane::Appearance => settings::reset_appearance(cx),
             Pane::Shortcuts => settings::set_shortcuts(Default::default(), cx),
-            Pane::General | Pane::Remote => {}
+            Pane::General | Pane::Remote | Pane::Labs => {}
         }
         if pane == Pane::Appearance {
             for (input, size) in [
@@ -1488,18 +1499,19 @@ impl Render for SettingsWindow {
             self.results(&query, cx)
         };
         let this = cx.weak_entity();
+        let panes = self.panes.clone();
         let tabs = Tabs::new(
             "settings-pane",
             "Settings sections",
-            Pane::ALL.len(),
-            |index| {
-                let pane = Pane::ALL[index];
+            panes.len(),
+            move |index| {
+                let pane = panes[index];
                 Tab::new(pane.label()).start_slot(pane.icon())
             },
         )
         .page_sidebar()
         .selected(if query.is_empty() {
-            Pane::ALL
+            self.panes
                 .iter()
                 .position(|&pane| pane == self.pane)
                 .unwrap_or(0)
@@ -1507,7 +1519,7 @@ impl Render for SettingsWindow {
             usize::MAX
         })
         .on_select(move |index, _, cx| {
-            let _ = this.update(cx, |this, cx| this.show(Pane::ALL[index], cx));
+            let _ = this.update(cx, |this, cx| this.show(this.panes[index], cx));
         });
         let changed = self.pane.changed(settings::get(cx));
         let reset_dialog = self.reset_dialog(cx);

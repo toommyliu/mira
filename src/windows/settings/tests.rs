@@ -448,6 +448,75 @@ fn computer_use_cancel_appearance_reset(cx: &mut gpui::TestAppContext) {
     assert_eq!(Settings::load(&path).unwrap(), before);
 }
 
+fn labs_window<'a>(
+    path: &Path,
+    labs: &'static [settings::Lab],
+    cx: &'a mut gpui::TestAppContext,
+) -> &'a mut gpui::VisualTestContext {
+    let dir = path.parent().unwrap();
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        init(path.to_owned(), cx);
+        settings::set_available_labs(labs, cx);
+        packages::init(
+            dir.join("packages"),
+            dir.join("skua"),
+            dir.join("token"),
+            cx,
+        );
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let settings = SettingsWindow::new(cx);
+        window.activate_window();
+        window.focus(&settings.focus, cx);
+        settings
+    });
+    cx.simulate_accessibility_activation();
+    cx
+}
+
+#[gpui::test]
+fn no_labs_hides_the_pane_and_ignores_saved_opt_ins(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"headlessTabs":true}"#).unwrap();
+    let cx = labs_window(&path, &[], cx);
+    assert!(!cx.update(|_, cx| settings::headless_tabs(cx)));
+    let sidebar = screen(cx);
+    assert!(sidebar.contains("Remote access"));
+    assert!(!sidebar.contains("Labs"));
+    press(cx, "tab tab end");
+    assert!(screen(cx).contains("Web dashboard"));
+    press(cx, "cmd-f l i t e");
+    let results = screen(cx);
+    assert!(results.contains("Results"));
+    assert!(!results.contains("Lite tabs"));
+    assert!(Settings::load(&path).unwrap().headless_tabs);
+}
+
+#[gpui::test]
+fn headless_tabs_can_be_enabled_in_labs_and_disabled_from_search(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let cx = labs_window(&path, &[settings::Lab::HeadlessTabs], cx);
+    assert!(!cx.update(|_, cx| settings::headless_tabs(cx)));
+    for (keys, enabled) in [("tab tab end", true), ("cmd-f l i t e", false)] {
+        press(cx, keys);
+        let reached = (0..8).any(|_| {
+            press(cx, "tab");
+            let tree = accessibility_tree(cx);
+            let Some(focus) = tree["gpui_focus"].as_str() else {
+                return false;
+            };
+            tree["nodes"][focus]["aria"]["label"] == "Lite tabs"
+        });
+        assert!(reached, "{}", screen(cx));
+        press(cx, "space");
+        cx.run_until_parked();
+        assert_eq!(Settings::load(&path).unwrap().headless_tabs, enabled);
+    }
+}
+
 #[gpui::test]
 fn quit_shortcut_select_applies_and_saves_the_chosen_mode(cx: &mut gpui::TestAppContext) {
     let dir = crate::test_support::scratch("quit-shortcut-setting");
@@ -1084,6 +1153,13 @@ fn snapshot_settings_window() {
             "",
         ),
         (
+            "settings-labs",
+            SETTINGS_HEIGHT,
+            Pane::Labs,
+            Settings::default(),
+            "",
+        ),
+        (
             "settings-confirmations",
             SETTINGS_MIN_HEIGHT,
             Pane::General,
@@ -1180,6 +1256,9 @@ fn snapshot_settings_window() {
             keys,
             move |window, cx| {
                 settings::preview(PathBuf::new(), settings.clone(), cx);
+                if pane == Pane::Labs {
+                    settings::set_available_labs(&[settings::Lab::HeadlessTabs], cx);
+                }
                 packages::init(
                     std::env::temp_dir().join("mira-settings-snapshot-packages"),
                     std::env::temp_dir().join("mira-settings-snapshot-skua"),

@@ -82,6 +82,7 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
         skip_update_checks: true,
         update_channel: Some(Channel::Nightly),
         separate_aqw_settings: true,
+        headless_tabs: true,
         start_replacements: true,
         collapsed_sources: CollapsedSources {
             folders: true,

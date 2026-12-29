@@ -410,7 +410,7 @@ fn snapshot_every_confirmation() {
         opening(),
         Scene::MidRun,
         None,
-        click_at(500.0, 319.0),
+        click_at(500.0, 365.0),
         |manager, _, cx| {
             let alt2 = accounts(cx, &["alt2"]).remove(0);
             let mut members = Server::sample("Sir Ver", 1000, 1000, 240);
@@ -898,6 +898,7 @@ fn snapshot_manager_account_mode() {
         None,
         click_at(585.0, 378.0),
         |manager, _, cx| {
+            crate::settings::enable_headless_tabs(cx);
             cx.set_global(ServerDirectory::sample(vec![Server::sample(
                 "Twig", 451, 1000, 57,
             )]));

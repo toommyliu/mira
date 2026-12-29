@@ -82,6 +82,7 @@ fn client(status: ConnectionStatus, window: &mut Window, cx: &mut App) -> Entity
     crate::accounts::write_accounts(&folder, &["Artix"]);
     crate::accounts::install_from(&folder, cx);
     settings::init(folder.join("settings.json"), cx);
+    settings::enable_headless_tabs(cx);
     bind_keys(cx);
     crate::windows::shortcuts::apply(cx);
     let client = Client::empty_for_tests(&folder, cx);

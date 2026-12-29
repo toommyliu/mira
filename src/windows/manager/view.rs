@@ -637,7 +637,7 @@ impl Manager {
                 .children(stats),
             )
             .items(move |_, cx| server_items(&servers, Some(current.as_deref()), &pick, cx));
-        let mode = {
+        let mode = settings::headless_tabs(cx).then(|| {
             let this = cx.weak_entity();
             let mode = ToggleGroup::new(
                 "account-mode",
@@ -658,7 +658,7 @@ impl Manager {
                 "Lite runs without Ruffle, so you can't play by hand. \
                  Changes apply the next time you open this account.",
             )
-        };
+        });
         let checking = matches!(
             ServerDirectory::status(cx),
             ServerCheckStatus::Idle | ServerCheckStatus::Running
@@ -702,7 +702,7 @@ impl Manager {
                             .child(refresh),
                     ),
                 )
-                .child(mode)
+                .children(mode)
                 .children(other.map(|error| problem(theme, "account-problem", error)));
         let (title, save) = match form.editing {
             Some(_) => ("Edit account", "Save"),
