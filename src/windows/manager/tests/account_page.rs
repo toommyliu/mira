@@ -139,6 +139,17 @@ fn snapshot_a_running_account_with_scripts_waiting() {
         click_at(300.0, 148.0),
         |manager, _, cx| show_running(manager, false, cx),
     );
+    shoot_with(
+        "manager-account-script-focus",
+        opening(),
+        Scene::MidRun,
+        None,
+        |cx, owner| mira_ui::press_keys(cx, owner, &["tab"; 10]),
+        |manager, window, cx| {
+            show_running(manager, false, cx);
+            window.focus(&manager.focus, cx);
+        },
+    );
 }
 
 #[test]

@@ -56,7 +56,7 @@ use crate::{
 };
 
 const FACT_LINE: Pixels = px(20.0);
-const SERVER_TRIGGER: Pixels = px(24.0);
+const FACT_TRIGGER: Pixels = px(24.0);
 const SERVER_MENU_ROWS: f32 = 11.0;
 const QUEUE_ROW: Pixels = px(32.0);
 const LOG_MIN: Pixels = px(240.0);
@@ -311,8 +311,9 @@ fn script_name(theme: &Theme, name: SharedString, path: &std::path::Path) -> Pop
         .description("Shows the script's file")
         .flex_initial()
         .min_w_0()
-        .h(FACT_LINE)
-        .px(px(0.0))
+        .h(FACT_TRIGGER)
+        .mx(-theme.space(1.0))
+        .px(theme.space(1.0))
         .text_size(small(theme))
         .font_weight(FontWeight::NORMAL)
         .child(
@@ -713,7 +714,7 @@ impl Manager {
             .variant(Variant::Ghost)
             .flex_initial()
             .min_w_0()
-            .h(SERVER_TRIGGER)
+            .h(FACT_TRIGGER)
             .mx(-theme.space(1.5))
             .px(theme.space(1.5))
             .text_size(small(theme))
