@@ -92,7 +92,7 @@ fn launching<'a>(
         script_inputs::init(folder.join("inputs"), cx);
     });
     client.update(cx, |client, _| {
-        client.data = folder.clone();
+        client.resources.data = folder.clone();
         client.group.launches.pacing = Some(Task::ready(()));
     });
     (client, cx, folder)

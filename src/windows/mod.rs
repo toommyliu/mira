@@ -217,8 +217,8 @@ impl PlayerView {
         let preferences = crate::settings::player(cx);
         let folder = storage.folder.clone();
         let launch = PlayerLaunch {
+            network,
             session: session::Launch {
-                network,
                 captured: captured_tx,
                 automation: Automation::clone(&automation),
                 profiles: combat_profiles::watch(cx),

@@ -98,6 +98,7 @@ impl Inbox {
 }
 
 pub(crate) struct PlayerLaunch {
+    pub(crate) network: Arc<crate::net::PlayerNetwork>,
     pub(crate) session: session::Launch,
     pub(crate) preferences: crate::settings::Player,
     pub(crate) storage: shared_objects::PlayerStorage,
@@ -131,7 +132,7 @@ impl Runtime {
         let writes = launch.storage.writes.clone();
         let worker = crate::worker::Worker::spawn("mira-player", move || {
             let _session = launch.session.span.clone().entered();
-            let network = launch.session.network.clone();
+            let network = launch.network.clone();
             let result = network.with_sockets(active.clone(), |sockets| {
                 run(launch, active, &rx, &worker_exit, outbox, sockets)
             });
@@ -288,6 +289,7 @@ fn run(
     sockets: crate::net::Sockets,
 ) -> anyhow::Result<Shutdown> {
     let PlayerLaunch {
+        network,
         preferences,
         storage,
         outputs,
@@ -296,7 +298,6 @@ fn run(
         session,
     } = launch;
     let session::Launch {
-        network,
         captured,
         automation,
         profiles,

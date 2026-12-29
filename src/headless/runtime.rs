@@ -4,10 +4,9 @@ use std::{
     time::Duration,
 };
 
-use mira_protocol::{SystemClock, auth::DEFAULT_BASE_URL};
 use tokio::sync::{oneshot, watch};
 
-use super::{Config, Runtime, Session};
+use super::{Resources, Runtime, Session};
 use crate::{
     bridge::Bridge,
     domain::{
@@ -39,18 +38,26 @@ pub(super) enum Msg {
 #[allow(dead_code)]
 impl Runtime {
     pub(crate) fn spawn(
+        resources: Arc<Resources>,
         launch: Launch,
         outputs: async_channel::Sender<Output>,
         exited: oneshot::Sender<anyhow::Result<Shutdown>>,
     ) -> std::io::Result<(Self, Worker)> {
-        Self::spawn_with(launch, outputs, exited, None)
+        Self::spawn_with(
+            resources,
+            launch,
+            outputs,
+            exited,
+            Logins::gated(&LOGIN_GATE),
+        )
     }
 
     pub(super) fn spawn_with(
+        resources: Arc<Resources>,
         launch: Launch,
         outputs: async_channel::Sender<Output>,
         exited: oneshot::Sender<anyhow::Result<Shutdown>>,
-        config: Option<(Config, Logins)>,
+        logins: Logins,
     ) -> std::io::Result<(Self, Worker)> {
         let (inbox, rx) = mpsc::channel();
         let tx = inbox.clone();
@@ -59,7 +66,7 @@ impl Runtime {
         let (running, _) = watch::channel(());
         let worker = Worker::spawn("mira-headless", move || {
             let _span = launch.span.clone().entered();
-            let result = run(launch, outputs, config, tx, &rx, &worker_exit);
+            let result = run(resources, launch, outputs, logins, tx, &rx, &worker_exit);
             if let Err(error) = &result {
                 worker_exit.fail(error);
                 tracing::error!(%error, "headless session failed");
@@ -121,15 +128,15 @@ impl Drop for Runtime {
 }
 
 fn run(
+    resources: Arc<Resources>,
     launch: Launch,
     outputs: async_channel::Sender<Output>,
-    config: Option<(Config, Logins)>,
+    logins: Logins,
     tx: mpsc::Sender<Msg>,
     rx: &mpsc::Receiver<Msg>,
     exit: &PlayerExit,
 ) -> anyhow::Result<Shutdown> {
     let Launch {
-        network,
         captured,
         automation,
         profiles,
@@ -137,19 +144,8 @@ fn run(
         roster,
         ..
     } = launch;
-    let runtime = network.io.handle()?;
+    let runtime = resources.network.io.handle()?;
     let _entered = runtime.enter();
-    let (config, logins) = match config {
-        Some(config) => config,
-        None => (
-            Config {
-                base_url: DEFAULT_BASE_URL.parse()?,
-                http: network.http()?,
-                clock: Arc::new(SystemClock),
-            },
-            Logins::gated(&LOGIN_GATE),
-        ),
-    };
     let executor = Executor::new(move |task| {
         let _ = tx.send(Msg::Poll(task));
     });
@@ -179,11 +175,11 @@ fn run(
         },
     );
     let protocol = Session::new(
-        config,
+        resources,
         executor.clone(),
         bridge.downgrade(),
         before_dispatch,
-    );
+    )?;
     protocol.attach(&bridge);
     let mut calls = SessionCalls {
         exit,

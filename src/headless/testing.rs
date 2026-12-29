@@ -34,15 +34,16 @@ impl Game {
             notify.notify_one();
         });
         let session = Session::new(
-            Config {
+            Arc::new(Resources {
                 base_url: server.http.base.clone(),
-                http: server.http.client.clone(),
                 clock: clock.clone(),
-            },
+                ..Resources::new(Arc::new(PlayerNetwork::new(Arc::default())))
+            }),
             executor,
             bridge.downgrade(),
             || {},
-        );
+        )
+        .unwrap();
         session.attach(&bridge);
         Self {
             session,

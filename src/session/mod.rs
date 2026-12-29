@@ -35,7 +35,6 @@ use crate::{
 };
 
 pub(crate) struct Launch {
-    pub(crate) network: Arc<crate::net::PlayerNetwork>,
     pub(crate) captured: PacketOutbox,
     pub(crate) automation: Automation,
     pub(crate) profiles: tokio::sync::watch::Receiver<Arc<ProfileLibrary>>,

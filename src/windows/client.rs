@@ -1,9 +1,12 @@
+#[cfg(test)]
+use crate::army::Armies;
+#[cfg(test)]
+use std::path::PathBuf;
+
 use mira_ui::StyledExt as _;
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -50,10 +53,7 @@ use mira_ui::{
 
 use crate::{
     accounts::{Account, AccountId, account_settings},
-    army::Armies,
-    domain::roster::Roster,
-    net::PlayerNetwork,
-    ruffle::{extras::ExtrasStore, shared_objects},
+    ruffle::shared_objects,
     settings,
     tabs::{
         access::PendingRuns,
@@ -123,12 +123,8 @@ pub struct Client {
     dotnet: Option<super::dotnet::Notice>,
     notices: super::notices::Notices,
     save_toast: Option<ToastId>,
-    data: PathBuf,
+    resources: TabResources,
     group: WindowTabs,
-    network: Arc<PlayerNetwork>,
-    armies: Armies,
-    roster: Roster,
-    extras: Rc<ExtrasStore>,
     sessions: Vec<GameTab<PlayerView>>,
     last_closed: Option<AccountId>,
     active: usize,
@@ -598,13 +594,6 @@ impl Client {
         cx: &mut App,
     ) -> anyhow::Result<Entity<Client>> {
         super::redacted::init(cx);
-        let TabResources {
-            data,
-            network,
-            armies,
-            roster,
-            extras,
-        } = shared;
         let client = cx.new(|cx| {
             cx.on_release(|client: &mut Self, cx| client.shutdown(cx))
                 .detach();
@@ -616,12 +605,8 @@ impl Client {
                 dotnet: None,
                 notices: Default::default(),
                 save_toast: None,
-                extras,
-                data,
+                resources: shared,
                 group: WindowTabs::new(cx),
-                network,
-                armies,
-                roster,
                 sessions: Vec::new(),
                 last_closed: None,
                 active: 0,
@@ -722,12 +707,13 @@ impl Client {
                 dotnet: None,
                 notices: Default::default(),
                 save_toast: None,
-                extras: Rc::new(ExtrasStore::new(Default::default())),
-                data: folder.to_path_buf(),
+                resources: TabResources::new(
+                    folder.to_path_buf(),
+                    Armies::new(folder.join("armies")),
+                    Default::default(),
+                    Default::default(),
+                ),
                 group: WindowTabs::new(cx),
-                network: Arc::new(PlayerNetwork::new(Arc::default())),
-                armies: Armies::new(folder.join("armies")),
-                roster: Roster::default(),
                 sessions: Vec::new(),
                 last_closed: None,
                 active: 0,
@@ -767,7 +753,7 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        view.update(cx, |view, _| view.seat = self.roster.seat());
+        view.update(cx, |view, _| view.seat = self.resources.roster.seat());
         self.add_session(view, window, cx);
     }
 
@@ -858,13 +844,14 @@ impl Client {
             .filter(|_| settings::separate_aqw_settings(cx))
             .map(|account| account_settings::folder(&account.id(), cx))
             .transpose()?;
-        let storage = TabRegistry::storage(shared_objects::seed(&self.data), character, cx);
+        let storage =
+            TabRegistry::storage(shared_objects::seed(&self.resources.data), character, cx);
         let view = PlayerView::new(
             storage,
-            self.network.clone(),
-            self.armies.clone(),
-            &self.roster,
-            Rc::clone(&self.extras),
+            self.resources.network.clone(),
+            self.resources.armies.clone(),
+            &self.resources.roster,
+            Rc::clone(&self.resources.extras),
             window,
             cx,
         );

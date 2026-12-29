@@ -3,6 +3,7 @@ use std::rc::Rc;
 use futures::future::abortable;
 use mira_protocol::{
     auth::{self, AuthError, LoginTicket, ServerInfo},
+    map_cache::MapCache,
     session::SessionHandle,
 };
 
@@ -59,9 +60,11 @@ impl Session {
             old.closed().await;
             self.closing.take();
         }
-        let config = &self.config;
+        let resources = &self.resources;
         let version =
-            match auth::fetch_game_version(&config.http, &config.base_url, &self.version).await {
+            match auth::fetch_game_version(&self.http, &resources.base_url, &resources.version)
+                .await
+            {
                 Ok(version) => version,
                 Err(e) => {
                     self.login.replace(Login::Failed(BridgeError::Threw {
@@ -76,8 +79,11 @@ impl Session {
             &ticket,
             &server,
             version,
-            self.maps.clone(),
-            config.clock.clone(),
+            resources
+                .maps
+                .get_or_init(|| MapCache::new(self.http.clone(), resources.base_url.clone()))
+                .clone(),
+            resources.clock.clone(),
         );
         let link = Rc::new(Connection::new(handle, server.name));
         self.connection.replace(Some(link.clone()));
@@ -131,10 +137,9 @@ impl AuthBackend for ProtocolBackend<'_> {
         session.credentials.replace(Some(credentials.clone()));
         session.login.replace(Login::Pending);
         self.session.run_login(async move {
-            let config = &session.config;
             let result = auth::login(
-                &config.http,
-                &config.base_url,
+                &session.http,
+                &session.resources.base_url,
                 &credentials.username,
                 &credentials.password,
             )

@@ -4,12 +4,9 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 
-use mira_protocol::{
-    SystemClock,
-    testing::{LOGIN, MAP, Peer, Server, VERSION, bounded, map_swf, object},
-};
+use mira_protocol::testing::{LOGIN, MAP, Peer, Server, VERSION, bounded, map_swf, object};
 
-use super::{Config, Runtime, runtime::Msg};
+use super::{Resources, Runtime, runtime::Msg};
 use crate::{
     army::Armies,
     automation::{
@@ -30,7 +27,7 @@ use crate::{
     script_inputs::Supplied,
     scripting::{self, ToPlayer},
     session::{self, Command, Launch, Output, Shutdown},
-    worker::{AppIoRuntime, Worker},
+    worker::Worker,
 };
 
 const TOWN: &str = r#""cmd":"moveToArea","areaId":42,"areaName":"town-9","strMapName":"town",
@@ -39,29 +36,36 @@ const TOWN: &str = r#""cmd":"moveToArea","areaId":42,"areaName":"town-9","strMap
     "monmap":[{"MonID":8,"MonMapID":3,"strFrame":"Enter","intState":1,"intHP":400,"bRed":1}]"#;
 
 struct Running {
-    io: Arc<AppIoRuntime>,
+    resources: Arc<Resources>,
     automation: Automation,
     captured: PacketInbox,
     runtime: Runtime,
     worker: Worker,
     outputs: async_channel::Receiver<Output>,
     exited: oneshot::Receiver<anyhow::Result<Shutdown>>,
-    server: Server,
+    server: Arc<Server>,
     folder: tempfile::TempDir,
 }
 
 impl Running {
     async fn start() -> Self {
-        let io = Arc::<AppIoRuntime>::default();
-        let server = Server::new().await;
+        let server = Arc::new(Server::new().await);
+        let resources = Arc::new(Resources {
+            base_url: server.http.base.clone(),
+            ..Resources::new(Arc::new(PlayerNetwork::new(Arc::default())))
+        });
+        Self::with_resources(server, resources).await
+    }
+
+    async fn with_resources(server: Arc<Server>, resources: Arc<Resources>) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let (emit, outputs) = async_channel::unbounded();
         let (done, exited) = oneshot::channel();
         let automation = Automation::default();
         let (outbox, captured) = packets::pending();
         let (runtime, worker) = Runtime::spawn_with(
+            resources.clone(),
             Launch {
-                network: Arc::new(PlayerNetwork::new(io.clone())),
                 captured: outbox,
                 automation: automation.clone(),
                 profiles: watch::channel(Arc::default()).1,
@@ -71,19 +75,12 @@ impl Running {
             },
             emit,
             done,
-            Some((
-                Config {
-                    base_url: server.http.base.clone(),
-                    http: server.http.client.clone(),
-                    clock: Arc::new(SystemClock),
-                },
-                Logins::default(),
-            )),
+            Logins::default(),
         )
         .unwrap();
         while !matches!(bounded(outputs.recv()).await.unwrap(), Output::Loaded) {}
         Self {
-            io,
+            resources,
             automation,
             captured,
             runtime,
@@ -205,7 +202,6 @@ impl Running {
     }
 
     async fn logout(self, mut peer: Peer) {
-        let _io = self.io.clone();
         self.stop().await;
         peer.expect("%xt%zm%cmd%1%logout%").await;
         peer.eof().await;
@@ -227,6 +223,28 @@ impl Running {
 }
 
 #[tokio::test]
+async fn two_sessions_download_the_game_and_map_once() {
+    let first = Running::start().await;
+    let server = first.server.clone();
+    let second = Running::with_resources(server.clone(), first.resources.clone()).await;
+    let area = format!(r#"{TOWN},"strMapFileName":"Town/Hall.swf""#);
+    let a = first.enter(&area, "[]").await;
+    second.sign_in();
+    server.login().await;
+    server
+        .http
+        .reply(VERSION, 200, r#"{"sFile":"Game.swf"}"#)
+        .await;
+    let mut b = server.accept().await;
+    b.login("5.4").await;
+    b.enter_area(&area, "[]").await;
+    second.online().await;
+    server.http.no_more_requests();
+    first.logout(a).await;
+    second.logout(b).await;
+}
+
+#[tokio::test]
 async fn loads_once_and_does_not_wake_while_idle() {
     let game = Running::start().await;
     game.idle().await;
@@ -239,7 +257,7 @@ async fn shutdown_waits_for_the_driver_to_log_out_and_close_the_socket() {
 
     let mut game = Running::start().await;
     let peer = game.enter(TOWN, "[]").await.into_stream();
-    let io = game.io.handle().unwrap();
+    let io = game.resources.network.io.handle().unwrap();
     let (paused, mut ready) = tokio::sync::mpsc::channel(2);
     let (release, blocked) = async_channel::bounded::<()>(1);
     for _ in 0..2 {
@@ -414,7 +432,7 @@ async fn csharp_runner_buys_and_completes_a_quest_in_headless() {
             &std::env::current_dir().unwrap().join("target/Resources"),
             home.join("runtimes"),
             Default::default(),
-            game.io.clone(),
+            game.resources.network.io.clone(),
         ),
         home.to_owned(),
         home.join("packages"),
