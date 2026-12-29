@@ -86,22 +86,11 @@ struct ItemQuery {
 
 impl ItemQuery {
     fn pool(&self) -> InvCat {
-        match self.kind.as_deref() {
-            Some("Class") => InvCat::Class,
-            Some("House" | "Wall Item" | "Floor Item" | "Guild") => InvCat::House,
-            _ if self.house == Some(true) => InvCat::House,
-            Some("Item")
-                if self.meta.is_u64()
-                    || self.meta.as_str().is_some_and(|s| {
-                        let s = s.trim();
-                        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
-                    }) =>
-            {
-                InvCat::Bag
-            }
-            Some("Item" | "Note" | "Resource" | "Quest Item") => InvCat::Misc,
-            _ => InvCat::Bag,
-        }
+        InvCat::classify(
+            self.kind.as_deref().unwrap_or_default(),
+            &Item::read_meta(&self.meta),
+            self.house.unwrap_or_default(),
+        )
     }
 
     fn fits(&self, w: &World, quantity: u32, purchase: bool, outgoing: Option<ItemId>) -> bool {
@@ -121,21 +110,13 @@ impl ItemQuery {
         };
         let pool = incoming.map_or_else(|| self.pool(), Item::pool);
         if pool == InvCat::House {
-            return house(w).count() < inv.house_slots as usize;
+            // Skua requires a free house slot even for stacks and swaps.
+            return inv.has_space_in(pool, None, None);
         }
         if purchase && let Some(row) = listing {
             return inv.has_space_for_purchase(row, quantity);
         }
-        if let Some(i) = incoming {
-            return inv.has_space(i, outgoing);
-        }
-        pool == InvCat::Class
-            || inv
-                .items
-                .iter()
-                .filter(|i| i.pool() == pool && Some(i.id) != outgoing)
-                .count()
-                < inv.bag_slots as usize
+        inv.has_space_in(pool, incoming.map(|i| i.id), outgoing)
     }
 }
 
@@ -562,15 +543,7 @@ impl SkuaBackend for ProtocolBackend<'_> {
 
     fn inventory_pool(&self, item_json: String) -> Result<Option<String>> {
         let query: ItemQuery = serde_json::from_str(&item_json).map_err(|e| self.error(e))?;
-        Ok(Some(
-            match query.pool() {
-                InvCat::Class => "class",
-                InvCat::Bag => "bag",
-                InvCat::Misc => "misc",
-                InvCat::House => "house",
-            }
-            .into(),
-        ))
+        Ok(Some(query.pool().as_str().into()))
     }
 
     fn inventory_has_space_for(
@@ -928,6 +901,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retained_stacks_occupy_a_slot_before_and_after_drop_details_arrive() {
+        let game = Game::new().await;
+        let _peer = game
+            .ready(r#"[{"ItemID":45739,"sType":"Resource","iQty":0},{"ItemID":2,"sType":"Note"}]"#)
+            .await;
+        game.inject(
+            r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","iBagSlots":2}"#,
+        )
+        .await;
+        let fits = |outgoing| {
+            decode(skua::inventory_has_space_for(
+                &game.bridge,
+                r#"{"ItemID":7,"sType":"Note"}"#,
+                None,
+                None,
+                Some(outgoing),
+            ))
+        };
+        assert_eq!(fits(r#"{"ItemID":45739}"#), false);
+        assert_eq!(fits(r#"{"ItemID":2}"#), true);
+        game.inject(r#""cmd":"dropItem","items":[{"ItemID":7,"sType":"Note"}]"#)
+            .await;
+        assert_eq!(fits(r#"{"ItemID":45739}"#), false);
+        assert_eq!(fits(r#"{"ItemID":2}"#), true);
+    }
+
+    #[tokio::test]
+    async fn numeric_item_metadata_uses_the_bag_in_inventory_and_partial_queries() {
+        let game = Game::new().await;
+        let _peer = game
+            .ready(r#"[{"ItemID":1,"sType":"Item","sMeta":12}]"#)
+            .await;
+        let b = &game.bridge;
+        let item = bridge::inventory::get_item(b, bridge::from_json(json!({"itemId":1}))).unwrap();
+        assert_eq!(to_json(item)["pool"], "bag");
+        let pool = |query| skua::inventory_pool(b, query).unwrap().unwrap();
+        assert_eq!(pool(r#"{"sType":"Item","sMeta":12}"#), "bag");
+        assert_eq!(
+            pool(r#"{"sType":"Item","sMeta":" 12 ","bHouse":"0"}"#),
+            "bag"
+        );
+    }
+
+    #[tokio::test]
     async fn a_bank_swap_only_frees_space_in_the_outgoing_pool() {
         let game = Game::new().await;
         let mut peer = game
@@ -955,12 +972,6 @@ mod tests {
         assert_eq!(fits(None), false);
         assert_eq!(fits(Some(r#"{"ItemID":"1"}"#)), true);
         assert_eq!(fits(Some(r#"{"ItemID":2}"#)), false);
-        assert_eq!(
-            skua::inventory_pool(b, r#"{"sType":"Item","sMeta":" 12 ","bHouse":"0"}"#)
-                .unwrap()
-                .unwrap(),
-            "bag"
-        );
         let item = |id| bridge::from_json(json!({"itemId":id}));
         assert!(bridge::bank::swap(b, item(1), item(3)).unwrap());
         peer.expect("%xt%zm%bankSwapInv%42%1%11%3%13%").await;

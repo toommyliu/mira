@@ -21,7 +21,10 @@ use crate::{
     },
     bridge::{Bridge, BridgeError, Event, Packets},
     domain::{
-        CombatCooldown, bank,
+        CombatCooldown,
+        auth::Logins,
+        bank,
+        counter_attack::{self, CounterAttacks},
         grabber::{self, GrabJob},
         packets::{self, PacketTarget},
         player,
@@ -41,6 +44,29 @@ pub(crate) struct Launch {
     pub(crate) armies: Armies,
     pub(crate) roster: Viewer,
     pub(crate) span: tracing::Span,
+}
+
+impl Launch {
+    pub(crate) fn into_session(
+        self,
+        logins: Logins,
+    ) -> (Rc<GameSession>, Automation, PacketOutbox) {
+        let bridge = Bridge::default();
+        let counter_attacks = CounterAttacks::new(self.automation.game_settings().anti_counter, {
+            let bridge = bridge.clone();
+            move || bridge.subscribe_unbounded(counter_attack::wants)
+        });
+        let session = Rc::new(GameSession {
+            bridge,
+            logins: Rc::new(logins),
+            armies: self.armies,
+            roster: self.roster,
+            counter_attacks,
+            cooldown: CombatCooldown::default(),
+            profiles: self.profiles,
+        });
+        (session, self.automation, self.captured)
+    }
 }
 
 pub(crate) enum Output {

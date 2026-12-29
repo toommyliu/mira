@@ -106,6 +106,9 @@ pub enum Target {
     Player(EntityId),
 }
 
+pub const AUTO_ATTACK_SLOT: &str = "aa";
+pub const CONSUMABLE_SLOT: &str = "i1";
+
 pub enum Action<'a> {
     Skill(&'a str),
     Item(ItemId),
@@ -113,11 +116,11 @@ pub enum Action<'a> {
 
 pub fn gar(id: ActionId, action: Action<'_>, targets: &[Target]) -> Result<String, EncodeError> {
     let slot = match action {
-        Action::Skill(s) if s.is_empty() || s == "i1" || s.contains([',', '>']) => {
+        Action::Skill(s) if s.is_empty() || s == CONSUMABLE_SLOT || s.contains([',', '>']) => {
             return Err(EncodeError::Argument);
         }
         Action::Skill(s) => arg(s)?,
-        Action::Item(_) => "i1",
+        Action::Item(_) => CONSUMABLE_SLOT,
     };
     let mut packet = format!("%xt%zm%gar%1%{}%{slot}>", id.value());
     for (i, target) in targets.iter().enumerate() {
@@ -157,12 +160,38 @@ pub fn house(name: &str) -> Result<String, EncodeError> {
     Ok(format!("%xt%zm%house%1%{}%\0", arg(name)?))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Boost {
-    Experience,
-    Gold,
-    Reputation,
-    ClassPoints,
+macro_rules! boosts {
+    ($($kind:ident => $cmd:literal, $key:literal),* $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Boost {
+            $($kind),*
+        }
+
+        impl Boost {
+            pub(crate) const LOAD_KEYS: &[(Self, &str)] = &[$((Self::$kind, $key)),*];
+            pub const COUNT: usize = Self::LOAD_KEYS.len();
+
+            pub fn command(self) -> &'static str {
+                match self {
+                    $(Self::$kind => $cmd),*
+                }
+            }
+
+            pub(crate) fn from_command(cmd: &str) -> Option<Self> {
+                match cmd {
+                    $($cmd => Some(Self::$kind),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+boosts! {
+    Experience => "xpboost", "iBoostXP",
+    Gold => "gboost", "iBoostG",
+    Reputation => "repboost", "iBoostRep",
+    ClassPoints => "cpboost", "iBoostCP",
 }
 
 pub fn use_item(room: AreaId, item: ItemId) -> String {
@@ -170,13 +199,7 @@ pub fn use_item(room: AreaId, item: ItemId) -> String {
 }
 
 pub fn end_boost(room: AreaId, boost: Boost) -> String {
-    let name = match boost {
-        Boost::Experience => "xpboost",
-        Boost::Gold => "gboost",
-        Boost::Reputation => "repboost",
-        Boost::ClassPoints => "cpboost",
-    };
-    format!("%xt%zm%serverUseItem%{room}%-%{name}%\0")
+    format!("%xt%zm%serverUseItem%{room}%-%{}%\0", boost.command())
 }
 
 pub fn move_to_cell(room: AreaId, cell: &str, pad: &str) -> Result<String, EncodeError> {
@@ -248,11 +271,23 @@ impl Listing {
 }
 
 pub fn buy_item(room: AreaId, listing: Listing, qty: u32) -> Result<String, EncodeError> {
-    let units = listing.units(qty)?;
-    Ok(format!(
-        "%xt%zm%buyItem%{room}%{}%{}%{}%{units}%\0",
-        listing.item, listing.shop, listing.shop_item
+    Ok(buy_item_raw(
+        room,
+        listing.item,
+        listing.shop,
+        listing.shop_item,
+        listing.units(qty)?,
     ))
+}
+
+pub fn buy_item_raw(
+    room: AreaId,
+    item: ItemId,
+    shop: ShopId,
+    shop_item: ShopItemId,
+    units: u32,
+) -> String {
+    format!("%xt%zm%buyItem%{room}%{item}%{shop}%{shop_item}%{units}%\0")
 }
 
 pub fn sell_item(
@@ -315,10 +350,14 @@ pub struct BankSpace {
 }
 
 impl BankSpace {
-    fn check_deposit(self, inv: BankItem, frees_slot: bool) -> Result<(), EncodeError> {
+    pub fn check_deposit(self, inv: BankItem, swap: Option<BankItem>) -> Result<(), EncodeError> {
+        if swap.is_some_and(|bank| inv.stack.0 == 0 || bank.stack.0 == 0) {
+            return Err(EncodeError::MissingCharItem);
+        }
         if inv.equipped || inv.is_class {
             return Err(EncodeError::NotBankable);
         }
+        let frees_slot = swap.is_some_and(|bank| !bank.ac);
         if !inv.ac && !frees_slot && self.count >= self.slots {
             return Err(EncodeError::BankFull);
         }
@@ -327,7 +366,7 @@ impl BankSpace {
 }
 
 pub fn bank_from_inv(room: AreaId, inv: BankItem, space: BankSpace) -> Result<String, EncodeError> {
-    space.check_deposit(inv, false)?;
+    space.check_deposit(inv, None)?;
     Ok(format!(
         "%xt%zm%bankFromInv%{room}%{}%{}%\0",
         inv.item, inv.stack
@@ -344,10 +383,7 @@ pub fn bank_swap_inv(
     bank: BankItem,
     space: BankSpace,
 ) -> Result<String, EncodeError> {
-    if inv.stack.0 == 0 || bank.stack.0 == 0 {
-        return Err(EncodeError::MissingCharItem);
-    }
-    space.check_deposit(inv, !bank.ac)?;
+    space.check_deposit(inv, Some(bank))?;
     Ok(format!(
         "%xt%zm%bankSwapInv%{room}%{}%{}%{}%{}%\0",
         inv.item, inv.stack, bank.item, bank.stack
@@ -425,10 +461,23 @@ pub fn try_quest_complete(
     if times == 0 {
         return Err(EncodeError::Quantity);
     }
-    let reward = reward.unwrap_or(ItemId(-1));
-    Ok(format!(
-        "%xt%zm%tryQuestComplete%{room}%{quest}%{reward}%{special}%{times}%wvz%\0"
+    Ok(try_quest_complete_raw(
+        room,
+        quest,
+        reward.unwrap_or(ItemId(-1)),
+        special,
+        i64::from(times),
     ))
+}
+
+pub fn try_quest_complete_raw(
+    room: AreaId,
+    quest: QuestId,
+    reward: ItemId,
+    special: bool,
+    times: i64,
+) -> String {
+    format!("%xt%zm%tryQuestComplete%{room}%{quest}%{reward}%{special}%{times}%wvz%\0")
 }
 
 pub fn get_map_item(room: AreaId, item: MapItemId) -> String {

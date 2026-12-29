@@ -72,13 +72,8 @@ fn gear_boost(entry: &str) -> Option<Value> {
 
 pub(super) fn row(item: &Item) -> Value {
     let enh = item.enhancement;
-    let class = (item.pool() == InvCat::Class).then_some(item.qty);
-    let pool = match item.pool() {
-        InvCat::Class => "class",
-        InvCat::Misc => "misc",
-        InvCat::House => "house",
-        InvCat::Bag => "bag",
-    };
+    let pool = item.pool();
+    let class = (pool == InvCat::Class).then_some(item.qty);
     object([
         field("itemId", item.id.0),
         field("charItemId", optional(item.char_item_id.map(|id| id.0))),
@@ -97,7 +92,7 @@ pub(super) fn row(item: &Item) -> Value {
         field("worn", item.worn),
         field("member", item.member),
         field("coins", item.coins),
-        field("pool", pool),
+        field("pool", pool.as_str()),
         field("classRank", optional(class.map(rank))),
         field("classPoints", optional(class)),
         field("enhId", optional(enh.map(|e| e.id))),

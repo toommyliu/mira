@@ -10,13 +10,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde_json::Value;
 
 use crate::wire::XtMessage;
-use crate::{EntityId, ItemId, Message, MonMapId, QuestId, ShopId, flex};
+use crate::{EntityId, ItemId, Message, MonMapId, QuestId, ShopId, encode::Boost, flex};
 
 pub use combat::{ActionResult, Animation, Aura, Auras, CombatText, Target, Vitals};
 pub(crate) use inventory::BankSnapshot;
 pub use inventory::{Enhancement, Faction, InvCat, Inventory, Item};
 pub use quest::{Quest, QuestProgress, Reward, Rewards};
-pub use room::{Monster, MonsterDef, Player, Room};
+pub use room::{CellMove, Monster, MonsterDef, Player, Room};
 pub use shop::{Listing, Material, Shop};
 pub use skills::{Boosts, Skill, Skills};
 
@@ -38,11 +38,12 @@ pub enum WorldEvent {
     Warning(String),
     Notify(String),
     AreaChanged,
+    Moved(CellMove),
     UnresolvedDoor(i64),
     PlayerLeft(EntityId),
     MonsterKilled(MonMapId),
     MonsterRespawned(MonMapId),
-    BoostChanged(crate::encode::Boost),
+    BoostChanged(Boost),
     Action(ActionResult),
     SkillResult {
         caster: Target,
@@ -69,7 +70,12 @@ pub enum WorldEvent {
     Purchased(ItemId),
 }
 
+pub const AFTER_COMBAT_WARNING: &str = "You cannot do that too soon after combat.";
+
 pub(crate) fn is_slowdown(text: &str) -> bool {
+    if text == AFTER_COMBAT_WARNING {
+        return false;
+    }
     ["please slow down", "too soon"].iter().any(|phrase| {
         text.as_bytes()
             .windows(phrase.len())
@@ -135,7 +141,9 @@ impl World {
 
     pub fn record_outgoing(&mut self, cmd: &str, args: &[&str], now_ms: i64) {
         match (cmd, args) {
-            ("moveToCell", [cell, pad, ..]) => self.jump_local(cell, pad),
+            ("moveToCell", [cell, pad, ..]) => {
+                self.jump_local(cell, pad);
+            }
             ("mv", [x, y, ..]) => {
                 if let (Ok(x), Ok(y), Some(me)) = (x.parse(), y.parse(), self.me_mut()) {
                     (me.x, me.y) = (x, y);
@@ -256,9 +264,6 @@ impl World {
             "moveToArea" | "ga" | "gr" | "uotls" | "mtls" | "initUserData" | "initUserDatas"
             | "updateClass" => self.room_update(cmd, &data()?, now_ms, out),
             "sAct" | "stu" | "seia" => self.skills.update(cmd, &data()?, now_ms, out),
-            "xpboost" | "gboost" | "repboost" | "cpboost" => {
-                self.boosts.update(cmd, &data()?, now_ms, out)
-            }
             "loadShop" | "loadHairShop" | "buyItem" | "enhanceItemShop" | "enhanceItemLocal" => {
                 self.shop_update(cmd, &data()?, now_ms, out)
             }
@@ -280,6 +285,9 @@ impl World {
             | "equipItem" | "unequipItem" | "wearItem" | "unwearItem" | "wearLoadout" => {
                 self.inventory_update(cmd, &data()?, out)
             }
+            _ if let Some(boost) = Boost::from_command(cmd) => {
+                self.boosts.update(boost, &data()?, now_ms, out)
+            }
             _ => Ok(()),
         }
     }
@@ -287,8 +295,8 @@ impl World {
     fn xt(&mut self, xt: &XtMessage<'_>, out: &mut Events) -> Checked {
         let first = || xt.arg(0).ok_or("argument");
         match xt.cmd {
-            "loginResponse" => match first()? {
-                "1" | "true" => {
+            "loginResponse" => match crate::wire::xt_login_success(first()?) {
+                Some(true) => {
                     let uid = xt
                         .arg(1)
                         .and_then(|s| s.parse().ok())
@@ -301,8 +309,8 @@ impl World {
                     self.room.player_mut(name).uid = self.uid;
                     out.push(WorldEvent::LoggedIn);
                 }
-                "0" | "false" => self.login_failure(xt.arg(3).unwrap_or_default(), out),
-                _ => return Err("loginResponse"),
+                Some(false) => self.login_failure(xt.arg(3).unwrap_or_default(), out),
+                None => return Err("loginResponse"),
             },
             "multiLoginWarning" => out.push(WorldEvent::LoginFailed(LoginFailure::MultiLogin)),
             "logoutWarning" => out.push(WorldEvent::LogoutWarning(

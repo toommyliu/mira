@@ -3,11 +3,15 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{Checked, Events, Fields, WorldEvent, rows};
-use crate::{ItemId, encode::Boost, flex};
+use crate::{
+    ItemId,
+    encode::{AUTO_ATTACK_SLOT, Boost, CONSUMABLE_SLOT},
+    flex,
+};
 
 #[derive(Default)]
 pub struct Boosts {
-    ends: [Option<i64>; 4],
+    ends: [Option<i64>; Boost::COUNT],
 }
 
 impl Boosts {
@@ -29,12 +33,7 @@ impl Boosts {
     }
 
     pub(super) fn load(&mut self, data: &Value, now_ms: i64, out: &mut Events) -> Checked {
-        for (key, kind) in [
-            ("iBoostXP", Boost::Experience),
-            ("iBoostG", Boost::Gold),
-            ("iBoostRep", Boost::Reputation),
-            ("iBoostCP", Boost::ClassPoints),
-        ] {
+        for &(kind, key) in Boost::LOAD_KEYS {
             if let Some(seconds) = data.num(key)? {
                 self.set(kind, seconds, now_ms, out);
             }
@@ -44,18 +43,11 @@ impl Boosts {
 
     pub(super) fn update(
         &mut self,
-        cmd: &str,
+        boost: Boost,
         data: &Value,
         now_ms: i64,
         out: &mut Events,
     ) -> Checked {
-        let boost = match cmd {
-            "xpboost" => Boost::Experience,
-            "gboost" => Boost::Gold,
-            "repboost" => Boost::Reputation,
-            "cpboost" => Boost::ClassPoints,
-            _ => unreachable!(),
-        };
         let seconds = match data.text("op") {
             "+" => data.required("iSecsLeft")?,
             "-" => 0,
@@ -103,6 +95,10 @@ struct Cast {
 }
 
 impl Skill {
+    pub fn base_cooldown_ms(&self) -> u32 {
+        self.old_cd.unwrap_or(self.cooldown_ms)
+    }
+
     fn patch(&mut self, data: &Value) -> Checked {
         self.cooldown_ms = data.num("cd")?.unwrap_or(self.cooldown_ms);
         self.old_cd = data.num("OldCD")?.or(self.old_cd);
@@ -156,7 +152,7 @@ pub struct Skills {
 
 impl Skills {
     pub(super) fn equip_consumable(&mut self, item: ItemId, now_ms: i64) {
-        if let Some(skill) = self.active.get_mut("i1") {
+        if let Some(skill) = self.active.get_mut(CONSUMABLE_SLOT) {
             skill.item = Some(item);
             self.consumable_pending_since = Some(now_ms);
         }
@@ -170,29 +166,49 @@ impl Skills {
             .clamp(-1.0, 0.5)
     }
 
+    fn hasted_ms(&self, base: u32) -> i64 {
+        (f64::from(base) * (1.0 - self.haste())).round() as i64
+    }
+
     pub fn cooldown_ms(&self, slot: &str) -> Option<i64> {
-        let skill = self.active.get(slot)?;
-        let base = skill.old_cd.unwrap_or(skill.cooldown_ms);
-        Some((f64::from(base) * (1.0 - self.haste())).round() as i64)
+        Some(self.hasted_ms(self.active.get(slot)?.base_cooldown_ms()))
     }
 
     pub fn gcd_ms(&self) -> i64 {
-        (1500.0 * (1.0 - self.haste())).round() as i64
+        self.hasted_ms(1500)
+    }
+
+    fn own_cooldown_until_ms(&self, skill: &Skill) -> Option<i64> {
+        skill
+            .last_use_ms
+            .map(|start| start.saturating_add(self.hasted_ms(skill.base_cooldown_ms())))
+    }
+
+    pub fn cooldown_until_ms(&self, skill: &Skill) -> Option<i64> {
+        let own = self.own_cooldown_until_ms(skill);
+        if skill.auto {
+            own
+        } else {
+            own.max(self.gcd_until_ms)
+        }
     }
 
     pub fn cooling(&self, slot: &str, now_ms: i64) -> bool {
         self.active
             .get(slot)
-            .and_then(|s| s.last_use_ms)
-            .is_some_and(|start| now_ms < start.saturating_add(self.cooldown_ms(slot).unwrap_or(0)))
+            .and_then(|s| self.own_cooldown_until_ms(s))
+            .is_some_and(|end| now_ms < end)
     }
 
     pub fn ready(&self, slot: &str, now_ms: i64) -> bool {
-        self.active
-            .get(slot)
-            .is_some_and(|s| s.unlocked && !s.locked && !s.skill_lock)
-            && !self.cooling(slot, now_ms)
-            && (slot == "aa" || self.gcd_until_ms.is_none_or(|end| now_ms >= end))
+        self.active.get(slot).is_some_and(|skill| {
+            skill.unlocked
+                && !skill.locked
+                && !skill.skill_lock
+                && self
+                    .cooldown_until_ms(skill)
+                    .is_none_or(|end| now_ms >= end)
+        })
     }
 
     pub(super) fn cast(&mut self, slot: &str, id: i64, now_ms: i64) {
@@ -210,7 +226,7 @@ impl Skills {
                 id,
                 previous: skill.last_use_ms.replace(now_ms),
             });
-            if slot != "aa" {
+            if !skill.auto {
                 self.gcd_until_ms = Some(now_ms.saturating_add(self.gcd_ms()));
             }
         }
@@ -252,15 +268,15 @@ impl Skills {
                     return Err("actions.active");
                 }
                 let mut active = BTreeMap::new();
-                if let Some(item) = self.active.remove("i1") {
-                    active.insert("i1".into(), item);
+                if let Some(item) = self.active.remove(CONSUMABLE_SLOT) {
+                    active.insert(CONSUMABLE_SLOT.into(), item);
                 }
                 rows(actions, "active", out, |_, row, _| {
                     let slot = row.text("ref");
                     if slot.is_empty() {
                         return Err("ref");
                     }
-                    if slot == "i1" && active.contains_key(slot) {
+                    if slot == CONSUMABLE_SLOT && active.contains_key(slot) {
                         return Ok(());
                     }
                     let mut skill = Skill {
@@ -268,7 +284,7 @@ impl Skills {
                         kind: row.text("typ").into(),
                         description: row.text("desc").into(),
                         unlocked: true,
-                        auto: slot == "aa",
+                        auto: slot == AUTO_ATTACK_SLOT,
                         ..Skill::default()
                     };
                     skill.patch(row)?;
@@ -289,8 +305,8 @@ impl Skills {
                 if !data["o"].is_object() {
                     return Err("seia.o");
                 }
-                let cooling = self.cooling("i1", now_ms);
-                if let Some(skill) = self.active.get_mut("i1") {
+                let cooling = self.cooling(CONSUMABLE_SLOT, now_ms);
+                if let Some(skill) = self.active.get_mut(CONSUMABLE_SLOT) {
                     if cooling {
                         skill.old_cd.get_or_insert(skill.cooldown_ms);
                     } else {

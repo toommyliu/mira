@@ -1,6 +1,7 @@
 use mira_protocol::{
     ItemId, MonMapId, World,
-    encode::{Action, Target},
+    encode::{AUTO_ATTACK_SLOT, Action, CONSUMABLE_SLOT, Target},
+    session::ActionError,
     world::{Aura, Auras, Player, Skill},
 };
 
@@ -14,8 +15,9 @@ use crate::{
     domain::same_name,
 };
 
-pub(super) const SLOTS: [&str; 6] = ["aa", "a1", "a2", "a3", "a4", "i1"];
-const CONSUMABLE: usize = 5;
+pub(super) const SLOTS: [&str; 6] = [AUTO_ATTACK_SLOT, "a1", "a2", "a3", "a4", CONSUMABLE_SLOT];
+pub(super) const AUTO_ATTACK: usize = 0;
+pub(super) const CONSUMABLE: usize = 5;
 
 pub(super) fn player(w: &World, id: mira_protocol::EntityId) -> Option<&Player> {
     w.room.players.values().find(|p| p.uid == Some(id))
@@ -74,17 +76,8 @@ impl<'a> Fight<'a> {
         })
     }
 
-    fn cooldown(&self, slot: &str, skill: &Skill) -> i32 {
-        let skills = &self.w.skills;
-        let own = skill
-            .last_use_ms
-            .map(|t| t.saturating_add(skills.cooldown_ms(slot).unwrap_or_default()));
-        let gcd = if skill.auto {
-            None
-        } else {
-            skills.gcd_until_ms
-        };
-        own.max(gcd).map_or(0, |end| {
+    fn cooldown(&self, skill: &Skill) -> i32 {
+        self.w.skills.cooldown_until_ms(skill).map_or(0, |end| {
             end.saturating_sub(self.now).clamp(0, i32::MAX.into()) as i32
         })
     }
@@ -209,7 +202,7 @@ impl<'a> Fight<'a> {
                 return Value::Null;
             };
             object([
-                field("cooldown", self.cooldown(slot, skill)),
+                field("cooldown", self.cooldown(skill)),
                 field("castable", self.castable(i, skill, self.w.target, false)),
             ])
         }));
@@ -329,7 +322,10 @@ impl ProtocolBackend<'_> {
                     .client
                     .casting
                     .set(pending.client.casting.get() & !(1 << index));
-                if result.is_ok() && index == 0 {
+                // An earlier cast can start the global cooldown while this attack is queued.
+                if index == AUTO_ATTACK
+                    && matches!(result, Ok(()) | Err(ActionError::SkillUnavailable))
+                {
                     session.auto_attack(&pending);
                 }
                 result
@@ -342,7 +338,7 @@ impl ProtocolBackend<'_> {
         }
         if hostile {
             link.client.engaged.set(Some(primary));
-            if index != 0 {
+            if index != AUTO_ATTACK {
                 self.session.auto_attack(&link);
             }
         }
@@ -413,15 +409,16 @@ impl CombatBackend for ProtocolBackend<'_> {
         Ok(self
             .fight(|f| {
                 let slot = *SLOTS.get(index as usize)?;
-                Some(f.cooldown(slot, f.w.skills.active.get(slot)?))
+                Some(f.cooldown(f.w.skills.active.get(slot)?))
             })
             .unwrap_or(0))
     }
 
     fn get_consumable_skill_item(&self) -> Result<Value> {
         Ok(optional(self.fight(|f| {
-            let skill = f.w.skills.active.get("i1")?;
-            let ready = f.casting == 0 && f.potion_ready(skill) && f.w.skills.ready("i1", f.now);
+            let skill = f.w.skills.active.get(CONSUMABLE_SLOT)?;
+            let ready =
+                f.casting == 0 && f.potion_ready(skill) && f.w.skills.ready(CONSUMABLE_SLOT, f.now);
             Some(object([
                 field("itemId", skill.item?.0),
                 field("ready", ready),

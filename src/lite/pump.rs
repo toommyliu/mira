@@ -4,21 +4,16 @@ use std::{
 };
 
 use mira_protocol::{
-    AreaId, Message, WorldEvent, parse,
+    Message, WorldEvent, parse,
     session::{DisconnectReason, Phase, SessionEvent, SessionEvents, SessionHandle},
+    world::CellMove,
 };
 
 use super::{ProtocolBackend, Result, Session, auth::Login, client::ClientState};
 use crate::{
-    bridge::{Event, Format, PacketsBackend, Response},
+    bridge::{Event, Format, PacketsBackend, Response, packets::SENT_STR_PREFIX},
     domain::{Readiness, world},
 };
-
-#[derive(serde::Deserialize)]
-struct MoveToArea {
-    #[serde(rename = "areaId")]
-    id: AreaId,
-}
 
 pub(super) struct Connection {
     pub client: ClientState,
@@ -115,15 +110,15 @@ impl Session {
                         break;
                     }
                 }
-                SessionEvent::Inbound(text) => {
+                SessionEvent::Inbound(text, movement) => {
                     if self.server_lines.get() {
                         self.deliver(Event::SmartFoxDebug {
                             line: format!("[ RECEIVED ]: {text}"),
                         });
                     }
-                    self.response(&link, &text);
+                    self.response(&link, &text, movement);
                 }
-                SessionEvent::Injected(text) => self.response(&link, &text),
+                SessionEvent::Injected(text, movement) => self.response(&link, &text, movement),
                 SessionEvent::Outbound(text) => {
                     if !link.suppress(&text) {
                         self.deliver(sent(&text));
@@ -131,6 +126,7 @@ impl Session {
                 }
                 SessionEvent::World(event) => match event {
                     WorldEvent::AreaChanged => link.area_changed(),
+                    WorldEvent::Moved(movement) => self.server_move(&link, movement),
                     WorldEvent::BoostChanged(boost) => self.boost_changed(&link, boost),
                     WorldEvent::MonsterRespawned(id) => self.respawn_monster(&link, id),
                     _ => {}
@@ -157,33 +153,30 @@ impl Session {
         });
     }
 
-    fn response(self: &Rc<Self>, link: &Rc<Connection>, text: &str) {
+    fn server_move(self: &Rc<Self>, link: &Connection, movement: CellMove) {
+        let backend = ProtocolBackend {
+            session: self,
+            callback: "player.jump",
+        };
+        if let Err(error) = backend.server_move(link, &movement) {
+            tracing::debug!(%error, "server move failed");
+        }
+    }
+
+    fn response(self: &Rc<Self>, link: &Rc<Connection>, text: &str, movement: Option<CellMove>) {
+        if let Some(movement) = movement {
+            self.server_move(link, movement);
+        }
         if text.starts_with('<') {
             return;
         }
         let (format, command, text) = match parse(text) {
-            Ok(Message::Json { cmd, data }) => {
-                if cmd == "moveToArea"
-                    && let Ok(area) = serde_json::from_str::<MoveToArea>(data.get())
-                {
-                    link.client.room.set(Some(area.id));
-                }
-                (
-                    Format::Json,
-                    cmd.into_owned(),
-                    format!(r#"{{"type":"json","dataObj":{}}}"#, data.get()),
-                )
-            }
+            Ok(Message::Json { cmd, data }) => (
+                Format::Json,
+                cmd.into_owned(),
+                format!(r#"{{"type":"json","dataObj":{}}}"#, data.get()),
+            ),
             Ok(Message::Xt(xt)) => {
-                if matches!(xt.cmd, "gtc" | "resTimed") {
-                    let backend = ProtocolBackend {
-                        session: self,
-                        callback: "player.jump",
-                    };
-                    if let Err(error) = backend.server_move(link, &xt) {
-                        tracing::debug!(%error, "server move failed");
-                    }
-                }
                 let room = xt.room.to_string();
                 let fields: Vec<_> = [xt.cmd, &room].into_iter().chain(xt.args()).collect();
                 (
@@ -206,19 +199,18 @@ impl Session {
 
 fn sent(packet: &str) -> Event {
     Event::SmartFoxDebug {
-        line: format!("[Sending - STR]: {packet}"),
+        line: [SENT_STR_PREFIX, packet].concat(),
     }
 }
 
 impl ProtocolBackend<'_> {
     pub(super) fn packet(&self, packet: String) -> Result<()> {
-        let text = packet.strip_suffix('\0').unwrap_or(&packet);
-        let event = sent(text);
-        if world::departure::<&str>(&event).is_none() {
+        let raw = packet.strip_suffix('\0').unwrap_or(&packet);
+        if world::packet_departure::<&str>(raw).is_none() {
             return self.send(async move |h| h.send_raw(&packet).await);
         }
         let link = self.connection()?;
-        let text: Rc<str> = text.into();
+        let text: Rc<str> = raw.into();
         link.departures.borrow_mut().push(text.clone());
         self.session
             .submit(async move {
@@ -232,7 +224,7 @@ impl ProtocolBackend<'_> {
             })
             .map_err(|e| self.error(e))?;
         self.connection()?.client.disengage();
-        self.session.deliver(event);
+        self.session.deliver(sent(raw));
         Ok(())
     }
 }

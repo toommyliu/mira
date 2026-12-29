@@ -145,6 +145,22 @@ impl<'a> XtMessage<'a> {
     }
 }
 
+pub fn xt_login_success(value: &str) -> Option<bool> {
+    match value {
+        "1" | "true" | "True" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+pub fn xt_afk(value: &str) -> Option<bool> {
+    value.parse().ok()
+}
+
+pub fn xt_leaf(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.split(',').filter_map(|field| field.split_once(':'))
+}
+
 pub fn parse(text: &str) -> Result<Message<'_>, DecodeError> {
     if text.len() > MAX_FRAME_BYTES {
         return Err(DecodeError::TooLarge);
@@ -154,6 +170,36 @@ pub fn parse(text: &str) -> Result<Message<'_>, DecodeError> {
         Some(b'{') => json(text),
         Some(b'%') => xt(text).map(Message::Xt),
         _ => Err(DecodeError::UnknownFormat),
+    }
+}
+
+pub(crate) enum Outbound {
+    Other,
+    Walk,
+    Aggro,
+    Gar { priority: bool },
+}
+
+// Raw sends are passthrough. Both gar forms consume an action ID, but only
+// the long XT form gets special scheduling.
+pub(crate) fn outbound(text: &str) -> Outbound {
+    let Some(payload) = text.strip_prefix("%xt%") else {
+        return Outbound::Other;
+    };
+    let long = payload.strip_prefix("zm%");
+    if let Some(fields) = long.unwrap_or(payload).strip_prefix("gar%") {
+        // Skip the room and action ID without scanning the target list.
+        let priority = long.is_some()
+            && fields
+                .splitn(3, '%')
+                .nth(2)
+                .is_some_and(|targets| targets.starts_with("i1>"));
+        return Outbound::Gar { priority };
+    }
+    match long {
+        Some(body) if body.starts_with("mv%") => Outbound::Walk,
+        Some(body) if body.starts_with("aggroMon%") => Outbound::Aggro,
+        _ => Outbound::Other,
     }
 }
 

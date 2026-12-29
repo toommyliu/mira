@@ -1,12 +1,10 @@
 use std::collections::BTreeMap;
 
-use mira_protocol::{ItemId, QuestId, ShopItemId, World};
+use mira_protocol::{ItemId, QuestId, ShopItemId, World, encode};
 use serde::Serialize;
 use serde_json::Value as Json;
 
-use super::super::{
-    Login, combat::SLOTS, field, inventory::bag, items::house, object, quests::held,
-};
+use super::super::{Login, combat, field, inventory::bag, items::house, object, quests::held};
 use super::{BridgeError, ProtocolBackend, Result, Value, rows};
 use crate::{
     bridge::{AuthBackend, FlashBackend, GameAction, InventoryBackend, PlayerBackend, to_json},
@@ -202,14 +200,7 @@ fn maximum_turn_ins(w: &World, id: QuestId) -> i32 {
     if quest.turn_in.is_empty() {
         return -1;
     }
-    let mut maximum = 250;
-    for need in &quest.turn_in {
-        let Some(item) = held(w, need.id).filter(|i| !i.equipped) else {
-            return 0;
-        };
-        maximum = maximum.min(item.qty.checked_div(need.qty).unwrap_or(0));
-    }
-    maximum as i32
+    super::super::quests::held_turn_ins(w, &quest.turn_in)
 }
 
 type Fields = BTreeMap<String, Value>;
@@ -291,10 +282,7 @@ impl<'a> Selection<'a> {
         let room = w.room.id?;
         let shop = w.shop.as_ref()?.id;
         let listing = ShopItemId(integer(self.row.get("ShopItemID")?)?);
-        Some(format!(
-            "%xt%zm%buyItem%{room}%{}%{shop}%{listing}%{qty}%",
-            self.item
-        ))
+        Some(encode::buy_item_raw(room, self.item, shop, listing, qty))
     }
 }
 
@@ -363,7 +351,7 @@ impl ProtocolBackend<'_> {
             },
             Root::Shop => shop(w, parts),
             Root::Skills => array(
-                SLOTS
+                combat::SLOTS
                     .into_iter()
                     .filter_map(|slot| w.skills.active.get(slot).map(|s| (slot, s))),
                 |(slot, s)| rows::skill(slot, s),
@@ -383,7 +371,7 @@ impl ProtocolBackend<'_> {
             ),
             Root::Servers => match &*self.session.login.borrow() {
                 Login::Selecting(ticket) | Login::Selected(ticket) => {
-                    array(ticket.servers.iter(), rows::server, parts)
+                    array(ticket.servers.iter(), std::convert::identity, parts)
                 }
                 _ => leaf(Vec::<()>::new(), parts),
             },
@@ -546,9 +534,10 @@ impl FlashBackend for ProtocolBackend<'_> {
             ("loaderInfo.applicationDomain.getDefinition", [Value::String(name)])
                 if name == "InvCat" =>
             {
-                return Ok(Some(
-                    r#"{"MISC_TYPES":["Item","Note","Quest Item","Resource"]}"#.into(),
-                ));
+                return self.json(BTreeMap::from([(
+                    "MISC_TYPES",
+                    mira_protocol::world::InvCat::MISC_TYPES,
+                )]));
             }
             ("world.getQuestValue", [slot]) => {
                 let slot = number(slot)?;
@@ -588,12 +577,12 @@ impl FlashBackend for ProtocolBackend<'_> {
                 let room = self
                     .read(|w| w.room.id)
                     .ok_or(BridgeError::NotReady(self.callback))?;
-                self.packet(format!(
-                    "%xt%zm%tryQuestComplete%{room}%{}%{}%{}%{}%wvz%",
-                    number(id)?,
-                    number(item)?,
+                self.packet(encode::try_quest_complete_raw(
+                    room,
+                    QuestId(number(id)?),
+                    ItemId(number(item)?),
                     flag(special),
-                    number(times)?
+                    number(times)?,
                 ))?;
             }
             ("world.abandonQuest", [id]) => {
@@ -615,7 +604,7 @@ impl FlashBackend for ProtocolBackend<'_> {
                 }
             }
             ("world.testAction", [_]) => {
-                self.cast(5, None, None, false)?;
+                self.cast(combat::CONSUMABLE, None, None, false)?;
             }
             ("toggleItemEquip" | "world.toggleItemEquip", [Value::Object(row)]) => {
                 let id = row

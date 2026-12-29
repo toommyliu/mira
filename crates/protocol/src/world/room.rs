@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{Auras, Checked, Events, Fields, Target, Vitals, World, WorldEvent, rows};
 use crate::swf_scan::MapFile;
-use crate::wire::XtMessage;
+use crate::wire::{XtMessage, xt_afk, xt_leaf};
 use crate::{AreaId, EntityId, MonId, MonMapId, flex};
 
 #[derive(Debug, Default)]
@@ -71,6 +71,18 @@ impl Monster {
             _ => flex::bool(&react[team]).unwrap_or(false),
         };
     }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum CellMove {
+    Door,
+    Dungeon,
+    GoTo {
+        room: AreaId,
+        cell: String,
+        pad: String,
+    },
+    Respawn(AreaId),
 }
 
 #[derive(Debug, Default)]
@@ -224,13 +236,16 @@ impl Room {
     }
 }
 
-fn leaf(text: &str) -> Value {
-    Value::Object(
-        text.split(',')
-            .filter_map(|field| field.split_once(':'))
-            .map(|(key, value)| (key.into(), Value::String(value.into())))
-            .collect(),
-    )
+fn player_leaf(text: &str) -> serde_json::Map<String, Value> {
+    xt_leaf(text)
+        .filter_map(|(key, value)| {
+            let value = match key {
+                "afk" => Value::Bool(xt_afk(value)?),
+                _ => Value::from(value),
+            };
+            Some((key.into(), value))
+        })
+        .collect()
 }
 
 impl World {
@@ -268,7 +283,9 @@ impl World {
         if let Some(map) = self.room.map.clone()
             && let Some(door) = self.me().and_then(|me| map.door(&me.cell, id))
         {
-            self.jump_local(&door.cell, &door.pad);
+            if self.jump_local(&door.cell, &door.pad) {
+                out.push(WorldEvent::Moved(CellMove::Door));
+            }
         } else if self.room.map.is_none() && !self.room.map_failed {
             self.room.pending_door = Some(id);
         } else {
@@ -276,10 +293,10 @@ impl World {
         }
     }
 
-    pub fn jump_local(&mut self, cell: &str, pad: &str) {
+    pub fn jump_local(&mut self, cell: &str, pad: &str) -> bool {
         self.room.pending_door = None;
         if self.room.locked(cell) || cell.is_empty() {
-            return;
+            return false;
         }
         if let Some(me) = self.room.players.get_mut(&self.username) {
             let moved = !me.cell.eq_ignore_ascii_case(cell);
@@ -292,6 +309,9 @@ impl World {
             if moved {
                 self.target = None;
             }
+            true
+        } else {
+            false
         }
     }
 
@@ -299,7 +319,13 @@ impl World {
         let arg = |i| xt.arg(i).ok_or("argument");
         let id = |idx| arg(idx)?.parse().map_err(|_| "id");
         match xt.cmd {
-            "uotls" => self.room.update_player(arg(0)?, &leaf(arg(1)?))?,
+            "uotls" => {
+                let name = arg(0)?;
+                let changes = player_leaf(arg(1)?);
+                if !changes.is_empty() {
+                    self.room.update_player(name, &Value::Object(changes))?;
+                }
+            }
             "exitArea" => {
                 let uid = EntityId(id(0)?);
                 let key = arg(1)?.to_ascii_lowercase();
@@ -311,21 +337,35 @@ impl World {
                 }
                 out.push(WorldEvent::PlayerLeft(uid));
             }
-            "gtc" => {
-                let (cell, pad) = xt.cell_and_pad().ok_or("argument")?;
-                self.jump_local(cell, pad);
+            "gtc" | "resTimed" => {
+                let dest = xt.cell_and_pad();
+                let (cell, pad) = match dest {
+                    Some(dest) => dest,
+                    None if xt.cmd == "resTimed" => Room::DEFAULT_SPAWN,
+                    None => return Err("argument"),
+                };
+                if self.jump_local(cell, pad)
+                    && let Some(room) = self.room.id
+                {
+                    out.push(WorldEvent::Moved(match dest {
+                        Some(_) => CellMove::GoTo {
+                            room,
+                            cell: cell.into(),
+                            pad: pad.into(),
+                        },
+                        None => CellMove::Respawn(room),
+                    }));
+                }
             }
             "dungeonMTC" if arg(0)? == "true" => {
                 let (cell, pad) = arg(1)?.split_once(',').ok_or("dungeonMTC")?;
-                self.jump_local(cell, pad);
-            }
-            "resTimed" => {
-                let (cell, pad) = xt.cell_and_pad().unwrap_or(Room::DEFAULT_SPAWN);
-                self.jump_local(cell, pad);
+                if self.jump_local(cell, pad) {
+                    out.push(WorldEvent::Moved(CellMove::Dungeon));
+                }
             }
             "mtcid" => self.move_through_door(id(0)?, out),
             "mtls" => {
-                self.monster_update(MonMapId(id(0)?), &leaf(arg(1)?), out)?;
+                self.monster_update(MonMapId(id(0)?), &xt_leaf(arg(1)?).collect(), out)?;
             }
             "respawnMon" => {
                 for key in arg(0)?.split(',') {

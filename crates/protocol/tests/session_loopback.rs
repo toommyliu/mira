@@ -327,7 +327,7 @@ impl Game {
 
     async fn receive(&mut self, peer: &mut Peer, frame: &str) {
         peer.send(frame).await;
-        self.until(|e| matches!(e, SessionEvent::Inbound(text) if text == frame))
+        self.until(|e| matches!(e, SessionEvent::Inbound(text, _) if text == frame))
             .await;
     }
 
@@ -346,7 +346,7 @@ async fn unread_events_survive_a_burst_without_blocking_the_driver() {
     bounded(game.handle.closed()).await;
     let mut received = 0;
     while let Some(event) = bounded(game.events.recv()).await {
-        if let SessionEvent::Inbound(text) = event
+        if let SessionEvent::Inbound(text, _) = event
             && text.starts_with("%xt%server%")
         {
             assert_eq!(text, format!("%xt%server%-1%{received}%"));
@@ -802,6 +802,21 @@ async fn purchases_can_retry_after_expiry_area_change_or_slowdown() {
     peer.expect("%xt%zm%moveToCell%43%Enter%Spawn%").await;
     buy().await.unwrap();
     peer.expect("%xt%zm%buyItem%43%12%8%37%1%").await;
+    game.receive(
+        &mut peer,
+        "%xt%warning%-1%You cannot do that too soon after combat.%",
+    )
+    .await;
+    assert_eq!(buy().await, Err(ActionError::Pending));
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    h.afk(true).await.unwrap();
+    h.afk(false).await.unwrap();
+    assert!(start.elapsed() < Duration::from_millis(100));
+    tokio::time::resume();
+    peer.expect("%xt%zm%afk%1%true%").await;
+    peer.expect("%xt%zm%afk%1%false%").await;
+
     game.receive(&mut peer, "%xt%warning%-1%Please slow down!%")
         .await;
     tokio::time::pause();
@@ -970,7 +985,7 @@ async fn injection_applies_once_before_returning_and_publishes_in_order() {
     let mut injected = Vec::new();
     loop {
         match bounded(game.events.recv()).await.unwrap() {
-            SessionEvent::Injected(text) => injected.push(text),
+            SessionEvent::Injected(text, _) => injected.push(text),
             SessionEvent::World(WorldEvent::QuestAccepted(QuestId(7))) => break,
             _ => {}
         }
@@ -1036,7 +1051,7 @@ async fn quests_drops_and_local_injection_share_the_reducer_without_echoing() {
     let local = object(r#""cmd":"updateQuest","iIndex":106,"iValue":17"#);
     h.inject_client_packet(&local).unwrap();
     h.with_world(|w| assert_eq!(w.progress.value(106), Some(17)));
-    game.until(|e| matches!(e,SessionEvent::Injected(text) if text == &local))
+    game.until(|e| matches!(e,SessionEvent::Injected(text, _) if text == &local))
         .await;
     h.with_world(|w| assert_eq!(w.progress.value(106), Some(17)));
     assert!(matches!(
@@ -1070,6 +1085,42 @@ async fn quests_drops_and_local_injection_share_the_reducer_without_echoing() {
         |e| matches!(e,SessionEvent::Outbound(text) if text=="%xt%zm%serverUseItem%-1%+%9%"),
     )
     .await;
+}
+
+#[tokio::test]
+async fn raw_xt_prioritizes_only_long_packets_but_counts_both_forms_of_gar() {
+    let (mut game, mut peer) = Game::ready("[]").await;
+    game.update(
+        &mut peer,
+        r#""cmd":"sAct","actions":{"active":[{"ref":"aa","cd":0}]}"#,
+    )
+    .await;
+    let h = &game.handle;
+    let aggro = "%xt%zm%aggroMon%42%4%";
+    let short_aggro = "%xt%aggroMon%42%4%";
+    let short_item = "%xt%gar%1%0%i1>p:101%9%wvz%";
+    let item = "%xt%zm%gar%1%1%i1>p:101%9%wvz%";
+    tokio::try_join!(
+        biased;
+        h.send_raw(aggro),
+        h.send_raw(short_aggro),
+        h.send_raw(short_item),
+        h.send_raw(item),
+    )
+    .unwrap();
+    h.send_raw(short_aggro).await.unwrap();
+    assert_eq!(h.send_raw(aggro).await, Err(ActionError::Superseded));
+    h.cast_skill(Action::Skill("aa"), &[]).await.unwrap();
+    for packet in [
+        item,
+        short_aggro,
+        short_item,
+        aggro,
+        short_aggro,
+        "%xt%zm%gar%1%2%aa>%wvz%",
+    ] {
+        peer.expect(packet).await;
+    }
 }
 
 #[tokio::test]

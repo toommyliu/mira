@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use futures::future::abortable;
 use mira_protocol::{
-    auth::{self, AuthError, LoginTicket, ServerInfo},
+    auth::{self, AuthError, LoginTicket, ServerInfo, ServerRefusal},
     map_cache::MapCache,
     session::SessionHandle,
 };
@@ -92,15 +92,13 @@ impl Session {
 }
 
 fn refusal(ticket: &LoginTicket, server: &ServerInfo) -> Option<(&'static str, &'static str)> {
-    if let Some(message) = server.refusal(ticket.member) {
-        let reason = if !server.online {
-            "offline"
-        } else if server.members_only && !ticket.member {
-            "member-only"
-        } else {
-            "full"
+    if let Some(reason) = server.refusal(ticket.member) {
+        let code = match reason {
+            ServerRefusal::Offline => "offline",
+            ServerRefusal::MembersOnly => "member-only",
+            ServerRefusal::Full => "full",
         };
-        return Some((reason, message));
+        return Some((code, reason.message()));
     }
     if server.chat > 0 && ticket.canned_chat_only {
         return Some((

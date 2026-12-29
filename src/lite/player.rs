@@ -1,11 +1,10 @@
 use super::{ProtocolBackend, Result, field, list, object, optional, rank};
 use crate::{
     bridge::{BridgeError, GameAction, PlayerBackend, PlayersBackend, Value},
-    domain::{Readiness, same_name},
+    domain::{Readiness, player::Boost, same_name},
 };
 use mira_protocol::{
-    World,
-    encode::{self, Boost},
+    World, encode,
     world::{Aura, Auras, Faction, Player},
 };
 
@@ -277,15 +276,11 @@ impl PlayerBackend for ProtocolBackend<'_> {
             && self.me(|p| cell.as_ref() == Some(&p.cell)).unwrap_or(false))
     }
 
-    fn has_active_boost(&self, kind: String) -> Result<bool> {
-        let Some((_, boost)) = [
-            ("gold", Boost::Gold),
-            ("xp", Boost::Experience),
-            ("rep", Boost::Reputation),
-            ("class", Boost::ClassPoints),
-        ]
-        .into_iter()
-        .find(|(name, _)| kind.contains(name)) else {
+    fn has_active_boost(&self, boost_type: String) -> Result<bool> {
+        let Some((_, boost)) = Boost::KINDS
+            .into_iter()
+            .find(|(kind, _)| boost_type.contains(kind.bridge_name()))
+        else {
             return Ok(false);
         };
         let now = self.session.now();

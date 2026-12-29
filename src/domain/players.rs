@@ -1,3 +1,4 @@
+use mira_protocol::wire::{xt_afk, xt_leaf};
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 
 use super::{
@@ -85,17 +86,13 @@ pub(crate) struct PlayerUpdateLine {
 
 fn line_changes<'de, D: Deserializer<'de>>(input: D) -> Result<Changes, D::Error> {
     let mut changes = Changes::default();
-    for field in String::deserialize(input)?.split(',') {
-        let Some((key, value)) = field.split_once(':') else {
-            continue;
-        };
-        let value = value.trim();
+    for (key, value) in xt_leaf(&String::deserialize(input)?) {
         match key {
-            "afk" => changes.afk = Some(value == "true"),
-            "strFrame" => changes.cell = Some(value.to_owned()),
-            "strPad" => changes.pad = Some(value.to_owned()),
-            "intState" => changes.state = value.parse().ok(),
-            "intHP" => changes.hp = value.parse().ok(),
+            "afk" => changes.afk = xt_afk(value).or(changes.afk),
+            "strFrame" => changes.cell = Some(value.trim().to_owned()),
+            "strPad" => changes.pad = Some(value.trim().to_owned()),
+            "intState" => changes.state = value.trim().parse().ok(),
+            "intHP" => changes.hp = value.trim().parse().ok(),
             "intMP" => changes.mp = Some(IgnoredAny),
             _ => {}
         }

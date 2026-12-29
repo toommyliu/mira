@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use mira_protocol::encode::Boost;
 use mira_protocol::swf_scan::{Cell, Door, MapFile, Pad};
-use mira_protocol::world::{InvCat, LoginFailure, Target};
+use mira_protocol::world::{CellMove, InvCat, LoginFailure, Target};
 use mira_protocol::{
     Clock, EntityId, FactionId, ItemId, ManualClock, MonMapId, QuestId, ShopId, World, WorldEvent,
     parse,
@@ -35,6 +35,24 @@ fn login() -> World {
         "%xt%loginResponse%-1%true%8%Oak%Welcome%2000-01-01T00:00:00%",
     );
     w
+}
+
+#[test]
+fn login_distinguishes_success_from_unknown_flags() {
+    for flag in ["1", "true", "True"] {
+        let mut w = World::new();
+        let packet = format!("%xt%loginResponse%-1%{flag}%8%Oak%Welcome%");
+        assert_eq!(send(&mut w, 0, &packet), [WorldEvent::LoggedIn]);
+        assert_eq!(w.uid, Some(EntityId(8)));
+    }
+
+    let mut w = World::new();
+    let packet = parse("%xt%loginResponse%-1%yes%8%Oak%Welcome%").unwrap();
+    assert_eq!(
+        w.apply(&packet, 0),
+        [WorldEvent::Malformed("loginResponse")]
+    );
+    assert_eq!(w.uid, None);
 }
 
 #[test]
@@ -198,7 +216,7 @@ fn room_changes_clear_old_metadata_and_doors_respect_kill_locks() {
         doors: vec![door(11, "ia7", "Bridge"), door(7, "ia1", "Vault")],
         items: vec![],
     }));
-    send(&mut w, 0, "%xt%mtcid%-1%7%");
+    assert!(send(&mut w, 0, "%xt%mtcid%-1%7%").is_empty());
     assert_eq!(w.me().unwrap().cell, "Enter");
     send(&mut w, 0, r#"{"cmd":"ct","m":{"1":{"intHP":0}}}"#);
     send(&mut w, 0, "%xt%mtcid%-1%7%");
@@ -207,7 +225,10 @@ fn room_changes_clear_old_metadata_and_doors_respect_kill_locks() {
     send(&mut w, 0, "%xt%gtc%-1%Enter%Spawn%");
     send(&mut w, 0, "%xt%mtcid%-1%1%");
     assert_eq!(w.me().unwrap().cell, "Vault");
-    send(&mut w, 0, "%xt%dungeonMTC%-1%true%Last,Right%");
+    assert_eq!(
+        send(&mut w, 0, "%xt%dungeonMTC%-1%true%Last,Right%"),
+        [WorldEvent::Moved(CellMove::Dungeon)]
+    );
     assert_eq!(w.me().unwrap().cell, "Last");
     send(&mut w, 0, "%xt%resTimed%-1%");
     assert_eq!(w.me().unwrap().cell, "Enter");
@@ -261,7 +282,7 @@ fn map_arrival_resolves_queued_doors_and_backfills_only_pad_positions() {
     assert!(send(&mut w, 0, "%xt%mtcid%-1%7%").is_empty());
     assert!(send(&mut w, 0, "%xt%dungeonMTC%-1%false%End,Right%").is_empty());
     assert_eq!(w.me().unwrap().cell, "Enter");
-    assert!(w.set_map_file(map).is_empty());
+    assert_eq!(w.set_map_file(map), [WorldEvent::Moved(CellMove::Door)]);
     let me = w.me().unwrap();
     assert_eq!((&*me.cell, &*me.pad, me.x, me.y), ("Hall", "Left", 50, 60));
     let position = |w: &World, name: &str| {
@@ -306,6 +327,23 @@ fn newer_movement_cancels_queued_doors() {
     send(&mut w, 0, "%xt%mtcid%-1%99%");
     w.record_outgoing("moveToCell", &["Hall", "Left"], 1);
     assert!(w.set_map_file(Arc::default()).is_empty());
+}
+
+#[test]
+fn xt_afk_ignores_unknown_values_without_losing_other_player_fields() {
+    let mut w = login();
+    send(&mut w, 0, "%xt%uotls%-1%Oak%afk:1%");
+    assert!(!w.me().unwrap().afk);
+    send(&mut w, 0, r#"{"cmd":"uotls","unm":"Oak","o":{"afk":1}}"#);
+    assert!(w.me().unwrap().afk);
+    send(&mut w, 0, "%xt%uotls%-1%Oak%afk:0%");
+    send(&mut w, 0, "%xt%uotls%-1%Oak%afk:unknown,bResting:true%");
+    let me = w.me().unwrap();
+    assert!(me.afk && me.resting);
+    send(&mut w, 0, "%xt%uotls%-1%Oak%afk:false%");
+    assert!(!w.me().unwrap().afk);
+    send(&mut w, 0, "%xt%uotls%-1%Elm%afk:1%");
+    assert!(!w.room.players.contains_key("elm"));
 }
 
 #[test]

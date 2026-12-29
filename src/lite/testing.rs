@@ -130,7 +130,7 @@ impl Drop for Game {
 }
 
 #[tokio::test]
-async fn selection_reports_rejection_and_distinguishes_full_from_missing() {
+async fn selection_reports_login_rejection_and_server_refusals_in_order() {
     let game = Game::new().await;
     let backend = game.backend();
     game.login();
@@ -151,15 +151,22 @@ async fn selection_reports_rejection_and_distinguishes_full_from_missing() {
     game.serve(game.server.http.reply(
         LOGIN,
         200,
-        r#"{"login":{"bSuccess":1,"sToken":"secret"},
-            "servers":[{"sName":"Full","sIP":"127.0.0.1","iPort":5588,"bOnline":1,"iCount":10,"iMax":10}]}"#,
+        r#"{"login":{"bSuccess":1,"sToken":"secret"},"servers":[
+            {"sName":"Offline","sIP":"127.0.0.1","iPort":5588,"bOnline":0,"bUpg":1},
+            {"sName":"Members","sIP":"127.0.0.1","iPort":5588,"bOnline":1,"bUpg":1,"iCount":10,"iMax":10},
+            {"sName":"Full","sIP":"127.0.0.1","iPort":5588,"bOnline":1,"iCount":9,"iMax":9}]}"#,
     )).await;
     game.until(|| backend.is_server_selection_shown().unwrap())
         .await;
-    assert_eq!(
-        to_json(backend.connect_to("full".into()).unwrap())["reason"],
-        "full"
-    );
+    for (name, code, message) in [
+        ("offline", "offline", "Server is offline"),
+        ("members", "member-only", "Membership required"),
+        ("full", "full", "Server is full"),
+    ] {
+        let result = to_json(backend.connect_to(name.into()).unwrap());
+        assert_eq!(result["reason"], code);
+        assert_eq!(result["message"], message);
+    }
     assert_eq!(
         to_json(backend.connect_to("missing".into()).unwrap())["status"],
         "not-found"
@@ -384,6 +391,8 @@ async fn server_moves_depart_once_before_the_response_and_use_the_area_spawn() {
     backend
         .set_spawn_point(Some("r2".into()), Some("Left".into()))
         .unwrap();
+    game.inject(r#""cmd":"moveToArea","areaId":99,"pvpTeam":"bad""#)
+        .await;
     let events = game.bridge.subscribe_unbounded(|_| true);
     let mut expect_move = async |packet: &str, cell: &str, pad: &str| {
         peer.send(packet).await;
@@ -882,6 +891,18 @@ async fn map_metadata_controls_cells_and_pad_checks_after_loading() {
 }
 
 #[tokio::test]
+async fn bank_swap_rejects_a_zero_stack_id_before_queueing() {
+    use crate::bridge::bank;
+
+    let game = Game::new().await;
+    let _peer = game.ready(r#"[{"ItemID":1,"CharItemID":11}]"#).await;
+    game.inject(r#""cmd":"loadBank","bitSuccess":1,"items":[{"ItemID":3,"CharItemID":0}]"#)
+        .await;
+    let item = |id: i32| object([field("itemId", id)]);
+    assert!(!bank::swap(&game.bridge, item(1), item(3)).unwrap());
+}
+
+#[tokio::test]
 async fn opening_a_bank_fetches_the_inventory_once_and_reuses_it() {
     use crate::bridge::BankBackend;
     use mira_protocol::testing::BANK;
@@ -981,6 +1002,60 @@ fn wolf() -> Value {
 }
 
 #[tokio::test(start_paused = true)]
+async fn hostile_cast_delays_the_next_attack_until_the_shared_cooldown_expires() {
+    use crate::bridge::CombatBackend;
+
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    game.inject(
+        r#""cmd":"sAct","actions":{"active":[
+            {"ref":"aa","tgt":"h","cd":500,"auto":false},
+            {"ref":"a1","tgt":"h","cd":4000}
+        ]}"#,
+    )
+    .await;
+    let backend = game.backend();
+    assert!(backend.use_skill("1".into(), Some(wolf()), false).unwrap());
+    peer.expect("%xt%zm%gar%1%0%a1>m:3%wvz%").await;
+    game.quiet(1124).await;
+    assert_eq!(backend.get_skill_cooldown_remaining(0), Ok(1));
+    game.advance(1).await;
+    game.serve(peer.expect("%xt%zm%gar%1%2%aa>m:3%wvz%")).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn explicit_auto_flags_control_the_global_cooldown_and_attack_timer() {
+    use crate::bridge::CombatBackend;
+
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    game.inject(
+        r#""cmd":"sAct","actions":{"active":[
+            {"ref":"aa","tgt":"h","cd":500,"auto":false},
+            {"ref":"a1","tgt":"s","cd":1000},
+            {"ref":"a2","tgt":"s","cd":500,"auto":true}
+        ]}"#,
+    )
+    .await;
+    let backend = game.backend();
+    assert!(backend.attack_monster(wolf()).unwrap());
+    peer.expect("%xt%zm%gar%1%0%aa>m:3%wvz%").await;
+    game.quiet(125).await;
+    assert_eq!(backend.get_skill_cooldown_remaining(1), Ok(1000));
+    assert!(!backend.can_use_skill(1).unwrap());
+    assert_eq!(backend.get_skill_cooldown_remaining(2), Ok(0));
+    assert!(backend.can_use_skill(2).unwrap());
+    assert!(backend.use_skill("2".into(), None, false).unwrap());
+    peer.expect("%xt%zm%gar%1%1%a2>p:101%wvz%").await;
+    assert_eq!(backend.get_skill_cooldown_remaining(2), Ok(375));
+    game.quiet(999).await;
+    assert_eq!(backend.get_skill_cooldown_remaining(0), Ok(1));
+    assert!(!backend.can_use_skill(0).unwrap());
+    game.advance(1).await;
+    game.serve(peer.expect("%xt%zm%gar%1%2%aa>m:3%wvz%")).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn auto_attack_follows_haste_and_sleeps_only_while_engaged() {
     use crate::bridge::CombatBackend;
 
@@ -1010,6 +1085,38 @@ async fn auto_attack_follows_haste_and_sleeps_only_while_engaged() {
     backend.cancel_target().unwrap();
     game.quiet(10_000).await;
     assert!(!backend.has_target().unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_server_moves_keep_auto_attacking_until_a_door_opens() {
+    use crate::bridge::CombatBackend;
+    use mira_protocol::testing::{MAP, map_swf};
+
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    game.inject(&format!(r#"{ARENA},"strMapFileName":"Town/Hall.swf""#))
+        .await;
+    let backend = game.backend();
+    assert!(backend.attack_monster(wolf()).unwrap());
+    peer.expect("%xt%zm%gar%1%0%aa>m:3%wvz%").await;
+    let events = game
+        .bridge
+        .subscribe(|e| matches!(e, Event::ExtensionResponse { .. }));
+    for packet in [
+        "%xt%dungeonMTC%-1%false%End,Right%",
+        "%xt%mtcid%-1%bad%",
+        "%xt%mtcid%-1%8%",
+    ] {
+        peer.send(packet).await;
+        game.serve(events.next()).await.unwrap();
+    }
+    game.advance(1500).await;
+    game.serve(peer.expect("%xt%zm%gar%1%1%aa>m:3%wvz%")).await;
+    game.server.http.reply(MAP, 200, map_swf()).await;
+    game.until(|| game.session.readiness() == Readiness::Ready)
+        .await;
+    assert!(!backend.has_target().unwrap());
+    game.quiet(10_000).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1099,16 +1206,21 @@ async fn aggressive_respawns_require_a_living_player_in_the_cell() {
 
 #[tokio::test(start_paused = true)]
 async fn boost_expiry_survives_area_changes_until_cleared_or_disconnected() {
+    use crate::domain::player::{Boost, has_boost};
+
     let game = Game::new().await;
     let (mut peer, _manual_time) = game.arena().await;
-    game.inject(r#""cmd":"xpboost","op":"+","iSecsLeft":5"#)
-        .await;
-    game.inject(r#""cmd":"gboost","op":"+","iSecsLeft":6"#)
-        .await;
+    game.inject(
+        r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","iBoostXP":5,"iBoostG":6}"#,
+    )
+    .await;
+    assert!(has_boost(&game.bridge, Boost::Gold).unwrap());
     game.quiet(2000).await;
     game.inject(r#""cmd":"xpboost","op":"+","iSecsLeft":8"#)
         .await;
     game.inject(r#""cmd":"gboost","op":"-""#).await;
+    assert!(!has_boost(&game.bridge, Boost::Gold).unwrap());
+    assert!(has_boost(&game.bridge, Boost::Xp).unwrap());
     game.quiet(6999).await;
     game.advance(1).await;
     game.serve(peer.expect("%xt%zm%serverUseItem%-1%-%xpboost%"))
@@ -1123,6 +1235,7 @@ async fn boost_expiry_survives_area_changes_until_cleared_or_disconnected() {
         .await;
     game.inject(r#""cmd":"cpboost","op":"+","iSecsLeft":4"#)
         .await;
+    assert!(has_boost(&game.bridge, Boost::ClassPoints).unwrap());
     game.backend().logout().unwrap();
     peer.expect("%xt%zm%cmd%1%logout%").await;
     peer.eof().await;

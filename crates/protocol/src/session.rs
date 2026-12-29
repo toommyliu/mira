@@ -9,13 +9,14 @@ use tokio::sync::{mpsc, mpsc::error::TrySendError, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::auth::{self, LoginTicket, ServerInfo, Token, resolve_server_addr};
+use crate::auth::{self, LoginTicket, ServerInfo, ServerRefusal, Token, resolve_server_addr};
 use crate::encode::{self, Action, ActionId, Boost, EncodeError, Target};
 use crate::map_cache::{MapCache, MapResult};
-use crate::world::{BankSnapshot, LoginFailure, is_slowdown};
+use crate::world::{BankSnapshot, CellMove, LoginFailure, is_slowdown};
 use crate::{
     AreaId, Clock, DecodeError, EntityId, Framer, ItemId, MAX_FRAME_BYTES, MapItemId, Message,
-    MonMapId, QuestId, ShopId, ShopItemId, World, WorldEvent, parse, unpack, wire,
+    MonMapId, QuestId, ShopId, ShopItemId, World, WorldEvent, parse, unpack,
+    wire::{self, Outbound},
 };
 
 const QUEUE_LIMIT: usize = 64;
@@ -77,10 +78,20 @@ impl From<io::Error> for DisconnectReason {
     }
 }
 
+impl From<ServerRefusal> for DisconnectReason {
+    fn from(reason: ServerRefusal) -> Self {
+        let message = reason.message().into();
+        match reason {
+            ServerRefusal::MembersOnly => Self::Rejected(message),
+            ServerRefusal::Offline | ServerRefusal::Full => Self::ServerUnavailable(message),
+        }
+    }
+}
+
 pub enum SessionEvent {
     Phase(Phase),
-    Inbound(String),
-    Injected(String),
+    Inbound(String, Option<CellMove>),
+    Injected(String, Option<CellMove>),
     Outbound(String),
     World(WorldEvent),
     MapLoaded,
@@ -137,7 +148,7 @@ struct Request {
 }
 
 enum Command {
-    Send(String),
+    Send(String, Outbound),
     Cast {
         id: ActionId,
         slot: String,
@@ -190,10 +201,7 @@ impl SessionHandle {
         let member = ticket.member;
         tokio::spawn(async move {
             let reason = match server.refusal(member) {
-                Some(reason @ auth::MEMBERSHIP_REQUIRED) => {
-                    DisconnectReason::Rejected(reason.into())
-                }
-                Some(reason) => DisconnectReason::ServerUnavailable(reason.into()),
+                Some(reason) => reason.into(),
                 None => driver.run(stop, server, username, version, member).await,
             };
             let phase = Phase::Closed(reason);
@@ -246,7 +254,7 @@ impl SessionHandle {
 
     async fn send(&self, build: impl FnOnce(AreaId) -> Result<String, EncodeError>) -> Outcome {
         let room = self.room()?;
-        self.dispatch(room, Command::Send(build(room)?))?.await
+        self.dispatch(room, Command::send(build(room)?))?.await
     }
 
     fn reserve(&self) -> Result<mpsc::Permit<'_, DriverInput>, ActionError> {
@@ -294,8 +302,8 @@ impl SessionHandle {
         if text.is_empty() || text.len() > MAX_FRAME_BYTES || text.contains('\0') {
             return Err(EncodeError::Argument.into());
         }
-        let command = Command::Send(format!("{text}\0"));
-        if text.starts_with("%xt%zm%gar%") || text.starts_with("%xt%gar%") {
+        let command = Command::send(format!("{text}\0"));
+        if matches!(command, Command::Send(_, Outbound::Gar { .. })) {
             let (_, sent) = self.queue_action(|_| command)?;
             return sent.await;
         }
@@ -326,19 +334,19 @@ impl SessionHandle {
 
     pub async fn join_map(&self, map: &str) -> Outcome {
         let packet = self.with_world(|w| encode::transfer(&w.username, map))?;
-        self.submit(Command::Send(packet)).await
+        self.submit(Command::send(packet)).await
     }
 
     pub async fn go_to_player(&self, name: &str) -> Outcome {
-        self.submit(Command::Send(encode::goto(name)?)).await
+        self.submit(Command::send(encode::goto(name)?)).await
     }
 
     pub async fn house(&self, name: &str) -> Outcome {
-        self.submit(Command::Send(encode::house(name)?)).await
+        self.submit(Command::send(encode::house(name)?)).await
     }
 
     pub async fn afk(&self, away: bool) -> Outcome {
-        self.submit(Command::Send(encode::afk(away))).await
+        self.submit(Command::send(encode::afk(away))).await
     }
 
     pub async fn res_player_timed(&self, user: EntityId) -> Outcome {
@@ -374,7 +382,7 @@ impl SessionHandle {
     ) -> Result<(ActionId, impl Future<Output = Outcome> + use<>), ActionError> {
         let (slot, item) = match action {
             Action::Skill(slot) => (slot, None),
-            Action::Item(id) => ("i1", Some(id)),
+            Action::Item(id) => (encode::CONSUMABLE_SLOT, Some(id)),
         };
         let slot = slot.into();
         self.queue_action(move |id| Command::Cast {
@@ -393,7 +401,7 @@ impl SessionHandle {
     }
 
     pub async fn rest(&self) -> Outcome {
-        self.submit(Command::Send(encode::rest_request().into()))
+        self.submit(Command::send(encode::rest_request().into()))
             .await
     }
 
@@ -436,7 +444,7 @@ impl SessionHandle {
             .find(|i| i.id == id)
             .ok_or(ActionError::MissingItem)?;
         item.equipped = false;
-        if let Some(slot) = w.skills.active.get_mut("i1")
+        if let Some(slot) = w.skills.active.get_mut(encode::CONSUMABLE_SLOT)
             && slot.item == Some(id)
         {
             slot.item = None;
@@ -570,7 +578,7 @@ impl SessionHandle {
     }
 
     pub async fn end_boost(&self, boost: Boost) -> Outcome {
-        self.submit(Command::Send(encode::end_boost(AreaId(-1), boost)))
+        self.submit(Command::send(encode::end_boost(AreaId(-1), boost)))
             .await
     }
 
@@ -581,6 +589,11 @@ impl SessionHandle {
 }
 
 impl Command {
+    fn send(packet: String) -> Self {
+        let kind = wire::outbound(&packet);
+        Self::Send(packet, kind)
+    }
+
     fn encode(self, w: &World, room: AreaId, now: i64) -> Result<String, ActionError> {
         if w.room.id != Some(room) {
             return Err(ActionError::Superseded);
@@ -601,7 +614,7 @@ impl Command {
         };
         Ok(match self {
             Self::LoadBank => unreachable!(),
-            Self::Send(packet) => packet,
+            Self::Send(packet, _) => packet,
             Self::Cast {
                 id,
                 slot,
@@ -653,15 +666,11 @@ enum Lane {
 impl Command {
     fn lane(&self) -> Lane {
         match self {
-            Self::Cast { item: Some(_), .. } => Lane::Consumable,
-            Self::Send(text) if text.starts_with("%xt%zm%mv%") => Lane::Walk,
-            Self::Send(text) if text.starts_with("%xt%zm%aggroMon%") => Lane::Aggro,
-            Self::Send(text)
-                if text.starts_with("%xt%zm%gar%")
-                    && text.split('%').nth(6).is_some_and(|a| a.starts_with("i1>")) =>
-            {
+            Self::Cast { item: Some(_), .. } | Self::Send(_, Outbound::Gar { priority: true }) => {
                 Lane::Consumable
             }
+            Self::Send(_, Outbound::Walk) => Lane::Walk,
+            Self::Send(_, Outbound::Aggro) => Lane::Aggro,
             _ => Lane::Normal,
         }
     }
@@ -682,10 +691,10 @@ impl Outbox {
         self.resume = Some(now + SLOW_GAP);
     }
 
-    fn sent(&mut self, packet: &str) {
+    fn sent(&mut self, lane: Lane, packet: String) {
         let now = Instant::now();
-        if packet.starts_with("%xt%zm%aggroMon%") {
-            self.last_aggro = Some((packet.to_owned(), now));
+        if lane == Lane::Aggro {
+            self.last_aggro = Some((packet, now));
         }
         self.resume = self
             .slow_until
@@ -695,9 +704,7 @@ impl Outbox {
 
     fn enqueue(&mut self, request: Request) {
         let lane = request.command.lane();
-        if lane == Lane::Aggro
-            && let Command::Send(text) = &request.command
-        {
+        if let Command::Send(text, Outbound::Aggro) = &request.command {
             let repeated = self
                 .last_aggro
                 .as_ref()
@@ -706,7 +713,7 @@ impl Outbox {
                 || self
                     .queue
                     .iter()
-                    .any(|r| matches!(&r.command, Command::Send(s) if s == text))
+                    .any(|r| matches!(&r.command, Command::Send(s, Outbound::Aggro) if s == text))
             {
                 let _ = request.reply.send(Err(ActionError::Superseded));
                 return;
@@ -913,13 +920,14 @@ impl Driver {
             return Ok(());
         }
         let now = self.clock.now_ms();
+        let lane = request.command.lane();
         let encoded = request
             .command
             .encode(&self.world.read().unwrap(), request.room, now);
         let result = match encoded {
             Ok(packet) => {
                 self.write(stream, &packet).await?;
-                self.outbox.sent(&packet);
+                self.outbox.sent(lane, packet);
                 Ok(())
             }
             Err(e) => Err(e),
@@ -935,9 +943,8 @@ impl Driver {
     ) -> Result<(), DisconnectReason> {
         let request = match input {
             DriverInput::Injected(text, effects) => {
-                self.emit(SessionEvent::Injected(text))?;
                 self.effects.extend(effects);
-                return self.publish_effects();
+                return self.publish_packet(text, SessionEvent::Injected);
             }
             DriverInput::Request(request) => request,
         };
@@ -1042,6 +1049,20 @@ impl Driver {
             .apply_into(message, self.clock.now_ms(), &mut self.effects);
     }
 
+    fn publish_packet(
+        &mut self,
+        text: String,
+        packet: fn(String, Option<CellMove>) -> SessionEvent,
+    ) -> Result<(), DisconnectReason> {
+        // The client must announce a departure before delivering the packet's response.
+        let movement = match self.effects.pop_if(|e| matches!(e, WorldEvent::Moved(_))) {
+            Some(WorldEvent::Moved(movement)) => Some(movement),
+            _ => None,
+        };
+        self.emit(packet(text, movement))?;
+        self.publish_effects()
+    }
+
     fn publish_effects(&mut self) -> Result<(), DisconnectReason> {
         let mut effects = std::mem::take(&mut self.effects);
         for event in effects.drain(..) {
@@ -1085,8 +1106,7 @@ impl Driver {
         };
         self.apply(&message);
         let result = self.react(&message, startup);
-        self.emit(SessionEvent::Inbound(text))?;
-        self.publish_effects()?;
+        self.publish_packet(text, SessionEvent::Inbound)?;
         result
     }
 

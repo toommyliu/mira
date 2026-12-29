@@ -5,18 +5,18 @@ use std::{
 };
 
 use futures::future::{AbortHandle, abortable};
+use mira_protocol::encode::AUTO_ATTACK_SLOT;
 use mira_protocol::{
-    AreaId, MonMapId, World,
+    MonMapId, World,
     encode::{Boost, Target},
     session::{ActionError, SessionHandle},
-    wire::XtMessage,
-    world::Room,
+    world::{CellMove, Room},
 };
 use tokio::time::sleep;
 
 use super::{
     Connection, ProtocolBackend, Result, Session,
-    combat::{disabling_auras, enemy},
+    combat::{AUTO_ATTACK, disabling_auras, enemy},
     world::here,
 };
 use crate::bridge::GameAction;
@@ -29,12 +29,11 @@ pub(super) struct ClientState {
     pub bank_open: Cell<bool>,
     pub loading_bank: Cell<bool>,
     pub buying: Cell<bool>,
-    pub room: Cell<Option<AreaId>>,
     pub spawn: RefCell<Option<(String, String)>>,
     locks: [Cell<i64>; GameAction::COUNT],
     attack: Timer,
     respawn: Timer,
-    boosts: [Timer; 4],
+    boosts: [Timer; Boost::COUNT],
 }
 
 #[derive(Default)]
@@ -92,7 +91,6 @@ impl ClientState {
     }
 
     pub fn reset(&self) {
-        self.room.set(None);
         self.reset_area();
         for timer in &self.boosts {
             timer.cancel();
@@ -132,19 +130,16 @@ impl ClientState {
         if w.target != Some(target) || !enemy(w, target) {
             return Combat::Idle;
         }
-        if self.casting.get() & 1 != 0 {
+        if self.casting.get() & (1 << AUTO_ATTACK) != 0 {
             return Combat::Waiting;
         }
-        let Some(skill) = w.skills.active.get("aa") else {
+        let Some(skill) = w.skills.active.get(AUTO_ATTACK_SLOT) else {
             return Combat::Waiting;
         };
-        let mut at = now;
-        if let Some(last) = skill.last_use_ms {
-            let Some(cd) = w.skills.cooldown_ms("aa").filter(|cd| *cd > 0) else {
-                return Combat::Waiting;
-            };
-            at = last.saturating_add(cd);
+        if skill.last_use_ms.is_some() && skill.base_cooldown_ms() == 0 {
+            return Combat::Waiting;
         }
+        let mut at = w.skills.cooldown_until_ms(skill).unwrap_or(now);
         for aura in disabling_auras(me, now) {
             let Some(end) = aura.expires_ms() else {
                 return Combat::Waiting;
@@ -156,16 +151,18 @@ impl ClientState {
 }
 
 impl ProtocolBackend<'_> {
-    pub(super) fn server_move(&self, link: &Connection, xt: &XtMessage<'_>) -> Result<()> {
-        let Some(room) = link.client.room.get() else {
-            return Ok(());
-        };
-        let (expected, spawn) = match xt.cell_and_pad() {
-            Some(dest) => (dest, None),
-            None if xt.cmd == "resTimed" => {
-                (Room::DEFAULT_SPAWN, link.client.spawn.borrow().clone())
+    pub(super) fn server_move(&self, link: &Connection, movement: &CellMove) -> Result<()> {
+        let (room, expected, spawn) = match movement {
+            CellMove::Door | CellMove::Dungeon => {
+                link.client.disengage();
+                return Ok(());
             }
-            None => return Ok(()),
+            CellMove::GoTo { room, cell, pad } => (*room, (cell.as_str(), pad.as_str()), None),
+            CellMove::Respawn(room) => (
+                *room,
+                Room::DEFAULT_SPAWN,
+                link.client.spawn.borrow().clone(),
+            ),
         };
         let (cell, pad) = spawn
             .as_ref()
@@ -238,7 +235,7 @@ impl ProtocolBackend<'_> {
             }
             Combat::AttackAt(_) => {
                 client.attack.cancel();
-                if let Err(error) = self.cast(0, None, None, false) {
+                if let Err(error) = self.cast(AUTO_ATTACK, None, None, false) {
                     client.disengage();
                     return Err(error);
                 }
@@ -252,7 +249,6 @@ impl Session {
     pub(super) fn observe(self: &Rc<Self>, link: &Rc<Connection>, command: &str) {
         match command {
             "ct" | "cb" | "uotls" | "initUserData" | "initUserDatas" => self.player_changed(link),
-            "dungeonMTC" | "mtcid" => link.client.disengage(),
             "mtls" | "spcs" | "exitArea" | "sAct" | "stu" | "aura+" | "aura++" | "aura-"
             | "aura--" | "clearAuras" => {
                 self.auto_attack(link);
