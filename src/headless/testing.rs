@@ -464,6 +464,22 @@ async fn locked_server_moves_neither_announce_departure_nor_send_a_move() {
 }
 
 #[tokio::test]
+async fn queued_cast_returns_the_action_id_sent_after_a_raw_attack() {
+    let game = Game::new().await;
+    let mut peer = game.ready("[]").await;
+    game.inject(r#""cmd":"sAct","actions":{"active":[{"ref":"a1","tgt":"s"}]}"#)
+        .await;
+    let backend = game.backend();
+    let raw = "%xt%zm%gar%1%0%aa>m:3%wvz%";
+    backend.send_to_server(raw.into()).unwrap();
+    let (id, _) = backend.cast(1, None, None, false).unwrap().unwrap();
+    peer.expect(raw).await;
+    peer.expect(&format!("%xt%zm%gar%1%{id}%a1>p:101%wvz%"))
+        .await;
+    assert_ne!(id, 0);
+}
+
+#[tokio::test]
 async fn casts_are_reserved_before_write_and_then_use_the_hasted_cooldown() {
     use crate::{
         bridge::{CombatBackend, PlayerBackend, PlayersBackend, WorldBackend},
@@ -710,6 +726,31 @@ async fn shop_limits_follow_funds_materials_membership_and_stack_space() {
     game.clock.advance(1);
     game.until(|| again().unwrap()).await;
     peer.expect("%xt%zm%buyItem%42%3%45%1%2%").await;
+}
+
+#[tokio::test]
+async fn merge_bundles_charge_the_price_per_unit() {
+    use crate::bridge::shops;
+
+    let game = Game::new().await;
+    let _peer = game
+        .ready(r#"[{"ItemID":2,"sName":"Ore","iQty":99,"iStk":99}]"#)
+        .await;
+    game.inject(r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","intGold":100}"#)
+        .await;
+    game.inject(
+        r#""cmd":"loadShop","shopinfo":{"ShopID":45,"items":[
+            {"ShopItemID":1,"ItemID":3,"sName":"Bar","iCost":10,"iQty":5,"iStk":99,
+             "turnin":[{"ItemID":2,"sName":"Ore","iQty":3}]}
+        ]}"#,
+    )
+    .await;
+    let b = &game.bridge;
+    let item = || object([field("shopItemId", 1)]);
+    assert_eq!(shops::get_max_buy_quantity(b, item()), Ok(10));
+    assert_eq!(shops::can_buy_item(b, item(), Some(10)), Ok(true));
+    assert_eq!(shops::can_buy_item(b, item(), Some(15)), Ok(false));
+    assert_eq!(shops::can_buy_item(b, item(), Some(50)), Ok(false));
 }
 
 #[tokio::test]

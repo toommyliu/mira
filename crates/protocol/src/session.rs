@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, mpsc::error::TrySendError, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::auth::{self, LoginTicket, ServerInfo, Token, resolve_server_addr};
-use crate::encode::{self, Action, Boost, EncodeError, Target};
+use crate::encode::{self, Action, ActionId, Boost, EncodeError, Target};
 use crate::map_cache::{MapCache, MapResult};
 use crate::world::{BankSnapshot, LoginFailure, is_slowdown};
 use crate::{
@@ -19,6 +19,7 @@ use crate::{
 };
 
 const QUEUE_LIMIT: usize = 64;
+const EVENT_QUEUE_LIMIT: usize = 4096;
 const USER_DATA_BATCH_SIZE: usize = 50;
 const SLOW_GAP: Duration = Duration::from_millis(350);
 const SLOW_HOLD: Duration = Duration::from_secs(30);
@@ -113,11 +114,12 @@ pub enum ActionError {
 }
 
 type Outcome = Result<(), ActionError>;
-pub type SessionEvents = mpsc::UnboundedReceiver<SessionEvent>;
+pub type SessionEvents = mpsc::Receiver<SessionEvent>;
 
 #[derive(Clone)]
 pub struct SessionHandle {
     world: Arc<RwLock<World>>,
+    clock: Arc<dyn Clock>,
     phase: watch::Receiver<Phase>,
     shutdown: watch::Sender<()>,
     commands: mpsc::Sender<Request>,
@@ -133,6 +135,7 @@ enum Command {
     Send(String),
     Inject(String),
     Cast {
+        id: ActionId,
         slot: String,
         item: Option<ItemId>,
         targets: Vec<Target>,
@@ -154,12 +157,14 @@ impl SessionHandle {
         maps: MapCache,
         clock: Arc<dyn Clock>,
     ) -> (Self, SessionEvents) {
-        let (events, rx) = mpsc::unbounded_channel();
+        let (events, rx) = mpsc::channel(EVENT_QUEUE_LIMIT);
+        let closed = events.clone().try_reserve_owned().unwrap();
         let (phase, state) = watch::channel(Phase::Connecting);
         let (shutdown, stop) = watch::channel(());
         let (commands, requests) = mpsc::channel(QUEUE_LIMIT);
         let handle = Self {
             world: Arc::default(),
+            clock: clock.clone(),
             phase: state,
             shutdown,
             commands,
@@ -187,7 +192,9 @@ impl SessionHandle {
                 Some(reason) => DisconnectReason::ServerUnavailable(reason.into()),
                 None => driver.run(stop, server, username, version, member).await,
             };
-            driver.transition(Phase::Closed(reason));
+            let phase = Phase::Closed(reason);
+            driver.phase.send_replace(phase.clone());
+            closed.send(SessionEvent::Phase(phase));
         });
         (handle, rx)
     }
@@ -230,15 +237,19 @@ impl SessionHandle {
     }
 
     async fn submit(&self, command: Command) -> Outcome {
-        self.dispatch(self.room()?, command).await
+        self.dispatch(self.room()?, command)?.await
     }
 
     async fn send(&self, build: impl FnOnce(AreaId) -> Result<String, EncodeError>) -> Outcome {
         let room = self.room()?;
-        self.dispatch(room, Command::Send(build(room)?)).await
+        self.dispatch(room, Command::Send(build(room)?))?.await
     }
 
-    async fn dispatch(&self, room: AreaId, command: Command) -> Outcome {
+    fn dispatch(
+        &self,
+        room: AreaId,
+        command: Command,
+    ) -> Result<impl Future<Output = Outcome> + use<>, ActionError> {
         let (reply, rx) = oneshot::channel();
         self.commands
             .try_send(Request {
@@ -247,10 +258,29 @@ impl SessionHandle {
                 reply,
             })
             .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => ActionError::QueueFull,
-                mpsc::error::TrySendError::Closed(_) => ActionError::Closed,
+                TrySendError::Full(_) => ActionError::QueueFull,
+                TrySendError::Closed(_) => ActionError::Closed,
             })?;
-        rx.await.unwrap_or(Err(ActionError::Closed))
+        Ok(async move { rx.await.unwrap_or(Err(ActionError::Closed)) })
+    }
+
+    fn queue_action<F: FnOnce(ActionId) -> Command>(
+        &self,
+        build: F,
+    ) -> Result<(ActionId, impl Future<Output = Outcome> + use<F>), ActionError> {
+        self.ready()?;
+        let mut w = self.world.write().unwrap();
+        let room = w.room.id.ok_or(ActionError::NotReady)?;
+        let id = w.next_action;
+        let command = build(id);
+        if let Command::Cast { slot, .. } = &command
+            && !w.skills.ready(slot, self.clock.now_ms())
+        {
+            return Err(ActionError::SkillUnavailable);
+        }
+        let sent = self.dispatch(room, command)?;
+        w.next_action = id.next();
+        Ok((id, sent))
     }
 
     pub async fn send_raw(&self, text: &str) -> Outcome {
@@ -258,7 +288,12 @@ impl SessionHandle {
         if text.is_empty() || text.len() > MAX_FRAME_BYTES || text.contains('\0') {
             return Err(EncodeError::Argument.into());
         }
-        self.submit(Command::Send(format!("{text}\0"))).await
+        let command = Command::Send(format!("{text}\0"));
+        if text.starts_with("%xt%zm%gar%") || text.starts_with("%xt%gar%") {
+            let (_, sent) = self.queue_action(|_| command)?;
+            return sent.await;
+        }
+        self.submit(command).await
     }
 
     pub async fn inject_client_packet(&self, text: &str) -> Outcome {
@@ -318,16 +353,26 @@ impl SessionHandle {
     }
 
     pub async fn cast_skill(&self, action: Action<'_>, targets: &[Target]) -> Outcome {
+        let (_, sent) = self.queue_cast(action, targets.to_vec())?;
+        sent.await
+    }
+
+    pub fn queue_cast(
+        &self,
+        action: Action<'_>,
+        targets: Vec<Target>,
+    ) -> Result<(ActionId, impl Future<Output = Outcome> + use<>), ActionError> {
         let (slot, item) = match action {
             Action::Skill(slot) => (slot, None),
             Action::Item(id) => ("i1", Some(id)),
         };
-        self.submit(Command::Cast {
-            slot: slot.into(),
+        let slot = slot.into();
+        self.queue_action(move |id| Command::Cast {
+            id,
+            slot,
             item,
-            targets: targets.into(),
+            targets,
         })
-        .await
     }
 
     pub async fn aggro(&self, monsters: &[MonMapId]) -> Outcome {
@@ -540,6 +585,7 @@ impl Command {
             Self::Inject(_) | Self::LoadBank => unreachable!(),
             Self::Send(packet) => packet,
             Self::Cast {
+                id,
                 slot,
                 item,
                 targets,
@@ -548,7 +594,7 @@ impl Command {
                     return Err(ActionError::SkillUnavailable);
                 }
                 let skill = item.map_or(Action::Skill(&slot), Action::Item);
-                encode::gar(w.next_action, skill, &targets)?
+                encode::gar(id, skill, &targets)?
             }
             Self::Buy(id, qty) => {
                 if w.purchase_pending(now) {
@@ -677,7 +723,7 @@ struct Driver {
     world: Arc<RwLock<World>>,
     token: Token,
     phase: watch::Sender<Phase>,
-    events: mpsc::UnboundedSender<SessionEvent>,
+    events: mpsc::Sender<SessionEvent>,
     requests: mpsc::Receiver<Request>,
     clock: Arc<dyn Clock>,
     maps: MapCache,
@@ -687,13 +733,18 @@ struct Driver {
 }
 
 impl Driver {
-    fn emit(&self, event: SessionEvent) {
-        let _ = self.events.send(event);
+    fn emit(&self, event: SessionEvent) -> Result<(), DisconnectReason> {
+        match self.events.try_send(event) {
+            Ok(()) | Err(TrySendError::Closed(_)) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(DisconnectReason::ConnectionLost(
+                "event queue overflow".into(),
+            )),
+        }
     }
 
-    fn transition(&self, phase: Phase) {
+    fn transition(&self, phase: Phase) -> Result<(), DisconnectReason> {
         self.phase.send_replace(phase.clone());
-        self.emit(SessionEvent::Phase(phase));
+        self.emit(SessionEvent::Phase(phase))
     }
 
     async fn run(
@@ -707,7 +758,9 @@ impl Driver {
         let mut retries = 0;
         loop {
             self.world.write().unwrap().member_days = if member { 0 } else { -1 };
-            self.transition(Phase::Connecting);
+            if let Err(reason) = self.transition(Phase::Connecting) {
+                return reason;
+            }
             let login = match encode::login(&username, &version, &self.token.0) {
                 Ok(packet) => packet,
                 Err(e) => return DisconnectReason::Protocol(e.to_string()),
@@ -763,7 +816,7 @@ impl Driver {
         stream: &mut TcpStream,
         login: String,
     ) -> Result<(), DisconnectReason> {
-        self.transition(Phase::Handshaking);
+        self.transition(Phase::Handshaking)?;
         self.write(stream, encode::version_check()).await?;
         let mut startup = Startup {
             login: Some(login),
@@ -798,14 +851,14 @@ impl Driver {
                     }
                 }
                 Some(request) = self.requests.recv() => {
-                    self.enqueue(request, &mut bank);
+                    self.enqueue(request, &mut bank)?;
                     for _ in 1..QUEUE_LIMIT {
                         let Ok(request) = self.requests.try_recv() else { break };
-                        self.enqueue(request, &mut bank);
+                        self.enqueue(request, &mut bank)?;
                     }
                 }
                 Some(Ok(load)) = bank.join_next(), if !bank.is_empty() => {
-                    self.finish_bank_load(load);
+                    self.finish_bank_load(load)?;
                 }
                 _ = async { if let Some(at) = resume { sleep_until(at).await } }, if !self.outbox.queue.is_empty() => {
                     let request = self.outbox.queue.pop_front().unwrap();
@@ -824,8 +877,8 @@ impl Driver {
                         }
                     };
                     self.effects.extend(events);
-                    self.publish_effects();
-                    self.emit(status);
+                    self.publish_effects()?;
+                    self.emit(status)?;
                 }
             }
         }
@@ -855,13 +908,25 @@ impl Driver {
         Ok(())
     }
 
-    fn enqueue(&mut self, request: Request, bank: &mut JoinSet<BankLoad>) {
+    fn enqueue(
+        &mut self,
+        request: Request,
+        bank: &mut JoinSet<BankLoad>,
+    ) -> Result<(), DisconnectReason> {
         if request.reply.is_closed() {
-            return;
+            return Ok(());
         }
         match request.command {
             Command::Inject(text) => {
-                let result = self.inject(text);
+                let result = match parse(&text) {
+                    Ok(message) => {
+                        self.apply(&message);
+                        self.emit(SessionEvent::Injected(text))?;
+                        self.publish_effects()?;
+                        Ok(())
+                    }
+                    Err(e) => Err(e.into()),
+                };
                 let _ = request.reply.send(result);
             }
             Command::LoadBank => {
@@ -883,7 +948,7 @@ impl Driver {
                             reply: request.reply,
                         }
                     });
-                    return;
+                    return Ok(());
                 } else {
                     ActionError::NotReady
                 };
@@ -891,9 +956,10 @@ impl Driver {
             }
             _ => self.outbox.enqueue(request),
         }
+        Ok(())
     }
 
-    fn finish_bank_load(&mut self, load: BankLoad) {
+    fn finish_bank_load(&mut self, load: BankLoad) -> Result<(), DisconnectReason> {
         let result = match load.result {
             Ok(bank) => {
                 let replaced = self
@@ -905,7 +971,7 @@ impl Driver {
                 if replaced {
                     self.effects
                         .extend(bank.malformed.into_iter().map(WorldEvent::Malformed));
-                    self.publish_effects();
+                    self.publish_effects()?;
                     Ok(())
                 } else {
                     Err(ActionError::Superseded)
@@ -914,13 +980,6 @@ impl Driver {
             Err(error) => Err(ActionError::BankLoad(error.to_string())),
         };
         let _ = load.reply.send(result);
-    }
-
-    fn inject(&mut self, text: String) -> Outcome {
-        let message = parse(&text)?;
-        self.apply(&message);
-        self.emit(SessionEvent::Injected(text));
-        self.publish_effects();
         Ok(())
     }
 
@@ -954,7 +1013,7 @@ impl Driver {
                 } else {
                     text.to_owned()
                 };
-                self.emit(SessionEvent::Outbound(visible));
+                self.emit(SessionEvent::Outbound(visible))?;
             }
         }
         Ok(())
@@ -967,8 +1026,9 @@ impl Driver {
             .apply_into(message, self.clock.now_ms(), &mut self.effects);
     }
 
-    fn publish_effects(&mut self) {
-        for event in self.effects.drain(..) {
+    fn publish_effects(&mut self) -> Result<(), DisconnectReason> {
+        let mut effects = std::mem::take(&mut self.effects);
+        for event in effects.drain(..) {
             if let WorldEvent::Malformed(field) = &event {
                 tracing::warn!(field, "malformed packet section");
             }
@@ -980,8 +1040,10 @@ impl Driver {
                     self.loading.spawn(async move { maps.get(&file).await });
                 }
             }
-            let _ = self.events.send(SessionEvent::World(event));
+            self.emit(SessionEvent::World(event))?;
         }
+        self.effects = effects;
+        Ok(())
     }
 
     fn receive(&mut self, frame: &[u8], startup: &mut Startup) -> Result<(), DisconnectReason> {
@@ -1001,8 +1063,8 @@ impl Driver {
         };
         self.apply(&message);
         let result = self.react(&message, startup);
-        self.emit(SessionEvent::Inbound(text));
-        self.publish_effects();
+        self.emit(SessionEvent::Inbound(text))?;
+        self.publish_effects()?;
         result
     }
 
@@ -1017,7 +1079,7 @@ impl Driver {
             Message::Xml(xml) => match xml.action.as_str() {
                 "apiOK" => {
                     if let Some(login) = startup.login.take() {
-                        self.transition(Phase::LoggingIn);
+                        self.transition(Phase::LoggingIn)?;
                         startup.packets.push(login);
                     }
                 }
@@ -1036,7 +1098,7 @@ impl Driver {
                     w.room.id.is_some() && w.inventory.loaded
                 };
                 if ready {
-                    self.transition(Phase::Ready);
+                    self.transition(Phase::Ready)?;
                 }
             }
             _ => {}
@@ -1061,7 +1123,7 @@ impl Driver {
                 }
                 WorldEvent::LogoutWarning(secs) => return Err(Reason::Kicked { secs: *secs }),
                 WorldEvent::LoggedIn if *self.phase.borrow() == Phase::LoggingIn => {
-                    self.transition(Phase::Loading);
+                    self.transition(Phase::Loading)?;
                     startup.packets.push(encode::first_join().into());
                     startup.packets.push(encode::clear_ignore_list().into());
                 }

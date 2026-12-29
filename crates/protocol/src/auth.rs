@@ -169,7 +169,10 @@ pub async fn login(
         }
         result => result?,
     };
-    let grant = reply.get("login").unwrap_or(&reply);
+    let grant = reply
+        .get("login")
+        .filter(|v| v.is_object())
+        .unwrap_or(&reply);
     let success =
         flex::bool(&grant["bSuccess"]).map_err(|_| AuthError::Invalid("invalid login status"))?;
     if !success {

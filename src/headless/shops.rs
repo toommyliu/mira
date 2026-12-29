@@ -68,22 +68,16 @@ fn maximum(w: &World, l: &Listing) -> u32 {
         .max_stack
         .saturating_sub(w.inventory.item(i.id).map_or(0, |i| i.qty));
     let bundle = i.qty.max(1);
-    let mut n = space;
+    let mut units = space.min(100_000);
     if let Some(amount) = budget(w, i).checked_div(i.cost) {
-        n = n.min(amount.min(u32::MAX.into()) as u32)
+        units = u64::from(units).min(amount) as u32;
     }
-    for need in &l.turn_in {
+    for need in l.turn_in.iter().chain(&l.token) {
         let count = w.inventory.item(need.id).map_or(0, |i| i.qty);
-        n = n.min(count.checked_div(need.qty).unwrap_or(0));
+        let bundles = count.checked_div(need.qty).unwrap_or(0);
+        units = units.min(bundles.saturating_mul(bundle));
     }
-    if !l.turn_in.is_empty() {
-        n = n.saturating_mul(bundle)
-    }
-    if let Some(token) = &l.token {
-        let count = w.inventory.item(token.id).map_or(0, |i| i.qty);
-        n = n.min((count / token.qty).saturating_mul(bundle));
-    }
-    n.min(space).min(100000)
+    units
 }
 
 fn class_unlocked(w: &World, l: &Listing) -> bool {

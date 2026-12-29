@@ -38,6 +38,7 @@ async fn login_classifies_rejections_and_temporary_errors() {
             true,
         ),
         (200, r#"{"login":{"bSuccess":false}}"#, true),
+        (200, r#"{"login":null,"bSuccess":0,"sMsg":"denied"}"#, true),
         (
             200,
             r#"{"bSuccess":0,"sMsg":"The username and password did not match"}"#,
@@ -353,6 +354,16 @@ async fn unread_events_survive_a_burst_without_blocking_the_driver() {
         }
     }
     assert_eq!(received, 1024);
+}
+
+#[tokio::test]
+async fn overflowing_the_event_queue_disconnects_a_stalled_session() {
+    let (mut game, mut peer) = Game::ready("[]").await;
+    peer.send(&"%xt%server%-1%burst%\0".repeat(game.events.max_capacity()))
+        .await;
+    let reason = DisconnectReason::ConnectionLost("event queue overflow".into());
+    assert_eq!(bounded(game.handle.closed()).await, reason);
+    game.phase(Phase::Closed(reason)).await;
 }
 
 #[tokio::test]

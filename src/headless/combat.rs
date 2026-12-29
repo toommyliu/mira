@@ -274,19 +274,17 @@ impl ProtocolBackend<'_> {
             } else {
                 Action::Skill(slot)
             };
-            Some((
-                w.next_action.value(),
-                action,
-                targets,
-                target,
-                skill.target == "h",
-            ))
+            Some((action, targets, target, skill.target == "h"))
         });
-        let Some((id, action, targets, selected, hostile)) = prepared else {
+        let Some((action, targets, selected, hostile)) = prepared else {
             return Ok(None);
         };
         let link = self.connection()?;
         let primary = targets[0];
+        let (id, sent) = link
+            .handle
+            .queue_cast(action, targets)
+            .map_err(|e| self.error(e))?;
         let pending = link.clone();
         let session = self.session.clone();
         link.client
@@ -294,7 +292,7 @@ impl ProtocolBackend<'_> {
             .set(link.client.casting.get() | (1 << index));
         self.session
             .submit(async move {
-                let result = pending.handle.cast_skill(action, &targets).await;
+                let result = sent.await;
                 pending
                     .client
                     .casting
@@ -316,7 +314,7 @@ impl ProtocolBackend<'_> {
                 self.session.auto_attack(&link);
             }
         }
-        Ok(Some((id, primary)))
+        Ok(Some((id.value(), primary)))
     }
 }
 
