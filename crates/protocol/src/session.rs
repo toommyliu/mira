@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, mpsc::error::TrySendError, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::auth::{self, LoginTicket, ServerInfo, Token, resolve_server_addr};
+use crate::auth::{self, LoginTicket, ServerInfo, ServerRefusal, Token, resolve_server_addr};
 use crate::encode::{self, Action, ActionId, Boost, EncodeError, Target};
 use crate::map_cache::{MapCache, MapResult};
 use crate::world::{BankSnapshot, CellMove, LoginFailure, is_slowdown};
@@ -75,6 +75,16 @@ impl DisconnectReason {
 impl From<io::Error> for DisconnectReason {
     fn from(error: io::Error) -> Self {
         Self::ConnectionLost(error.to_string())
+    }
+}
+
+impl From<ServerRefusal> for DisconnectReason {
+    fn from(reason: ServerRefusal) -> Self {
+        let message = reason.message().into();
+        match reason {
+            ServerRefusal::MembersOnly => Self::Rejected(message),
+            ServerRefusal::Offline | ServerRefusal::Full => Self::ServerUnavailable(message),
+        }
     }
 }
 
@@ -191,10 +201,7 @@ impl SessionHandle {
         let member = ticket.member;
         tokio::spawn(async move {
             let reason = match server.refusal(member) {
-                Some(reason @ auth::MEMBERSHIP_REQUIRED) => {
-                    DisconnectReason::Rejected(reason.into())
-                }
-                Some(reason) => DisconnectReason::ServerUnavailable(reason.into()),
+                Some(reason) => reason.into(),
                 None => driver.run(stop, server, username, version, member).await,
             };
             let phase = Phase::Closed(reason);

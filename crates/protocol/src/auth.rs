@@ -70,15 +70,32 @@ impl ServerInfo {
         self.capacity > 0 && self.players >= limit
     }
 
-    pub fn refusal(&self, member: bool) -> Option<&'static str> {
+    pub fn refusal(&self, member: bool) -> Option<ServerRefusal> {
         if !self.online {
-            Some("Server is offline")
+            Some(ServerRefusal::Offline)
         } else if self.members_only && !member {
-            Some(MEMBERSHIP_REQUIRED)
+            Some(ServerRefusal::MembersOnly)
         } else if self.full_for(member) {
-            Some("Server is full")
+            Some(ServerRefusal::Full)
         } else {
             None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerRefusal {
+    Offline,
+    MembersOnly,
+    Full,
+}
+
+impl ServerRefusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Offline => "Server is offline",
+            Self::MembersOnly => MEMBERSHIP_REQUIRED,
+            Self::Full => "Server is full",
         }
     }
 }
