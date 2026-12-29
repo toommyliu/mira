@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Mira.Skua.Protocol;
@@ -14,9 +15,6 @@ static partial class Worker
     private const int MaxRetained = 128 << 10;
     private const int Channel = 3;
     private const int Interrupted = 4;
-
-    [LibraryImport("libc", EntryPoint = "read", SetLastError = true)]
-    private static partial nint ReadChannel(int fd, ref byte buffer, nint count);
 
     [LibraryImport("libc", EntryPoint = "write", SetLastError = true)]
     private static partial nint WriteChannel(int fd, ref byte buffer, nint count);
@@ -97,13 +95,15 @@ static partial class Worker
 
         public void Listen()
         {
+            using var socket = new Socket(new SafeSocketHandle(channel, ownsHandle: false));
+            using var input = new BufferedStream(new NetworkStream(socket, FileAccess.Read));
             byte[] buffer = [];
-            while (ReadSize() is { } size)
+            while (ReadSize(input) is { } size)
             {
                 if (buffer.Length < size)
                     buffer = new byte[size];
                 var body = buffer.AsMemory(0, size);
-                if (!Fill(body.Span))
+                if (!Fill(input, body.Span))
                     break;
                 using var document = JsonDocument.Parse(body);
                 var frame = document.RootElement;
@@ -166,10 +166,10 @@ static partial class Worker
                 ? JsonMarshal.GetRawUtf8Value(options).ToArray()
                 : "{}"u8.ToArray());
 
-        private int? ReadSize()
+        private static int? ReadSize(Stream input)
         {
             Span<byte> length = stackalloc byte[4];
-            if (!Fill(length))
+            if (!Fill(input, length))
                 return null;
             var size = BinaryPrimitives.ReadInt32BigEndian(length);
             if (size is < 0 or > MaxFrame)
@@ -190,19 +190,16 @@ static partial class Worker
             }
         }
 
-        private bool Fill(Span<byte> buffer)
+        private static bool Fill(Stream input, Span<byte> buffer)
         {
-            var read = 0;
-            while (read < buffer.Length)
+            try
             {
-                var count = ReadChannel(channel, ref buffer[read], buffer.Length - read);
-                if (count < 0 && Marshal.GetLastPInvokeError() == Interrupted)
-                    continue;
-                if (count <= 0)
-                    return false;
-                read += (int)count;
+                return input.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false) == buffer.Length;
             }
-            return true;
+            catch (IOException)
+            {
+                return false;
+            }
         }
     }
 
