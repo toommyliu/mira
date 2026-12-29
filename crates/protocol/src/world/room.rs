@@ -26,6 +26,16 @@ pub struct Player {
     pub auras: Auras,
 }
 
+impl Player {
+    fn resolve_pad(&mut self, map: &MapFile) {
+        if (self.x, self.y) == (0, 0)
+            && let Some(pad) = map.pad(&self.cell, &self.pad)
+        {
+            (self.x, self.y) = (pad.x as i32, pad.y as i32);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct MonsterDef {
     pub name: String,
@@ -52,12 +62,12 @@ pub struct Room {
     pub map_name: String,
     pub filename: String,
     pub map: Option<Arc<MapFile>>,
+    pending_door: Option<i64>,
     pub players: BTreeMap<String, Player>,
     pub definitions: BTreeMap<MonId, MonsterDef>,
     pub monsters: BTreeMap<MonMapId, Monster>,
     pub kill_locks: BTreeMap<String, u32>,
     pub kills: u32,
-    pub spawn: Option<(String, String)>,
 }
 
 impl Room {
@@ -90,6 +100,7 @@ impl Room {
         }
         let uid = data.num("entID")?.map(EntityId);
         let vitals = Vitals::deserialize(data).map_err(|_| "vitals")?;
+        let map = self.map.clone();
         let player = self.player_mut(name);
         if data["strUsername"].is_string() {
             let old_uid = player.uid;
@@ -102,6 +113,9 @@ impl Room {
         player.uid = uid.or(player.uid);
         player.vitals.merge(vitals);
         player.level = data.num("intLevel")?.unwrap_or(player.level);
+        if data["strFrame"].is_string() || data["strPad"].is_string() {
+            (player.x, player.y) = (0, 0);
+        }
         player.x = data.num("tx")?.or(data.num("px")?).unwrap_or(player.x);
         player.y = data.num("ty")?.or(data.num("py")?).unwrap_or(player.y);
         player.afk = data.flag("afk")?.unwrap_or(player.afk);
@@ -114,6 +128,9 @@ impl Room {
             if let Some(value) = data[key].as_str() {
                 value.clone_into(dest);
             }
+        }
+        if let Some(map) = map {
+            player.resolve_pad(&map);
         }
         Ok(())
     }
@@ -193,22 +210,43 @@ impl World {
         self.room.players.get_mut(&self.username)
     }
 
+    pub fn set_map_file(&mut self, map: Arc<MapFile>) -> Vec<WorldEvent> {
+        for player in self.room.players.values_mut() {
+            player.resolve_pad(&map);
+        }
+        self.room.map = Some(map);
+        let mut events = Vec::new();
+        if let Some(id) = self.room.pending_door.take() {
+            self.move_through_door(id, &mut events);
+        }
+        events
+    }
+
+    fn move_through_door(&mut self, id: i64, out: &mut Events) {
+        let Some(map) = self.room.map.clone() else {
+            self.room.pending_door = Some(id);
+            return;
+        };
+        if let Some(door) = self.me().and_then(|me| map.door(&me.cell, id)) {
+            self.move_to(&door.cell, &door.pad);
+        } else {
+            out.push(WorldEvent::UnresolvedDoor(id));
+        }
+    }
+
     pub(super) fn move_to(&mut self, cell: &str, pad: &str) {
+        self.room.pending_door = None;
         if self.room.locked(cell) || cell.is_empty() {
             return;
         }
-        let position = self
-            .room
-            .map
-            .as_ref()
-            .and_then(|m| m.pad(cell, pad))
-            .map(|p| (p.x as i32, p.y as i32))
-            .unwrap_or_default();
-        if let Some(me) = self.me_mut() {
+        if let Some(me) = self.room.players.get_mut(&self.username) {
             let moved = !me.cell.eq_ignore_ascii_case(cell);
             cell.clone_into(&mut me.cell);
             pad.clone_into(&mut me.pad);
-            (me.x, me.y) = position;
+            (me.x, me.y) = (0, 0);
+            if let Some(map) = &self.room.map {
+                me.resolve_pad(map);
+            }
             if moved {
                 self.target = None;
             }
@@ -232,30 +270,20 @@ impl World {
                 out.push(WorldEvent::PlayerLeft(uid));
             }
             "gtc" => self.move_to(arg(0)?, arg(1)?),
-            "dungeonMTC" if arg(0)? == "true" => {
-                let (cell, pad) = arg(1)?.split_once(',').ok_or("dungeonMTC")?;
-                self.move_to(cell, pad);
+            "dungeonMTC" => {
+                self.room.pending_door = None;
+                if arg(0)? == "true" {
+                    let (cell, pad) = arg(1)?.split_once(',').ok_or("dungeonMTC")?;
+                    self.move_to(cell, pad);
+                }
             }
             "resTimed" => match (xt.arg(0), xt.arg(1)) {
                 (Some(cell), Some(pad)) if !cell.is_empty() && !pad.is_empty() => {
                     self.move_to(cell, pad)
                 }
-                _ => {
-                    if let Some((cell, pad)) = self.room.spawn.clone() {
-                        self.move_to(&cell, &pad);
-                    } else {
-                        self.move_to("Enter", "Spawn");
-                    }
-                }
+                _ => self.move_to("Enter", "Spawn"),
             },
-            "mtcid" => {
-                let door_id = id(0)?;
-                if let Some(map) = self.room.map.clone()
-                    && let Some(door) = self.me().and_then(|me| map.door(&me.cell, door_id))
-                {
-                    self.move_to(&door.cell, &door.pad);
-                }
-            }
+            "mtcid" => self.move_through_door(id(0)?, out),
             "mtls" => {
                 let patch = Vitals::deserialize(&leaf(arg(1)?)).map_err(|_| "mtls")?;
                 self.monster_patch(MonMapId(id(0)?), patch, out);
@@ -321,6 +349,7 @@ impl World {
             pad.clone_into(&mut player.pad);
         }
         if Some(uid) == self.uid {
+            self.char_id = data.num("CharID")?.or(self.char_id);
             self.balance(data)?;
             self.exp_to_level = data.num("intExpToLevel")?.unwrap_or(self.exp_to_level);
             self.inventory.bag_slots = data.num("iBagSlots")?.unwrap_or(self.inventory.bag_slots);
@@ -362,6 +391,7 @@ impl World {
                 }
                 self.room = room;
                 self.target = None;
+                self.pending_purchase = None;
                 out.push(WorldEvent::AreaChanged);
             }
             "uotls" => self.room.update_player(data.text("unm"), &data["o"])?,

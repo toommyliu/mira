@@ -52,38 +52,6 @@ impl Boosts {
     }
 }
 
-#[derive(Default)]
-pub struct ActionLocks {
-    ends: BTreeMap<String, i64>,
-}
-
-impl ActionLocks {
-    pub fn locked(&self, action: &str, now_ms: i64) -> bool {
-        self.ends.get(action).is_some_and(|&end| now_ms < end)
-    }
-
-    pub(super) fn record(&mut self, cmd: &str, args: &[&str], now_ms: i64) {
-        let key = match (cmd, args.first()) {
-            ("cmd", Some(&"goto" | &"tfer")) | ("house", _) => "tfer",
-            ("restRequest", _) => "rest",
-            _ => cmd,
-        };
-        let ms = match key {
-            "buyItem" | "sellItem" | "getMapItem" | "acceptQuest" | "doIA" | "friendshipTalk"
-            | "friendshipChoice" | "dungeonMTC" => 1000,
-            "tryQuestComplete" => 1250,
-            "equipItem" | "unequipItem" | "wearItem" | "unwearItem" | "addLoadout"
-            | "removeLoadout" | "friendshipInfo" | "friendshipGift" => 1500,
-            "rest" => 1900,
-            "loadShop" | "loadEnhShop" | "loadHairShop" | "who" | "tfer" | "wearLoadout"
-            | "equipLoadout" | "friendshipStats" => 3000,
-            "dungeonQueue" | "dungeonRejoin" => 5000,
-            _ => return,
-        };
-        self.ends.insert(key.into(), now_ms.saturating_add(ms));
-    }
-}
-
 #[derive(Debug, Default)]
 pub struct Skill {
     pub name: String,

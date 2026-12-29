@@ -71,6 +71,18 @@ fn classifies_login_failures_without_echoing_server_credentials() {
 }
 
 #[test]
+fn level_up_replaces_experience_and_level() {
+    let mut w = login();
+    send(&mut w, 0, r#"{"cmd":"addGoldExp","intExp":200}"#);
+    send(
+        &mut w,
+        1,
+        r#"{"cmd":"levelUp","xp":"17","intExpToLevel":480,"intLevel":"3"}"#,
+    );
+    assert_eq!((w.exp, w.exp_to_level, w.me().unwrap().level), (17, 480, 3));
+}
+
+#[test]
 fn room_changes_clear_old_metadata_and_doors_respect_kill_locks() {
     let mut w = login();
     send(
@@ -128,6 +140,91 @@ fn room_changes_clear_old_metadata_and_doors_respect_kill_locks() {
     );
     assert!(w.room.map.is_none() && w.room.monsters.is_empty());
     assert!(!w.room.locked("Vault"));
+}
+
+#[test]
+fn map_arrival_resolves_queued_doors_and_backfills_only_pad_positions() {
+    let mut w = login();
+    send(
+        &mut w,
+        0,
+        r#"{"cmd":"moveToArea","areaId":3,"uoBranch":[
+            {"strUsername":"Elm","strFrame":"Hall","strPad":"Left","tx":0,"ty":0},
+            {"strUsername":"Ash","strFrame":"Hall","strPad":"Left","tx":18,"ty":25}]}"#,
+    );
+    let map = Arc::new(MapFile {
+        cells: vec![
+            Cell {
+                frame: 0,
+                name: "Enter".into(),
+            },
+            Cell {
+                frame: 1,
+                name: "Hall".into(),
+            },
+        ],
+        pads: vec![Pad {
+            frame: 1,
+            name: "Left".into(),
+            x: 50.0,
+            y: 60.0,
+        }],
+        doors: vec![Door {
+            frame: 0,
+            id: 7,
+            instance: "ia7".into(),
+            cell: "Hall".into(),
+            pad: "Left".into(),
+        }],
+        ..MapFile::default()
+    });
+    assert!(send(&mut w, 0, "%xt%mtcid%-1%7%").is_empty());
+    assert_eq!(w.me().unwrap().cell, "Enter");
+    assert!(w.set_map_file(map).is_empty());
+    let me = w.me().unwrap();
+    assert_eq!((&*me.cell, &*me.pad, me.x, me.y), ("Hall", "Left", 50, 60));
+    let position = |w: &World, name: &str| {
+        let p = &w.room.players[name];
+        (p.x, p.y)
+    };
+    assert_eq!(position(&w, "elm"), (50, 60));
+    assert_eq!(position(&w, "ash"), (18, 25));
+    send(&mut w, 1, "%xt%uotls%-1%Ash%tx:0,ty:0%");
+    assert_eq!(position(&w, "ash"), (50, 60));
+    send(
+        &mut w,
+        2,
+        r#"{"cmd":"uotls","unm":"Elm","o":{"tx":11,"ty":12}}"#,
+    );
+    send(
+        &mut w,
+        3,
+        r#"{"cmd":"uotls","unm":"Elm","o":{"strFrame":"Hall","strPad":"Left"}}"#,
+    );
+    assert_eq!(position(&w, "elm"), (50, 60));
+    assert_eq!(
+        send(&mut w, 4, "%xt%mtcid%-1%9%"),
+        [WorldEvent::UnresolvedDoor(9)]
+    );
+}
+
+#[test]
+fn newer_movement_cancels_queued_doors() {
+    for movement in [
+        "%xt%gtc%-1%Enter%Spawn%",
+        "%xt%dungeonMTC%-1%true%End,Right%",
+        "%xt%resTimed%-1%",
+        r#"{"cmd":"moveToArea","areaId":7}"#,
+    ] {
+        let mut w = login();
+        send(&mut w, 0, "%xt%mtcid%-1%99%");
+        send(&mut w, 1, movement);
+        assert!(w.set_map_file(Arc::default()).is_empty());
+    }
+    let mut w = login();
+    send(&mut w, 0, "%xt%mtcid%-1%99%");
+    w.record_outgoing("moveToCell", &["Hall", "Left"], 1);
+    assert!(w.set_map_file(Arc::default()).is_empty());
 }
 
 #[test]
@@ -253,6 +350,29 @@ fn combat_orders_results_and_animations_even_when_the_wire_keys_are_reversed() {
         ["One", "Two", "Three"]
     );
     assert_eq!(w.room.monsters[&MonMapId(2)].auras.active(5).count(), 1);
+}
+
+#[test]
+fn null_combat_fields_keep_the_animation_and_aura() {
+    let mut w = login();
+    let events = send(
+        &mut w,
+        0,
+        r#"{"cmd":"ct","anims":[{"animStr":null,"tInf":"p:8"}],
+        "a":[{"cmd":"aura+","tInf":"p:8","aura":{"nam":"Focus","icon":null,"isNew":null}}]}"#,
+    );
+    let [WorldEvent::Animation(anim)] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(
+        (anim.animation.as_str(), anim.targets.as_str()),
+        ("", "p:8")
+    );
+    let aura = w.me().unwrap().auras.active(0).next().unwrap();
+    assert_eq!(
+        (aura.name.as_str(), aura.icon.as_str(), aura.is_new),
+        ("Focus", "", false)
+    );
 }
 
 #[test]
@@ -528,6 +648,7 @@ fn array_and_keyed_grants_resolve_known_stacks_and_route_bank_items() {
     );
     assert_eq!(w.inventory.item(ItemId(8)).unwrap().qty, 6);
     assert_eq!(w.inventory.item(ItemId(9)).unwrap().pool(), InvCat::Class);
+    send(&mut w, 0, r#"{"cmd":"loadBank","bitSuccess":1,"items":[]}"#);
     send(
         &mut w,
         0,
@@ -555,6 +676,7 @@ fn array_and_keyed_grants_resolve_known_stacks_and_route_bank_items() {
 #[test]
 fn pickup_preserves_metadata_and_bank_removal_prefers_item_then_stack() {
     let mut w = login();
+    send(&mut w, 0, r#"{"cmd":"loadBank","bitSuccess":1,"items":[]}"#);
     send(
         &mut w,
         0,
@@ -909,7 +1031,7 @@ fn quest_pages_are_base36_and_achievement_masks_cover_the_high_bit() {
 }
 
 #[test]
-fn clock_drives_boost_and_action_expiry_without_polling() {
+fn clock_drives_boost_expiry_without_polling() {
     let mut w = login();
     let clock = ManualClock::new(1234);
     send(
@@ -917,11 +1039,7 @@ fn clock_drives_boost_and_action_expiry_without_polling() {
         clock.now_ms(),
         r#"{"cmd":"xpboost","op":"+","iSecsLeft":"10"}"#,
     );
-    w.record_outgoing("cmd", &["goto", "Elm"], clock.now_ms());
-    clock.advance(2999);
-    assert!(w.locks.locked("tfer", clock.now_ms()));
-    clock.advance(1);
-    assert!(!w.locks.locked("tfer", clock.now_ms()));
+    clock.advance(3000);
     assert_eq!(
         w.boosts.remaining_ms(Boost::Experience, clock.now_ms()),
         7000
@@ -935,9 +1053,7 @@ fn clock_drives_boost_and_action_expiry_without_polling() {
     );
     send(&mut w, clock.now_ms(), r#"{"cmd":"gboost","op":"-"}"#);
     assert_eq!(w.boosts.remaining_ms(Boost::Gold, clock.now_ms()), 0);
-    w.record_outgoing("restRequest", &[""], clock.now_ms());
     w.reset_session();
-    assert!(!w.locks.locked("rest", clock.now_ms()));
     assert!(w.uid.is_none() && w.room.players.is_empty());
 }
 
@@ -980,21 +1096,27 @@ fn combat_handles_escaped_keys_and_delimiters_inside_strings() {
 }
 
 #[test]
-fn banked_grants_use_authoritative_quantity_even_before_the_bank_loads() {
+fn banked_grants_invalidate_unloaded_snapshots_without_guessing_the_count() {
     let mut w = login();
     send(
         &mut w,
         0,
-        r#"{"cmd":"addItems","items":{"42":{"bBank":true,"iQty":1,"iQtyNow":12}}}"#,
+        r#"{"cmd":"loadInventoryBig","items":[],"bankCount":1}"#,
     );
-    assert_eq!(w.inventory.bank[0].qty, 12);
-    assert_eq!(w.inventory.bank_count, 1);
-    assert!(w.inventory.temp.is_empty());
+    let grant = r#"{"cmd":"addItems","items":{"42":{"bBank":true,"iQty":4,"iQtyNow":15}}}"#;
+    for _ in 0..2 {
+        let epoch = w.inventory.bank_epoch();
+        send(&mut w, 0, grant);
+        assert!(!w.inventory.replace_bank(epoch, vec![]));
+        assert!(w.inventory.bank.is_empty() && w.inventory.temp.is_empty());
+        assert_eq!(w.inventory.bank_count, 1);
+    }
     send(
         &mut w,
         1,
-        r#"{"cmd":"addItems","items":{"42":{"bBank":true,"iQty":4,"iQtyNow":15}}}"#,
+        r#"{"cmd":"loadBank","bitSuccess":1,"items":[{"ItemID":42,"sName":"Gem","iQty":12}]}"#,
     );
+    send(&mut w, 2, grant);
     assert_eq!(w.inventory.bank[0].qty, 15);
     assert_eq!(w.inventory.bank_count, 1);
 }

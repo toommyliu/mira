@@ -39,6 +39,14 @@ impl MapCache {
         }))
     }
 
+    pub(crate) fn http(&self) -> &Client {
+        &self.0.http
+    }
+
+    pub(crate) fn base_url(&self) -> &Url {
+        &self.0.base_url
+    }
+
     pub async fn get(&self, filename: &str) -> MapResult {
         if !valid_map_filename(filename) {
             return Err(AuthError::Invalid("invalid map filename").into());

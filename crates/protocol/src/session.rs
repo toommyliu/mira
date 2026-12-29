@@ -9,10 +9,10 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::auth::{LoginTicket, ServerInfo, Token, resolve_server_addr};
+use crate::auth::{self, LoginTicket, ServerInfo, Token, resolve_server_addr};
 use crate::encode::{self, Action, ActionId, EncodeError, Target};
 use crate::map_cache::{MapCache, MapResult};
-use crate::world::LoginFailure;
+use crate::world::{BankSnapshot, LoginFailure, is_slowdown};
 use crate::{
     AreaId, Clock, DecodeError, Framer, ItemId, MAX_FRAME_BYTES, MapItemId, Message, MonMapId,
     QuestId, ShopId, ShopItemId, World, WorldEvent, parse, unpack, wire,
@@ -22,6 +22,7 @@ const QUEUE_LIMIT: usize = 64;
 const SLOW_GAP: Duration = Duration::from_millis(350);
 const SLOW_HOLD: Duration = Duration::from_secs(30);
 const AGGRO_REPEAT: Duration = Duration::from_secs(2);
+const PURCHASE_TIMEOUT_MS: i64 = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
@@ -43,6 +44,10 @@ pub enum DisconnectReason {
     Kicked { secs: u32 },
     #[error("server requires game version {0}")]
     VersionRejected(String),
+    #[error("SmartFox API version 157 rejected")]
+    ApiVersionRejected,
+    #[error("server unavailable: {0}")]
+    ServerUnavailable(String),
     #[error("login rejected: {0}")]
     Rejected(String),
     #[error("temporarily locked out: {0}")]
@@ -57,7 +62,10 @@ impl DisconnectReason {
     pub fn retryable(&self) -> bool {
         matches!(
             self,
-            Self::Kicked { .. } | Self::LockedOut(_) | Self::ConnectionLost(_)
+            Self::Kicked { .. }
+                | Self::LockedOut(_)
+                | Self::ConnectionLost(_)
+                | Self::ServerUnavailable(_)
         )
     }
 }
@@ -96,6 +104,8 @@ pub enum ActionError {
     MissingListing,
     #[error("request already pending")]
     Pending,
+    #[error("bank load failed: {0}")]
+    BankLoad(String),
     #[error(transparent)]
     Encode(#[from] EncodeError),
     #[error(transparent)]
@@ -156,6 +166,7 @@ impl SessionHandle {
         };
         let mut driver = Driver {
             world: handle.world.clone(),
+            token: ticket.token.clone(),
             phase,
             events,
             requests,
@@ -168,13 +179,14 @@ impl SessionHandle {
         };
         let server = server.clone();
         let username = ticket.username.clone();
-        let token = ticket.token.clone();
         let member = ticket.member;
         tokio::spawn(async move {
-            let reason = if let Some(refusal) = server.refusal(member) {
-                DisconnectReason::Rejected(refusal.into())
-            } else {
-                driver.run(stop, server, username, token, version).await
+            let reason = match server.refusal(member) {
+                Some(reason @ auth::MEMBERSHIP_REQUIRED) => {
+                    DisconnectReason::Rejected(reason.into())
+                }
+                Some(reason) => DisconnectReason::ServerUnavailable(reason.into()),
+                None => driver.run(stop, server, username, version).await,
             };
             driver.transition(Phase::Closed(reason));
         });
@@ -434,7 +446,7 @@ impl Command {
                 .ok_or(ActionError::Encode(EncodeError::MissingCharItem))
         };
         Ok(match self {
-            Self::Inject(_) => unreachable!(),
+            Self::Inject(_) | Self::LoadBank => unreachable!(),
             Self::Send(packet) => packet,
             Self::Cast {
                 slot,
@@ -471,12 +483,6 @@ impl Command {
                 banked(to)?.bank_item(),
                 inv.bank_space(),
             )?,
-            Self::LoadBank => {
-                if inv.pending_bank.is_some() {
-                    return Err(ActionError::Pending);
-                }
-                encode::load_bank(room)
-            }
         })
     }
 }
@@ -570,8 +576,15 @@ impl Outbox {
     }
 }
 
+struct BankLoad {
+    epoch: u64,
+    result: Result<BankSnapshot, auth::AuthError>,
+    reply: oneshot::Sender<Outcome>,
+}
+
 struct Driver {
     world: Arc<RwLock<World>>,
+    token: Token,
     phase: watch::Sender<Phase>,
     events: broadcast::Sender<Arc<SessionEvent>>,
     requests: mpsc::Receiver<Request>,
@@ -600,13 +613,12 @@ impl Driver {
         mut stop: watch::Receiver<()>,
         server: ServerInfo,
         username: String,
-        token: Token,
         mut version: String,
     ) -> DisconnectReason {
         let mut retries = 0;
         loop {
             self.transition(Phase::Connecting);
-            let login = match encode::login(&username, &version, &token.0) {
+            let login = match encode::login(&username, &version, &self.token.0) {
                 Ok(packet) => packet,
                 Err(e) => return DisconnectReason::Protocol(e.to_string()),
             };
@@ -614,6 +626,11 @@ impl Driver {
                 let addr = resolve_server_addr(&server.host, server.port).await?;
                 let stream = TcpStream::connect(addr).await?;
                 stream.set_nodelay(true)?;
+                socket2::SockRef::from(&stream).set_tcp_keepalive(
+                    &socket2::TcpKeepalive::new()
+                        .with_time(Duration::from_secs(60))
+                        .with_interval(Duration::from_secs(15)),
+                )?;
                 Ok::<_, io::Error>(stream)
             };
             let mut stream = tokio::select! {
@@ -664,6 +681,7 @@ impl Driver {
             packets: Vec::new(),
         };
         let mut framer = Framer::default();
+        let mut bank = JoinSet::new();
         let mut buf = [0; 8192];
         let deadline = tokio::time::sleep(Duration::from_secs(60));
         tokio::pin!(deadline);
@@ -690,11 +708,14 @@ impl Driver {
                     }
                 }
                 Some(request) = self.requests.recv() => {
-                    self.enqueue(request);
+                    self.enqueue(request, &mut bank);
                     for _ in 1..QUEUE_LIMIT {
                         let Ok(request) = self.requests.try_recv() else { break };
-                        self.enqueue(request);
+                        self.enqueue(request, &mut bank);
                     }
+                }
+                Some(Ok(load)) = bank.join_next(), if !bank.is_empty() => {
+                    self.finish_bank_load(load);
                 }
                 _ = async { if let Some(at) = resume { sleep_until(at).await } }, if !self.outbox.queue.is_empty() => {
                     let request = self.outbox.queue.pop_front().unwrap();
@@ -703,7 +724,9 @@ impl Driver {
                 Some(result) = self.loading.join_next(), if !self.loading.is_empty() => {
                     match result {
                         Ok(Ok(map)) => {
-                            self.world.write().unwrap().set_map_file(map);
+                            let events = self.world.write().unwrap().set_map_file(map);
+                            self.effects.extend(events);
+                            self.publish_effects();
                             self.emit(SessionEvent::MapLoaded);
                         }
                         _ => {
@@ -724,12 +747,18 @@ impl Driver {
         if request.reply.is_closed() {
             return Ok(());
         }
-        let encoded = request.command.encode(
-            &self.world.read().unwrap(),
-            request.room,
-            self.action,
-            self.clock.now_ms(),
-        );
+        let now = self.clock.now_ms();
+        if matches!(request.command, Command::Buy(..)) {
+            self.world
+                .write()
+                .unwrap()
+                .pending_purchase
+                .take_if(|purchase| now.saturating_sub(purchase.sent_ms) >= PURCHASE_TIMEOUT_MS);
+        }
+        let encoded =
+            request
+                .command
+                .encode(&self.world.read().unwrap(), request.room, self.action, now);
         let result = match encoded {
             Ok(packet) => {
                 self.write(stream, &packet).await?;
@@ -742,16 +771,65 @@ impl Driver {
         Ok(())
     }
 
-    fn enqueue(&mut self, request: Request) {
+    fn enqueue(&mut self, request: Request, bank: &mut JoinSet<BankLoad>) {
         if request.reply.is_closed() {
             return;
         }
-        if let Command::Inject(text) = request.command {
-            let result = self.inject(text);
-            let _ = request.reply.send(result);
-        } else {
-            self.outbox.enqueue(request);
+        match request.command {
+            Command::Inject(text) => {
+                let result = self.inject(text);
+                let _ = request.reply.send(result);
+            }
+            Command::LoadBank => {
+                let world = self.world.read().unwrap();
+                let error = if world.room.id != Some(request.room) {
+                    ActionError::Superseded
+                } else if !bank.is_empty() {
+                    ActionError::Pending
+                } else if let Some(char_id) = world.char_id {
+                    let epoch = world.inventory.bank_epoch();
+                    let maps = self.maps.clone();
+                    let token = self.token.clone();
+                    bank.spawn(async move {
+                        let result =
+                            auth::fetch_bank(maps.http(), maps.base_url(), char_id, &token).await;
+                        BankLoad {
+                            epoch,
+                            result,
+                            reply: request.reply,
+                        }
+                    });
+                    return;
+                } else {
+                    ActionError::NotReady
+                };
+                let _ = request.reply.send(Err(error));
+            }
+            _ => self.outbox.enqueue(request),
         }
+    }
+
+    fn finish_bank_load(&mut self, load: BankLoad) {
+        let result = match load.result {
+            Ok(bank) => {
+                let replaced = self
+                    .world
+                    .write()
+                    .unwrap()
+                    .inventory
+                    .replace_bank(load.epoch, bank.items);
+                if replaced {
+                    self.effects
+                        .extend(bank.malformed.into_iter().map(WorldEvent::Malformed));
+                    self.publish_effects();
+                    Ok(())
+                } else {
+                    Err(ActionError::Superseded)
+                }
+            }
+            Err(error) => Err(ActionError::BankLoad(error.to_string())),
+        };
+        let _ = load.reply.send(result);
     }
 
     fn inject(&mut self, text: String) -> Outcome {
@@ -865,7 +943,7 @@ impl Driver {
                         startup.packets.push(login);
                     }
                 }
-                "apiKO" => return Err(Reason::VersionRejected("157".into())),
+                "apiKO" => return Err(Reason::ApiVersionRejected),
                 "joinOK" if *self.phase.borrow() == Phase::Loading => startup.joined = true,
                 "logout" => return Err(Reason::LoggedOut),
                 _ => {}
@@ -924,11 +1002,10 @@ impl Driver {
                         startup.packets.push(encode::retrieve_inventory(room, uid));
                     }
                 }
-                WorldEvent::Server(text) | WorldEvent::Warning(text) | WorldEvent::Notify(text) => {
-                    let lower = text.to_ascii_lowercase();
-                    if lower.contains("please slow down") || lower.contains("too soon") {
-                        self.outbox.slow_down();
-                    }
+                WorldEvent::Server(text) | WorldEvent::Warning(text) | WorldEvent::Notify(text)
+                    if is_slowdown(text) =>
+                {
+                    self.outbox.slow_down();
                 }
                 _ => {}
             }

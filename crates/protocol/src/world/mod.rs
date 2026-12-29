@@ -6,20 +6,19 @@ mod shop;
 mod skills;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::swf_scan::MapFile;
 use crate::wire::XtMessage;
 use crate::{EntityId, ItemId, Message, MonMapId, QuestId, ShopId, flex};
 
 pub use combat::{ActionResult, Animation, Aura, Auras, CombatText, Target, Vitals};
+pub(crate) use inventory::BankSnapshot;
 pub use inventory::{Enhancement, Faction, InvCat, Inventory, Item};
 pub use quest::{Quest, QuestProgress, Reward, Rewards};
 pub use room::{Monster, MonsterDef, Player, Room};
 pub use shop::{Listing, Shop};
-pub use skills::{ActionLocks, Boosts, Skill, Skills};
+pub use skills::{Boosts, Skill, Skills};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum LoginFailure {
@@ -39,6 +38,7 @@ pub enum WorldEvent {
     Warning(String),
     Notify(String),
     AreaChanged,
+    UnresolvedDoor(i64),
     PlayerLeft(EntityId),
     MonsterKilled(MonMapId),
     Action(ActionResult),
@@ -67,15 +67,28 @@ pub enum WorldEvent {
     Purchased(ItemId),
 }
 
+pub(crate) fn is_slowdown(text: &str) -> bool {
+    ["please slow down", "too soon"].iter().any(|phrase| {
+        text.as_bytes()
+            .windows(phrase.len())
+            .any(|part| part.eq_ignore_ascii_case(phrase.as_bytes()))
+    })
+}
+
+pub(crate) struct PendingPurchase {
+    item: Item,
+    pub(crate) sent_ms: i64,
+}
+
 #[derive(Default)]
 pub struct World {
     pub uid: Option<EntityId>,
+    pub char_id: Option<i64>,
     pub username: String,
     pub server_time: String,
     pub room: Room,
     pub target: Option<Target>,
     pub skills: Skills,
-    pub locks: ActionLocks,
     pub boosts: Boosts,
     pub gold: u64,
     pub coins: u64,
@@ -88,7 +101,7 @@ pub struct World {
     pub progress: QuestProgress,
     pub shop: Option<Shop>,
     pub hair_shop: Option<ShopId>,
-    pub(crate) pending_purchase: Option<Item>,
+    pub(crate) pending_purchase: Option<PendingPurchase>,
 }
 
 type Checked<T = ()> = Result<T, &'static str>;
@@ -105,12 +118,7 @@ impl World {
         self.inventory.epoch = epoch;
     }
 
-    pub fn set_map_file(&mut self, map: Arc<MapFile>) {
-        self.room.map = Some(map);
-    }
-
     pub fn record_outgoing(&mut self, cmd: &str, args: &[&str], now_ms: i64) {
-        self.locks.record(cmd, args, now_ms);
         match (cmd, args) {
             ("moveToCell", [cell, pad, ..]) => self.move_to(cell, pad),
             ("mv", [x, y, ..]) => {
@@ -141,7 +149,10 @@ impl World {
                             .iter()
                             .find(|row| Some(row.id.0) == listing && Some(row.item.id.0) == item)
                     })
-                    .map(|row| row.item.clone());
+                    .map(|row| PendingPurchase {
+                        item: row.item.clone(),
+                        sent_ms: now_ms,
+                    });
             }
             ("loadBank", _) => self.inventory.begin_bank_load(),
             _ => {}
@@ -197,6 +208,15 @@ impl World {
             "getQuests" | "getQuests2" | "acceptQuest" | "ccqr" | "updateQuest"
             | "setAchievement" => self.quest_update(cmd, &data()?, out),
             "balance" | "updateGoldCoins" => self.balance(&data()?),
+            "levelUp" => {
+                let data = data()?;
+                self.exp = data.num("xp")?.unwrap_or(self.exp);
+                self.exp_to_level = data.num("intExpToLevel")?.unwrap_or(self.exp_to_level);
+                if let Some(me) = self.me_mut() {
+                    me.level = data.num("intLevel")?.unwrap_or(me.level);
+                }
+                Ok(())
+            }
             "addGoldExp" => self.gain(&data()?, out),
             "loadInventoryBig" | "loadBank" | "bankFromInv" | "bankToInv" | "bankSwapInv"
             | "dropItem" | "addItems" | "getDrop" | "sellItem" | "removeItem" | "turnIn"
@@ -231,9 +251,17 @@ impl World {
             "logoutWarning" => out.push(WorldEvent::LogoutWarning(
                 xt.arg(1).and_then(|s| s.parse().ok()).ok_or("lockout")?,
             )),
-            "server" => out.push(WorldEvent::Server(first()?.into())),
-            "warning" => out.push(WorldEvent::Warning(first()?.into())),
-            "notify" => out.push(WorldEvent::Notify(first()?.into())),
+            "server" | "warning" | "notify" => {
+                let text = first()?;
+                if self.pending_purchase.is_some() && is_slowdown(text) {
+                    self.pending_purchase = None;
+                }
+                out.push(match xt.cmd {
+                    "server" => WorldEvent::Server(text.into()),
+                    "warning" => WorldEvent::Warning(text.into()),
+                    _ => WorldEvent::Notify(text.into()),
+                });
+            }
             _ => return self.room_xt(xt, out),
         }
         Ok(())

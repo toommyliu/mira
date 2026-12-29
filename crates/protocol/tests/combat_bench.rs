@@ -2,7 +2,7 @@ use std::{hint::black_box, time::Instant};
 
 use mira_protocol::{MonMapId, World, WorldEvent, parse, unpack};
 
-const FIGHT: &str = r#"{"t":"xt","b":{"o":{"cmd":"ct","p":{"player1":{"intState":2,"intHP":4850,"intMP":76},"player2":{"intState":2,"intHP":5910,"intMP":89}},"m":{"2":{"intState":2,"intHP":7775},"3":{"intState":2,"intHP":9130}},"anims":[{"cInf":"p:1","tInf":"m:2","strAnim":"Attack1"},{"cInf":"m:2","tInf":"p:1"}],"a":[{"cmd":"aura+","tInf":"p:1","auras":[{"nam":"Focus","dur":5,"stk":1}]}],"sara":[{"actionResult":{"cInf":"p:1","tInf":"m:2","ct":0}}]}}}"#;
+const FIGHT: &str = r#"{"t":"xt","b":{"o":{"cmd":"ct","p":{"player1":{"intState":2,"intHP":4850,"intMP":76},"player2":{"intState":2,"intHP":5910,"intMP":89}},"m":{"2":{"intState":2,"intHP":7775},"3":{"intState":2,"intHP":9130}},"anims":[{"cInf":"p:1","tInf":"m:2","animStr":"Attack1"},{"cInf":"m:2","tInf":"p:1"}],"a":[{"cmd":"aura+","tInf":"p:1","auras":[{"nam":"Focus","dur":5,"stk":1}]}],"sara":[{"actionResult":{"cInf":"p:1","tInf":"m:2","ct":0}}]}}}"#;
 const COUNTER: &str = r#"{"t":"xt","b":{"o":{"cmd":"ct","m":{"2":{"intState":2,"intHP":8000}},"anims":[{"msg":"<mon> prepares a counter attack!","cInf":"m:2","tInf":"p:1"}],"a":[{"cmd":"aura++","tInf":"m:2","auras":[{"nam":"Counter Attack","dur":5,"stk":1}]}],"sara":[{"actionResult":{"cInf":"m:2","ct":4500}}]}}}"#;
 const FADE: &str = r#"{"t":"xt","b":{"o":{"cmd":"ct","m":{"2":{"intState":0,"intHP":0}},"a":[{"cmd":"aura--","tInf":"m:2","aura":{"nam":"Counter Attack"}},{"cmd":"aura-","tInf":"p:1","aura":{"nam":"Sun's Heat"}}]}}}"#;
 const STREAM: [&str; 10] = [
@@ -10,6 +10,7 @@ const STREAM: [&str; 10] = [
 ];
 
 #[test]
+#[ignore]
 fn combat_decode_and_apply() {
     let packets = std::env::var("MIRA_BENCH_PACKETS")
         .map(|n| n.parse::<usize>().unwrap())

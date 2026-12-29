@@ -84,7 +84,9 @@ struct Borrowed<'a>(#[serde(borrow)] Cow<'a, str>);
 
 impl<'de> Deserialize<'de> for CombatText {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let Borrowed(s) = Borrowed::deserialize(d)?;
+        let Some(Borrowed(s)) = Option::<Borrowed>::deserialize(d)? else {
+            return Ok(Self::default());
+        };
         let mut bytes = [0; 32];
         if s.len() > bytes.len() {
             return Ok(Self(Text::Long(s.into_owned())));
@@ -132,6 +134,10 @@ pub struct ActionResult {
     pub result: Option<i32>,
 }
 
+fn default_false<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(flex::opt_bool(d)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Aura {
     #[serde(rename = "nam")]
@@ -142,7 +148,7 @@ pub struct Aura {
     pub seconds: Option<f64>,
     #[serde(rename = "val", default, deserialize_with = "flex::opt_float")]
     pub value: Option<f64>,
-    #[serde(rename = "isNew", default, deserialize_with = "flex::bool")]
+    #[serde(rename = "isNew", default, deserialize_with = "default_false")]
     pub is_new: bool,
     #[serde(default, deserialize_with = "flex::bool")]
     pub persist: bool,

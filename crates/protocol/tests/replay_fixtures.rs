@@ -59,6 +59,7 @@ fn logged_in() -> World {
 fn login_builds_the_room_character_and_inventory() {
     let w = logged_in();
     assert_eq!(w.uid, Some(EntityId(101)));
+    assert_eq!(w.char_id, Some(201));
     assert_eq!(w.username, "aster");
     assert_eq!(w.server_time, "2000-01-01T12:00:00");
     assert_eq!(w.room.id, Some(AreaId(2)));

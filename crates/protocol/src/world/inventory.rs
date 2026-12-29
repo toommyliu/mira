@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
+use serde::de::{SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::{Checked, Events, Fields, Listing, World, WorldEvent, rows};
@@ -144,6 +147,39 @@ pub struct Faction {
     pub rep: u32,
 }
 
+#[derive(Default)]
+pub(crate) struct BankSnapshot {
+    pub items: Vec<Item>,
+    pub malformed: Vec<&'static str>,
+}
+
+impl<'de> Deserialize<'de> for BankSnapshot {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct BankRows;
+
+        impl<'de> Visitor<'de> for BankRows {
+            type Value = BankSnapshot;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an array of bank items")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut rows: A) -> Result<BankSnapshot, A::Error> {
+                let mut bank = BankSnapshot::default();
+                while let Some(row) = rows.next_element::<Value>()? {
+                    match Item::read(&row, None) {
+                        Ok(item) => bank.items.push(item),
+                        Err(field) => bank.malformed.push(field),
+                    }
+                }
+                Ok(bank)
+            }
+        }
+
+        d.deserialize_seq(BankRows)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Inventory {
     pub items: Vec<Item>,
@@ -159,7 +195,7 @@ pub struct Inventory {
     pub factions: Vec<Faction>,
     pub procs: BTreeMap<u32, String>,
     pub(super) epoch: u64,
-    pub(crate) pending_bank: Option<u64>,
+    pending_bank: Option<u64>,
 }
 
 fn take(items: &mut Vec<Item>, id: ItemId) -> Option<Item> {
@@ -350,12 +386,16 @@ impl Inventory {
                 .chain(&self.drops)
                 .find(|i| i.id == id)
         });
-        let qty = row.num("iQty")?.unwrap_or(1u32);
-        let char_id = row.num("CharItemID")?.map(CharItemId);
-        let enhancement = Enhancement::read(row)?;
         let class =
             row.text("sType") == "Class" || known.is_some_and(|i| i.pool() == InvCat::Class);
         let bank = row.flag("bBank")? == Some(true) && !class;
+        if bank && !self.bank_loaded {
+            self.epoch = self.epoch.wrapping_add(1);
+            return Ok(());
+        }
+        let qty = row.num("iQty")?.unwrap_or(1u32);
+        let char_id = row.num("CharItemID")?.map(CharItemId);
+        let enhancement = Enhancement::read(row)?;
         let temp = !bank
             && !class
             && row

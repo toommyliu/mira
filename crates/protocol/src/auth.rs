@@ -2,7 +2,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use std::{fmt, io};
 
-use reqwest::{Client, RequestBuilder, StatusCode, header::USER_AGENT};
+use reqwest::header::{HeaderValue, USER_AGENT};
+use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -10,9 +11,11 @@ use url::Url;
 
 use crate::flex;
 use crate::swf_scan::{self, MAX_SWF_BYTES, SwfError};
+use crate::world::BankSnapshot;
 
 pub const DEFAULT_BASE_URL: &str = "https://game.aq.com/game/";
 const PLAYER: &str = "Ruffle/0.7.1 (https://ruffle.rs)";
+pub(crate) const MEMBERSHIP_REQUIRED: &str = "Membership required";
 
 #[derive(Clone)]
 pub struct Token(pub(crate) String);
@@ -51,15 +54,24 @@ pub struct ServerInfo {
 
 impl ServerInfo {
     pub fn full(&self) -> bool {
-        self.capacity > 0 && self.players >= self.capacity
+        self.full_for(false)
+    }
+
+    pub fn full_for(&self, member: bool) -> bool {
+        let limit = if member {
+            self.capacity.saturating_add(1000)
+        } else {
+            self.capacity
+        };
+        self.capacity > 0 && self.players >= limit
     }
 
     pub fn refusal(&self, member: bool) -> Option<&'static str> {
         if !self.online {
             Some("Server is offline")
         } else if self.members_only && !member {
-            Some("Membership required")
-        } else if self.full() {
+            Some(MEMBERSHIP_REQUIRED)
+        } else if self.full_for(member) {
             Some("Server is full")
         } else {
             None
@@ -129,18 +141,19 @@ fn servers(rows: &[Value]) -> Vec<ServerInfo> {
         .collect()
 }
 
+fn nonce() -> Result<u32, AuthError> {
+    let mut bytes = [0; 4];
+    getrandom::getrandom(&mut bytes).map_err(|_| AuthError::Invalid("no random source"))?;
+    Ok(u32::from_ne_bytes(bytes))
+}
+
 pub async fn login(
     http: &Client,
     base_url: &Url,
     username: &str,
     password: &str,
 ) -> Result<LoginTicket, AuthError> {
-    let mut nonce = [0; 4];
-    getrandom::getrandom(&mut nonce).map_err(|_| AuthError::Invalid("no random source"))?;
-    let url = base_url.join(&format!(
-        "api/login/now?ran=0.{}",
-        u32::from_ne_bytes(nonce)
-    ))?;
+    let url = base_url.join(&format!("api/login/now?ran=0.{}", nonce()?))?;
     let request = http
         .post(url)
         .form(&[("user", username), ("pass", password), ("option", "1")]);
@@ -159,7 +172,10 @@ pub async fn login(
             .unwrap_or("Login did not return a token");
         return Err(AuthError::Rejected(message.into()));
     }
-    let upgrade = grant.get("iUpgDays").unwrap_or(&grant["iUpg"]);
+    let member = match flex::int::<_, i64>(&grant["iUpgDays"]) {
+        Ok(days) => days >= 0,
+        Err(_) => flex::int::<_, i64>(&grant["iUpg"]).unwrap_or_default() > 0,
+    };
     Ok(LoginTicket {
         username: grant["unm"]
             .as_str()
@@ -167,11 +183,33 @@ pub async fn login(
             .unwrap_or(username)
             .into(),
         token: Token(token.into()),
-        member: flex::int::<_, i64>(upgrade).unwrap_or_default() > 0,
+        member,
         servers: reply["servers"]
             .as_array()
             .map_or_else(Vec::new, |rows| servers(rows)),
     })
+}
+
+pub(crate) async fn fetch_bank(
+    http: &Client,
+    base_url: &Url,
+    char_id: i64,
+    token: &Token,
+) -> Result<BankSnapshot, AuthError> {
+    let url = base_url.join(&format!("api/char/bank?v=0.{}", nonce()?))?;
+    let mut token =
+        HeaderValue::from_str(&token.0).map_err(|_| AuthError::Invalid("invalid token header"))?;
+    token.set_sensitive(true);
+    let request = http
+        .post(url)
+        .header("ccid", char_id.to_string())
+        .header("token", token)
+        .form(&[("layout", r#"{"cat":"all"}"#)]);
+    let bytes = download(request, 8 * 1024 * 1024, 30).await?;
+    tokio::task::spawn_blocking(move || serde_json::from_slice(&bytes))
+        .await
+        .map_err(|_| AuthError::Invalid("bank decoding failed"))?
+        .map_err(|_| AuthError::Invalid("invalid bank response"))
 }
 
 pub async fn fetch_servers(http: &Client, base_url: &Url) -> Result<Vec<ServerInfo>, AuthError> {

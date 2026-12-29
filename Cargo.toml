@@ -29,6 +29,7 @@ mira-ui = { path = "crates/ui" }
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+socket2 = "0.6"
 swf = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f94605ba3a167ac87524efe8" }
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "net", "time", "io-util", "sync", "macros"] }

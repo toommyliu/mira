@@ -81,12 +81,13 @@ impl World {
             }
             "loadHairShop" => self.hair_shop = Some(ShopId(data.required("HairShopID")?)),
             "buyItem" => {
-                let Some(item) = self.pending_purchase.take() else {
+                let Some(purchase) = self.pending_purchase.take() else {
                     return Ok(());
                 };
                 if data.flag("bitSuccess")? != Some(true) {
                     return Ok(());
                 }
+                let item = purchase.item;
                 let id = item.id;
                 if data.num::<i64>("ItemID")?.is_some_and(|n| n != id.0) {
                     return Err("ItemID");
