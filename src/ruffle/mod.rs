@@ -1,4 +1,5 @@
 mod backends;
+mod bridge;
 pub(crate) mod context_menu;
 mod executor;
 pub(crate) mod extras;
@@ -18,8 +19,7 @@ use std::{
 
 use ruffle_core::{
     FloatDuration, Player, PlayerBuilder, StageScaleMode, backend::ui::MouseCursor,
-    config::Letterbox, context::UpdateContext, external::ExternalInterfaceProvider,
-    tag_utils::SwfMovie,
+    config::Letterbox, tag_utils::SwfMovie,
 };
 use ruffle_render::backend::RenderBackend;
 
@@ -34,7 +34,7 @@ use crate::{
         sign_in::{self, ConnectionStatus},
         spammer, watchdog,
     },
-    bridge::{self, Bridge, BridgeError, Event, Packets},
+    bridge::{Bridge, BridgeError, Event, Packets},
     domain::{
         CombatCooldown,
         auth::{Credentials, LOGIN_GATE, Logins, Request as AuthRequest},
@@ -52,6 +52,7 @@ use crate::{
     scripting::{self, Calls, GameSession, ToPlayer},
 };
 use backends::{Headless, Navigator, Storage, Ui};
+use bridge::PlayerEvents;
 use context_menu::{ContextMenu, MenuSelection, PlayerInput};
 use executor::Executor;
 pub(crate) use surface::Surface;
@@ -516,7 +517,7 @@ fn run(
         player.set_background_color(Some(ruffle_core::Color::BLACK));
         player.set_mouse_in_stage(false);
     }
-    bridge.attach(&player);
+    bridge::attach(&bridge, &player);
     let session = Rc::new(GameSession {
         bridge: bridge.clone(),
         logins: Rc::new(Logins::gated(&LOGIN_GATE)),
@@ -660,7 +661,9 @@ fn run(
                         match (selection, map_load) {
                             (Some(MenuSelection::Stats), _) => stats.enabled = !stats.enabled,
                             (Some(MenuSelection::RetryMapLoad), Some(load)) => {
-                                if let Err(error) = bridge::world::retry_map_load(&bridge, &load) {
+                                if let Err(error) =
+                                    crate::bridge::world::retry_map_load(&bridge, &load)
+                                {
                                     tracing::warn!(%error, "couldn't retry map load");
                                 }
                             }
@@ -704,7 +707,7 @@ fn run(
             pacing.minimal = minimal;
             if !minimal {
                 pacing.resized = true;
-                let _ = bridge::flash::call_game_function0(&bridge, "world.applySmoothBG");
+                let _ = crate::bridge::flash::call_game_function0(&bridge, "world.applySmoothBG");
             }
         }
         listeners.set_visible(pacing.presenting());
@@ -768,34 +771,9 @@ fn run(
     result
 }
 
-struct PlayerEvents<F> {
-    bridge: Bridge,
-    before_dispatch: F,
-}
-
-impl<F: Fn()> ExternalInterfaceProvider for PlayerEvents<F> {
-    fn call_method(
-        &self,
-        context: &mut UpdateContext<'_>,
-        name: &str,
-        args: &[bridge::Value],
-    ) -> bridge::Value {
-        (self.before_dispatch)();
-        self.bridge.call_method(context, name, args)
-    }
-
-    fn on_callback_available(&self, name: &str) {
-        self.bridge.on_callback_available(name);
-    }
-
-    fn get_id(&self) -> Option<String> {
-        self.bridge.get_id()
-    }
-}
-
 fn subscribe<F: Fn(&Event) -> bool + 'static>(
     bridge: &Bridge,
-) -> impl Fn(F) -> bridge::Subscription + 'static {
+) -> impl Fn(F) -> crate::bridge::Subscription + 'static {
     let bridge = bridge.clone();
     move |wants| bridge.subscribe(wants)
 }
@@ -1151,7 +1129,7 @@ mod tests {
             }
         }
 
-        let (_player, bridge) = bridge::tests::fixture();
+        let (_player, bridge) = crate::bridge::tests::fixture();
         let (session, rx) = Runtime::observed();
         let executor = Executor::new(session.inbox.clone());
         let calls = PlayerCalls {

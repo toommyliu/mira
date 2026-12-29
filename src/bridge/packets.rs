@@ -140,7 +140,7 @@ impl PartialEq for Response {
 }
 
 impl Response {
-    fn new(format: Option<Format>, command: Option<String>, text: String) -> Self {
+    pub(crate) fn new(format: Option<Format>, command: Option<String>, text: String) -> Self {
         Self(Rc::new(ResponseData {
             format,
             command,

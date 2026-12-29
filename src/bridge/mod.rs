@@ -15,14 +15,7 @@ use std::{
     collections::VecDeque,
     future::poll_fn,
     rc::{Rc, Weak},
-    sync::{self, Arc, Mutex, TryLockError},
     task::{Poll, Waker},
-};
-
-use ruffle_core::{
-    Player,
-    context::UpdateContext,
-    external::{CallbackError, ExternalInterfaceProvider},
 };
 
 pub(crate) use decode::DecodeError;
@@ -102,9 +95,7 @@ pub(crate) struct Bridge(Rc<Shared>);
 
 #[derive(Default)]
 struct Shared {
-    player: RefCell<sync::Weak<Mutex<Player>>>,
-    #[cfg(test)]
-    loader: Option<Rc<dyn Loader>>,
+    loader: RefCell<Option<Rc<dyn Loader>>>,
     loaded: Cell<bool>,
     identity: RefCell<Rc<packets::SessionIdentity>>,
     dialog: tokio::sync::watch::Sender<bool>,
@@ -116,19 +107,44 @@ impl Bridge {
     #[cfg(test)]
     pub(crate) fn with_loader(loader: Rc<dyn Loader>) -> Self {
         Self(Rc::new(Shared {
-            loader: Some(loader),
+            loader: RefCell::new(Some(loader)),
             loaded: Cell::new(true),
             ..Shared::default()
         }))
     }
 
-    pub(crate) fn attach(&self, player: &Arc<Mutex<Player>>) {
-        self.0.player.replace(Arc::downgrade(player));
+    pub(crate) fn attach(&self, loader: Rc<dyn Loader>) {
+        self.0.loader.replace(Some(loader));
     }
 
     pub(crate) fn detach(&self) {
-        self.0.player.take();
+        self.0.loader.take();
         self.0.identity.take().retire();
+    }
+
+    pub(crate) fn deliver_external(&self, name: &str, args: &[Value]) {
+        match Event::parse(name, args) {
+            Ok(Some(event)) => self.deliver(event),
+            Ok(None) => tracing::debug!(callback = name, "unhandled loader call"),
+            Err(error) => tracing::warn!(%error, "couldn't read a loader event"),
+        }
+    }
+
+    pub(crate) fn deliver(&self, event: Event) {
+        match &event {
+            Event::ConnectionDialog { mounted } => {
+                self.0.dialog.send_replace(*mounted);
+                return;
+            }
+            Event::Loaded => self.0.loaded.set(true),
+            Event::Debug { message } => tracing::debug!(%message, "loader message"),
+            Event::Connection { .. } => self.0.identity.take().retire(),
+            Event::ExtensionResponse { packet } => {
+                packet.set_identity(self.0.identity.borrow().clone())
+            }
+            _ => {}
+        }
+        self.0.events.publish(&event);
     }
 
     pub(crate) fn loaded(&self) -> bool {
@@ -226,71 +242,12 @@ impl Events {
 
 impl Loader for Bridge {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
-        #[cfg(test)]
-        if let Some(loader) = &self.0.loader {
-            return loader.call(callback, args);
-        }
-        let player = self
-            .0
-            .player
-            .borrow()
-            .upgrade()
-            .ok_or(BridgeError::Stopped)?;
-        let mut player = player.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => BridgeError::Reentrant(callback),
-            TryLockError::Poisoned(_) => BridgeError::Stopped,
-        })?;
-        player.mutate_with_update_context(|context| {
-            let function = context
-                .external_interface
-                .get_callback(callback)
-                .ok_or(BridgeError::Unavailable(callback))?;
-            function
-                .call_result(context, callback, args)
-                .map_err(|error| match error {
-                    CallbackError::NotReady => BridgeError::NotReady(callback),
-                    CallbackError::Thrown(message) | CallbackError::ReplyConversion(message) => {
-                        BridgeError::Threw { callback, message }
-                    }
-                })
-        })
+        let loader = self.0.loader.borrow().clone().ok_or(BridgeError::Stopped)?;
+        loader.call(callback, args)
     }
 
     fn moves(&self) -> &Moves {
         &self.0.moves
-    }
-}
-
-impl ExternalInterfaceProvider for Bridge {
-    fn call_method(&self, _context: &mut UpdateContext<'_>, name: &str, args: &[Value]) -> Value {
-        match Event::parse(name, args) {
-            Ok(Some(Event::ConnectionDialog { mounted })) => {
-                self.0.dialog.send_replace(mounted);
-            }
-            Ok(Some(event)) => {
-                match &event {
-                    Event::Loaded => self.0.loaded.set(true),
-                    Event::Debug { message } => tracing::debug!(%message, "loader message"),
-                    Event::Connection { .. } => self.0.identity.take().retire(),
-                    Event::ExtensionResponse { packet } => {
-                        packet.set_identity(self.0.identity.borrow().clone())
-                    }
-                    _ => {}
-                }
-                self.0.events.publish(&event);
-            }
-            Ok(None) => tracing::debug!(callback = name, "unhandled loader call"),
-            Err(error) => tracing::warn!(%error, "couldn't read a loader event"),
-        }
-        Value::Undefined
-    }
-
-    fn on_callback_available(&self, name: &str) {
-        tracing::trace!(callback = name, "loader callback registered");
-    }
-
-    fn get_id(&self) -> Option<String> {
-        None
     }
 }
 
@@ -455,12 +412,21 @@ pub(crate) mod tests {
     use std::{
         cell::RefCell,
         pin::pin,
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            self, Arc, Mutex, TryLockError,
+            atomic::{AtomicUsize, Ordering},
+        },
         task::{Context, Wake},
     };
 
     use futures::FutureExt as _;
-    use ruffle_core::{PlayerBuilder, tag_utils::SwfMovie};
+    use ruffle_core::{
+        Player, PlayerBuilder,
+        context::UpdateContext,
+        external::{CallbackError, ExternalInterfaceProvider},
+        tag_utils::SwfMovie,
+    };
+
     use swf::avm1::types::{Action, DefineFunction, Push, Value as Avm1};
 
     use super::*;
@@ -683,6 +649,65 @@ pub(crate) mod tests {
         (player, bridge)
     }
 
+    struct FixtureLoader {
+        player: sync::Weak<Mutex<Player>>,
+        moves: Moves,
+    }
+
+    pub(super) fn attach(bridge: &Bridge, player: &Arc<Mutex<Player>>) {
+        bridge.attach(Rc::new(FixtureLoader {
+            player: Arc::downgrade(player),
+            moves: bridge.moves().clone(),
+        }));
+    }
+
+    impl Loader for FixtureLoader {
+        fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
+            let player = self.player.upgrade().ok_or(BridgeError::Stopped)?;
+            let mut player = player.try_lock().map_err(|error| match error {
+                TryLockError::WouldBlock => BridgeError::Reentrant(callback),
+                TryLockError::Poisoned(_) => BridgeError::Stopped,
+            })?;
+            player.mutate_with_update_context(|context| {
+                let function = context
+                    .external_interface
+                    .get_callback(callback)
+                    .ok_or(BridgeError::Unavailable(callback))?;
+                function
+                    .call_result(context, callback, args)
+                    .map_err(|error| match error {
+                        CallbackError::NotReady => BridgeError::NotReady(callback),
+                        CallbackError::Thrown(message)
+                        | CallbackError::ReplyConversion(message) => {
+                            BridgeError::Threw { callback, message }
+                        }
+                    })
+            })
+        }
+
+        fn moves(&self) -> &Moves {
+            &self.moves
+        }
+    }
+
+    impl ExternalInterfaceProvider for Bridge {
+        fn call_method(
+            &self,
+            _context: &mut UpdateContext<'_>,
+            name: &str,
+            args: &[Value],
+        ) -> Value {
+            self.deliver_external(name, args);
+            Value::Undefined
+        }
+
+        fn on_callback_available(&self, _name: &str) {}
+
+        fn get_id(&self) -> Option<String> {
+            None
+        }
+    }
+
     pub(crate) fn unloaded_fixture(bytes: &[u8]) -> (Arc<Mutex<Player>>, Bridge) {
         let movie =
             SwfMovie::from_data(bytes, "file:///mira/fixture.swf".into(), None, None).unwrap();
@@ -691,7 +716,7 @@ pub(crate) mod tests {
             .with_movie(movie)
             .with_external_interface(Box::new(bridge.clone()))
             .build();
-        bridge.attach(&player);
+        attach(&bridge, &player);
         (player, bridge)
     }
 
@@ -870,6 +895,23 @@ pub(crate) mod tests {
             bridge.call("probe.echo", vec!["hello".into()]),
             Err(BridgeError::Stopped)
         );
+    }
+
+    #[test]
+    fn detaching_during_a_callback_stops_subsequent_calls() {
+        let (_player, bridge) = fixture();
+        let _events = bridge.subscribe({
+            let bridge = bridge.clone();
+            move |_| {
+                bridge.detach();
+                true
+            }
+        });
+        assert_eq!(
+            bridge.call("probe.raise", vec!["OnConnection".into()]),
+            Ok(Value::Bool(true))
+        );
+        assert_eq!(bridge.call("probe.echo", vec![]), Err(BridgeError::Stopped));
     }
 
     #[test]

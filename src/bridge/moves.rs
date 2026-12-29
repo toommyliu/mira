@@ -1,6 +1,6 @@
 use tokio::sync::watch;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Moves(watch::Sender<Count>);
 
 #[derive(Default)]
