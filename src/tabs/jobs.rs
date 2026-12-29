@@ -486,10 +486,11 @@ impl StopReason {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum ResumeCondition {
     Online,
     Dropped,
+    Switching(Terminal),
 }
 
 #[derive(Debug)]
@@ -984,7 +985,7 @@ impl<R> Jobs<R> {
         self.edit(|queue| queue.take(pending_jobs), tab)
     }
 
-    pub(crate) fn take_for_switch(&mut self) -> Self {
+    pub(crate) fn take_for_switch(&mut self, terminal: impl FnOnce(&R) -> Terminal) -> Self {
         let mut held = Self {
             owner: self.owner.clone(),
             queue: mem::take(&mut self.queue),
@@ -997,7 +998,10 @@ impl<R> Jobs<R> {
             held.current = Some(JobState::Held {
                 job: job.clone(),
                 character: character.clone(),
-                until: ResumeCondition::Online,
+                until: match self.run() {
+                    Some(run) => ResumeCondition::Switching(terminal(run)),
+                    None => ResumeCondition::Online,
+                },
                 since: ScriptTimestamp::now(),
             });
         }
@@ -1005,10 +1009,19 @@ impl<R> Jobs<R> {
         held
     }
 
-    pub(crate) fn settle_switch(&mut self, outcome: &Outcome) {
-        if *outcome != Outcome::Stopped && matches!(self.current, Some(JobState::Held { .. })) {
+    pub(crate) fn settle_switch(&mut self) {
+        let Some(JobState::Held { until, .. }) = &mut self.current else {
+            return;
+        };
+        if let ResumeCondition::Switching(terminal) = until
+            && terminal
+                .get()
+                .is_some_and(|end| end.outcome != Outcome::Stopped)
+        {
             self.current = None;
             self.publish();
+        } else {
+            *until = ResumeCondition::Online;
         }
     }
 
@@ -1054,7 +1067,10 @@ impl<R> Jobs<R> {
         {
             return None;
         }
-        let restarts = |job: &Job| job.saved().map_or(CapturedJob::None, CapturedJob::Restarts);
+        let restart_if_stopped = |job: &Job| {
+            job.saved()
+                .map_or(AfterRun::Leave, AfterRun::RestartIfStopped)
+        };
         let current = match &self.current {
             Some(JobState::Disabled { .. }) => return None,
             None
@@ -1066,6 +1082,14 @@ impl<R> Jobs<R> {
                     ..
                 },
             ) => CapturedJob::None,
+            Some(JobState::Held {
+                job,
+                until: ResumeCondition::Switching(terminal),
+                ..
+            }) => CapturedJob::Live {
+                terminal: terminal.clone(),
+                then: restart_if_stopped(job),
+            },
             Some(
                 JobState::Starting {
                     job,
@@ -1073,7 +1097,7 @@ impl<R> Jobs<R> {
                     ..
                 }
                 | JobState::Held { job, .. },
-            ) => restarts(job),
+            ) => job.saved().map_or(CapturedJob::None, CapturedJob::Restarts),
             Some(JobState::Running { job, run, .. }) => CapturedJob::Live {
                 terminal: terminal(run),
                 then: job
@@ -1083,9 +1107,7 @@ impl<R> Jobs<R> {
             Some(JobState::Stopping { job, run, why, .. }) => CapturedJob::Live {
                 terminal: terminal(run),
                 then: match why {
-                    StopReason::Watchdog(_) | StopReason::ConnectionLost => job
-                        .saved()
-                        .map_or(AfterRun::Leave, AfterRun::RestartIfStopped),
+                    StopReason::Watchdog(_) | StopReason::ConnectionLost => restart_if_stopped(job),
                     StopReason::Replaced {
                         by,
                         start: OnLoad::Run(Supplied::Values(values)),

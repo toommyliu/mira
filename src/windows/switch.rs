@@ -10,7 +10,6 @@ use crate::{
     tabs::{
         jobs::{Jobs, Queue, RunEvent},
         presence::{PresenceChanged, TabSummaryChanged},
-        resume::Terminal,
         script::{ScriptHost as _, TabRequest},
     },
 };
@@ -19,7 +18,6 @@ pub(super) struct Switch {
     to: ClientMode,
     account: AccountId,
     server: Option<String>,
-    terminal: Option<Terminal>,
     pub(super) held: Box<Jobs<Run>>,
     stage: Stage,
 }
@@ -48,8 +46,7 @@ impl PlayerView {
             to,
             account,
             server,
-            terminal: self.script.jobs.run().map(Run::terminal),
-            held: Box::new(self.script.jobs.take_for_switch()),
+            held: Box::new(self.script.jobs.take_for_switch(Run::terminal)),
             stage: Stage::Retreating,
         });
         if !self.defer_close(cx) {
@@ -131,9 +128,7 @@ impl PlayerView {
             return;
         };
         self.script.jobs = *switch.held;
-        if let Some(result) = switch.terminal.as_ref().and_then(|terminal| terminal.get()) {
-            self.script.jobs.settle_switch(&result.outcome);
-        }
+        self.script.jobs.settle_switch();
         self.reset_automation();
         match self.remount(switch.to, &switch.account, resources, window, cx) {
             Ok(mut account) => {
