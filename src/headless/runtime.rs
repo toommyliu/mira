@@ -1,5 +1,4 @@
 use std::{
-    rc::Rc,
     sync::{Arc, mpsc},
     time::Duration,
 };
@@ -8,13 +7,8 @@ use tokio::sync::{oneshot, watch};
 
 use super::{Resources, Runtime, Session};
 use crate::{
-    bridge::Bridge,
-    domain::{
-        CombatCooldown,
-        auth::{Credentials, LOGIN_GATE, Logins, Request as AuthRequest},
-        counter_attack::{self, CounterAttacks},
-    },
-    scripting::{self, Calls, GameSession, ToPlayer},
+    domain::auth::{Credentials, LOGIN_GATE, Logins, Request as AuthRequest},
+    scripting::{self, Calls, ToPlayer},
     session::{self, Command, Executor, Launch, Output, PlayerExit, SessionCalls, Shutdown},
     worker::Worker,
 };
@@ -146,34 +140,14 @@ fn run(
     rx: &mpsc::Receiver<Msg>,
     exit: &PlayerExit,
 ) -> anyhow::Result<Shutdown> {
-    let Launch {
-        captured,
-        automation,
-        profiles,
-        armies,
-        roster,
-        ..
-    } = launch;
     let runtime = resources.network.io.handle()?;
     let _entered = runtime.enter();
     let executor = Executor::new(move |task| {
         let _ = tx.send(Msg::Poll(task));
     });
     let shutdown = executor.cancel_on_drop(rx);
-    let bridge = Bridge::default();
-    let counter_attacks = CounterAttacks::new(automation.game_settings().anti_counter, {
-        let bridge = bridge.clone();
-        move || bridge.subscribe_unbounded(counter_attack::wants)
-    });
-    let shared = Rc::new(GameSession {
-        bridge: bridge.clone(),
-        logins: Rc::new(logins),
-        armies,
-        roster,
-        counter_attacks,
-        cooldown: CombatCooldown::default(),
-        profiles,
-    });
+    let (shared, automation, captured) = launch.into_session(logins);
+    let bridge = shared.bridge.clone();
     let (before_dispatch, _world) = session::install_background_tasks(
         &executor,
         &shared,
