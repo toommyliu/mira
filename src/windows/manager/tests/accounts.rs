@@ -496,6 +496,8 @@ fn the_account_form_saves_its_mode_with_a_new_username(cx: &mut gpui::TestAppCon
     });
     cx.run_until_parked();
     cx.simulate_accessibility_activation();
+    assert!(!crate::test_support::screen(cx).contains("Tab mode"));
+    cx.update(|_, cx| crate::settings::enable_headless_tabs(cx));
     cx.run_until_parked();
     tab_to("Tab mode", cx);
     keystroke("right", cx);

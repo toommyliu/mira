@@ -111,6 +111,7 @@ fn setup(cx: &mut TestAppContext) -> (tempfile::TempDir, Game) {
     cx.update(|cx| {
         mira_ui::init(cx);
         settings::init(folder.join("settings.json"), cx);
+        settings::enable_headless_tabs(cx);
         script_inputs::init(folder.join("inputs"), cx);
         crate::packages::init_against(String::new(), folder.into(), folder.into(), cx);
         init(folder.into(), Armies::new(folder.join("armies")), cx);
@@ -1020,10 +1021,11 @@ fn headless_canvas_signs_in_once_for_each_login_and_server_choice(cx: &mut TestA
 }
 
 #[gpui::test]
-fn switch_to_standard_reopens_the_online_lite_tab(cx: &mut TestAppContext) {
+fn disabling_lite_still_allows_switching_back_to_standard(cx: &mut TestAppContext) {
     let (_dir, game) = setup(cx);
     let view = open(game, "main", ClientMode::Headless, cx);
     view.update(cx, |view, cx| view.signed_in(online_as("main"), cx));
+    cx.update(|cx| settings::set_headless_tabs(false, cx));
     cx.run_until_parked();
     let mut window = VisualTestContext::from_window(game.into(), cx);
     let button = window.debug_bounds("panel-action").unwrap();
@@ -1032,6 +1034,52 @@ fn switch_to_standard_reopens_the_online_lite_tab(cx: &mut TestAppContext) {
     assert!(window.debug_bounds("panel-action").is_none());
     retreat(cx).unwrap().try_send(Ok(true)).unwrap();
     assert_reopened(&view, ClientMode::Headed, cx);
+    switch(game, &view, ClientMode::Headless, cx);
+    assert!(!view.read_with(cx, |view, _| view.switching()));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.session.mode()),
+        ClientMode::Headed
+    );
+}
+
+#[gpui::test]
+fn a_disconnected_lite_tab_can_return_to_standard_after_disabling_lite(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headless, cx);
+    view.update(cx, |view, cx| {
+        view.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
+    });
+    cx.update(|cx| settings::set_headless_tabs(false, cx));
+    cx.run_until_parked();
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    window.simulate_accessibility_activation();
+    let menu = open_tab_menu(game, 1, &mut window, cx);
+    assert!(!menu.contains("Tab mode"));
+    assert!(menu.contains("Switch to Standard"), "{menu}");
+    window.simulate_keystrokes("s w i enter");
+    assert_reopened(&view, ClientMode::Headed, cx);
+    let menu = open_tab_menu(game, 1, &mut window, cx);
+    assert!(!menu.contains("Tab mode"));
+    assert!(!menu.contains("Switch to Standard"));
+}
+
+fn open_tab_menu(
+    game: Game,
+    index: usize,
+    window: &mut VisualTestContext,
+    cx: &mut TestAppContext,
+) -> String {
+    let at = game
+        .read_with(cx, |client, _| {
+            client.tab_scroll.bounds_for_item(index).unwrap().center()
+        })
+        .unwrap();
+    window.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    window.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    let menu = window.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(menu.contains("Close tab"), "{menu}");
+    menu
 }
 
 #[gpui::test]
@@ -1041,16 +1089,7 @@ fn only_a_saved_tab_offers_a_mode_menu_and_selecting_it_switches_in_place(cx: &m
     let mut window = VisualTestContext::from_window(game.into(), cx);
     window.simulate_accessibility_activation();
     for (index, saved) in [(0, false), (1, true)] {
-        let at = game
-            .read_with(cx, |client, _| {
-                client.tab_scroll.bounds_for_item(index).unwrap().center()
-            })
-            .unwrap();
-        window.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
-        window.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
-        cx.run_until_parked();
-        let menu = window.update(|window, _| window.debug_a11y_tree_json().unwrap());
-        assert!(menu.contains("Close tab"), "{menu}");
+        let menu = open_tab_menu(game, index, &mut window, cx);
         assert_eq!(menu.contains("Tab mode"), saved);
         if !saved {
             window.simulate_keystrokes("escape");

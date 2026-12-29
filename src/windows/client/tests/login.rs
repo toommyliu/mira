@@ -375,6 +375,11 @@ async fn only_accounts_with_credentials_can_open_a_headless_tab(cx: &mut gpui::T
     cx.run_until_parked();
     let tab = cx.update(|window, cx| {
         client.update(cx, |client, cx| {
+            let tab = client
+                .open_session(Some(&saved), Attention::Front, window, cx)
+                .unwrap();
+            assert_eq!(tab.read(cx).session.mode(), ClientMode::Headed);
+            settings::enable_headless_tabs(cx);
             for account in [None, Some(&manual)] {
                 let tab = client
                     .open_session(account, Attention::Front, window, cx)
@@ -435,13 +440,15 @@ async fn fleet_launch_opens_the_saved_headless_mode(cx: &mut gpui::TestAppContex
     cx.executor().allow_parking();
     let folder = crate::test_support::scratch("fleet-headless");
     crate::accounts::write_accounts(&folder, &["main"]);
+    write(&folder.join("settings.json"), r#"{"headlessTabs":true}"#);
     write(
         &folder.join("characters/main/settings.json"),
         r#"{"clientMode":"headless"}"#,
     );
     cx.update(|cx| {
         mira_ui::init(cx);
-        crate::settings::init(folder.join("settings.json"), cx);
+        settings::init(folder.join("settings.json"), cx);
+        settings::set_available_labs(&[settings::Lab::HeadlessTabs], cx);
         script_inputs::init(folder.join("inputs"), cx);
         init(folder.clone(), Armies::new(folder.join("armies")), cx);
     });

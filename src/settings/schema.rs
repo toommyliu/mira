@@ -112,6 +112,7 @@ pub(crate) struct Settings {
     pub(crate) skip_update_checks: bool,
     pub(crate) update_channel: Option<Channel>,
     pub(crate) separate_aqw_settings: bool,
+    pub(crate) headless_tabs: bool,
     pub(crate) start_replacements: bool,
     pub(crate) collapsed_sources: CollapsedSources,
     pub(crate) player: Player,

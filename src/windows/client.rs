@@ -266,16 +266,21 @@ fn row_menu(
             && let Some((tab, _)) = owner.read(cx).switch_target(view, cx)
         {
             let current = tab.view.read(cx).session.mode();
-            let choices = ClientMode::ALL.map(|mode| {
-                MenuItem::radio(
-                    mode.label(),
-                    mode == current,
-                    on_client(client, move |client, _, cx| {
-                        client.request_switch(view, mode, false, cx);
-                    }),
-                )
-            });
-            tools.push(MenuItem::submenu("Tab mode", choices.into()));
+            let switch = |mode| {
+                on_client(client, move |client, _, cx| {
+                    client.request_switch(view, mode, false, cx);
+                })
+            };
+            if settings::headless_tabs(cx) {
+                let choices = ClientMode::ALL
+                    .map(|mode| MenuItem::radio(mode.label(), mode == current, switch(mode)));
+                tools.push(MenuItem::submenu("Tab mode", choices.into()));
+            } else if current == ClientMode::Headless {
+                tools.push(MenuItem::action(
+                    ClientMode::Headed.switch_label(),
+                    switch(ClientMode::Headed),
+                ));
+            }
         }
         tools
     } else {
@@ -878,7 +883,7 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Entity<PlayerView>> {
         let mode = account
-            .filter(|account| account.has_credentials())
+            .filter(|account| settings::headless_tabs(cx) && account.has_credentials())
             .map_or(ClientMode::Headed, |account| {
                 account_settings::client_mode(&account.id(), cx)
             });
@@ -1061,7 +1066,7 @@ impl Client {
         confirmed: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.asking() {
+        if self.asking() || (to == ClientMode::Headless && !settings::headless_tabs(cx)) {
             return;
         }
         let Some((tab, account)) = self.switch_target(view, cx) else {
