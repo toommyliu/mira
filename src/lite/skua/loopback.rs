@@ -163,20 +163,19 @@ async fn quest_turn_ins_use_held_stacks_and_preserve_signed_arguments() {
         {"QuestID":16,"bOnce":1,"turnin":[{"ItemID":1,"iQty":2}]}]"#,
     )
     .await;
-    for (id, flash, mira) in [
-        (11, 3, 3),
-        (12, 0, 0),
-        (13, 0, 0),
-        (14, -1, 1),
-        (15, 250, 250),
-        (16, 5, 1),
-        (17, 0, 0),
+    for (id, expected) in [
+        (11, 3),
+        (12, 0),
+        (13, 0),
+        (14, -1),
+        (15, 250),
+        (16, 5),
+        (17, 0),
     ] {
         assert_eq!(
             call(&game, "world.maximumQuestTurnIns", vec![id.into()]),
-            flash
+            expected
         );
-        assert_eq!(bridge::quests::get_max_turn_ins(&game.bridge, id), Ok(mira));
     }
     call(
         &game,

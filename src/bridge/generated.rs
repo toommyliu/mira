@@ -152,7 +152,6 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.getEligibility",
     "quests.getHistory",
     "quests.getLoaded",
-    "quests.getMaxTurnIns",
     "quests.getPresence",
     "quests.isAvailable",
     "quests.isInProgress",
@@ -529,7 +528,6 @@ pub(crate) trait QuestsBackend {
     fn get_eligibility(&self, quest_ids: Value) -> Result<Value, BridgeError>;
     fn get_history(&self, quest_id: i32) -> Result<Value, BridgeError>;
     fn get_loaded(&self) -> Result<Value, BridgeError>;
-    fn get_max_turn_ins(&self, quest_id: i32) -> Result<i32, BridgeError>;
     fn get_presence(&self, quest_ids: Value) -> Result<Value, BridgeError>;
     fn is_available(&self, quest_id: i32) -> Result<bool, BridgeError>;
     fn is_in_progress(&self, quest_id: i32) -> Result<bool, BridgeError>;
@@ -1066,10 +1064,6 @@ pub(crate) fn dispatch(
         "quests.getEligibility" => QuestsBackend::get_eligibility(backend, args.take()?)?,
         "quests.getHistory" => QuestsBackend::get_history(backend, args.take()?)?,
         "quests.getLoaded" => QuestsBackend::get_loaded(backend)?,
-        "quests.getMaxTurnIns" => Value::Number(f64::from(QuestsBackend::get_max_turn_ins(
-            backend,
-            args.take()?,
-        )?)),
         "quests.getPresence" => QuestsBackend::get_presence(backend, args.take()?)?,
         "quests.isAvailable" => Value::Bool(QuestsBackend::is_available(backend, args.take()?)?),
         "quests.isInProgress" => Value::Bool(QuestsBackend::is_in_progress(backend, args.take()?)?),
@@ -1615,7 +1609,6 @@ super::backend_tests::mock! {
         "quests.getEligibility" => get_eligibility(Value) -> Value;
         "quests.getHistory" => get_history(i32) -> Value;
         "quests.getLoaded" => get_loaded() -> Value;
-        "quests.getMaxTurnIns" => get_max_turn_ins(i32) -> i32;
         "quests.getPresence" => get_presence(Value) -> Value;
         "quests.isAvailable" => is_available(i32) -> bool;
         "quests.isInProgress" => is_in_progress(i32) -> bool;
@@ -2930,15 +2923,6 @@ pub(crate) mod quests {
         let call_args = vec![];
         let reply = loader.call("quests.getLoaded", call_args)?;
         Ok(decode("quests.getLoaded", reply)?)
-    }
-
-    pub(crate) fn get_max_turn_ins(
-        loader: &impl Loader,
-        quest_id: i32,
-    ) -> Result<i32, BridgeError> {
-        let call_args = vec![Value::Number(f64::from(quest_id))];
-        let reply = loader.call("quests.getMaxTurnIns", call_args)?;
-        Ok(decode("quests.getMaxTurnIns", reply)?)
     }
 
     pub(crate) fn get_presence(

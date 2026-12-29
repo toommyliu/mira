@@ -349,7 +349,6 @@ export const wireFields: {
     inProgress: { questId: "scalar" },
     available: { questId: "scalar" },
     canComplete: { questId: "scalar" },
-    maxTurnIns: { questId: "scalar" },
     accept: { questId: "scalar", silent: "scalar" },
     acceptBatch: { questIds: ["scalar"], silent: "scalar" },
     complete: { questId: "scalar", turnIns: "scalar", rewardItemId: "scalar" },
@@ -1058,7 +1057,6 @@ export type WireReply = {
     inProgress: boolean;
     available: boolean;
     canComplete: boolean;
-    maxTurnIns: number;
     accept: boolean;
     acceptBatch: ReadonlyArray<boolean>;
     complete: boolean;
@@ -1591,7 +1589,6 @@ export type WireArgs = {
     | [op: "inProgress", args: { questId: number }]
     | [op: "available", args: { questId: number }]
     | [op: "canComplete", args: { questId: number }]
-    | [op: "maxTurnIns", args: { questId: number }]
     | [op: "accept", args: { questId: number; silent?: boolean | null | undefined }]
     | [
         op: "acceptBatch",

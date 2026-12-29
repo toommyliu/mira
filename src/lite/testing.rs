@@ -653,7 +653,9 @@ async fn quest_batches_preserve_order_requirements_and_reward_choices() {
         },
         "12":{"sName":"Sealed","iLvl":80},
         "13":{"sName":"Daily","sField":"id0","iIndex":1,"turnin":[{"ItemID":6,"iQty":2}]},
-        "14":{"sName":"Member","bOnce":1,"iSlot":1,"iValue":3}
+        "14":{"sName":"Member","bOnce":1,"iSlot":1,"iValue":3},
+        "15":{"sName":"Once","bOnce":1,"iSlot":1,"iValue":1,"turnin":[{"ItemID":6,"iQty":2}]},
+        "16":{"sName":"Free"}
     }"#,
     )
     .await;
@@ -677,9 +679,6 @@ async fn quest_batches_preserve_order_requirements_and_reward_choices() {
     let accepted = serde_json::to_value(quests::accepted(b).unwrap()).unwrap();
     assert_eq!(accepted[0]["requirements"][0]["quantity"], 3);
     assert_eq!(accepted[0]["rewards"][0]["kind"], "choice");
-    for (id, max) in [(11, 4), (13, 1), (99, 0)] {
-        assert_eq!(bridge::quests::get_max_turn_ins(b, id), Ok(max));
-    }
     assert_eq!(
         bridge::quests::complete_max(b, 11, -1).unwrap().as_deref(),
         Some("blocked")
@@ -692,6 +691,21 @@ async fn quest_batches_preserve_order_requirements_and_reward_choices() {
         .await;
     assert!(bridge::quests::abandon(b, 11).unwrap());
     assert!(quests::accepted(b).unwrap().is_empty());
+    for id in [13, 15, 16] {
+        game.clock.advance(5000);
+        assert!(bridge::quests::accept(b, id).unwrap());
+        peer.expect(&format!("%xt%zm%acceptQuest%42%{id}%")).await;
+        game.inject(&format!(
+            r#""cmd":"acceptQuest","bSuccess":1,"QuestID":{id}"#
+        ))
+        .await;
+        assert_eq!(
+            bridge::quests::complete_max(b, id, -1).unwrap().as_deref(),
+            Some("sent")
+        );
+        peer.expect(&format!("%xt%zm%tryQuestComplete%42%{id}%-1%false%1%wvz%"))
+            .await;
+    }
 }
 
 #[tokio::test]

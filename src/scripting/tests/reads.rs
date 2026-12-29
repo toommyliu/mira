@@ -218,7 +218,6 @@ async fn direct_reads_with_loaded_data_only_make_their_budgeted_game_calls() {
             InProgress { quest_id: 7 } => {"quests.isInProgress": true},
             Available { quest_id: 7 } => {"quests.isAvailable": true},
             CanComplete { quest_id: 7 } => {"quests.canComplete": true},
-            MaxTurnIns { quest_id: 7 } => {"quests.getMaxTurnIns": 2},
             History { quest_id: 7, silent: None } => {
                 "player.hasAvatar": true, "quests.getHistory": {"completed": true},
             },

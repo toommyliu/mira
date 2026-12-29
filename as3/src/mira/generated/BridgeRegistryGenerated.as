@@ -177,7 +177,6 @@ package mira.generated
       external.externalize("quests.getEligibility", Quests.getEligibility);
       external.externalize("quests.getHistory", Quests.getHistory);
       external.externalize("quests.getLoaded", Quests.getLoaded);
-      external.externalize("quests.getMaxTurnIns", Quests.getMaxTurnIns);
       external.externalize("quests.getPresence", Quests.getPresence);
       external.externalize("quests.isAvailable", Quests.isAvailable);
       external.externalize("quests.isInProgress", Quests.isInProgress);
