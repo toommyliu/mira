@@ -325,7 +325,10 @@ impl QuestsBackend for ProtocolBackend<'_> {
             });
             let packet =
                 serde_json::json!({ "t": "xt", "b": { "r": -1, "o": update } }).to_string();
-            self.send(async move |h| h.inject_client_packet(&packet).await)?;
+            self.connection()?
+                .handle
+                .inject_client_packet(&packet)
+                .map_err(|e| self.error(e))?;
         }
         Ok(true)
     }

@@ -975,7 +975,7 @@ fn shop_requirements_and_coin_purchase_times_survive_stacking() {
         1,
         r#"{"cmd":"loadShop","shopinfo":{"ShopID":4,"sField":"id0","iIndex":"7",
         "bLimited":1,"bHouse":true,"items":[{"ItemID":6,"ShopItemID":15,"bCoins":1,
-        "sReqQuests":"1,2","bStaff":1,"bUpg":1,"FactionID":"5","sFaction":"Good","iReqRep":"900",
+        "sQuest":"Temple","sReqQuests":"1,2","bStaff":1,"bUpg":1,"FactionID":"5","sFaction":"Good","iReqRep":"900",
         "iClass":17,"iReqCP":"420","PatternID":7,"ItemProcID":"11",
         "turnin":[{"ItemID":12,"sName":"Seed","iQty":2}]}]}}"#,
     );
@@ -984,6 +984,7 @@ fn shop_requirements_and_coin_purchase_times_survive_stacking() {
     assert!(shop.merge && shop.house && shop.limited);
     let row = &shop.items[0];
     assert!(row.staff && row.item.member);
+    assert_eq!(row.required_quest, "Temple");
     assert_eq!(row.required_quests, "1,2");
     assert_eq!(
         (row.faction, &*row.faction_name, row.required_rep),

@@ -923,6 +923,72 @@ async fn bank_actions_validate_at_send_and_reject_stale_loads() {
 }
 
 #[tokio::test]
+async fn injection_applies_once_before_returning_and_publishes_in_order() {
+    let (mut game, _peer) = Game::ready("[]").await;
+    let grant = object(r#""cmd":"addItems","items":[{"ItemID":9,"bTemp":0,"iQty":3}]"#);
+    let accept = object(r#""cmd":"acceptQuest","QuestID":7,"bSuccess":1"#);
+    let quantity = || {
+        game.handle
+            .with_world(|w| w.inventory.item(ItemId(9)).unwrap().qty)
+    };
+    game.handle.inject_client_packet(&grant).unwrap();
+    assert_eq!(quantity(), 3);
+    game.handle.inject_client_packet(&accept).unwrap();
+    let mut injected = Vec::new();
+    loop {
+        match bounded(game.events.recv()).await.unwrap() {
+            SessionEvent::Injected(text) => injected.push(text),
+            SessionEvent::World(WorldEvent::QuestAccepted(QuestId(7))) => break,
+            _ => {}
+        }
+    }
+    assert_eq!(injected, [grant, accept]);
+    assert_eq!(quantity(), 3);
+}
+
+#[tokio::test]
+async fn a_full_command_queue_rejects_injection_without_mutating_the_world() {
+    let (game, _peer) = Game::ready("[]").await;
+    let grant = object(r#""cmd":"addItems","items":[{"ItemID":9,"bTemp":0,"iQty":1}]"#);
+    let mut count = 0;
+    loop {
+        match game.handle.inject_client_packet(&grant) {
+            Ok(()) => count += 1,
+            Err(ActionError::QueueFull) => break,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    game.handle
+        .with_world(|w| assert_eq!(w.inventory.item(ItemId(9)).unwrap().qty, count));
+}
+
+#[tokio::test]
+async fn forgetting_quests_clears_acceptance_and_allows_reloading() {
+    let mut game = Game::connect().await;
+    let h = game.handle.clone();
+    assert_eq!(h.forget_quests(), Err(ActionError::NotReady));
+    let mut peer = game.handshake("5.4").await;
+    game.enter(&mut peer, "", "[]").await;
+    let quests = r#""cmd":"getQuests","quests":[{"QuestID":7}]"#;
+    game.update(&mut peer, quests).await;
+    game.update(&mut peer, r#""cmd":"acceptQuest","bSuccess":1,"QuestID":7"#)
+        .await;
+    h.with_world(|w| {
+        assert!(w.quests.contains_key(&QuestId(7)));
+        assert!(w.accepted_quests.contains(&QuestId(7)));
+    });
+    h.forget_quests().unwrap();
+    h.with_world(|w| assert!(w.quests.is_empty() && w.accepted_quests.is_empty()));
+    h.load_quests(&[QuestId(7)]).await.unwrap();
+    peer.expect("%xt%zm%getQuests%42%7%").await;
+    game.update(&mut peer, quests).await;
+    h.with_world(|w| assert!(w.quests.contains_key(&QuestId(7)) && w.accepted_quests.is_empty()));
+    h.close();
+    bounded(h.closed()).await;
+    assert_eq!(h.forget_quests(), Err(ActionError::Closed));
+}
+
+#[tokio::test]
 async fn quests_drops_and_local_injection_share_the_reducer_without_echoing() {
     let (mut game, mut peer) = Game::ready("[]").await;
     let h = game.handle.clone();
@@ -935,12 +1001,13 @@ async fn quests_drops_and_local_injection_share_the_reducer_without_echoing() {
         .await;
     h.with_world(|w| assert!(w.accepted_quests.contains(&quest)));
     let local = object(r#""cmd":"updateQuest","iIndex":106,"iValue":17"#);
-    h.inject_client_packet(&local).await.unwrap();
+    h.inject_client_packet(&local).unwrap();
+    h.with_world(|w| assert_eq!(w.progress.value(106), Some(17)));
     game.until(|e| matches!(e,SessionEvent::Injected(text) if text == &local))
         .await;
     h.with_world(|w| assert_eq!(w.progress.value(106), Some(17)));
     assert!(matches!(
-        h.inject_client_packet("bad").await,
+        h.inject_client_packet("bad"),
         Err(ActionError::Decode(_))
     ));
     h.complete_quest(quest, None, false, 1).await.unwrap();
@@ -1030,7 +1097,7 @@ async fn closing_during_backoff_cancels_queued_work_and_bypasses_pacing() {
         biased;
         h.walk(33, 44, 8),
         async {
-            h.inject_client_packet(&object(r#""cmd":"updateQuest","iIndex":4,"iValue":1"#)).await.unwrap();
+            h.inject_client_packet(&object(r#""cmd":"updateQuest","iIndex":4,"iValue":1"#)).unwrap();
             h.close();
             h.closed().await
         }
