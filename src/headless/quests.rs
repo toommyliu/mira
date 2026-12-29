@@ -1,5 +1,8 @@
 use super::{ProtocolBackend, Result, field, ids, list, object, optional};
-use crate::bridge::{GameAction, QuestsBackend, Value};
+use crate::{
+    bridge::{GameAction, QuestsBackend, Value},
+    domain::quests::{Cadence, QuestStatus, RewardKind, TurnInResult},
+};
 use mira_protocol::{
     ItemId, QuestId, World,
     world::{Item, Quest},
@@ -13,19 +16,24 @@ pub(super) fn held(w: &World, id: ItemId) -> Option<&Item> {
         .find(|item| item.id == id)
 }
 
-fn maximum(w: &World, q: &Quest) -> i32 {
-    let mut count = if q.once || !q.field.is_empty() || q.turn_in.is_empty() {
-        1
-    } else {
-        250
-    };
-    for need in &q.turn_in {
+pub(super) fn held_turn_ins(w: &World, requirements: &[Item]) -> i32 {
+    let mut count = 250;
+    for need in requirements {
         let Some(item) = held(w, need.id).filter(|i| !i.equipped) else {
             return 0;
         };
         count = count.min(item.qty.checked_div(need.qty).unwrap_or(0));
     }
     count as i32
+}
+
+fn maximum(w: &World, q: &Quest) -> i32 {
+    let count = held_turn_ins(w, &q.turn_in);
+    if q.once || !q.field.is_empty() || q.turn_in.is_empty() {
+        count.min(1)
+    } else {
+        count
+    }
 }
 
 fn reached(w: &World, q: &Quest) -> Option<u32> {
@@ -66,13 +74,13 @@ fn eligible(w: &World, q: &Quest) -> bool {
             .any(|need| held(w, need.id).is_none_or(|i| i.qty < need.qty)))
 }
 
-fn rewards(q: &Quest) -> impl Iterator<Item = (&'static str, &Item)> {
+fn rewards(q: &Quest) -> impl Iterator<Item = (RewardKind, &Item)> {
     let r = &q.rewards;
     [
-        ("guaranteed", &r.guaranteed),
-        ("choice", &r.chosen),
-        ("roll", &r.rolled),
-        ("random", &r.random),
+        (RewardKind::Guaranteed, &r.guaranteed),
+        (RewardKind::Choice, &r.chosen),
+        (RewardKind::Roll, &r.rolled),
+        (RewardKind::Random, &r.random),
     ]
     .into_iter()
     .flat_map(|(kind, group)| group.iter().map(move |item| (kind, item)))
@@ -80,21 +88,21 @@ fn rewards(q: &Quest) -> impl Iterator<Item = (&'static str, &Item)> {
 
 fn row(w: &World, q: &Quest) -> Value {
     let status = if w.accepted_quests.contains(&q.id) {
-        "inProgress"
+        QuestStatus::InProgress
     } else if q.once && completed(w, q) {
-        "done"
+        QuestStatus::Done
     } else if waiting(w, q) {
-        "waitingForReset"
+        QuestStatus::WaitingForReset
     } else if eligible(w, q) {
-        "available"
+        QuestStatus::Available
     } else {
-        "locked"
+        QuestStatus::Locked
     };
     let cadence = match q.field.as_str() {
-        "" => "none",
-        "im0" => "monthly",
-        "iw0" => "weekly",
-        _ => "daily",
+        "" => Cadence::None,
+        "im0" => Cadence::Monthly,
+        "iw0" => Cadence::Weekly,
+        _ => Cadence::Daily,
     };
     let recorded = q.slot >= 0 && q.value > 0;
     let requirements = list(q.turn_in.iter().map(|i| {
@@ -105,7 +113,7 @@ fn row(w: &World, q: &Quest) -> Value {
         ])
     }));
     let rewards = list(rewards(q).map(|(kind, i)| {
-        let chance = if kind == "random" {
+        let chance = if kind == RewardKind::Random {
             100. / q.rewards.random.len() as f64
         } else {
             q.rewards
@@ -119,15 +127,15 @@ fn row(w: &World, q: &Quest) -> Value {
             field("name", i.name.clone()),
             field("quantity", i.qty),
             field("maxStack", i.max_stack),
-            field("kind", kind),
+            field("kind", kind.label()),
             field("dropChance", chance),
         ])
     }));
     object([
         field("id", q.id.0),
         field("name", q.name.clone()),
-        field("status", status),
-        field("cadence", cadence),
+        field("status", status.label()),
+        field("cadence", cadence.label()),
         field("once", q.once),
         field("slot", optional(recorded.then_some(q.slot))),
         field("value", optional(recorded.then_some(q.value))),
@@ -137,7 +145,7 @@ fn row(w: &World, q: &Quest) -> Value {
 }
 
 impl ProtocolBackend<'_> {
-    fn turn_in(&self, id: i32, requested: Option<i32>, reward: i32) -> Result<&'static str> {
+    fn turn_in(&self, id: i32, requested: Option<i32>, reward: i32) -> Result<TurnInResult> {
         let id = QuestId(id.into());
         let choice = ItemId(reward.into());
         let submission = self.read(|w| {
@@ -146,19 +154,19 @@ impl ProtocolBackend<'_> {
                 .get(&id)
                 .filter(|_| w.accepted_quests.contains(&id))
             else {
-                return Err("ineligible");
+                return Err(TurnInResult::Ineligible);
             };
             let max = maximum(w, q);
             let times = requested.unwrap_or(max);
             if !(1..=max).contains(&times) {
-                return Err("ineligible");
+                return Err(TurnInResult::Ineligible);
             }
             let reward = if q.rewards.chosen.is_empty() {
                 None
             } else if q.rewards.chosen.iter().any(|i| i.id == choice) {
                 Some(choice)
             } else {
-                return Err("blocked");
+                return Err(TurnInResult::Blocked);
             };
             Ok((times as u32, reward))
         });
@@ -169,7 +177,11 @@ impl ProtocolBackend<'_> {
         let sent = self.send_action(GameAction::TryQuestComplete, async move |h| {
             h.complete_quest(id, reward, false, times).await
         })?;
-        Ok(if sent { "sent" } else { "blocked" })
+        Ok(if sent {
+            TurnInResult::Sent
+        } else {
+            TurnInResult::Blocked
+        })
     }
 }
 
@@ -293,11 +305,11 @@ impl QuestsBackend for ProtocolBackend<'_> {
     }
 
     fn complete(&self, id: i32, times: i32, reward: i32) -> Result<bool> {
-        Ok(self.turn_in(id, Some(times), reward)? == "sent")
+        Ok(self.turn_in(id, Some(times), reward)? == TurnInResult::Sent)
     }
 
     fn complete_max(&self, id: i32, reward: i32) -> Result<Option<String>> {
-        Ok(Some(self.turn_in(id, None, reward)?.into()))
+        Ok(Some(self.turn_in(id, None, reward)?.label().into()))
     }
 
     fn abandon(&self, id: i32) -> Result<bool> {

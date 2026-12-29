@@ -15,22 +15,64 @@ use crate::bridge::{
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const BATCH: usize = 30;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Cadence {
-    None,
-    Daily,
-    Weekly,
-    Monthly,
+macro_rules! quest_labels {
+    ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+        pub(crate) enum $name {
+            $(#[serde(rename = $label)] $variant),+
+        }
+
+        impl $name {
+            pub(crate) fn label(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label,)+
+                }
+            }
+
+            fn parse(label: &str) -> Option<Self> {
+                match label {
+                    $($label => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum RewardKind {
-    Guaranteed,
-    Choice,
-    Roll,
-    Random,
+quest_labels! {
+    Cadence {
+        None => "none",
+        Daily => "daily",
+        Weekly => "weekly",
+        Monthly => "monthly",
+    }
+}
+
+quest_labels! {
+    RewardKind {
+        Guaranteed => "guaranteed",
+        Choice => "choice",
+        Roll => "roll",
+        Random => "random",
+    }
+}
+
+quest_labels! {
+    QuestStatus {
+        Available => "available",
+        InProgress => "inProgress",
+        Done => "done",
+        WaitingForReset => "waitingForReset",
+        Locked => "locked",
+    }
+}
+
+quest_labels! {
+    TurnInResult {
+        Sent => "sent",
+        Blocked => "blocked",
+        Ineligible => "ineligible",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -64,27 +106,12 @@ pub(crate) struct Quest {
     pub(super) rewards: Vec<QuestReward>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum QuestStatus {
-    Available,
-    InProgress,
-    Done,
-    WaitingForReset,
-    Locked,
-}
-
 fn reward_from(value: Value) -> Option<QuestReward> {
     let row = row(value)?;
     Some(QuestReward {
         item: item_count(&row)?,
         max_stack: row.integer("maxStack").unwrap_or(1),
-        kind: match row.text("kind").as_str() {
-            "choice" => RewardKind::Choice,
-            "roll" => RewardKind::Roll,
-            "random" => RewardKind::Random,
-            _ => RewardKind::Guaranteed,
-        },
+        kind: RewardKind::parse(&row.text("kind")).unwrap_or(RewardKind::Guaranteed),
         drop_chance: row.number("dropChance").unwrap_or(100.0),
     })
 }
@@ -105,19 +132,8 @@ fn quest_from(value: Value) -> Option<Quest> {
     Some(Quest {
         id: quest.positive("id")?,
         name: quest.text("name"),
-        status: match quest.text("status").as_str() {
-            "available" => QuestStatus::Available,
-            "inProgress" => QuestStatus::InProgress,
-            "done" => QuestStatus::Done,
-            "waitingForReset" => QuestStatus::WaitingForReset,
-            _ => QuestStatus::Locked,
-        },
-        cadence: match quest.text("cadence").as_str() {
-            "daily" => Cadence::Daily,
-            "weekly" => Cadence::Weekly,
-            "monthly" => Cadence::Monthly,
-            _ => Cadence::None,
-        },
+        status: QuestStatus::parse(&quest.text("status")).unwrap_or(QuestStatus::Locked),
+        cadence: Cadence::parse(&quest.text("cadence")).unwrap_or(Cadence::None),
         once: quest.flag("once"),
         slot: quest.integer("slot"),
         value: quest.integer("value"),
@@ -454,10 +470,11 @@ pub(crate) async fn complete(
     let sent = match turn_ins {
         TurnIns::Exact(count) => bridge::quests::complete(loader, quest_id, count, reward)?,
         TurnIns::Maximum => {
-            match bridge::quests::complete_max(loader, quest_id, reward)?.as_deref() {
-                Some("ineligible") => return Ok(Completion::Ineligible),
-                Some("sent") => true,
-                _ => false,
+            let result = bridge::quests::complete_max(loader, quest_id, reward)?;
+            match result.as_deref().and_then(TurnInResult::parse) {
+                Some(TurnInResult::Ineligible) => return Ok(Completion::Ineligible),
+                Some(TurnInResult::Sent) => true,
+                Some(TurnInResult::Blocked) | None => false,
             }
         }
     };

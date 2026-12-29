@@ -5,7 +5,13 @@ use serde::Serialize;
 use serde_json::Value as Json;
 
 use super::super::{
-    Login, combat::SLOTS, field, inventory::bag, items::house, object, quests::held,
+    Login,
+    combat::SLOTS,
+    field,
+    inventory::bag,
+    items::house,
+    object,
+    quests::{held, held_turn_ins},
 };
 use super::{BridgeError, ProtocolBackend, Result, Value, rows};
 use crate::{
@@ -202,14 +208,7 @@ fn maximum_turn_ins(w: &World, id: QuestId) -> i32 {
     if quest.turn_in.is_empty() {
         return -1;
     }
-    let mut maximum = 250;
-    for need in &quest.turn_in {
-        let Some(item) = held(w, need.id).filter(|i| !i.equipped) else {
-            return 0;
-        };
-        maximum = maximum.min(item.qty.checked_div(need.qty).unwrap_or(0));
-    }
-    maximum as i32
+    held_turn_ins(w, &quest.turn_in)
 }
 
 type Fields = BTreeMap<String, Value>;
