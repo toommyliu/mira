@@ -126,7 +126,7 @@ pub(super) fn boosts<'a>(items: impl Iterator<Item = &'a Item>) -> Value {
     )
 }
 
-fn used(w: &World, pool: &str) -> i32 {
+pub(super) fn used(w: &World, pool: &str) -> i32 {
     let pool = if pool == "misc" {
         InvCat::Misc
     } else {

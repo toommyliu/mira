@@ -17,7 +17,7 @@ use crate::{
 pub(super) const SLOTS: [&str; 6] = ["aa", "a1", "a2", "a3", "a4", "i1"];
 const CONSUMABLE: usize = 5;
 
-fn player(w: &World, id: mira_protocol::EntityId) -> Option<&Player> {
+pub(super) fn player(w: &World, id: mira_protocol::EntityId) -> Option<&Player> {
     w.room.players.values().find(|p| p.uid == Some(id))
 }
 
@@ -37,7 +37,7 @@ pub(super) fn enemy(w: &World, target: Target) -> bool {
     }
 }
 
-fn target_auras(w: &World) -> Option<&Auras> {
+pub(super) fn target_auras(w: &World) -> Option<&Auras> {
     match w.target? {
         Target::Monster(id) => Some(&w.room.monsters.get(&id)?.auras),
         Target::Player(id) => Some(&player(w, id)?.auras),
@@ -111,7 +111,13 @@ impl<'a> Fight<'a> {
         }
     }
 
-    fn castable(&self, index: usize, skill: &Skill, target: Option<Target>) -> bool {
+    fn castable(
+        &self,
+        index: usize,
+        skill: &Skill,
+        target: Option<Target>,
+        ignore_target: bool,
+    ) -> bool {
         if self.disabled
             || self.casting & (1 << index) != 0
             || !skill.unlocked
@@ -142,7 +148,9 @@ impl<'a> Fight<'a> {
         {
             return false;
         }
-        matches!(skill.target.as_str(), "s" | "f") || target.is_some_and(|t| self.accepts(skill, t))
+        ignore_target
+            || matches!(skill.target.as_str(), "s" | "f")
+            || target.is_some_and(|t| self.accepts(skill, t))
     }
 
     fn targets(
@@ -151,7 +159,9 @@ impl<'a> Fight<'a> {
         skill: &Skill,
         selected: Option<Target>,
     ) -> Option<Vec<Target>> {
-        if !self.castable(index, skill, selected) || !self.w.skills.ready(SLOTS[index], self.now) {
+        if !self.castable(index, skill, selected, false)
+            || !self.w.skills.ready(SLOTS[index], self.now)
+        {
             return None;
         }
         let count = skill.max_targets.max(1) as usize;
@@ -200,7 +210,7 @@ impl<'a> Fight<'a> {
             };
             object([
                 field("cooldown", self.cooldown(slot, skill)),
-                field("castable", self.castable(i, skill, self.w.target)),
+                field("castable", self.castable(i, skill, self.w.target, false)),
             ])
         }));
         let target = if target {
@@ -240,6 +250,28 @@ impl ProtocolBackend<'_> {
         let casting = link.client.casting.get();
         link.handle
             .with_world(|w| read(Fight::new(w, now, casting)?))
+    }
+
+    pub(super) fn skill_ready(&self, index: i32, ignore_target: bool) -> bool {
+        let index = index as usize;
+        self.fight(|f| {
+            let slot = *SLOTS.get(index)?;
+            let skill = f.w.skills.active.get(slot)?;
+            Some(
+                f.castable(index, skill, f.w.target, ignore_target)
+                    && f.w.skills.ready(slot, f.now),
+            )
+        })
+        .unwrap_or(false)
+    }
+
+    pub(super) fn engage(&self, target: Target) -> Result<()> {
+        let link = self.connection()?;
+        link.handle
+            .set_target(Some(target))
+            .map_err(|e| self.error(e))?;
+        link.client.engaged.set(Some(target));
+        self.update_combat(&link)
     }
 
     pub(super) fn cast(
@@ -347,12 +379,7 @@ impl CombatBackend for ProtocolBackend<'_> {
         else {
             return Ok(false);
         };
-        let link = self.connection()?;
-        link.handle
-            .set_target(Some(Target::Monster(id)))
-            .map_err(|e| self.error(e))?;
-        link.client.engaged.set(Some(Target::Monster(id)));
-        self.update_combat(&link)?;
+        self.engage(Target::Monster(id))?;
         Ok(true)
     }
 
@@ -372,14 +399,7 @@ impl CombatBackend for ProtocolBackend<'_> {
     }
 
     fn can_use_skill(&self, index: i32) -> Result<bool> {
-        let index = index as usize;
-        Ok(self
-            .fight(|f| {
-                let slot = *SLOTS.get(index)?;
-                let skill = f.w.skills.active.get(slot)?;
-                Some(f.castable(index, skill, f.w.target) && f.w.skills.ready(slot, f.now))
-            })
-            .unwrap_or(false))
+        Ok(self.skill_ready(index, false))
     }
 
     fn use_skill(&self, index: String, selector: Option<Value>, force: bool) -> Result<bool> {

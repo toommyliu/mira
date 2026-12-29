@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
 use mira_protocol::{
-    World,
+    MonMapId, World,
     auth::ServerInfo,
-    world::{Aura, Faction, Item, Listing, Quest, Shop, Skill},
+    world::{Aura, Faction, Item, Listing, Monster, Player, Quest, Shop, Skill},
 };
 use serde::Serialize;
 
-use super::super::{RANK_POINTS, quests::held, rank};
+use super::super::{RANK_POINTS, quests::held, rank, world::definition};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -402,4 +402,133 @@ pub(super) fn aura(a: &Aura) -> impl Serialize + '_ {
 pub(super) struct Lock {
     pub ts: i64,
     pub cd: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MonsterRow<'a> {
+    str_mon_name: &'a str,
+    #[serde(rename = "MonID")]
+    id: i64,
+    s_race: &'a str,
+    str_frame: &'a str,
+    #[serde(rename = "MonMapID")]
+    map_id: i64,
+    #[serde(rename = "intHP", skip_serializing_if = "Option::is_none")]
+    hp: Option<i64>,
+    #[serde(rename = "intHPMax", skip_serializing_if = "Option::is_none")]
+    max_hp: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    int_state: Option<i32>,
+    str_mon_file_name: &'a str,
+}
+
+pub(super) fn monster<'a>(w: &'a World, id: MonMapId, m: &'a Monster) -> Option<MonsterRow<'a>> {
+    let def = definition(w, m)?;
+    Some(MonsterRow {
+        str_mon_name: &def.name,
+        id: m.mon_id?.0,
+        s_race: &def.race,
+        str_frame: &m.cell,
+        map_id: id.0,
+        hp: m.vitals.hp,
+        max_hp: m.vitals.max_hp.or(def.max_hp),
+        int_state: m.vitals.state,
+        str_mon_file_name: &def.file,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PlayerRow<'a> {
+    uo_name: &'a str,
+    #[serde(rename = "intHP", skip_serializing_if = "Option::is_none")]
+    hp: Option<i64>,
+    #[serde(rename = "intHPMax", skip_serializing_if = "Option::is_none")]
+    max_hp: Option<i64>,
+    #[serde(rename = "intMP", skip_serializing_if = "Option::is_none")]
+    mp: Option<i64>,
+    #[serde(rename = "intMPMax", skip_serializing_if = "Option::is_none")]
+    max_mp: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sta: Option<BTreeMap<&'a str, serde_json::Number>>,
+    afk: bool,
+    #[serde(rename = "entID", skip_serializing_if = "Option::is_none")]
+    uid: Option<i64>,
+    int_level: u32,
+    str_frame: &'a str,
+    str_pad: &'a str,
+    tx: i32,
+    ty: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    int_state: Option<i32>,
+}
+
+pub(super) fn player<'a>(w: &'a World, p: &'a Player) -> PlayerRow<'a> {
+    let sta = (w.uid.is_some() && p.uid == w.uid).then(|| {
+        w.skills
+            .stats
+            .iter()
+            .filter_map(|(key, &value)| {
+                let number = if value.fract() == 0. {
+                    (value as i64).into()
+                } else {
+                    serde_json::Number::from_f64(value)?
+                };
+                Some((key.as_str(), number))
+            })
+            .collect()
+    });
+    PlayerRow {
+        uo_name: if p.display_name.is_empty() {
+            &p.name
+        } else {
+            &p.display_name
+        },
+        hp: p.vitals.hp,
+        max_hp: p.vitals.max_hp,
+        mp: p.vitals.mp,
+        max_mp: p.vitals.max_mp,
+        sta,
+        afk: p.afk,
+        uid: p.uid.map(|id| id.0),
+        int_level: p.level,
+        str_frame: &p.cell,
+        str_pad: &p.pad,
+        tx: p.x,
+        ty: p.y,
+        int_state: p.vitals.state,
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct Snapshot<'a> {
+    nam: &'a str,
+    n: u32,
+    dur: f64,
+    seq: usize,
+    remaining: f64,
+    persist: bool,
+    icon: &'a str,
+    desc: &'a str,
+}
+
+pub(super) fn snapshot((seq, (a, remaining)): (usize, (&Aura, Option<i64>))) -> Snapshot<'_> {
+    Snapshot {
+        nam: a.name.as_str(),
+        n: a.stacks(),
+        dur: a.seconds.unwrap_or(0.),
+        seq,
+        remaining: remaining.unwrap_or_default() as f64 / 1000.,
+        persist: a.persist,
+        icon: a.icon.as_str(),
+        desc: a.description.as_str(),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Stack<'a> {
+    pub i_qty: u32,
+    pub s_type: &'a str,
 }
