@@ -49,7 +49,7 @@ impl Runtime {
         launch: Launch,
         outputs: async_channel::Sender<Output>,
         exited: oneshot::Sender<anyhow::Result<Shutdown>>,
-        config: Option<Config>,
+        config: Option<(Config, Logins)>,
     ) -> std::io::Result<(Self, Worker)> {
         let (inbox, rx) = mpsc::channel();
         let tx = inbox.clone();
@@ -122,7 +122,7 @@ impl Drop for Runtime {
 fn run(
     launch: Launch,
     outputs: async_channel::Sender<Output>,
-    config: Option<Config>,
+    config: Option<(Config, Logins)>,
     tx: mpsc::Sender<Msg>,
     rx: &mpsc::Receiver<Msg>,
     exit: &PlayerExit,
@@ -138,13 +138,16 @@ fn run(
     } = launch;
     let runtime = network.io.handle()?;
     let _entered = runtime.enter();
-    let config = match config {
+    let (config, logins) = match config {
         Some(config) => config,
-        None => Config {
-            base_url: DEFAULT_BASE_URL.parse()?,
-            http: network.http()?,
-            clock: Arc::new(SystemClock),
-        },
+        None => (
+            Config {
+                base_url: DEFAULT_BASE_URL.parse()?,
+                http: network.http()?,
+                clock: Arc::new(SystemClock),
+            },
+            Logins::gated(&LOGIN_GATE),
+        ),
     };
     let executor = Executor::new(move |task| {
         let _ = tx.send(Msg::Poll(task));
@@ -157,7 +160,7 @@ fn run(
     });
     let shared = Rc::new(GameSession {
         bridge: bridge.clone(),
-        logins: Rc::new(Logins::gated(&LOGIN_GATE)),
+        logins: Rc::new(logins),
         armies,
         roster,
         counter_attacks,
@@ -232,6 +235,3 @@ fn run(
     drop(shutdown);
     result
 }
-
-#[cfg(test)]
-mod tests;

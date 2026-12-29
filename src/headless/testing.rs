@@ -243,6 +243,11 @@ async fn wire_capture_is_separate_from_injected_extensions() {
     let game = Game::new().await;
     let mut peer = game.ready("[]").await;
     let events = game.bridge.subscribe_unbounded(|_| true);
+    peer.send("%xt%server%-1%uncaptured%").await;
+    assert!(matches!(
+        game.serve(events.next()).await,
+        Event::ExtensionResponse { packet } if packet.text().contains("uncaptured")
+    ));
     game.backend().set_server_lines(true).unwrap();
     let xml = "<msg t='sys'><body action='joinOK' r='3'/></msg>";
     peer.send(xml).await;

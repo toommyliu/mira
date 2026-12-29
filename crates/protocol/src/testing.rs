@@ -180,8 +180,15 @@ impl Server {
 
 impl Peer {
     pub async fn expect(&mut self, expected: &str) {
+        self.expect_within(expected, Duration::from_secs(5)).await;
+    }
+
+    pub async fn expect_within(&mut self, expected: &str, limit: Duration) {
         let mut frame = Vec::new();
-        bounded(self.0.read_until(0, &mut frame)).await.unwrap();
+        timeout(limit, self.0.read_until(0, &mut frame))
+            .await
+            .expect("missing frame")
+            .unwrap();
         assert_eq!(String::from_utf8(frame).unwrap(), format!("{expected}\0"));
     }
 
@@ -191,6 +198,10 @@ impl Peer {
             .write_all(format!("{frame}\0").as_bytes())
             .await
             .unwrap();
+    }
+
+    pub async fn shutdown(&mut self) {
+        self.0.get_mut().shutdown().await.unwrap();
     }
 
     pub async fn eof(&mut self) {
