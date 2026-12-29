@@ -99,6 +99,10 @@ struct ExitState {
 }
 
 impl PlayerExit {
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn fail(&self, reason: impl ToString) {
         self.0.result.get_or_init(|| Err(reason.to_string()));
         self.0.exited.notify_waiters();
