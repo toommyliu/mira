@@ -131,7 +131,10 @@ impl Runtime {
         let writes = launch.storage.writes.clone();
         let worker = crate::worker::Worker::spawn("mira-player", move || {
             let _session = launch.session.span.clone().entered();
-            let result = run(launch, active, &rx, &worker_exit, outbox);
+            let network = launch.session.network.clone();
+            let result = network.with_sockets(active.clone(), |sockets| {
+                run(launch, active, &rx, &worker_exit, outbox, sockets)
+            });
             if let Err(error) = &result {
                 worker_exit.fail(error);
                 tracing::error!(%error, "player failed");
@@ -282,6 +285,7 @@ fn run(
     rx: &mpsc::Receiver<Msg>,
     exit: &PlayerExit,
     inbox: Inbox,
+    sockets: crate::net::Sockets,
 ) -> anyhow::Result<Shutdown> {
     let PlayerLaunch {
         preferences,
@@ -318,7 +322,7 @@ fn run(
     };
     let runtime = network.io.handle()?;
     let _timers = runtime.enter();
-    let net = network.open(runtime.clone())?;
+    let net = network.open(runtime.clone(), sockets)?;
     let executor = inbox.executor();
     let shutdown = executor.cancel_on_drop(rx);
     let movie = SwfMovie::from_data(

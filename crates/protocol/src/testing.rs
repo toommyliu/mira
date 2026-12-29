@@ -177,6 +177,11 @@ impl Server {
 }
 
 impl Peer {
+    pub fn into_stream(self) -> TcpStream {
+        assert!(self.0.buffer().is_empty());
+        self.0.into_inner()
+    }
+
     pub async fn expect(&mut self, expected: &str) {
         self.expect_within(expected, Duration::from_secs(5)).await;
     }

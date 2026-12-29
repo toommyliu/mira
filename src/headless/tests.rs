@@ -234,6 +234,63 @@ async fn loads_once_and_does_not_wake_while_idle() {
 }
 
 #[tokio::test]
+async fn shutdown_waits_for_the_driver_to_log_out_and_close_the_socket() {
+    use std::io::Read as _;
+
+    let mut game = Running::start().await;
+    let peer = game.enter(TOWN, "[]").await.into_stream();
+    let io = game.io.handle().unwrap();
+    let (paused, mut ready) = tokio::sync::mpsc::channel(2);
+    let (release, blocked) = async_channel::bounded::<()>(1);
+    for _ in 0..2 {
+        let paused = paused.clone();
+        let blocked = blocked.clone();
+        io.spawn(async move {
+            paused.try_send(()).unwrap();
+            let _ = blocked.recv_blocking();
+        });
+        bounded(ready.recv()).await.unwrap();
+    }
+    game.runtime.stop();
+    let mut join = std::pin::pin!(game.worker.join());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut join)
+            .await
+            .is_err()
+    );
+    drop(release);
+    tokio::time::timeout(Duration::from_secs(1), join)
+        .await
+        .unwrap();
+    game.exited.await.unwrap().unwrap();
+    let mut bytes = Vec::new();
+    peer.into_std().unwrap().read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"%xt%zm%cmd%1%logout%\0");
+}
+
+#[tokio::test]
+async fn shutdown_joins_within_a_second_when_the_peer_stops_reading() {
+    use tokio::io::AsyncReadExt as _;
+
+    let game = Running::start().await;
+    let mut peer = game.enter(TOWN, "[]").await.into_stream();
+    let (sent, result) = async_channel::bounded(1);
+    game.runtime.command(Command::SendPacket {
+        target: PacketTarget::Server,
+        packet: "x".repeat(mira_protocol::MAX_FRAME_BYTES),
+        sent,
+    });
+    assert_eq!(
+        bounded(result.recv()).await.unwrap().unwrap(),
+        Delivery::Sent
+    );
+    assert_eq!(bounded(peer.read_u8()).await.unwrap(), b'x');
+    tokio::time::timeout(Duration::from_secs(1), game.stop())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn signs_in_and_runs_commands_on_the_session_worker() {
     let game = Running::start().await;
     let mut peer = game.enter(TOWN, "[]").await;

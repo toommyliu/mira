@@ -10,7 +10,11 @@ use std::time::Duration;
 
 use once_cell::sync::OnceCell;
 use reqwest::Method;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::{mpsc, watch},
+};
 use tracing::Instrument as _;
 use url::Url;
 
@@ -37,9 +41,31 @@ impl PlayerNetwork {
             .cloned()
     }
 
-    pub(crate) fn open(&self, rt: tokio::runtime::Handle) -> Result<Net, NetError> {
+    pub(crate) fn with_sockets<T>(
+        &self,
+        active: watch::Receiver<()>,
+        run: impl FnOnce(Sockets) -> T,
+    ) -> T {
+        let (pending, mut closed) = mpsc::channel(1);
+        let result = run(Sockets { active, pending });
+        if matches!(closed.try_recv(), Err(mpsc::error::TryRecvError::Empty))
+            && let Ok(runtime) = self.io.handle()
+        {
+            runtime.block_on(async {
+                let _ = tokio::time::timeout(Duration::from_secs(1), closed.recv()).await;
+            });
+        }
+        result
+    }
+
+    pub(crate) fn open(
+        &self,
+        rt: tokio::runtime::Handle,
+        sockets: Sockets,
+    ) -> Result<Net, NetError> {
         Ok(Net {
             rt,
+            sockets,
             http: self.http()?,
             cookies: Default::default(),
             cache: cache::Cache::shared(),
@@ -61,7 +87,29 @@ fn http_client(builder: reqwest::ClientBuilder) -> reqwest::Result<reqwest::Clie
         .build()
 }
 
+#[derive(Clone)]
+pub(crate) struct Sockets {
+    active: watch::Receiver<()>,
+    pending: mpsc::Sender<()>,
+}
+
+struct GameSocket {
+    stream: TcpStream,
+    active: watch::Receiver<()>,
+}
+
+impl Drop for GameSocket {
+    fn drop(&mut self) {
+        if self.active.has_changed().is_err() {
+            let _ = self
+                .stream
+                .try_write(mira_protocol::encode::logout().as_bytes());
+        }
+    }
+}
+
 pub(crate) struct Net {
+    sockets: Sockets,
     rt: tokio::runtime::Handle,
     http: reqwest::Client,
     cookies: Arc<reqwest::cookie::Jar>,
@@ -145,12 +193,31 @@ impl Net {
             deliver(SocketEvent::Failed);
             return;
         };
+        self.connect_to(
+            async move {
+                dial(&host, port).await.inspect_err(|error| {
+                    tracing::warn!(host = %host.as_str(), port, %error, "socket connection failed");
+                })
+            },
+            timeout,
+            outgoing,
+            deliver,
+        );
+    }
+
+    fn connect_to(
+        &self,
+        connecting: impl Future<Output = std::io::Result<TcpStream>> + Send + 'static,
+        timeout: Duration,
+        outgoing: async_channel::Receiver<Vec<u8>>,
+        mut deliver: impl FnMut(SocketEvent) -> bool + Send + 'static,
+    ) {
+        let sockets = self.sockets.clone();
         self.spawn(async move {
-            let connecting = dial(&host, port);
+            let _pending = sockets.pending;
             let stream = match tokio::time::timeout(timeout, connecting).await {
                 Ok(Ok(stream)) => stream,
-                Ok(Err(error)) => {
-                    tracing::warn!(host = %host.as_str(), port, %error, "socket connection failed");
+                Ok(Err(_)) => {
                     deliver(SocketEvent::Failed);
                     return;
                 }
@@ -162,7 +229,11 @@ impl Net {
             if !deliver(SocketEvent::Connected) {
                 return;
             }
-            let (mut read, mut write) = stream.into_split();
+            let mut socket = GameSocket {
+                stream,
+                active: sockets.active,
+            };
+            let (mut read, mut write) = socket.stream.split();
             let reading = async {
                 let mut bytes = [0; 4096];
                 loop {
@@ -182,7 +253,6 @@ impl Net {
                         break;
                     }
                 }
-                let _ = write.shutdown().await;
             };
             tokio::select! { _ = reading => {}, _ = writing => {} }
             deliver(SocketEvent::Closed);
@@ -206,16 +276,71 @@ impl Drop for Net {
 }
 
 #[cfg(test)]
+impl Sockets {
+    fn test() -> Self {
+        Self {
+            active: watch::channel(()).1,
+            pending: mpsc::channel(1).0,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn player_worker_closes_the_socket_before_join_even_if_the_peer_stops_reading() {
+        use std::io::Read as _;
+
+        for stalled in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (running, active) = watch::channel(());
+            let (send, outgoing) = async_channel::unbounded();
+            let worker = crate::worker::Worker::spawn("player-test", move || {
+                let network = PlayerNetwork::new(Arc::default());
+                let rt = network.io.handle().unwrap();
+                network.with_sockets(active.clone(), |sockets| {
+                    let net = network.open(rt.clone(), sockets).unwrap();
+                    net.connect_to(
+                        TcpStream::connect(address),
+                        Duration::from_secs(2),
+                        outgoing,
+                        |_| true,
+                    );
+                    rt.block_on(active.clone().changed()).unwrap_err();
+                });
+            })
+            .unwrap();
+            let (mut peer, _) = listener.accept().await.unwrap();
+            send.send(if stalled {
+                vec![1; 16 * 1024 * 1024]
+            } else {
+                vec![1]
+            })
+            .await
+            .unwrap();
+            assert_eq!(peer.read_u8().await.unwrap(), 1);
+            drop(running);
+            tokio::time::timeout(Duration::from_secs(1), worker.join())
+                .await
+                .unwrap();
+            if !stalled {
+                let mut bytes = Vec::new();
+                peer.into_std().unwrap().read_to_end(&mut bytes).unwrap();
+                assert_eq!(bytes, b"%xt%zm%cmd%1%logout%\0");
+            }
+        }
+    }
 
     #[test]
     fn closing_one_tab_cancels_only_its_tasks_on_the_app_runtime() {
         let network = PlayerNetwork::new(Arc::default());
         let runtime = network.io.handle().unwrap();
         let _timers = runtime.enter();
-        let first = network.open(runtime.clone()).unwrap();
-        let second = network.open(runtime.clone()).unwrap();
+        let first = network.open(runtime.clone(), Sockets::test()).unwrap();
+        let second = network.open(runtime.clone(), Sockets::test()).unwrap();
 
         let pending = |net: &Net| {
             let (mut tx, rx) = tokio::sync::oneshot::channel::<()>();

@@ -1,6 +1,7 @@
 use std::{
     rc::Rc,
     sync::{Arc, mpsc},
+    time::Duration,
 };
 
 use mira_protocol::{SystemClock, auth::DEFAULT_BASE_URL};
@@ -228,10 +229,17 @@ fn run(
         }
     };
     bridge.detach();
-    if let Some(link) = protocol.connection.take() {
-        link.handle.close();
+    let live = protocol.connection.take().map(|link| link.handle.clone());
+    let closing = protocol.closing.take();
+    if let Some(handle) = &live {
+        handle.close();
     }
     calls.finish(&result);
     drop(shutdown);
+    let _ = runtime.block_on(tokio::time::timeout(Duration::from_secs(1), async {
+        for handle in [live, closing].into_iter().flatten() {
+            handle.closed().await;
+        }
+    }));
     result
 }
