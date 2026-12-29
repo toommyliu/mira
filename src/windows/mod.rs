@@ -841,7 +841,7 @@ impl PlayerView {
     fn stop_on_quit(cx: &Context<Self>) -> Subscription {
         cx.on_app_quit(|this, _| {
             this.shutdown();
-            this.worker.clone()
+            async {}
         })
     }
 

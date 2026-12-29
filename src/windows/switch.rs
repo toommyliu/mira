@@ -10,13 +10,13 @@ use crate::{
     tabs::{
         jobs::{Queue, RunEvent},
         presence::{PresenceChanged, TabSummaryChanged},
-        registry::TabPlayer as _,
         script::{ScriptHost as _, TabRequest},
     },
 };
 
 pub(super) struct Switch {
     to: ClientMode,
+    account: AccountId,
     server: Option<String>,
     pub(super) held: Queue,
     stage: Stage,
@@ -31,6 +31,7 @@ impl PlayerView {
     pub(super) fn switch_mode(
         &mut self,
         to: ClientMode,
+        account: AccountId,
         saved_server: Option<String>,
         cx: &mut Context<Self>,
     ) {
@@ -43,8 +44,9 @@ impl PlayerView {
         };
         self.switch = Some(Switch {
             to,
+            account,
             server,
-            held: Queue::default(),
+            held: self.script.jobs.take_waiting(),
             stage: Stage::Retreating,
         });
         if !self.defer_close(cx) {
@@ -70,10 +72,6 @@ impl PlayerView {
         if !self.retreating() {
             return;
         }
-        let Some(account) = self.account_id() else {
-            self.switch = None;
-            return;
-        };
         let took = self
             .script
             .status()
@@ -115,7 +113,7 @@ impl PlayerView {
                 return;
             };
             let _ = window.update(cx, |_, window, cx| {
-                let _ = view.update(cx, |view, cx| view.resume(account, &resources, window, cx));
+                let _ = view.update(cx, |view, cx| view.resume(&resources, window, cx));
             });
         });
         self.switch.as_mut().unwrap().stage = Stage::Reopening(task);
@@ -125,33 +123,23 @@ impl PlayerView {
         cx.notify();
     }
 
-    fn resume(
-        &mut self,
-        id: AccountId,
-        resources: &TabResources,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(switch) = &mut self.switch else {
+    fn resume(&mut self, resources: &TabResources, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(switch) = self.switch.take() else {
             return;
         };
-        let to = switch.to;
-        let held = std::mem::take(&mut switch.held);
-        let server = switch.server.take();
         self.reset_automation();
-        match self.remount(to, &id, resources, window, cx) {
+        match self.remount(switch.to, &switch.account, resources, window, cx) {
             Ok(mut account) => {
-                account.server = server;
-                self.sign_in(&account, held, cx);
+                account.server = switch.server;
+                self.sign_in(&account, switch.held, cx);
             }
             Err(error) => {
                 self.status = Err(error.to_string());
-                self.signing_in(id, held, cx);
+                self.signing_in(switch.account, switch.held, cx);
                 self.disable_script(cx);
                 self.changed(cx);
             }
         }
-        self.switch = None;
     }
 
     fn remount(
@@ -162,6 +150,13 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Account> {
+        let Some(account) = AccountsStore::read(cx)
+            .account(id)
+            .filter(|account| account.has_credentials())
+            .cloned()
+        else {
+            anyhow::bail!("Save the account and password before logging in.");
+        };
         let Mounted {
             session,
             native,
@@ -210,13 +205,6 @@ impl PlayerView {
         }
         self.packets
             .update(cx, |log, cx| log.attach(captured, exit, cx));
-        let Some(account) = AccountsStore::read(cx)
-            .account(id)
-            .filter(|account| account.has_credentials())
-        else {
-            self.stop_player();
-            anyhow::bail!("Save the account and password before logging in.");
-        };
-        Ok(account.clone())
+        Ok(account)
     }
 }

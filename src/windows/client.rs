@@ -1067,7 +1067,8 @@ impl Client {
         let Some((tab, account)) = self.switch_target(view, cx) else {
             return;
         };
-        if tab.view.read(cx).session.mode() == to {
+        let player = tab.view.read(cx);
+        if player.session.mode() == to && player.player_running() {
             return;
         }
         if !confirmed && settings::confirm_close(cx) && tab.running_script(cx) {
@@ -1083,7 +1084,7 @@ impl Client {
         let view = tab.view.clone();
         account_settings::change(&id, cx, move |settings| settings.client_mode = to);
         self.cancel_launch(&id, cx);
-        view.update(cx, |view, cx| view.switch_mode(to, server, cx));
+        view.update(cx, |view, cx| view.switch_mode(to, id, server, cx));
     }
 
     fn request_close(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {

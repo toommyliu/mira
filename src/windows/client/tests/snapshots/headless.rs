@@ -127,7 +127,7 @@ fn snapshot_headless_switching() {
         let view = client.read(cx).sessions[0].view.clone();
         view.update(cx, |view, cx| {
             view.worker = cx.spawn(async |_, _| std::future::pending().await).shared();
-            view.switch_mode(ClientMode::Headed, None, cx)
+            view.switch_mode(ClientMode::Headed, AccountId::of("Artix"), None, cx)
         });
         client
     });

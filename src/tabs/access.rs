@@ -768,6 +768,9 @@ impl TabHandle {
                     }
                     TabCommand::SelectServer(server) => {
                         let player = view.read(cx);
+                        if player.switching() {
+                            return false;
+                        }
                         let Some(account) = player
                             .account_id()
                             .and_then(|id| AccountsStore::read(cx).account(&id))

@@ -662,12 +662,23 @@ async fn boost_automation_uses_the_item_and_expires_it_once() {
 #[tokio::test]
 async fn dropped_connections_retry_transient_errors_and_stop_on_rejected_credentials() {
     let game = Running::start().await;
+    game.automation.update_game_settings(|s| s.walk_speed = 17);
     game.automation.update_auto_relogin(|settings| {
         settings.enabled = true;
         settings.delay_seconds = 0;
         settings.backoff_seconds = 1;
     });
     let mut old = game.enter(TOWN, "[]").await;
+    let script = game.script(
+        "speed.ts",
+        r#"import { Flash } from "mira";
+export default function* () {
+  yield* Flash.set("world.WALKSPEED", 31);
+  console.log(yield* Flash.get("world.WALKSPEED"));
+}"#,
+    );
+    script.line("31").await;
+    script.finish().await;
     old.shutdown().await;
     let mut next = {
         let reconnect = async {
@@ -699,12 +710,14 @@ async fn dropped_connections_retry_transient_errors_and_stop_on_rejected_credent
     game.online().await;
     let script = game.script(
         "main.ts",
-        r#"import { Player } from "mira";
+        r#"import { Flash, Player } from "mira";
 export default function* () {
   console.log(yield* Player.isReady());
+  console.log(yield* Flash.get("world.WALKSPEED"));
 }"#,
     );
     script.line("true").await;
+    script.line("17").await;
     script.finish().await;
     drop(next);
     game.server

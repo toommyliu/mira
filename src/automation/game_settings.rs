@@ -256,16 +256,19 @@ pub(crate) async fn run(
 ) {
     let Policy::Flash(stage_frame_rate) = policy else {
         let mut speed = Settings::default().walk_speed;
+        let mut was_online = false;
         let mut next_tick = None;
         loop {
             let (walk_speed, provoke) = {
                 let desired = settings.borrow_and_update();
                 (desired.walk_speed, desired.provoke_cell)
             };
-            sync(&walk_speed, &mut speed, false, |speed| {
+            let online = presentation.borrow_and_update().online;
+            sync(&walk_speed, &mut speed, online && !was_online, |speed| {
                 settings::set_walk_speed(&world.loader, whole(*speed))
             });
-            let needs_tick = presentation.borrow_and_update().online && provoke;
+            was_online = online;
+            let needs_tick = online && provoke;
             next_tick = needs_tick.then(|| next_tick.unwrap_or_else(|| Instant::now() + TICK));
             tokio::select! {
                 changed = settings.changed() => if changed.is_err() { return },
@@ -694,7 +697,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
-    async fn protocol_provokes_once_per_online_tick_and_applies_speed_once() {
+    async fn protocol_provokes_once_per_online_tick_and_reapplies_speed_once_per_login() {
         let loader = Rc::new(FakeLoader::new(|callback, _| {
             assert!(matches!(
                 callback,
@@ -722,11 +725,20 @@ pub(crate) mod tests {
         assert_eq!(loader.total_calls(), 1);
         automation.set_online(true);
         ticks(3).await;
+        assert_eq!(loader.count("settings.setWalkSpeed"), 2);
         assert_eq!(loader.count("settings.provokeCell"), 3);
-        assert_eq!(loader.total_calls(), 4);
+        assert_eq!(loader.total_calls(), 5);
         automation.update_game_settings(|s| s.provoke_cell = false);
+        automation.set_unfocused(true);
         ticks(2).await;
-        assert_eq!(loader.total_calls(), 4);
+        assert_eq!(loader.total_calls(), 5);
+        automation.set_online(false);
+        ticks(1).await;
+        assert_eq!(loader.total_calls(), 5);
+        automation.set_online(true);
+        ticks(2).await;
+        assert_eq!(loader.count("settings.setWalkSpeed"), 3);
+        assert_eq!(loader.total_calls(), 6);
     }
 
     #[test]

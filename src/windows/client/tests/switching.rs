@@ -14,6 +14,7 @@ use crate::{
     session::{Command, Shutdown},
     tabs::{
         Runtime,
+        access::TabCommand,
         jobs::{BatchMode, ResolvedStep},
         presence::Login,
         setup::DispatchOutcome,
@@ -349,6 +350,7 @@ export default function* () { yield* Effect.never; }"#,
         reply.unwrap().try_send(Ok(true)).unwrap();
         assert_reopened(&view, to, cx);
         view.read_with(cx, |view, cx| {
+            assert!(view.script.entries().is_empty());
             let lines = view.script_log.read(cx).page(None).lines;
             assert_eq!(
                 lines
@@ -357,6 +359,48 @@ export default function* () { yield* Effect.never; }"#,
                     .count(),
                 1
             );
+        });
+    }
+}
+
+#[gpui::test]
+fn switching_keeps_waiting_jobs_in_order_and_preserves_playback(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    for ((name, from, to), playing) in DIRECTIONS.into_iter().zip([true, false]) {
+        let view = open(game, name, from, cx);
+        let first = view.update(cx, |view, cx| {
+            view.queue_script("first.ts".into(), kills(4), false, cx);
+            if !playing {
+                view.edit_queue(cx, Queue::pause);
+                view.signed_in(online_as(name), cx);
+            }
+            view.script.entries().remove(0)
+        });
+        let resume = stall(&view, cx);
+        switch(game, &view, to, cx);
+        if let Some(reply) = retreat(cx) {
+            cx.update(|cx| {
+                let tab = TabRegistry::find(view.read(cx).tab_id().number(), cx).unwrap();
+                let enqueue = TabCommand::Enqueue("second.ts".into(), kills(8));
+                assert!(tab.dispatch(enqueue, cx).is_ok());
+            });
+            reply.try_send(Ok(true)).unwrap();
+        } else {
+            view.update(cx, |view, cx| {
+                view.edit_queue(cx, |queue| {
+                    queue.add("second.ts".into(), kills(8));
+                });
+            });
+        }
+        resume.send(()).unwrap();
+        assert_reopened(&view, to, cx);
+        view.read_with(cx, |view, _| {
+            let jobs = view.script.entries();
+            assert_eq!(jobs.len(), 2);
+            assert_eq!(jobs[0], first);
+            assert_eq!(jobs[1].script, Path::new("second.ts"));
+            assert_eq!(jobs[1].values.as_deref(), Some(&kills(8)));
+            assert_eq!(view.script.status().playing, playing);
         });
     }
 }
@@ -376,6 +420,11 @@ fn blank_tabs_and_repeated_requests_do_not_start_another_player(cx: &mut TestApp
         assert!(retreat(cx).is_none());
         switch(game, &view, to, cx);
         let reply = retreat(cx).unwrap();
+        cx.update(|cx| {
+            let tab = TabRegistry::find(view.read(cx).tab_id().number(), cx).unwrap();
+            let select = TabCommand::SelectServer("Yorumi".into());
+            assert!(tab.dispatch(select, cx).is_err());
+        });
         view.update(cx, |view, cx| view.signed_in(online_as("other"), cx));
         switch(game, &view, to, cx);
         assert!(retreat(cx).is_none());
@@ -571,7 +620,30 @@ fn a_failed_mount_keeps_the_account_and_held_queue(cx: &mut TestAppContext) {
             assert!(!view.script.status().playing);
         });
         cx.update(|cx| cx.set_global(TestMount(mount)));
+        switch(game, &view, from, cx);
+        assert_reopened(&view, from, cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.script.status().waiting, 1);
+            assert!(!view.script.status().playing);
+        });
     }
+}
+
+#[gpui::test]
+fn removing_the_account_during_a_switch_prevents_a_new_mount(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headed, cx);
+    let before = mounts(cx);
+    let resume = stall(&view, cx);
+    switch(game, &view, ClientMode::Headless, cx);
+    cx.update(|cx| AccountsStore::remove_account(&AccountId::of("main"), cx).unwrap());
+    resume.send(()).unwrap();
+    until(cx, |cx| view.read_with(cx, |view, _| !view.switching()));
+    assert_eq!(mounts(cx), before);
+    assert!(view.read_with(cx, |view, cx| matches!(
+        view.summary(cx).login,
+        Login::Broken(_)
+    )));
 }
 
 #[gpui::test]

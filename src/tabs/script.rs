@@ -702,6 +702,10 @@ pub(crate) trait ScriptHost:
     }
 
     fn apply_queue_edit(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
+        if let Some(held) = self.held_jobs() {
+            edit(held);
+            return;
+        }
         self.change_jobs(cx, |jobs, tab| jobs.edit(edit, tab));
     }
 
