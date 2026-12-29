@@ -543,9 +543,10 @@ impl FlashBackend for ProtocolBackend<'_> {
             ("loaderInfo.applicationDomain.getDefinition", [Value::String(name)])
                 if name == "InvCat" =>
             {
-                return Ok(Some(
-                    r#"{"MISC_TYPES":["Item","Note","Quest Item","Resource"]}"#.into(),
-                ));
+                return self.json(BTreeMap::from([(
+                    "MISC_TYPES",
+                    mira_protocol::world::InvCat::MISC_TYPES,
+                )]));
             }
             ("world.getQuestValue", [slot]) => {
                 let slot = number(slot)?;

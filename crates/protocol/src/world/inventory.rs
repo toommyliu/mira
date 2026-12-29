@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -17,6 +18,31 @@ pub enum InvCat {
     House,
     Misc,
     Bag,
+}
+
+impl InvCat {
+    pub const MISC_TYPES: [&str; 4] = ["Item", "Note", "Quest Item", "Resource"];
+
+    pub fn classify(kind: &str, meta: &str, house: bool) -> Self {
+        let meta = meta.trim();
+        match kind {
+            "Class" => Self::Class,
+            "House" | "Wall Item" | "Floor Item" | "Guild" => Self::House,
+            _ if house => Self::House,
+            "Item" if !meta.is_empty() && meta.bytes().all(|b| b.is_ascii_digit()) => Self::Bag,
+            _ if Self::MISC_TYPES.contains(&kind) => Self::Misc,
+            _ => Self::Bag,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Class => "class",
+            Self::House => "house",
+            Self::Misc => "misc",
+            Self::Bag => "bag",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,14 +114,14 @@ impl Item {
     }
 
     pub(super) fn read(row: &Value, key: Option<i64>) -> Checked<Self> {
-        let mut item = Self {
+        Ok(Self {
             id: Self::id(row, key)?,
             char_item_id: row.num("CharItemID")?.map(CharItemId),
             name: row.text("sName").into(),
             description: row.text("sDesc").into(),
             kind: row.text("sType").into(),
             slot: row.text("sES").into(),
-            meta: row.text("sMeta").into(),
+            meta: Self::read_meta(&row["sMeta"]).into_owned(),
             link: row.text("sLink").into(),
             file: row.text("sFile").into(),
             icon: row.text("sIcon").into(),
@@ -116,23 +142,18 @@ impl Item {
             quest_slot: row.num("iQSIndex")?.or(row.num("iQSindex")?).unwrap_or(-1),
             quest_value: row.num("iQSValue")?.or(row.num("iQSvalue")?).unwrap_or(0),
             enhancement: Enhancement::read(row)?,
-        };
-        if row["sMeta"].is_number() {
-            item.meta = row["sMeta"].to_string();
+        })
+    }
+
+    pub fn read_meta(value: &Value) -> Cow<'_, str> {
+        match value {
+            Value::Number(n) => Cow::Owned(n.to_string()),
+            _ => Cow::Borrowed(value.as_str().unwrap_or_default()),
         }
-        Ok(item)
     }
 
     pub fn pool(&self) -> InvCat {
-        let meta = self.meta.trim();
-        match self.kind.as_str() {
-            "Class" => InvCat::Class,
-            "House" | "Wall Item" | "Floor Item" | "Guild" => InvCat::House,
-            _ if self.house => InvCat::House,
-            "Item" if !meta.is_empty() && meta.bytes().all(|b| b.is_ascii_digit()) => InvCat::Bag,
-            "Item" | "Note" | "Quest Item" | "Resource" => InvCat::Misc,
-            _ => InvCat::Bag,
-        }
+        InvCat::classify(&self.kind, &self.meta, self.house)
     }
 
     pub fn bank_item(&self) -> encode::BankItem {
@@ -230,19 +251,32 @@ impl Inventory {
     }
 
     pub fn has_space(&self, item: &Item, outgoing: Option<ItemId>) -> bool {
-        self.space_after(item, |i| Some(i.id) == outgoing)
+        self.has_space_in(item.pool(), Some(item.id), outgoing)
+    }
+
+    pub fn has_space_in(
+        &self,
+        pool: InvCat,
+        incoming: Option<ItemId>,
+        outgoing: Option<ItemId>,
+    ) -> bool {
+        self.space_after(pool, incoming, |i| Some(i.id) == outgoing)
     }
 
     pub fn has_space_for_purchase(&self, listing: &Listing, qty: u32) -> bool {
         let needs = listing.requirements(qty);
-        self.space_after(&listing.item, |i| {
+        self.space_after(listing.item.pool(), Some(listing.item.id), |i| {
             needs.get(&i.id).is_some_and(|&n| n >= i.qty)
         })
     }
 
-    fn space_after(&self, item: &Item, frees: impl Fn(&Item) -> bool) -> bool {
-        let pool = item.pool();
-        let owned = self.item(item.id);
+    fn space_after(
+        &self,
+        pool: InvCat,
+        incoming: Option<ItemId>,
+        frees: impl Fn(&Item) -> bool,
+    ) -> bool {
+        let owned = incoming.and_then(|id| self.item(id));
         if pool == InvCat::Class
             || owned.is_some_and(|i| i.qty < i.max_stack || pool == InvCat::Misc)
         {
