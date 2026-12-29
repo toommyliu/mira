@@ -9,7 +9,10 @@ public class StringBoolConverter : JsonConverter
 
     public override object ReadJson(JsonReader reader, Type objectType, object existingValue, JsonSerializer serializer)
     {
-        var text = reader.Value?.ToString();
+        var value = reader.Value;
+        if (value is bool)
+            return value;
+        var text = value?.ToString();
         return text == "1" || string.Equals(text, bool.TrueString, StringComparison.OrdinalIgnoreCase);
     }
 
