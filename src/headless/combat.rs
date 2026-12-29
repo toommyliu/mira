@@ -1,6 +1,7 @@
 use mira_protocol::{
     ItemId, MonMapId, World,
     encode::{AUTO_ATTACK_SLOT, Action, CONSUMABLE_SLOT, Target},
+    session::ActionError,
     world::{Aura, Auras, Player, Skill},
 };
 
@@ -321,7 +322,10 @@ impl ProtocolBackend<'_> {
                     .client
                     .casting
                     .set(pending.client.casting.get() & !(1 << index));
-                if result.is_ok() && index == AUTO_ATTACK {
+                // An earlier cast can start the global cooldown while this attack is queued.
+                if index == AUTO_ATTACK
+                    && matches!(result, Ok(()) | Err(ActionError::SkillUnavailable))
+                {
                     session.auto_attack(&pending);
                 }
                 result

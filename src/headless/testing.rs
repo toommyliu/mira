@@ -981,6 +981,28 @@ fn wolf() -> Value {
 }
 
 #[tokio::test(start_paused = true)]
+async fn hostile_cast_delays_the_next_attack_until_the_shared_cooldown_expires() {
+    use crate::bridge::CombatBackend;
+
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    game.inject(
+        r#""cmd":"sAct","actions":{"active":[
+            {"ref":"aa","tgt":"h","cd":500,"auto":false},
+            {"ref":"a1","tgt":"h","cd":4000}
+        ]}"#,
+    )
+    .await;
+    let backend = game.backend();
+    assert!(backend.use_skill("1".into(), Some(wolf()), false).unwrap());
+    peer.expect("%xt%zm%gar%1%0%a1>m:3%wvz%").await;
+    game.quiet(1124).await;
+    assert_eq!(backend.get_skill_cooldown_remaining(0), Ok(1));
+    game.advance(1).await;
+    game.serve(peer.expect("%xt%zm%gar%1%2%aa>m:3%wvz%")).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn explicit_auto_flags_control_the_global_cooldown_and_attack_timer() {
     use crate::bridge::CombatBackend;
 
