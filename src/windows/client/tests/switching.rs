@@ -17,6 +17,7 @@ use crate::{
         access::TabCommand,
         jobs::{BatchMode, ResolvedStep},
         presence::Login,
+        resume::ResumeFile,
         setup::DispatchOutcome,
     },
     test_support::until,
@@ -504,6 +505,38 @@ fn a_tab_that_moves_while_the_player_stops_reopens_in_its_new_window(cx: &mut Te
 }
 
 #[gpui::test]
+fn stopping_mid_switch_keeps_existing_and_later_jobs_paused_after_login(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headed, cx);
+    view.update(cx, |view, cx| view.signed_in(online_as("main"), cx));
+    switch(game, &view, ClientMode::Headless, cx);
+    let reply = retreat(cx).unwrap();
+    view.update(cx, |view, cx| {
+        view.queue_script("first.ts".into(), kills(4), false, cx);
+    });
+    cx.update(|cx| {
+        let number = view.read(cx).tab_id().number();
+        for command in [
+            TabCommand::Stop,
+            TabCommand::Enqueue("second.ts".into(), kills(8)),
+        ] {
+            let tab = TabRegistry::find(number, cx).unwrap();
+            assert!(tab.dispatch(command, cx).is_ok());
+        }
+    });
+    reply.try_send(Ok(true)).unwrap();
+    assert_reopened(&view, ClientMode::Headless, cx);
+    view.update(cx, |view, cx| {
+        view.signed_in(online_as("main"), cx);
+        assert!(!view.script.status().playing);
+        assert_eq!(view.script.status().waiting, 2);
+        let jobs = view.script.entries();
+        assert_eq!(jobs[0].script, Path::new("first.ts"));
+        assert_eq!(jobs[1].script, Path::new("second.ts"));
+    });
+}
+
+#[gpui::test]
 async fn fleet_reuses_the_switching_tab_and_each_held_job_runs_once(cx: &mut TestAppContext) {
     let (dir, game) = setup(cx);
     let [first, second] = ["first.ts", "second.ts"].map(|name| {
@@ -524,10 +557,6 @@ async fn fleet_reuses_the_switching_tab_and_each_held_job_runs_once(cx: &mut Tes
         assert_eq!(launch.await, DispatchOutcome::Reached);
         assert_eq!(cx.read(|cx| driver::tab(Some(&id), cx)), Some(view.clone()));
         assert!(!cx.read(|cx| driver::waiting(&id, cx)));
-        view.update(cx, |view, cx| {
-            view.queue_script("cancelled.ts".into(), Values::new(), false, cx);
-            view.halt_script(cx);
-        });
         game.update(cx, |client, window, cx| {
             client.run_script(
                 &account,
@@ -715,6 +744,48 @@ fn switching_through_a_headless_worker_starts_login_and_joins_before_returning(
     switch(game, &view, ClientMode::Headed, cx);
     assert_reopened(&view, ClientMode::Headed, cx);
     assert!(worker.peek().is_some());
+}
+
+#[gpui::test]
+fn quitting_mid_switch_saves_waiting_jobs_during_retreat_and_reopen(cx: &mut TestAppContext) {
+    cx.update(|cx| TabRegistry::on_quit(cx, || {}));
+    let (dir, game) = setup(cx);
+    cx.update(|cx| {
+        settings::set_restart_scripts_at_launch(true, cx);
+        TabRegistry::mark_resume_ready(cx);
+    });
+    for ((name, from, to), retreating) in DIRECTIONS.into_iter().zip([true, false]) {
+        let view = open(game, name, from, cx);
+        view.update(cx, |view, cx| {
+            view.edit_queue(cx, |queue| {
+                queue.add(format!("{name}.ts").into(), kills(4));
+            });
+            if retreating {
+                view.signed_in(online_as(name), cx);
+            } else {
+                view.worker = cx.spawn(async |_, _| std::future::pending().await).shared();
+            }
+        });
+        switch(game, &view, to, cx);
+        view.update(cx, |view, cx| {
+            assert!(view.switching());
+            assert_eq!(view.player_running(), retreating);
+            view.queue_script("second.ts".into(), kills(8), false, cx);
+        });
+    }
+    cx.quit();
+    let saved = ResumeFile::claim(dir.path()).unwrap().unwrap();
+    assert_eq!(saved.accounts.len(), 2);
+    for plan in saved.accounts {
+        assert!(plan.playing);
+        assert!(plan.current.is_none());
+        assert_eq!(plan.waiting.len(), 2);
+        let first = format!("{}.ts", plan.account.as_str());
+        assert_eq!(plan.waiting[0].script, Path::new(&first));
+        assert_eq!(plan.waiting[0].values, Some(kills(4)));
+        assert_eq!(plan.waiting[1].script, Path::new("second.ts"));
+        assert_eq!(plan.waiting[1].values, Some(kills(8)));
+    }
 }
 
 #[gpui::test]

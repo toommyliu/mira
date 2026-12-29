@@ -238,8 +238,12 @@ pub(crate) trait ScriptHost:
 
     fn watched_run(&self) -> Option<Instant>;
 
-    fn switching(&self) -> bool;
-    fn held_jobs(&mut self) -> Option<&mut Queue>;
+    fn held_jobs(&self) -> Option<&Queue>;
+    fn held_jobs_mut(&mut self) -> Option<&mut Queue>;
+
+    fn switching(&self) -> bool {
+        self.held_jobs().is_some()
+    }
 
     fn closing(&self) -> bool {
         self.script().departure.is_some() && !self.switching()
@@ -702,7 +706,7 @@ pub(crate) trait ScriptHost:
     }
 
     fn apply_queue_edit(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
-        if let Some(held) = self.held_jobs() {
+        if let Some(held) = self.held_jobs_mut() {
             edit(held);
             return;
         }
@@ -743,7 +747,7 @@ pub(crate) trait ScriptHost:
     }
 
     fn enqueue_script(&mut self, request: JobRequest, cx: &mut Context<Self>) {
-        if let Some(held) = self.held_jobs() {
+        if let Some(held) = self.held_jobs_mut() {
             held.enqueue_request(request);
             return;
         }
@@ -751,7 +755,7 @@ pub(crate) trait ScriptHost:
     }
 
     fn run_batch(&mut self, mode: BatchMode, steps: &[ResolvedStep], cx: &mut Context<Self>) {
-        if let Some(held) = self.held_jobs() {
+        if let Some(held) = self.held_jobs_mut() {
             held.batch(mode, steps);
             return;
         }
@@ -794,8 +798,8 @@ pub(crate) trait ScriptHost:
     }
 
     fn halt_script(&mut self, cx: &mut Context<Self>) {
-        if let Some(held) = self.held_jobs() {
-            held.clear();
+        if let Some(held) = self.held_jobs_mut() {
+            held.pause();
             return;
         }
         self.script_mut().forget_reads();

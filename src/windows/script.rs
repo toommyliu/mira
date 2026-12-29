@@ -93,11 +93,11 @@ pub(super) fn failure(outcome: &Outcome) -> Option<SharedString> {
 }
 
 impl ScriptHost for PlayerView {
-    fn switching(&self) -> bool {
-        self.switch.is_some()
+    fn held_jobs(&self) -> Option<&Queue> {
+        self.switch.as_ref().map(|switch| &switch.held)
     }
 
-    fn held_jobs(&mut self) -> Option<&mut Queue> {
+    fn held_jobs_mut(&mut self) -> Option<&mut Queue> {
         self.switch.as_mut().map(|switch| &mut switch.held)
     }
 

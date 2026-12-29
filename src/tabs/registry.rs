@@ -1243,6 +1243,10 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                     continue;
                 };
                 let view = session.view.read(cx);
+                if let Some(held) = view.held_jobs() {
+                    captured.push((account, held.capture()));
+                    continue;
+                }
                 let left = match view.summary(cx).login {
                     Login::Broken(_) => true,
                     Login::LoggedOut => launches.position(&account).is_none(),
