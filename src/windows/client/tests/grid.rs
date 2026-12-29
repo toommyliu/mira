@@ -674,12 +674,7 @@ async fn a_background_start_leaves_the_layout_of_a_window_the_user_has_seen(
         mira_ui::init(cx);
         crate::settings::init(folder.join("settings.json"), cx);
         crate::script_inputs::init(folder.join("inputs"), cx);
-        init(
-            folder.clone(),
-            reqwest::header::HeaderValue::from_static("test"),
-            Armies::new(folder.join("armies")),
-            cx,
-        );
+        init(folder.clone(), Armies::new(folder.join("armies")), cx);
     });
     let home = Home::Setup {
         id: setup.id(),
