@@ -2,7 +2,6 @@ mod backends;
 pub(crate) mod context_menu;
 mod executor;
 pub(crate) mod extras;
-pub(crate) mod net;
 mod pacing;
 pub(crate) mod shared_objects;
 pub(crate) mod stats;
@@ -219,7 +218,7 @@ impl Drop for PlayerCalls<'_> {
 pub(crate) struct PlayerLaunch {
     pub(crate) preferences: crate::settings::Player,
     pub(crate) storage: shared_objects::PlayerStorage,
-    pub(crate) network: Arc<net::PlayerNetwork>,
+    pub(crate) network: Arc<crate::net::PlayerNetwork>,
     pub(crate) outputs: async_channel::Sender<Output>,
     pub(crate) captured: PacketOutbox,
     pub(crate) stats: tokio::sync::watch::Sender<Option<stats::Report>>,

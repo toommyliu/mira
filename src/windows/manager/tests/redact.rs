@@ -1,9 +1,7 @@
 use std::path::Path;
 
 use super::{super::Notice, snapshots::opening, *};
-use crate::{
-    fleet::servers::ServerDirectory, ruffle::net::Server, windows::manager::run::RunRequest,
-};
+use crate::{fleet::servers::ServerDirectory, net::Server, windows::manager::run::RunRequest};
 
 type Act = fn(Cast, &mut Manager, &mut Window, &mut Context<Manager>);
 

@@ -8,9 +8,12 @@ const HEADLESS = new Set([
   "automation",
   "army",
   "scripting",
+  "net",
   "ruffle",
   "redact",
 ]);
+
+const RUFFLE_FREE = new Set(["net"]);
 
 const TIMER_OWNERS = new Set([
   "automation/anti_afk.rs::clear_afk",
@@ -120,7 +123,7 @@ function parse(source: string, scope: string[]) {
     const root = parts[0]!;
     if (
       !scope.length ||
-      ["crate", "super", "self", "gpui", "mira_ui", "app", "windows"].includes(root)
+      ["crate", "super", "self", "gpui", "mira_ui", "ruffle_core", "app", "windows"].includes(root)
     ) {
       references.push({ from: scope[0] ?? "main", path: resolve(scope, parts), test });
     }
@@ -331,7 +334,8 @@ function analyze(files: Record<string, string>) {
         (to === "fleet" && ["accounts", "tabs", "schedules"].includes(from)) ||
         (from === "fleet" && to === "remote") ||
         (from === "tabs" && ["remote", "schedules"].includes(to)) ||
-        ((to === "gpui" || to === "mira_ui") && prod && HEADLESS.has(from))
+        ((to === "gpui" || to === "mira_ui") && prod && HEADLESS.has(from)) ||
+        ((to === "ruffle" || to === "ruffle_core") && prod && RUFFLE_FREE.has(from))
       ) {
         violations.push(file + " imports " + to);
       }
@@ -638,6 +642,26 @@ test("commas in a test item and its nested types stay test-only", () => {
     `,
   });
   assert.deepEqual(result.violations, []);
+});
+
+test("ruffle-free production code cannot use ruffle or ruffle_core", () => {
+  for (const name of RUFFLE_FREE) {
+    const file = name + ".rs";
+    const result = analyze({
+      "main.rs": "mod " + name + "; mod ruffle;",
+      [file]: `
+        use crate::ruffle::Runtime;
+        use ruffle_core::Player;
+        fn run(_: &ruffle_core::Player) {}
+        #[cfg(test)] mod tests { use crate::ruffle::Runtime; use ruffle_core::Player; }
+      `,
+    });
+    assert.deepEqual(result.violations, [
+      file + " imports ruffle",
+      file + " imports ruffle_core",
+      file + " imports ruffle_core",
+    ]);
+  }
 });
 
 test("generated bindings stay private to bridge", () => {

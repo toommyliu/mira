@@ -5,7 +5,7 @@ use std::{
 
 use gpui::{App, AppContext as _, Global, Task};
 
-use crate::{ruffle::net, worker::AppIoRuntime};
+use crate::{net, worker::AppIoRuntime};
 
 const SERVERS_FRESH_FOR: Duration = Duration::from_secs(60);
 const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
