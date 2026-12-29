@@ -10,11 +10,12 @@ const HEADLESS = new Set([
   "scripting",
   "net",
   "session",
+  "headless",
   "ruffle",
   "redact",
 ]);
 
-const RUFFLE_FREE = new Set(["net", "session"]);
+const RUFFLE_FREE = new Set(["net", "session", "headless"]);
 
 const TIMER_OWNERS = new Set([
   "automation/anti_afk.rs::clear_afk",
@@ -299,7 +300,7 @@ function analyze(files: Record<string, string>) {
     assert.ok(production.has(fileModule), "Undeclared top-level module for " + file);
     const testFile = scope.some((_, i) => testModules.has(scope.slice(0, i + 1).join("/")));
     if (!testFile) {
-      if (["domain", "automation", "scripting"].includes(fileModule)) {
+      if (["domain", "automation", "scripting", "headless"].includes(fileModule)) {
         for (const fn of sleeps) {
           const site = file + "::" + fn;
           if (!TIMER_OWNERS.has(site))
@@ -436,7 +437,7 @@ test("production packet types have unique literal format and command pairs", () 
 test("game waits use shared timers outside scheduled work and tests", () => {
   const wait = "async fn wait() { loop { sleep(POLL).await; } }";
   const result = analyze({
-    "main.rs": "mod domain; mod automation; mod scripting; mod ruffle;",
+    "main.rs": "mod domain; mod automation; mod scripting; mod headless; mod ruffle;",
     "domain/mod.rs": "mod player; #[cfg(test)] mod testing;" + wait,
     "domain/player.rs": `
       async fn landed() { sleep(JOIN_TIMEOUT).await; }
@@ -449,6 +450,7 @@ test("game waits use shared timers outside scheduled work and tests", () => {
     "automation/drops.rs":
       "use tokio::time::sleep as delay; async fn check() { delay(TICK).await; }",
     "scripting/skua/wait.rs": "async fn ready() { sleep_until(deadline).await; }",
+    "headless/mod.rs": wait,
     "ruffle/mod.rs": wait,
   });
   assert.deepEqual(result.violations, [
@@ -457,6 +459,7 @@ test("game waits use shared timers outside scheduled work and tests", () => {
     "automation/boosts.rs::wait should use domain::wait or domain::poll",
     "automation/drops.rs::check should use domain::wait or domain::poll",
     "scripting/skua/wait.rs::ready should use domain::wait or domain::poll",
+    "headless/mod.rs::wait should use domain::wait or domain::poll",
   ]);
 });
 
