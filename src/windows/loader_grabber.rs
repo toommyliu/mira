@@ -2263,6 +2263,36 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_headless_grabber_loads() {
+        let folder = crate::test_support::scratch("headless-grabber");
+        mira_ui::snapshot(
+            "headless-grabber-loads",
+            size(px(WIDTH), px(HEIGHT)),
+            |window, cx| {
+                let client = Client::empty_for_tests(&folder, cx);
+                let tab = cx.new(|cx| {
+                    let mut view = super::super::PlayerView::detached(window, cx);
+                    view.session =
+                        crate::tabs::Runtime::Headless(crate::headless::Runtime::observed().0);
+                    view.native = None;
+                    view
+                });
+                client.update(cx, |client, cx| client.hold(tab, window, cx));
+                cx.new(|cx| {
+                    let mut grabber = LoaderGrabber::new(client, ToolTarget::Selected, window, cx);
+                    grabber
+                        .shop
+                        .input
+                        .update(cx, |input, cx| input.set_text("1234", cx));
+                    grabber.take(blacksmith(), cx);
+                    grabber.select(2, cx);
+                    grabber
+                })
+            },
+        );
+    }
+
+    #[test]
     fn snapshot_loaded_shop() {
         let folder = crate::test_support::scratch("grabber-shop");
         mira_ui::snapshot_with(

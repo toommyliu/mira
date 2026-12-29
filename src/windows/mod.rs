@@ -1729,6 +1729,16 @@ mod tests {
         }
     }
 
+    pub(super) const TILE_SIZES: [(f32, f32); 7] = [
+        (376.0, 275.0),
+        (188.0, 137.0),
+        (125.0, 91.0),
+        (94.0, 69.0),
+        (80.0, 53.0),
+        (60.0, 40.0),
+        (48.0, 32.0),
+    ];
+
     struct MinimalTiles;
 
     impl Render for MinimalTiles {
@@ -1744,22 +1754,13 @@ mod tests {
             let glance = |phase| Glance::open(&summary(phase), None, Instant::now());
             let running = glance(ScriptPhase::Running);
             let waiting = glance(ScriptPhase::NeedsInput);
-            let tiles = [
-                (376.0, 275.0),
-                (188.0, 137.0),
-                (125.0, 91.0),
-                (94.0, 69.0),
-                (80.0, 53.0),
-                (60.0, 40.0),
-                (48.0, 32.0),
-            ];
             div()
                 .size_full()
                 .flex()
                 .flex_wrap()
                 .gap(px(4.0))
                 .bg(theme.border)
-                .children(tiles.into_iter().flat_map(|(width, height)| {
+                .children(TILE_SIZES.into_iter().flat_map(|(width, height)| {
                     let area = size(px(width), px(height));
                     [("Artix", &running), ("Legion Revenant Farmer 02", &waiting)]
                         .map(|(title, glance)| {

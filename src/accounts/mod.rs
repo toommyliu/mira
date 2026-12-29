@@ -76,6 +76,7 @@ pub(crate) struct Draft {
     pub(crate) username: String,
     pub(crate) password: String,
     pub(crate) server: Option<String>,
+    pub(crate) client_mode: Option<account_settings::ClientMode>,
 }
 
 impl fmt::Debug for Account {
@@ -95,6 +96,7 @@ impl Draft {
             username: account.username.clone(),
             password: account.password.clone(),
             server: account.server.clone(),
+            client_mode: None,
         }
     }
 }
@@ -302,12 +304,19 @@ impl AccountsStore {
         draft: Draft,
         cx: &mut App,
     ) -> Result<AccountId, SaveError> {
+        let mode = draft.client_mode;
         let id = Self::edit(cx, |accounts| {
             Ok::<_, SaveError>(accounts.save(editing, draft)?)
         })?;
         if let Some(old) = editing.filter(|old| **old != id) {
             let (old, new) = (old.clone(), id.clone());
             Self::after_save(cx, move |cx| account_settings::rename(&old, &new, cx));
+        }
+        if let Some(mode) = mode {
+            let saved = id.clone();
+            Self::after_save(cx, move |cx| {
+                account_settings::change(&saved, cx, move |settings| settings.client_mode = mode);
+            });
         }
         Ok(id)
     }

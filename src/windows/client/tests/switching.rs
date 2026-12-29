@@ -794,3 +794,33 @@ fn show_game_reopens_the_online_tab_headed(cx: &mut TestAppContext) {
     retreat(cx).unwrap().try_send(Ok(true)).unwrap();
     assert_reopened(&view, ClientMode::Headed, cx);
 }
+
+#[gpui::test]
+fn only_a_saved_tab_offers_a_mode_menu_and_selecting_it_switches_in_place(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headless, cx);
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    window.simulate_accessibility_activation();
+    for (index, saved) in [(0, false), (1, true)] {
+        let at = game
+            .read_with(cx, |client, _| {
+                client.tab_scroll.bounds_for_item(index).unwrap().center()
+            })
+            .unwrap();
+        window.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        window.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        let menu = window.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(menu.contains("Close tab"), "{menu}");
+        assert_eq!(menu.contains("Client mode"), saved);
+        if !saved {
+            window.simulate_keystrokes("escape");
+        }
+    }
+    window.simulate_keystrokes("c l i right home enter");
+    assert_reopened(&view, ClientMode::Headed, cx);
+    assert_eq!(
+        cx.read(|cx| account_settings::get(&AccountId::of("main"), cx).client_mode),
+        ClientMode::Headed
+    );
+}

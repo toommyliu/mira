@@ -684,3 +684,46 @@ async fn sync_keeps_a_flush_failure_when_another_sync_reloads_first(cx: &mut gpu
     assert!(AccountsStore::sync(&mut app).await.is_err());
     assert_held(dir.path(), &["main"], "External", &["main"], cx);
 }
+
+#[gpui::test]
+fn saving_a_mode_with_a_rename_preserves_the_character_settings(cx: &mut gpui::TestAppContext) {
+    use account_settings::{AccountSettings, ClientMode};
+
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["main", "alt"], dir.path(), cx);
+    cx.update(|cx| {
+        for (name, fps) in [("main", 24), ("alt", 30), ("existing", 48)] {
+            account_settings::change(&AccountId::of(name), cx, move |s| {
+                s.options.frame_rate = Some(fps)
+            });
+        }
+        for (from, to) in [("main", "renamed"), ("alt", "existing")] {
+            AccountsStore::save_account(
+                Some(&AccountId::of(from)),
+                Draft {
+                    client_mode: Some(ClientMode::Headless),
+                    ..draft(to)
+                },
+                cx,
+            )
+            .unwrap();
+        }
+    });
+    cx.run_until_parked();
+    for (name, fps, mode) in [
+        ("renamed", 24, ClientMode::Headless),
+        ("existing", 48, ClientMode::Headless),
+        ("alt", 30, ClientMode::Headed),
+    ] {
+        let path = dir
+            .path()
+            .join("characters")
+            .join(name)
+            .join("settings.json");
+        let saved = data_file::read_json::<AccountSettings>(&path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.client_mode, mode);
+        assert_eq!(saved.options.frame_rate, Some(fps));
+    }
+}

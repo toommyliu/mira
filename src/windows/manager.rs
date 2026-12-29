@@ -48,7 +48,7 @@ use mira_ui::primitives::{Input, InputEvent, text_field};
 use crate::{
     accounts::{
         Account, AccountId, AccountsStore, Draft, Invalid, SaveError,
-        account_settings::AccountSettingsStore,
+        account_settings::{self, AccountSettingsStore, ClientMode},
         setups::{Setup, SetupError, SetupId, Step},
     },
     fleet::{
@@ -281,6 +281,8 @@ struct Form {
     username: Entity<Input>,
     password: Entity<Input>,
     server: Option<String>,
+    saved_mode: ClientMode,
+    mode: Option<ClientMode>,
     error: Option<Problem>,
     _inputs: [Subscription; 3],
 }
@@ -303,6 +305,10 @@ impl Form {
         }
     }
 
+    fn client_mode(&self) -> ClientMode {
+        self.mode.unwrap_or(self.saved_mode)
+    }
+
     fn draft(&self, cx: &App) -> Draft {
         let text = |input: &Entity<Input>| input.read(cx).text().to_owned();
         Draft {
@@ -310,6 +316,7 @@ impl Form {
             username: text(&self.username),
             password: text(&self.password),
             server: self.server.clone(),
+            client_mode: self.mode,
         }
     }
 }
@@ -1546,13 +1553,19 @@ impl Manager {
         );
         let inputs =
             [&name, &username, &password].map(|input| cx.subscribe(input, Self::input_event));
+        let editing = account.map(Account::id);
+        let saved_mode = editing.as_ref().map_or(ClientMode::default(), |id| {
+            account_settings::client_mode(id, cx)
+        });
         self.form = Some(Form {
             open: true,
-            editing: account.map(Account::id),
+            editing,
             name,
             username,
             password,
             server: draft.server,
+            saved_mode,
+            mode: draft.client_mode,
             error: None,
             _inputs: inputs,
         });

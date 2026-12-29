@@ -84,6 +84,7 @@ impl Cast {
         crate::settings::init(dir.join("settings.json"), cx);
         crate::script_inputs::init(dir.join("inputs"), cx);
         crate::accounts::install_from(dir, cx);
+        account_settings::init(dir.join("characters"), cx);
         init_schedules(dir, fixed_now, cx);
         supply_catalog(cx);
         cx.set_global(ServerDirectory::sample(vec![
@@ -307,7 +308,6 @@ fn open_canary<'a>(
     cx.update(|cx| {
         mira_ui::init(cx);
         CANARY.install(dir, cx);
-        account_settings::init(dir.join("characters"), cx);
     });
     let (manager, cx) = cx.add_window_view(|_, cx| Manager::new(cx));
     cx.simulate_resize(opening());

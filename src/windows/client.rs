@@ -262,6 +262,21 @@ fn row_menu(
     let mut items = if tabs.len() == 1 {
         let mut tools = tool_menu(client, view, title);
         tools.push(MenuItem::separator());
+        if let Some(owner) = client.upgrade()
+            && let Some((tab, _)) = owner.read(cx).switch_target(view, cx)
+        {
+            let current = tab.view.read(cx).session.mode();
+            let choices = ClientMode::ALL.map(|mode| {
+                MenuItem::radio(
+                    mode.label(),
+                    mode == current,
+                    on_client(client, move |client, _, cx| {
+                        client.request_switch(view, mode, false, cx);
+                    }),
+                )
+            });
+            tools.push(MenuItem::submenu("Client mode", choices.into()));
+        }
         tools
     } else {
         Vec::new()
@@ -865,7 +880,7 @@ impl Client {
         let mode = account
             .filter(|account| account.has_credentials())
             .map_or(ClientMode::Headed, |account| {
-                account_settings::get(&account.id(), cx).client_mode
+                account_settings::client_mode(&account.id(), cx)
             });
         let view = PlayerView::new(mode, account.map(Account::id), &self.resources, window, cx)?;
         let player = self.games_area(window, cx);
@@ -1022,6 +1037,23 @@ impl Client {
         self.last_closed = Some(account);
     }
 
+    fn switch_target<'a>(
+        &'a self,
+        view: EntityId,
+        cx: &'a App,
+    ) -> Option<(&'a GameTab<PlayerView>, &'a Account)> {
+        let tab = self
+            .sessions
+            .iter()
+            .find(|tab| tab.view.entity_id() == view)?;
+        let id = tab.account(cx)?;
+        let account = AccountsStore::read(cx).account(&id)?;
+        (account.has_credentials()
+            && !tab.view.read(cx).switching()
+            && !account_settings::move_failed(&id, cx))
+        .then_some((tab, account))
+    }
+
     fn request_switch(
         &mut self,
         view: EntityId,
@@ -1032,27 +1064,10 @@ impl Client {
         if self.asking() {
             return;
         }
-        let Some(tab) = self
-            .sessions
-            .iter()
-            .find(|tab| tab.view.entity_id() == view)
-        else {
+        let Some((tab, account)) = self.switch_target(view, cx) else {
             return;
         };
-        let player = tab.view.read(cx);
-        if player.switching() || player.session.mode() == to {
-            return;
-        }
-        let Some(id) = tab.account(cx) else {
-            return;
-        };
-        let Some(account) = AccountsStore::read(cx)
-            .account(&id)
-            .filter(|account| account.has_credentials())
-        else {
-            return;
-        };
-        if account_settings::move_failed(&id, cx) {
+        if tab.view.read(cx).session.mode() == to {
             return;
         }
         if !confirmed && settings::confirm_close(cx) && tab.running_script(cx) {
@@ -1063,6 +1078,7 @@ impl Client {
             cx.notify();
             return;
         }
+        let id = account.id();
         let server = account.server.clone();
         let view = tab.view.clone();
         account_settings::change(&id, cx, move |settings| settings.client_mode = to);
@@ -1149,8 +1165,8 @@ impl Client {
         let closing = self.closing.as_ref()?;
         let (title, description, action) = match &closing.target {
             CloseTarget::Switch { to, .. } => (
-                format!("Switch to {}?", to.label()).into(),
-                "The running script stops and the tab logs back in.".into(),
+                format!("Switch this tab to {}?", to.label()).into(),
+                "This stops the script and logs you back in.".into(),
                 "Switch modes",
             ),
             CloseTarget::Tabs { views, description } => {

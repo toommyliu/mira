@@ -474,6 +474,16 @@ pub(crate) fn get(account: &AccountId, cx: &App) -> AccountSettings {
     cx.global::<AccountSettingsStore>().saved.get(account)
 }
 
+pub(crate) fn client_mode(account: &AccountId, cx: &App) -> ClientMode {
+    cx.global::<AccountSettingsStore>()
+        .saved
+        .settings
+        .lock()
+        .unwrap()
+        .get(account)
+        .map_or(ClientMode::Headed, |settings| settings.client_mode)
+}
+
 pub(crate) fn save_state(cx: &App) -> SaveState {
     cx.try_global::<AccountSettingsStore>()
         .map_or(SaveState::Saved, |store| match store.writer.state() {
