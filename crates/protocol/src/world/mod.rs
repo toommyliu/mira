@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde_json::Value;
 
-use crate::wire::{XtMessage, xt_login_success};
+use crate::wire::XtMessage;
 use crate::{EntityId, ItemId, Message, MonMapId, QuestId, ShopId, flex};
 
 pub use combat::{ActionResult, Animation, Aura, Auras, CombatText, Target, Vitals};
@@ -287,7 +287,7 @@ impl World {
     fn xt(&mut self, xt: &XtMessage<'_>, out: &mut Events) -> Checked {
         let first = || xt.arg(0).ok_or("argument");
         match xt.cmd {
-            "loginResponse" => match xt_login_success(first()?) {
+            "loginResponse" => match crate::wire::xt_login_success(first()?) {
                 Some(true) => {
                     let uid = xt
                         .arg(1)
