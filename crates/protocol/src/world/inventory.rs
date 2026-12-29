@@ -251,19 +251,32 @@ impl Inventory {
     }
 
     pub fn has_space(&self, item: &Item, outgoing: Option<ItemId>) -> bool {
-        self.space_after(item, |i| Some(i.id) == outgoing)
+        self.has_space_in(item.pool(), Some(item.id), outgoing)
+    }
+
+    pub fn has_space_in(
+        &self,
+        pool: InvCat,
+        incoming: Option<ItemId>,
+        outgoing: Option<ItemId>,
+    ) -> bool {
+        self.space_after(pool, incoming, |i| Some(i.id) == outgoing)
     }
 
     pub fn has_space_for_purchase(&self, listing: &Listing, qty: u32) -> bool {
         let needs = listing.requirements(qty);
-        self.space_after(&listing.item, |i| {
+        self.space_after(listing.item.pool(), Some(listing.item.id), |i| {
             needs.get(&i.id).is_some_and(|&n| n >= i.qty)
         })
     }
 
-    fn space_after(&self, item: &Item, frees: impl Fn(&Item) -> bool) -> bool {
-        let pool = item.pool();
-        let owned = self.item(item.id);
+    fn space_after(
+        &self,
+        pool: InvCat,
+        incoming: Option<ItemId>,
+        frees: impl Fn(&Item) -> bool,
+    ) -> bool {
+        let owned = incoming.and_then(|id| self.item(id));
         if pool == InvCat::Class
             || owned.is_some_and(|i| i.qty < i.max_stack || pool == InvCat::Misc)
         {

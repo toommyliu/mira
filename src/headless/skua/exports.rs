@@ -110,21 +110,13 @@ impl ItemQuery {
         };
         let pool = incoming.map_or_else(|| self.pool(), Item::pool);
         if pool == InvCat::House {
-            return house(w).count() < inv.house_slots as usize;
+            // Skua requires a free house slot even for stacks and swaps.
+            return inv.has_space_in(pool, None, None);
         }
         if purchase && let Some(row) = listing {
             return inv.has_space_for_purchase(row, quantity);
         }
-        if let Some(i) = incoming {
-            return inv.has_space(i, outgoing);
-        }
-        pool == InvCat::Class
-            || inv
-                .items
-                .iter()
-                .filter(|i| i.pool() == pool && Some(i.id) != outgoing)
-                .count()
-                < inv.bag_slots as usize
+        inv.has_space_in(pool, incoming.map(|i| i.id), outgoing)
     }
 }
 
@@ -906,6 +898,33 @@ mod tests {
         game.clock.advance(1000);
         assert_eq!(stacks(), "0");
         assert_eq!(decode(skua::self_auras(b)), json!([]));
+    }
+
+    #[tokio::test]
+    async fn retained_stacks_occupy_a_slot_before_and_after_drop_details_arrive() {
+        let game = Game::new().await;
+        let _peer = game
+            .ready(r#"[{"ItemID":45739,"sType":"Resource","iQty":0},{"ItemID":2,"sType":"Note"}]"#)
+            .await;
+        game.inject(
+            r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","iBagSlots":2}"#,
+        )
+        .await;
+        let fits = |outgoing| {
+            decode(skua::inventory_has_space_for(
+                &game.bridge,
+                r#"{"ItemID":7,"sType":"Note"}"#,
+                None,
+                None,
+                Some(outgoing),
+            ))
+        };
+        assert_eq!(fits(r#"{"ItemID":45739}"#), false);
+        assert_eq!(fits(r#"{"ItemID":2}"#), true);
+        game.inject(r#""cmd":"dropItem","items":[{"ItemID":7,"sType":"Note"}]"#)
+            .await;
+        assert_eq!(fits(r#"{"ItemID":45739}"#), false);
+        assert_eq!(fits(r#"{"ItemID":2}"#), true);
     }
 
     #[tokio::test]
