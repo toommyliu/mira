@@ -29,8 +29,17 @@ impl ClientMode {
     pub(crate) const ALL: [Self; 2] = [Self::Headed, Self::Headless];
 
     pub(crate) fn label(self) -> &'static str {
-        const LABELS: [&str; ClientMode::ALL.len()] = ["Headed", "Headless"];
-        LABELS[self as usize]
+        match self {
+            Self::Headed => "Standard",
+            Self::Headless => "Lite",
+        }
+    }
+
+    pub(crate) fn switch_label(self) -> &'static str {
+        match self {
+            Self::Headed => "Switch to Standard",
+            Self::Headless => "Switch to Lite",
+        }
     }
 }
 

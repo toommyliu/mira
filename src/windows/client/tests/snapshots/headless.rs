@@ -154,7 +154,7 @@ fn snapshot_headless_options() {
 fn snapshot_client_tab_mode_menu() {
     mira_ui::snapshot_with("client-tab-mode-menu", AREA, online, |cx, owner| {
         mira_ui::mouse_down(cx, owner, MouseButton::Right, 75.0, 58.0);
-        mira_ui::press_keys(cx, owner, &["c", "l", "i", "right"]);
+        mira_ui::press_keys(cx, owner, &["t", "a", "b", "right"]);
     });
 }
 
