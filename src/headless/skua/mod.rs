@@ -4,9 +4,15 @@ mod flash;
 mod loopback;
 mod rows;
 
+use std::cell::{Cell, RefCell};
+
 use super::{BridgeError, ProtocolBackend, Result, Value};
 
-pub(super) type Preferences = std::cell::RefCell<serde_json::Map<String, serde_json::Value>>;
+#[derive(Default)]
+pub(super) struct Preferences {
+    lite: RefCell<serde_json::Map<String, serde_json::Value>>,
+    show_fps: Cell<bool>,
+}
 
 impl ProtocolBackend<'_> {
     fn json(&self, value: impl serde::Serialize) -> Result<Option<String>> {

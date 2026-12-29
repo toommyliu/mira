@@ -5,7 +5,7 @@ mod room;
 mod shop;
 mod skills;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde_json::Value;
 
@@ -77,9 +77,18 @@ pub(crate) fn is_slowdown(text: &str) -> bool {
     })
 }
 
-pub(crate) struct PendingPurchase {
+const MAX_PENDING_PURCHASES: usize = 8;
+
+struct PendingPurchase {
     item: Item,
-    pub(crate) sent_ms: i64,
+    sent_ms: i64,
+}
+
+impl PendingPurchase {
+    fn active(&self, now_ms: i64) -> bool {
+        const PURCHASE_TIMEOUT_MS: i64 = 10_000;
+        now_ms.saturating_sub(self.sent_ms) < PURCHASE_TIMEOUT_MS
+    }
 }
 
 #[derive(Default)]
@@ -107,7 +116,7 @@ pub struct World {
     pub progress: QuestProgress,
     pub shop: Option<Shop>,
     pub hair_shop: Option<ShopId>,
-    pub(crate) pending_purchase: Option<PendingPurchase>,
+    pending_purchases: VecDeque<PendingPurchase>,
 }
 
 type Checked<T = ()> = Result<T, &'static str>;
@@ -158,7 +167,7 @@ impl World {
             ("buyItem", [item, shop, listing, ..]) => {
                 let item = item.parse::<i64>().ok();
                 let listing = listing.parse::<i64>().ok();
-                self.pending_purchase = self
+                let Some(row) = self
                     .shop
                     .as_ref()
                     .filter(|s| Some(s.id.0) == shop.parse().ok())
@@ -167,10 +176,17 @@ impl World {
                             .iter()
                             .find(|row| Some(row.id.0) == listing && Some(row.item.id.0) == item)
                     })
-                    .map(|row| PendingPurchase {
-                        item: row.item.clone(),
-                        sent_ms: now_ms,
-                    });
+                else {
+                    return;
+                };
+                self.pending_purchases.retain(|p| p.active(now_ms));
+                if self.pending_purchases.len() == MAX_PENDING_PURCHASES {
+                    self.pending_purchases.pop_front();
+                }
+                self.pending_purchases.push_back(PendingPurchase {
+                    item: row.item.clone(),
+                    sent_ms: now_ms,
+                });
             }
             ("loadBank", _) => self.inventory.begin_bank_load(),
             _ => {}
@@ -294,10 +310,8 @@ impl World {
             )),
             "server" | "warning" | "notify" => {
                 let text = first()?;
-                if let Some(purchase) = &mut self.pending_purchase
-                    && is_slowdown(text)
-                {
-                    purchase.sent_ms = i64::MIN;
+                if !self.pending_purchases.is_empty() && is_slowdown(text) {
+                    self.allow_purchase_retry();
                 }
                 out.push(match xt.cmd {
                     "server" => WorldEvent::Server(text.into()),

@@ -1008,6 +1008,34 @@ fn shop_requirements_and_coin_purchase_times_survive_stacking() {
 }
 
 #[test]
+fn an_unidentified_failure_allows_retries_and_keeps_late_purchase_replies() {
+    let mut w = login();
+    send(
+        &mut w,
+        0,
+        r#"{"cmd":"loadShop","shopinfo":{"ShopID":4,"items":[
+        {"ItemID":6,"ShopItemID":15},{"ItemID":7,"ShopItemID":16}]}}"#,
+    );
+    w.record_outgoing("buyItem", &["6", "4", "15"], 1);
+    w.record_outgoing("buyItem", &["7", "4", "16"], 2);
+    assert!(w.purchase_pending(2));
+    send(&mut w, 3, r#"{"cmd":"buyItem","bitSuccess":0}"#);
+    assert!(!w.purchase_pending(3));
+    assert_eq!(
+        send(
+            &mut w,
+            4,
+            r#"{"cmd":"buyItem","ItemID":7,"bitSuccess":1,"iQty":1}"#
+        ),
+        [WorldEvent::Purchased(ItemId(7))]
+    );
+    assert_eq!(
+        send(&mut w, 5, r#"{"cmd":"buyItem","bitSuccess":1,"iQty":1}"#),
+        [WorldEvent::Purchased(ItemId(6))]
+    );
+}
+
+#[test]
 fn bundled_purchase_combines_token_and_turn_in_and_keeps_the_pending_listing() {
     let mut w = login();
     send(

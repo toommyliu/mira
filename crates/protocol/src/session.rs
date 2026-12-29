@@ -745,7 +745,7 @@ struct Driver {
     requests: mpsc::Receiver<DriverInput>,
     clock: Arc<dyn Clock>,
     maps: MapCache,
-    loading: JoinSet<MapResult>,
+    loading: JoinSet<(AreaId, String, MapResult)>,
     effects: Vec<WorldEvent>,
     outbox: Outbox,
 }
@@ -882,16 +882,18 @@ impl Driver {
                     let request = self.outbox.queue.pop_front().unwrap();
                     self.send_request(stream, request).await?;
                 }
-                Some(result) = self.loading.join_next(), if !self.loading.is_empty() => {
-                    let (events, status) = match result {
-                        Ok(Ok(map)) => {
-                            let events = self.world.write().unwrap().set_map_file(map);
-                            (events, SessionEvent::MapLoaded)
+                Some(Ok((room_id, filename, result))) = self.loading.join_next(), if !self.loading.is_empty() => {
+                    let (events, status) = {
+                        let mut world = self.world.write().unwrap();
+                        if world.room.id != Some(room_id) || world.room.filename != filename {
+                            continue;
                         }
-                        _ => {
-                            tracing::warn!("map metadata unavailable");
-                            let events = self.world.write().unwrap().fail_map_file();
-                            (events, SessionEvent::MapFailed)
+                        match result {
+                            Ok(map) => (world.set_map_file(map), SessionEvent::MapLoaded),
+                            Err(_) => {
+                                tracing::warn!("map metadata unavailable");
+                                (world.fail_map_file(), SessionEvent::MapFailed)
+                            }
                         }
                     };
                     self.effects.extend(events);
@@ -1048,10 +1050,16 @@ impl Driver {
             }
             if let WorldEvent::AreaChanged = event {
                 self.loading = JoinSet::new();
-                let file = self.world.read().unwrap().room.filename.clone();
-                if !file.is_empty() {
+                let room = &self.world.read().unwrap().room;
+                if let Some(room_id) = room.id
+                    && !room.filename.is_empty()
+                {
+                    let filename = room.filename.clone();
                     let maps = self.maps.clone();
-                    self.loading.spawn(async move { maps.get(&file).await });
+                    self.loading.spawn(async move {
+                        let result = maps.get(&filename).await;
+                        (room_id, filename, result)
+                    });
                 }
             }
             self.emit(SessionEvent::World(event))?;

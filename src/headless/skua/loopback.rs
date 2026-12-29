@@ -68,36 +68,63 @@ async fn purchases_use_the_selected_listing_and_the_requested_units() {
 }
 
 #[tokio::test]
-async fn only_merge_listings_multiply_affordable_purchases_by_bundle_size() {
+async fn overlapping_purchases_grant_and_charge_for_both_listings() {
     let game = Game::new().await;
-    let _peer = game.ready(r#"[{"ItemID":5,"iQty":10}]"#).await;
+    let mut peer = game.ready("[]").await;
+    game.inject(
+        r#""cmd":"loadShop","shopinfo":{"ShopID":45,"items":[
+        {"ShopItemID":13,"ItemID":32,"iStk":10,"iCost":80},
+        {"ShopItemID":15,"ItemID":33,"iCost":50}]}"#,
+    )
+    .await;
+    let items = read(&game, "world.shopinfo.items");
+    for (row, qty) in [(&items[0], 2), (&items[1], 1)] {
+        call(
+            &game,
+            "world.sendBuyItemRequestWithQuantity",
+            vec![from_json(json!({"iSel":row,"iQty":qty,"accept":true}))],
+        );
+    }
+    peer.expect("%xt%zm%buyItem%42%32%45%13%2%").await;
+    peer.expect("%xt%zm%buyItem%42%33%45%15%1%").await;
+    peer.send(&object(
+        r#""cmd":"buyItem","bitSuccess":1,"ItemID":32,"iQty":2,"CharItemID":201"#,
+    ))
+    .await;
+    peer.send(&object(
+        r#""cmd":"buyItem","bitSuccess":1,"ItemID":33,"iQty":1,"CharItemID":202"#,
+    ))
+    .await;
+    game.until(|| read(&game, "world.invTree.33.iQty") == 1)
+        .await;
+    assert_eq!(read(&game, "world.invTree.32.iQty"), 2);
+    assert_eq!(read(&game, "world.myAvatar.objData.intGold"), 290);
+}
+
+#[tokio::test]
+async fn shop_limits_apply_currency_per_unit_and_materials_per_bundle() {
+    let game = Game::new().await;
+    let _peer = game
+        .ready(r#"[{"ItemID":5,"iQty":20},{"ItemID":7,"iQty":5},{"ItemID":8,"iQty":8}]"#)
+        .await;
     game.inject(
         r#""cmd":"loadShop","shopinfo":{"ShopID":45,"items":[
         {"ShopItemID":13,"ItemID":32,"iQty":10,"iCost":100,"iStk":1000},
-        {"ShopItemID":14,"ItemID":33,"iQty":10,"iCost":100,"iStk":1000,
-         "turnin":[{"ItemID":5,"iQty":1}]}]}"#,
+        {"ShopItemID":14,"ItemID":33,"iQty":3,"iCost":200,"iStk":12,
+         "turnin":[{"ItemID":5,"iQty":4}],"TokID":7,"TokQty":2},
+        {"ShopItemID":15,"ItemID":34,"iQty":10,"iCost":100,"iStk":1000,
+         "turnin":[{"ItemID":5,"iQty":4}]}]}"#,
     )
     .await;
     let items = read(&game, "world.shopinfo.items");
     let maximum = |row| call(&game, "world.maximumShopBuys", vec![from_json(row)]);
     assert_eq!(maximum(items[0].clone()), 5);
-    assert_eq!(maximum(items[1].clone()), 50);
-}
-
-#[tokio::test]
-async fn shop_limits_apply_cost_and_materials_before_multiplying_bundles() {
-    let game = Game::new().await;
-    let _peer = game
-        .ready(r#"[{"ItemID":5,"iQty":19},{"ItemID":7,"iQty":5},{"ItemID":8,"iQty":8}]"#)
-        .await;
-    game.inject(
-        r#""cmd":"loadShop","shopinfo":{"ShopID":45,"items":[
-        {"ShopItemID":13,"ItemID":32,"iQty":3,"iStk":12,"iCost":200,
-         "turnin":[{"ItemID":5,"iQty":4}],"TokID":7,"TokQty":2}]}"#,
-    )
-    .await;
-    let maximum = |row| call(&game, "world.maximumShopBuys", vec![from_json(row)]);
-    assert_eq!(maximum(read(&game, "world.shopinfo.items.0")), 6);
+    assert_eq!(maximum(items[1].clone()), 2);
+    game.inject(r#""cmd":"balance","intGold":5000"#).await;
+    assert_eq!(maximum(items[1].clone()), 6);
+    assert_eq!(maximum(items[2].clone()), 50);
+    game.inject(r#""cmd":"turnIn","sItems":"5:1""#).await;
+    assert_eq!(maximum(items[2].clone()), 40);
     assert_eq!(
         maximum(json!({"ItemID":8,"iStk":11,"iQty":2,"turnin":[{"ItemID":5,"iQty":1}]})),
         3

@@ -43,6 +43,7 @@ enum Root {
     Preferences,
     Lite,
     Popup,
+    ShowFps,
     Hidden,
 }
 
@@ -85,6 +86,7 @@ impl Root {
             "litePreference" if parts.next()? == "data" => Self::Lite,
             "ui" => match parts.next()? {
                 "mcPopup" if parts.next()? == "currentLabel" => Self::Popup,
+                "mcFPS" if parts.next()? == "visible" => Self::ShowFps,
                 "monsterIcon" if parts.next()? == "redX" && parts.next()? == "visible" => {
                     Self::Hidden
                 }
@@ -263,15 +265,15 @@ impl<'a> Selection<'a> {
                     return 0;
                 };
                 let have = w.inventory.item(ItemId(id)).map_or(0, |i| i.qty);
-                units = units.min(u64::from(have.checked_div(qty).unwrap_or(0)));
+                let batches = u64::from(have.checked_div(qty).unwrap_or(0));
+                units = units.min(batches.saturating_mul(bundle));
             }
-            units = units.saturating_mul(bundle);
         }
         if let Some((id, qty)) = self.token {
             let have = held(w, id).map_or(0, |i| i.qty);
             units = units.min(u64::from(have / qty) * bundle);
         }
-        units.min(space).min(100_000)
+        units.min(100_000)
     }
 
     fn purchase(&self, w: &World, qty: u32) -> Option<String> {
@@ -418,13 +420,14 @@ impl ProtocolBackend<'_> {
                     None => serde_json::to_string(&BTreeMap::from(prefs)),
                 }
             }
-            Root::Lite => leaf(&*self.session.preferences.borrow(), parts),
+            Root::Lite => leaf(&*self.session.preferences.lite.borrow(), parts),
             Root::Popup => leaf(
                 self.connection()
                     .is_ok_and(|link| link.client.bank_open.get())
                     .then_some("Bank"),
                 parts,
             ),
+            Root::ShowFps => leaf(self.session.preferences.show_fps.get(), parts),
             Root::Hidden => leaf(true, parts),
         });
         result.map(Some).map_err(|e| self.error(e))
@@ -444,8 +447,8 @@ impl ProtocolBackend<'_> {
                     .forget_quests()
                     .map_err(|e| self.error(e))?;
             }
+            ("ui.mcFPS", "visible") => self.session.preferences.show_fps.set(flag(&value)),
             ("world", "SCALE")
-            | ("ui.mcFPS", "visible")
             | ("world.myAvatar.pMC.pname.ti" | "world.myAvatar.pMC.pname.tg", "textColor")
             | ("ui.mcInterface.mcGold.strGold", "text")
             | (
@@ -454,7 +457,7 @@ impl ProtocolBackend<'_> {
             )
             | ("world.myAvatar.objData.eqp", _) => {}
             _ if parent == "litePreference.data" || parent.starts_with("litePreference.data.") => {
-                let mut prefs = self.session.preferences.borrow_mut();
+                let mut prefs = self.session.preferences.lite.borrow_mut();
                 let mut parts = parent.split('.').skip(2).chain([key]);
                 let mut entry = prefs.entry(parts.next().unwrap()).or_insert(Json::Null);
                 for part in parts {
@@ -687,6 +690,18 @@ mod tests {
     fn read(game: &Game, path: &str) -> Value {
         let result = flash::get_game_object(&game.bridge, path).unwrap().unwrap();
         serde_json::from_str(&result).unwrap()
+    }
+
+    #[tokio::test]
+    async fn fps_visibility_defaults_to_false_and_reflects_writes() {
+        let game = Game::new().await;
+        let path = "ui.mcFPS.visible";
+        let visible = || flash::get_game_object(&game.bridge, path).unwrap().unwrap();
+        assert_eq!(visible(), "false");
+        for value in [true, false] {
+            flash::set_game_object(&game.bridge, path, value.into()).unwrap();
+            assert_eq!(visible(), value.to_string());
+        }
     }
 
     #[tokio::test]

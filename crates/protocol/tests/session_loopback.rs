@@ -499,6 +499,37 @@ async fn ready_before_map_download_then_door_moves_locally_and_logout_closes_tcp
 }
 
 #[tokio::test]
+async fn injected_area_change_discards_stale_map_results() {
+    for (status, room) in [(200, 73), (503, 42)] {
+        let mut game = Game::connect().await;
+        let mut peer = game.handshake("5.4").await;
+        game.enter(&mut peer, "Town/Hall.swf", "[]").await;
+        let download = game.server.http.request(MAP).await;
+        let maps = game.maps.clone();
+        let handle = game.handle.clone();
+        let change = tokio::spawn(async move {
+            let result = maps.get("Town/Hall.swf").await;
+            assert_eq!(result.is_ok(), status == 200);
+            let area = object(&format!(r#""cmd":"moveToArea","areaId":{room}"#));
+            handle.inject_client_packet(&area).unwrap();
+        });
+        respond(download, status, &map_swf()).await;
+        bounded(change).await.unwrap();
+        game.until(|event| match event {
+            SessionEvent::MapLoaded | SessionEvent::MapFailed => panic!("stale map event"),
+            SessionEvent::World(WorldEvent::AreaChanged) => true,
+            _ => false,
+        })
+        .await;
+        game.handle.with_world(|w| {
+            assert_eq!(w.room.id, Some(AreaId(room)));
+            assert!(w.room.filename.is_empty());
+            assert!(w.room.map.is_none());
+        });
+    }
+}
+
+#[tokio::test]
 async fn failed_map_download_reports_queued_and_subsequent_doors() {
     let mut game = Game::connect().await;
     let mut peer = game.handshake("5.4").await;

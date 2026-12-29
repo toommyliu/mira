@@ -104,10 +104,13 @@ impl Listing {
 
 impl World {
     pub fn purchase_pending(&self, now_ms: i64) -> bool {
-        const PURCHASE_TIMEOUT_MS: i64 = 10_000;
-        self.pending_purchase
-            .as_ref()
-            .is_some_and(|purchase| now_ms.saturating_sub(purchase.sent_ms) < PURCHASE_TIMEOUT_MS)
+        self.pending_purchases.iter().any(|p| p.active(now_ms))
+    }
+
+    pub(super) fn allow_purchase_retry(&mut self) {
+        for purchase in &mut self.pending_purchases {
+            purchase.sent_ms = i64::MIN;
+        }
     }
 
     pub(super) fn shop_update(
@@ -142,21 +145,22 @@ impl World {
             "loadHairShop" => self.hair_shop = Some(ShopId(data.required("HairShopID")?)),
             "buyItem" => {
                 let reply_id = data.num::<i64>("ItemID")?;
-                let Some(pending) = &mut self.pending_purchase else {
+                let Some(index) = self
+                    .pending_purchases
+                    .iter()
+                    .position(|p| reply_id.is_none_or(|id| p.item.id.0 == id))
+                else {
                     return Ok(());
                 };
-                if reply_id.is_some_and(|id| id != pending.item.id.0) {
-                    return Ok(());
-                }
                 if data.flag("bitSuccess")? != Some(true) {
                     if reply_id.is_none() {
-                        pending.sent_ms = i64::MIN;
+                        self.allow_purchase_retry();
                     } else {
-                        self.pending_purchase = None;
+                        self.pending_purchases.remove(index);
                     }
                     return Ok(());
                 }
-                let mut item = self.pending_purchase.take().unwrap().item;
+                let mut item = self.pending_purchases.remove(index).unwrap().item;
                 let id = item.id;
                 let qty = data.required::<u32>("iQty")?;
                 let price = item.cost.saturating_mul(u64::from(qty));
