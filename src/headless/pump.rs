@@ -4,7 +4,7 @@ use std::{
 };
 
 use mira_protocol::{
-    Message, WorldEvent, parse,
+    AreaId, Message, WorldEvent, parse,
     session::{DisconnectReason, Phase, SessionEvent, SessionEvents, SessionHandle},
 };
 
@@ -13,6 +13,12 @@ use crate::{
     bridge::{Event, Format, PacketsBackend, Response},
     domain::{Readiness, world},
 };
+
+#[derive(serde::Deserialize)]
+struct MoveToArea {
+    #[serde(rename = "areaId")]
+    id: AreaId,
+}
 
 pub(super) struct Connection {
     pub client: ClientState,
@@ -156,11 +162,18 @@ impl Session {
             return;
         }
         let (format, command, text) = match parse(text) {
-            Ok(Message::Json { cmd, data }) => (
-                Format::Json,
-                cmd.into_owned(),
-                format!(r#"{{"type":"json","dataObj":{}}}"#, data.get()),
-            ),
+            Ok(Message::Json { cmd, data }) => {
+                if cmd == "moveToArea"
+                    && let Ok(area) = serde_json::from_str::<MoveToArea>(data.get())
+                {
+                    link.client.room.set(Some(area.id));
+                }
+                (
+                    Format::Json,
+                    cmd.into_owned(),
+                    format!(r#"{{"type":"json","dataObj":{}}}"#, data.get()),
+                )
+            }
             Ok(Message::Xt(xt)) => {
                 if matches!(xt.cmd, "gtc" | "resTimed") {
                     let backend = ProtocolBackend {

@@ -38,6 +38,11 @@ async fn login_classifies_rejections_and_temporary_errors() {
             true,
         ),
         (200, r#"{"login":{"bSuccess":false}}"#, true),
+        (
+            200,
+            r#"{"bSuccess":0,"sMsg":"The username and password did not match"}"#,
+            true,
+        ),
         (403, "", false),
         (503, "", false),
         (200, r#"{"login":{"bSuccess":"1","sToken":""}}"#, false),

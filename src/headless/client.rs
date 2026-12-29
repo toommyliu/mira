@@ -6,7 +6,7 @@ use std::{
 
 use futures::future::{AbortHandle, abortable};
 use mira_protocol::{
-    MonMapId, World,
+    AreaId, MonMapId, World,
     encode::{Boost, Target},
     session::{ActionError, SessionHandle},
     wire::XtMessage,
@@ -30,6 +30,7 @@ pub(super) struct ClientState {
     pub loading_bank: Cell<bool>,
     pub buying: Cell<bool>,
     pub walk_speed: Cell<u32>,
+    pub room: Cell<Option<AreaId>>,
     pub spawn: RefCell<Option<(String, String)>>,
     locks: [Cell<i64>; GameAction::COUNT],
     attack: Timer,
@@ -92,6 +93,7 @@ impl ClientState {
     }
 
     pub fn reset(&self) {
+        self.room.set(None);
         self.reset_area();
         for timer in &self.boosts {
             timer.cancel();
@@ -145,20 +147,34 @@ impl ClientState {
 
 impl ProtocolBackend<'_> {
     pub(super) fn server_move(&self, link: &Connection, xt: &XtMessage<'_>) -> Result<()> {
-        if let Some((cell, pad)) = xt.cell_and_pad() {
-            return self.move_to_cell(cell, pad);
-        }
-        if xt.cmd != "resTimed" {
+        let Some(room) = link.client.room.get() else {
+            return Ok(());
+        };
+        let (expected, spawn) = match xt.cell_and_pad() {
+            Some(dest) => (dest, None),
+            None if xt.cmd == "resTimed" => {
+                (Room::DEFAULT_SPAWN, link.client.spawn.borrow().clone())
+            }
+            None => return Ok(()),
+        };
+        let (cell, pad) = spawn
+            .as_ref()
+            .map_or(expected, |(cell, pad)| (cell.as_str(), pad.as_str()));
+        let current = link.handle.with_world(|w| {
+            w.room.id == Some(room)
+                && w.me()
+                    .is_some_and(|me| (me.cell.as_str(), me.pad.as_str()) == expected)
+                && !w.room.locked(cell)
+        });
+        if !current {
             return Ok(());
         }
-        let Some((cell, pad)) = link.client.spawn.borrow().clone() else {
-            let (cell, pad) = Room::DEFAULT_SPAWN;
-            return self.move_to_cell(cell, pad);
-        };
-        link.handle
-            .jump_local(&cell, &pad)
-            .map_err(|e| self.error(e))?;
-        self.move_to_cell(&cell, &pad)
+        if spawn.is_some() {
+            link.handle
+                .jump_local(cell, pad)
+                .map_err(|e| self.error(e))?;
+        }
+        self.move_to_cell(cell, pad)
     }
 
     pub(super) fn action(

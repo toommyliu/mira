@@ -410,6 +410,60 @@ async fn server_moves_depart_once_before_the_response_and_use_the_area_spawn() {
 }
 
 #[tokio::test]
+async fn server_moves_do_not_follow_the_player_into_a_new_room() {
+    use crate::bridge::WorldBackend;
+
+    let area = mira_protocol::testing::object(r#""cmd":"moveToArea","areaId":43"#);
+    for packet in ["%xt%gtc%-1%Hall%Right%", "%xt%resTimed%-1%"] {
+        let game = Game::new().await;
+        let mut peer = game.ready("[]").await;
+        let backend = game.backend();
+        backend
+            .set_spawn_point(Some("Hall".into()), Some("Right".into()))
+            .unwrap();
+        peer.send(&format!("{packet}\0{area}")).await;
+        peer.expect("%xt%zm%moveToCell%43%Enter%Spawn%").await;
+        game.drain();
+        backend.get_map_item(9).unwrap();
+        peer.expect("%xt%zm%getMapItem%43%9%").await;
+        assert!(
+            backend
+                .is_cell_ready("Enter".into(), Some("Spawn".into()))
+                .unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn locked_server_moves_neither_announce_departure_nor_send_a_move() {
+    use crate::bridge::WorldBackend;
+
+    let game = Game::new().await;
+    let mut peer = game.ready("[]").await;
+    game.inject(r#""cmd":"moveToArea","areaId":42,"objLock":{"Hall":1}"#)
+        .await;
+    let backend = game.backend();
+    backend
+        .set_spawn_point(Some("Hall".into()), Some("Right".into()))
+        .unwrap();
+    let events = game.bridge.subscribe_unbounded(|_| true);
+    for packet in ["%xt%gtc%-1%Hall%Right%", "%xt%resTimed%-1%"] {
+        peer.send(packet).await;
+        assert!(matches!(
+            game.serve(events.next()).await,
+            Event::ExtensionResponse { .. }
+        ));
+    }
+    backend.get_map_item(9).unwrap();
+    peer.expect("%xt%zm%getMapItem%42%9%").await;
+    assert!(
+        backend
+            .is_cell_ready("Enter".into(), Some("Spawn".into()))
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn casts_are_reserved_before_write_and_then_use_the_hasted_cooldown() {
     use crate::{
         bridge::{CombatBackend, PlayerBackend, PlayersBackend, WorldBackend},
