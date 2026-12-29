@@ -14,7 +14,17 @@ use crate::{
     domain::{Readiness, world},
 };
 
+#[derive(Default)]
+pub(super) struct ClientState {
+    pub casting: Cell<u8>,
+    pub auto_attack: Cell<bool>,
+    pub walk_speed: Cell<u32>,
+    pub spawn: RefCell<Option<(String, String)>>,
+    pub return_info: RefCell<Option<crate::bridge::Value>>,
+}
+
 pub(super) struct Connection {
+    pub client: ClientState,
     pub handle: SessionHandle,
     pub server: String,
     pub readiness: Cell<Readiness>,
@@ -26,6 +36,7 @@ pub(super) struct Connection {
 impl Connection {
     pub fn new(handle: SessionHandle, server: String) -> Self {
         Self {
+            client: ClientState::default(),
             handle,
             server,
             readiness: Cell::new(Readiness::Offline),
@@ -43,6 +54,8 @@ impl Connection {
 
     fn world(&self, event: WorldEvent) {
         if event == WorldEvent::AreaChanged {
+            self.client.spawn.take();
+            self.client.auto_attack.set(false);
             self.map_loaded
                 .set(self.handle.with_world(|w| w.room.filename.is_empty()));
             self.readiness.set(Readiness::InWorld);

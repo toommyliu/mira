@@ -88,6 +88,7 @@ pub struct World {
     pub server_time: String,
     pub room: Room,
     pub target: Option<Target>,
+    pub next_action: crate::encode::ActionId,
     pub skills: Skills,
     pub boosts: Boosts,
     pub gold: u64,
@@ -130,6 +131,7 @@ impl World {
                 }
             }
             ("gar", [act, targets, ..]) => {
+                self.next_action = self.next_action.next();
                 if let (Ok(id), Some((slot, target))) = (act.parse(), targets.split_once('>')) {
                     self.skills.cast(slot, id, now_ms);
                     if let Some(target) =

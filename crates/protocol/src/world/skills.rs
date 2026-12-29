@@ -60,6 +60,8 @@ pub struct Skill {
     pub cooldown_ms: u32,
     pub old_cd: Option<u32>,
     pub mana: i32,
+    pub spirit: Option<i32>,
+    pub required_pet: Option<String>,
     pub target: String,
     pub max_targets: u32,
     pub min_targets: u32,
@@ -91,6 +93,12 @@ impl Skill {
         self.cooldown_ms = data.num("cd")?.unwrap_or(self.cooldown_ms);
         self.old_cd = data.num("OldCD")?.or(self.old_cd);
         self.mana = data.num("mp")?.unwrap_or(self.mana);
+        self.spirit = data.num("sp")?.or(self.spirit);
+        if data["pet"].is_null()
+            && let Some(pet) = data["checkPet"].as_str()
+        {
+            self.required_pet = Some(pet.to_owned());
+        }
         self.range = data.num("range")?.unwrap_or(self.range);
         self.cast_ms = data.num("ct")?.unwrap_or(self.cast_ms);
         self.damage = flex::opt_float(&data["damage"])

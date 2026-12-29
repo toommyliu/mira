@@ -281,3 +281,109 @@ async fn wire_capture_is_separate_from_injected_extensions() {
         }
     );
 }
+
+impl Game {
+    async fn inject(&self, fields: &str) {
+        let packet = mira_protocol::testing::object(fields);
+        let events = self
+            .bridge
+            .subscribe(|e| matches!(e, Event::ExtensionResponse { .. }));
+        self.backend()
+            .send_to_client(packet, "json".into())
+            .unwrap();
+        self.serve(events.next()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn departure_is_synchronous_and_each_move_is_published_once() {
+    use crate::{
+        bridge::{Loader, PlayerBackend},
+        domain::player,
+    };
+    let game = Game::new().await;
+    let mut peer = game.ready("[]").await;
+    let bridge = game.bridge.clone();
+    game.session
+        .executor
+        .spawn_local(player::land_moves(bridge.clone(), move |wants| {
+            bridge.subscribe(wants)
+        }));
+    let report = Rc::new(Cell::new(false));
+    let polled = report.clone();
+    game.session
+        .executor
+        .spawn_local(async move { polled.set(true) });
+    game.until(|| report.get()).await;
+    let moves = game.bridge.moves();
+    let before = moves.departed();
+    let backend = game.backend();
+    backend.jump("Hall".into(), "Left".into()).unwrap();
+    assert_eq!(moves.departed_since(before), Some(before + 1));
+    backend
+        .join_map("yulgar".into(), "Enter".into(), "Spawn".into())
+        .unwrap();
+    backend.go_to_player("Hero".into()).unwrap();
+    backend
+        .send_to_server("%xt%zm%house%1%Hero%".into())
+        .unwrap();
+    assert_eq!(moves.departed(), before + 4);
+    for text in [
+        "%xt%zm%moveToCell%42%Hall%Left%",
+        "%xt%zm%cmd%42%tfer%aster%yulgar%Enter%Spawn%",
+        "%xt%zm%cmd%1%goto%Hero%",
+        "%xt%zm%house%1%Hero%",
+    ] {
+        peer.expect(text).await;
+    }
+    game.inject(r#""cmd":"levelUp","intLevel":32"#).await;
+    assert_eq!(moves.departed(), before + 4);
+    backend.jump_local("Enter".into(), "Spawn".into()).unwrap();
+    assert_eq!(backend.get_cell().unwrap().as_deref(), Some("Enter"));
+    backend
+        .send_to_server("%xt%zm%afk%1%false%".into())
+        .unwrap();
+    peer.expect("%xt%zm%afk%1%false%").await;
+}
+
+#[tokio::test]
+async fn casts_are_reserved_before_write_and_then_use_the_hasted_cooldown() {
+    use crate::{
+        bridge::{CombatBackend, PlayerBackend, PlayersBackend, WorldBackend},
+        domain::{players, world},
+    };
+    let game = Game::new().await;
+    let mut peer = game.ready("[]").await;
+    game.inject(r#""cmd":"moveToArea","areaId":42,"areaName":"town-9","strMapName":"town","uoBranch":[{"strUsername":"Aster","entID":101,"intState":1,"intHP":800,"intHPMax":900,"intMP":35,"intMPMax":100,"strFrame":"Enter"}],"mondef":[{"MonID":8,"strMonName":"Wolf","intHPMax":400}],"monmap":[{"MonID":8,"MonMapID":3,"strFrame":"Enter","intState":1,"intHP":250}]"#).await;
+    game.inject(r#""cmd":"sAct","actions":{"active":[{"ref":"a1","tgt":"h","mp":30,"cd":4000},{"ref":"a2","tgt":"s","mp":80},{"ref":"a3","tgt":"s","isOK":false}]}"#).await;
+    game.inject(r#""cmd":"stu","sta":{"$tha":0.25,"$cmc":1}"#)
+        .await;
+    game.inject(r#""cmd":"ct","a":[{"cmd":"aura+","tInf":"p:101","aura":{"nam":"Shield","dur":4,"t":"s","stk":2}}]"#).await;
+    let backend = game.backend();
+    assert!(backend.has_aura("shield".into()).unwrap());
+    let me = players::player_from(PlayersBackend::get(&backend, "Aster".into()).unwrap()).unwrap();
+    assert_eq!(me.cell, "Enter");
+    let selector = object([field("name", "wolf")]);
+    let mon = world::monster_from(backend.find_monster(selector.clone(), true).unwrap()).unwrap();
+    assert_eq!(mon.mon_map_id, world::MonMapId(3));
+    assert!(!backend.can_use_skill(1).unwrap());
+    assert!(backend.attack_monster(selector).unwrap());
+    assert!(backend.can_use_skill(1).unwrap());
+    assert!(!backend.can_use_skill(2).unwrap());
+    assert!(!backend.can_use_skill(3).unwrap());
+    assert!(backend.use_skill("1".into(), None, false).unwrap());
+    assert!(!backend.use_skill("1".into(), None, false).unwrap());
+    let snapshot = to_json(backend.get_snapshot(true, true, false, 2).unwrap());
+    assert_eq!(snapshot["skills"][1]["castable"], false);
+    assert_eq!(snapshot["auras"][0]["stack"].as_f64(), Some(2.));
+    peer.expect("%xt%zm%gar%1%0%a1>m:3%wvz%").await;
+    game.inject(r#""cmd":"levelUp","intLevel":32"#).await;
+    assert_eq!(backend.get_skill_cooldown_remaining(1), Ok(3000));
+    game.clock.advance(3000);
+    game.until(|| backend.can_use_skill(1).unwrap()).await;
+    backend.cancel_target().unwrap();
+    assert!(!backend.has_target().unwrap());
+    assert_eq!(backend.get_target(), Ok(Value::Null));
+    backend.walk_to(120, 225, 8.).unwrap();
+    peer.expect("%xt%zm%mv%42%120%225%8%").await;
+}

@@ -1,15 +1,15 @@
 use std::rc::Rc;
 
+use super::{field, list, object};
 use futures::future::abortable;
 use mira_protocol::{
     auth::{self, AuthError, LoginTicket, ServerInfo},
     session::SessionHandle,
 };
-use serde_json::json;
 
 use super::{Connection, ProtocolBackend, Result, Session};
 use crate::{
-    bridge::{AuthBackend, Value, from_json},
+    bridge::{AuthBackend, Value},
     domain::{Readiness, auth::Credentials, same_name},
 };
 
@@ -165,9 +165,11 @@ impl AuthBackend for ProtocolBackend<'_> {
         let ticket = match &*self.session.login.borrow() {
             Login::Selecting(ticket) => ticket.clone(),
             _ => {
-                return Ok(from_json(
-                    json!({"ok":false,"status":"not-ready","message":"server selection is not ready"}),
-                ));
+                return Ok(object([
+                    field("ok", false),
+                    field("status", "not-ready"),
+                    field("message", "server selection is not ready"),
+                ]));
             }
         };
         let Some(server) = ticket
@@ -176,18 +178,27 @@ impl AuthBackend for ProtocolBackend<'_> {
             .find(|s| same_name(&s.name, &name))
             .cloned()
         else {
-            return Ok(from_json(
-                json!({"ok":false,"status":"not-found","message":"server was not found"}),
-            ));
+            return Ok(object([
+                field("ok", false),
+                field("status", "not-found"),
+                field("message", "server was not found"),
+            ]));
         };
         if let Some((reason, message)) = refusal(&ticket, &server) {
-            return Ok(from_json(
-                json!({"ok":false,"status":"blocked","reason":reason,"message":message,"serverName":server.name}),
-            ));
+            return Ok(object([
+                field("ok", false),
+                field("status", "blocked"),
+                field("reason", reason),
+                field("message", message),
+                field("serverName", server.name.clone()),
+            ]));
         }
-        let selected = from_json(
-            json!({"ok":true,"status":"selected","message":"server selected","serverName":server.name}),
-        );
+        let selected = object([
+            field("ok", true),
+            field("status", "selected"),
+            field("message", "server selected"),
+            field("serverName", server.name.clone()),
+        ]);
         self.session.login.replace(Login::Selected(ticket.clone()));
         let session = self.session.clone();
         self.session
@@ -200,15 +211,25 @@ impl AuthBackend for ProtocolBackend<'_> {
         let (Login::Selecting(ticket) | Login::Selected(ticket)) = &*login else {
             return Ok(Value::Null);
         };
-        Ok(Value::List(ticket.servers.iter().map(|s| from_json(json!({
-            "sName":s.name, "sIP":s.host, "iPort":s.port, "iCount":s.players, "iMax":s.capacity,
-            "bOnline":s.online, "bUpg":s.members_only, "iChat":s.chat, "iLevel":s.level
-        }))).collect()))
+        Ok(list(ticket.servers.iter().map(|s| {
+            object([
+                field("sName", s.name.clone()),
+                field("sIP", s.host.clone()),
+                field("iPort", s.port),
+                field("iCount", s.players),
+                field("iMax", s.capacity),
+                field("bOnline", s.online),
+                field("bUpg", s.members_only),
+                field("iChat", s.chat),
+                field("iLevel", s.level),
+            ])
+        })))
     }
 
     fn get_connection_dialog(&self) -> Result<Option<String>> {
         Ok(None)
     }
+
     fn get_current_server(&self) -> Result<Option<String>> {
         Ok(self
             .session
@@ -217,6 +238,7 @@ impl AuthBackend for ProtocolBackend<'_> {
             .as_ref()
             .map(|link| link.server.clone()))
     }
+
     fn get_username(&self) -> Result<Option<String>> {
         Ok(self
             .session
@@ -225,6 +247,7 @@ impl AuthBackend for ProtocolBackend<'_> {
             .as_ref()
             .map(|c| c.username.clone()))
     }
+
     fn get_password(&self) -> Result<Option<String>> {
         Ok(self
             .session
@@ -233,9 +256,11 @@ impl AuthBackend for ProtocolBackend<'_> {
             .as_ref()
             .map(|c| c.password.clone()))
     }
+
     fn is_logged_in(&self) -> Result<bool> {
         Ok(self.session.readiness() != Readiness::Offline)
     }
+
     fn get_kick_seconds(&self) -> Result<f64> {
         Ok(match *self.session.login.borrow() {
             Login::Kicked { until } => {
@@ -244,6 +269,7 @@ impl AuthBackend for ProtocolBackend<'_> {
             _ => 0.,
         })
     }
+
     fn is_temporarily_kicked(&self) -> Result<bool> {
         Ok(self.get_kick_seconds()? > 0.)
     }

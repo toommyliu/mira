@@ -1,5 +1,9 @@
 mod auth;
+mod combat;
+mod player;
 mod pump;
+mod settings;
+mod world;
 
 use std::{
     cell::{Cell, RefCell},
@@ -18,7 +22,7 @@ use mira_protocol::{
 use reqwest::{Client, Url};
 
 use crate::{
-    bridge::{BridgeError, Event, WeakBridge},
+    bridge::{BridgeError, Event, Value, WeakBridge},
     domain::auth::Credentials,
     session::Executor,
 };
@@ -145,3 +149,31 @@ impl ProtocolBackend<'_> {
 
 #[cfg(test)]
 mod testing;
+
+fn optional(value: Option<impl Into<Value>>) -> Value {
+    value.map_or(Value::Null, Into::into)
+}
+
+fn list(rows: impl Iterator<Item = Value>) -> Value {
+    Value::List(rows.collect())
+}
+
+fn rank(points: u32) -> i32 {
+    [
+        0, 900, 3600, 10000, 22500, 44100, 78400, 129600, 202500, 302500,
+    ]
+    .partition_point(|&threshold| threshold <= points) as i32
+}
+
+fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Object(
+        fields
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+    )
+}
+
+fn field(name: &'static str, value: impl Into<Value>) -> (&'static str, Value) {
+    (name, value.into())
+}

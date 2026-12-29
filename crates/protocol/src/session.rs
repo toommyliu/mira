@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::auth::{self, LoginTicket, ServerInfo, Token, resolve_server_addr};
-use crate::encode::{self, Action, ActionId, Boost, EncodeError, Target};
+use crate::encode::{self, Action, Boost, EncodeError, Target};
 use crate::map_cache::{MapCache, MapResult};
 use crate::world::{BankSnapshot, LoginFailure, is_slowdown};
 use crate::{
@@ -176,7 +176,6 @@ impl SessionHandle {
             loading: JoinSet::new(),
             effects: Vec::new(),
             outbox: Outbox::default(),
-            action: ActionId::default(),
         };
         let server = server.clone();
         let username = ticket.username.clone();
@@ -187,7 +186,7 @@ impl SessionHandle {
                     DisconnectReason::Rejected(reason.into())
                 }
                 Some(reason) => DisconnectReason::ServerUnavailable(reason.into()),
-                None => driver.run(stop, server, username, version).await,
+                None => driver.run(stop, server, username, version, member).await,
             };
             driver.transition(Phase::Closed(reason));
         });
@@ -301,6 +300,12 @@ impl SessionHandle {
     pub async fn res_player_timed(&self, user: EntityId) -> Outcome {
         self.send(|room| Ok(encode::res_player_timed(room, user)))
             .await
+    }
+
+    pub fn set_target(&self, target: Option<Target>) -> Outcome {
+        self.ready()?;
+        self.world.write().unwrap().target = target;
+        Ok(())
     }
 
     pub fn jump_local(&self, cell: &str, pad: &str) -> Outcome {
@@ -478,13 +483,7 @@ impl SessionHandle {
 }
 
 impl Command {
-    fn encode(
-        self,
-        w: &World,
-        room: AreaId,
-        action: ActionId,
-        now: i64,
-    ) -> Result<String, ActionError> {
+    fn encode(self, w: &World, room: AreaId, now: i64) -> Result<String, ActionError> {
         if w.room.id != Some(room) {
             return Err(ActionError::Superseded);
         }
@@ -514,7 +513,7 @@ impl Command {
                     return Err(ActionError::SkillUnavailable);
                 }
                 let skill = item.map_or(Action::Skill(&slot), Action::Item);
-                encode::gar(action, skill, &targets)?
+                encode::gar(w.next_action, skill, &targets)?
             }
             Self::Buy(id, qty) => {
                 if w.pending_purchase.is_some() {
@@ -650,7 +649,6 @@ struct Driver {
     loading: JoinSet<MapResult>,
     effects: Vec<WorldEvent>,
     outbox: Outbox,
-    action: ActionId,
 }
 
 impl Driver {
@@ -669,9 +667,11 @@ impl Driver {
         server: ServerInfo,
         username: String,
         mut version: String,
+        member: bool,
     ) -> DisconnectReason {
         let mut retries = 0;
         loop {
+            self.world.write().unwrap().member_days = if member { 0 } else { -1 };
             self.transition(Phase::Connecting);
             let login = match encode::login(&username, &version, &self.token.0) {
                 Ok(packet) => packet,
@@ -812,10 +812,9 @@ impl Driver {
                 .pending_purchase
                 .take_if(|purchase| now.saturating_sub(purchase.sent_ms) >= PURCHASE_TIMEOUT_MS);
         }
-        let encoded =
-            request
-                .command
-                .encode(&self.world.read().unwrap(), request.room, self.action, now);
+        let encoded = request
+            .command
+            .encode(&self.world.read().unwrap(), request.room, now);
         let result = match encoded {
             Ok(packet) => {
                 self.write(stream, &packet).await?;
@@ -920,9 +919,6 @@ impl Driver {
                     &args[..count],
                     self.clock.now_ms(),
                 );
-                if xt.cmd == "gar" {
-                    self.action = self.action.next();
-                }
             }
             if !self.events.is_closed() {
                 let visible = if let Some((head, _)) = text.split_once("<pword>") {

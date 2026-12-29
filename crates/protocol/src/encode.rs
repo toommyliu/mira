@@ -67,6 +67,22 @@ pub fn goto(name: &str) -> Result<String, EncodeError> {
     Ok(format!("%xt%zm%cmd%1%goto%{}%\0", arg(name)?))
 }
 
+pub fn transfer_to(
+    room: AreaId,
+    user: &str,
+    map: &str,
+    cell: &str,
+    pad: &str,
+) -> Result<String, EncodeError> {
+    Ok(format!(
+        "%xt%zm%cmd%{room}%tfer%{}%{}%{}%{}%\0",
+        arg(user)?,
+        arg(map)?,
+        arg(cell)?,
+        arg(pad)?
+    ))
+}
+
 pub fn transfer(user: &str, map: &str) -> Result<String, EncodeError> {
     Ok(format!("%xt%zm%cmd%1%tfer%{}%{}%\0", arg(user)?, arg(map)?))
 }
