@@ -107,7 +107,7 @@ fn setup(cx: &mut TestAppContext) -> (tempfile::TempDir, Game) {
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path();
-    crate::accounts::write_accounts(folder, &["main", "alt"]);
+    crate::accounts::write_accounts(folder, &["main", "alt", "third"]);
     cx.update(|cx| {
         mira_ui::init(cx);
         settings::init(folder.join("settings.json"), cx);
@@ -152,7 +152,7 @@ fn open(game: Game, name: &str, from: ClientMode, cx: &mut TestAppContext) -> En
 
 fn switch(game: Game, view: &Entity<PlayerView>, to: ClientMode, cx: &mut TestAppContext) {
     game.update(cx, |client, _, cx| {
-        client.request_switch(view.entity_id(), to, false, cx)
+        client.request_switch(&[view.entity_id()], to, false, cx)
     })
     .unwrap();
     cx.run_until_parked();
@@ -1059,8 +1059,16 @@ fn a_disconnected_lite_tab_can_return_to_standard_after_disabling_lite(cx: &mut 
     window.simulate_keystrokes("s w i enter");
     assert_reopened(&view, ClientMode::Headed, cx);
     let menu = open_tab_menu(game, 1, &mut window, cx);
+    assert!(menu.contains("Close tab"), "{menu}");
     assert!(!menu.contains("Tab mode"));
     assert!(!menu.contains("Switch to Standard"));
+}
+
+fn tab_center(game: Game, index: usize, cx: &TestAppContext) -> gpui::Point<Pixels> {
+    game.read_with(cx, |client, _| {
+        client.tab_scroll.bounds_for_item(index).unwrap().center()
+    })
+    .unwrap()
 }
 
 fn open_tab_menu(
@@ -1069,17 +1077,101 @@ fn open_tab_menu(
     window: &mut VisualTestContext,
     cx: &mut TestAppContext,
 ) -> String {
-    let at = game
-        .read_with(cx, |client, _| {
-            client.tab_scroll.bounds_for_item(index).unwrap().center()
-        })
-        .unwrap();
+    let at = tab_center(game, index, cx);
     window.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     window.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    crate::test_support::screen(window)
+}
+
+fn show_running_script(view: &Entity<PlayerView>, cx: &mut TestAppContext) {
+    view.update(cx, |view, _| {
+        view.script.jobs.publish_as(ScriptStatus::showing(
+            "hunt.ts",
+            ScriptPhase::Running,
+            Some(Instant::now()),
+        ));
+    });
+}
+
+#[gpui::test]
+fn picked_tabs_switch_only_the_accounts_that_need_the_chosen_mode(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let main = open(game, "main", ClientMode::Headed, cx);
+    let alt = open(game, "alt", ClientMode::Headless, cx);
+    let third = open(game, "third", ClientMode::Headed, cx);
+    show_running_script(&alt, cx);
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    window.simulate_accessibility_activation();
+    window.simulate_click(tab_center(game, 0, cx), Modifiers::shift());
     cx.run_until_parked();
-    let menu = window.update(|window, _| window.debug_a11y_tree_json().unwrap());
-    assert!(menu.contains("Close tab"), "{menu}");
-    menu
+    let menu = open_tab_menu(game, 1, &mut window, cx);
+    assert!(menu.contains("Close 4 tabs"));
+    assert!(menu.contains("Switch 1 tab to Standard"));
+    assert!(menu.contains("Switch 2 tabs to Lite"));
+    let before = mounts(cx);
+    window.simulate_keystrokes("home down enter");
+    assert_reopened(&main, ClientMode::Headless, cx);
+    assert_reopened(&third, ClientMode::Headless, cx);
+    assert_eq!(mounts(cx), before + 2);
+    cx.update(|cx| {
+        settings::set_headless_tabs(false, cx);
+        settings::set_confirm_close(false, cx);
+    });
+    cx.run_until_parked();
+    let menu = open_tab_menu(game, 2, &mut window, cx);
+    assert!(menu.contains("Switch 3 tabs to Standard"));
+    window.simulate_keystrokes("s w i enter");
+    for view in [main, alt, third] {
+        assert_reopened(&view, ClientMode::Headed, cx);
+    }
+    assert_eq!(mounts(cx), before + 5);
+}
+
+#[gpui::test]
+fn picked_tabs_wait_for_one_confirmation_before_any_account_switches(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let main = open(game, "main", ClientMode::Headed, cx);
+    let other = open(game, "third", ClientMode::Headed, cx);
+    let alt = open(game, "alt", ClientMode::Headed, cx);
+    show_running_script(&alt, cx);
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    window.simulate_accessibility_activation();
+    window.simulate_click(tab_center(game, 1, cx), Modifiers::command());
+    cx.run_until_parked();
+    let before = mounts(cx);
+    for cancel in [true, false] {
+        let menu = open_tab_menu(game, 1, &mut window, cx);
+        assert!(menu.contains("Switch 2 tabs to Lite"));
+        window.simulate_keystrokes("s w i enter");
+        let dialog = crate::test_support::screen(&mut window);
+        assert!(dialog.contains("Switch 2 tabs to Lite?"));
+        assert_eq!(mounts(cx), before);
+        for name in ["main", "alt"] {
+            assert_eq!(
+                cx.read(|cx| account_settings::client_mode(&AccountId::of(name), cx)),
+                ClientMode::Headed
+            );
+        }
+        if cancel {
+            window.simulate_keystrokes("escape");
+            cx.executor().advance_clock(mira_ui::motion::LEAVE);
+            window.update(|window, cx| window.simulate_next_frame(cx));
+        }
+    }
+    crate::test_support::press(&mut window, "tab enter");
+    assert_reopened(&main, ClientMode::Headless, cx);
+    assert_reopened(&alt, ClientMode::Headless, cx);
+    assert_eq!(mounts(cx), before + 2);
+    assert_eq!(
+        other.read_with(cx, |view, _| view.session.mode()),
+        ClientMode::Headed
+    );
+    for name in ["main", "alt"] {
+        assert_eq!(
+            cx.read(|cx| account_settings::client_mode(&AccountId::of(name), cx)),
+            ClientMode::Headless
+        );
+    }
 }
 
 #[gpui::test]
@@ -1090,6 +1182,7 @@ fn only_a_saved_tab_offers_a_mode_menu_and_selecting_it_switches_in_place(cx: &m
     window.simulate_accessibility_activation();
     for (index, saved) in [(0, false), (1, true)] {
         let menu = open_tab_menu(game, index, &mut window, cx);
+        assert!(menu.contains("Close tab"), "{menu}");
         assert_eq!(menu.contains("Tab mode"), saved);
         if !saved {
             window.simulate_keystrokes("escape");

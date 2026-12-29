@@ -79,7 +79,7 @@ fn snapshot_headless_tiles() {
 
 fn client(status: ConnectionStatus, window: &mut Window, cx: &mut App) -> Entity<Client> {
     let folder = test_support::scratch("headless-client");
-    crate::accounts::write_accounts(&folder, &["Artix"]);
+    crate::accounts::write_accounts(&folder, &["Artix", "Twilly", "Twig"]);
     crate::accounts::install_from(&folder, cx);
     settings::init(folder.join("settings.json"), cx);
     settings::enable_headless_tabs(cx);
@@ -159,6 +159,48 @@ fn snapshot_client_tab_mode_menu() {
     });
 }
 
+fn picked(window: &mut Window, cx: &mut App) -> Entity<Client> {
+    let client = online(window, cx);
+    client.update(cx, |client, cx| {
+        let lite = player("Twilly", online_as("Twilly"), window, cx);
+        let standard = cx.new(|cx| {
+            let mut view = PlayerView::detached(window, cx);
+            view.adopt(&account("Twig"), Queue::default(), cx);
+            view
+        });
+        for view in [lite, standard] {
+            client.picked.insert(view.entity_id());
+            client.hold(view, window, cx);
+        }
+    });
+    client
+}
+
+#[test]
+fn snapshot_client_picked_tab_modes() {
+    mira_ui::snapshot_with("client-picked-tab-modes", AREA, picked, |cx, owner| {
+        mira_ui::mouse_down(cx, owner, MouseButton::Right, 75.0, 108.0);
+    });
+    mira_ui::snapshot("client-switch-running-scripts", AREA, |window, cx| {
+        let client = picked(window, cx);
+        client.update(cx, |client, cx| {
+            let mut views = Vec::new();
+            for tab in &client.sessions[..2] {
+                tab.view.update(cx, |view, _| {
+                    view.script.jobs.publish_as(ScriptStatus::showing(
+                        "hunt.ts",
+                        ScriptPhase::Running,
+                        Some(Instant::now()),
+                    ));
+                });
+                views.push(tab.view.entity_id());
+            }
+            client.request_switch(&views, ClientMode::Headed, false, cx);
+        });
+        client
+    });
+}
+
 #[test]
 fn snapshot_client_switch_running_script() {
     mira_ui::snapshot("client-switch-running-script", AREA, |window, cx| {
@@ -168,7 +210,8 @@ fn snapshot_client_switch_running_script() {
             client.closing = Some(Closing {
                 open: true,
                 target: CloseTarget::Switch {
-                    view: client.sessions[0].view.entity_id(),
+                    views: vec![client.sessions[0].view.entity_id()],
+                    running: 1,
                     to: ClientMode::Headed,
                 },
             });
