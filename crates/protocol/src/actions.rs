@@ -12,6 +12,7 @@ const SLOTS: [&str; 6] = ["aa", "a1", "a2", "a3", "a4", "i1"];
 pub(crate) enum Command {
     Write(String),
     Bank(u64, i32),
+    Wake,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -23,7 +24,6 @@ struct Cooldown {
 
 pub struct Client {
     pub world: World,
-    pub consumable: Option<i32>,
     pub spawn: Option<(String, String)>,
     pub(crate) respawn: Option<Instant>,
     pub(crate) landing: Option<(String, String, String)>,
@@ -40,7 +40,6 @@ impl Client {
     pub(crate) fn new(world: World, out: mpsc::Sender<Command>, stop: oneshot::Sender<()>) -> Self {
         Self {
             world,
-            consumable: None,
             spawn: None,
             respawn: None,
             landing: None,
@@ -206,8 +205,13 @@ impl Client {
             .iter()
             .find(|i| i.item_id == id)
             .ok_or(Error::Action)?;
+        if self.world.slotting.is_some() {
+            return Err(Error::Action);
+        }
+        let action = item.consumable_action().ok_or(Error::Action)?;
         self.room("geia", &[&item.link, &item.meta, &id.to_string()])?;
-        self.consumable = Some(id);
+        self.world.consumable = None;
+        self.world.slotting = Some((id, action));
         Ok(())
     }
 
@@ -267,13 +271,7 @@ impl Client {
 
     pub fn buy(&mut self, listing: i32, quantity: i32) -> Result<(), Error> {
         // A refusal may omit the item ID, so only one buy can await a receipt.
-        if self
-            .world
-            .inventory
-            .purchase
-            .as_ref()
-            .is_some_and(|(_, _, sent)| sent.elapsed() < Duration::from_secs(5))
-        {
+        if self.world.inventory.purchase.is_some() {
             return Err(Error::Action);
         }
         let shop = self.world.shop.as_ref().ok_or(Error::Action)?;
@@ -295,7 +293,7 @@ impl Client {
                 &units.to_string(),
             ],
         )?;
-        self.world.inventory.purchase = Some((item.clone(), units, Instant::now()));
+        self.world.inventory.purchase = Some((item.clone(), units, shop.house));
         Ok(())
     }
 
@@ -374,6 +372,7 @@ impl Client {
             })
             && (index != 5
                 || self
+                    .world
                     .consumable
                     .is_some_and(|id| self.world.inventory.quantity(id) > 0))
     }
@@ -393,6 +392,9 @@ impl Client {
         }
         if self.remaining(0, now).is_zero() {
             self.cast(0, Some(id), false, now)?;
+        } else if !self.auto || self.world.room.target.is_none() {
+            // Retargeting during cooldown sends nothing, but arms a new deadline.
+            self.queue(Command::Wake)?;
         }
         self.world.room.target = Some(id);
         self.auto = true;
@@ -453,7 +455,7 @@ impl Client {
         let action = self.next_id;
         let act = action.to_string();
         if index == 5 {
-            let id = self.consumable.ok_or(Error::Action)?;
+            let id = self.world.consumable.ok_or(Error::Action)?;
             self.xt("gar", 1, &[&act, &aims, &id.to_string(), "wvz"])?;
         } else {
             self.xt("gar", 1, &[&act, &aims, "wvz"])?;

@@ -265,6 +265,7 @@ impl Driver {
                 biased;
                 _ = &mut self.stop => return Ok(()),
                 Some(cmd) = self.requests.recv() => match cmd {
+                    Command::Wake => {},
                     Command::Write(frame) => {
                         let frame = self.socket.write(frame).await?;
                         emit(Event::Outgoing(frame));

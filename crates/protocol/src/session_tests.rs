@@ -305,6 +305,11 @@ fn idle_has_no_deadline_and_one_due_tick_sends_only_the_expired_actions() {
     assert_eq!(rx.len(), 1);
     assert_eq!(sent(&mut rx), "%xt%zm%gar%1%3%aa>m:5%wvz%");
     client.untarget();
+    assert_eq!(client.deadline(), None);
+    client.attack(MonMapId(5), due).unwrap();
+    assert!(matches!(rx.try_recv(), Ok(crate::actions::Command::Wake)));
+    assert!(client.deadline().is_some());
+    client.untarget();
     client.world.boosts[crate::Boost::Xp as usize] = Some(due);
     client.tick(due).unwrap();
     assert_eq!(rx.len(), 1);
@@ -435,4 +440,42 @@ fn a_transfer_can_select_a_cell_only_on_maps_with_custom_entry() {
         }
         assert!(rx.is_empty());
     }
+}
+
+#[test]
+fn a_consumable_is_castable_only_after_its_action_is_confirmed() {
+    let (mut client, mut rx) = game();
+    let now = std::time::Instant::now();
+    client.world.skills.push(crate::Action {
+        reference: "i1".into(),
+        target: "h".into(),
+        unlocked: true,
+        ..Default::default()
+    });
+    client.world.inventory.items.push(crate::Item {
+        item_id: 77,
+        category: "Item".into(),
+        link: "scroll".into(),
+        meta: "210".into(),
+        quantity: 2,
+        ..Default::default()
+    });
+    client.slot_item(77).unwrap();
+    assert_eq!(sent(&mut rx), "%xt%zm%geia%32%scroll%210%77%");
+    assert!(!client.ready(5, now));
+    assert_eq!(client.slot_item(77), Err(Error::Action));
+    let reply = |client: &mut crate::Client, id: i32, accepted: bool| {
+        let raw = serde_json::json!({"b":{"o":{"cmd":"seia","iRes":accepted,"o":{"id":id,"tgt":"s","cd":700}}}}).to_string();
+        crate::driver::receive(client, &crate::wire::parse(&raw).unwrap(), now).unwrap();
+    };
+    reply(&mut client, 211, true);
+    assert!(!client.ready(5, now));
+    reply(&mut client, 210, false);
+    assert!(!client.ready(5, now));
+    client.slot_item(77).unwrap();
+    reply(&mut client, 210, true);
+    assert!(client.ready(5, now));
+    client.cast(5, None, false, now).unwrap();
+    assert!(sent(&mut rx).contains("%geia%"));
+    assert!(sent(&mut rx).contains("%i1>p:9%77%"));
 }

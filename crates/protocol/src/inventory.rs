@@ -21,7 +21,7 @@ pub struct Inventory {
     bank_epoch: u64,
     // A repeat pickup can consist of just the quantity, even just after a turn-in.
     last_turn_in: Vec<Item>,
-    pub purchase: Option<(ShopItem, i32, std::time::Instant)>,
+    pub purchase: Option<(ShopItem, i32, bool)>,
 }
 
 fn pool(category: &str, meta: &str, house: bool) -> ItemPool {
@@ -142,6 +142,7 @@ fn put(items: &mut Vec<Item>, mut item: Item, total: Option<i32>) {
 
 impl Inventory {
     pub(crate) fn load(&mut self, row: &Value) {
+        self.purchase = None;
         self.items = rows(&row["items"]).filter_map(Item::read).collect();
         self.house = rows(&row["hitems"]).filter_map(Item::read).collect();
         self.bank_count = row["bankCount"].n();
@@ -691,7 +692,7 @@ impl World {
                 if row["ItemID"].int().is_some_and(|id| id != listing.item_id) {
                     return;
                 }
-                let Some((listing, units, _)) = self.inventory.purchase.take() else {
+                let Some((listing, units, house)) = self.inventory.purchase.take() else {
                     return;
                 };
                 if !row.success() {
@@ -699,7 +700,6 @@ impl World {
                 }
                 let qty = row["iQty"].int().unwrap_or(units).max(1);
                 self.spend(listing.coins, listing.cost.saturating_mul(qty));
-                let house = self.shop.as_ref().is_some_and(|s| s.house);
                 self.inventory
                     .credit(listing.purchased(qty, row, house), row);
             }

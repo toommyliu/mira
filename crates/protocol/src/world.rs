@@ -151,6 +151,8 @@ pub struct World {
     pub accepted: HashSet<i32>,
     pub progress: Progress,
     pub skills: Vec<Action>,
+    pub consumable: Option<i32>,
+    pub(crate) slotting: Option<(i32, i32)>,
     pub haste: f64,
     pub mana_rate: f64,
     pub boosts: [Option<Instant>; 4],
@@ -386,10 +388,20 @@ impl World {
             }
             "seia" => {
                 let row = read()?;
-                if !row.success() {
+                let slot = &row["o"];
+                // Some servers omit the action ID. Only one geia can be outstanding.
+                if let Some((_, expected)) = self.slotting
+                    && slot["id"].int().is_some_and(|id| id != expected)
+                {
                     return Ok(Update::None);
                 }
-                let slot = &row["o"];
+                let pending = self.slotting.take();
+                if !row.success() || !slot.is_object() {
+                    return Ok(Update::None);
+                }
+                if let Some((id, _)) = pending {
+                    self.consumable = Some(id);
+                }
                 if let Some(action) = self.skills.iter_mut().find(|s| s.reference == "i1") {
                     action.id = slot["id"].int().unwrap_or(action.id);
                     action.range = slot["range"].int().unwrap_or(action.range);
