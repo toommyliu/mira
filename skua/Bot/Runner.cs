@@ -139,9 +139,11 @@ public sealed class Runner : IRunner
             case "smartFoxDebug":
                 var line = Json.Text(item["line"]) ?? string.Empty;
                 const string sending = "[Sending - STR]: ";
-                if (line.StartsWith(sending + "%xt%zm%", StringComparison.Ordinal))
+                var sent = line.StartsWith(sending, StringComparison.Ordinal)
+                    ? WithoutLength(line[sending.Length..].Trim())
+                    : line;
+                if (sent.StartsWith("%xt%zm%", StringComparison.Ordinal))
                 {
-                    var sent = WithoutLength(line[sending.Length..].Trim());
                     flash.Raise("packet", sent);
                     bot.EventSource.Sent(sent);
                 }

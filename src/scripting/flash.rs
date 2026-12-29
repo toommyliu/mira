@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use super::{OperationError, calls::CallResult};
+use super::{OperationError, calls::CallResult, skua::lite};
 use crate::bridge::{self, BridgeError, Loader};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -23,30 +23,49 @@ pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
     Ok(match request {
         Request::Get { path } => reply!(
             serde_json::Value,
-            bridge::flash::get_game_object(loader, &path)
-                .and_then(parse)
-                .map_err(|error| failed("get", path, error))?
+            if let Some(s) = loader.session() {
+                lite::get(s, &path)
+            } else {
+                bridge::flash::get_game_object(loader, &path)
+                    .and_then(parse)
+                    .map_err(|error| failed("get", path, error))?
+            }
         ),
         Request::GetStatic { path } => reply!(
             serde_json::Value,
-            bridge::flash::get_game_object_s(loader, &path)
-                .and_then(parse)
-                .map_err(|error| failed("getStatic", path, error))?
+            if let Some(s) = loader.session() {
+                lite::get(s, &path)
+            } else {
+                bridge::flash::get_game_object_s(loader, &path)
+                    .and_then(parse)
+                    .map_err(|error| failed("getStatic", path, error))?
+            }
         ),
         Request::IsNull { path } => reply!(
             bool,
-            bridge::flash::is_null(loader, &path).map_err(|error| failed("isNull", path, error))?
+            if let Some(s) = loader.session() {
+                lite::is_null(s, &path)
+            } else {
+                bridge::flash::is_null(loader, &path)
+                    .map_err(|error| failed("isNull", path, error))?
+            }
         ),
         Request::Set { path, value } => reply!(
             (),
-            bridge::flash::set_game_object(loader, &path, bridge::from_json(value))
-                .map_err(|error| failed("set", path, error))?
+            if loader.session().is_none() {
+                bridge::flash::set_game_object(loader, &path, bridge::from_json(value))
+                    .map_err(|error| failed("set", path, error))?
+            }
         ),
         Request::Call { path, args } => reply!(serde_json::Value, {
-            let args = args.into_iter().map(bridge::from_json).collect();
-            bridge::flash::call_game_function(loader, &path, args)
-                .and_then(parse)
-                .map_err(|error| failed("call", path, error))?
+            if let Some(s) = loader.session() {
+                lite::call(s, &path, &args)
+            } else {
+                let args = args.into_iter().map(bridge::from_json).collect();
+                bridge::flash::call_game_function(loader, &path, args)
+                    .and_then(parse)
+                    .map_err(|error| failed("call", path, error))?
+            }
         }),
     })
 }

@@ -103,6 +103,12 @@ impl Session {
             .map(|a| a.servers.clone())
             .unwrap_or_default()
     }
+    pub(crate) fn kicked(&self) -> bool {
+        self.retry_at
+            .get()
+            .is_some_and(|at| at > tokio::time::Instant::now())
+    }
+
     pub(crate) fn failure(&self) -> Option<Error> {
         self.error.get().filter(|e| !e.retryable())
     }

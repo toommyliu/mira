@@ -7,6 +7,7 @@ use crate::{
     ruffle::{Msg, Output, PlayerLaunch, Runtime, shared_objects::Folders},
 };
 use mira_protocol::loopback::*;
+use serde_json::json;
 use std::{sync::Arc, time::Duration};
 use tokio::{
     io::AsyncReadExt,
@@ -171,6 +172,96 @@ async fn hunt_example_waits_for_respawns_and_counts_hp_only_kills() {
     })
     .await
     .unwrap()
+}
+
+async fn packet(socket: &mut Peer, data: serde_json::Value) {
+    send(socket, &json!({"t":"xt","b":{"r":32,"o":data}}).to_string()).await
+}
+
+async fn farmer(game: &mut Game) {
+    let (_download, get) = request(&game.http).await;
+    assert!(get.contains("forest.swf"));
+    let (bank, post) = request(&game.http).await;
+    assert!(post.starts_with("POST /game/api/char/bank "));
+    respond(
+        bank,
+        200,
+        br#"[{"ItemID":20,"sName":"Spare","iQty":2,"CharItemID":0}]"#,
+    )
+    .await;
+    let peer = &mut game.socket;
+    assert_eq!(read(peer).await, "%xt%zm%getQuests%32%71%");
+    packet(peer,json!({"cmd":"getQuests","quests":{"71":{
+        "QuestID":71,"sName":"Collect a Scale","iSlot":9,"iValue":1,
+        "turnin":[{"ItemID":601,"iQty":1}],"oItems":{"601":{"ItemID":601,"sName":"Scale","bTemp":1}}
+    }}})).await;
+    assert_eq!(read(peer).await, "%xt%zm%acceptQuest%32%71%");
+    packet(peer, json!({"cmd":"acceptQuest","QuestID":72,"bSuccess":1})).await;
+    packet(peer, json!({"cmd":"acceptQuest","QuestID":71,"bSuccess":1})).await;
+    assert_eq!(read(peer).await, "%xt%zm%moveToCell%32%Hall%Spawn%");
+    assert_eq!(read(peer).await, "%xt%zm%gar%1%1%aa>m:5%wvz%");
+    packet(
+        peer,
+        json!({"cmd":"addItems","items":{"601":{"ItemID":601,"sName":"Scale","bTemp":1,"iQty":2}}}),
+    )
+    .await;
+    packet(
+        peer,
+        json!({"cmd":"dropItem","items":[{"ItemID":604,"sName":"Crystal","iQty":1}]}),
+    )
+    .await;
+    send(peer, ROOM.lines().nth(7).unwrap()).await;
+    assert_eq!(read(peer).await, "%xt%zm%getDrop%32%604%");
+    packet(
+        peer,
+        json!({"cmd":"getDrop","ItemID":604,"bSuccess":1,"CharItemID":730}),
+    )
+    .await;
+    assert_eq!(
+        read(peer).await,
+        "%xt%zm%tryQuestComplete%32%71%-1%false%2%wvz%"
+    );
+    packet(peer, json!({"cmd":"turnIn","sItems":"601:2"})).await;
+    packet(
+        peer,
+        json!({"cmd":"ccqr","QuestID":71,"sName":"Collect a Scale","bSuccess":1}),
+    )
+    .await;
+    assert_eq!(read(peer).await, "%xt%zm%loadShop%32%2%");
+    packet(peer,json!({"cmd":"loadShop","shopinfo":{"ShopID":2,"sName":"Stall","items":[
+        {"ShopItemID":31,"ItemID":99,"sName":"Tonic","sType":"Item","iQty":4,"iStk":16,"iCost":5}
+    ]}})).await;
+    assert_eq!(read(peer).await, "%xt%zm%buyItem%32%99%2%31%8%");
+    packet(
+        peer,
+        json!({"cmd":"buyItem","bitSuccess":1,"ItemID":99,"CharItemID":10005,"iQty":8}),
+    )
+    .await;
+    assert_eq!(read(peer).await, "%xt%zm%loadHairShop%32%6%");
+    packet(peer, json!({"cmd":"loadHairShop","ShopID":6})).await;
+}
+
+async fn farm(script: fn(Box<dyn Fn(ToPlayer) + Send>)) {
+    timeout(Duration::from_secs(40), async {
+        let mut game = Game::enter().await;
+        let player = game.player();
+        let script = tokio::task::spawn_blocking(move || script(player));
+        tokio::join!(async { script.await.unwrap() }, farmer(&mut game));
+        game.stop().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn farmer_joe_request_replay_completes_a_quest_and_buys_bundles() {
+    farm(scripts::requests).await;
+}
+
+#[tokio::test]
+#[ignore = "needs scripts/build-skua and MIRA_SKUA_TEST_HOME/Scripts/CoreBots.cs"]
+async fn corebots_farmer_joe_through_the_dotnet_worker() {
+    farm(scripts::corebots).await;
 }
 
 #[tokio::test]

@@ -293,8 +293,10 @@ public class EventsTests
         Send("[Sending - STR]: %xt%zm%moveToCell%1%Enter%Spawn%, (len: 33)");
         Send("[Sending - STR]: %xt%zm%moveToCell%1%Enter%, (len: 27)");
 
-        Assert.Equal([("Enter", "Spawn")], cells);
-        Assert.Equal(["%xt%zm%moveToCell%1%Enter%Spawn%", "%xt%zm%moveToCell%1%Enter%"], packets);
+        Send("%xt%zm%moveToCell%32%Hall%Left%");
+
+        Assert.Equal([("Enter", "Spawn"), ("Hall", "Left")], cells);
+        Assert.Equal(["%xt%zm%moveToCell%1%Enter%Spawn%", "%xt%zm%moveToCell%1%Enter%", "%xt%zm%moveToCell%32%Hall%Left%"], packets);
     }
 
     [Fact]

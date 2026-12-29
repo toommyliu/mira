@@ -1,4 +1,5 @@
 mod compile;
+pub(super) mod lite;
 mod wait;
 mod worker;
 
@@ -269,7 +270,7 @@ pub(crate) enum Request {
     TargetAuras,
 }
 
-fn asked(mut request: Json) -> Result<calls::ScriptRequest, serde_json::Error> {
+pub(super) fn asked(mut request: Json) -> Result<calls::ScriptRequest, serde_json::Error> {
     if request.get("domain").and_then(Json::as_str) != Some("skua") {
         return serde_json::from_value(request);
     }
@@ -289,12 +290,21 @@ pub(super) async fn serve(
 ) -> CallResult {
     use bridge::{Value, auth, player, skua};
 
+    if let Some(session) = loader.session()
+        && let Some(value) = lite::read(session, &request)
+    {
+        return Ok(value);
+    }
+
     match request {
         Request::Call { function, args } => {
             let index = CALLBACKS
                 .binary_search(&function.as_str())
                 .map_err(|_| OperationError::NotExposed(function))?;
             let callback = CALLBACKS[index];
+            if let Some(session) = loader.session() {
+                return lite::callback(session, callback, &args);
+            }
             let value = loader.call(callback, args.into_iter().map(bridge::from_json).collect())?;
             Ok(bridge::to_json(value))
         }
@@ -357,6 +367,9 @@ pub(super) async fn serve(
             condition,
             timeout_ms,
         } => {
+            if let Some(session) = loader.session() {
+                return Ok(json!(lite::wait(session, &condition, timeout_ms).await));
+            }
             let events = subscribe(condition.filter());
             Ok(json!(condition.wait(loader, events, timeout_ms).await?))
         }

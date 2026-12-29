@@ -134,6 +134,7 @@ pub struct World {
     pub me: RoomPlayer,
     pub ready: bool,
     pub room: Room,
+    pub aq: i32,
     pub char_id: i32,
     pub class_name: String,
     pub class_points: i32,
@@ -513,6 +514,7 @@ impl World {
     fn load(&mut self, row: &Value, now: Instant) {
         self.me.patch(row);
         self.balance(row);
+        self.aq = row["intAQ"].n();
         self.char_id = row["CharID"].n();
         self.xp_to_level = row["intExpToLevel"].n();
         self.member = row["iUpgDays"].int().is_some_and(|v| v >= 0);
