@@ -73,6 +73,18 @@ impl Monster {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub enum CellMove {
+    Door,
+    Dungeon,
+    GoTo {
+        room: AreaId,
+        cell: String,
+        pad: String,
+    },
+    Respawn(AreaId),
+}
+
 #[derive(Debug, Default)]
 pub struct Room {
     pub id: Option<AreaId>,
@@ -268,7 +280,9 @@ impl World {
         if let Some(map) = self.room.map.clone()
             && let Some(door) = self.me().and_then(|me| map.door(&me.cell, id))
         {
-            self.jump_local(&door.cell, &door.pad);
+            if self.jump_local(&door.cell, &door.pad) {
+                out.push(WorldEvent::Moved(CellMove::Door));
+            }
         } else if self.room.map.is_none() && !self.room.map_failed {
             self.room.pending_door = Some(id);
         } else {
@@ -276,10 +290,10 @@ impl World {
         }
     }
 
-    pub fn jump_local(&mut self, cell: &str, pad: &str) {
+    pub fn jump_local(&mut self, cell: &str, pad: &str) -> bool {
         self.room.pending_door = None;
         if self.room.locked(cell) || cell.is_empty() {
-            return;
+            return false;
         }
         if let Some(me) = self.room.players.get_mut(&self.username) {
             let moved = !me.cell.eq_ignore_ascii_case(cell);
@@ -292,6 +306,9 @@ impl World {
             if moved {
                 self.target = None;
             }
+            true
+        } else {
+            false
         }
     }
 
@@ -311,17 +328,31 @@ impl World {
                 }
                 out.push(WorldEvent::PlayerLeft(uid));
             }
-            "gtc" => {
-                let (cell, pad) = xt.cell_and_pad().ok_or("argument")?;
-                self.jump_local(cell, pad);
+            "gtc" | "resTimed" => {
+                let dest = xt.cell_and_pad();
+                let (cell, pad) = match dest {
+                    Some(dest) => dest,
+                    None if xt.cmd == "resTimed" => Room::DEFAULT_SPAWN,
+                    None => return Err("argument"),
+                };
+                if self.jump_local(cell, pad)
+                    && let Some(room) = self.room.id
+                {
+                    out.push(WorldEvent::Moved(match dest {
+                        Some(_) => CellMove::GoTo {
+                            room,
+                            cell: cell.into(),
+                            pad: pad.into(),
+                        },
+                        None => CellMove::Respawn(room),
+                    }));
+                }
             }
             "dungeonMTC" if arg(0)? == "true" => {
                 let (cell, pad) = arg(1)?.split_once(',').ok_or("dungeonMTC")?;
-                self.jump_local(cell, pad);
-            }
-            "resTimed" => {
-                let (cell, pad) = xt.cell_and_pad().unwrap_or(Room::DEFAULT_SPAWN);
-                self.jump_local(cell, pad);
+                if self.jump_local(cell, pad) {
+                    out.push(WorldEvent::Moved(CellMove::Dungeon));
+                }
             }
             "mtcid" => self.move_through_door(id(0)?, out),
             "mtls" => {

@@ -384,6 +384,8 @@ async fn server_moves_depart_once_before_the_response_and_use_the_area_spawn() {
     backend
         .set_spawn_point(Some("r2".into()), Some("Left".into()))
         .unwrap();
+    game.inject(r#""cmd":"moveToArea","areaId":99,"pvpTeam":"bad""#)
+        .await;
     let events = game.bridge.subscribe_unbounded(|_| true);
     let mut expect_move = async |packet: &str, cell: &str, pad: &str| {
         peer.send(packet).await;
@@ -1010,6 +1012,38 @@ async fn auto_attack_follows_haste_and_sleeps_only_while_engaged() {
     backend.cancel_target().unwrap();
     game.quiet(10_000).await;
     assert!(!backend.has_target().unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_server_moves_keep_auto_attacking_until_a_door_opens() {
+    use crate::bridge::CombatBackend;
+    use mira_protocol::testing::{MAP, map_swf};
+
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    game.inject(&format!(r#"{ARENA},"strMapFileName":"Town/Hall.swf""#))
+        .await;
+    let backend = game.backend();
+    assert!(backend.attack_monster(wolf()).unwrap());
+    peer.expect("%xt%zm%gar%1%0%aa>m:3%wvz%").await;
+    let events = game
+        .bridge
+        .subscribe(|e| matches!(e, Event::ExtensionResponse { .. }));
+    for packet in [
+        "%xt%dungeonMTC%-1%false%End,Right%",
+        "%xt%mtcid%-1%bad%",
+        "%xt%mtcid%-1%8%",
+    ] {
+        peer.send(packet).await;
+        game.serve(events.next()).await.unwrap();
+    }
+    game.advance(1500).await;
+    game.serve(peer.expect("%xt%zm%gar%1%1%aa>m:3%wvz%")).await;
+    game.server.http.reply(MAP, 200, map_swf()).await;
+    game.until(|| game.session.readiness() == Readiness::Ready)
+        .await;
+    assert!(!backend.has_target().unwrap());
+    game.quiet(10_000).await;
 }
 
 #[tokio::test(start_paused = true)]

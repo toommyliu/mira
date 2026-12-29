@@ -4,8 +4,9 @@ use std::{
 };
 
 use mira_protocol::{
-    AreaId, Message, WorldEvent, parse,
+    Message, WorldEvent, parse,
     session::{DisconnectReason, Phase, SessionEvent, SessionEvents, SessionHandle},
+    world::CellMove,
 };
 
 use super::{ProtocolBackend, Result, Session, auth::Login, client::ClientState};
@@ -13,12 +14,6 @@ use crate::{
     bridge::{Event, Format, PacketsBackend, Response},
     domain::{Readiness, world},
 };
-
-#[derive(serde::Deserialize)]
-struct MoveToArea {
-    #[serde(rename = "areaId")]
-    id: AreaId,
-}
 
 pub(super) struct Connection {
     pub client: ClientState,
@@ -115,15 +110,15 @@ impl Session {
                         break;
                     }
                 }
-                SessionEvent::Inbound(text) => {
+                SessionEvent::Inbound(text, movement) => {
                     if self.server_lines.get() {
                         self.deliver(Event::SmartFoxDebug {
                             line: format!("[ RECEIVED ]: {text}"),
                         });
                     }
-                    self.response(&link, &text);
+                    self.response(&link, &text, movement);
                 }
-                SessionEvent::Injected(text) => self.response(&link, &text),
+                SessionEvent::Injected(text, movement) => self.response(&link, &text, movement),
                 SessionEvent::Outbound(text) => {
                     if !link.suppress(&text) {
                         self.deliver(sent(&text));
@@ -131,6 +126,7 @@ impl Session {
                 }
                 SessionEvent::World(event) => match event {
                     WorldEvent::AreaChanged => link.area_changed(),
+                    WorldEvent::Moved(movement) => self.server_move(&link, movement),
                     WorldEvent::BoostChanged(boost) => self.boost_changed(&link, boost),
                     WorldEvent::MonsterRespawned(id) => self.respawn_monster(&link, id),
                     _ => {}
@@ -157,33 +153,30 @@ impl Session {
         });
     }
 
-    fn response(self: &Rc<Self>, link: &Rc<Connection>, text: &str) {
+    fn server_move(self: &Rc<Self>, link: &Connection, movement: CellMove) {
+        let backend = ProtocolBackend {
+            session: self,
+            callback: "player.jump",
+        };
+        if let Err(error) = backend.server_move(link, &movement) {
+            tracing::debug!(%error, "server move failed");
+        }
+    }
+
+    fn response(self: &Rc<Self>, link: &Rc<Connection>, text: &str, movement: Option<CellMove>) {
+        if let Some(movement) = movement {
+            self.server_move(link, movement);
+        }
         if text.starts_with('<') {
             return;
         }
         let (format, command, text) = match parse(text) {
-            Ok(Message::Json { cmd, data }) => {
-                if cmd == "moveToArea"
-                    && let Ok(area) = serde_json::from_str::<MoveToArea>(data.get())
-                {
-                    link.client.room.set(Some(area.id));
-                }
-                (
-                    Format::Json,
-                    cmd.into_owned(),
-                    format!(r#"{{"type":"json","dataObj":{}}}"#, data.get()),
-                )
-            }
+            Ok(Message::Json { cmd, data }) => (
+                Format::Json,
+                cmd.into_owned(),
+                format!(r#"{{"type":"json","dataObj":{}}}"#, data.get()),
+            ),
             Ok(Message::Xt(xt)) => {
-                if matches!(xt.cmd, "gtc" | "resTimed") {
-                    let backend = ProtocolBackend {
-                        session: self,
-                        callback: "player.jump",
-                    };
-                    if let Err(error) = backend.server_move(link, &xt) {
-                        tracing::debug!(%error, "server move failed");
-                    }
-                }
                 let room = xt.room.to_string();
                 let fields: Vec<_> = [xt.cmd, &room].into_iter().chain(xt.args()).collect();
                 (
