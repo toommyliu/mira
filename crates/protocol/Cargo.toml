@@ -1,0 +1,19 @@
+[package]
+name = "mira-protocol"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+base64.workspace = true
+flate2.workspace = true
+lzma-rs = "0.3"
+quick-xml = "0.37"
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+swf.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+> %xt%zm%bankFromInv%42%45739%7006%
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"bankFromInv","ItemID":45739,"bSuccess":1}}}
+> %xt%zm%loadBank%42%All%
+> %xt%zm%bankToInv%42%45739%7006%
+< {"t":"xt","b":{"r":-1,"o":{"cmd":"bankToInv","ItemID":"45739"}}}
