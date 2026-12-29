@@ -7,7 +7,7 @@ public sealed class Handlers : IScriptHandlers
     private const int Tick = 20;
     private readonly object gate = new();
     private readonly List<(Handler Handler, long Due)> handlers = [];
-    private TaskCompletionSource? firstHandler;
+    private TaskCompletionSource? registration;
 
     public IEnumerable<IHandler> CurrentHandlers
     {
@@ -20,8 +20,8 @@ public sealed class Handlers : IScriptHandlers
         lock (gate)
         {
             handlers.Add((handler, Environment.TickCount64 + ticks * Tick));
-            firstHandler?.TrySetResult();
-            firstHandler = null;
+            registration?.TrySetResult();
+            registration = null;
         }
         return handler;
     }
@@ -51,18 +51,30 @@ public sealed class Handlers : IScriptHandlers
         while (!stopping.IsCancellationRequested)
         {
             Task? registered;
+            int delay = Timeout.Infinite;
             lock (gate)
             {
-                registered = handlers.Count == 0
-                    ? (firstHandler ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task
-                    : null;
+                if (handlers.Count > 0)
+                {
+                    long next = long.MaxValue;
+                    foreach (var entry in handlers)
+                        next = Math.Min(next, entry.Due);
+                    delay = (int)Math.Clamp(next - Environment.TickCount64, Tick, int.MaxValue);
+                }
+                registered = delay == Tick
+                    ? null
+                    : (registration ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             }
             if (registered is not null)
             {
-                try { registered.Wait(stopping); }
+                try
+                {
+                    if (registered.Wait(delay, stopping))
+                        continue;
+                }
                 catch (OperationCanceledException) when (stopping.IsCancellationRequested) { return; }
             }
-            if (stopping.WaitHandle.WaitOne(Tick))
+            else if (stopping.WaitHandle.WaitOne(Tick))
                 return;
 
             List<Handler>? due = null;
