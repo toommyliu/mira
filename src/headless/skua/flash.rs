@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use mira_protocol::{ItemId, QuestId, ShopItemId, World, world::InvCat};
+use mira_protocol::{ItemId, QuestId, ShopItemId, World};
 use serde::Serialize;
 use serde_json::Value as Json;
 
@@ -546,7 +546,10 @@ impl FlashBackend for ProtocolBackend<'_> {
             ("loaderInfo.applicationDomain.getDefinition", [Value::String(name)])
                 if name == "InvCat" =>
             {
-                return self.json(BTreeMap::from([("MISC_TYPES", InvCat::MISC_TYPES)]));
+                return self.json(BTreeMap::from([(
+                    "MISC_TYPES",
+                    mira_protocol::world::InvCat::MISC_TYPES,
+                )]));
             }
             ("world.getQuestValue", [slot]) => {
                 let slot = number(slot)?;
