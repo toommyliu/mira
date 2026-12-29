@@ -201,7 +201,7 @@ pub(crate) async fn retry_after_combat(
     loop {
         let warnings = Packets::<WarningLine>::subscribe(subscribe);
         let refused = warnings.answer(AFTER_COMBAT_LIMIT, |warning| {
-            (warning.message == "You cannot do that too soon after combat.").then_some(())
+            (warning.message == mira_protocol::world::AFTER_COMBAT_WARNING).then_some(())
         });
         tokio::select! {
             result = attempt() => return result,

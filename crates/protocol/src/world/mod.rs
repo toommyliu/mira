@@ -69,7 +69,12 @@ pub enum WorldEvent {
     Purchased(ItemId),
 }
 
+pub const AFTER_COMBAT_WARNING: &str = "You cannot do that too soon after combat.";
+
 pub(crate) fn is_slowdown(text: &str) -> bool {
+    if text == AFTER_COMBAT_WARNING {
+        return false;
+    }
     ["please slow down", "too soon"].iter().any(|phrase| {
         text.as_bytes()
             .windows(phrase.len())

@@ -802,6 +802,12 @@ async fn purchases_can_retry_after_expiry_area_change_or_slowdown() {
     peer.expect("%xt%zm%moveToCell%43%Enter%Spawn%").await;
     buy().await.unwrap();
     peer.expect("%xt%zm%buyItem%43%12%8%37%1%").await;
+    game.receive(
+        &mut peer,
+        "%xt%warning%-1%You cannot do that too soon after combat.%",
+    )
+    .await;
+    assert_eq!(buy().await, Err(ActionError::Pending));
     game.receive(&mut peer, "%xt%warning%-1%Please slow down!%")
         .await;
     tokio::time::pause();
