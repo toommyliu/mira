@@ -974,12 +974,16 @@ impl<R> Jobs<R> {
         self.edit(|queue| queue.take(pending_jobs), tab)
     }
 
-    pub(crate) fn take_waiting(&mut self) -> Queue {
-        Queue {
-            waiting: mem::take(&mut self.queue.waiting),
-            playing: mem::take(&mut self.queue.playing),
-            ..Queue::default()
-        }
+    pub(crate) fn take_waiting(&mut self) -> Self {
+        let mut held = Self::default();
+        held.queue.waiting = mem::take(&mut self.queue.waiting);
+        held.queue.playing = mem::take(&mut self.queue.playing);
+        held.publish();
+        held
+    }
+
+    pub(super) fn capture_waiting(&self) -> CapturedWork {
+        self.queue.capture()
     }
 
     pub(crate) fn enqueue(&mut self, request: JobRequest, tab: &Tab) -> Vec<Effect> {

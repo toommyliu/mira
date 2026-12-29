@@ -13,12 +13,12 @@ use super::{
 };
 use crate::{
     script_inputs::Supplied,
-    scripting::{Launch, Outcome, ToDialogs},
+    scripting::{Launch, Outcome, Run, ToDialogs},
     tabs::{
         Runtime,
         dialogs::{DialogQueue, DialogQueueChanged},
         inspector,
-        jobs::{JobEvent, Queue, ScriptPhase, ScriptTimestamp, Tab},
+        jobs::{JobEvent, Jobs, ScriptPhase, ScriptTimestamp, Tab},
         script::{Finished, Purpose, Script, ScriptHost},
         script_log::ScriptLog,
     },
@@ -93,12 +93,14 @@ pub(super) fn failure(outcome: &Outcome) -> Option<SharedString> {
 }
 
 impl ScriptHost for PlayerView {
-    fn held_jobs(&self) -> Option<&Queue> {
-        self.switch.as_ref().map(|switch| &switch.held)
+    fn held_jobs(&self) -> Option<&Jobs<Run>> {
+        self.switch.as_ref().map(|switch| switch.held.as_ref())
     }
 
-    fn held_jobs_mut(&mut self) -> Option<&mut Queue> {
-        self.switch.as_mut().map(|switch| &mut switch.held)
+    fn queue_jobs_mut(&mut self) -> &mut Jobs<Run> {
+        self.switch
+            .as_mut()
+            .map_or(&mut self.script.jobs, |switch| &mut switch.held)
     }
 
     fn ensure_player(&mut self, cx: &mut Context<Self>) -> bool {

@@ -263,7 +263,7 @@ impl TabPlayer for PlayerView {
                 level: identity.level,
                 class: identity.class.clone().map(Into::into),
             });
-        let script = self.script.status().clone();
+        let script = self.queue_jobs().status().clone();
         let name = script
             .shown
             .as_ref()
@@ -293,15 +293,15 @@ impl TabPlayer for PlayerView {
     }
 
     fn can_run(&self) -> bool {
-        self.online() && self.script.status().can_run
+        !self.switching() && self.online() && self.script.status().can_run
     }
 
     fn can_stop(&self) -> bool {
-        self.script.status().can_stop && self.player_running()
+        self.queue_jobs().status().can_stop && (self.switching() || self.player_running())
     }
 
     fn can_replace(&self) -> bool {
-        self.online() && !self.script.status().can_run
+        !self.switching() && self.online() && !self.script.status().can_run
     }
 
     fn account_id(&self) -> Option<AccountId> {

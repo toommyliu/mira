@@ -8,16 +8,17 @@ use crate::{
     accounts::Draft,
     automation::packets::{self, Captured},
     bridge::{BridgeError, packets::Sender},
-    fleet::commands,
+    fleet::{commands, view::FleetView},
     headless,
     ruffle::{self, Msg, view::ViewEvent},
     session::{Command, Shutdown},
     tabs::{
         Runtime,
-        access::TabCommand,
+        access::{Rejected, TabCommand},
         jobs::{BatchMode, ResolvedStep},
         presence::Login,
-        resume::ResumeFile,
+        queue::QueuedJobId,
+        resume::{RestoredRow, RestoredWork, ResumeFile},
         setup::DispatchOutcome,
     },
     test_support::until,
@@ -404,6 +405,89 @@ fn switching_keeps_waiting_jobs_in_order_and_preserves_playback(cx: &mut TestApp
             assert_eq!(view.script.status().playing, playing);
         });
     }
+}
+
+#[gpui::test]
+async fn fleet_can_edit_the_waiting_queue_while_the_player_reopens(cx: &mut TestAppContext) {
+    let (dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headed, cx);
+    let first = dir.path().join("first.ts");
+    std::fs::write(&first, "export default function* () {}").unwrap();
+    let restored = QueuedJobId::next();
+    let number = view.update(cx, |view, cx| {
+        view.restore_jobs(
+            AccountId::of("main"),
+            RestoredWork {
+                current: None,
+                playing: true,
+                waiting: vec![RestoredRow {
+                    id: restored,
+                    script: first.clone(),
+                    values: None,
+                }],
+            },
+            cx,
+        );
+        view.tab_id().number()
+    });
+    let fleet = cx.update(FleetView::lease);
+    let read = |cx: &TestAppContext| {
+        fleet.read_with(cx, |fleet, _| {
+            fleet
+                .snapshot()
+                .tabs
+                .iter()
+                .find(|tab| tab.id.number() == number)
+                .unwrap()
+                .clone()
+        })
+    };
+    let resume = stall(&view, cx);
+    switch(game, &view, ClientMode::Headless, cx);
+    assert!(view.read_with(cx, |view, _| view.switching() && !view.player_running()));
+    assert_eq!(read(cx).input_job, Some(restored));
+    commands::run_script(
+        commands::ScriptTarget::Tab(number),
+        commands::RunMode::AnswerInputs(restored),
+        commands::ScriptRef::Path(first),
+        commands::RunInputs::Current,
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read(cx).input_job, None);
+    let dispatch =
+        |command, cx: &mut App| TabRegistry::find(number, cx).unwrap().dispatch(command, cx);
+    cx.update(|cx| {
+        assert!(matches!(
+            dispatch(TabCommand::Login, cx),
+            Err(Rejected::Stopped)
+        ));
+        commands::pause_queue(number, cx).unwrap();
+        assert!(dispatch(TabCommand::Enqueue("second.ts".into(), kills(8)), cx).is_ok());
+    });
+    let paused = read(cx);
+    assert!(paused.queue_paused);
+    assert_eq!(paused.status.script.waiting, 2);
+    assert_eq!(paused.queue[0].id, restored);
+    let second = paused.queue[1].id;
+    cx.update(|cx| commands::move_queued(number, second, 0, cx).unwrap());
+    assert_eq!(read(cx).queue[0].id, second);
+    cx.update(|cx| TabRegistry::stop_restored(&[restored].into(), cx));
+    let remaining = read(cx);
+    assert_eq!(remaining.queue.len(), 1);
+    assert_eq!(remaining.queue[0].id, second);
+    cx.update(|cx| commands::resume_queue(number, cx).unwrap());
+    assert!(!read(cx).queue_paused);
+    cx.update(|cx| commands::remove_queued(number, second, cx).unwrap());
+    assert!(read(cx).queue.is_empty());
+    cx.update(|cx| assert!(dispatch(TabCommand::Enqueue("third.ts".into(), kills(1)), cx).is_ok()));
+    assert_eq!(read(cx).queue.len(), 1);
+    cx.update(|cx| commands::clear_queue(number, cx).unwrap());
+    assert!(read(cx).queue.is_empty());
+    resume.send(()).unwrap();
+    assert_reopened(&view, ClientMode::Headless, cx);
+    assert!(read(cx).queue.is_empty());
 }
 
 #[gpui::test]
@@ -798,10 +882,22 @@ async fn shutdown_cancels_the_pending_reopen_even_after_the_player_has_stopped(
         let before = mounts(cx);
         let resume = stall(&view, cx);
         switch(game, &view, to, cx);
+        let number = view.read_with(cx, |view, _| view.tab_id().number());
+        let handle = cx.read(|cx| TabRegistry::find(number, cx).unwrap());
         let worker = view.update(cx, |view, _| {
             assert!(view.session.closing());
             view.shutdown();
             view.worker.clone()
+        });
+        cx.update(|cx| {
+            assert!(matches!(
+                handle.dispatch(TabCommand::PauseQueue, cx),
+                Err(Rejected::Stopped)
+            ));
+            assert_eq!(
+                commands::clear_queue(number, cx),
+                Err(commands::TabRefusal::NotNow)
+            );
         });
         resume.send(()).unwrap();
         worker.await;

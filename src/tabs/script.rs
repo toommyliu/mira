@@ -122,17 +122,16 @@ impl Script {
         self.jobs.script()
     }
 
-    pub(super) fn queue_summary(&self, cx: &App) -> Arc<[QueuedJobSummary]> {
+    pub(super) fn queue_summary(&self, jobs: &Jobs<Run>, cx: &App) -> Arc<[QueuedJobSummary]> {
         let mut cache = self.queue_summary.borrow_mut();
         let names = script_catalog::ScriptCatalog::names_generation(cx);
         if let Some(summary) = cache.as_ref()
-            && summary.status.as_ptr() == Arc::as_ptr(self.status())
+            && summary.status.as_ptr() == Arc::as_ptr(jobs.status())
             && summary.names == names
         {
             return summary.rows.clone();
         }
-        let rows: Arc<[_]> = self
-            .jobs
+        let rows: Arc<[_]> = jobs
             .summaries()
             .map(|(id, script, phase, took)| QueuedJobSummary {
                 id,
@@ -143,7 +142,7 @@ impl Script {
             })
             .collect();
         *cache = Some(QueueSummary {
-            status: Arc::downgrade(self.status()),
+            status: Arc::downgrade(jobs.status()),
             names,
             rows: rows.clone(),
         });
@@ -238,8 +237,12 @@ pub(crate) trait ScriptHost:
 
     fn watched_run(&self) -> Option<Instant>;
 
-    fn held_jobs(&self) -> Option<&Queue>;
-    fn held_jobs_mut(&mut self) -> Option<&mut Queue>;
+    fn held_jobs(&self) -> Option<&Jobs<Run>>;
+    fn queue_jobs_mut(&mut self) -> &mut Jobs<Run>;
+
+    fn queue_jobs(&self) -> &Jobs<Run> {
+        self.held_jobs().unwrap_or(&self.script().jobs)
+    }
 
     fn switching(&self) -> bool {
         self.held_jobs().is_some()
@@ -706,10 +709,6 @@ pub(crate) trait ScriptHost:
     }
 
     fn apply_queue_edit(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
-        if let Some(held) = self.held_jobs_mut() {
-            edit(held);
-            return;
-        }
         self.change_jobs(cx, |jobs, tab| jobs.edit(edit, tab));
     }
 
@@ -718,11 +717,11 @@ pub(crate) trait ScriptHost:
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Jobs<Run>, &Tab) -> Vec<Effect>,
     ) {
-        if !self.ensure_player(cx) {
+        if !self.switching() && !self.ensure_player(cx) {
             return;
         }
         let tab = self.tab();
-        let effects = change(&mut self.script_mut().jobs, &tab);
+        let effects = change(self.queue_jobs_mut(), &tab);
         self.carry_out(effects, cx);
         self.changed(cx);
     }
@@ -747,18 +746,10 @@ pub(crate) trait ScriptHost:
     }
 
     fn enqueue_script(&mut self, request: JobRequest, cx: &mut Context<Self>) {
-        if let Some(held) = self.held_jobs_mut() {
-            held.enqueue_request(request);
-            return;
-        }
         self.change_jobs(cx, |jobs, tab| jobs.enqueue(request, tab));
     }
 
     fn run_batch(&mut self, mode: BatchMode, steps: &[ResolvedStep], cx: &mut Context<Self>) {
-        if let Some(held) = self.held_jobs_mut() {
-            held.batch(mode, steps);
-            return;
-        }
         self.change_jobs(cx, |jobs, tab| match mode {
             BatchMode::Replace => jobs.replace_batch(steps, tab),
             BatchMode::Enqueue => jobs.enqueue_batch(steps, tab),
@@ -783,7 +774,7 @@ pub(crate) trait ScriptHost:
 
     fn stop_restored(&mut self, ids: &HashSet<QueuedJobId>, cx: &mut Context<Self>) {
         let tab = self.tab();
-        let effects = self.script_mut().jobs.stop_restored(ids, &tab);
+        let effects = self.queue_jobs_mut().stop_restored(ids, &tab);
         self.carry_out(effects, cx);
         self.changed(cx);
     }
@@ -798,8 +789,8 @@ pub(crate) trait ScriptHost:
     }
 
     fn halt_script(&mut self, cx: &mut Context<Self>) {
-        if let Some(held) = self.held_jobs_mut() {
-            held.pause();
+        if self.switching() {
+            self.apply_queue_edit(cx, Queue::pause);
             return;
         }
         self.script_mut().forget_reads();

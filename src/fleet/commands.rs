@@ -369,7 +369,9 @@ impl RunMode {
         match self {
             Self::Run if !tab.controls.run => Err(TabRefusal::NotNow),
             Self::Replace if !tab.controls.replace => Err(TabRefusal::NotNow),
-            Self::AnswerInputs(_) if !tab.controls.run && !tab.controls.replace => {
+            Self::AnswerInputs(_)
+                if !tab.switching && !tab.controls.run && !tab.controls.replace =>
+            {
                 Err(TabRefusal::NotNow)
             }
             _ => Ok(tab),
@@ -467,8 +469,8 @@ async fn check_and_run(
         .update(|cx| {
             use futures::FutureExt as _;
             Ok::<_, TabRefusal>(match ticket.current(&checks, cx)? {
-                Some(view) => view.check_inputs(entry.clone(), cx).left_future(),
-                None => inspector::read_for_start(entry.clone(), cx)
+                Some(view) if !view.switching => view.check_inputs(entry.clone(), cx).left_future(),
+                _ => inspector::read_for_start(entry.clone(), cx)
                     .map(Some)
                     .right_future(),
             })

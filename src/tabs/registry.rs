@@ -1217,7 +1217,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                 }
                 for session in client.sessions() {
                     let view = &session.view;
-                    if view.read(cx).script().jobs.has_any(ids) {
+                    if view.read(cx).queue_jobs().has_any(ids) {
                         view.update(cx, |view, cx| view.stop_restored(ids, cx));
                     }
                 }
@@ -1244,7 +1244,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                 };
                 let view = session.view.read(cx);
                 if let Some(held) = view.held_jobs() {
-                    captured.push((account, held.capture()));
+                    captured.push((account, held.capture_waiting()));
                     continue;
                 }
                 let left = match view.summary(cx).login {

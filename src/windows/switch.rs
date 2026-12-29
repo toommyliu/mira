@@ -6,9 +6,9 @@ use crate::{
     accounts::{Account, AccountId, AccountsStore},
     automation::sign_in::ConnectionStatus,
     ruffle::view::ViewEvent,
-    scripting::Outcome,
+    scripting::{Outcome, Run},
     tabs::{
-        jobs::{Queue, RunEvent},
+        jobs::{Jobs, Queue, RunEvent},
         presence::{PresenceChanged, TabSummaryChanged},
         script::{ScriptHost as _, TabRequest},
     },
@@ -18,7 +18,7 @@ pub(super) struct Switch {
     to: ClientMode,
     account: AccountId,
     server: Option<String>,
-    pub(super) held: Queue,
+    pub(super) held: Box<Jobs<Run>>,
     stage: Stage,
 }
 
@@ -46,7 +46,7 @@ impl PlayerView {
             to,
             account,
             server,
-            held: self.script.jobs.take_waiting(),
+            held: Box::new(self.script.jobs.take_waiting()),
             stage: Stage::Retreating,
         });
         if !self.defer_close(cx) {
@@ -127,15 +127,16 @@ impl PlayerView {
         let Some(switch) = self.switch.take() else {
             return;
         };
+        self.script.jobs = *switch.held;
         self.reset_automation();
         match self.remount(switch.to, &switch.account, resources, window, cx) {
             Ok(mut account) => {
                 account.server = switch.server;
-                self.sign_in(&account, switch.held, cx);
+                self.sign_in(&account, Queue::default(), cx);
             }
             Err(error) => {
                 self.status = Err(error.to_string());
-                self.signing_in(switch.account, switch.held, cx);
+                self.signing_in(switch.account, Queue::default(), cx);
                 self.disable_script(cx);
                 self.changed(cx);
             }
