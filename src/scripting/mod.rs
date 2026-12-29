@@ -65,6 +65,8 @@ pub(crate) use skua::{
     Sources as SkuaSources, describe as describe_skua, drain_compiler, init as init_skua_runner,
     locate as locate_skua,
 };
+#[cfg(test)]
+pub(crate) use tests::lite as lite_tests;
 pub(crate) use typings::{
     begin_package_link, install_types, link_importable, link_packages, link_types,
 };

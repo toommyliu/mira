@@ -26,3 +26,7 @@ pub use driver::*;
 mod map_fixture;
 #[cfg(test)]
 mod session_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "../tests/fixtures/loopback.rs"]
+pub mod loopback;

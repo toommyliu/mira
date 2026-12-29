@@ -11,10 +11,18 @@ use crate::bridge::{
 
 #[expect(clippy::disallowed_methods, reason = "lists all pending drops")]
 pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.inventory.drops.clone()));
+    }
+
     Ok(rows(bridge::drops::get_items(loader)?, item_from))
 }
 
 pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Item>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| query.find(&w.inventory.drops).cloned()));
+    }
+
     Ok(item_from(bridge::drops::get_item(
         loader,
         query.selector(),
@@ -29,6 +37,13 @@ pub(crate) fn contains(
     let Some(needed) = wanted.needed() else {
         return Ok(true);
     };
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            w.inventory.drops.iter().any(|i| {
+                i.quantity >= needed && query.is_none_or(|q| q.picks(Some(i.item_id), &i.name))
+            })
+        }));
+    }
     bridge::drops::contains(
         loader,
         query.map_or(bridge::Value::Null, ItemQuery::selector),
@@ -37,6 +52,18 @@ pub(crate) fn contains(
 }
 
 pub(crate) fn reject(loader: &impl Loader, query: &ItemQuery) -> Result<bool, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.act(|c| {
+            let drops = &mut c.world.inventory.drops;
+            let i = drops
+                .iter()
+                .position(|i| query.picks(Some(i.item_id), &i.name))
+                .ok_or(mira_protocol::Error::Action)?;
+            drops.remove(i);
+            Ok(())
+        }));
+    }
+
     bridge::drops::reject(loader, query.selector())
 }
 
@@ -73,7 +100,17 @@ pub(crate) async fn accept(
         return Ok(false);
     }
     let replies = Packets::<GetDropPacket>::subscribe(subscribe);
-    let requested = bridge::drops::accept(loader, query.selector())?;
+    let requested = if let Some(s) = loader.session() {
+        let Some(id) = s.read(|w| query.find(&w.inventory.drops).map(|i| i.item_id)) else {
+            return Ok(false);
+        };
+        if !s.act(|c| c.room("getDrop", &[&id.to_string()])) {
+            return Ok(false);
+        }
+        id
+    } else {
+        bridge::drops::accept(loader, query.selector())?
+    };
     if requested <= 0 {
         return Ok(false);
     }

@@ -53,6 +53,10 @@ impl FactionQuery {
 }
 
 pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.me.state));
+    }
+
     Ok(match bridge::player::get_avatar_state(loader)? {
         Value::Number(state) => wire::whole(state).and_then(State::from_game),
         _ => None,
@@ -85,6 +89,10 @@ pub(crate) async fn wait_for_combat_exit(
 }
 
 pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.me.position.map(|p| (p.x, p.y))));
+    }
+
     Ok(match bridge::player::get_position(loader)? {
         Value::List(point) => match point.as_slice() {
             [Value::Number(x), Value::Number(y)] if x.is_finite() && y.is_finite() => {
@@ -97,6 +105,12 @@ pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, Bridg
 }
 
 pub(crate) fn has_boost(loader: &impl Loader, boost: Boost) -> Result<bool, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(
+            s.read(|w| w.boosts[boost as usize].is_some_and(|at| at > Instant::now().into_std()))
+        );
+    }
+
     let kind = match boost {
         Boost::Gold => "gold",
         Boost::Xp => "xp",
@@ -128,6 +142,10 @@ fn faction_from(value: Value) -> Option<Faction> {
 
 #[expect(clippy::disallowed_methods, reason = "lists all factions")]
 pub(crate) fn factions(loader: &impl Loader) -> Result<Vec<Faction>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.factions.clone()));
+    }
+
     Ok(inventory::rows(
         bridge::player::get_factions(loader)?,
         faction_from,
@@ -138,6 +156,18 @@ pub(crate) fn faction(
     loader: &impl Loader,
     query: FactionQuery,
 ) -> Result<Option<Faction>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            w.factions
+                .iter()
+                .find(|f| match &query {
+                    FactionQuery::Name(name) => name.matches(&f.name),
+                    FactionQuery::FactionId { faction_id } => *faction_id == f.faction_id,
+                })
+                .cloned()
+        }));
+    }
+
     Ok(faction_from(bridge::player::get_faction(
         loader,
         query.selector(),
@@ -153,6 +183,17 @@ pub(crate) struct Identity {
 }
 
 pub(crate) fn identity(loader: &impl Loader) -> Result<Option<Identity>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            Some(Identity {
+                name: w.me.username.clone(),
+                guild: None,
+                level: (w.me.level > 0.).then_some(w.me.level as u32),
+                class: (!w.class_name.is_empty()).then(|| w.class_name.clone()),
+            })
+        }));
+    }
+
     Ok(identity_of(&bridge::player::get_data(loader)?))
 }
 
@@ -188,6 +229,10 @@ pub(super) fn identity_of(data: &Value) -> Option<Identity> {
 }
 
 pub(crate) fn outfit_names(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
+    if loader.session().is_some() {
+        return Ok(Vec::new());
+    }
+
     #[expect(clippy::disallowed_methods, reason = "collects every outfit name")]
     Ok(inventory::texts(bridge::outfits::get_names(loader)?))
 }
@@ -264,7 +309,13 @@ pub(super) async fn transfer(
     let warnings = Packets::<WarningLine>::subscribe(subscribe);
     let before = loader.moves().departed();
     #[expect(clippy::disallowed_methods, reason = "waits for the landing itself")]
-    bridge::player::join_map(loader, map, Some(cell), Some(pad))?;
+    if let Some(s) = loader.session() {
+        if !s.act(|c| c.join(map, cell, pad)) {
+            return Ok(false);
+        }
+    } else {
+        bridge::player::join_map(loader, map, Some(cell), Some(pad))?;
+    }
     let sent = loader.moves().departed_since(before);
     let moved = tokio::select! {
         moved = timeout_at(deadline, moves.next()) => matches!(moved, Ok(Ok(_) | Err(Interruption::Lagged))),
@@ -274,6 +325,15 @@ pub(super) async fn transfer(
     };
     if !moved {
         return Ok(false);
+    }
+    if let Some(s) = loader.session() {
+        if !s.read(|w| same_name(w.room.map_name(), name)) {
+            return Ok(false);
+        }
+        if s.read(|w| same_name(&w.me.cell, cell)) {
+            return Ok(true);
+        }
+        return jump(loader, cell, Some(pad), true).await;
     }
     let mut known = None;
     let landed = arrive(loader, deadline - Instant::now(), |readiness| {
@@ -376,7 +436,23 @@ pub(crate) async fn go_to(
     let notices = Packets::<ServerLine>::subscribe(subscribe);
     let before = loader.moves().departed();
     #[expect(clippy::disallowed_methods, reason = "waits for the landing itself")]
-    let local = bridge::player::go_to_player(loader, username)?;
+    let local = if let Some(s) = loader.session() {
+        if let Some(target) =
+            s.read(|w| w.player(username).map(|p| (p.cell.clone(), p.pad.clone())))
+        {
+            if !s.act(|c| c.jump(&target.0, &target.1)) {
+                return Ok(Arrival::Missed);
+            }
+            Some(target.0)
+        } else {
+            if !s.act(|c| c.command(&["goto", username])) {
+                return Ok(Arrival::Missed);
+            }
+            None
+        }
+    } else {
+        bridge::player::go_to_player(loader, username)?
+    };
     let sent = loader.moves().departed_since(before);
     if let Some(cell) = local {
         let arrived = wait_for_cell(loader, &cell, None).await?;
@@ -460,6 +536,10 @@ pub(crate) async fn land_moves<L: Loader + Clone + 'static>(
     loader: L,
     subscribe: impl FnOnce(Box<dyn Fn(&Event) -> bool>) -> Subscription,
 ) {
+    if loader.session().is_some() {
+        return;
+    }
+
     let _landed = LandsOnDrop(loader.moves());
     let gate = loader.clone();
     let events = subscribe(Box::new(move |event| departs(gate.moves(), event)));
@@ -625,6 +705,18 @@ pub(crate) async fn jump(
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
+    if let Some(s) = loader.session() {
+        if s.read(|w| {
+            w.room.map.as_ref().is_some_and(|map| {
+                !map.cells
+                    .iter()
+                    .any(|entry| entry.name == cell || auto_correct && same_name(&entry.name, cell))
+            })
+        }) {
+            return Ok(false);
+        }
+        return move_and_correct(loader, cell, pad, auto_correct, false).await;
+    }
     let cells = world::cells(loader)?;
     let Some(cell) = known_cell(&cells, cell, auto_correct) else {
         return Ok(false);
@@ -644,7 +736,7 @@ pub(crate) async fn jump_to_cell(
     if cell.trim().is_empty() || !wait_until_ready(loader).await? {
         return Ok(false);
     }
-    let cells = if auto_correct {
+    let cells = if auto_correct && loader.session().is_none() {
         world::cells(loader)?
     } else {
         Vec::new()
@@ -662,6 +754,30 @@ async fn move_and_correct(
 ) -> Result<bool, BridgeError> {
     let pad = pad.unwrap_or(DEFAULT_PAD);
     let _moving = loader.moves().begin();
+    if let Some(s) = loader.session() {
+        return Ok(s.act(|c| {
+            let map = c.world.room.map.clone();
+            let known = map.as_ref().and_then(|m| {
+                m.cells
+                    .iter()
+                    .find(|v| v.name == cell || auto_correct && same_name(&v.name, cell))
+            });
+            let cell = known.map_or(cell, |v| &v.name);
+            let pad = known
+                .and_then(|v| {
+                    v.pads
+                        .iter()
+                        .find(|p| auto_correct && same_name(&p.name, pad))
+                })
+                .map_or(pad, |p| &p.name);
+            if client_only {
+                c.world.place(cell, pad);
+                Ok(())
+            } else {
+                c.jump(cell, pad)
+            }
+        }));
+    }
     if !move_to(loader, cell, pad, client_only).await? {
         return Ok(false);
     }
@@ -778,6 +894,11 @@ pub(crate) async fn rest(
         return Ok(false);
     }
     let recovery = || -> Result<Option<bool>, BridgeError> {
+        if let Some(s) = loader.session() {
+            return Ok(
+                s.read(|w| (w.me.hp >= w.me.max_hp && w.me.mp >= w.me.max_mp).then_some(true))
+            );
+        }
         Ok(match bridge::player::is_fully_rested(loader)? {
             Value::Bool(false) => None,
             Value::Bool(true) => Some(true),
@@ -819,6 +940,10 @@ pub(crate) async fn equip_outfit(
     name: &str,
     keep_colors: Option<bool>,
 ) -> Result<bool, BridgeError> {
+    if loader.session().is_some() {
+        return Ok(false);
+    }
+
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -878,6 +1003,10 @@ pub(crate) async fn wear_outfit(
     name: &str,
     keep_colors: Option<bool>,
 ) -> Result<bool, BridgeError> {
+    if loader.session().is_some() {
+        return Ok(false);
+    }
+
     if !wait_until_ready(loader).await? || !wait_for_action(loader, GameAction::WearLoadout).await?
     {
         return Ok(false);

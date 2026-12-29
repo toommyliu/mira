@@ -77,6 +77,15 @@ pub(crate) enum CombatTarget {
 }
 
 pub(crate) fn target(loader: &impl Loader) -> Result<Option<CombatTarget>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            w.room
+                .monster(w.room.target?)
+                .cloned()
+                .map(CombatTarget::Monster)
+        }));
+    }
+
     let target = bridge::combat::get_target(loader)?;
     let Value::Object(fields) = &target else {
         return Ok(None);
@@ -167,10 +176,30 @@ pub(crate) fn fight_any(
 }
 
 pub(crate) fn targeting(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.room.target == Some(id)));
+    }
+
     Ok(matches!(target(loader)?, Some(CombatTarget::Monster(monster)) if monster.mon_map_id == id))
 }
 
 fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<bool, BridgeError> {
+    if let Some(s) = loader.session() {
+        let id = s.read(|w| {
+            w.room
+                .monsters
+                .iter()
+                .find(|m| {
+                    m.available && m.cell == w.me.cell && !counter_attacks.countering(m.mon_map_id)
+                })
+                .map(|m| m.mon_map_id)
+        });
+        return match id {
+            Some(id) => attack_id(loader, id),
+            None => Ok(false),
+        };
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "only active counters require more than the first available monster"
@@ -196,6 +225,10 @@ pub(super) fn monster_selector(id: MonMapId) -> Value {
 }
 
 pub(super) fn attack_id(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.act(|c| c.attack(id, Instant::now().into_std())));
+    }
+
     bridge::combat::attack_monster(loader, monster_selector(id))
 }
 
@@ -499,11 +532,11 @@ pub(crate) async fn use_skill(
     if guard.paused() || !has_avatar(loader)? || counter_attacks.holds_skills(loader)? {
         return Ok(false);
     }
-    let selector = match target {
+    let target = match target {
         None if targets_countering(loader, counter_attacks)? => return Ok(false),
         None => None,
         Some(query) => match world::available_mon_map_id(loader, query)? {
-            Some(id) if !counter_attacks.countering(id) => Some(monster_selector(id)),
+            Some(id) if !counter_attacks.countering(id) => Some(id),
             _ => return Ok(false),
         },
     };
@@ -516,7 +549,25 @@ pub(crate) async fn use_skill(
         None
     };
     turn_ins.clear();
-    if !bridge::combat::use_skill(loader, &skill.index().to_string(), selector, Some(force))? {
+    if !loader.perform(
+        |c| {
+            c.cast(
+                skill.index() as usize,
+                target,
+                force,
+                Instant::now().into_std(),
+            )
+            .map(drop)
+        },
+        || {
+            bridge::combat::use_skill(
+                loader,
+                &skill.index().to_string(),
+                target.map(monster_selector),
+                Some(force),
+            )
+        },
+    )? {
         return Ok(false);
     }
     let Some(item_id) = consumed else {
@@ -531,6 +582,10 @@ pub(crate) async fn use_skill(
 }
 
 fn slotted_item(loader: &impl Loader) -> Result<Option<i32>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.consumable));
+    }
+
     Ok(
         inventory::row(bridge::combat::get_consumable_skill_item(loader)?)
             .and_then(|row| row.positive("itemId")),
@@ -538,6 +593,10 @@ fn slotted_item(loader: &impl Loader) -> Result<Option<i32>, BridgeError> {
 }
 
 async fn ready(loader: &impl Loader, skill: Skill) -> Result<bool, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.cooldown(skill.index() as usize).await);
+    }
+
     loop {
         if !has_avatar(loader)? {
             return Ok(false);

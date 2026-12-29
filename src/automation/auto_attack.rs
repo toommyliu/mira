@@ -48,7 +48,14 @@ pub(crate) async fn run(
                     break;
                 }
                 () = fighter.listen(&loader, &subscribe) => {}
-                () = sleep_until(next) => {
+                () = async {
+                    if let Some(s)=loader.session(){
+                        while !s.read(|w|w.ready && w.me.hp>0. && w.room.monsters.iter().any(|m|m.available && m.cell==w.me.cell)){
+                            s.changed().await;
+                        }
+                    }
+                    sleep_until(next).await;
+                } => {
                     if let Err(error) = combat::fight_any(&loader, &counter_attacks, &mut fighter) {
                         tracing::debug!(%error, "auto attack skipped a tick");
                     }

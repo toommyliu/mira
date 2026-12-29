@@ -80,6 +80,12 @@ pub(crate) fn ready(loader: &impl Loader) -> Result<bool, BridgeError> {
 }
 
 pub(crate) async fn wait_until_ready(loader: &impl Loader) -> Result<bool, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(tokio::time::timeout(READY_TIMEOUT, s.ready())
+            .await
+            .unwrap_or(false));
+    }
+
     let mut first = Some(Readiness::read(loader)?);
     if first == Some(Readiness::Offline) {
         return Ok(false);
@@ -99,6 +105,10 @@ pub(crate) async fn wait_for_action(
     loader: &impl Loader,
     action: GameAction,
 ) -> Result<bool, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.connected());
+    }
+
     Ok(poll(POLL, ACTION_TIMEOUT, || {
         Ok(bridge::world::is_action_available(loader, action)?.then_some(()))
     })
@@ -190,6 +200,20 @@ pub(crate) async fn arrive(
     within: Duration,
     mut arrived: impl FnMut(Readiness) -> Result<Option<bool>, BridgeError>,
 ) -> Result<bool, BridgeError> {
+    if let Some(s) = loader.session() {
+        return tokio::time::timeout(within, async {
+            while s.connected() {
+                if let Some(result) = arrived(Readiness::read(loader)?)? {
+                    return Ok(result);
+                }
+                s.changed().await;
+            }
+            Ok(false)
+        })
+        .await
+        .unwrap_or(Ok(false));
+    }
+
     let ended = poll(POLL, within, || match Readiness::read(loader)? {
         Readiness::Offline => Ok(Some(false)),
         readiness => arrived(readiness),

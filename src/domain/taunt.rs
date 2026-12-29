@@ -53,6 +53,23 @@ pub(crate) fn readiness(loader: &impl Loader) -> Result<Readiness, BridgeError> 
     if loader.moves().moving() || !bridge::player::is_alive(loader)? {
         return Ok(Readiness::Unable);
     }
+    if let Some(s) = loader.session() {
+        let Some(client) = s.client() else {
+            return Ok(Readiness::Unable);
+        };
+        let c = client.borrow();
+        if c.world.consumable != Some(SCROLL_OF_ENRAGE) {
+            return Ok(Readiness::Unable);
+        }
+        let left = c.remaining(SCROLL_SLOT as usize, tokio::time::Instant::now().into_std());
+        return Ok(if !left.is_zero() {
+            Readiness::Cooling(left)
+        } else if c.castable(SCROLL_SLOT as usize) {
+            Readiness::Ready
+        } else {
+            Readiness::Unable
+        });
+    }
     let Some(slot) = inventory::row(bridge::combat::get_consumable_skill_item(loader)?) else {
         return Ok(Readiness::Unable);
     };
@@ -79,20 +96,37 @@ pub(crate) async fn cast(
     };
     let me = bridge::player::get_user_id(loader)?;
     let before = combat::target(loader)?;
-    let dispatched = bridge::combat::cast_consumable_on_monster(
-        loader,
-        combat::monster_selector(mon_map_id),
-        SCROLL_OF_ENRAGE,
-    )?;
-    let landed =
-        if let Some(action) = inventory::row(dispatched).and_then(|row| row.integer("actionId")) {
-            actions
-                .answer(ACKNOWLEDGED_WITHIN, |packet| packet.landed(action, me))
-                .await
-                .unwrap_or(false)
-        } else {
-            false
-        };
+    let action = if let Some(s) = loader.session() {
+        s.client().and_then(|client| {
+            let mut c = client.borrow_mut();
+            if c.world.consumable != Some(SCROLL_OF_ENRAGE) {
+                return None;
+            }
+            c.cast(
+                SCROLL_SLOT as usize,
+                Some(mon_map_id),
+                false,
+                tokio::time::Instant::now().into_std(),
+            )
+            .ok()
+            .map(i64::from)
+        })
+    } else {
+        let dispatched = bridge::combat::cast_consumable_on_monster(
+            loader,
+            combat::monster_selector(mon_map_id),
+            SCROLL_OF_ENRAGE,
+        )?;
+        inventory::row(dispatched).and_then(|row| row.integer("actionId"))
+    };
+    let landed = if let Some(action) = action {
+        actions
+            .answer(ACKNOWLEDGED_WITHIN, |packet| packet.landed(action, me))
+            .await
+            .unwrap_or(false)
+    } else {
+        false
+    };
     if let Some(CombatTarget::Monster(previous)) = before
         && previous.mon_map_id != mon_map_id
         && !calm.broken()

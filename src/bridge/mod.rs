@@ -9,6 +9,7 @@ mod generated;
 mod loader_tests;
 mod moves;
 pub(crate) mod packets;
+mod scalar;
 
 use std::{
     cell::{Cell, RefCell},
@@ -25,6 +26,7 @@ use ruffle_core::{
     external::{CallbackError, ExternalInterfaceProvider},
 };
 
+use crate::lite::{Notice, Session};
 pub(crate) use decode::DecodeError;
 use decode::{arg, decode};
 pub(crate) use game_action::GameAction;
@@ -32,6 +34,7 @@ pub(crate) use generated::*;
 pub(crate) use moves::Moves;
 pub(crate) use packets::{Format, Interruption, Packet, Packets, Response};
 pub(crate) use ruffle_core::external::Value;
+pub(crate) use scalar::{auth, bank, combat, house, inventory, player, quests, shops, world};
 
 pub(crate) fn from_json(json: serde_json::Value) -> Value {
     match json {
@@ -70,6 +73,8 @@ pub(crate) const MAILBOX_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub(crate) enum BridgeError {
+    #[error(transparent)]
+    Lite(#[from] mira_protocol::Error),
     #[error("the loader hasn't registered {0}")]
     Unavailable(&'static str),
     #[error("{0} ran before the loader was ready")]
@@ -92,7 +97,25 @@ pub(crate) enum BridgeError {
 pub(crate) struct Lagged;
 
 pub(crate) trait Loader {
+    fn session(&self) -> Option<&Session> {
+        None
+    }
+
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError>;
+
+    fn perform(
+        &self,
+        native: impl FnOnce(&mut mira_protocol::Client) -> Result<(), mira_protocol::Error>,
+        flash: impl FnOnce() -> Result<bool, BridgeError>,
+    ) -> Result<bool, BridgeError>
+    where
+        Self: Sized,
+    {
+        match self.session() {
+            Some(s) => Ok(s.act(native)),
+            None => flash(),
+        }
+    }
 
     fn moves(&self) -> &Moves;
 }
@@ -102,6 +125,7 @@ pub(crate) struct Bridge(Rc<Shared>);
 
 #[derive(Default)]
 struct Shared {
+    session: Option<Session>,
     player: RefCell<sync::Weak<Mutex<Player>>>,
     #[cfg(test)]
     loader: Option<Rc<dyn Loader>>,
@@ -113,6 +137,64 @@ struct Shared {
 }
 
 impl Bridge {
+    pub(crate) fn lite(api: mira_protocol::Api) -> Self {
+        Self(Rc::new_cyclic(|weak: &Weak<Shared>| {
+            let weak = weak.clone();
+            Shared {
+                loaded: Cell::new(true),
+                session: Some(Session::new(api, move |notice| {
+                    if let Some(shared) = weak.upgrade() {
+                        Bridge(shared).notice(notice);
+                    }
+                })),
+                ..Default::default()
+            }
+        }))
+    }
+
+    fn notice(&self, notice: Notice<'_>) {
+        use mira_protocol::Event as Game;
+        match notice {
+            Notice::Connection(connected) => self.dispatch(Event::Connection {
+                status: if connected {
+                    "OnConnection"
+                } else {
+                    "OnConnectionLost"
+                }
+                .into(),
+            }),
+            Notice::Packet(Game::Incoming {
+                raw,
+                packet,
+                update,
+            }) => {
+                if self.session().is_some_and(|s| s.capture.get()) {
+                    self.dispatch(Event::SmartFoxDebug {
+                        line: format!("[ RECEIVED ]: {raw}"),
+                    });
+                }
+                if let Some(packet) = Response::lite(packet, update) {
+                    self.dispatch(Event::ExtensionResponse { packet });
+                }
+            }
+            Notice::Packet(Game::Outgoing(line)) => self.dispatch(Event::SmartFoxDebug { line }),
+            _ => {}
+        }
+    }
+
+    fn dispatch(&self, event: Event) {
+        match &event {
+            Event::Loaded => self.0.loaded.set(true),
+            Event::Debug { message } => tracing::debug!(%message, "loader message"),
+            Event::Connection { .. } => self.0.identity.take().retire(),
+            Event::ExtensionResponse { packet } => {
+                packet.set_identity(self.0.identity.borrow().clone())
+            }
+            _ => {}
+        }
+        self.0.events.publish(&event);
+    }
+
     #[cfg(test)]
     pub(crate) fn with_loader(loader: Rc<dyn Loader>) -> Self {
         Self(Rc::new(Shared {
@@ -225,7 +307,13 @@ impl Events {
 }
 
 impl Loader for Bridge {
+    fn session(&self) -> Option<&Session> {
+        self.0.session.as_ref()
+    }
+
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
+        #[cfg(test)]
+        assert!(self.session().is_none(), "Lite called {callback}");
         #[cfg(test)]
         if let Some(loader) = &self.0.loader {
             return loader.call(callback, args);
@@ -268,16 +356,7 @@ impl ExternalInterfaceProvider for Bridge {
                 self.0.dialog.send_replace(mounted);
             }
             Ok(Some(event)) => {
-                match &event {
-                    Event::Loaded => self.0.loaded.set(true),
-                    Event::Debug { message } => tracing::debug!(%message, "loader message"),
-                    Event::Connection { .. } => self.0.identity.take().retire(),
-                    Event::ExtensionResponse { packet } => {
-                        packet.set_identity(self.0.identity.borrow().clone())
-                    }
-                    _ => {}
-                }
-                self.0.events.publish(&event);
+                self.dispatch(event);
             }
             Ok(None) => tracing::debug!(callback = name, "unhandled loader call"),
             Err(error) => tracing::warn!(%error, "couldn't read a loader event"),

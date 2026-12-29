@@ -696,6 +696,12 @@ impl ConnectionController {
         progress: &Cell<ConnectProgress>,
         working: &RefCell<Working>,
     ) -> Result<AttemptOutcome, auto_relogin::AttemptError> {
+        if matches!(attempt, Attempt::Reconnect(_))
+            && let Some(error) = loader.session().and_then(|s| s.failure())
+        {
+            return Err(bridge::BridgeError::from(error).into());
+        }
+
         let automatic = matches!(attempt, Attempt::Reconnect(_));
         let (credentials, server) = match attempt {
             Attempt::SignIn(credentials, server) => (credentials, server),
@@ -833,6 +839,14 @@ pub(crate) fn wants(event: &Event) -> bool {
 }
 
 async fn online(loader: &impl Loader) -> Option<Identity> {
+    if let Some(s) = loader.session() {
+        return if s.ready().await {
+            player::identity(loader).ok().flatten()
+        } else {
+            None
+        };
+    }
+
     while bridge::auth::is_logged_in(loader).unwrap_or(false) {
         if auth::player_ready(loader).await.is_ok() {
             match player::identity(loader) {

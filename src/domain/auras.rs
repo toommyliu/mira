@@ -31,6 +31,10 @@ fn aura_from(value: Value) -> Option<Aura> {
 
 #[expect(clippy::disallowed_methods, reason = "lists all auras on the player")]
 pub(crate) fn player(loader: &impl Loader) -> Result<Vec<Aura>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.me.auras.clone()));
+    }
+
     Ok(from_rows(bridge::player::get_auras(loader)?))
 }
 
@@ -39,6 +43,10 @@ pub(super) fn from_rows(value: Value) -> Vec<Aura> {
 }
 
 pub(crate) fn named(loader: &impl Loader, name: &str) -> Result<Option<Aura>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.me.auras.iter().find(|a| a.is_named(name)).cloned()));
+    }
+
     Ok(aura_from(bridge::player::get_aura(loader, name)?))
 }
 

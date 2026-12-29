@@ -134,6 +134,8 @@ impl AttemptError {
     fn retryable(&self) -> bool {
         match self {
             Self::Connect(error) => error.retryable(),
+            Self::Login(LoginError::Call(BridgeError::Lite(error)))
+            | Self::Call(BridgeError::Lite(error)) => error.retryable(),
             Self::Login(_) | Self::Call(_) => true,
         }
     }
@@ -279,6 +281,46 @@ pub(crate) mod tests {
     use crate::automation::sign_in::{self, ConnectionStatus};
     use crate::bridge::{Events, Value, tests::connection};
     use crate::domain::testing::{FakeLoader, readiness};
+
+    #[tokio::test]
+    async fn lite_refreshes_full_or_offline_rosters_but_stops_on_permanent_refusals() {
+        use mira_protocol::{Api, loopback::*};
+        let http = listen().await;
+        let bridge = bridge::Bridge::lite(Api::loopback(port(&http)));
+        let creds = credentials();
+        let list = serde_json::json!({
+            "login":{"bSuccess":1,"sToken":"offline","iUpgDays":-1},
+            "servers":[
+                {"sName":"Full","bOnline":1,"iCount":20,"iMax":20},
+                {"sName":"Down","bOnline":0},
+                {"sName":"Paid","bOnline":1,"bUpg":1}
+            ]
+        })
+        .to_string();
+        for (server, expected, retry) in [
+            ("Full", Refusal::Full, true),
+            ("Down", Refusal::Offline, true),
+            ("Paid", Refusal::MembersOnly, false),
+            ("Gone", Refusal::NotFound, false),
+        ] {
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(4), async {
+                tokio::join!(attempt_once(&bridge, &creds, Some(server)), async {
+                    if server != "Gone" {
+                        let (socket, _) = request(&http).await;
+                        respond(socket, 200, list.as_bytes()).await;
+                    }
+                })
+            })
+            .await
+            .unwrap();
+            let error = result.unwrap_err();
+            assert_eq!(error.retryable(), retry);
+            assert!(
+                matches!(error, AttemptError::Connect(ConnectError::Refused {refusal, ..}) if refusal == expected)
+            );
+            assert_eq!(auth::server_selection_shown(&bridge).unwrap(), !retry);
+        }
+    }
 
     #[derive(Default)]
     pub(crate) struct Game {

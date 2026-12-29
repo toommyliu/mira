@@ -31,6 +31,7 @@ pub struct Client {
     out: mpsc::Sender<Command>,
     stop: Option<oneshot::Sender<()>>,
     clock: [Cooldown; 6],
+    check_purchase: Option<Instant>,
     global: Option<Instant>,
     next_id: u8,
     auto: bool,
@@ -47,6 +48,7 @@ impl Client {
             out,
             stop: Some(stop),
             clock: Default::default(),
+            check_purchase: None,
             global: None,
             next_id: 1,
             auto: false,
@@ -205,13 +207,14 @@ impl Client {
             .iter()
             .find(|i| i.item_id == id)
             .ok_or(Error::Action)?;
-        if self.world.slotting.is_some() {
+        let now = tokio::time::Instant::now().into_std();
+        if self.world.slotting.is_some_and(|(_, _, until)| now < until) {
             return Err(Error::Action);
         }
         let action = item.consumable_action().ok_or(Error::Action)?;
         self.room("geia", &[&item.link, &item.meta, &id.to_string()])?;
         self.world.consumable = None;
-        self.world.slotting = Some((id, action));
+        self.world.slotting = Some((id, action, now + Duration::from_secs(5)));
         Ok(())
     }
 
@@ -294,6 +297,7 @@ impl Client {
             ],
         )?;
         self.world.inventory.purchase = Some((item.clone(), units, shop.house));
+        self.check_purchase = Some(tokio::time::Instant::now().into_std() + Duration::from_secs(5));
         Ok(())
     }
 
@@ -345,6 +349,11 @@ impl Client {
     pub fn skill(&self, index: usize) -> Option<&Action> {
         let reference = *SLOTS.get(index)?;
         self.world.skills.iter().find(|s| s.reference == reference)
+    }
+
+    pub fn global_remaining(&self, now: Instant) -> Duration {
+        self.global
+            .map_or(Duration::ZERO, |t| t.saturating_duration_since(now))
     }
 
     pub fn remaining(&self, index: usize, now: Instant) -> Duration {
@@ -519,12 +528,23 @@ impl Client {
             .flatten()
             .chain(attack)
             .chain(self.respawn)
+            .chain(
+                self.check_purchase
+                    .filter(|_| self.world.inventory.purchase.is_some()),
+            )
             .chain(self.world.aura_deadline())
             .min()
     }
 
     pub(crate) fn tick(&mut self, now: Instant) -> Result<(), Error> {
         self.world.expire_auras(now);
+        if self.check_purchase.is_some_and(|t| t <= now) {
+            self.check_purchase = None;
+            // Let the server settle an unanswered purchase before reusing its slot.
+            if self.world.inventory.purchase.is_some() {
+                self.room("retrieveInventory", &[&self.world.me.user_id.to_string()])?;
+            }
+        }
         if self.respawn.is_some_and(|t| t <= now) {
             self.room("resPlayerTimed", &[&self.world.me.user_id.to_string()])?;
             self.respawn = None;

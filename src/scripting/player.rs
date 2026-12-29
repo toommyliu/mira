@@ -190,10 +190,24 @@ pub(super) async fn serve(
             domain::player::faction(loader, query)?
         ),
         Request::FactionRank { query } => {
-            reply!(i32, player::get_faction_rank(loader, query.selector())?)
+            reply!(
+                i32,
+                if loader.session().is_some() {
+                    domain::player::faction(loader, query)?.map_or(0, |f| f.rank)
+                } else {
+                    player::get_faction_rank(loader, query.selector())?
+                }
+            )
         }
         Request::FactionRep { query } => {
-            reply!(i32, player::get_faction_rep(loader, query.selector())?)
+            reply!(
+                i32,
+                if loader.session().is_some() {
+                    domain::player::faction(loader, query)?.map_or(0, |f| f.rep)
+                } else {
+                    player::get_faction_rep(loader, query.selector())?
+                }
+            )
         }
         Request::Map => reply!(Option<String>, player::get_map(loader)?),
         Request::Cell => reply!(Option<String>, player::get_cell(loader)?),

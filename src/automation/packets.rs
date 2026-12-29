@@ -114,7 +114,9 @@ pub(crate) async fn capture(
     outbox: PacketOutbox,
 ) {
     let send_server_lines = |on| {
-        if let Err(error) = bridge::flash::set_server_packet_lines(&loader, on) {
+        if let Some(s) = loader.session() {
+            s.capture.set(on);
+        } else if let Err(error) = bridge::flash::set_server_packet_lines(&loader, on) {
             tracing::debug!(%error, on, "couldn't switch the loader's server packet lines");
         }
     };

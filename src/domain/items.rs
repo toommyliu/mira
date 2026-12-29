@@ -29,6 +29,18 @@ struct Stacks {
 }
 
 fn locate(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Stacks>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            let inv = &w.inventory;
+            Some(Stacks {
+                temp: query.temp(&inv.temp).map_or(0, |i| i.quantity),
+                inventory: query.quantity(&inv.items),
+                house: query.quantity(&inv.house),
+                bank: inv.bank_loaded.then(|| query.quantity(&inv.bank)),
+            })
+        }));
+    }
+
     Ok(
         row(bridge::items::locate(loader, query.selector())?).map(|row| {
             let count = |key: &str| row.integer(key).unwrap_or(0);
@@ -83,6 +95,23 @@ pub(crate) struct Held {
 }
 
 pub(crate) fn held(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Held>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            let inv = &w.inventory;
+            let (item_id, quantity, max) = if let Some(i) = query.temp(&inv.temp) {
+                (i.item_id, i.quantity, i.max_stack)
+            } else {
+                let i = query.find(&inv.items).or_else(|| query.find(&inv.house))?;
+                (i.item_id, i.quantity, i.max_stack)
+            };
+            Some(Held {
+                item_id: Some(item_id),
+                quantity,
+                max_stack: (max > 0).then_some(max),
+            })
+        }));
+    }
+
     Ok(
         row(bridge::items::held(loader, query.selector())?).map(|row| Held {
             item_id: row.positive("itemId"),

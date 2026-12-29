@@ -24,17 +24,18 @@ pub struct Inventory {
     pub purchase: Option<(ShopItem, i32, bool)>,
 }
 
-fn pool(category: &str, meta: &str, house: bool) -> ItemPool {
-    match category {
-        "Class" => ItemPool::Class,
-        "House" | "Wall Item" | "Floor Item" | "Guild" => ItemPool::House,
-        _ if house => ItemPool::House,
-        "Item" if meta.trim().parse::<u32>().is_ok() => ItemPool::Bag,
-        "Item" | "Note" | "Quest Item" | "Resource" => ItemPool::Misc,
-        _ => ItemPool::Bag,
+impl ItemPool {
+    pub fn of(category: &str, meta: &str, house: bool) -> Self {
+        match category {
+            "Class" => ItemPool::Class,
+            "House" | "Wall Item" | "Floor Item" | "Guild" => ItemPool::House,
+            _ if house => ItemPool::House,
+            "Item" if meta.trim().parse::<u32>().is_ok() => ItemPool::Bag,
+            "Item" | "Note" | "Quest Item" | "Resource" => ItemPool::Misc,
+            _ => ItemPool::Bag,
+        }
     }
 }
-
 fn gear_boost(entry: &str) -> Option<GearBoost> {
     let (key, value) = entry.split_once(':')?;
     let multiplier = value.trim().parse::<f64>().ok()?;
@@ -107,7 +108,7 @@ impl Item {
             equipped: v["bEquip"].flag(),
             member: v["bUpg"].flag(),
             coins: v["bCoins"].flag(),
-            pool: pool(category, meta, v["bHouse"].flag()),
+            pool: ItemPool::of(category, meta, v["bHouse"].flag()),
             class_rank: points.map(rank),
             class_points: points,
             enhancement: enhancement(v),
@@ -498,7 +499,7 @@ impl ShopItem {
     }
 
     fn purchased(self, quantity: i32, v: &Value, house: bool) -> Item {
-        let pool = pool(&self.category, &self.meta, house);
+        let pool = ItemPool::of(&self.category, &self.meta, house);
         let mut item = Item {
             item_id: self.item_id,
             char_item_id: char_id(v),
@@ -613,7 +614,7 @@ impl World {
         {
             return true;
         }
-        let pool = pool(
+        let pool = ItemPool::of(
             &listing.category,
             &listing.meta,
             self.shop.as_ref().is_some_and(|s| s.house),

@@ -76,6 +76,9 @@ pub(crate) async fn get(
     silent: bool,
 ) -> Result<Option<Quest>, BridgeError> {
     read_or_load(loader, quest_id, silent, || {
+        if let Some(s) = loader.session() {
+            return Ok(s.read(|w| w.quest(quest_id)));
+        }
         Ok(quest_from(bridge::quests::get(loader, quest_id)?))
     })
     .await
@@ -87,6 +90,25 @@ pub(crate) fn drop_names(
     include_rewards: bool,
     include_requirements: bool,
 ) -> Result<Vec<String>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            let mut names = Vec::new();
+            for id in quest_ids {
+                let Some(q) = w.quests.iter().find(|q| q.id == *id) else {
+                    continue;
+                };
+                if include_rewards {
+                    names.extend(q.rewards.iter().map(|v| v.item.name.clone()));
+                }
+                if include_requirements {
+                    names.extend(q.requirements.iter().map(|v| v.name.clone()));
+                }
+            }
+            names.retain(|n| !n.is_empty());
+            names
+        }));
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "collects names across the selected quests in one call"
@@ -102,6 +124,10 @@ pub(crate) fn drop_names(
 
 #[expect(clippy::disallowed_methods, reason = "lists every accepted quest")]
 pub(crate) fn accepted(loader: &impl Loader) -> Result<Vec<Quest>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.accepted.iter().filter_map(|id| w.quest(*id)).collect()));
+    }
+
     Ok(rows(bridge::quests::get_accepted(loader)?, quest_from))
 }
 
@@ -110,6 +136,19 @@ pub(crate) fn accepted(loader: &impl Loader) -> Result<Vec<Quest>, BridgeError> 
     reason = "the grabber lists all loaded quests"
 )]
 pub(crate) fn loaded_quests(loader: &impl Loader) -> Result<Vec<Quest>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            w.quests
+                .iter()
+                .map(|q| {
+                    let mut quest = q.clone();
+                    quest.status = w.quest_status(q);
+                    quest
+                })
+                .collect()
+        }));
+    }
+
     Ok(rows(bridge::quests::get_loaded(loader)?, quest_from))
 }
 
@@ -130,6 +169,14 @@ pub(crate) async fn history(
     silent: bool,
 ) -> Result<Option<History>, BridgeError> {
     read_or_load(loader, quest_id, silent, || {
+        if let Some(s) = loader.session() {
+            return Ok(s.read(|w| {
+                w.quests
+                    .iter()
+                    .find(|q| q.id == quest_id)
+                    .map(|q| w.history(q))
+            }));
+        }
         let history = row(bridge::quests::get_history(loader, quest_id)?);
         Ok(history.map(|history| History {
             completed: history.flag("completed"),
@@ -178,6 +225,36 @@ pub(crate) fn eligibility(
     loader: &impl Loader,
     quest_ids: &[i32],
 ) -> Result<Vec<(i32, QuestAction)>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            if !w.ready {
+                Vec::new()
+            } else {
+                quest_ids
+                    .iter()
+                    .filter_map(|&id| {
+                        let action = match w.quests.iter().find(|q| q.id == id) {
+                            None => QuestAction::Load,
+                            Some(q) => match w.quest_status(q) {
+                                QuestStatus::InProgress if w.turn_ins(q) > 0 => {
+                                    QuestAction::Complete {
+                                        needs_choice: q
+                                            .rewards
+                                            .iter()
+                                            .any(|r| r.kind == RewardKind::Choice),
+                                    }
+                                }
+                                QuestStatus::Available => QuestAction::Accept,
+                                _ => return None,
+                            },
+                        };
+                        Some((id, action))
+                    })
+                    .collect()
+            }
+        }));
+    }
+
     if !super::ready(loader)? {
         return Ok(Vec::new());
     }
@@ -201,6 +278,15 @@ pub(crate) fn eligibility(
 }
 
 fn presence(loader: &impl Loader, quest_ids: &[i32]) -> Result<Vec<bool>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            quest_ids
+                .iter()
+                .map(|id| w.quests.iter().any(|q| q.id == *id))
+                .collect()
+        }));
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "checks the whole batch before loading missing quests"
@@ -261,6 +347,14 @@ pub(crate) async fn load_missing(
     silent: bool,
 ) -> Result<(), BridgeError> {
     for batch in missing.chunks(BATCH) {
+        if let Some(s) = loader.session() {
+            s.request_quests(batch).await?;
+            arrive(loader, LOAD_TIMEOUT, |_| {
+                Ok(all_loaded(loader, batch)?.then_some(true))
+            })
+            .await?;
+            continue;
+        }
         let list = batch
             .iter()
             .map(ToString::to_string)
@@ -397,6 +491,13 @@ pub(crate) async fn complete(
     let reward = reward_item_id.unwrap_or(-1);
     let sent = match turn_ins {
         TurnIns::Exact(count) => bridge::quests::complete(loader, quest_id, count, reward)?,
+        TurnIns::Maximum if loader.session().is_some() => {
+            let count = bridge::quests::get_max_turn_ins(loader, quest_id)?;
+            if count <= 0 || !bridge::quests::is_in_progress(loader, quest_id)? {
+                return Ok(Completion::Ineligible);
+            }
+            bridge::quests::complete(loader, quest_id, count, reward)?
+        }
         TurnIns::Maximum => {
             match bridge::quests::complete_max(loader, quest_id, reward)?.as_deref() {
                 Some("ineligible") => return Ok(Completion::Ineligible),

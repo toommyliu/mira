@@ -29,6 +29,12 @@ pub enum Error {
     Version,
     #[error("the server is unavailable")]
     Unavailable,
+    #[error("the server is full")]
+    ServerFull,
+    #[error("the server requires membership")]
+    MembersOnly,
+    #[error("the server wasn't found")]
+    UnknownServer,
     #[error("the connection closed")]
     Closed,
     #[error("the request timed out")]
@@ -49,7 +55,12 @@ impl Error {
     pub fn retryable(&self) -> bool {
         matches!(
             self,
-            Self::Closed | Self::Timeout | Self::Request | Self::Unavailable | Self::Kicked(_)
+            Self::Closed
+                | Self::Timeout
+                | Self::Request
+                | Self::ServerFull
+                | Self::Unavailable
+                | Self::Kicked(_)
         )
     }
 }

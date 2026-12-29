@@ -21,6 +21,11 @@ pub(crate) async fn load(loader: &impl Loader) -> Result<bool, BridgeError> {
     if bridge::bank::is_loaded(loader)? {
         return Ok(true);
     }
+    if let Some(s) = loader.session() {
+        return Ok(tokio::time::timeout(LOAD_TIMEOUT, s.load_bank())
+            .await
+            .unwrap_or(false));
+    }
     bridge::bank::load_items(loader)?;
     arrive(loader, LOAD_TIMEOUT, |_| {
         Ok(bridge::bank::is_loaded(loader)?.then_some(true))
@@ -32,6 +37,9 @@ pub(crate) async fn load(loader: &impl Loader) -> Result<bool, BridgeError> {
 pub(crate) async fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
     if !load(loader).await? {
         return Ok(Vec::new());
+    }
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.inventory.bank.clone()));
     }
     Ok(rows(bridge::bank::get_items(loader)?, item_from))
 }
@@ -46,6 +54,9 @@ pub(crate) async fn boost_items(
     if !load(loader).await? {
         return Ok(None);
     }
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| Some(inventory::boosts(&w.inventory.bank))));
+    }
     Ok(Some(rows(
         bridge::bank::get_boost_candidates(loader)?,
         boost_item_from,
@@ -59,10 +70,17 @@ pub(crate) async fn item(
     if !load(loader).await? {
         return Ok(None);
     }
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| query.find(&w.inventory.bank).cloned()));
+    }
     Ok(item_from(bridge::bank::get_item(loader, query.selector())?))
 }
 
 pub(crate) async fn open(loader: &impl Loader) -> Result<bool, BridgeError> {
+    if loader.session().is_some() {
+        return load(loader).await;
+    }
+
     if !load(loader).await? || !bridge::bank::open(loader)? {
         return Ok(false);
     }
@@ -125,7 +143,10 @@ pub(crate) async fn deposit(
         return Ok(false);
     };
     let replies = Packets::<BankFromInvPacket>::subscribe(subscribe);
-    if !bridge::bank::deposit(loader, by_id(stored.item_id))? {
+    if !loader.perform(
+        |c| c.bank(Some(stored.item_id), None),
+        || bridge::bank::deposit(loader, by_id(stored.item_id)),
+    )? {
         return Ok(false);
     }
     Ok(reply(&replies, |packet| {
@@ -143,7 +164,10 @@ pub(crate) async fn withdraw(
         return Ok(false);
     };
     let replies = Packets::<BankToInvPacket>::subscribe(subscribe);
-    if !bridge::bank::withdraw(loader, by_id(banked.item_id))? {
+    if !loader.perform(
+        |c| c.bank(None, Some(banked.item_id)),
+        || bridge::bank::withdraw(loader, by_id(banked.item_id)),
+    )? {
         return Ok(false);
     }
     Ok(reply(&replies, |packet| {
@@ -165,7 +189,10 @@ pub(crate) async fn swap(
         return Ok(false);
     };
     let replies = Packets::<BankSwapInvPacket>::subscribe(subscribe);
-    if !bridge::bank::swap(loader, by_id(stored.item_id), by_id(banked.item_id))? {
+    if !loader.perform(
+        |c| c.bank(Some(stored.item_id), Some(banked.item_id)),
+        || bridge::bank::swap(loader, by_id(stored.item_id), by_id(banked.item_id)),
+    )? {
         return Ok(false);
     }
     Ok(reply(&replies, |packet| {

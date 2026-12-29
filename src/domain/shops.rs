@@ -30,6 +30,13 @@ pub(crate) enum ShopItemQuery {
 }
 
 impl ShopItemQuery {
+    fn listing<'a>(&self, w: &'a mira_protocol::World) -> Option<&'a ShopItem> {
+        w.shop.as_ref()?.items.iter().find(|i| match self {
+            Self::ShopItemId { shop_item_id } => i.shop_item_id == *shop_item_id,
+            Self::Item(q) => q.picks(Some(i.item_id), &i.name),
+        })
+    }
+
     fn selector(&self) -> Value {
         match self {
             ShopItemQuery::ShopItemId { shop_item_id } => {
@@ -110,6 +117,10 @@ fn shop_from(value: Value) -> Option<Shop> {
     reason = "returns the shop with its full catalog"
 )]
 pub(crate) fn current(loader: &impl Loader) -> Result<Option<Shop>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.shop.clone()));
+    }
+
     Ok(shop_from(bridge::shops::get_shop(loader)?))
 }
 
@@ -117,6 +128,10 @@ pub(crate) fn item(
     loader: &impl Loader,
     query: &ShopItemQuery,
 ) -> Result<Option<ShopItem>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| query.listing(w).cloned()));
+    }
+
     Ok(item_from(bridge::shops::get_item(
         loader,
         query.selector(),
@@ -128,6 +143,10 @@ pub(crate) fn can_buy(
     query: &ShopItemQuery,
     quantity: i32,
 ) -> Result<bool, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| query.listing(w).is_some_and(|i| w.can_buy(i, quantity))));
+    }
+
     bridge::shops::can_buy_item(loader, query.selector(), Some(quantity))
 }
 
@@ -135,6 +154,10 @@ pub(crate) fn max_buy_quantity(
     loader: &impl Loader,
     query: &ShopItemQuery,
 ) -> Result<i32, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| query.listing(w).map_or(0, |i| w.max_buy(i))));
+    }
+
     bridge::shops::get_max_buy_quantity(loader, query.selector())
 }
 
@@ -167,6 +190,15 @@ pub(crate) async fn load(
     }
     if !wait_for_action(loader, GameAction::LoadShop).await? {
         return Ok(false);
+    }
+    if let Some(s) = loader.session() {
+        if !s.act(|c| c.room("loadShop", &[&shop_id.to_string()])) {
+            return Ok(false);
+        }
+        return super::arrive(loader, LOAD_TIMEOUT, |_| {
+            Ok(bridge::shops::is_open(loader, Some(shop_id))?.then_some(true))
+        })
+        .await;
     }
     // The client's popup ignores fOpen("Shop") while it already shows a shop, so another open
     // shop would stay on screen after this one loads.
@@ -216,7 +248,9 @@ pub(crate) async fn open_armor_customizer(loader: &impl Loader) -> Result<bool, 
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
-    bridge::shops::open_armor_customizer(loader)?;
+    if loader.session().is_none() {
+        bridge::shops::open_armor_customizer(loader)?;
+    }
     Ok(true)
 }
 
@@ -260,11 +294,16 @@ pub(crate) async fn buy(
         return Ok(false);
     }
     let replies = Packets::<BuyItemPacket>::subscribe(subscribe);
-    let selector = ShopItemQuery::ShopItemId {
-        shop_item_id: listing.shop_item_id,
-    }
-    .selector();
-    if !bridge::shops::buy(loader, selector, Some(quantity))? {
+    if !loader.perform(
+        |c| c.buy(listing.shop_item_id, quantity),
+        || {
+            let selector = ShopItemQuery::ShopItemId {
+                shop_item_id: listing.shop_item_id,
+            }
+            .selector();
+            bridge::shops::buy(loader, selector, Some(quantity))
+        },
+    )? {
         return Ok(false);
     }
     Ok(reply(&replies, |packet| {
@@ -295,7 +334,10 @@ pub(crate) async fn sell(
         return Ok(false);
     }
     let replies = Packets::<SellItemPacket>::subscribe(subscribe);
-    if !bridge::shops::sell(loader, by_id(item.item_id), quantity)? {
+    if !loader.perform(
+        |c| c.sell(item.item_id, quantity.unwrap_or(item.quantity)),
+        || bridge::shops::sell(loader, by_id(item.item_id), quantity),
+    )? {
         return Ok(false);
     }
     Ok(reply(&replies, |packet| {
@@ -375,8 +417,11 @@ pub(crate) async fn enhance_item(
         let query = ShopItemQuery::ShopItemId {
             shop_item_id: listing.shop_item_id,
         };
-        if bridge::shops::can_enhance(loader, query.selector())? {
-            chosen = Some(query);
+        if match loader.session() {
+            Some(s) => s.read(|w| w.can_enhance(&listing)),
+            None => bridge::shops::can_enhance(loader, query.selector())?,
+        } {
+            chosen = Some(listing.shop_item_id);
             break;
         }
     }
@@ -387,7 +432,19 @@ pub(crate) async fn enhance_item(
         return Ok(false);
     }
     let replies = Packets::<EnhanceItemPacket>::subscribe(&subscribe);
-    if !bridge::shops::enhance(loader, listing.selector(), item.item_id)? {
+    if !loader.perform(
+        |c| c.enhance(item.item_id, listing),
+        || {
+            bridge::shops::enhance(
+                loader,
+                ShopItemQuery::ShopItemId {
+                    shop_item_id: listing,
+                }
+                .selector(),
+                item.item_id,
+            )
+        },
+    )? {
         return Ok(false);
     }
     Ok(reply(&replies, |packet| {

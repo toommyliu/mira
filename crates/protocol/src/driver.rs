@@ -179,7 +179,10 @@ fn login_response(xt: wire::Xt<'_>) -> Result<Login, Error> {
             return Ok(Login::Version(version.to_owned()));
         }
     }
-    if message.contains("Access will be restored shortly") || message.contains("Server is full") {
+    if message.contains("Server is full") {
+        return Err(Error::ServerFull);
+    }
+    if message.contains("Access will be restored shortly") {
         return Err(Error::Unavailable);
     }
     Err(Error::Rejected)
@@ -191,9 +194,15 @@ impl Driver {
             .servers
             .iter()
             .find(|s| s.name.eq_ignore_ascii_case(name))
-            .ok_or(Error::Unavailable)?;
-        if !server.online || (!account.member && (server.members || server.full())) {
+            .ok_or(Error::UnknownServer)?;
+        if !server.online {
             return Err(Error::Unavailable);
+        }
+        if !account.member && server.members {
+            return Err(Error::MembersOnly);
+        }
+        if !account.member && server.full() {
+            return Err(Error::ServerFull);
         }
         let (host, port) = server.address.as_ref().ok_or(Error::Unavailable)?;
         if [&account.username, &account.token]

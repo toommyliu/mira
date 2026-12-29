@@ -766,6 +766,18 @@ fn raw(loader: &impl Loader, source: GrabSource) -> Result<Option<String>, Bridg
     if !ready(loader)? {
         return Ok(None);
     }
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            Some(match source {
+                GrabSource::Inventory => json(&w.inventory.items),
+                GrabSource::TempInventory => json(&w.inventory.temp),
+                GrabSource::Bank => json(&w.inventory.bank),
+                GrabSource::Shop => json(w.shop.as_ref()?),
+                GrabSource::Monsters => json(&w.room.monsters),
+                GrabSource::Quests => json(&w.quests),
+            })
+        }));
+    }
     let value = match source.game_path() {
         Some(path) => bridge::flash::get_game_object(loader, path)?
             .and_then(|json| serde_json::from_str(&json).ok()),
@@ -787,6 +799,31 @@ impl Holdings {
 
 fn holdings(loader: &impl Loader, ids: impl Iterator<Item = i32>) -> Result<Holdings, BridgeError> {
     let mut held = Holdings::default();
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            for id in ids {
+                held.0.entry(id).or_default();
+            }
+            let inv = &w.inventory;
+            for (rows, bank) in [(&inv.items, false), (&inv.house, false), (&inv.bank, true)] {
+                for i in rows {
+                    if let Some(entry) = held.0.get_mut(&i.item_id) {
+                        entry.total = entry.total.saturating_add(i.quantity);
+                        if bank {
+                            entry.bank = entry.bank.saturating_add(i.quantity);
+                        }
+                        entry.rank = i.class_rank.or(entry.rank);
+                    }
+                }
+            }
+            for i in &inv.temp {
+                if let Some(entry) = held.0.get_mut(&i.item_id) {
+                    entry.total = entry.total.saturating_add(i.quantity);
+                }
+            }
+            held
+        }));
+    }
     let ids: Vec<_> = ids.map(|id| Value::Number(f64::from(id))).collect();
     if ids.is_empty() {
         return Ok(held);
@@ -1041,6 +1078,9 @@ struct Pattern {
 
 impl Patterns {
     fn read(loader: &impl Loader) -> Result<Self, BridgeError> {
+        if loader.session().is_some() {
+            return Ok(Self::default());
+        }
         let patterns: Vec<Pattern> = bridge::flash::get_game_object(loader, "world.enhp")?
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default();

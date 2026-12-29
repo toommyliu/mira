@@ -152,7 +152,7 @@ pub struct World {
     pub progress: Progress,
     pub skills: Vec<Action>,
     pub consumable: Option<i32>,
-    pub(crate) slotting: Option<(i32, i32)>,
+    pub(crate) slotting: Option<(i32, i32, Instant)>,
     pub haste: f64,
     pub mana_rate: f64,
     pub boosts: [Option<Instant>; 4],
@@ -236,6 +236,9 @@ impl World {
     fn xt(&mut self, fields: Xt<'_>) -> Update {
         let first = fields.arg(0).unwrap_or_default();
         match fields.cmd {
+            "warning" if first == "You cannot do that too soon after combat." => {
+                self.slotting = None
+            }
             "exitArea" => self
                 .room
                 .players
@@ -346,8 +349,10 @@ impl World {
                 self.factions = rows(&row["factions"])
                     .filter_map(|(_, v)| Faction::read(v))
                     .collect();
-                self.ready = true;
-                return Ok(Update::Ready);
+                if !self.ready {
+                    self.ready = true;
+                    return Ok(Update::Ready);
+                }
             }
             "mtls" => {
                 let row = read()?;
@@ -390,7 +395,7 @@ impl World {
                 let row = read()?;
                 let slot = &row["o"];
                 // Some servers omit the action ID. Only one geia can be outstanding.
-                if let Some((_, expected)) = self.slotting
+                if let Some((_, expected, _)) = self.slotting
                     && slot["id"].int().is_some_and(|id| id != expected)
                 {
                     return Ok(Update::None);
@@ -399,7 +404,7 @@ impl World {
                 if !row.success() || !slot.is_object() {
                     return Ok(Update::None);
                 }
-                if let Some((id, _)) = pending {
+                if let Some((id, _, _)) = pending {
                     self.consumable = Some(id);
                 }
                 if let Some(action) = self.skills.iter_mut().find(|s| s.reference == "i1") {

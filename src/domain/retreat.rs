@@ -22,6 +22,9 @@ pub(crate) async fn retreat(
     if !super::wait_until_ready(loader).await? {
         return Ok(false);
     }
+    if loader.session().is_some() {
+        return player::join(loader, subscribe, "buyhouse", rooms, None, None).await;
+    }
     let spot = if has_house(loader)? {
         if in_own_house(loader)? {
             return Ok(true);

@@ -59,6 +59,10 @@ impl MonsterQuery {
 }
 
 pub(crate) fn cell_state(loader: &impl Loader) -> String {
+    if let Some(s) = loader.session() {
+        return s.read(|w| format!("{} {} {}", w.room.name, w.me.cell, w.me.pad));
+    }
+
     let mut state = Vec::new();
     for path in [
         "world.mapEntered",
@@ -87,11 +91,43 @@ pub(crate) fn cell_state(loader: &impl Loader) -> String {
 
 #[expect(clippy::disallowed_methods, reason = "lists every cell on the map")]
 pub(crate) fn cells(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            w.room.map.as_ref().map_or_else(
+                || {
+                    let mut known = vec![w.me.cell.clone()];
+                    if !w.me.cell.eq_ignore_ascii_case("Enter") {
+                        known.push("Enter".to_owned());
+                    }
+                    for m in &w.room.monsters {
+                        if !known.contains(&m.cell) {
+                            known.push(m.cell.clone());
+                        }
+                    }
+                    known
+                },
+                |map| map.cells.iter().map(|c| c.name.clone()).collect(),
+            )
+        }));
+    }
+
     Ok(texts(bridge::world::get_cells(loader)?))
 }
 
 #[expect(clippy::disallowed_methods, reason = "lists all pads in the cell")]
 pub(crate) fn cell_pads(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            w.room
+                .map
+                .as_ref()
+                .and_then(|m| m.cell(&w.me.cell))
+                .map_or_else(Vec::new, |c| {
+                    c.pads.iter().map(|p| p.name.clone()).collect()
+                })
+        }));
+    }
+
     Ok(texts(bridge::world::get_cell_pads(loader)?))
 }
 
@@ -148,6 +184,19 @@ pub(crate) async fn jump_choices(
     here: &Location,
     include_cells: bool,
 ) -> Result<Option<JumpChoices>, BridgeError> {
+    if let Some(s) = loader.session() {
+        let Some(location) = s.read(location) else {
+            return Ok(None);
+        };
+        if !location.same_map(here) || location.cell != here.cell {
+            return Ok(None);
+        }
+        return Ok(Some(JumpChoices {
+            cells: include_cells.then(|| cells(loader)).transpose()?,
+            pads: cell_pads(loader)?,
+        }));
+    }
+
     let choices = poll(POLL, MOVE_TIMEOUT, || {
         #[expect(
             clippy::disallowed_methods,
@@ -187,7 +236,9 @@ pub(crate) async fn jump_choices(
 
 pub(crate) fn moves(event: &Event) -> bool {
     match event {
-        Event::SmartFoxDebug { .. } => sent_move(event).is_some(),
+        Event::SmartFoxDebug { .. } => {
+            matches!(departure::<&str>(event), Some(Departure::Cell { .. }))
+        }
         event => GameEventKind::MapJoined.wants(event) || GameEventKind::CellChanged.wants(event),
     }
 }
@@ -226,7 +277,9 @@ pub(crate) fn departure<'a, S: From<&'a str>>(event: &'a Event) -> Option<Depart
         return None;
     };
     let (command, rest) = line
-        .strip_prefix("[Sending - STR]: %xt%zm%")?
+        .strip_prefix("[Sending - STR]: ")
+        .unwrap_or(line)
+        .strip_prefix("%xt%zm%")?
         .split_once('%')?;
     if !matches!(command, "moveToCell" | "cmd" | "house") {
         return None;
@@ -323,7 +376,27 @@ fn shows(fields: &BTreeMap<String, Value>, settle: &Settle) -> bool {
         && matches!(fields.get("pad"), Some(Value::String(at)) if at.eq_ignore_ascii_case(pad))
 }
 
+fn location(w: &mira_protocol::World) -> Option<Location> {
+    (!w.room.name.is_empty()).then(|| Location {
+        map: w.room.map_name().into(),
+        room: room_in(&w.room.name),
+        house: None,
+        cell: w.me.cell.clone(),
+        pad: w.me.pad.clone(),
+    })
+}
+
 async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Arrival>, BridgeError> {
+    if let Some(s) = loader.session() {
+        let joined = matches!(settle, Settle::Map { .. });
+        let identity = player::identity(loader)?;
+        return Ok(s.read(location).map(|location| Arrival {
+            location,
+            joined,
+            identity,
+        }));
+    }
+
     let within = match settle {
         Settle::Left => return Ok(None),
         Settle::Map { .. } => LOAD_TIMEOUT,
@@ -421,6 +494,23 @@ pub(super) fn monster_candidates(
     query: Option<&MonsterQuery>,
     first_here: Option<&str>,
 ) -> Result<Vec<Monster>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            let matches = || {
+                w.room.monsters.iter().filter(|m| {
+                    cell.is_none_or(|cell| same_name(&m.cell, cell))
+                        && query.is_none_or(|q| q.matches(m))
+                })
+            };
+            if let Some(here) = first_here
+                && let Some(m) = hunt_target(matches().filter(|m| m.available), here, false)
+            {
+                return vec![m.clone()];
+            }
+            matches().cloned().collect()
+        }));
+    }
+
     let key = query.and_then(MonsterQuery::lookup_key);
     if query.is_some() && key.is_none() {
         return Ok(Vec::new());
@@ -460,6 +550,17 @@ fn find_monster(
     query: &MonsterQuery,
     here: bool,
 ) -> Result<Option<Monster>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            w.room
+                .monsters
+                .iter()
+                .filter(|m| query.matches(m) && (!here || same_name(&w.me.cell, &m.cell)))
+                .min_by_key(|m| (!same_name(&w.me.cell, &m.cell), !m.available))
+                .cloned()
+        }));
+    }
+
     let selector = match query {
         MonsterQuery::Name(name) => super::combat::selector("name", Value::String(name.key())),
         MonsterQuery::MonMapId { mon_map_id } => super::combat::monster_selector(*mon_map_id),
@@ -481,6 +582,10 @@ pub(crate) fn available_mon_map_id(
     loader: &impl Loader,
     query: &MonsterQuery,
 ) -> Result<Option<MonMapId>, BridgeError> {
+    if loader.session().is_some() {
+        return select_available(loader, None, std::slice::from_ref(query), |_| true);
+    }
+
     let Some(first) = query.lookup_key() else {
         return Ok(None);
     };
@@ -501,6 +606,20 @@ fn select_available(
     queries: &[MonsterQuery],
     keep: impl Fn(MonMapId) -> bool,
 ) -> Result<Option<MonMapId>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            queries.iter().find_map(|q| {
+                w.room
+                    .monsters
+                    .iter()
+                    .find(|m| {
+                        m.available && m.cell == w.me.cell && q.matches(m) && keep(m.mon_map_id)
+                    })
+                    .map(|m| m.mon_map_id)
+            })
+        }));
+    }
+
     if queries.is_empty() {
         return Ok(None);
     }
@@ -570,7 +689,10 @@ pub(crate) async fn monster_drops(
         return Ok(None);
     };
     replies.clear();
-    if !bridge::world::request_monster_drops(loader, f64::from(monster.mon_map_id.0))? {
+    if !loader.perform(
+        |c| c.room("getMonsterDrops", &[&monster.mon_map_id.to_string()]),
+        || bridge::world::request_monster_drops(loader, f64::from(monster.mon_map_id.0)),
+    )? {
         return Ok(None);
     }
     Ok(replies
@@ -589,6 +711,16 @@ pub(crate) async fn set_spawn_point(
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
+    if let Some(s) = loader.session() {
+        return Ok(s.act(|c| {
+            let me = &c.world.me;
+            c.spawn = Some((
+                cell.unwrap_or(&me.cell).into(),
+                pad.unwrap_or(&me.pad).into(),
+            ));
+            Ok(())
+        }));
+    }
     bridge::world::set_spawn_point(loader, cell, pad)?;
     Ok(true)
 }
@@ -597,11 +729,18 @@ pub(crate) async fn get_map_item(loader: &impl Loader, item_id: i32) -> Result<b
     if !wait_until_ready(loader).await? || !wait_for_action(loader, GameAction::GetMapItem).await? {
         return Ok(false);
     }
+    if let Some(s) = loader.session() {
+        return Ok(s.act(|c| c.room("getMapItem", &[&item_id.to_string()])));
+    }
     bridge::world::get_map_item(loader, item_id)?;
     Ok(true)
 }
 
 pub(crate) async fn load_swf(loader: &impl Loader, swf: &str) -> Result<bool, BridgeError> {
+    if loader.session().is_some() {
+        return Ok(false);
+    }
+
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -617,6 +756,10 @@ pub(crate) async fn load_swf(loader: &impl Loader, swf: &str) -> Result<bool, Br
 }
 
 pub(crate) async fn reload(loader: &impl Loader) -> Result<bool, BridgeError> {
+    if loader.session().is_some() {
+        return Ok(false);
+    }
+
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }

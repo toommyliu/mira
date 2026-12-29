@@ -114,9 +114,28 @@ impl Refusal {
     }
 }
 
+impl From<mira_protocol::Error> for ConnectError {
+    fn from(error: mira_protocol::Error) -> Self {
+        use mira_protocol::Error;
+        let refusal = match error {
+            Error::ServerFull => Refusal::Full,
+            Error::Unavailable => Refusal::Offline,
+            Error::MembersOnly => Refusal::MembersOnly,
+            Error::UnknownServer => Refusal::NotFound,
+            Error::Timeout => return Self::PlayerUnready,
+            other => return Self::Call(BridgeError::from(other)),
+        };
+        Self::Refused {
+            refusal,
+            message: error.to_string(),
+        }
+    }
+}
+
 impl ConnectError {
     pub(crate) fn retryable(&self) -> bool {
         match self {
+            Self::Call(BridgeError::Lite(error)) => error.retryable(),
             Self::Refused { refusal, .. } => matches!(refusal, Refusal::Full | Refusal::Offline),
             Self::SelectionNotReady | Self::PlayerUnready | Self::WrongServer | Self::Call(_) => {
                 true
@@ -149,6 +168,10 @@ fn server(row: Value) -> Option<Server> {
 }
 
 pub(crate) fn servers(loader: &impl Loader) -> Result<Vec<Server>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.servers());
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "server selection needs the full roster"
@@ -158,10 +181,18 @@ pub(crate) fn servers(loader: &impl Loader) -> Result<Vec<Server>, BridgeError> 
 }
 
 pub(crate) fn connection_dialog(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+    if loader.session().is_some() {
+        return Ok(None);
+    }
+
     Ok(bridge::flash::get_conn_mc_text(loader)?.filter(|text| text != "null"))
 }
 
 pub(crate) fn username(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.username());
+    }
+
     Ok(game_class_string(loader, "loginInfo.strUsername")?
         .map(|username| username.trim().to_owned())
         .filter(|username| !username.is_empty()))
@@ -175,6 +206,10 @@ pub(crate) fn connected_username(loader: &impl Loader) -> Result<Option<String>,
 }
 
 pub(crate) fn credentials(loader: &impl Loader) -> Result<Option<Credentials>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.credentials());
+    }
+
     let username = username(loader)?;
     let password =
         game_class_string(loader, "loginInfo.strPassword")?.filter(|password| !password.is_empty());
@@ -184,6 +219,10 @@ pub(crate) fn credentials(loader: &impl Loader) -> Result<Option<Credentials>, B
 }
 
 pub(crate) fn current_server(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.server());
+    }
+
     let json = bridge::flash::get_game_object(loader, "objServerInfo.sName")?;
     Ok(json_string(json).filter(|server| !server.is_empty()))
 }
@@ -193,6 +232,10 @@ pub(crate) fn in_game(loader: &impl Loader) -> Result<bool, BridgeError> {
 }
 
 pub(crate) fn server_selection_shown(loader: &impl Loader) -> Result<bool, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.choosing());
+    }
+
     Ok(!bridge::flash::is_null(loader, "mcLogin.sl.iList")?)
 }
 
@@ -200,6 +243,14 @@ pub(crate) async fn login(
     loader: &impl Loader,
     credentials: &Credentials,
 ) -> Result<LoginOutcome, LoginError> {
+    if let Some(s) = loader.session() {
+        return s
+            .login(credentials)
+            .await
+            .map(|_| LoginOutcome::ServerSelection)
+            .map_err(|e| BridgeError::from(e).into());
+    }
+
     wait_out_kick(loader).await?;
     bridge::auth::login(loader, &credentials.username, &credentials.password)?;
     poll(POLL, LOGIN_OUTCOME, || {
@@ -243,6 +294,13 @@ async fn connect_tracked(
     server: &str,
     progress: &Cell<ConnectProgress>,
 ) -> Result<(), ConnectError> {
+    if let Some(s) = loader.session() {
+        progress.set(ConnectProgress::Selected);
+        let result = s.connect(server.trim()).await;
+        progress.set(ConnectProgress::Idle);
+        return result.map_err(Into::into);
+    }
+
     let deadline = Instant::now() + SELECTION_RETRY;
     loop {
         match Selection::parse(bridge::auth::connect_to(loader, server.trim())?) {
@@ -268,6 +326,15 @@ async fn connect_tracked(
 }
 
 pub(crate) async fn player_ready(loader: &impl Loader) -> Result<(), ConnectError> {
+    if let Some(s) = loader.session() {
+        return tokio::time::timeout(PLAYER_READY, s.ready())
+            .await
+            .ok()
+            .filter(|v| *v)
+            .map(|_| ())
+            .ok_or(ConnectError::PlayerUnready);
+    }
+
     poll(POLL, PLAYER_READY, || Ok(in_game(loader)?.then_some(())))
         .await?
         .ok_or(ConnectError::PlayerUnready)

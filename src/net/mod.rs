@@ -21,6 +21,7 @@ pub(crate) use aqw::{Server, servers};
 pub(crate) struct PlayerNetwork {
     pub(crate) io: Arc<AppIoRuntime>,
     http: OnceCell<reqwest::Client>,
+    api: OnceCell<mira_protocol::Api>,
 }
 
 impl PlayerNetwork {
@@ -28,7 +29,26 @@ impl PlayerNetwork {
         Self {
             io,
             http: OnceCell::new(),
+            api: OnceCell::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loopback(port: u16) -> Self {
+        Self {
+            api: OnceCell::with_value(mira_protocol::Api::loopback(port)),
+            ..Self::new(Default::default())
+        }
+    }
+
+    pub(crate) fn api(&self) -> Result<mira_protocol::Api, NetError> {
+        let http = self
+            .http
+            .get_or_try_init(|| http_client(reqwest::Client::builder()))?;
+        Ok(self
+            .api
+            .get_or_init(|| mira_protocol::Api::new(http.clone()))
+            .clone())
     }
 
     pub(super) fn open(&self, rt: tokio::runtime::Handle) -> Result<Net, NetError> {

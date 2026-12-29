@@ -48,6 +48,12 @@ fn read_line(line: &str) -> Option<Raw<'_>> {
     const SENT: [&str; 3] = ["[Sending - STR]: ", "[Sending - JSON]: ", "[Sending]: "];
     const RECEIVED: &str = "[ RECEIVED ]: ";
     let line = line.trim();
+    if line.starts_with("%xt%") {
+        return Some(Raw {
+            from: Sender::Client,
+            text: line,
+        });
+    }
     let (from, text) = match line.strip_prefix(RECEIVED) {
         Some(text) => (Sender::Server, text),
         None => (
@@ -140,6 +146,41 @@ impl PartialEq for Response {
 }
 
 impl Response {
+    pub(super) fn lite(
+        packet: mira_protocol::wire::Packet<'_>,
+        update: mira_protocol::Update,
+    ) -> Option<Self> {
+        use mira_protocol::{Update, wire};
+        let (format, cmd, text) = match packet {
+            wire::Packet::Json { cmd, data } => (
+                Format::Json,
+                cmd,
+                format!(r#"{{"type":"json","dataObj":{}}}"#, data.get()),
+            ),
+            wire::Packet::Xt(xt) => {
+                let fields = [xt.cmd, xt.room]
+                    .into_iter()
+                    .chain(xt.args())
+                    .collect::<Vec<_>>();
+                let body = serde_json::to_string(&fields).ok()?;
+                (
+                    Format::Str,
+                    xt.cmd,
+                    format!(r#"{{"type":"str","dataObj":{body}}}"#),
+                )
+            }
+            wire::Packet::System(_) => return None,
+        };
+        let packet = Self::new(Some(format), Some(cmd.into()), text);
+        let decoded: Rc<dyn Any> = match update {
+            Update::Combat(ct) => Rc::new(ct),
+            Update::Battle(cb) => Rc::new(cb),
+            _ => return Some(packet),
+        };
+        packet.0.decoded.set(Some(decoded)).unwrap();
+        Some(packet)
+    }
+
     fn new(format: Option<Format>, command: Option<String>, text: String) -> Self {
         Self(Rc::new(ResponseData {
             format,

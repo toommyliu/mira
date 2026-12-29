@@ -28,6 +28,18 @@ pub(crate) enum ItemQuery {
 }
 
 impl ItemQuery {
+    pub(crate) fn find<'a>(&self, items: &'a [Item]) -> Option<&'a Item> {
+        items.iter().find(|i| self.picks(Some(i.item_id), &i.name))
+    }
+
+    pub(crate) fn temp<'a>(&self, items: &'a [TempItem]) -> Option<&'a TempItem> {
+        items.iter().find(|i| self.picks(Some(i.item_id), &i.name))
+    }
+
+    pub(crate) fn quantity(&self, items: &[Item]) -> i32 {
+        self.find(items).map_or(0, |i| i.quantity)
+    }
+
     pub(super) fn selector(&self) -> Value {
         match self {
             ItemQuery::Name(name) => selector("name", Value::String(name.clone().into())),
@@ -72,6 +84,13 @@ pub(crate) enum Pool {
 }
 
 impl Pool {
+    fn kind(self) -> ItemPool {
+        match self {
+            Self::Bag => ItemPool::Bag,
+            Self::Misc => ItemPool::Misc,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Bag => "bag",
@@ -209,6 +228,19 @@ pub(super) fn item_from(value: Value) -> Option<Item> {
     })
 }
 
+pub(super) fn boosts(items: &[Item]) -> Vec<BoostItem> {
+    items
+        .iter()
+        .filter_map(|i| {
+            Some(BoostItem {
+                kind: i.boost()?,
+                name: i.name.clone(),
+                quantity: i.quantity,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn boost_item_from(value: Value) -> Option<BoostItem> {
     let row = row(value)?;
     row.item_id()?;
@@ -246,6 +278,10 @@ pub(super) fn texts(value: Value) -> Vec<String> {
 
 #[expect(clippy::disallowed_methods, reason = "lists the entire inventory")]
 pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.inventory.items.clone()));
+    }
+
     Ok(rows(bridge::inventory::get_items(loader)?, item_from))
 }
 
@@ -254,6 +290,10 @@ pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
     reason = "boost selection compares all carried candidates"
 )]
 pub(crate) fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| boosts(&w.inventory.items)));
+    }
+
     Ok(rows(
         bridge::inventory::get_boost_candidates(loader)?,
         boost_item_from,
@@ -261,6 +301,10 @@ pub(crate) fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, Bridge
 }
 
 pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Item>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| query.find(&w.inventory.items).cloned()));
+    }
+
     Ok(item_from(bridge::inventory::get_item(
         loader,
         query.selector(),
@@ -268,10 +312,22 @@ pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Ite
 }
 
 pub(crate) fn quantity(loader: &impl Loader, query: &ItemQuery) -> Result<i32, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| query.quantity(&w.inventory.items)));
+    }
     bridge::inventory::get_quantity(loader, query.selector())
 }
 
 pub(crate) fn is_equipped(loader: &impl Loader, query: &ItemQuery) -> Result<bool, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.client().is_some_and(|c| {
+            let c = c.borrow();
+            query
+                .find(&c.world.inventory.items)
+                .is_some_and(|i| i.equipped || c.world.consumable == Some(i.item_id))
+        }));
+    }
+
     bridge::inventory::is_equipped(loader, query.selector())
 }
 
@@ -280,6 +336,10 @@ pub(crate) fn is_equipped(loader: &impl Loader, query: &ItemQuery) -> Result<boo
     reason = "lists the entire temporary inventory"
 )]
 pub(crate) fn temp_items(loader: &impl Loader) -> Result<Vec<TempItem>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.inventory.temp.clone()));
+    }
+
     Ok(rows(
         bridge::temp_inventory::get_items(loader)?,
         temp_item_from,
@@ -290,6 +350,10 @@ pub(crate) fn temp_item(
     loader: &impl Loader,
     query: &ItemQuery,
 ) -> Result<Option<TempItem>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| query.temp(&w.inventory.temp).cloned()));
+    }
+
     Ok(temp_item_from(bridge::temp_inventory::get_item(
         loader,
         query.selector(),
@@ -297,14 +361,26 @@ pub(crate) fn temp_item(
 }
 
 pub(crate) fn temp_quantity(loader: &impl Loader, query: &ItemQuery) -> Result<i32, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| query.temp(&w.inventory.temp).map_or(0, |i| i.quantity)));
+    }
+
     bridge::temp_inventory::get_quantity(loader, query.selector())
 }
 
 pub(crate) fn used_slots(loader: &impl Loader, pool: Pool) -> Result<i32, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.inventory.used(pool.kind())));
+    }
+
     bridge::inventory::get_used_slots(loader, pool.label())
 }
 
 pub(crate) fn available_slots(loader: &impl Loader, pool: Pool) -> Result<i32, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| (w.inventory.capacity - w.inventory.used(pool.kind())).max(0)));
+    }
+
     bridge::inventory::get_available_slots(loader, pool.label())
 }
 
@@ -493,6 +569,35 @@ pub(crate) async fn equip_by_enhancement(
     {
         return Ok(false);
     }
+    if let Some(s) = loader.session() {
+        let kinds = Slot::EQUIPMENT.map(|(_, candidate)| {
+            let kind = enhancements::resolve(candidate, enhancement, special)?.kind;
+            slot.is_none_or(|slot| slot == candidate)
+                .then_some((candidate, kind))
+        });
+        let Some(item_id) = s.read(|w| {
+            w.inventory
+                .items
+                .iter()
+                .filter_map(|i| {
+                    let slot = i.enhancement_slot()?;
+                    let (_, kind) = kinds.iter().flatten().find(|(s, _)| *s == slot)?;
+                    Some((i.enhancement_level(*kind)?, i.item_id))
+                })
+                .max_by_key(|(level, _)| *level)
+                .map(|(_, id)| id)
+        }) else {
+            return Ok(false);
+        };
+        return equip(
+            loader,
+            subscribe,
+            cooldown,
+            &ItemQuery::ItemId { item_id },
+            wear,
+        )
+        .await;
+    }
     let mut wanted = BTreeMap::new();
     for (key, candidate) in Slot::EQUIPMENT {
         if slot.is_some_and(|slot| slot != candidate) {
@@ -538,7 +643,10 @@ async fn equip_gear(
             return Ok(false);
         }
         let replies = Packets::<EquipItemPacket>::subscribe(subscribe);
-        if !bridge::inventory::equip(loader, by_id(item.item_id))? {
+        if !loader.perform(
+            |c| c.equip(item.item_id, false, true),
+            || bridge::inventory::equip(loader, by_id(item.item_id)),
+        )? {
             return Ok(false);
         }
         let uid = bridge::player::get_user_id(loader)?;
@@ -561,7 +669,10 @@ async fn equip_consumable(
     };
     retry_after_combat(subscribe, cooldown, async || {
         let replies = Packets::<SeiaPacket>::subscribe(subscribe);
-        if !bridge::inventory::equip(loader, by_id(item.item_id))? {
+        if !loader.perform(
+            |c| c.slot_item(item.item_id),
+            || bridge::inventory::equip(loader, by_id(item.item_id)),
+        )? {
             return Ok(false);
         }
         let loaded = reply(&replies, |packet| {
@@ -569,7 +680,13 @@ async fn equip_consumable(
         })
         .await;
         // seia carries only the action id, which items with the same sMeta share.
-        Ok(loaded && bridge::inventory::is_equipped(loader, by_id(item.item_id))?)
+        Ok(loaded
+            && is_equipped(
+                loader,
+                &ItemQuery::ItemId {
+                    item_id: item.item_id,
+                },
+            )?)
     })
     .await
 }
@@ -585,7 +702,10 @@ async fn wear_item(
             return Ok(false);
         }
         let replies = Packets::<WearItemPacket>::subscribe(subscribe);
-        if !bridge::inventory::wear(loader, by_id(item.item_id))? {
+        if !loader.perform(
+            |c| c.equip(item.item_id, true, true),
+            || bridge::inventory::wear(loader, by_id(item.item_id)),
+        )? {
             return Ok(false);
         }
         let uid = bridge::player::get_user_id(loader)?;
@@ -620,6 +740,16 @@ pub(crate) async fn unequip(
     let Some(item) = ready_item(loader, query).await? else {
         return Ok(false);
     };
+    if item.usable()
+        && let Some(s) = loader.session()
+    {
+        return Ok(s.act(|c| {
+            if c.world.consumable == Some(item.item_id) {
+                c.world.consumable = None;
+            }
+            Ok(())
+        }));
+    }
     if !item.equipped {
         return Ok(true);
     }
@@ -631,7 +761,10 @@ pub(crate) async fn unequip(
             return Ok(false);
         }
         let replies = Packets::<UnequipItemPacket>::subscribe(&subscribe);
-        if !bridge::inventory::unequip(loader, by_id(item.item_id))? {
+        if !loader.perform(
+            |c| c.equip(item.item_id, false, false),
+            || bridge::inventory::unequip(loader, by_id(item.item_id)),
+        )? {
             return Ok(false);
         }
         let uid = bridge::player::get_user_id(loader)?;
@@ -660,7 +793,10 @@ pub(crate) async fn use_ready_item(
     item: &Item,
 ) -> Result<bool, BridgeError> {
     let replies = Packets::<TurnInPacket>::subscribe(&subscribe);
-    if !bridge::inventory::r#use(loader, by_id(item.item_id))? {
+    if !loader.perform(
+        |c| c.use_item(item.item_id),
+        || bridge::inventory::r#use(loader, by_id(item.item_id)),
+    )? {
         return Ok(false);
     }
     Ok(reply(&replies, |packet| packet.took(item.item_id).then_some(true)).await)

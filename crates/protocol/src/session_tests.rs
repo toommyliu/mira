@@ -1,99 +1,7 @@
 use std::{rc::Rc, sync::Arc, time::Duration};
 
-use crate::{Api, Credentials, Driver, Error, Event, MonMapId, Update, VERSION_CHECK};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
-    time::timeout,
-};
-
-const ROOM: &str = include_str!("../tests/fixtures/room.txt");
-const OK: &str = "<msg t='sys'><body action='apiOK' r='0'/></msg>";
-const LOGIN: &str = "%xt%loginResponse%-1%true%9%Walker%Welcome%0%";
-const MULTI: &str = "%xt%multiLoginWarning%-1%";
-
-async fn listen() -> TcpListener {
-    TcpListener::bind("127.0.0.1:0").await.unwrap()
-}
-fn port(listener: &TcpListener) -> u16 {
-    listener.local_addr().unwrap().port()
-}
-fn credentials() -> Credentials {
-    Credentials {
-        username: "Walker".into(),
-        password: "a & b".into(),
-    }
-}
-
-async fn request(listener: &TcpListener) -> (TcpStream, String) {
-    let mut socket = BufReader::new(listener.accept().await.unwrap().0);
-    let mut headers = String::new();
-    while !headers.ends_with("\r\n\r\n") {
-        assert!(socket.read_line(&mut headers).await.unwrap() > 0);
-    }
-    let len = headers
-        .to_ascii_lowercase()
-        .lines()
-        .find_map(|l| l.strip_prefix("content-length: ")?.parse().ok())
-        .unwrap_or(0);
-    let mut bytes = vec![0; len];
-    socket.read_exact(&mut bytes).await.unwrap();
-    headers.push_str(std::str::from_utf8(&bytes).unwrap());
-    assert!(!headers.to_ascii_lowercase().contains("x-device-id"));
-    (socket.into_inner(), headers)
-}
-
-async fn respond(mut socket: TcpStream, status: u16, bytes: &[u8]) {
-    socket
-        .write_all(
-            format!(
-                "HTTP/1.1 {status} reply\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                bytes.len()
-            )
-            .as_bytes(),
-        )
-        .await
-        .unwrap();
-    socket.write_all(bytes).await.unwrap();
-}
-
-async fn grant(http: &TcpListener, tcp: &TcpListener) {
-    let (socket, req) = request(http).await;
-    assert!(req.starts_with("POST /game/api/login/now HTTP"));
-    assert!(req.ends_with("user=Walker&pass=a+%26+b&option=1"));
-    let data = serde_json::json!({"login":{"bSuccess":"1","sToken":"offline","iUpgDays":"0"},
-    "servers":[{"sName":"Test","sIP":"127.0.0.1","iPort":port(tcp).to_string(),"iMax":0,"iCount":414,"bOnline":1}]});
-    respond(socket, 200, data.to_string().as_bytes()).await;
-}
-
-type Peer = BufReader<TcpStream>;
-async fn read(peer: &mut Peer) -> String {
-    let mut data = Vec::new();
-    peer.read_until(0, &mut data).await.unwrap();
-    assert_eq!(data.pop(), Some(0));
-    String::from_utf8(data).unwrap()
-}
-async fn send(peer: &mut Peer, text: &str) {
-    peer.get_mut()
-        .write_all(format!("{text}\0").as_bytes())
-        .await
-        .unwrap();
-}
-
-async fn accept(tcp: &TcpListener, version: &str, reply: &str) -> Peer {
-    let mut peer = BufReader::new(tcp.accept().await.unwrap().0);
-    let mut ver = Vec::new();
-    peer.read_until(0, &mut ver).await.unwrap();
-    assert_eq!(ver, VERSION_CHECK);
-    send(&mut peer, "%xt%server%-1%hello%").await;
-    send(&mut peer, OK).await;
-    let login = read(&mut peer).await;
-    assert!(login.contains(&format!("SPIDER#0001~Walker~{version}")));
-    assert!(login.contains("<pword><![CDATA[offline]]></pword>"));
-    send(&mut peer, "<msg t='sys'><body action='logOK'/></msg>").await;
-    send(&mut peer, reply).await;
-    peer
-}
+use crate::{Api, Driver, Error, Event, MonMapId, Update, loopback::*};
+use tokio::{io::AsyncReadExt, time::timeout};
 
 async fn connect(api: &Api) -> Driver {
     let account = Rc::new(api.login(&credentials()).await.unwrap());
@@ -321,6 +229,8 @@ fn idle_has_no_deadline_and_one_due_tick_sends_only_the_expired_actions() {
 fn item_actions_send_server_ids_bundle_sizes_and_the_correct_rooms() {
     let (mut client, mut rx) = game();
     let now = std::time::Instant::now();
+    client.world.boosts.fill(None);
+    client.tick(client.deadline().unwrap()).unwrap();
     let shop = crate::wire::parse(
         r#"{"b":{"o":{"cmd":"loadShop","shopinfo":{"ShopID":2,"items":[
         {"ShopItemID":31,"ItemID":99,"iQty":4,"iStk":16,"iCost":5},
@@ -356,6 +266,25 @@ fn item_actions_send_server_ids_bundle_sizes_and_the_correct_rooms() {
     ] {
         assert_eq!(sent(&mut rx), expected);
     }
+    let due = client.deadline().unwrap();
+    client.tick(due).unwrap();
+    assert_eq!(rx.len(), 1);
+    assert_eq!(sent(&mut rx), "%xt%zm%retrieveInventory%32%9%");
+    assert_eq!(client.deadline(), None);
+    assert_eq!(client.buy(31, 5), Err(Error::Action));
+    let inventory = crate::wire::parse(ROOM.lines().nth(4).unwrap()).unwrap();
+    assert!(matches!(
+        client.world.apply(&inventory, due),
+        Ok(Update::None)
+    ));
+    client.buy(31, 5).unwrap();
+    assert_eq!(sent(&mut rx), "%xt%zm%buyItem%32%99%2%31%8%");
+    let receipt =
+        crate::wire::parse(r#"{"b":{"o":{"cmd":"buyItem","bitSuccess":1,"ItemID":99,"iQty":8}}}"#)
+            .unwrap();
+    client.world.apply(&receipt, due).unwrap();
+    assert_eq!(client.deadline(), None);
+    client.tick(due + Duration::from_secs(6)).unwrap();
     assert!(client.join("battleon%fake", "Enter", "Spawn").is_err());
     assert!(client.send("%xt%zm%cmd%1%\0%").is_err());
     assert!(rx.is_empty());
@@ -464,6 +393,14 @@ fn a_consumable_is_castable_only_after_its_action_is_confirmed() {
     assert_eq!(sent(&mut rx), "%xt%zm%geia%32%scroll%210%77%");
     assert!(!client.ready(5, now));
     assert_eq!(client.slot_item(77), Err(Error::Action));
+    let warning =
+        crate::wire::parse("%xt%warning%-1%You cannot do that too soon after combat.%").unwrap();
+    client.world.apply(&warning, now).unwrap();
+    client.slot_item(77).unwrap();
+    assert!(sent(&mut rx).contains("%geia%"));
+    client.world.slotting.as_mut().unwrap().2 = now;
+    client.slot_item(77).unwrap();
+    assert!(sent(&mut rx).contains("%geia%"));
     let reply = |client: &mut crate::Client, id: i32, accepted: bool| {
         let raw = serde_json::json!({"b":{"o":{"cmd":"seia","iRes":accepted,"o":{"id":id,"tgt":"s","cd":700}}}}).to_string();
         crate::driver::receive(client, &crate::wire::parse(&raw).unwrap(), now).unwrap();

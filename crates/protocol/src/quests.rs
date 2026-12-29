@@ -90,10 +90,10 @@ impl Progress {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct QuestRules {
     pub required: Vec<ItemCount>,
-    period: String,
-    index: i32,
-    member: bool,
-    level: i32,
+    pub period: String,
+    pub index: i32,
+    pub member: bool,
+    pub level: i32,
     class: i32,
     cp: i32,
     faction: i32,

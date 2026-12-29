@@ -7,6 +7,9 @@ pub(crate) fn send_to_server(loader: &impl Loader, packet: &str) -> Result<bool,
     if !bridge::auth::is_logged_in(loader)? {
         return Ok(false);
     }
+    if let Some(s) = loader.session() {
+        return Ok(s.act(|c| c.send(packet)));
+    }
     bridge::flash::call_game_function(
         loader,
         "sfc.sendString",
@@ -23,7 +26,11 @@ pub(crate) fn send_to_client(
         return Ok(false);
     }
     let packet = json!({ "t": "xt", "b": { "r": -1, "o": data } });
-    bridge::flash::send_client_packet(loader, &packet.to_string(), "json")?;
+    if let Some(s) = loader.session() {
+        s.inject(&packet.to_string())?;
+    } else {
+        bridge::flash::send_client_packet(loader, &packet.to_string(), "json")?;
+    }
     Ok(true)
 }
 
@@ -89,6 +96,17 @@ pub(crate) fn send(
     }
     let packet = packet.trim();
     let filled = fill(loader, packet)?;
+    if let Some(s) = loader.session() {
+        match target {
+            PacketTarget::Client => s.inject(&filled)?,
+            PacketTarget::Server => s
+                .client()
+                .ok_or(BridgeError::Stopped)?
+                .borrow()
+                .send(&filled)?,
+        }
+        return Ok(Delivery::Sent);
+    }
     match (target, client_format(packet)) {
         (PacketTarget::Client, Some(format)) => {
             bridge::flash::send_client_packet(loader, &filled, format)?;
@@ -108,6 +126,20 @@ const ROOM: &str = "{room}";
 
 fn fill(loader: &impl Loader, packet: &str) -> Result<String, BridgeError> {
     let mut packet = packet.to_owned();
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            if packet.contains(ROOM) {
+                packet = packet.replace(ROOM, &w.room.id.to_string())
+            }
+            if packet.contains("{map}") {
+                packet = packet.replace("{map}", &w.room.name)
+            }
+            if packet.contains("{player}") {
+                packet = packet.replace("{player}", &w.me.username)
+            }
+            packet
+        }));
+    }
     let game_object = |path| -> Result<String, BridgeError> {
         Ok(
             match bridge::flash::get_game_object(loader, path)?

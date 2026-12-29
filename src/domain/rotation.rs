@@ -40,6 +40,53 @@ pub(crate) struct CombatSnapshot {
 }
 
 impl CombatSnapshot {
+    fn native(client: &mira_protocol::Client, needs: &SnapshotNeeds, player_auras: bool) -> Self {
+        let now = Instant::now().into_std();
+        let w = &client.world;
+        let vitals = |p: &mira_protocol::RoomPlayer| Vitals {
+            hp: p.hp,
+            max_hp: p.max_hp,
+            mp: p.mp,
+            max_mp: p.max_mp,
+        };
+        Self {
+            me: vitals(&w.me),
+            auras: if player_auras {
+                w.me.auras.clone()
+            } else {
+                Vec::new()
+            },
+            target_auras: if needs.target_auras {
+                w.room
+                    .target
+                    .and_then(|id| w.room.monster(id))
+                    .map(|m| m.auras.clone())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            allies: if needs.allies {
+                w.room
+                    .players
+                    .iter()
+                    .filter(|p| p.cell == w.me.cell)
+                    .map(vitals)
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            skills: std::array::from_fn(|i| {
+                if needs.skill_mask & (1 << i) == 0 || client.skill(i).is_none() {
+                    return None;
+                }
+                Some(SkillState {
+                    cooldown: client.remaining(i, now),
+                    castable: client.castable(i),
+                })
+            }),
+        }
+    }
+
     fn from_value(value: Value) -> Option<Self> {
         let mut fields = row(value)?;
         let auras = auras::from_rows(fields.0.remove("auras").unwrap_or(Value::Null));
@@ -415,6 +462,27 @@ impl Fighter {
         counters: &CounterAttacks,
     ) -> Result<bool, BridgeError> {
         let needs = &self.rotation.needs;
+        if let Some(s) = loader.session() {
+            let Some(client) = s.client() else {
+                return Ok(false);
+            };
+            let snapshot = {
+                let mut c = client.borrow_mut();
+                if !c.world.ready || c.world.me.cell != cell {
+                    return Ok(false);
+                }
+                if (first_attack || c.world.room.target != Some(id))
+                    && c.attack(id, Instant::now().into_std()).is_err()
+                {
+                    return Ok(true);
+                }
+                CombatSnapshot::native(&c, needs, needs.player_auras || counters.enabled())
+            };
+            if !counters.held_by(&snapshot.auras) {
+                self.cast(loader, &snapshot)?;
+            }
+            return Ok(true);
+        }
         let value = bridge::combat::engage_monster(
             loader,
             cell,
@@ -448,6 +516,20 @@ impl Fighter {
         player_auras: Option<Vec<Aura>>,
     ) -> Result<(), BridgeError> {
         let needs = &self.rotation.needs;
+        if let Some(s) = loader.session() {
+            if let Some(client) = s.client() {
+                let mut snapshot = CombatSnapshot::native(
+                    &client.borrow(),
+                    needs,
+                    needs.player_auras && player_auras.is_none(),
+                );
+                if let Some(auras) = player_auras {
+                    snapshot.auras = auras;
+                }
+                self.cast(loader, &snapshot)?;
+            }
+            return Ok(());
+        }
         #[expect(
             clippy::disallowed_methods,
             reason = "the rotation samples the profile's skills and conditions together"
@@ -473,8 +555,13 @@ impl Fighter {
         let Some(cast) = self.rotation.decide(snapshot, now) else {
             return Ok(());
         };
-        let used =
-            bridge::combat::use_skill(loader, &u8::from(cast.skill).to_string(), None, None)?;
+        let used = loader.perform(
+            |c| {
+                c.cast(cast.skill.index() as usize, None, false, now.into_std())
+                    .map(drop)
+            },
+            || bridge::combat::use_skill(loader, &u8::from(cast.skill).to_string(), None, None),
+        )?;
         if used {
             self.rotation.cast(cast, now);
         }

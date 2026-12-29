@@ -167,10 +167,23 @@ pub(crate) fn player_from(value: Value) -> Option<RoomPlayer> {
 
 #[expect(clippy::disallowed_methods, reason = "lists everyone in the room")]
 pub(crate) fn all(loader: &impl Loader) -> Result<Vec<RoomPlayer>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| {
+            std::iter::once(&w.me)
+                .chain(&w.room.players)
+                .cloned()
+                .collect()
+        }));
+    }
+
     Ok(rows(bridge::players::get_all(loader)?, player_from))
 }
 
 pub(crate) fn get(loader: &impl Loader, username: &str) -> Result<Option<RoomPlayer>, BridgeError> {
+    if let Some(s) = loader.session() {
+        return Ok(s.read(|w| w.player(username).cloned()));
+    }
+
     Ok(player_from(bridge::players::get(loader, username.trim())?))
 }
 
