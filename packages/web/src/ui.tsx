@@ -46,7 +46,7 @@ import { type Member, type MemberKey, find } from "./fleet.ts";
 import { ICONS, type IconName } from "./icons.ts";
 import type { View } from "./route.ts";
 import { Scroller } from "./scroller.tsx";
-import { type Link, reconnecting } from "./stream.ts";
+import { type Link, type ServerDirectory, reconnecting } from "./stream.ts";
 import { type Keys, keysOf } from "./targets.ts";
 import type { Loaded } from "./values.ts";
 
@@ -89,6 +89,7 @@ export interface Remote {
   readonly token: Token;
   readonly link: Accessor<Link>;
   readonly fleet: Accessor<Fleet>;
+  readonly servers: Accessor<ServerDirectory | null>;
   readonly unredacted: Accessor<Fleet>;
   readonly redacting: Accessor<boolean>;
   readonly members: Accessor<readonly Member[]>;

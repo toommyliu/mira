@@ -29,7 +29,7 @@ import { Scroller } from "./scroller.tsx";
 import { SEARCH_KEYS, SearchDialog } from "./search.tsx";
 import { SetupDialog } from "./setup.tsx";
 import { SidebarHandle, createSidebarWidth } from "./sidebar.tsx";
-import { type Link, type Page, openStream } from "./stream.ts";
+import { type Link, type Page, type ServerDirectory, openStream } from "./stream.ts";
 import { Setups, SidebarSetups } from "./setups.tsx";
 import { ThemeMenu } from "./theme-menu.tsx";
 import {
@@ -106,6 +106,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   const token = props.session.token;
   const [link, setLink] = createSignal<Link>({ kind: "connecting" }, { ownedWrite: true });
   const [fleet, setFleet] = createSignal<Fleet | null>(null);
+  const [servers, setServers] = createSignal<ServerDirectory | null>(null);
   const [lostAt, setLostAt] = createSignal<number | null>(null, { ownedWrite: true });
   const [log, setLog] = createSignal<Log>(emptyLog(null));
   const [redacting, setRedacting] = createSignal(savedRedact());
@@ -193,11 +194,13 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     page,
     listener: {
       link: (next) => {
+        if (next.kind === "live" && servers()?.stream.instance !== next.instance) setServers(null);
         setLink(next);
         setLostAt((at) => (next.kind === "live" ? null : (at ?? Date.now())));
         if (next.kind === "signedOut") props.onSignedOut(token);
       },
       fleet: setFleet,
+      servers: setServers,
       log: (event) => setLog((current) => applyLog(current, event)),
     },
   });
@@ -495,6 +498,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
           token,
           link,
           fleet: () => current().shown,
+          servers,
           unredacted: () => current().real,
           redacting,
           members: all,

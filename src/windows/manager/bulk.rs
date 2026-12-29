@@ -172,7 +172,7 @@ impl Manager {
         picks: HashSet<AccountId>,
         cx: &mut Context<Self>,
     ) {
-        self.check_stale_servers(cx);
+        ServerDirectory::refresh_if_stale(cx);
         self.moving = Some(Moving {
             open: true,
             accounts,

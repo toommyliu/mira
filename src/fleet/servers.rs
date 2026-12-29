@@ -20,19 +20,22 @@ pub(crate) enum ServerCheckStatus {
 }
 
 impl ServerCheckStatus {
-    pub(crate) fn stale(self) -> bool {
+    pub(crate) fn fresh_for(self, now: Instant) -> Duration {
         match self {
-            Self::Idle | Self::Failed(_) => true,
-            Self::Running => false,
-            Self::Done(at) => at.elapsed() >= SERVERS_FRESH_FOR,
+            Self::Done(at) => (at + SERVERS_FRESH_FOR).saturating_duration_since(now),
+            _ => Duration::ZERO,
         }
     }
 
-    pub(crate) fn ready(self) -> bool {
+    pub(crate) fn needs_check(self, now: Instant) -> bool {
+        self.ready(now) && self.fresh_for(now).is_zero()
+    }
+
+    fn ready(self, now: Instant) -> bool {
         match self {
             Self::Idle => true,
             Self::Running => false,
-            Self::Done(at) | Self::Failed(at) => at.elapsed() >= SERVERS_RECHECK_AFTER,
+            Self::Done(at) | Self::Failed(at) => now >= at + SERVERS_RECHECK_AFTER,
         }
     }
 }
@@ -78,9 +81,11 @@ impl ServerDirectory {
     }
 
     #[cfg(test)]
-    pub(crate) fn sample_after_failure(list: Vec<net::Server>) -> Self {
+    pub(crate) fn sample_after_failure(list: Vec<net::Server>, cx: &App) -> Self {
         Self {
-            status: ServerCheckStatus::Failed(Instant::now() - SERVERS_RECHECK_AFTER),
+            status: ServerCheckStatus::Failed(
+                cx.background_executor().now() - SERVERS_RECHECK_AFTER,
+            ),
             ..Self::with_fetch(Box::new(move |cx| {
                 let list = list.clone();
                 let executor = cx.background_executor().clone();
@@ -102,7 +107,7 @@ impl ServerDirectory {
             .filter(|directory| {
                 directory
                     .fetched_at
-                    .is_some_and(|at| at.elapsed() < SERVERS_FRESH_FOR)
+                    .is_some_and(|at| cx.background_executor().now() < at + SERVERS_FRESH_FOR)
             })
             .map_or(&[], |directory| &directory.list)
     }
@@ -112,10 +117,20 @@ impl ServerDirectory {
             .map_or(ServerCheckStatus::Idle, |directory| directory.status)
     }
 
+    pub(crate) fn ready(cx: &App) -> bool {
+        Self::status(cx).ready(cx.background_executor().now())
+    }
+
+    pub(crate) fn refresh_if_stale(cx: &mut App) {
+        if Self::status(cx).needs_check(cx.background_executor().now()) {
+            Self::refresh(cx);
+        }
+    }
+
     pub(crate) fn refresh(cx: &mut App) {
         let Some(directory) = cx
             .try_global::<Self>()
-            .filter(|directory| directory.status.ready())
+            .filter(|directory| directory.status.ready(cx.background_executor().now()))
         else {
             return;
         };
@@ -124,17 +139,17 @@ impl ServerDirectory {
         cx.spawn(async move |cx| {
             let checked = checked.await;
             cx.update(|cx| {
+                let now = cx.background_executor().now();
                 let directory = cx.global_mut::<Self>();
                 directory.status = match checked {
                     Ok(list) => {
-                        let now = Instant::now();
                         directory.list = list;
                         directory.fetched_at = Some(now);
                         ServerCheckStatus::Done(now)
                     }
                     Err(error) => {
                         tracing::warn!(error = format!("{error:#}"), "couldn't check the servers");
-                        ServerCheckStatus::Failed(Instant::now())
+                        ServerCheckStatus::Failed(now)
                     }
                 };
             });
@@ -159,7 +174,7 @@ mod tests {
         cx.update(|cx| {
             let mut directory =
                 ServerDirectory::sample(vec![net::Server::sample("Twig", 42, 100, 20)]);
-            let checked = Instant::now() - SERVERS_RECHECK_AFTER;
+            let checked = cx.background_executor().now() - SERVERS_RECHECK_AFTER;
             directory.status = ServerCheckStatus::Done(checked);
             directory.fetched_at = Some(checked);
             cx.set_global(directory);
@@ -170,7 +185,7 @@ mod tests {
             ));
             assert_eq!(ServerDirectory::fresh_servers(cx)[0].name, "Twig");
             cx.global_mut::<ServerDirectory>().fetched_at =
-                Some(Instant::now() - SERVERS_FRESH_FOR);
+                Some(cx.background_executor().now() - SERVERS_FRESH_FOR);
             assert!(ServerDirectory::fresh_servers(cx).is_empty());
         });
     }
@@ -195,7 +210,7 @@ mod tests {
         cx.update(|cx| {
             ServerDirectory::refresh(cx);
             assert_eq!(ServerDirectory::servers(cx)[0].name, "Twig");
-            assert!(!ServerDirectory::status(cx).stale());
+            assert!(!ServerDirectory::status(cx).needs_check(cx.background_executor().now()));
         });
         assert_eq!(calls.get(), 1);
     }

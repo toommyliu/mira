@@ -64,6 +64,7 @@ pub(super) struct Shared {
     pub(super) devices: Arc<Devices>,
     pub(super) requests: async_channel::Sender<Request>,
     pub(super) snapshots: watch::Receiver<Bytes>,
+    pub(super) servers: watch::Receiver<Bytes>,
     pub(super) serve: watch::Receiver<Option<Serve>>,
     pub(super) instance: Arc<str>,
 }
@@ -194,10 +195,7 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
             accepted,
         ),
         (&Method::POST, "/api/v1/pair") => pair(&state, request, &origin, accepted).await,
-        (
-            &Method::GET,
-            "/api/v1/fleet" | "/api/v1/events" | "/api/v1/scripts" | "/api/v1/servers",
-        ) => {
+        (&Method::GET, "/api/v1/fleet" | "/api/v1/events" | "/api/v1/scripts") => {
             let signed = match sign_in(&state, request.headers(), &origin) {
                 Ok(signed) => signed,
                 Err(code) => return status(code),
@@ -205,17 +203,10 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
             match path.as_str() {
                 "/api/v1/events" => events(state, signed, accepted).await,
                 "/api/v1/fleet" => fleet(&state, accepted).await,
-                _ => {
-                    let query = if path == "/api/v1/scripts" {
-                        Request::Scripts
-                    } else {
-                        Request::Servers
-                    };
-                    match ask(&state, query).await {
-                        Some(body) => json_bytes(StatusCode::OK, body, accepted),
-                        None => refused(Refusal::Busy, accepted),
-                    }
-                }
+                _ => match ask(&state, Request::Scripts).await {
+                    Some(body) => json_bytes(StatusCode::OK, body, accepted),
+                    None => refused(Refusal::Busy, accepted),
+                },
             }
         }
         (&Method::GET, path) if path.starts_with("/api/v1/scripts/") => {
@@ -766,6 +757,9 @@ async fn feed(
             &serde_json::to_vec(&hello).expect("hello serializes"),
         )
         .await?;
+    let mut servers = state.shared.servers.clone();
+    let directory = servers.borrow_and_update().clone();
+    writer.event("servers", &directory).await?;
     let mut snapshots = state.shared.snapshots.clone();
     let first = snapshots.borrow_and_update().clone();
     writer.event("fleet", &first).await?;
@@ -782,6 +776,11 @@ async fn feed(
                     following = follow(state, tab).await?;
                     if following.is_none() {writer.closed(tab).await?;}
                 }
+            }
+            changed = servers.changed() => {
+                changed.ok()?;
+                let json = servers.borrow_and_update().clone();
+                writer.event("servers", &json).await?;
             }
             changed = snapshots.changed() => {
                 changed.ok()?;

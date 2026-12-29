@@ -13,13 +13,16 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const SNAPSHOT: &str = r#"{"api":6,"revision":1,"tabs":[]}"#;
+const SNAPSHOT: &str = r#"{"api":7,"revision":1,"tabs":[]}"#;
+
+const DIRECTORY: &str = r#"{"status":"idle","canCheck":true,"servers":[]}"#;
 
 struct Harness {
     port: u16,
     devices: Arc<Devices>,
     saved: PathBuf,
     snapshots: watch::Sender<Bytes>,
+    servers: watch::Sender<Bytes>,
     serve: watch::Sender<Option<Serve>>,
     _server: Handle,
 }
@@ -32,7 +35,7 @@ fn paired_app() -> (
     State,
     DeviceId,
     async_channel::Receiver<Request>,
-    watch::Sender<Bytes>,
+    (watch::Sender<Bytes>, watch::Sender<Bytes>),
 ) {
     let folder = crate::test_support::scratch("remote-deadlines");
     let lock = File::create(folder.join("remote.lock")).unwrap();
@@ -43,18 +46,20 @@ fn paired_app() -> (
         .unwrap();
     let (requests, received) = async_channel::unbounded();
     let snapshots = watch::Sender::new(Bytes::from_static(SNAPSHOT.as_bytes()));
+    let servers = watch::Sender::new(Bytes::from_static(DIRECTORY.as_bytes()));
     let state = State {
         shared: Shared {
             devices: Arc::new(devices),
             requests,
             snapshots: snapshots.subscribe(),
+            servers: servers.subscribe(),
             serve: watch::channel(None).1,
             instance: "abc".into(),
         },
         streams: Mutex::default(),
         asks: Semaphore::new(MAX_ASKS),
     };
-    (state, device.id, received, snapshots)
+    (state, device.id, received, (snapshots, servers))
 }
 
 fn answer(request: Request) {
@@ -71,7 +76,7 @@ fn answer(request: Request) {
         Request::Command { reply, .. } => {
             let _ = reply.send(Err(Refusal::Gone));
         }
-        Request::Scripts(_) | Request::Inputs { .. } | Request::Servers(_) => {}
+        Request::Scripts(_) | Request::Inputs { .. } => {}
         Request::Paired | Request::Detach | Request::Unfollow { .. } => {}
     }
 }
@@ -87,6 +92,7 @@ fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Har
     let port = listener.local_addr().unwrap().port();
     let (requests, received) = async_channel::unbounded();
     let snapshots = watch::Sender::new(Bytes::from_static(SNAPSHOT.as_bytes()));
+    let servers = watch::Sender::new(Bytes::from_static(DIRECTORY.as_bytes()));
     let serve = watch::Sender::new(None);
     thread::spawn(move || {
         while let Ok(request) = received.recv_blocking() {
@@ -99,6 +105,7 @@ fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Har
             devices: devices.clone(),
             requests,
             snapshots: snapshots.subscribe(),
+            servers: servers.subscribe(),
             serve: serve.subscribe(),
             instance: "abc".into(),
         },
@@ -109,6 +116,7 @@ fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Har
         devices,
         saved,
         snapshots,
+        servers,
         serve,
         _server: server,
     }
@@ -385,7 +393,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     assert_eq!(tabs.body, SNAPSHOT.as_bytes());
 
     let large = format!(
-        r#"{{"api":6,"revision":2,"tabs":[{}]}}"#,
+        r#"{{"api":7,"revision":2,"tabs":[{}]}}"#,
         vec![r#"{"id":"abc-1","title":"Artix","login":"online"}"#; 40].join(",")
     );
     harness
@@ -532,7 +540,7 @@ impl Stream {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(hello["api"], 6);
+        assert_eq!(hello["api"], crate::remote::API);
         assert_eq!(hello["instance"], "abc");
         hello["streamId"].clone()
     }
@@ -545,9 +553,20 @@ fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked
     let (status, mut stream) = Stream::open(harness.port, &bearer);
     assert_eq!(status, 200);
     stream.until(&format!("event: fleet\ndata: {SNAPSHOT}\n\n"));
+    assert!(
+        stream
+            .text()
+            .contains(&format!("event: servers\ndata: {DIRECTORY}\n\n"))
+    );
+    let checking = DIRECTORY
+        .replace("idle", "running")
+        .replace("true", "false");
+    harness.servers.send_replace(Bytes::from(checking.clone()));
+    stream.until(&format!("event: servers\ndata: {checking}\n\n"));
+    assert_eq!(stream.text().matches("event: fleet").count(), 1);
 
     let rows = [r#"{"id":"abc-1","title":"Artix","login":"online","area":"battleon"}"#; 10];
-    let first = format!(r#"{{"api":6,"revision":2,"tabs":[{}]}}"#, rows.join(","));
+    let first = format!(r#"{{"api":7,"revision":2,"tabs":[{}]}}"#, rows.join(","));
     harness
         .snapshots
         .send_replace(Bytes::from(first.clone().into_bytes()));
@@ -1003,9 +1022,6 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
         Request::Scripts(reply) => reply
             .send(Bytes::from_static(br#"{"entries":[]}"#))
             .unwrap(),
-        Request::Servers(reply) => reply
-            .send(Bytes::from_static(br#"{"servers":[]}"#))
-            .unwrap(),
         Request::Inputs { id, reply } => reply.send(Ok(json!({"id":id}))).unwrap(),
         Request::Command {
             accepted, reply, ..
@@ -1023,7 +1039,6 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
     let bearer = pair(&harness);
     for (path, body) in [
         ("scripts", json!({"entries":[]})),
-        ("servers", json!({"servers":[]})),
         ("scripts/example/inputs", json!({"id":"example"})),
     ] {
         let path = format!("/api/v1/{path}");

@@ -40,6 +40,7 @@ const BURST: Duration = Duration::from_millis(300);
 
 pub(super) struct Watching {
     snapshots: watch::Sender<Bytes>,
+    servers: watch::Sender<Bytes>,
     revision: u64,
     scripts_revision: Option<u64>,
     viewers: usize,
@@ -48,9 +49,10 @@ pub(super) struct Watching {
 }
 
 impl Watching {
-    pub(super) fn new(snapshots: watch::Sender<Bytes>) -> Self {
+    pub(super) fn new(snapshots: watch::Sender<Bytes>, servers: watch::Sender<Bytes>) -> Self {
         Self {
             snapshots,
+            servers,
             revision: 0,
             scripts_revision: None,
             viewers: 0,
@@ -67,6 +69,7 @@ struct Projector {
     flush: Option<(Instant, Task<()>)>,
     relist: Option<Task<()>>,
     _refresh: Option<Task<()>>,
+    _servers: Subscription,
     _catalog: Subscription,
     _inputs: Subscription,
     _changes: Subscription,
@@ -87,7 +90,9 @@ pub(super) fn handle(request: Request, cx: &mut App) {
         Request::Attach(reply) => {
             if with_watching(cx, |watching, cx| {
                 watching.viewers += 1;
-                watching.projector.get_or_insert_with(|| Projector::new(cx));
+                watching
+                    .projector
+                    .get_or_insert_with(|| Projector::new(watching.servers.clone(), cx));
             })
             .is_some()
             {
@@ -159,9 +164,6 @@ pub(super) fn handle(request: Request, cx: &mut App) {
         }
         Request::Scripts(reply) => super::catalog::list(reply, cx),
         Request::Inputs { id, reply } => catalog::inputs(id, reply, cx),
-        Request::Servers(reply) => {
-            let _ = reply.send(servers(cx));
-        }
     }
 }
 
@@ -207,21 +209,16 @@ struct Server<'a> {
 struct Servers<'a> {
     servers: Vec<Server<'a>>,
     status: ServerState,
-    age_ms: Option<u128>,
-    ready: bool,
-    stale: bool,
+    can_check: bool,
 }
 
-fn servers(cx: &mut App) -> Bytes {
-    if ServerDirectory::status(cx).stale() {
-        ServerDirectory::refresh(cx);
-    }
+fn servers(cx: &App) -> Bytes {
     let status = ServerDirectory::status(cx);
-    let (state, age) = match status {
-        ServerCheckStatus::Idle => (ServerState::Idle, None),
-        ServerCheckStatus::Running => (ServerState::Running, None),
-        ServerCheckStatus::Done(at) => (ServerState::Done, Some(at.elapsed().as_millis())),
-        ServerCheckStatus::Failed(at) => (ServerState::Failed, Some(at.elapsed().as_millis())),
+    let state = match status {
+        ServerCheckStatus::Idle => ServerState::Idle,
+        ServerCheckStatus::Running => ServerState::Running,
+        ServerCheckStatus::Done(_) => ServerState::Done,
+        ServerCheckStatus::Failed(_) => ServerState::Failed,
     };
     let servers = ServerDirectory::servers(cx)
         .iter()
@@ -237,12 +234,30 @@ fn servers(cx: &mut App) -> Bytes {
     serde_json::to_vec(&Servers {
         servers,
         status: state,
-        age_ms: age,
-        ready: status.ready(),
-        stale: ServerDirectory::fresh_servers(cx).is_empty(),
+        can_check: status.needs_check(cx.background_executor().now()),
     })
     .expect("servers serialize")
     .into()
+}
+
+fn watch_servers(updates: watch::Sender<Bytes>, cx: &mut App) -> Subscription {
+    let mut _expiry = None;
+    let mut publish = move |cx: &mut App| {
+        let remaining = ServerDirectory::status(cx).fresh_for(cx.background_executor().now());
+        let next = servers(cx);
+        if *updates.borrow() != next {
+            updates.send_replace(next);
+        }
+        _expiry = (!remaining.is_zero()).then(|| {
+            let updates = updates.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(remaining).await;
+                cx.update(|cx| updates.send_replace(servers(cx)));
+            })
+        });
+    };
+    publish(cx);
+    cx.observe_global::<ServerDirectory>(publish)
 }
 
 fn mark(delay: Duration, cx: &mut App) {
@@ -324,7 +339,7 @@ fn flush(cx: &mut App) {
 }
 
 impl Projector {
-    fn new(cx: &mut App) -> Self {
+    fn new(servers: watch::Sender<Bytes>, cx: &mut App) -> Self {
         let fleet = FleetView::lease(cx);
         let refresh = cx.has_global::<schedules::ScheduleDriver>().then(|| {
             cx.spawn(async move |cx| {
@@ -354,6 +369,7 @@ impl Projector {
                     cx,
                 )
             }),
+            _servers: watch_servers(servers, cx),
             _inputs: cx.observe_global::<ScriptInputStore>(|cx| mark(FLUSH, cx)),
             _catalog: cx.observe_global::<ScriptCatalog>(|cx| mark(FLUSH, cx)),
             fleet,
@@ -1749,6 +1765,61 @@ mod tests {
     }
 
     #[gpui::test]
+    fn viewers_share_desktop_server_checks_and_learn_when_counts_expire(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::remote;
+
+        let folder = tempfile::tempdir().unwrap();
+        let mut updates = cx.update(|cx| {
+            let twig = crate::ruffle::net::Server::sample("Twig", 23, 100, 42);
+            cx.set_global(ServerDirectory::sample_after_failure(vec![twig], cx));
+            remote::fake(
+                folder.path(),
+                &[("Phone", remote::LOOPBACK, 0)],
+                Some(remote::Reach::Checking),
+                None,
+                cx,
+            );
+            remote::attach(cx);
+            watching(cx).unwrap().read(cx).servers.subscribe()
+        });
+        cx.run_until_parked();
+        let read = |updates: &mut watch::Receiver<Bytes>| {
+            serde_json::from_slice::<Value>(&updates.borrow_and_update()).unwrap()
+        };
+        assert_eq!(read(&mut updates)["status"], "failed");
+        let (reply, mut received) = oneshot::channel();
+        cx.update(|cx| {
+            let device = remote::devices(cx).unwrap().list(remote::now()).remove(0);
+            let command =
+                serde_json::from_value(json!({"type":"check_servers", "instance":"test"})).unwrap();
+            commands::handle(device.id, command, reply, cx);
+        });
+        cx.run_until_parked();
+        received.try_recv().unwrap().unwrap();
+        assert_eq!(read(&mut updates)["status"], "running");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let fresh = read(&mut updates);
+        assert_eq!(fresh["servers"][0]["name"], "Twig");
+        assert_eq!(fresh["canCheck"], false);
+        cx.executor().advance_clock(Duration::from_secs(59));
+        cx.update(ServerDirectory::refresh_if_stale);
+        cx.run_until_parked();
+        assert!(!updates.has_changed().unwrap());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let stale = read(&mut updates);
+        assert_eq!(stale["canCheck"], true);
+        assert_eq!(stale["servers"], fresh["servers"]);
+        cx.update(|cx| handle(Request::Detach, cx));
+        cx.update(ServerDirectory::refresh_if_stale);
+        cx.run_until_parked();
+        assert!(!updates.has_changed().unwrap());
+    }
+
+    #[gpui::test]
     fn the_server_directory_returns_cached_counts_without_network_addresses(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1757,7 +1828,7 @@ mod tests {
             cx.set_global(ServerDirectory::sample(vec![twig]));
             let result: Value = serde_json::from_slice(&servers(cx)).unwrap();
             assert_eq!(result["status"], "done");
-            assert_eq!(result["stale"], false);
+            assert_eq!(result["canCheck"], false);
             assert_eq!(
                 result["servers"][0],
                 json!({

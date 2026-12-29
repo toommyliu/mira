@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 6;
+export const API = 7;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -377,9 +377,7 @@ export type ScriptInputs = typeof ScriptInputs.Type;
 
 export const Servers = Schema.Struct({
   status: Schema.Literals(["idle", "running", "done", "failed"]),
-  ageMs: Schema.NullOr(Millis),
-  ready: Schema.Boolean,
-  stale: Schema.Boolean,
+  canCheck: Schema.Boolean,
   servers: Schema.Array(
     Schema.Struct({
       name: Schema.String,
@@ -406,7 +404,7 @@ export const decodeHello = Schema.decodeUnknownExit(Schema.fromJsonString(Hello)
 export const decodeLog = Schema.decodeUnknownExit(Schema.fromJsonString(LogEvent));
 const decodeLibrary = Schema.decodeUnknownExit(Library);
 const decodeInputs = Schema.decodeUnknownExit(ScriptInputs);
-const decodeServers = Schema.decodeUnknownExit(Servers);
+export const decodeServers = Schema.decodeUnknownExit(Schema.fromJsonString(Servers));
 const decodeProblem = Schema.decodeUnknownExit(Problem);
 const decodeCreated = Schema.decodeUnknownExit(Created);
 
@@ -507,7 +505,6 @@ export const library = (token: Token, signal?: AbortSignal) =>
   read(token, "/api/v1/scripts", decodeLibrary, signal);
 export const inputs = (token: Token, id: ScriptId, signal: AbortSignal) =>
   read(token, `/api/v1/scripts/${encodeURIComponent(id)}/inputs`, decodeInputs, signal);
-export const servers = (token: Token) => read(token, "/api/v1/servers", decodeServers);
 
 export type Posted =
   | { kind: "ok"; setupId: SetupId | null }

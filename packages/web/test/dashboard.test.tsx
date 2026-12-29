@@ -5,7 +5,7 @@ import { Show, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { AccountView } from "../src/account.tsx";
-import { API, type Entry, type Fleet, library } from "../src/api.ts";
+import { API, type Entry, type Fleet, type Servers, library } from "../src/api.ts";
 import { DAYS } from "../src/facts.ts";
 import { ServerPicker } from "../src/blocker.tsx";
 import { type Order, type Sent, blocked } from "../src/commands.ts";
@@ -25,7 +25,7 @@ import {
 import { RunDialog } from "../src/run.tsx";
 import { SetupDialog } from "../src/setup.tsx";
 import { Dashboard } from "../src/shell.tsx";
-import type { Link } from "../src/stream.ts";
+import type { Link, ServerDirectory } from "../src/stream.ts";
 import { Act, type Remote, RemoteContext } from "../src/ui.tsx";
 import {
   DAILY,
@@ -130,6 +130,7 @@ afterEach(() => {
 function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connection: Link = live) {
   const [link, setLink] = createSignal(connection);
   const [current, setCurrent] = createSignal(start);
+  const [servers, setServers] = createSignal<ServerDirectory | null>(null);
   const orders: Order[] = [];
   const replies: (Sent | Promise<Sent>)[] = [];
   const reported: Sent[] = [];
@@ -143,6 +144,7 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
     token,
     link,
     fleet: current,
+    servers,
     unredacted: current,
     redacting: () => false,
     members: list,
@@ -163,7 +165,7 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
   };
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <RemoteContext value={remote}>{view(list)}</RemoteContext>, root);
-  return { orders, replies, reported, failed, update: setCurrent, connect: setLink };
+  return { orders, replies, reported, failed, update: setCurrent, connect: setLink, setServers };
 }
 
 function find<T extends HTMLElement>(selector: string, name?: string): T {
@@ -1967,26 +1969,21 @@ test("a script refresh that fails after Mira is already back runs again", async 
 
 test("only the current server and offline servers can't be picked", async () => {
   const server = { players: 5, capacity: 10, online: true, members: false, pingMs: null };
-  vi.stubGlobal("fetch", () =>
-    Promise.resolve(
-      Response.json({
-        status: "done",
-        ageMs: 0,
-        ready: true,
-        stale: false,
-        servers: [
-          { ...server, name: "Artix", pingMs: 42 },
-          { ...server, name: "Safiria", members: true, pingMs: 118 },
-          { ...server, name: "Galanoth", players: 10, pingMs: 236 },
-          { ...server, name: "Yokai" },
-          { ...server, name: "Yorumi", players: 0, online: false },
-        ],
-      }),
-    ),
-  );
-  const { orders } = show(fleet({ accounts: [account("ruby")] }), (list) => (
+  const { orders, setServers } = show(fleet({ accounts: [account("ruby")] }), (list) => (
     <ServerPicker members={list()} />
   ));
+  setServers({
+    stream: live,
+    status: "done",
+    canCheck: false,
+    servers: [
+      { ...server, name: "Artix", pingMs: 42 },
+      { ...server, name: "Safiria", members: true, pingMs: 118 },
+      { ...server, name: "Galanoth", players: 10, pingMs: 236 },
+      { ...server, name: "Yokai" },
+      { ...server, name: "Yorumi", players: 0, online: false },
+    ],
+  });
   await settle();
   const rows = [...document.querySelectorAll<HTMLElement>(".server")];
   expect(rows.map((row) => [row.textContent, row.ariaDisabled])).toEqual([
@@ -2405,6 +2402,7 @@ async function openDashboard(
   path: string,
   start = twoSetups(),
   libraries: readonly unknown[] = [LIBRARY],
+  directory: Servers = SERVERS,
 ) {
   const commands: { body: unknown; answer: (response: Response) => Promise<void> }[] = [];
   let events = new TransformStream<string, string>();
@@ -2444,9 +2442,8 @@ async function openDashboard(
   history.replaceState(null, "", path);
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <Dashboard session={{ token }} onSignedOut={() => {}} />, root);
-  const hello = () =>
-    emit("hello", { api: API, instance: start.instance, streamId: live.streamId });
-  void hello();
+  void emit("hello", { api: API, instance: start.instance, streamId: live.streamId });
+  void emit("servers", directory);
   const update = async (next: Fleet) => {
     void emit("fleet", next);
     await settle();
@@ -2458,11 +2455,11 @@ async function openDashboard(
     await writer.close();
     await settle();
   };
-  const restore = () => {
+  const restore = (instance: string = start.instance) => {
     events = new TransformStream<string, string>();
     writer = events.writable.getWriter();
     vi.stubGlobal("fetch", serve);
-    void hello();
+    void emit("hello", { api: API, instance, streamId: "restored" });
   };
   return { commands, update, emit, drop, restore };
 }
@@ -4267,7 +4264,6 @@ test("Redact swaps names for aliases and hides room numbers, now and on the next
 
 test("with Redact on, an account's server still shows and can be changed", async () => {
   localStorage.setItem("mira.redact", "on");
-  const server = { players: 5, capacity: 10, online: true, members: false, pingMs: 42 };
   const { commands } = await openDashboard(
     "/account/canary",
     fleet({
@@ -4280,18 +4276,6 @@ test("with Redact on, an account's server still shows and can be changed", async
         }),
       ],
     }),
-    [
-      {
-        status: "done",
-        ageMs: 0,
-        ready: true,
-        stale: false,
-        servers: [
-          { ...server, name: "Artix" },
-          { ...server, name: "Yokai" },
-        ],
-      },
-    ],
   );
   expect(heading()).toBe("Account 1");
   expect(find(".facts").textContent).toContain("ServerArtix");
@@ -4303,11 +4287,9 @@ test("with Redact on, an account's server still shows and can be changed", async
   expect(only(commands).body).toMatchObject({ type: "select_server", server: "Yokai" });
 });
 
-const serversNamed = (...names: string[]) => ({
+const serversNamed = (...names: string[]): Servers => ({
   status: "done",
-  ageMs: 0,
-  ready: true,
-  stale: false,
+  canCheck: false,
   servers: names.map((name) => ({
     name,
     players: 5,
@@ -4326,15 +4308,116 @@ const onServer = (server: string | null, actions: readonly string[]) =>
   });
 const serverRows = () => [...document.querySelectorAll<HTMLElement>(".server-menu .server")];
 
+test("the picker follows desktop server checks without loading over the list or polling", async () => {
+  fakeTime();
+  const { emit, commands } = await openDashboard(
+    "/account/ruby",
+    onServer("Artix", ["close", "select_server"]),
+  );
+  await emit("servers", { ...SERVERS, status: "running", canCheck: false });
+  await settle();
+  const requests = vi.spyOn(globalThis, "fetch");
+  await press("Server: Artix");
+  expect(serverRows().map((row) => row.textContent)).toEqual(["ArtixCurrent542 ms", "Yokai542 ms"]);
+  expect(document.body.textContent).not.toContain("Checking servers");
+  const focused = document.activeElement;
+  await pass(15_000);
+  await emit("servers", serversNamed("Artix", "Yokai", "Galanoth"));
+  await settle();
+  expect(serverRows()).toHaveLength(3);
+  expect(document.activeElement).toBe(focused);
+  expect(requests).not.toHaveBeenCalled();
+  await act(["Servers", "setValue", "Galanoth"]);
+  expect(only(commands).body).toMatchObject({ type: "select_server", server: "Galanoth" });
+});
+
+test("a cold server picker waits for desktop and respects its retry cooldown", async () => {
+  const { emit, commands } = await openDashboard(
+    "/account/ruby",
+    onServer("Artix", ["select_server"]),
+    undefined,
+    { status: "idle", canCheck: true, servers: [] },
+  );
+  expect(commands).toEqual([]);
+  await press("Server: Artix");
+  const first = only(commands);
+  expect(first.body).toMatchObject({ type: "check_servers" });
+  await first.answer(accepted());
+  await emit("servers", { status: "running", canCheck: false, servers: [] });
+  await settle();
+  expect(find(".servers-panel").textContent).toContain("Checking servers");
+  expect(find(".servers-panel").textContent).not.toContain("No servers found");
+  await emit("servers", { status: "failed", canCheck: false, servers: [] });
+  await settle();
+  expect(find<HTMLButtonElement>("button", "Check again").ariaDisabled).toBe("true");
+  await emit("servers", { status: "failed", canCheck: true, servers: [] });
+  await settle();
+  expect(commands).toHaveLength(1);
+  await press("Check again");
+  expect(commands[1]?.body).toMatchObject({ type: "check_servers" });
+  await emit("servers", SERVERS);
+  await settle();
+  expect(serverRows()).toHaveLength(2);
+  expect(find(".servers-panel").textContent).not.toContain("Checking servers");
+});
+
+test("an open picker keeps its rows across reconnects and checks the new desktop after a restart", async () => {
+  fakeTime();
+  const { commands, emit, drop, restore } = await openDashboard(
+    "/account/ruby",
+    onServer("Artix", ["select_server"]),
+  );
+  await press("Server: Artix");
+  await emit("servers", { ...SERVERS, canCheck: true });
+  await settle();
+  await drop();
+  restore();
+  await pass(1_000);
+  expect(serverRows()).toHaveLength(2);
+  await emit("servers", SERVERS);
+  await settle();
+  expect(commands).toEqual([]);
+  await drop();
+  restore("restarted");
+  await pass(1_000);
+  expect(serverRows()).toHaveLength(0);
+  await emit("servers", { status: "idle", canCheck: true, servers: [] });
+  await settle();
+  expect(only(commands).body).toEqual({ type: "check_servers", instance: "restarted" });
+  await emit("servers", serversNamed("Safiria"));
+  await settle();
+  expect(only(serverRows()).textContent).toContain("Safiria");
+});
+
+test("opening an expired server list requests one check and keeps the rows on failure", async () => {
+  const { emit, commands } = await openDashboard(
+    "/account/ruby",
+    onServer("Artix", ["select_server"]),
+  );
+  await emit("servers", { ...SERVERS, canCheck: true });
+  await settle();
+  expect(commands).toEqual([]);
+  await press("Server: Artix");
+  expect(only(commands).body).toMatchObject({ type: "check_servers" });
+  expect(serverRows()).toHaveLength(2);
+  expect(find(".servers-panel").textContent).not.toContain("Checking servers");
+  await only(commands).answer(refused());
+  expect(find(".servers-panel").textContent).toContain("These counts may be old");
+  expect(serverRows()).toHaveLength(2);
+  await emit("servers", SERVERS);
+  await settle();
+  expect(find(".servers-panel").textContent).not.toContain("Check again");
+});
+
 test("an online account changes server from its Server row", async () => {
   const { commands, update } = await openDashboard(
     "/account/ruby",
     onServer("Artix", ["close", "select_server"]),
-    [SERVERS],
   );
   expect(find(".account-actions").textContent).not.toContain("Server");
   await press("Server: Artix");
   expect(serverRows().map((row) => row.textContent)).toEqual(["ArtixCurrent542 ms", "Yokai542 ms"]);
+  expect(serverRows()[0]?.ariaCurrent).toBe("true");
 
   only(serverRows().slice(1)).click();
   await settle();
@@ -4352,7 +4435,8 @@ test("arrow keys move through the servers an account can switch to and Enter pic
   const { commands } = await openDashboard(
     "/account/ruby",
     onServer("Artix", ["close", "select_server"]),
-    [serversNamed("Artix", "Galanoth", "Twilly", "Yokai")],
+    undefined,
+    serversNamed("Artix", "Galanoth", "Twilly", "Yokai"),
   );
   await press("Server: Artix");
   const focused = () =>
@@ -4380,7 +4464,6 @@ test("a server change Mira turns down leaves the list open", async () => {
   const { commands } = await openDashboard(
     "/account/ruby",
     onServer("Artix", ["close", "select_server"]),
-    [SERVERS],
   );
   await press("Server: Artix");
   only(serverRows().slice(1)).click();
@@ -4393,7 +4476,6 @@ test("an account that starts switching while its server list is open moves focus
   const { update } = await openDashboard(
     "/account/ruby",
     onServer("Artix", ["close", "select_server"]),
-    [SERVERS],
   );
   await press("Server: Artix");
   only(serverRows().slice(1)).focus();
@@ -4908,13 +4990,12 @@ test("a refusal after Redact is turned on uses the hidden name", async () => {
 });
 
 test("a late server change leaves the next server list and its ticks alone", async () => {
-  const server = { players: 5, capacity: 10, online: true, members: false, pingMs: 42 };
-  const servers = ["Artix", "Yorumi"].map((name) => ({ ...server, name }));
   const actions = ["select_server"];
   const { commands } = await openDashboard(
     "/",
     fleet({ accounts: [account("ruby", { actions }), account("opal", { actions, tabId: 2 })] }),
-    [{ status: "done", ageMs: 0, ready: true, stale: false, servers }],
+    undefined,
+    serversNamed("Artix", "Yorumi"),
   );
   await tickOn("ruby");
   await pressIn(".bulk-bar", "Server…");
@@ -4954,8 +5035,6 @@ test("changing server moves only the ticked accounts that are somewhere else", a
     actions: ["select_server"],
     place: server === null ? null : { server, area: null, cell: null },
   });
-  const server = { players: 5, capacity: 10, online: true, members: false, pingMs: 42 };
-  const servers = ["Artix", "Yorumi"].map((name) => ({ ...server, name }));
   const { commands } = await openDashboard(
     "/",
     fleet({
@@ -4966,7 +5045,8 @@ test("changing server moves only the ticked accounts that are somewhere else", a
         account("onyx", on("Artix", 4)),
       ],
     }),
-    [{ status: "done", ageMs: 0, ready: true, stale: false, servers }],
+    undefined,
+    serversNamed("Artix", "Yorumi"),
   );
   await tickOn("ruby", "opal", "pearl");
   await pressIn(".bulk-bar", "Server…");
@@ -5039,11 +5119,12 @@ test("the server list follows accounts that move while it's open", async () => {
     actions: ["select_server"],
     place: { server, area: null, cell: null },
   });
-  const server = { players: 5, capacity: 10, online: true, members: false, pingMs: 42 };
-  const servers = ["Artix", "Yorumi"].map((name) => ({ ...server, name }));
-  const { update } = await openDashboard("/", fleet({ accounts: [account("ruby", on("Artix"))] }), [
-    { status: "done", ageMs: 0, ready: true, stale: false, servers },
-  ]);
+  const { update } = await openDashboard(
+    "/",
+    fleet({ accounts: [account("ruby", on("Artix"))] }),
+    undefined,
+    serversNamed("Artix", "Yorumi"),
+  );
   await tickOn("ruby");
   await pressIn(".bulk-bar", "Server…");
   const current = () =>

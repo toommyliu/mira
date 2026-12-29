@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use super::Manager;
-use crate::accounts::AccountId;
+use crate::{accounts::AccountId, fleet::servers::ServerDirectory};
 
 const THRESHOLD: f64 = 4.0;
 const EDGE: Pixels = px(24.0);
@@ -187,7 +187,7 @@ impl Manager {
                     checked.extend(found);
                 }
                 if self.checked.is_empty() && !checked.is_empty() {
-                    self.check_stale_servers(cx);
+                    ServerDirectory::refresh_if_stale(cx);
                 }
                 self.checked = checked;
             }

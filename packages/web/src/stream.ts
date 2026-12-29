@@ -3,10 +3,13 @@ import {
   decodeFleet,
   decodeHello,
   decodeLog,
+  decodeServers,
   post,
   type Fleet,
+  type Instance,
   type LogEvent,
   type Posted,
+  type Servers,
   type StreamId,
   type TabId,
   type Token,
@@ -18,9 +21,12 @@ export const SILENCE_MS = 45_000;
 export const FOLLOW_TIMEOUT_MS = 10_000;
 const RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
 
+type Live = { kind: "live"; streamId: StreamId; instance: Instance };
+export type ServerDirectory = Servers & { stream: Live };
+
 export type Link =
   | { kind: "connecting" }
-  | { kind: "live"; streamId: StreamId }
+  | Live
   | { kind: "retrying" }
   | { kind: "paused" }
   | { kind: "outdated" }
@@ -32,6 +38,7 @@ export const reconnecting = ({ kind }: Link) =>
 export interface Listener {
   readonly link: (link: Link) => void;
   readonly fleet: (fleet: Fleet) => void;
+  readonly servers: (servers: ServerDirectory) => void;
   readonly log: (event: LogEvent) => void;
 }
 
@@ -168,7 +175,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         failures = 0;
         refollows = 0;
         followed = null;
-        set({ kind: "live", streamId: hello.value.streamId });
+        set({ kind: "live", streamId: hello.value.streamId, instance: hello.value.instance });
         void sync();
         return null;
       }
@@ -176,6 +183,12 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         const fleet = decodeFleet(data);
         if (fleet._tag === "Failure") return "outdated";
         listener.fleet(fleet.value);
+        return null;
+      }
+      case "servers": {
+        const servers = decodeServers(data);
+        if (servers._tag === "Failure" || link.kind !== "live") return "outdated";
+        listener.servers({ ...servers.value, stream: link });
         return null;
       }
       case "log": {

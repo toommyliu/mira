@@ -49,6 +49,7 @@ export type Order =
   | { type: "run" | "replace" | "enqueue"; target: Target; scriptId: ScriptId; inputs: RunInputs }
   | ({ type: "answer_inputs"; jobId: JobId; scriptId: ScriptId; values: Values } & TabTarget)
   | { type: "reply_dialog"; tabId: TabId; dialogId: DialogId; reply: Answer }
+  | { type: "check_servers" }
   | ({ type: "select_server"; server: string } & TabTarget)
   | ({ type: "pause_queue" | "resume_queue" | "skip_current" | "clear_queue" } & TabTarget)
   | ({ type: "move_queued"; jobId: JobId; toIndex: number } & TabTarget)

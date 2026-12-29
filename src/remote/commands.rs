@@ -87,6 +87,7 @@ enum Action {
         dialog_id: DialogId,
         reply: Answer,
     },
+    CheckServers,
     SelectServer {
         tab_id: u64,
         revision: u64,
@@ -624,6 +625,7 @@ impl Action {
                 };
                 fleet::reply_dialog(tab_id, dialog_id, reply, cx).map_err(|_| Refusal::Dialog)
             })?,
+            CheckServers => cx.update(crate::fleet::servers::ServerDirectory::refresh_if_stale),
             SelectServer {
                 tab_id,
                 revision,

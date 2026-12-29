@@ -117,6 +117,7 @@ function open(page: Page) {
     listener: {
       link: (link) => links.push(link.kind),
       fleet: () => undefined,
+      servers: () => undefined,
       log: (event) => logs.push(event.tabId),
     },
   });

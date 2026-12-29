@@ -37,7 +37,7 @@ use crate::{tabs::script_log, worker::AppIoRuntime};
 
 pub(crate) const PORT: u16 = 47613;
 pub(crate) const LOOPBACK: &str = "http://127.0.0.1:47613";
-const API: u32 = 6;
+const API: u32 = 7;
 const RETRY: Duration = Duration::from_secs(15);
 
 enum Request {
@@ -67,7 +67,6 @@ enum Request {
         id: String,
         reply: commands::Reply,
     },
-    Servers(oneshot::Sender<Bytes>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -273,6 +272,7 @@ fn start(devices: Arc<Devices>, cx: &mut App) {
     };
     let (requests, received) = async_channel::unbounded();
     let snapshots = watch::Sender::new(Bytes::new());
+    let servers = watch::Sender::new(Bytes::new());
     let serve = watch::Sender::new(None);
     let server = match server::spawn(
         listener,
@@ -280,6 +280,7 @@ fn start(devices: Arc<Devices>, cx: &mut App) {
             devices,
             requests,
             snapshots: snapshots.subscribe(),
+            servers: servers.subscribe(),
             serve: serve.subscribe(),
             instance: remote.instance.clone(),
         },
@@ -296,7 +297,7 @@ fn start(devices: Arc<Devices>, cx: &mut App) {
             cx.update(|cx| tabs::handle(request, cx));
         }
     });
-    let watching = cx.new(|_| tabs::Watching::new(snapshots));
+    let watching = cx.new(|_| tabs::Watching::new(snapshots, servers));
     let remote = cx.global_mut::<RemoteService>();
     remote.failure = None;
     remote.running = Some(Running {
