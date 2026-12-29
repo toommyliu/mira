@@ -6,6 +6,7 @@ mod items;
 mod player;
 mod pump;
 mod quests;
+mod runtime;
 mod settings;
 mod shops;
 mod world;
@@ -35,6 +36,12 @@ use auth::Login;
 use pump::Connection;
 
 type Result<T> = std::result::Result<T, BridgeError>;
+
+pub(crate) struct Runtime {
+    inbox: std::sync::mpsc::Sender<runtime::Msg>,
+    pub(crate) exit: crate::session::PlayerExit,
+    running: Option<tokio::sync::watch::Sender<()>>,
+}
 
 struct Config {
     base_url: Url,
@@ -141,6 +148,25 @@ impl ProtocolBackend<'_> {
         }
     }
 
+    fn send_once(
+        &self,
+        pending: fn(&pump::ClientState) -> &Cell<bool>,
+        command: impl AsyncFnOnce(&SessionHandle) -> std::result::Result<(), ActionError> + 'static,
+    ) -> Result<()> {
+        let link = self.connection()?;
+        self.session
+            .submit(async move {
+                let active = pending(&link.client);
+                if active.replace(true) {
+                    return Err(ActionError::Pending);
+                }
+                let result = command(&link.handle).await;
+                active.set(false);
+                result
+            })
+            .map_err(|e| self.error(e))
+    }
+
     fn send(
         &self,
         command: impl AsyncFnOnce(&SessionHandle) -> std::result::Result<(), ActionError> + 'static,
@@ -151,9 +177,6 @@ impl ProtocolBackend<'_> {
             .map_err(|e| self.error(e))
     }
 }
-
-#[cfg(test)]
-mod testing;
 
 fn optional(value: Option<impl Into<Value>>) -> Value {
     value.map_or(Value::Null, Into::into)
@@ -211,3 +234,6 @@ impl Session {
         self.deliver(Event::Loaded);
     }
 }
+
+#[cfg(test)]
+mod testing;

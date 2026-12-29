@@ -31,13 +31,16 @@ impl PlayerNetwork {
         }
     }
 
+    pub(crate) fn http(&self) -> reqwest::Result<reqwest::Client> {
+        self.http
+            .get_or_try_init(|| http_client(reqwest::Client::builder()))
+            .cloned()
+    }
+
     pub(crate) fn open(&self, rt: tokio::runtime::Handle) -> Result<Net, NetError> {
-        let http = self
-            .http
-            .get_or_try_init(|| http_client(reqwest::Client::builder()))?;
         Ok(Net {
             rt,
-            http: http.clone(),
+            http: self.http()?,
             cookies: Default::default(),
             cache: cache::Cache::shared(),
             tasks: Mutex::new(Vec::new()),

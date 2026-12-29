@@ -101,6 +101,13 @@ impl Listing {
 }
 
 impl World {
+    pub fn purchase_pending(&self, now_ms: i64) -> bool {
+        const PURCHASE_TIMEOUT_MS: i64 = 10_000;
+        self.pending_purchase
+            .as_ref()
+            .is_some_and(|purchase| now_ms.saturating_sub(purchase.sent_ms) < PURCHASE_TIMEOUT_MS)
+    }
+
     pub(super) fn shop_update(
         &mut self,
         cmd: &str,

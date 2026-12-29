@@ -1,4 +1,3 @@
-use super::{field, object};
 use mira_protocol::{
     ItemId, MonMapId, World,
     encode::{Action, Target},
@@ -6,7 +5,7 @@ use mira_protocol::{
 };
 
 use super::{
-    ProtocolBackend, Result, list, optional,
+    ProtocolBackend, Result, field, list, object, optional,
     player::{auras, player_row},
     world::{available, definition, find, monster_row},
 };

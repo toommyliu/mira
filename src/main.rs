@@ -9,7 +9,6 @@ mod bridge;
 mod data_file;
 mod domain;
 mod fleet;
-#[allow(dead_code)]
 mod headless;
 mod ids;
 mod native_alert;

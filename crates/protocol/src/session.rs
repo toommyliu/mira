@@ -23,7 +23,6 @@ const USER_DATA_BATCH_SIZE: usize = 50;
 const SLOW_GAP: Duration = Duration::from_millis(350);
 const SLOW_HOLD: Duration = Duration::from_secs(30);
 const AGGRO_REPEAT: Duration = Duration::from_secs(2);
-const PURCHASE_TIMEOUT_MS: i64 = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
@@ -551,7 +550,7 @@ impl Command {
                 encode::gar(w.next_action, skill, &targets)?
             }
             Self::Buy(id, qty) => {
-                if w.pending_purchase.is_some() {
+                if w.purchase_pending(now) {
                     return Err(ActionError::Pending);
                 }
                 let shop = w.shop.as_ref().ok_or(ActionError::MissingListing)?;
@@ -840,13 +839,6 @@ impl Driver {
             return Ok(());
         }
         let now = self.clock.now_ms();
-        if matches!(request.command, Command::Buy(..)) {
-            self.world
-                .write()
-                .unwrap()
-                .pending_purchase
-                .take_if(|purchase| now.saturating_sub(purchase.sent_ms) >= PURCHASE_TIMEOUT_MS);
-        }
         let encoded = request
             .command
             .encode(&self.world.read().unwrap(), request.room, now);

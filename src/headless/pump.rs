@@ -19,6 +19,8 @@ pub(super) struct ClientState {
     pub casting: Cell<u8>,
     pub last_load: Cell<Option<i64>>,
     pub bank_open: Cell<bool>,
+    pub loading_bank: Cell<bool>,
+    pub buying: Cell<bool>,
     pub auto_attack: Cell<bool>,
     pub walk_speed: Cell<u32>,
     pub spawn: RefCell<Option<(String, String)>>,
@@ -54,7 +56,7 @@ impl Connection {
         }
     }
 
-    fn world(&self, event: WorldEvent) {
+    fn on_world(&self, event: WorldEvent) {
         if event == WorldEvent::AreaChanged {
             self.client.spawn.take();
             self.client.auto_attack.set(false);
@@ -89,27 +91,39 @@ impl Session {
             .map_or(Readiness::Offline, |link| link.readiness.get())
     }
 
+    fn on_phase(&self, link: &Connection, phase: Phase) {
+        match phase {
+            Phase::Handshaking => {
+                if link.readiness.replace(Readiness::Connected) == Readiness::Offline {
+                    self.status("OnConnection");
+                }
+            }
+            Phase::Connecting | Phase::LoggingIn | Phase::Loading => {}
+            Phase::Ready => {
+                link.ready.set(true);
+                link.loaded();
+            }
+            Phase::Closed(reason) => {
+                self.login.replace(match reason {
+                    DisconnectReason::Kicked { secs } => Login::Kicked {
+                        until: self.now().saturating_add(i64::from(secs) * 1000),
+                    },
+                    _ => Login::Offline,
+                });
+            }
+        }
+    }
+
     pub(super) async fn pump(&self, link: Rc<Connection>, mut events: SessionEvents) {
+        let mut processed = 0;
         while let Some(event) = events.recv().await {
             match event {
-                SessionEvent::Phase(Phase::Handshaking) => {
-                    if link.readiness.replace(Readiness::Connected) == Readiness::Offline {
-                        self.status("OnConnection");
+                SessionEvent::Phase(phase) => {
+                    let closed = matches!(phase, Phase::Closed(_));
+                    self.on_phase(&link, phase);
+                    if closed {
+                        break;
                     }
-                }
-                SessionEvent::Phase(Phase::Connecting | Phase::LoggingIn | Phase::Loading) => {}
-                SessionEvent::Phase(Phase::Ready) => {
-                    link.ready.set(true);
-                    link.loaded();
-                }
-                SessionEvent::Phase(Phase::Closed(reason)) => {
-                    self.login.replace(match reason {
-                        DisconnectReason::Kicked { secs } => Login::Kicked {
-                            until: self.now().saturating_add(i64::from(secs) * 1000),
-                        },
-                        _ => Login::Offline,
-                    });
-                    break;
                 }
                 SessionEvent::Inbound(text) => {
                     if self.server_lines.get() {
@@ -125,10 +139,17 @@ impl Session {
                         self.deliver(sent(&text));
                     }
                 }
-                SessionEvent::World(event) => link.world(event),
+                SessionEvent::World(event) => link.on_world(event),
                 SessionEvent::MapLoaded | SessionEvent::MapFailed => {
                     link.map_loaded.set(true);
                     link.loaded();
+                }
+            }
+            processed += 1;
+            if processed == 64 {
+                processed = 0;
+                if !events.is_empty() {
+                    tokio::task::yield_now().await;
                 }
             }
         }
@@ -141,6 +162,9 @@ impl Session {
     }
 
     fn response(&self, text: &str) {
+        if text.starts_with('<') {
+            return;
+        }
         let (format, command, text) = match parse(text) {
             Ok(Message::Json { cmd, data }) => (
                 Format::Json,
@@ -175,18 +199,18 @@ fn sent(packet: &str) -> Event {
 
 impl ProtocolBackend<'_> {
     pub(super) fn packet(&self, packet: String) -> Result<()> {
-        let packet = packet.strip_suffix('\0').unwrap_or(&packet);
-        let event = sent(packet);
-        let moves = world::departure::<&str>(&event).is_some();
-        let link = self.connection()?;
-        let text: Rc<str> = packet.into();
-        if moves {
-            link.departures.borrow_mut().push(text.clone());
+        let text = packet.strip_suffix('\0').unwrap_or(&packet);
+        let event = sent(text);
+        if world::departure::<&str>(&event).is_none() {
+            return self.send(async move |h| h.send_raw(&packet).await);
         }
+        let link = self.connection()?;
+        let text: Rc<str> = text.into();
+        link.departures.borrow_mut().push(text.clone());
         self.session
             .submit(async move {
                 let result = link.handle.send_raw(&text).await;
-                if moves && result.is_err() {
+                if result.is_err() {
                     link.departures
                         .borrow_mut()
                         .retain(|s| !Rc::ptr_eq(s, &text));
@@ -194,9 +218,7 @@ impl ProtocolBackend<'_> {
                 result
             })
             .map_err(|e| self.error(e))?;
-        if moves {
-            self.session.deliver(event);
-        }
+        self.session.deliver(event);
         Ok(())
     }
 }

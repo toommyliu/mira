@@ -138,7 +138,7 @@ fn purchase<'a>(w: &'a World, selector: &Value, qty: i32) -> Option<&'a Listing>
         && qty.is_multiple_of(l.item.qty.max(1))
         && maximum(w, l) >= qty
         && eligible(w, shop, l)
-        && (l.remaining < 0 || l.remaining as u32 >= qty)
+        && (!shop.limited || l.remaining < 0 || l.remaining as u32 >= qty)
         && w.inventory.has_space_for_purchase(l, qty))
     .then_some(l)
 }
@@ -230,10 +230,23 @@ impl ShopsBackend for ProtocolBackend<'_> {
     }
 
     fn buy(&self, selector: Value, qty: i32) -> Result<bool> {
-        let Some(id) = self.read(|w| purchase(w, &selector, qty).map(|l| l.id)) else {
+        let now = self.session.now();
+        let (listing, pending) = self.read(|w| {
+            (
+                purchase(w, &selector, qty).map(|l| l.id),
+                w.purchase_pending(now),
+            )
+        });
+        let Some(id) = listing else {
             return Ok(false);
         };
-        self.send(async move |h| h.buy_item(id, qty as u32).await)?;
+        if pending {
+            return Err(self.error(mira_protocol::session::ActionError::Pending));
+        }
+        self.send_once(
+            |client| &client.buying,
+            async move |h| h.buy_item(id, qty as u32).await,
+        )?;
         Ok(true)
     }
 

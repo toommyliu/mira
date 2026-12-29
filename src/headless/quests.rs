@@ -315,7 +315,13 @@ impl QuestsBackend for ProtocolBackend<'_> {
             return Ok(false);
         };
         if !done {
-            let packet=serde_json::json!({"t":"xt","b":{"r":-1,"o":{"cmd":"updateQuest","iIndex":slot,"iValue":value}}}).to_string();
+            let update = serde_json::json!({
+                "cmd": "updateQuest",
+                "iIndex": slot,
+                "iValue": value,
+            });
+            let packet =
+                serde_json::json!({ "t": "xt", "b": { "r": -1, "o": update } }).to_string();
             self.send(async move |h| h.inject_client_packet(&packet).await)?;
         }
         Ok(true)

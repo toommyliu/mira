@@ -1,8 +1,7 @@
 use super::{
-    ProtocolBackend, Result, list, optional,
+    ProtocolBackend, Result, field, list, object, optional,
     player::{auras, identity},
 };
-use super::{field, object};
 use crate::{
     bridge::{BridgeError, GameAction, Value, WorldBackend},
     domain::{Readiness, same_name},
@@ -110,12 +109,10 @@ impl ProtocolBackend<'_> {
         }
         self.read(|w| {
             let Some(p) = w.me() else { return Value::Null };
-            let Value::Object(mut fields) = (match choices {
-                Some(_) => Value::Object(Default::default()),
-                None => identity(p),
-            }) else {
-                unreachable!()
-            };
+            let mut fields = std::collections::BTreeMap::new();
+            if choices.is_none() {
+                fields.extend(identity(p).map(|(key, value)| (key.to_owned(), value)));
+            }
             fields.insert("map".into(), w.room.map_name.clone().into());
             fields.insert("area".into(), w.room.name.clone().into());
             fields.insert("house".into(), optional(w.room.house_owner.clone()));
@@ -142,7 +139,7 @@ impl WorldBackend for ProtocolBackend<'_> {
 
     fn get_monster(&self, selector: Value) -> Result<Value> {
         let now = self.session.now();
-        let living = matches!(&selector,Value::Object(s) if s.contains_key("name"));
+        let living = matches!(&selector, Value::Object(s) if s.contains_key("name"));
         Ok(self
             .read(|w| optional(find(w, &selector, true, living).map(|id| monster_row(w, id, now)))))
     }

@@ -142,11 +142,17 @@ async fn selection_reports_rejection_and_distinguishes_full_from_missing() {
     .await;
     game.until(|| backend.is_server_selection_shown().is_err())
         .await;
-    assert!(
-        matches!(backend.is_server_selection_shown(),Err(BridgeError::Threw { message,.. }) if message=="wrong password")
-    );
+    assert!(matches!(
+        backend.is_server_selection_shown(),
+        Err(BridgeError::Threw { message, .. }) if message == "wrong password"
+    ));
     game.login();
-    game.serve(game.server.http.reply(LOGIN,200,r#"{"login":{"bSuccess":1,"sToken":"secret"},"servers":[{"sName":"Full","sIP":"127.0.0.1","iPort":5588,"bOnline":1,"iCount":10,"iMax":10}]}"#)).await;
+    game.serve(game.server.http.reply(
+        LOGIN,
+        200,
+        r#"{"login":{"bSuccess":1,"sToken":"secret"},
+            "servers":[{"sName":"Full","sIP":"127.0.0.1","iPort":5588,"bOnline":1,"iCount":10,"iMax":10}]}"#,
+    )).await;
     game.until(|| backend.is_server_selection_shown().unwrap())
         .await;
     assert_eq!(
@@ -272,9 +278,10 @@ async fn wire_capture_is_separate_from_injected_extensions() {
         .send_to_server("%xt%zm%afk%1%false%".into())
         .unwrap();
     peer.expect("%xt%zm%afk%1%false%").await;
-    assert!(
-        matches!(game.serve(events.next()).await,Event::ExtensionResponse{packet} if packet.text().contains("injected"))
-    );
+    assert!(matches!(
+        game.serve(events.next()).await,
+        Event::ExtensionResponse { packet } if packet.text().contains("injected")
+    ));
     assert_eq!(
         game.serve(events.next()).await,
         Event::SmartFoxDebug {
@@ -357,11 +364,36 @@ async fn casts_are_reserved_before_write_and_then_use_the_hasted_cooldown() {
     };
     let game = Game::new().await;
     let mut peer = game.ready("[]").await;
-    game.inject(r#""cmd":"moveToArea","areaId":42,"areaName":"town-9","strMapName":"town","uoBranch":[{"strUsername":"Aster","entID":101,"intState":1,"intHP":800,"intHPMax":900,"intMP":35,"intMPMax":100,"strFrame":"Enter"}],"mondef":[{"MonID":8,"strMonName":"Wolf","intHPMax":400}],"monmap":[{"MonID":8,"MonMapID":3,"strFrame":"Enter","intState":1,"intHP":250}]"#).await;
-    game.inject(r#""cmd":"sAct","actions":{"active":[{"ref":"a1","tgt":"h","mp":30,"cd":4000},{"ref":"a2","tgt":"s","mp":80},{"ref":"a3","tgt":"s","isOK":false}]}"#).await;
+    game.inject(
+        r#""cmd":"moveToArea","areaId":42,"areaName":"town-9","strMapName":"town",
+        "uoBranch":[{
+            "strUsername":"Aster","entID":101,"intState":1,"intHP":800,"intHPMax":900,
+            "intMP":35,"intMPMax":100,"strFrame":"Enter"
+        }],
+        "mondef":[{"MonID":8,"strMonName":"Wolf","intHPMax":400}],
+        "monmap":[
+            {"MonID":8,"MonMapID":3,"strFrame":"Enter","intState":1,"intHP":250},
+            {"MonID":8,"MonMapID":4,"strFrame":"Enter","intState":0,"intHP":0},
+            {"MonID":8,"MonMapID":5,"strFrame":"Hall","intState":1,"intHP":250}
+        ]"#,
+    )
+    .await;
+    game.inject(
+        r#""cmd":"sAct","actions":{"active":[
+        {"ref":"a1","tgt":"h","mp":30,"cd":4000},
+        {"ref":"a2","tgt":"s","mp":80},
+        {"ref":"a3","tgt":"s","isOK":false}
+    ]}"#,
+    )
+    .await;
     game.inject(r#""cmd":"stu","sta":{"$tha":0.25,"$cmc":1}"#)
         .await;
-    game.inject(r#""cmd":"ct","a":[{"cmd":"aura+","tInf":"p:101","aura":{"nam":"Shield","dur":4,"t":"s","stk":2}}]"#).await;
+    game.inject(
+        r#""cmd":"ct","a":[{
+        "cmd":"aura+","tInf":"p:101","aura":{"nam":"Shield","dur":4,"t":"s","stk":2}
+    }]"#,
+    )
+    .await;
     let backend = game.backend();
     assert!(backend.has_aura("shield".into()).unwrap());
     let me = players::player_from(PlayersBackend::get(&backend, "Aster".into()).unwrap()).unwrap();
@@ -387,8 +419,12 @@ async fn casts_are_reserved_before_write_and_then_use_the_hasted_cooldown() {
     backend.cancel_target().unwrap();
     assert!(!backend.has_target().unwrap());
     assert_eq!(backend.get_target(), Ok(Value::Null));
-    backend.walk_to(120, 225, 8.).unwrap();
-    peer.expect("%xt%zm%mv%42%120%225%8%").await;
+    use crate::bridge::SettingsBackend;
+    backend.set_walk_speed(14).unwrap();
+    backend.walk_to(120, 225, 0.).unwrap();
+    peer.expect("%xt%zm%mv%42%120%225%14%").await;
+    backend.provoke_cell().unwrap();
+    peer.expect("%xt%zm%aggroMon%42%3%").await;
 }
 
 #[tokio::test]
@@ -402,7 +438,7 @@ async fn carried_stacks_keep_their_pool_and_equipment_rules() {
         },
     };
     let game = Game::new().await;
-    let mut peer=game.ready(r#"[
+    let mut peer = game.ready(r#"[
         {"ItemID":1,"sName":"Mage","sType":"Class","iQty":302500,"bEquip":1},
         {"ItemID":2,"sName":"Blade","sES":"Weapon","EnhID":11,"EnhLvl":30,"EnhPID":9,"sMeta":"dmgall:1.3,rep:1.2"},
         {"ItemID":3,"sName":"Lamp","sType":"Floor Item"},
@@ -410,7 +446,12 @@ async fn carried_stacks_keep_their_pool_and_equipment_rules() {
         {"ItemID":5,"sName":"Crown","sES":"he"},
         {"ItemID":6,"sName":"Potion","sType":"Item","sLink":"elixir","sMeta":"heal"}
     ]"#).await;
-    game.inject(r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","intHP":10,"intState":1,"intLevel":24}"#).await;
+    game.inject(
+        r#""cmd":"initUserData","uid":101,"data":{
+        "strUsername":"Aster","intHP":10,"intState":1,"intLevel":24
+    }"#,
+    )
+    .await;
     game.inject(
         r#""cmd":"addItems","items":[{"ItemID":7,"sName":"Temporary","iQty":3,"bTemp":1}]"#,
     )
@@ -460,12 +501,18 @@ async fn quest_batches_preserve_order_requirements_and_reward_choices() {
     let mut peer = game
         .ready(r#"[{"ItemID":6,"sName":"Ore","iQty":12}]"#)
         .await;
-    game.inject(r#""cmd":"getQuests","quests":{
-        "11":{"sName":"Delivery","turnin":[{"ItemID":6,"iQty":3}],"oItems":{"6":{"sName":"Ore"}},"oRewards":{"itemsC":[{"ItemID":77,"sName":"Ring","iQty":1}]}},
+    game.inject(
+        r#""cmd":"getQuests","quests":{
+        "11":{
+            "sName":"Delivery","turnin":[{"ItemID":6,"iQty":3}],"oItems":{"6":{"sName":"Ore"}},
+            "oRewards":{"itemsC":[{"ItemID":77,"sName":"Ring","iQty":1}]}
+        },
         "12":{"sName":"Sealed","iLvl":80},
         "13":{"sName":"Daily","sField":"id0","iIndex":1,"turnin":[{"ItemID":6,"iQty":2}]},
         "14":{"sName":"Member","bOnce":1,"iSlot":1,"iValue":3}
-    }"#).await;
+    }"#,
+    )
+    .await;
     let b = &game.bridge;
     assert_eq!(
         quests::drop_names(b, &[11], true, true).unwrap(),
@@ -510,7 +557,14 @@ async fn shop_limits_follow_funds_materials_membership_and_stack_space() {
         domain::shops::{self, ShopItemQuery},
     };
     let game = Game::new().await;
-    let mut peer=game.ready(r#"[{"ItemID":2,"sName":"Ore","iQty":8,"iStk":99},{"ItemID":3,"sName":"Bar","iQty":6,"iStk":10}]"#).await;
+    let mut peer = game
+        .ready(
+            r#"[
+        {"ItemID":2,"sName":"Ore","iQty":8,"iStk":99},
+        {"ItemID":3,"sName":"Bar","iQty":6,"iStk":10}
+    ]"#,
+        )
+        .await;
     game.inject(r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","iUpgDays":-1}"#)
         .await;
     game.inject(r#""cmd":"loadShop","shopinfo":{"ShopID":45,"sName":"Forge","items":[
@@ -539,5 +593,156 @@ async fn shop_limits_follow_funds_materials_membership_and_stack_space() {
         );
     }
     assert!(bridge::shops::buy(b, object([field("shopItemId", 1)]), Some(2)).unwrap());
+    let backend = game.backend();
+    let again = || crate::bridge::ShopsBackend::buy(&backend, object([field("shopItemId", 1)]), 2);
+    assert_eq!(again(), Err(backend.error(ActionError::Pending)));
     peer.expect("%xt%zm%buyItem%42%3%45%1%2%").await;
+    game.inject(r#""cmd":"levelUp","intLevel":32"#).await;
+    assert_eq!(again(), Err(backend.error(ActionError::Pending)));
+    game.clock.advance(10_000);
+    game.until(|| match again() {
+        Ok(sent) => sent,
+        Err(error) => {
+            assert_eq!(error, backend.error(ActionError::Pending));
+            false
+        }
+    })
+    .await;
+    peer.expect("%xt%zm%buyItem%42%3%45%1%2%").await;
+}
+
+#[tokio::test]
+async fn failure_before_handshake_does_not_publish_a_disconnect() {
+    let game = Game::new().await;
+    let changes = game
+        .bridge
+        .subscribe(|e| matches!(e, Event::Connection { .. }));
+    let login = serde_json::json!({
+        "login": { "bSuccess": 1, "sToken": "ticket", "unm": "invalid~name" },
+        "servers": [{
+            "sName": "Alpha", "sIP": "127.0.0.1", "bOnline": 1,
+            "iPort": game.server.http.base.port().unwrap(),
+        }],
+    });
+    game.login();
+    game.serve(game.server.http.reply(LOGIN, 200, login.to_string()))
+        .await;
+    game.until(|| game.backend().is_server_selection_shown().unwrap())
+        .await;
+    game.backend().connect_to("Alpha".into()).unwrap();
+    game.serve(game.server.version()).await;
+    assert_eq!(
+        game.serve(changes.next()).await.unwrap(),
+        Event::Connection {
+            status: "OnConnectionFailed".into()
+        }
+    );
+    assert_eq!(game.session.readiness(), Readiness::Offline);
+    assert!(!game.backend().is_logged_in().unwrap());
+    assert!(changes.try_drain().is_none());
+}
+
+#[tokio::test]
+async fn a_backlogged_pump_preserves_every_extension_in_wire_order() {
+    let game = Game::new().await;
+    let mut peer = game.ready("[]").await;
+    let responses = game
+        .bridge
+        .subscribe_unbounded(|e| matches!(e, Event::ExtensionResponse { .. }));
+    for n in 0..600 {
+        peer.send(&format!("%xt%server%-1%{n}%")).await;
+    }
+    game.until(|| responses.pending() == 600).await;
+    for (n, event) in responses.drain().await.into_iter().enumerate() {
+        let Event::ExtensionResponse { packet } = event else {
+            panic!()
+        };
+        assert_eq!(
+            packet.text(),
+            format!(r#"{{"type":"str","dataObj":["server","-1","{n}"]}}"#)
+        );
+    }
+}
+
+#[tokio::test]
+async fn queue_pressure_rejects_new_commands_without_cancelling_accepted_writes() {
+    let game = Game::new().await;
+    let mut peer = game.ready("[]").await;
+    let backend = game.backend();
+    let send = |n| backend.send_to_server(format!("%xt%zm%cmd%1%test%{n}%"));
+    for n in 0..64 {
+        send(n).unwrap();
+    }
+    assert_eq!(send(64), Err(backend.error(ActionError::QueueFull)));
+    for n in 0..64 {
+        peer.expect(&format!("%xt%zm%cmd%1%test%{n}%")).await;
+    }
+    game.inject(r#""cmd":"levelUp","intLevel":32"#).await;
+}
+
+#[tokio::test]
+async fn map_metadata_controls_cells_and_pad_checks_after_loading() {
+    use crate::{bridge::WorldBackend, domain::world};
+    use mira_protocol::testing::{MAP, map_swf};
+    let game = Game::new().await;
+    let mut peer = game.connect().await;
+    peer.enter_area(
+        r#""cmd":"moveToArea","areaId":42,"strMapFileName":"Town/Hall.swf""#,
+        "[]",
+    )
+    .await;
+    game.until(|| game.session.readiness() == Readiness::InWorld)
+        .await;
+    assert!(game.backend().has_pad("Missing".into()).unwrap());
+    game.server.http.reply(MAP, 200, map_swf()).await;
+    game.until(|| game.session.readiness() == Readiness::Ready)
+        .await;
+    assert!(!game.backend().has_pad("Missing".into()).unwrap());
+    assert_eq!(world::cells(&game.bridge).unwrap(), ["Enter", "Hall"]);
+}
+
+#[tokio::test]
+async fn opening_a_bank_fetches_the_inventory_once_and_reuses_it() {
+    use crate::bridge::BankBackend;
+    use mira_protocol::testing::BANK;
+    let game = Game::new().await;
+    let _peer = game.ready("[]").await;
+    game.inject(r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","CharID":"201"}"#)
+        .await;
+    let backend = game.backend();
+    assert!(!backend.is_loaded().unwrap());
+    assert!(backend.open().unwrap());
+    assert_eq!(
+        backend.load_items(),
+        Err(backend.error(ActionError::Pending))
+    );
+    game.serve(
+        game.server
+            .http
+            .reply(BANK, 200, r#"[{"ItemID":7,"sName":"Ring"}]"#),
+    )
+    .await;
+    game.until(|| backend.is_open().unwrap()).await;
+    assert!(backend.open().unwrap());
+    assert_eq!(to_json(backend.get_items().unwrap())[0]["name"], "Ring");
+}
+
+#[tokio::test]
+async fn writes_observe_closure_before_the_pump_delivers_connection_loss() {
+    let game = Game::new().await;
+    let mut peer = game.connect().await;
+    let backend = game.backend();
+    let send = || backend.send_to_server("%xt%zm%afk%1%false%".into());
+    assert_eq!(send(), Err(backend.error(ActionError::NotReady)));
+    peer.enter_area(r#""cmd":"moveToArea","areaId":42"#, "[]")
+        .await;
+    game.until(|| game.session.readiness() == Readiness::Ready)
+        .await;
+    let link = backend.connection().unwrap();
+    link.handle.close();
+    bounded(link.handle.closed()).await;
+    assert!(backend.is_logged_in().unwrap());
+    assert_eq!(send(), Err(backend.error(ActionError::Closed)));
+    game.until(|| !backend.is_logged_in().unwrap()).await;
+    assert_eq!(game.session.readiness(), Readiness::Offline);
 }

@@ -203,7 +203,10 @@ impl ItemsBackend for ProtocolBackend<'_> {
 }
 
 fn offer<'a>(w: &'a World, selector: &Value) -> Option<&'a Item> {
-    w.inventory.drops.iter().find(|i| matches(i, selector))
+    w.inventory
+        .drops
+        .iter()
+        .find(|i| i.id.0 > 0 && (*selector == Value::Null || matches(i, selector)))
 }
 
 impl DropsBackend for ProtocolBackend<'_> {
@@ -227,6 +230,13 @@ impl DropsBackend for ProtocolBackend<'_> {
     fn accept(&self, selector: Value) -> Result<i32> {
         let Some(id) = self.read(|w| {
             offer(w, &selector)
+                .or_else(|| {
+                    w.inventory
+                        .items
+                        .iter()
+                        .chain(&w.inventory.temp)
+                        .find(|i| matches(i, &selector))
+                })
                 .filter(|i| w.inventory.has_space(i, None))
                 .map(|i| i.id)
         }) else {

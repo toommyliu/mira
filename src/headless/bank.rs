@@ -57,10 +57,14 @@ impl BankBackend for ProtocolBackend<'_> {
     }
 
     fn load_items(&self) -> Result<()> {
-        if !self.is_loaded()? {
-            self.send(async |h| h.load_bank().await)?;
+        let (loaded, character) = self.read(|w| (w.inventory.bank_loaded, w.char_id));
+        if loaded {
+            return Ok(());
         }
-        Ok(())
+        if character.is_none() {
+            return Err(self.error(mira_protocol::session::ActionError::NotReady));
+        }
+        self.send_once(|client| &client.loading_bank, async |h| h.load_bank().await)
     }
 
     fn open(&self) -> Result<bool> {

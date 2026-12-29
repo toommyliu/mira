@@ -1,5 +1,4 @@
-use super::{ProtocolBackend, Result, list, optional, rank};
-use super::{field, object};
+use super::{ProtocolBackend, Result, field, list, object, optional, rank};
 use crate::{
     bridge::{BridgeError, PlayerBackend, PlayersBackend, Value},
     domain::{Readiness, same_name},
@@ -50,8 +49,8 @@ pub(super) fn player_row(p: &Player, now: i64) -> Value {
     ])
 }
 
-pub(super) fn identity(p: &Player) -> Value {
-    object([
+pub(super) fn identity(p: &Player) -> [(&'static str, Value); 4] {
+    [
         field("strUsername", p.name.clone()),
         field(
             "guild",
@@ -63,7 +62,7 @@ pub(super) fn identity(p: &Player) -> Value {
         ),
         field("intLevel", p.level),
         field("strClassName", p.class.clone()),
-    ])
+    ]
 }
 
 fn faction<'a>(w: &'a World, query: &Value) -> Option<&'a Faction> {
@@ -178,7 +177,7 @@ impl PlayerBackend for ProtocolBackend<'_> {
     }
 
     fn get_data(&self) -> Result<Value> {
-        Ok(optional(self.me(identity)))
+        Ok(optional(self.me(|p| object(identity(p)))))
     }
 
     fn get_faction(&self, query: Value) -> Result<Value> {
@@ -194,7 +193,12 @@ impl PlayerBackend for ProtocolBackend<'_> {
     }
 
     fn get_factions(&self) -> Result<Value> {
-        Ok(self.read(|w| list(w.inventory.factions.iter().map(faction_row))))
+        Ok(self.read(|w| {
+            optional(
+                w.me()
+                    .map(|_| list(w.inventory.factions.iter().map(faction_row))),
+            )
+        }))
     }
 
     fn get_hp(&self) -> Result<i32> {

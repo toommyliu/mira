@@ -195,7 +195,7 @@ impl InventoryBackend for ProtocolBackend<'_> {
                         && kind.get("procId") == Some(&enh.proc_id.unwrap_or_default().into()))
                     .then_some((enh.level, item.id))
                 })
-                .max_by_key(|(level, _)| *level)
+                .min_by_key(|(level, _)| std::cmp::Reverse(*level))
                 .map_or(0, |(_, id)| id.0 as i32)
         }))
     }
