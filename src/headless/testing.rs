@@ -209,12 +209,15 @@ async fn version_retry_keeps_one_connection_and_kick_expires() {
 }
 
 #[tokio::test]
-async fn logout_releases_the_old_socket_and_reconnects() {
+async fn logout_releases_the_old_socket_and_reconnects_with_the_same_walk_speed() {
+    use crate::bridge::{PlayerBackend, SettingsBackend};
+
     let game = Game::new().await;
     let mut peer = game.ready("[]").await;
     let changes = game
         .bridge
         .subscribe(|e| matches!(e, Event::Connection { .. }));
+    game.backend().set_walk_speed(17).unwrap();
     game.backend().logout().unwrap();
     assert!(!game.backend().is_logged_in().unwrap());
     game.select().await;
@@ -229,6 +232,15 @@ async fn logout_releases_the_old_socket_and_reconnects() {
     let mut next = game.serve(game.server.accept()).await;
     next.login("5.4").await;
     game.until(|| game.backend().is_logged_in().unwrap()).await;
+    next.enter_area(
+        r#""cmd":"moveToArea","areaId":42,"strMapName":"town""#,
+        "[]",
+    )
+    .await;
+    game.until(|| game.session.readiness() == Readiness::Ready)
+        .await;
+    game.backend().walk_to(120, 225, 0.).unwrap();
+    next.expect("%xt%zm%mv%42%120%225%17%").await;
     for status in ["OnConnectionLost", "OnConnection"] {
         assert_eq!(
             bounded(changes.next()).await.unwrap(),

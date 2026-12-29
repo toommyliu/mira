@@ -169,7 +169,7 @@ fn run(
         &shared,
         &automation,
         captured,
-        || None,
+        crate::automation::game_settings::Policy::Protocol,
         move |output| {
             let _ = outputs.try_send(output);
         },

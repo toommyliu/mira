@@ -380,14 +380,14 @@ fn run(
         &session,
         &automation,
         captured,
-        {
+        crate::automation::game_settings::Policy::Flash(Box::new({
             let player_ref = player_ref.clone();
             move || {
                 let player = player_ref.get()?.upgrade()?;
                 let rate = player.try_lock().ok()?.frame_rate();
                 Some(rate.round() as u32)
             }
-        },
+        })),
         {
             let outputs = outputs.clone();
             move |event| {

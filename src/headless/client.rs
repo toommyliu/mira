@@ -29,7 +29,6 @@ pub(super) struct ClientState {
     pub bank_open: Cell<bool>,
     pub loading_bank: Cell<bool>,
     pub buying: Cell<bool>,
-    pub walk_speed: Cell<u32>,
     pub room: Cell<Option<AreaId>>,
     pub spawn: RefCell<Option<(String, String)>>,
     locks: [Cell<i64>; GameAction::COUNT],

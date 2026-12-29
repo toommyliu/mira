@@ -300,13 +300,10 @@ impl PlayerBackend for ProtocolBackend<'_> {
     }
 
     fn walk_to(&self, x: i32, y: i32, walk_speed: f64) -> Result<bool> {
-        let mut speed = walk_speed as u32;
-        if speed == 0 {
-            speed = self.connection()?.client.walk_speed.get();
-        }
-        if speed == 0 {
-            speed = 8;
-        }
+        let speed = match walk_speed as u32 {
+            0 => self.session.walk_speed.get(),
+            speed => speed,
+        };
         self.send(async move |h| h.walk(x, y, speed).await)?;
         Ok(true)
     }

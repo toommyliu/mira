@@ -245,6 +245,33 @@ async fn two_sessions_download_the_game_and_map_once() {
 }
 
 #[tokio::test]
+async fn flash_settings_and_custom_walk_speed_leave_an_online_session_idle() {
+    use crate::automation::game_settings::{RenderingMode, Settings};
+
+    let game = Running::start().await;
+    let saved = Settings {
+        infinite_range: true,
+        enemy_magnet: true,
+        hide_players: true,
+        skip_cutscenes: true,
+        animations: false,
+        collisions: false,
+        ads: false,
+        rendering: RenderingMode::Minimal.into(),
+        run_frame_rate: Some(20),
+        custom_name: Some("Star".into()),
+        custom_guild: Some("Stars".into()),
+        walk_speed: 17,
+        ..Settings::default()
+    };
+    game.automation.load_game_settings(saved.clone(), Some(30));
+    let peer = game.enter(TOWN, "[]").await;
+    game.idle().await;
+    assert_eq!(game.automation.game_settings(), saved);
+    game.logout(peer).await;
+}
+
+#[tokio::test]
 async fn loads_once_and_does_not_wake_while_idle() {
     let game = Running::start().await;
     game.idle().await;

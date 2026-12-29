@@ -167,7 +167,7 @@ pub(crate) fn install_background_tasks(
     session: &GameSession,
     automation: &Automation,
     captured: PacketOutbox,
-    frame_rate: impl Fn() -> Option<u32> + 'static,
+    policy: game_settings::Policy,
     emit: impl Fn(Output) + Clone + 'static,
 ) -> (impl Fn() + 'static, Rc<game_settings::World<Bridge>>) {
     let GameSession {
@@ -288,7 +288,7 @@ pub(crate) fn install_background_tasks(
     let settings = game_settings::run(
         world.clone(),
         automation.watch_game_settings(),
-        frame_rate,
+        policy,
         automation.watch_stage_frame_rate(),
         automation.watch_frame_rate_requests(),
         automation.watch_presentation(),
