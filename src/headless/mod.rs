@@ -188,11 +188,12 @@ fn list(rows: impl Iterator<Item = Value>) -> Value {
     Value::List(rows.collect())
 }
 
+const RANK_POINTS: [u32; 10] = [
+    0, 900, 3600, 10000, 22500, 44100, 78400, 129600, 202500, 302500,
+];
+
 fn rank(points: u32) -> i32 {
-    [
-        0, 900, 3600, 10000, 22500, 44100, 78400, 129600, 202500, 302500,
-    ]
-    .partition_point(|&threshold| threshold <= points) as i32
+    RANK_POINTS.partition_point(|&threshold| threshold <= points) as i32
 }
 
 fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {

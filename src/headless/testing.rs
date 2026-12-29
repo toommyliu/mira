@@ -12,17 +12,17 @@ use crate::{
     domain::Readiness,
 };
 
-struct Game {
-    session: Rc<Session>,
-    bridge: Bridge,
-    server: Server,
-    clock: Arc<ManualClock>,
+pub(super) struct Game {
+    pub(super) session: Rc<Session>,
+    pub(super) bridge: Bridge,
+    pub(super) server: Server,
+    pub(super) clock: Arc<ManualClock>,
     tasks: mpsc::Receiver<async_task::Runnable>,
     wake: Arc<Notify>,
 }
 
 impl Game {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let server = Server::new().await;
         let clock = Arc::new(ManualClock::new(100_000));
         let bridge = Bridge::default();
@@ -54,14 +54,14 @@ impl Game {
         }
     }
 
-    fn backend(&self) -> ProtocolBackend<'_> {
+    pub(super) fn backend(&self) -> ProtocolBackend<'_> {
         ProtocolBackend {
             session: &self.session,
             callback: "test",
         }
     }
 
-    async fn until(&self, done: impl Fn() -> bool) {
+    pub(super) async fn until(&self, done: impl Fn() -> bool) {
         bounded(async {
             while !done() {
                 if let Ok(task) = self.tasks.try_recv() {
@@ -74,14 +74,14 @@ impl Game {
         .await;
     }
 
-    async fn serve<T>(&self, work: impl Future<Output = T>) -> T {
+    pub(super) async fn serve<T>(&self, work: impl Future<Output = T>) -> T {
         tokio::select! {
             result = work => result,
             () = self.until(||false) => unreachable!(),
         }
     }
 
-    fn login(&self) {
+    pub(super) fn login(&self) {
         self.backend()
             .login("Aster".into(), "a+b &c".into())
             .unwrap();
@@ -98,7 +98,7 @@ impl Game {
         );
     }
 
-    async fn connect(&self) -> Peer {
+    pub(super) async fn connect(&self) -> Peer {
         self.select().await;
         self.serve(self.server.version()).await;
         self.until(|| self.session.connection.borrow().is_some())
@@ -110,7 +110,7 @@ impl Game {
         peer
     }
 
-    async fn ready(&self, items: &str) -> Peer {
+    pub(super) async fn ready(&self, items: &str) -> Peer {
         let mut peer = self.connect().await;
         peer.enter_area(
             r#""cmd":"moveToArea","areaId":42,"areaName":"town-9","strMapName":"town""#,
@@ -297,7 +297,7 @@ async fn wire_capture_is_separate_from_injected_extensions() {
 }
 
 impl Game {
-    async fn inject(&self, fields: &str) {
+    pub(super) async fn inject(&self, fields: &str) {
         let packet = mira_protocol::testing::object(fields);
         let events = self
             .bridge

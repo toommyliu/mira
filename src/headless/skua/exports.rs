@@ -205,7 +205,16 @@ impl SkuaBackend for ProtocolBackend<'_> {
     }
 
     fn self_auras(&self) -> Result<Option<String>> {
-        Err(BridgeError::Unsupported(self.callback))
+        let now = self.session.now();
+        self.read(|w| {
+            self.json(
+                w.me()
+                    .into_iter()
+                    .flat_map(|p| p.auras.active(now))
+                    .map(rows::aura)
+                    .collect::<Vec<_>>(),
+            )
+        })
     }
 
     fn send_client_packet(&self, _: String, _: String) -> Result<()> {

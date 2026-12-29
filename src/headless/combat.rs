@@ -14,7 +14,7 @@ use crate::{
     domain::same_name,
 };
 
-const SLOTS: [&str; 6] = ["aa", "a1", "a2", "a3", "a4", "i1"];
+pub(super) const SLOTS: [&str; 6] = ["aa", "a1", "a2", "a3", "a4", "i1"];
 const CONSUMABLE: usize = 5;
 
 fn player(w: &World, id: mira_protocol::EntityId) -> Option<&Player> {

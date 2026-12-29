@@ -5,7 +5,7 @@ use mira_protocol::{
     world::{Item, Quest},
 };
 
-fn held(w: &World, id: ItemId) -> Option<&Item> {
+pub(super) fn held(w: &World, id: ItemId) -> Option<&Item> {
     w.inventory
         .temp
         .iter()

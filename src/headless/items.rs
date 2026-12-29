@@ -16,7 +16,7 @@ use mira_protocol::{
 };
 use std::collections::HashSet;
 
-fn house(w: &World) -> impl Iterator<Item = &Item> {
+pub(super) fn house(w: &World) -> impl Iterator<Item = &Item> {
     w.inventory
         .items
         .iter()

@@ -109,6 +109,13 @@ impl ClientState {
         now >= self.locks[action as usize].get()
     }
 
+    pub(super) fn lock_started(&self, action: GameAction) -> i64 {
+        match self.locks[action as usize].get() {
+            0 => 0,
+            until => until - action.cooldown_ms(),
+        }
+    }
+
     fn combat(&self, w: &World, now: i64) -> Combat {
         let Some(me) = w.me() else {
             return Combat::Idle;
