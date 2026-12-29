@@ -43,6 +43,7 @@ impl Game {
             bridge.downgrade(),
             || {},
         );
+        session.attach(&bridge);
         Self {
             session,
             bridge,
@@ -318,7 +319,9 @@ async fn departure_is_synchronous_and_each_move_is_published_once() {
     let moves = game.bridge.moves();
     let before = moves.departed();
     let backend = game.backend();
-    backend.jump("Hall".into(), "Left".into()).unwrap();
+    game.bridge
+        .call("player.jump", vec!["Hall".into(), "Left".into()])
+        .unwrap();
     assert_eq!(moves.departed_since(before), Some(before + 1));
     backend
         .join_map("yulgar".into(), "Enter".into(), "Spawn".into())
@@ -386,4 +389,155 @@ async fn casts_are_reserved_before_write_and_then_use_the_hasted_cooldown() {
     assert_eq!(backend.get_target(), Ok(Value::Null));
     backend.walk_to(120, 225, 8.).unwrap();
     peer.expect("%xt%zm%mv%42%120%225%8%").await;
+}
+
+#[tokio::test]
+async fn carried_stacks_keep_their_pool_and_equipment_rules() {
+    use crate::{
+        bridge,
+        domain::{
+            bank, drops, house,
+            inventory::{self, ItemQuery},
+            items, player,
+        },
+    };
+    let game = Game::new().await;
+    let mut peer=game.ready(r#"[
+        {"ItemID":1,"sName":"Mage","sType":"Class","iQty":302500,"bEquip":1},
+        {"ItemID":2,"sName":"Blade","sES":"Weapon","EnhID":11,"EnhLvl":30,"EnhPID":9,"sMeta":"dmgall:1.3,rep:1.2"},
+        {"ItemID":3,"sName":"Lamp","sType":"Floor Item"},
+        {"ItemID":4,"sName":"Token","sType":"Resource","iQty":5},
+        {"ItemID":5,"sName":"Crown","sES":"he"},
+        {"ItemID":6,"sName":"Potion","sType":"Item","sLink":"elixir","sMeta":"heal"}
+    ]"#).await;
+    game.inject(r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","intHP":10,"intState":1,"intLevel":24}"#).await;
+    game.inject(
+        r#""cmd":"addItems","items":[{"ItemID":7,"sName":"Temporary","iQty":3,"bTemp":1}]"#,
+    )
+    .await;
+    game.inject(
+        r#""cmd":"loadBank","bitSuccess":1,"items":[{"ItemID":8,"sName":"Staff","CharItemID":11}]"#,
+    )
+    .await;
+    game.inject(r#""cmd":"loadPrefs","success":true,"result":{"loadouts":{"Fire":{"ar":1}}}"#)
+        .await;
+    let b = &game.bridge;
+    let query = |item_id| ItemQuery::ItemId { item_id };
+    assert_eq!(inventory::items(b).unwrap().len(), 5);
+    assert_eq!(house::items(b).unwrap().len(), 1);
+    assert_eq!(bank::items(b).await.unwrap().len(), 1);
+    assert_eq!(inventory::temp_quantity(b, &query(7)), Ok(3));
+    assert_eq!(items::held(b, &query(7)).unwrap().unwrap().quantity, 3);
+    assert_eq!(player::outfit_names(b).unwrap(), ["Fire"]);
+    let class = serde_json::to_value(inventory::item(b, &query(1)).unwrap().unwrap()).unwrap();
+    assert_eq!(class["classRank"], 10);
+    assert_eq!(class["quantity"], 1);
+    let blade = serde_json::to_value(inventory::item(b, &query(2)).unwrap().unwrap()).unwrap();
+    assert_eq!(blade["boosts"][0]["percent"], 30);
+    assert_eq!(blade["enhancement"]["patternId"], 9);
+    for id in [1, 2, 5, 99] {
+        assert!(!bridge::inventory::equip(b, object([field("itemId", id)])).unwrap());
+    }
+    assert!(!bridge::bank::deposit(b, object([field("itemId", 1)])).unwrap());
+    assert!(bridge::inventory::equip(b, object([field("itemId", 6)])).unwrap());
+    peer.expect("%xt%zm%geia%42%elixir%heal%6%").await;
+    game.inject(r#""cmd":"dropItem","items":[{"ItemID":55,"sName":"Gem","iQty":7}]"#)
+        .await;
+    assert_eq!(drops::items(b).unwrap()[0].quantity, 7);
+    assert!(drops::reject(b, &query(55)).unwrap());
+    assert!(drops::items(b).unwrap().is_empty());
+    assert!(bridge::bank::withdraw(b, object([field("itemId", 8)])).unwrap());
+    peer.expect("%xt%zm%bankToInv%42%8%11%").await;
+}
+
+#[tokio::test]
+async fn quest_batches_preserve_order_requirements_and_reward_choices() {
+    use crate::{
+        bridge,
+        domain::quests::{self, QuestAction},
+    };
+    let game = Game::new().await;
+    let mut peer = game
+        .ready(r#"[{"ItemID":6,"sName":"Ore","iQty":12}]"#)
+        .await;
+    game.inject(r#""cmd":"getQuests","quests":{
+        "11":{"sName":"Delivery","turnin":[{"ItemID":6,"iQty":3}],"oItems":{"6":{"sName":"Ore"}},"oRewards":{"itemsC":[{"ItemID":77,"sName":"Ring","iQty":1}]}},
+        "12":{"sName":"Sealed","iLvl":80},
+        "13":{"sName":"Daily","sField":"id0","iIndex":1,"turnin":[{"ItemID":6,"iQty":2}]},
+        "14":{"sName":"Member","bOnce":1,"iSlot":1,"iValue":3}
+    }"#).await;
+    let b = &game.bridge;
+    assert_eq!(
+        quests::drop_names(b, &[11], true, true).unwrap(),
+        ["Ring", "Ore"]
+    );
+    assert!(matches!(
+        &quests::eligibility(b, &[99, 12, 11, 14]).unwrap()[..],
+        [(99, QuestAction::Load), (11, QuestAction::Accept)]
+    ));
+    assert!(bridge::quests::accept(b, 11).unwrap());
+    peer.expect("%xt%zm%acceptQuest%42%11%").await;
+    game.inject(r#""cmd":"acceptQuest","bSuccess":1,"QuestID":11"#)
+        .await;
+    assert!(matches!(
+        &quests::eligibility(b, &[11]).unwrap()[..],
+        [(11, QuestAction::Complete { needs_choice: true })]
+    ));
+    let accepted = serde_json::to_value(quests::accepted(b).unwrap()).unwrap();
+    assert_eq!(accepted[0]["requirements"][0]["quantity"], 3);
+    assert_eq!(accepted[0]["rewards"][0]["kind"], "choice");
+    for (id, max) in [(11, 4), (13, 1), (99, 0)] {
+        assert_eq!(bridge::quests::get_max_turn_ins(b, id), Ok(max));
+    }
+    assert_eq!(
+        bridge::quests::complete_max(b, 11, -1).unwrap().as_deref(),
+        Some("blocked")
+    );
+    assert_eq!(
+        bridge::quests::complete_max(b, 11, 77).unwrap().as_deref(),
+        Some("sent")
+    );
+    peer.expect("%xt%zm%tryQuestComplete%42%11%77%false%4%wvz%")
+        .await;
+    assert!(bridge::quests::abandon(b, 11).unwrap());
+    assert!(quests::accepted(b).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn shop_limits_follow_funds_materials_membership_and_stack_space() {
+    use crate::{
+        bridge,
+        domain::shops::{self, ShopItemQuery},
+    };
+    let game = Game::new().await;
+    let mut peer=game.ready(r#"[{"ItemID":2,"sName":"Ore","iQty":8,"iStk":99},{"ItemID":3,"sName":"Bar","iQty":6,"iStk":10}]"#).await;
+    game.inject(r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","iUpgDays":-1}"#)
+        .await;
+    game.inject(r#""cmd":"loadShop","shopinfo":{"ShopID":45,"sName":"Forge","items":[
+        {"ShopItemID":1,"ItemID":3,"sName":"Bar","iCost":10,"iStk":10,"turnin":[{"ItemID":2,"sName":"Ore","iQty":3}]},
+        {"ShopItemID":2,"ItemID":4,"sName":"Blade","bUpg":1},
+        {"ShopItemID":3,"ItemID":5,"sName":"Cap","iCost":130,"iStk":99},
+        {"ShopItemID":4,"ItemID":6,"sName":"Staff","bStaff":1}
+    ]}"#).await;
+    let b = &game.bridge;
+    let shop = serde_json::to_value(shops::current(b).unwrap().unwrap()).unwrap();
+    assert_eq!(shop["merge"], true);
+    assert_eq!(shop["items"][0]["requirements"][0]["name"], "Ore");
+    for (shop_item_id, qty, can) in [
+        (1, 2, true),
+        (1, 3, false),
+        (2, 1, false),
+        (3, 3, true),
+        (3, 4, false),
+        (4, 1, false),
+    ] {
+        let query = ShopItemQuery::ShopItemId { shop_item_id };
+        assert_eq!(
+            shops::can_buy(b, &query, qty),
+            Ok(can),
+            "{shop_item_id} x {qty}"
+        );
+    }
+    assert!(bridge::shops::buy(b, object([field("shopItemId", 1)]), Some(2)).unwrap());
+    peer.expect("%xt%zm%buyItem%42%3%45%1%2%").await;
 }

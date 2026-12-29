@@ -348,6 +348,41 @@ impl SessionHandle {
             .await
     }
 
+    pub fn abandon_quest(&self, id: QuestId) -> Result<bool, ActionError> {
+        self.ready()?;
+        Ok(self.world.write().unwrap().accepted_quests.remove(&id))
+    }
+
+    pub fn close_shop(&self, id: ShopId) -> Result<bool, ActionError> {
+        self.ready()?;
+        Ok(self
+            .world
+            .write()
+            .unwrap()
+            .shop
+            .take_if(|shop| id.0 <= 0 || id == shop.id)
+            .is_some())
+    }
+
+    pub fn unequip_consumable(&self, id: ItemId) -> Outcome {
+        self.ready()?;
+        let mut w = self.world.write().unwrap();
+        let item = w
+            .inventory
+            .items
+            .iter_mut()
+            .find(|i| i.id == id)
+            .ok_or(ActionError::MissingItem)?;
+        item.equipped = false;
+        if let Some(slot) = w.skills.active.get_mut("i1")
+            && slot.item == Some(id)
+        {
+            slot.item = None;
+            w.skills.consumable_pending_since = None;
+        }
+        Ok(())
+    }
+
     pub fn reject_drop(&self, item: ItemId) -> Outcome {
         self.ready()?;
         if self.world.write().unwrap().inventory.reject_drop(item) {

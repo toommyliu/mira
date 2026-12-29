@@ -17,6 +17,8 @@ use crate::{
 #[derive(Default)]
 pub(super) struct ClientState {
     pub casting: Cell<u8>,
+    pub last_load: Cell<Option<i64>>,
+    pub bank_open: Cell<bool>,
     pub auto_attack: Cell<bool>,
     pub walk_speed: Cell<u32>,
     pub spawn: RefCell<Option<(String, String)>>,

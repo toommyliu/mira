@@ -1,8 +1,13 @@
 mod auth;
+mod bank;
 mod combat;
+mod inventory;
+mod items;
 mod player;
 mod pump;
+mod quests;
 mod settings;
+mod shops;
 mod world;
 
 use std::{
@@ -176,4 +181,33 @@ fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
 
 fn field(name: &'static str, value: impl Into<Value>) -> (&'static str, Value) {
     (name, value.into())
+}
+
+fn ids(value: &Value) -> impl Iterator<Item = i64> + '_ {
+    let values = match value {
+        Value::List(values) => values.as_slice(),
+        _ => &[],
+    };
+    values.iter().filter_map(|v| match v {
+        Value::Number(n) if n.fract() == 0. => Some(*n as i64),
+        _ => None,
+    })
+}
+
+impl Session {
+    fn attach(self: &Rc<Self>, bridge: &crate::bridge::Bridge) {
+        let session = Rc::downgrade(self);
+        bridge.attach(move |callback, args| {
+            let session = session.upgrade().ok_or(BridgeError::Stopped)?;
+            crate::bridge::dispatch(
+                &ProtocolBackend {
+                    session: &session,
+                    callback,
+                },
+                callback,
+                args,
+            )
+        });
+        self.deliver(Event::Loaded);
+    }
 }
