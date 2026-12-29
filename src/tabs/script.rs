@@ -13,7 +13,7 @@ use crate::{
     packages::{self, is_skua_script},
     script_inputs::{self, Declared},
     scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery, ToDialogs},
-    session::Command,
+    session::{Command, PlayerExit},
     tabs::{
         Runtime,
         access::PendingRuns,
@@ -471,14 +471,14 @@ pub(crate) trait ScriptHost:
         }
         let issued = self.script_mut().next_read();
         let preview = discovery == SkuaDiscovery::Automatic && is_skua_script(&entry);
-        let read =
-            inspector::read_for_tab(entry.clone(), self.runtime().exit().clone(), discovery, cx);
+        let exit = self.runtime().exit().clone();
+        let read = inspector::read_for_tab(entry.clone(), exit.clone(), discovery, cx);
         let task = cx.spawn(async move |this, cx| {
             let Some(read) = read.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                if !this.ensure_player(cx) {
+                if !exit.same(this.runtime().exit()) || !this.ensure_player(cx) {
                     return;
                 }
                 let latest = this.script().latest(issued);
@@ -588,7 +588,8 @@ pub(crate) trait ScriptHost:
         match started {
             Ok((run, skua_inputs, worker)) => {
                 drop(TabRegistry::track(worker, (), None, cx));
-                let updates = Self::watch_activity(&run, cx);
+                let exit = self.runtime().exit().clone();
+                let updates = Self::watch_activity(&run, exit.clone(), cx);
                 self.start_dialogs(entry.clone(), asked, cx);
                 let inputs = match skua_inputs {
                     Some(inputs) => Some((entry, self.script_mut().next_read(), inputs)),
@@ -602,7 +603,9 @@ pub(crate) trait ScriptHost:
                         && let Ok(declares) = inputs.await
                     {
                         let _ = this.update(cx, |this, cx| {
-                            if this.script_mut().read(&entry, declares, issued) {
+                            if exit.same(this.runtime().exit())
+                                && this.script_mut().read(&entry, declares, issued)
+                            {
                                 this.changed(cx);
                             }
                         });
@@ -612,7 +615,7 @@ pub(crate) trait ScriptHost:
                         stack: None,
                     });
                     drop(updates);
-                    let _ = this.update(cx, |this, cx| this.script_ended(outcome, cx));
+                    let _ = this.update(cx, |this, cx| this.script_ended(exit, outcome, cx));
                 })
                 .detach();
                 Ok(run)
@@ -638,13 +641,13 @@ pub(crate) trait ScriptHost:
             .filter(|_| self.watched_run().is_some())
     }
 
-    fn watch_activity(run: &Run, cx: &mut Context<Self>) -> Task<()> {
+    fn watch_activity(run: &Run, exit: PlayerExit, cx: &mut Context<Self>) -> Task<()> {
         let mut messages = run.activity.clone();
         cx.spawn(async move |this, cx| {
             while messages.changed().await.is_ok() {
                 let next = messages.borrow_and_update().clone().map(SharedString::from);
                 let result = this.update(cx, |this, cx| {
-                    if this.script().activity == next {
+                    if !exit.same(this.runtime().exit()) || this.script().activity == next {
                         return;
                     }
                     this.script_mut().activity = next;
@@ -663,11 +666,11 @@ pub(crate) trait ScriptHost:
         })
     }
 
-    fn script_ended(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
-        self.script_mut().activity = None;
-        if self.runtime().closing() {
+    fn script_ended(&mut self, exit: PlayerExit, outcome: Outcome, cx: &mut Context<Self>) {
+        if !exit.same(self.runtime().exit()) || self.runtime().closing() {
             return;
         }
+        self.script_mut().activity = None;
         self.end_dialogs(cx);
         self.script_event(JobEvent::RunEnded(outcome), cx);
         self.changed(cx);

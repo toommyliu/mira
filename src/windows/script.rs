@@ -1093,6 +1093,28 @@ export default function* () { yield* Player.getMap(); }"#,
     }
 
     #[gpui::test]
+    fn a_late_script_result_cannot_end_the_new_players_run(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = running_tab(cx);
+        let entry = folder.join("forever.ts");
+        std::fs::write(&entry, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            let previous = tab.session.exit().clone();
+            tab.session = crate::ruffle::Runtime::detached().into();
+            tab.queue_script(entry, Values::new(), false, cx);
+            tab.script_ended(previous, Outcome::Completed, cx);
+            assert_eq!(
+                shown(tab, cx),
+                Some(("forever.ts".into(), ScriptPhase::Running))
+            );
+        });
+        end_runs(&tab, cx);
+        assert_eq!(
+            tab.read_with(cx, shown),
+            Some(("forever.ts".into(), ScriptPhase::Stopped))
+        );
+    }
+
+    #[gpui::test]
     fn a_run_that_exits_while_a_restart_is_planned_does_not_restart(cx: &mut gpui::TestAppContext) {
         let (tab, _, cx) = running_tab(cx);
         tab.update(cx, |tab, cx| {
@@ -1102,7 +1124,7 @@ export default function* () { yield* Player.getMap(); }"#,
                 logout: false,
                 close_tab: false,
             };
-            tab.script_ended(exited, cx);
+            tab.script_ended(tab.session.exit().clone(), exited, cx);
             tab.signed_in(online_as("main"), cx);
             assert_eq!(
                 shown(tab, cx),
@@ -3329,7 +3351,7 @@ export default function* () {
             tab.stop_script(cx);
             assert!(!readers(tab, cx).stops);
             assert_eq!(stoppable(tab, cx), None);
-            tab.script_ended(Outcome::Stopped, cx);
+            tab.script_ended(tab.session.exit().clone(), Outcome::Stopped, cx);
             let stopped = Some(("hunt.ts".into(), ScriptPhase::Stopped));
             assert_eq!(shown(tab, cx), stopped, "the watchdog restarted it");
         });
@@ -3398,7 +3420,7 @@ export default function* () {
             let stopping = Some(("hunt.ts".into(), ScriptPhase::Stopping));
             assert_eq!(shown(tab, cx), stopping);
             assert_eq!(busy_with(tab, cx), Some("hunt.ts".into()));
-            tab.script_ended(Outcome::Stopped, cx);
+            tab.script_ended(tab.session.exit().clone(), Outcome::Stopped, cx);
             let held = Some(("hunt.ts".into(), ScriptPhase::Held));
             assert_eq!(shown(tab, cx), held);
             assert_eq!(busy_with(tab, cx), Some("hunt.ts".into()));
