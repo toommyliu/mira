@@ -53,10 +53,6 @@ pub struct ServerInfo {
 }
 
 impl ServerInfo {
-    pub fn full(&self) -> bool {
-        self.full_for(false)
-    }
-
     pub fn full_for(&self, member: bool) -> bool {
         let limit = if member {
             self.capacity.saturating_add(1000)

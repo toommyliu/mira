@@ -253,8 +253,10 @@ impl World {
             )),
             "server" | "warning" | "notify" => {
                 let text = first()?;
-                if self.pending_purchase.is_some() && is_slowdown(text) {
-                    self.pending_purchase = None;
+                if let Some(purchase) = &mut self.pending_purchase
+                    && is_slowdown(text)
+                {
+                    purchase.sent_ms = i64::MIN;
                 }
                 out.push(match xt.cmd {
                     "server" => WorldEvent::Server(text.into()),

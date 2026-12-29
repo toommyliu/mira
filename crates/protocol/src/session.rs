@@ -722,18 +722,20 @@ impl Driver {
                     self.send_request(stream, request).await?;
                 }
                 Some(result) = self.loading.join_next(), if !self.loading.is_empty() => {
-                    match result {
+                    let (events, status) = match result {
                         Ok(Ok(map)) => {
                             let events = self.world.write().unwrap().set_map_file(map);
-                            self.effects.extend(events);
-                            self.publish_effects();
-                            self.emit(SessionEvent::MapLoaded);
+                            (events, SessionEvent::MapLoaded)
                         }
                         _ => {
                             tracing::warn!("map metadata unavailable");
-                            self.emit(SessionEvent::MapFailed);
+                            let events = self.world.write().unwrap().fail_map_file();
+                            (events, SessionEvent::MapFailed)
                         }
-                    }
+                    };
+                    self.effects.extend(events);
+                    self.publish_effects();
+                    self.emit(status);
                 }
             }
         }

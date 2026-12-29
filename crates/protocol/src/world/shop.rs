@@ -81,7 +81,11 @@ impl World {
             }
             "loadHairShop" => self.hair_shop = Some(ShopId(data.required("HairShopID")?)),
             "buyItem" => {
-                let Some(purchase) = self.pending_purchase.take() else {
+                let item_id = data.num::<i64>("ItemID")?;
+                let Some(purchase) = self
+                    .pending_purchase
+                    .take_if(|pending| item_id.is_none_or(|id| id == pending.item.id.0))
+                else {
                     return Ok(());
                 };
                 if data.flag("bitSuccess")? != Some(true) {
@@ -89,9 +93,6 @@ impl World {
                 }
                 let item = purchase.item;
                 let id = item.id;
-                if data.num::<i64>("ItemID")?.is_some_and(|n| n != id.0) {
-                    return Err("ItemID");
-                }
                 let qty = data.required::<u32>("iQty")?;
                 let price = item.cost.saturating_mul(u64::from(qty));
                 let funds = if item.coins {

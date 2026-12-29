@@ -203,10 +203,10 @@ async fn server_list_skips_bad_rows_and_allows_uncapped_servers() {
     let servers = result.unwrap();
     assert_eq!(servers.len(), 2);
     let server = &servers[0];
-    assert!(!server.full());
+    assert!(!server.full_for(false));
     assert_eq!(server.refusal(false), None);
     let mut capped = servers[1].clone();
-    assert!(capped.full());
+    assert!(capped.full_for(false));
     assert!(capped.refusal(false).is_some());
     assert_eq!(capped.refusal(true), None);
     capped.players = 1008;
@@ -518,6 +518,22 @@ async fn ready_before_map_download_then_door_moves_locally_and_logout_closes_tcp
 }
 
 #[tokio::test]
+async fn failed_map_download_reports_queued_and_subsequent_doors() {
+    let mut game = Game::connect().await;
+    let mut peer = game.handshake("5.4").await;
+    game.enter(&mut peer, "Town/Hall.swf", "[]").await;
+    game.receive(&mut peer, "%xt%mtcid%42%8%").await;
+    game.http.reply(MAP, 503, "").await;
+    game.until(|e| matches!(e, SessionEvent::World(WorldEvent::UnresolvedDoor(8))))
+        .await;
+    game.until(|e| matches!(e, SessionEvent::MapFailed)).await;
+    game.receive(&mut peer, "%xt%mtcid%42%9%").await;
+    game.until(|e| matches!(e, SessionEvent::World(WorldEvent::UnresolvedDoor(9))))
+        .await;
+    game.handle.with_world(|w| assert!(w.room.map.is_none()));
+}
+
+#[tokio::test]
 async fn rejected_smartfox_version_does_not_retry_the_game_version() {
     let mut game = Game::connect().await;
     let mut peer = game.version_check().await;
@@ -752,7 +768,8 @@ async fn purchases_can_retry_after_expiry_area_change_or_slowdown() {
     let h = game.handle.clone();
     game.update(
         &mut peer,
-        r#""cmd":"loadShop","shopinfo":{"ShopID":8,"items":[{"ItemID":12,"ShopItemID":37}]}"#,
+        r#""cmd":"loadShop","shopinfo":{"ShopID":8,"items":[
+            {"ItemID":12,"ShopItemID":37},{"ItemID":13,"ShopItemID":38,"iCost":7}]}"#,
     )
     .await;
     let buy = || h.buy_item(ShopItemId(37), 1);
@@ -771,9 +788,26 @@ async fn purchases_can_retry_after_expiry_area_change_or_slowdown() {
     game.receive(&mut peer, "%xt%warning%-1%Please slow down!%")
         .await;
     tokio::time::pause();
-    buy().await.unwrap();
+    h.buy_item(ShopItemId(38), 1).await.unwrap();
     tokio::time::resume();
-    peer.expect("%xt%zm%buyItem%43%12%8%37%1%").await;
+    peer.expect("%xt%zm%buyItem%43%13%8%38%1%").await;
+    game.update(
+        &mut peer,
+        r#""cmd":"buyItem","ItemID":12,"CharItemID":712,"bitSuccess":1,"iQty":1"#,
+    )
+    .await;
+    game.update(
+        &mut peer,
+        r#""cmd":"buyItem","ItemID":13,"CharItemID":713,"bitSuccess":1,"iQty":1"#,
+    )
+    .await;
+    h.with_world(|w| {
+        assert!(w.inventory.item(ItemId(12)).is_none());
+        assert_eq!(w.inventory.item(ItemId(13)).unwrap().qty, 1);
+        assert_eq!(w.gold, 493);
+    });
+    game.until(|e| matches!(e, SessionEvent::World(WorldEvent::Purchased(ItemId(13)))))
+        .await;
 }
 
 #[tokio::test]

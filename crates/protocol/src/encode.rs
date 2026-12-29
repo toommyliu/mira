@@ -203,10 +203,6 @@ pub fn load_hair_shop(room: AreaId, shop: ShopId) -> String {
     format!("%xt%zm%loadHairShop%{room}%{shop}%\0")
 }
 
-pub fn load_bank(room: AreaId) -> String {
-    format!("%xt%zm%loadBank%{room}%All%\0")
-}
-
 #[derive(Clone, Copy)]
 pub struct Listing {
     pub item: ItemId,

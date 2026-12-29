@@ -62,6 +62,7 @@ pub struct Room {
     pub map_name: String,
     pub filename: String,
     pub map: Option<Arc<MapFile>>,
+    map_failed: bool,
     pending_door: Option<i64>,
     pub players: BTreeMap<String, Player>,
     pub definitions: BTreeMap<MonId, MonsterDef>,
@@ -215,6 +216,7 @@ impl World {
             player.resolve_pad(&map);
         }
         self.room.map = Some(map);
+        self.room.map_failed = false;
         let mut events = Vec::new();
         if let Some(id) = self.room.pending_door.take() {
             self.move_through_door(id, &mut events);
@@ -222,13 +224,22 @@ impl World {
         events
     }
 
+    pub fn fail_map_file(&mut self) -> Vec<WorldEvent> {
+        self.room.map = None;
+        self.room.map_failed = true;
+        match self.room.pending_door.take() {
+            Some(id) => vec![WorldEvent::UnresolvedDoor(id)],
+            None => Vec::new(),
+        }
+    }
+
     fn move_through_door(&mut self, id: i64, out: &mut Events) {
-        let Some(map) = self.room.map.clone() else {
-            self.room.pending_door = Some(id);
-            return;
-        };
-        if let Some(door) = self.me().and_then(|me| map.door(&me.cell, id)) {
+        if let Some(map) = self.room.map.clone()
+            && let Some(door) = self.me().and_then(|me| map.door(&me.cell, id))
+        {
             self.move_to(&door.cell, &door.pad);
+        } else if self.room.map.is_none() && !self.room.map_failed {
+            self.room.pending_door = Some(id);
         } else {
             out.push(WorldEvent::UnresolvedDoor(id));
         }
@@ -270,12 +281,9 @@ impl World {
                 out.push(WorldEvent::PlayerLeft(uid));
             }
             "gtc" => self.move_to(arg(0)?, arg(1)?),
-            "dungeonMTC" => {
-                self.room.pending_door = None;
-                if arg(0)? == "true" {
-                    let (cell, pad) = arg(1)?.split_once(',').ok_or("dungeonMTC")?;
-                    self.move_to(cell, pad);
-                }
+            "dungeonMTC" if arg(0)? == "true" => {
+                let (cell, pad) = arg(1)?.split_once(',').ok_or("dungeonMTC")?;
+                self.move_to(cell, pad);
             }
             "resTimed" => match (xt.arg(0), xt.arg(1)) {
                 (Some(cell), Some(pad)) if !cell.is_empty() && !pad.is_empty() => {

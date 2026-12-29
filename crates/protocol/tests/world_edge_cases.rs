@@ -179,6 +179,7 @@ fn map_arrival_resolves_queued_doors_and_backfills_only_pad_positions() {
         ..MapFile::default()
     });
     assert!(send(&mut w, 0, "%xt%mtcid%-1%7%").is_empty());
+    assert!(send(&mut w, 0, "%xt%dungeonMTC%-1%false%End,Right%").is_empty());
     assert_eq!(w.me().unwrap().cell, "Enter");
     assert!(w.set_map_file(map).is_empty());
     let me = w.me().unwrap();
@@ -876,9 +877,18 @@ fn bundled_purchase_combines_token_and_turn_in_and_keeps_the_pending_listing() {
     );
     send(&mut w, 3, r#"{"cmd":"balance","intGold":93482663}"#);
     send(&mut w, 4, r#"{"cmd":"turnIn","sItems":"29749:10"}"#);
+    let invalid = packet(r#"{"cmd":"buyItem","bitSuccess":1,"ItemID":"bad"}"#);
+    assert_eq!(
+        w.apply(&parse(&invalid).unwrap(), 4),
+        [WorldEvent::Malformed("ItemID")]
+    );
+    send(&mut w, 4, "%xt%warning%-1%Please slow down!%");
     let bought = r#"{"cmd":"buyItem","bitSuccess":1,"ItemID":29576,"CharItemID":12,"iQty":4}"#;
-    send(&mut w, 5, bought);
-    send(&mut w, 6, bought);
+    assert_eq!(
+        send(&mut w, 5, bought),
+        [WorldEvent::Purchased(ItemId(29576))]
+    );
+    assert!(send(&mut w, 6, bought).is_empty());
     assert_eq!(w.gold, 93_481_663);
     assert!(w.inventory.item(ItemId(29749)).is_none());
     let item = w.inventory.item(ItemId(29576)).unwrap();
