@@ -12,7 +12,7 @@ use mira_ui::{
     h_flex,
     primitives::{
         Alert, Align, Button, Dialog, DropdownMenu, Field, Icon, Kbd, MenuItem, Placement, Side,
-        Signal, Tab, Tabs,
+        Signal, Switch, Tab, Tabs,
         button::{Size, Variant},
         icon, text_field,
     },
@@ -647,6 +647,18 @@ impl Manager {
             .busy(checking)
             .disabled(!checking && !ServerDirectory::status(cx).ready())
             .on_click(cx.listener(|_, _, _, cx| ServerDirectory::refresh(cx)));
+        let this = cx.weak_entity();
+        let lite = Switch::new("launch-in-lite", "Launch in Lite", form.launch_in_lite)
+            .description("Run scripts without drawing the game")
+            .trailing()
+            .on_toggle(move |on, _, cx| {
+                let _ = this.update(cx, |manager, cx| {
+                    if let Some(form) = &mut manager.form {
+                        form.launch_in_lite = on;
+                        cx.notify();
+                    }
+                });
+            });
         let body =
             v_flex()
                 .gap(layout.space(3.0))
@@ -680,6 +692,7 @@ impl Manager {
                             .child(refresh),
                     ),
                 )
+                .child(lite)
                 .children(other.map(|error| problem(theme, "account-problem", error)));
         let (title, save) = match form.editing {
             Some(_) => ("Edit account", "Save"),

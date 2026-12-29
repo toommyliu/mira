@@ -338,6 +338,38 @@ fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
+fn lite_is_opt_in_and_follows_one_account_through_an_edit(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("launch-lite", None, cx);
+    manager.update(cx, |manager, cx| {
+        manager.edit(Some(&accounts(cx, &["alt8"])[0]), cx);
+        let form = manager.form.as_mut().unwrap();
+        assert!(!form.launch_in_lite);
+        form.launch_in_lite = true;
+        set_text(&form.username, "renamed", cx);
+        manager.save(cx);
+    });
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| {
+        manager.edit(Some(&accounts(cx, &["renamed"])[0]), cx);
+        let form = manager.form.as_mut().unwrap();
+        assert!(form.launch_in_lite);
+        form.launch_in_lite = false;
+        set_text(&form.username, "renamedAgain", cx);
+        manager.save(cx);
+    });
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| {
+        manager.edit(Some(&accounts(cx, &["renamedAgain"])[0]), cx);
+        assert!(!manager.form.as_ref().unwrap().launch_in_lite);
+        manager.edit(Some(&accounts(cx, &["alt1"])[0]), cx);
+        assert!(!manager.form.as_ref().unwrap().launch_in_lite);
+        manager.edit(None, cx);
+        assert!(!manager.form.as_ref().unwrap().launch_in_lite);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn a_failed_account_rename_keeps_the_draft_and_settings_for_retry(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("retry-rename", None, cx);
     let root = dir.join("characters");

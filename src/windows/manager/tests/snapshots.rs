@@ -88,6 +88,7 @@ pub(super) fn shoot_with(
             write_accounts(&dir, &shown_scripts());
             crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("inputs"), cx);
+            account_settings::init(dir.join("characters"), cx);
             crate::accounts::install_from(&dir, cx);
             init_schedules(&dir, fixed_now, cx);
             let presences = scene_presences(scene, Instant::now(), &shown_scripts());
@@ -108,6 +109,26 @@ pub(super) fn shoot_with(
 
 pub(super) fn opening() -> Size<gpui::Pixels> {
     size(px(1000.0), px(600.0))
+}
+
+#[test]
+fn snapshot_launch_in_lite() {
+    for (name, size, on) in [
+        ("lite-new-account", opening(), false),
+        ("lite-edit-account", size(px(720.0), px(420.0)), true),
+    ] {
+        shoot(
+            name,
+            size,
+            Scene::NotStarted,
+            None,
+            move |manager, _, cx| {
+                let account = on.then(|| accounts(cx, &["alt8"]).remove(0));
+                manager.edit(account.as_ref(), cx);
+                manager.form.as_mut().unwrap().launch_in_lite = on;
+            },
+        );
+    }
 }
 
 #[test]
@@ -409,7 +430,7 @@ fn snapshot_every_confirmation() {
         opening(),
         Scene::MidRun,
         None,
-        click_at(500.0, 373.0),
+        click_at(500.0, 338.0),
         |manager, _, cx| {
             let alt2 = accounts(cx, &["alt2"]).remove(0);
             let mut members = Server::sample("Sir Ver", 1000, 1000, 240);
