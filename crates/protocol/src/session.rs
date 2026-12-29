@@ -12,11 +12,11 @@ use tokio::time::{Instant, sleep_until, timeout};
 use crate::auth::{self, LoginTicket, ServerInfo, Token, resolve_server_addr};
 use crate::encode::{self, Action, ActionId, Boost, EncodeError, Target};
 use crate::map_cache::{MapCache, MapResult};
-use crate::wire::Outbound;
 use crate::world::{BankSnapshot, LoginFailure, is_slowdown};
 use crate::{
     AreaId, Clock, DecodeError, EntityId, Framer, ItemId, MAX_FRAME_BYTES, MapItemId, Message,
-    MonMapId, QuestId, ShopId, ShopItemId, World, WorldEvent, parse, unpack, wire,
+    MonMapId, QuestId, ShopId, ShopItemId, World, WorldEvent, parse, unpack,
+    wire::{self, Outbound},
 };
 
 const QUEUE_LIMIT: usize = 64;
