@@ -1,15 +1,12 @@
 use std::time::Duration;
 
+use mira_protocol::{auth, encode};
 use reqwest::header::{self, HeaderMap, HeaderValue};
-use serde::Deserialize;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     time::Instant,
 };
 use url::{Host, Url};
-
-const USER_AGENT: &str = "Ruffle/0.7.1 (https://ruffle.rs)";
-const SERVERS: &str = "https://game.aq.com/game/api/data/servers";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct GameHost(String);
@@ -32,7 +29,10 @@ impl GameHost {
 }
 
 pub(super) fn set_player_headers(headers: &mut HeaderMap) {
-    headers.insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
+    headers.insert(
+        header::USER_AGENT,
+        HeaderValue::from_static(auth::PLAYER_USER_AGENT),
+    );
     headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
     headers.remove(header::ACCEPT_ENCODING);
     headers.remove("x-device-id");
@@ -42,8 +42,6 @@ pub(super) async fn dial(host: &GameHost, port: u16) -> std::io::Result<tokio::n
     tokio::net::TcpStream::connect((host.as_str(), port)).await
 }
 
-const VERSION_CHECK: &[u8] =
-    b"<msg t='sys'><body action='verChk' r='0'><ver v='157' /></body></msg>\0";
 const PING_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,7 +71,7 @@ impl Server {
 }
 
 pub(crate) async fn servers() -> anyhow::Result<Vec<Server>> {
-    let url = Url::parse(SERVERS)?;
+    let url = Url::parse(auth::DEFAULT_BASE_URL)?.join(auth::SERVERS_PATH)?;
     let mut headers = HeaderMap::new();
     set_player_headers(&mut headers);
     let body = reqwest::Client::builder()
@@ -102,36 +100,16 @@ pub(crate) async fn servers() -> anyhow::Result<Vec<Server>> {
 }
 
 fn parse_servers(json: &[u8]) -> serde_json::Result<Vec<Server>> {
-    #[derive(Deserialize)]
-    struct Row {
-        #[serde(rename = "sName")]
-        name: String,
-        #[serde(rename = "sIP")]
-        host: String,
-        #[serde(rename = "iPort")]
-        port: u16,
-        #[serde(rename = "iCount")]
-        players: u32,
-        #[serde(rename = "iMax")]
-        capacity: u32,
-        #[serde(rename = "bOnline")]
-        online: u8,
-        #[serde(rename = "bUpg")]
-        members: u8,
-    }
-    Ok(serde_json::from_slice::<Vec<Row>>(json)?
-        .into_iter()
-        .filter_map(|row| {
-            let name = row.name.trim();
-            (!name.is_empty()).then(|| Server {
-                name: name.to_owned(),
-                players: row.players,
-                capacity: row.capacity,
-                online: row.online != 0,
-                members: row.members != 0,
-                ping: None,
-                address: GameHost::parse(&row.host).map(|host| (host, row.port)),
-            })
+    let rows: Vec<_> = serde_json::from_slice(json)?;
+    Ok(auth::decode_servers(&rows)
+        .map(|row| Server {
+            name: row.name.trim().to_owned(),
+            players: row.players,
+            capacity: row.capacity,
+            online: row.online,
+            members: row.members_only,
+            ping: None,
+            address: GameHost::parse(&row.host).map(|host| (host, row.port)),
         })
         .collect())
 }
@@ -150,7 +128,7 @@ async fn round_trip(stream: impl AsyncRead + AsyncWrite + Unpin) -> std::io::Res
     let mut fastest = Duration::MAX;
     for exchange in 0..3 {
         let sent = Instant::now();
-        stream.write_all(VERSION_CHECK).await?;
+        stream.write_all(encode::version_check().as_bytes()).await?;
         reply.clear();
         stream.read_until(0, &mut reply).await?;
         if reply.last() != Some(&0) {
@@ -170,8 +148,11 @@ mod tests {
     #[test]
     fn the_server_list_keeps_each_servers_population_in_order() {
         let json = br#"[
-            {"sName":"Twilly","sIP":"sock7.aq.com","iPort":5593,"iCount":949,"iMax":1000,"bOnline":1,"bUpg":0},
+            {"sName":" Twilly ","sIP":"sock7.aq.com","iPort":"5593","iCount":"949","iMax":1000,"bOnline":"1","bUpg":0},
             {"sName":" ","sIP":"sock7.aq.com","iPort":5594,"iCount":0,"iMax":1000,"bOnline":0,"bUpg":0},
+            {"sName":"Bad port","sIP":"sock7.aq.com","iPort":65536},
+            {"sName":"No port","sIP":"sock7.aq.com","iPort":0},
+            null,
             {"sName":"Sir Ver","sIP":"example.com","iPort":5589,"iCount":12,"iMax":1200,"bOnline":0,"bUpg":1}
         ]"#;
         let servers = parse_servers(json).unwrap();
@@ -192,6 +173,7 @@ mod tests {
         );
         assert_eq!(servers[1].address, None);
         assert!(parse_servers(b"<html>").is_err());
+        assert!(parse_servers(b"{}").is_err());
     }
 
     #[tokio::test(start_paused = true)]
@@ -202,7 +184,7 @@ mod tests {
             for &delay in delays {
                 request.clear();
                 server.read_until(0, &mut request).await.unwrap();
-                assert_eq!(request, VERSION_CHECK);
+                assert_eq!(request, encode::version_check().as_bytes());
                 tokio::time::sleep(Duration::from_millis(delay)).await;
                 server
                     .write_all(b"<msg t='sys'><body action='apiOK' r='0'></body></msg>\0")

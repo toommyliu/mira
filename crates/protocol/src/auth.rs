@@ -4,7 +4,7 @@ use std::{fmt, io};
 
 use reqwest::header::{HeaderValue, USER_AGENT};
 use reqwest::{Client, RequestBuilder, StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
 use url::Url;
@@ -14,7 +14,8 @@ use crate::swf_scan::{self, MAX_SWF_BYTES, SwfError};
 use crate::world::BankSnapshot;
 
 pub const DEFAULT_BASE_URL: &str = "https://game.aq.com/game/";
-const PLAYER: &str = "Ruffle/0.7.1 (https://ruffle.rs)";
+pub const SERVERS_PATH: &str = "api/data/servers";
+pub const PLAYER_USER_AGENT: &str = "Ruffle/0.7.1 (https://ruffle.rs)";
 pub(crate) const MEMBERSHIP_REQUIRED: &str = "Membership required";
 
 #[derive(Clone)]
@@ -37,7 +38,7 @@ pub struct LoginTicket {
     pub servers: Vec<ServerInfo>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ServerInfo {
     #[serde(rename = "sName")]
     pub name: String,
@@ -113,7 +114,7 @@ async fn download(
     seconds: u64,
 ) -> Result<Vec<u8>, AuthError> {
     let mut response = request
-        .header(USER_AGENT, PLAYER)
+        .header(USER_AGENT, PLAYER_USER_AGENT)
         .timeout(Duration::from_secs(seconds))
         .send()
         .await?;
@@ -140,11 +141,10 @@ async fn json(request: RequestBuilder) -> Result<Value, AuthError> {
     serde_json::from_slice(&body).map_err(|_| AuthError::Invalid("invalid JSON response"))
 }
 
-fn servers(rows: &[Value]) -> Vec<ServerInfo> {
+pub fn decode_servers(rows: &[Value]) -> impl Iterator<Item = ServerInfo> {
     rows.iter()
         .filter_map(|row| ServerInfo::deserialize(row).ok())
         .filter(|s| s.port != 0 && !s.host.trim().is_empty() && !s.name.trim().is_empty())
-        .collect()
 }
 
 fn nonce() -> Result<u32, AuthError> {
@@ -203,7 +203,7 @@ pub async fn login(
         email_status: flex::int(&grant["iEmailStatus"]).ok(),
         servers: reply["servers"]
             .as_array()
-            .map_or_else(Vec::new, |rows| servers(rows)),
+            .map_or_else(Vec::new, |rows| decode_servers(rows).collect()),
     })
 }
 
@@ -230,12 +230,11 @@ pub(crate) async fn fetch_bank(
 }
 
 pub async fn fetch_servers(http: &Client, base_url: &Url) -> Result<Vec<ServerInfo>, AuthError> {
-    let reply = json(http.get(base_url.join("api/data/servers")?)).await?;
-    Ok(servers(
-        reply
-            .as_array()
-            .ok_or(AuthError::Invalid("invalid server list"))?,
-    ))
+    let reply = json(http.get(base_url.join(SERVERS_PATH)?)).await?;
+    let rows = reply
+        .as_array()
+        .ok_or(AuthError::Invalid("invalid server list"))?;
+    Ok(decode_servers(rows).collect())
 }
 
 pub async fn resolve_server_addr(host: &str, port: u16) -> io::Result<SocketAddr> {

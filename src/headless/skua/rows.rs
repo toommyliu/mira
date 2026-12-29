@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use mira_protocol::{
     ItemId, MonMapId, World,
-    auth::ServerInfo,
     world::{Aura, Faction, Item, Listing, Monster, Player, Quest, Shop, Skill},
 };
 use serde::Serialize;
@@ -381,35 +380,6 @@ pub(super) fn skill<'a>(slot: &'static str, s: &'a Skill) -> impl Serialize + 'a
         damage: s.damage,
         cd: s.cooldown_ms,
         ts: s.last_use_ms,
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ServerRow<'a> {
-    s_name: &'a str,
-    #[serde(rename = "sIP")]
-    host: &'a str,
-    i_port: u16,
-    i_count: u32,
-    i_max: u32,
-    b_online: bool,
-    b_upg: bool,
-    i_chat: i32,
-    i_level: i32,
-}
-
-pub(super) fn server(s: &ServerInfo) -> impl Serialize + '_ {
-    ServerRow {
-        s_name: &s.name,
-        host: &s.host,
-        i_port: s.port,
-        i_count: s.players,
-        i_max: s.capacity,
-        b_online: s.online,
-        b_upg: s.members_only,
-        i_chat: s.chat,
-        i_level: s.level,
     }
 }
 
