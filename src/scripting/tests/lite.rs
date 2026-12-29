@@ -135,10 +135,13 @@ pub(crate) fn requests(player: Player) {
         ask(json!({"domain":"quests","op":"complete","questId":71,"turnIns":2})),
         true
     );
-    ask(callback(
-        "flash.callGameFunction",
-        json!(["openArmorCustomize"]),
-    ));
+    assert_eq!(
+        ask(callback(
+            "flash.callGameFunction",
+            json!(["openArmorCustomize"])
+        )),
+        "false"
+    );
     assert_eq!(ask(json!({"domain":"shops","op":"load","shopId":2})), true);
     assert_eq!(
         ask(callback(

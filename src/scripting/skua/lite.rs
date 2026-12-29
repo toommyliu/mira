@@ -252,7 +252,8 @@ pub(in crate::scripting) fn call(s: &Session, path: &str, args: &[Value]) -> Val
             json!(s.act(|c| c.buy(listing, number(&request["iQty"]))))
         }
         ("world.goto", [Value::String(name), ..]) => json!(s.act(|c| c.command(&["goto", name]))),
-        _ => Value::Null,
+        // Unsupported actions report that nothing ran. Missing properties still read as null.
+        _ => Value::Bool(false),
     }
 }
 
