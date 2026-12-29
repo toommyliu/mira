@@ -145,6 +145,22 @@ impl<'a> XtMessage<'a> {
     }
 }
 
+pub fn xt_login_success(value: &str) -> Option<bool> {
+    match value {
+        "1" | "true" | "True" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+pub fn xt_afk(value: &str) -> Option<bool> {
+    value.parse().ok()
+}
+
+pub fn xt_leaf(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.split(',').filter_map(|field| field.split_once(':'))
+}
+
 pub fn parse(text: &str) -> Result<Message<'_>, DecodeError> {
     if text.len() > MAX_FRAME_BYTES {
         return Err(DecodeError::TooLarge);
