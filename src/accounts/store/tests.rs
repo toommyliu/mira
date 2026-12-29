@@ -701,7 +701,7 @@ fn saving_a_mode_with_a_rename_preserves_the_character_settings(cx: &mut gpui::T
             AccountsStore::save_account(
                 Some(&AccountId::of(from)),
                 Draft {
-                    client_mode: Some(ClientMode::Headless),
+                    client_mode: Some(ClientMode::Lite),
                     ..draft(to)
                 },
                 cx,
@@ -711,9 +711,9 @@ fn saving_a_mode_with_a_rename_preserves_the_character_settings(cx: &mut gpui::T
     });
     cx.run_until_parked();
     for (name, fps, mode) in [
-        ("renamed", 24, ClientMode::Headless),
-        ("existing", 48, ClientMode::Headless),
-        ("alt", 30, ClientMode::Headed),
+        ("renamed", 24, ClientMode::Lite),
+        ("existing", 48, ClientMode::Lite),
+        ("alt", 30, ClientMode::Standard),
     ] {
         let path = dir
             .path()

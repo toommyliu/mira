@@ -745,7 +745,7 @@ export default function* () { yield* Player.getMap(); }"#,
         };
         tab.read_with(cx, |tab, _| {
             tab.session
-                .headed()
+                .standard()
                 .unwrap()
                 .fail_with_pending_call(call, anyhow::anyhow!("Renderer failed"))
         });

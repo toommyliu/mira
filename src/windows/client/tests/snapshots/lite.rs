@@ -1,7 +1,7 @@
 use futures::FutureExt as _;
 
 use super::*;
-use crate::{headless::Runtime, tabs, test_support, windows::tests::TILE_SIZES};
+use crate::{lite::Runtime, tabs, test_support, windows::tests::TILE_SIZES};
 
 fn player(
     name: &str,
@@ -11,7 +11,7 @@ fn player(
 ) -> Entity<PlayerView> {
     cx.new(|cx| {
         let mut view = PlayerView::detached(window, cx);
-        view.session = tabs::Runtime::Headless(Runtime::observed().0);
+        view.session = tabs::Runtime::Lite(Runtime::observed().0);
         view.native = None;
         view.adopt(&account(name), Queue::default(), cx);
         view.servers = ["Artix", "Twilly", "Twig", "Yorumi"]
@@ -49,40 +49,36 @@ impl Render for Tiles {
 }
 
 #[test]
-fn snapshot_headless_tiles() {
-    mira_ui::snapshot(
-        "headless-tiles",
-        size(px(840.0), px(500.0)),
-        |window, cx| {
-            let mut tiles = Vec::new();
-            for (width, height) in TILE_SIZES {
-                for (name, status) in [
-                    ("Artix", online_as("Artix")),
-                    (
-                        "Legion Revenant Farmer 02",
-                        ConnectionStatus::Disconnected(Relogin::Off),
-                    ),
-                ] {
-                    let view = player(name, status, window, cx);
-                    view.update(cx, |view, _| {
-                        view.tiled = true;
-                        view.selected = true;
-                        view.game_size = size(px(width), px(height));
-                    });
-                    tiles.push(view);
-                }
+fn snapshot_lite_tiles() {
+    mira_ui::snapshot("lite-tiles", size(px(840.0), px(500.0)), |window, cx| {
+        let mut tiles = Vec::new();
+        for (width, height) in TILE_SIZES {
+            for (name, status) in [
+                ("Artix", online_as("Artix")),
+                (
+                    "Legion Revenant Farmer 02",
+                    ConnectionStatus::Disconnected(Relogin::Off),
+                ),
+            ] {
+                let view = player(name, status, window, cx);
+                view.update(cx, |view, _| {
+                    view.tiled = true;
+                    view.selected = true;
+                    view.game_size = size(px(width), px(height));
+                });
+                tiles.push(view);
             }
-            cx.new(|_| Tiles(tiles))
-        },
-    );
+        }
+        cx.new(|_| Tiles(tiles))
+    });
 }
 
 fn client(status: ConnectionStatus, window: &mut Window, cx: &mut App) -> Entity<Client> {
-    let folder = test_support::scratch("headless-client");
+    let folder = test_support::scratch("lite-client");
     crate::accounts::write_accounts(&folder, &["Artix", "Twilly", "Twig"]);
     crate::accounts::install_from(&folder, cx);
     settings::init(folder.join("settings.json"), cx);
-    settings::enable_headless_tabs(cx);
+    settings::enable_lite_tabs(cx);
     bind_keys(cx);
     crate::windows::shortcuts::apply(cx);
     let client = Client::empty_for_tests(&folder, cx);
@@ -101,9 +97,9 @@ fn online(window: &mut Window, cx: &mut App) -> Entity<Client> {
 const AREA: gpui::Size<Pixels> = size(px(920.0), px(480.0));
 
 #[test]
-fn snapshot_headless_choose_server() {
+fn snapshot_lite_choose_server() {
     mira_ui::snapshot_with(
-        "headless-choose-server",
+        "lite-choose-server",
         AREA,
         |window, cx| client(ConnectionStatus::ChooseServer, window, cx),
         |cx, owner| mira_ui::mouse_down(cx, owner, MouseButton::Left, 564.0, 285.0),
@@ -111,8 +107,8 @@ fn snapshot_headless_choose_server() {
 }
 
 #[test]
-fn snapshot_headless_login_failed() {
-    mira_ui::snapshot("headless-login-failed", AREA, |window, cx| {
+fn snapshot_lite_login_failed() {
+    mira_ui::snapshot("lite-login-failed", AREA, |window, cx| {
         client(
             ConnectionStatus::Failed("Check your username and password".into()),
             window,
@@ -122,27 +118,27 @@ fn snapshot_headless_login_failed() {
 }
 
 #[test]
-fn snapshot_headless_switching() {
-    mira_ui::snapshot("headless-switching", AREA, |window, cx| {
+fn snapshot_lite_switching() {
+    mira_ui::snapshot("lite-switching", AREA, |window, cx| {
         let client = online(window, cx);
         let view = client.read(cx).sessions[0].view.clone();
         view.update(cx, |view, cx| {
             view.worker = cx.spawn(async |_, _| std::future::pending().await).shared();
-            view.switch_mode(ClientMode::Headed, AccountId::of("Artix"), None, cx)
+            view.switch_mode(ClientMode::Standard, AccountId::of("Artix"), None, cx)
         });
         client
     });
 }
 
 #[test]
-fn snapshot_headless_bar() {
-    mira_ui::snapshot("headless-bar", size(px(920.0), px(174.0)), online);
+fn snapshot_lite_bar() {
+    mira_ui::snapshot("lite-bar", size(px(920.0), px(174.0)), online);
 }
 
 #[test]
-fn snapshot_headless_options() {
+fn snapshot_lite_options() {
     mira_ui::snapshot_with(
-        "headless-options",
+        "lite-options",
         size(px(920.0), px(566.0)),
         online,
         |cx, owner| {
@@ -195,7 +191,7 @@ fn snapshot_client_picked_tab_modes() {
                 });
                 views.push(tab.view.entity_id());
             }
-            client.request_switch(&views, ClientMode::Headed, false, cx);
+            client.request_switch(&views, ClientMode::Standard, false, cx);
         });
         client
     });
@@ -212,7 +208,7 @@ fn snapshot_client_switch_running_script() {
                 target: CloseTarget::Switch {
                     views: vec![client.sessions[0].view.entity_id()],
                     running: 1,
-                    to: ClientMode::Headed,
+                    to: ClientMode::Standard,
                 },
             });
         });

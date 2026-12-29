@@ -760,7 +760,7 @@ impl SkuaBackend for ProtocolBackend<'_> {
 mod tests {
     use crate::{
         bridge::{self, Value, skua, to_json},
-        headless::{Result, testing::Game},
+        lite::{Result, testing::Game},
     };
     use serde_json::{Value as Json, json};
 

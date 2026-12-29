@@ -497,7 +497,7 @@ fn the_account_form_saves_its_mode_with_a_new_username(cx: &mut gpui::TestAppCon
     cx.run_until_parked();
     cx.simulate_accessibility_activation();
     assert!(!crate::test_support::screen(cx).contains("Tab mode"));
-    cx.update(|_, cx| crate::settings::enable_headless_tabs(cx));
+    cx.update(|_, cx| crate::settings::enable_lite_tabs(cx));
     cx.run_until_parked();
     tab_to("Tab mode", cx);
     keystroke("right", cx);
@@ -505,12 +505,12 @@ fn the_account_form_saves_its_mode_with_a_new_username(cx: &mut gpui::TestAppCon
     cx.run_until_parked();
     manager.update(cx, |manager, cx| {
         let saved = account_settings::get(&id("renamed"), cx);
-        assert_eq!(saved.client_mode, ClientMode::Headless);
+        assert_eq!(saved.client_mode, ClientMode::Lite);
         assert!(saved.options.game.anti_afk);
         manager.edit(Some(&accounts(cx, &["renamed"])[0]), cx);
         assert_eq!(
             manager.form.as_ref().unwrap().client_mode(),
-            ClientMode::Headless
+            ClientMode::Lite
         );
     });
     std::fs::remove_dir_all(dir).unwrap();

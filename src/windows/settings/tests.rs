@@ -481,7 +481,7 @@ fn no_labs_hides_the_pane_and_ignores_saved_opt_ins(cx: &mut gpui::TestAppContex
     let path = dir.path().join("settings.json");
     fs::write(&path, r#"{"headlessTabs":true}"#).unwrap();
     let cx = labs_window(&path, &[], cx);
-    assert!(!cx.update(|_, cx| settings::headless_tabs(cx)));
+    assert!(!cx.update(|_, cx| settings::lite_tabs(cx)));
     let sidebar = screen(cx);
     assert!(sidebar.contains("Remote access"));
     assert!(!sidebar.contains("Labs"));
@@ -491,15 +491,15 @@ fn no_labs_hides_the_pane_and_ignores_saved_opt_ins(cx: &mut gpui::TestAppContex
     let results = screen(cx);
     assert!(results.contains("Results"));
     assert!(!results.contains("Lite tabs"));
-    assert!(Settings::load(&path).unwrap().headless_tabs);
+    assert!(Settings::load(&path).unwrap().lite_tabs);
 }
 
 #[gpui::test]
-fn headless_tabs_can_be_enabled_in_labs_and_disabled_from_search(cx: &mut gpui::TestAppContext) {
+fn lite_tabs_can_be_enabled_in_labs_and_disabled_from_search(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
-    let cx = labs_window(&path, &[settings::Lab::HeadlessTabs], cx);
-    assert!(!cx.update(|_, cx| settings::headless_tabs(cx)));
+    let cx = labs_window(&path, &[settings::Lab::LiteTabs], cx);
+    assert!(!cx.update(|_, cx| settings::lite_tabs(cx)));
     for (keys, enabled) in [("tab tab end", true), ("cmd-f l i t e", false)] {
         press(cx, keys);
         let reached = (0..8).any(|_| {
@@ -513,7 +513,7 @@ fn headless_tabs_can_be_enabled_in_labs_and_disabled_from_search(cx: &mut gpui::
         assert!(reached, "{}", screen(cx));
         press(cx, "space");
         cx.run_until_parked();
-        assert_eq!(Settings::load(&path).unwrap().headless_tabs, enabled);
+        assert_eq!(Settings::load(&path).unwrap().lite_tabs, enabled);
     }
 }
 
@@ -1257,7 +1257,7 @@ fn snapshot_settings_window() {
             move |window, cx| {
                 settings::preview(PathBuf::new(), settings.clone(), cx);
                 if pane == Pane::Labs {
-                    settings::set_available_labs(&[settings::Lab::HeadlessTabs], cx);
+                    settings::set_available_labs(&[settings::Lab::LiteTabs], cx);
                 }
                 packages::init(
                     std::env::temp_dir().join("mira-settings-snapshot-packages"),

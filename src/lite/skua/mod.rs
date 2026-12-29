@@ -34,7 +34,7 @@ mod tests {
         clippy::disallowed_methods,
         reason = "the fixture includes the full aura response"
     )]
-    async fn headless_rows_match_the_shared_fixture() {
+    async fn lite_rows_match_the_shared_fixture() {
         let game = Game::new().await;
         let get = |path| {
             serde_json::from_str::<Value>(
@@ -119,9 +119,6 @@ mod tests {
             "skua.selfAuras":auras,
         });
         let output = format!("{}\n", serde_json::to_string_pretty(&actual).unwrap());
-        assert_eq!(
-            output,
-            include_str!("../../../skua/Fixtures/headless-v1.json")
-        );
+        assert_eq!(output, include_str!("../../../skua/Fixtures/lite-v1.json"));
     }
 }

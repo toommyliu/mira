@@ -8,7 +8,7 @@ pub(super) fn sections(cx: &App) -> Vec<Section> {
     let mut section = Section::default();
     for lab in settings::available_labs(cx) {
         let row = match lab {
-            Lab::HeadlessTabs => {
+            Lab::LiteTabs => {
                 const LABEL: &str = "Lite tabs";
                 Row::new(
                     LABEL,
@@ -16,9 +16,9 @@ pub(super) fn sections(cx: &App) -> Vec<Section> {
                         "Lite connects directly to the server without running Ruffle. \
                          Edit a saved account or right-click its tab to choose Tab mode.",
                     ),
-                    Switch::new("headless-tabs", LABEL, settings::headless_tabs(cx))
+                    Switch::new("lite-tabs", LABEL, settings::lite_tabs(cx))
                         .hide_label()
-                        .on_toggle(|on, _, cx| settings::set_headless_tabs(on, cx)),
+                        .on_toggle(|on, _, cx| settings::set_lite_tabs(on, cx)),
                 )
             }
         };

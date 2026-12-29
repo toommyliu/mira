@@ -445,7 +445,7 @@ impl Script {
 
 #[tokio::test]
 #[ignore = "needs scripts/build-skua"]
-async fn csharp_runner_buys_and_completes_a_quest_in_headless() {
+async fn csharp_runner_buys_and_completes_a_quest_in_lite() {
     let game = Running::start().await;
     let mut peer = game.enter(TOWN, r#"[{"ItemID":1,"sName":"Blade"}]"#).await;
     let home = game.folder.path();

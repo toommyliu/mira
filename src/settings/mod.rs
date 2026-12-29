@@ -100,10 +100,10 @@ impl ChangeImpact {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lab {
-    HeadlessTabs,
+    LiteTabs,
 }
 
-const AVAILABLE_LABS: &[Lab] = &[Lab::HeadlessTabs];
+const AVAILABLE_LABS: &[Lab] = &[Lab::LiteTabs];
 
 pub(crate) struct PreferencesStore {
     labs: &'static [Lab],
@@ -425,19 +425,19 @@ pub(crate) fn set_available_labs(labs: &'static [Lab], cx: &mut App) {
 }
 
 #[cfg(test)]
-pub(crate) fn enable_headless_tabs(cx: &mut App) {
-    set_available_labs(&[Lab::HeadlessTabs], cx);
-    set_headless_tabs(true, cx);
+pub(crate) fn enable_lite_tabs(cx: &mut App) {
+    set_available_labs(&[Lab::LiteTabs], cx);
+    set_lite_tabs(true, cx);
 }
 
-pub(crate) fn headless_tabs(cx: &App) -> bool {
+pub(crate) fn lite_tabs(cx: &App) -> bool {
     let store = cx.global::<PreferencesStore>();
-    store.settings.headless_tabs && store.labs.contains(&Lab::HeadlessTabs)
+    store.settings.lite_tabs && store.labs.contains(&Lab::LiteTabs)
 }
 
-pub(crate) fn set_headless_tabs(on: bool, cx: &mut App) {
+pub(crate) fn set_lite_tabs(on: bool, cx: &mut App) {
     change(cx, ChangeImpact::SETTINGS_WINDOW, |s| {
-        replace(&mut s.headless_tabs, on)
+        replace(&mut s.lite_tabs, on)
     });
 }
 

@@ -671,7 +671,7 @@ mod tests {
     use crate::{
         bridge::{self, BridgeError, flash},
         domain::Readiness,
-        headless::testing::Game,
+        lite::testing::Game,
     };
     use mira_protocol::testing::{MAP, map_swf};
     use serde_json::{Value, json};

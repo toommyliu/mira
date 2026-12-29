@@ -3,7 +3,7 @@ use serde_json::{Value as Json, json};
 
 use crate::{
     bridge::{self, BridgeError, Event, Value, flash, from_json, skua},
-    headless::testing::Game,
+    lite::testing::Game,
 };
 
 fn read(game: &Game, path: &str) -> Json {

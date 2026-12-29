@@ -360,7 +360,7 @@ fn an_error_opening_an_account_lasts_until_it_is_asked_for_again_or_a_tab_holds_
 }
 
 #[gpui::test]
-async fn only_accounts_with_credentials_can_open_a_headless_tab(cx: &mut gpui::TestAppContext) {
+async fn only_accounts_with_credentials_can_open_a_lite_tab(cx: &mut gpui::TestAppContext) {
     cx.executor().allow_parking();
     let (client, cx, folder) = launching("client-mode", cx);
     let saved = account("main");
@@ -369,7 +369,7 @@ async fn only_accounts_with_credentials_can_open_a_headless_tab(cx: &mut gpui::T
     cx.update(|_, cx| {
         crate::accounts::combat_profiles::init(folder.join("combat-profiles.json"), cx);
         account_settings::change(&saved.id(), cx, |settings| {
-            settings.client_mode = ClientMode::Headless
+            settings.client_mode = ClientMode::Lite
         });
     });
     cx.run_until_parked();
@@ -378,13 +378,13 @@ async fn only_accounts_with_credentials_can_open_a_headless_tab(cx: &mut gpui::T
             let tab = client
                 .open_session(Some(&saved), Attention::Front, window, cx)
                 .unwrap();
-            assert_eq!(tab.read(cx).session.mode(), ClientMode::Headed);
-            settings::enable_headless_tabs(cx);
+            assert_eq!(tab.read(cx).session.mode(), ClientMode::Standard);
+            settings::enable_lite_tabs(cx);
             for account in [None, Some(&manual)] {
                 let tab = client
                     .open_session(account, Attention::Front, window, cx)
                     .unwrap();
-                assert_eq!(tab.read(cx).session.mode(), ClientMode::Headed);
+                assert_eq!(tab.read(cx).session.mode(), ClientMode::Standard);
                 assert!(tab.read(cx).native.is_some());
             }
             client
@@ -394,7 +394,7 @@ async fn only_accounts_with_credentials_can_open_a_headless_tab(cx: &mut gpui::T
     });
     cx.run_until_parked();
     tab.read_with(cx, |tab, cx| {
-        assert_eq!(tab.session.mode(), ClientMode::Headless);
+        assert_eq!(tab.session.mode(), ClientMode::Lite);
         assert!(tab.native.is_none());
         assert!(!TabRegistry::uses_folder(&folder, cx));
         assert!(!tab.display.waiting());
@@ -430,7 +430,7 @@ async fn only_accounts_with_credentials_can_open_a_headless_tab(cx: &mut gpui::T
 }
 
 #[gpui::test]
-async fn fleet_launch_opens_the_saved_headless_mode(cx: &mut gpui::TestAppContext) {
+async fn fleet_launch_opens_the_saved_lite_mode(cx: &mut gpui::TestAppContext) {
     use crate::{
         fleet::commands,
         tabs::setup::DispatchOutcome,
@@ -438,7 +438,7 @@ async fn fleet_launch_opens_the_saved_headless_mode(cx: &mut gpui::TestAppContex
     };
 
     cx.executor().allow_parking();
-    let folder = crate::test_support::scratch("fleet-headless");
+    let folder = crate::test_support::scratch("fleet-lite");
     crate::accounts::write_accounts(&folder, &["main"]);
     write(&folder.join("settings.json"), r#"{"headlessTabs":true}"#);
     write(
@@ -448,7 +448,7 @@ async fn fleet_launch_opens_the_saved_headless_mode(cx: &mut gpui::TestAppContex
     cx.update(|cx| {
         mira_ui::init(cx);
         settings::init(folder.join("settings.json"), cx);
-        settings::set_available_labs(&[settings::Lab::HeadlessTabs], cx);
+        settings::set_available_labs(&[settings::Lab::LiteTabs], cx);
         script_inputs::init(folder.join("inputs"), cx);
         init(folder.clone(), Armies::new(folder.join("armies")), cx);
     });
@@ -460,8 +460,7 @@ async fn fleet_launch_opens_the_saved_headless_mode(cx: &mut gpui::TestAppContex
     let id = AccountId::of("main");
     let launch = cx.update(|cx| {
         driver::in_window(&Home::Shared, cx, |client, _, _| {
-            client.resources.headless =
-                std::sync::Arc::new(crate::headless::Resources::for_server(base));
+            client.resources.lite = std::sync::Arc::new(crate::lite::Resources::for_server(base));
         });
         commands::launch_account(&id, Attention::Front, cx).unwrap()
     });
@@ -477,7 +476,7 @@ async fn fleet_launch_opens_the_saved_headless_mode(cx: &mut gpui::TestAppContex
         })
     });
     let worker = tab.update(cx, |tab, cx| {
-        assert_eq!(tab.session.mode(), ClientMode::Headless);
+        assert_eq!(tab.session.mode(), ClientMode::Lite);
         assert!(tab.native.is_none());
         assert!(!TabRegistry::uses_folder(&folder, cx));
         tab.shutdown();

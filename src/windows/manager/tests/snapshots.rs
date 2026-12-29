@@ -898,7 +898,7 @@ fn snapshot_manager_account_mode() {
         None,
         click_at(585.0, 378.0),
         |manager, _, cx| {
-            crate::settings::enable_headless_tabs(cx);
+            crate::settings::enable_lite_tabs(cx);
             cx.set_global(ServerDirectory::sample(vec![Server::sample(
                 "Twig", 451, 1000, 57,
             )]));

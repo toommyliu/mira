@@ -4,12 +4,12 @@ using Skua.Core.Models.Items;
 
 namespace Mira.Skua.Tests;
 
-public class HeadlessTests
+public class LiteClientTests
 {
     [Fact]
-    public void Headless_rows_decode_through_the_script_api()
+    public void Lite_rows_decode_through_the_script_api()
     {
-        var file = Path.Combine(AppContext.BaseDirectory, "Fixtures", "headless-v1.json");
+        var file = Path.Combine(AppContext.BaseDirectory, "Fixtures", "lite-v1.json");
         var rows = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
         var bot = new Offline((key, _) => key switch
         {

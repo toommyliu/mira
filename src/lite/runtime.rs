@@ -68,12 +68,12 @@ impl Runtime {
         let exit = PlayerExit::default();
         let worker_exit = exit.clone();
         let (running, _) = watch::channel(());
-        let worker = Worker::spawn("mira-headless", move || {
+        let worker = Worker::spawn("mira-lite", move || {
             let _span = launch.span.clone().entered();
             let result = run(resources, launch, outputs, logins, tx, &rx, &worker_exit);
             if let Err(error) = &result {
                 worker_exit.fail(error);
-                tracing::error!(%error, "headless session failed");
+                tracing::error!(%error, "Lite session failed");
             }
             let _ = exited.send(result);
         })?;
