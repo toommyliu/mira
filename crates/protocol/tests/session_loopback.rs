@@ -931,7 +931,9 @@ async fn injection_applies_once_before_returning_and_publishes_in_order() {
         game.handle
             .with_world(|w| w.inventory.item(ItemId(9)).unwrap().qty)
     };
-    game.handle.inject_client_packet(&grant).unwrap();
+    game.handle
+        .inject_client_packet(&format!("{grant}\0"))
+        .unwrap();
     assert_eq!(quantity(), 3);
     game.handle.inject_client_packet(&accept).unwrap();
     let mut injected = Vec::new();

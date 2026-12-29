@@ -42,7 +42,8 @@ async fn purchases_use_the_selected_listing_and_the_requested_units() {
             Json::Null
         );
     };
-    let shield = read(&game, "world.shopinfo.items.0");
+    let mut shield = read(&game, "world.shopinfo.items.0");
+    shield["ShopID"] = json!(99);
     assert_eq!(shield["sQuest"], "Light");
     buy(&shield, 2, 1);
     game.inject(r#""cmd":"updateQuest","iIndex":7,"iValue":2"#)
@@ -50,10 +51,8 @@ async fn purchases_use_the_selected_listing_and_the_requested_units() {
     buy(&shield, 6, 1);
     buy(&shield, 2, 0);
     assert_eq!(read(&game, "world.lock.buyItem"), json!({"cd":1000,"ts":0}));
-    game.clock.set(1_700_000_000_123);
     buy(&shield, 4, 1);
     peer.expect("%xt%zm%buyItem%42%32%45%13%4%").await;
-    assert_eq!(read(&game, "world.lock.buyItem.ts"), 1_700_000_000_123_i64);
     peer.send(&object(
         r#""cmd":"buyItem","bitSuccess":1,"ItemID":32,"iQty":4,"CharItemID":201"#,
     ))
@@ -61,8 +60,28 @@ async fn purchases_use_the_selected_listing_and_the_requested_units() {
     game.until(|| read(&game, "world.invTree.32.iQty") == 4)
         .await;
     assert_eq!(read(&game, "world.invTree.32.sName"), "Shield");
+    let selector = from_json(json!({"shopItemId":15}));
+    assert_eq!(bridge::shops::buy(&game.bridge, selector, None), Ok(true));
+    peer.expect("%xt%zm%buyItem%42%33%45%15%1%").await;
     buy(&read(&game, "world.shopinfo.items.1"), 302500, 1);
     peer.expect("%xt%zm%buyItem%42%33%45%15%302500%").await;
+}
+
+#[tokio::test]
+async fn only_merge_listings_multiply_affordable_purchases_by_bundle_size() {
+    let game = Game::new().await;
+    let _peer = game.ready(r#"[{"ItemID":5,"iQty":10}]"#).await;
+    game.inject(
+        r#""cmd":"loadShop","shopinfo":{"ShopID":45,"items":[
+        {"ShopItemID":13,"ItemID":32,"iQty":10,"iCost":100,"iStk":1000},
+        {"ShopItemID":14,"ItemID":33,"iQty":10,"iCost":100,"iStk":1000,
+         "turnin":[{"ItemID":5,"iQty":1}]}]}"#,
+    )
+    .await;
+    let items = read(&game, "world.shopinfo.items");
+    let maximum = |row| call(&game, "world.maximumShopBuys", vec![from_json(row)]);
+    assert_eq!(maximum(items[0].clone()), 5);
+    assert_eq!(maximum(items[1].clone()), 50);
 }
 
 #[tokio::test]
@@ -79,7 +98,6 @@ async fn shop_limits_apply_cost_and_materials_before_multiplying_bundles() {
     .await;
     let maximum = |row| call(&game, "world.maximumShopBuys", vec![from_json(row)]);
     assert_eq!(maximum(read(&game, "world.shopinfo.items.0")), 6);
-    assert_eq!(maximum(json!({"ItemID":32,"ShopItemID":13})), 6);
     assert_eq!(
         maximum(json!({"ItemID":8,"iStk":11,"iQty":2,"turnin":[{"ItemID":5,"iQty":1}]})),
         3

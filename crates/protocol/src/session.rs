@@ -304,9 +304,10 @@ impl SessionHandle {
 
     pub fn inject_client_packet(&self, text: &str) -> Outcome {
         self.room()?;
-        let text = unpack(text.strip_suffix('\0').unwrap_or(text).as_bytes())?;
-        let message = parse(&text)?;
+        let text = text.strip_suffix('\0').unwrap_or(text);
+        let message = parse(text)?;
         let permit = self.reserve()?;
+        let text = text.to_owned();
         let mut world = self.world.write().unwrap();
         let effects = world.apply(&message, self.clock.now_ms());
         permit.send(DriverInput::Injected(text, effects));

@@ -109,7 +109,7 @@ impl ClientState {
         now >= self.locks[action as usize].get()
     }
 
-    pub(super) fn start_lock(&self, action: GameAction, now: i64) {
+    fn start_lock(&self, action: GameAction, now: i64) {
         self.locks[action as usize].set(now.saturating_add(action.cooldown_ms()));
     }
 

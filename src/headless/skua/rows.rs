@@ -251,6 +251,7 @@ pub(super) struct ListingRow<'a> {
     quest_slot: i32,
     #[serde(rename = "iQSvalue")]
     quest_value: i32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     turnin: Vec<Requirement<'a>>,
     #[serde(rename = "TokID", skip_serializing_if = "Option::is_none")]
     token: Option<i64>,

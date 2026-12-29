@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
-use mira_protocol::{ItemId, QuestId, ShopItemId, World, world::Listing};
+use mira_protocol::{ItemId, QuestId, ShopItemId, World};
 use serde::Serialize;
 use serde_json::Value as Json;
 
 use super::super::{
     Login, combat::SLOTS, field, inventory::bag, items::house, object, quests::held,
 };
-use super::{BridgeError, ProtocolBackend, Result, Value, exports, rows};
+use super::{BridgeError, ProtocolBackend, Result, Value, rows};
 use crate::{
     bridge::{AuthBackend, FlashBackend, GameAction, InventoryBackend, PlayerBackend, to_json},
     domain::Readiness,
@@ -219,62 +219,38 @@ fn quantity(row: &Fields, key: &str) -> Option<u32> {
 struct Selection<'a> {
     row: &'a Fields,
     item: ItemId,
-    listing: Option<ShopItemId>,
-    loaded: Option<&'a Listing>,
     bundle: u32,
     token: Option<(ItemId, u32)>,
 }
 
 impl<'a> Selection<'a> {
-    fn read(w: &'a World, row: &'a Fields) -> Option<Self> {
+    fn read(row: &'a Fields) -> Option<Self> {
         let item = ItemId(integer(row.get("ItemID")?)?);
-        let listing = row.get("ShopItemID").and_then(integer).map(ShopItemId);
-        let loaded = exports::listing(w, item, listing);
-        let bundle = quantity(row, "iQty")
-            .or_else(|| loaded.map(|l| l.item.qty))
-            .unwrap_or(1)
-            .max(1);
+        let bundle = quantity(row, "iQty").unwrap_or(1).max(1);
         let token = match (row.get("TokID").and_then(integer), quantity(row, "TokQty")) {
             (Some(id), Some(qty)) if id > 0 && qty > 0 => Some((ItemId(id), qty)),
-            (None, None) => loaded.and_then(|l| l.token.as_ref()).map(|t| (t.id, t.qty)),
             _ => None,
         };
         Some(Self {
             row,
             item,
-            listing,
-            loaded,
             bundle,
             token,
         })
     }
 
     fn maximum(&self, w: &World) -> u64 {
-        let item = self.loaded.map(|l| &l.item);
-        let class = match self.row.get("sES") {
-            Some(Value::String(slot)) => slot == "ar",
-            _ => item.is_some_and(|i| i.slot == "ar"),
-        };
-        if class {
+        if matches!(self.row.get("sES"), Some(Value::String(slot)) if slot == "ar") {
             return 1;
         }
         let number = |key| u64::try_from(integer(self.row.get(key)?)?).ok();
-        let stack = number("iStk").unwrap_or_else(|| item.map_or(0, |i| i.max_stack.into()));
+        let stack = number("iStk").unwrap_or(0);
         let space = stack.saturating_sub(w.inventory.item(self.item).map_or(0, |i| i.qty.into()));
-        let cost = number("iCost").unwrap_or_else(|| item.map_or(0, |i| i.cost));
-        let coins = self
-            .row
-            .get("bCoins")
-            .map_or_else(|| item.is_some_and(|i| i.coins), flag);
+        let cost = number("iCost").unwrap_or(0);
+        let coins = self.row.get("bCoins").is_some_and(flag);
         let funds = if coins { w.coins } else { w.gold };
         let mut units = space.min(funds.checked_div(cost).unwrap_or(space));
         let bundle = u64::from(self.bundle);
-        let batches = |id, qty| {
-            w.inventory
-                .item(id)
-                .and_then(|i| i.qty.checked_div(qty))
-                .map_or(0, u64::from)
-        };
         if let Some(Value::List(materials)) = self.row.get("turnin") {
             for material in materials {
                 let Value::Object(row) = material else {
@@ -286,12 +262,8 @@ impl<'a> Selection<'a> {
                 let Some(qty) = quantity(row, "iQty") else {
                     return 0;
                 };
-                units = units.min(batches(ItemId(id), qty));
-            }
-            units = units.saturating_mul(bundle);
-        } else if let Some(row) = self.loaded.filter(|l| !l.turn_in.is_empty()) {
-            for material in &row.turn_in {
-                units = units.min(batches(material.id, material.qty));
+                let have = w.inventory.item(ItemId(id)).map_or(0, |i| i.qty);
+                units = units.min(u64::from(have.checked_div(qty).unwrap_or(0)));
             }
             units = units.saturating_mul(bundle);
         }
@@ -303,17 +275,8 @@ impl<'a> Selection<'a> {
     }
 
     fn purchase(&self, w: &World, qty: u32) -> Option<String> {
-        let slot = self
-            .row
-            .get("iQSindex")
-            .and_then(integer)
-            .or_else(|| self.loaded.map(|l| i64::from(l.item.quest_slot)));
-        let required = self
-            .row
-            .get("iQSvalue")
-            .and_then(integer)
-            .or_else(|| self.loaded.map(|l| i64::from(l.item.quest_value)))
-            .unwrap_or(0);
+        let slot = self.row.get("iQSindex").and_then(integer);
+        let required = self.row.get("iQSvalue").and_then(integer).unwrap_or(0);
         if slot.is_some_and(|slot| slot >= 0 && quest_value(w, slot) < required) {
             return None;
         }
@@ -324,12 +287,8 @@ impl<'a> Selection<'a> {
             }
         }
         let room = w.room.id?;
-        let shop = self
-            .row
-            .get("ShopID")
-            .and_then(integer)
-            .or_else(|| w.shop.as_ref().map(|s| s.id.0))?;
-        let listing = self.listing?;
+        let shop = w.shop.as_ref()?.id;
+        let listing = ShopItemId(integer(self.row.get("ShopItemID")?)?);
         Some(format!(
             "%xt%zm%buyItem%{room}%{}%{shop}%{listing}%{qty}%",
             self.item
@@ -605,9 +564,8 @@ impl FlashBackend for ProtocolBackend<'_> {
             }
             ("world.maximumShopBuys", [Value::Null]) => return self.json(0),
             ("world.maximumShopBuys", [Value::Object(row)]) => {
-                return self.json(
-                    self.read(|w| Selection::read(w, row).map_or(0, |item| item.maximum(w))),
-                );
+                return self
+                    .json(Selection::read(row).map_or(0, |item| self.read(|w| item.maximum(w))));
             }
             ("world.sendBuyItemRequestWithQuantity", [Value::Object(request)]) => {
                 if request.get("accept").is_some_and(flag) {
@@ -616,11 +574,10 @@ impl FlashBackend for ProtocolBackend<'_> {
                     };
                     let qty = quantity(request, "iQty")
                         .ok_or_else(|| self.error("invalid purchase quantity"))?;
-                    if let Some(packet) = self.read(|w| Selection::read(w, row)?.purchase(w, qty)) {
+                    if let Some(item) = Selection::read(row)
+                        && let Some(packet) = self.read(|w| item.purchase(w, qty))
+                    {
                         self.packet(packet)?;
-                        self.connection()?
-                            .client
-                            .start_lock(GameAction::BuyItem, self.session.now());
                     }
                 }
             }
