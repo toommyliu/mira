@@ -369,7 +369,6 @@ internal partial class Request
             "getGameObjectS" => "flash.getGameObjectS",
             "isNull" => "flash.isNull",
             "selectArrayObjects" => "flash.selectArrayObjects",
-            "sendClientPacket" => "flash.sendClientPacket",
             "setArrayObject" => "flash.setArrayObject",
             "setGameObject" => "flash.setGameObject",
             "setGameObjectKey" => "flash.setGameObjectKey",
@@ -418,14 +417,12 @@ internal partial class Request
             "questReady" => "skua.questReady",
             "rejectExcept" => "skua.rejectExcept",
             "selfAuras" => "skua.selfAuras",
+            "sendClientPacket" => "skua.sendClientPacket",
             "skillTurn" => "skua.skillTurn",
             "targetAuras" => "skua.targetAuras",
             "untargetSelf" => "skua.untargetSelf",
             _ => throw new Protocol.MiraException($"Mira doesn't expose skua.{function} to Skua scripts"),
         }, args.Select(Json.Node));
-
-    internal static Request CallbackSendClientPacket(string packet, string type) =>
-        SkuaCall("flash.sendClientPacket", [packet, type]);
 
     internal static Request CallbackGetAuraRuleStacks(string subject, string auraName) =>
         SkuaCall("skua.GetAuraRuleStacks", [subject, auraName]);
@@ -561,6 +558,9 @@ internal partial class Request
 
     internal static Request CallbackSelfAuras() =>
         SkuaCall("skua.selfAuras", []);
+
+    internal static Request CallbackSendClientPacket(string packet, string type) =>
+        SkuaCall("skua.sendClientPacket", [packet, type]);
 
     internal static Request CallbackSkillTurn(bool ignoreTarget) =>
         SkuaCall("skua.skillTurn", [ignoreTarget]);

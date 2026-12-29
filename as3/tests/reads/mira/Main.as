@@ -12,6 +12,7 @@ package mira {
 		public static var Game:*;
 		public static var resolvePath:Function;
 		public static var getInstance:Function;
+		public static var getConnMcText:Function;
 
 		public function Main() {
 			ExternalInterface.addCallback("setWorld", function(world:Object):void {

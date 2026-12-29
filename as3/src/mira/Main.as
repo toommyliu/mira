@@ -303,12 +303,12 @@ package mira {
 			return resolvePath(Game, path.split("."), true) == null;
 		}
 
-		[BridgeExport]
+		[BridgeIgnore]
 		public static function setServerPacketLines(enabled:Boolean):void {
 			_serverPacketLines = enabled;
 		}
 
-		[BridgeExport]
+		[BridgeIgnore]
 		public static function sendClientPacket(packet:String, type:String):void {
 			var body:*;
 			switch (type) {
@@ -332,19 +332,9 @@ package mira {
 			packetHandler.handleMessage(body, type);
 		}
 
-		[BridgeExport]
-		public static function isConnMcBackButtonVisible():Boolean {
-			return _instance.game.mcConnDetail.btnBack.visible && _instance.game.mcConnDetail.stage != null;
-		}
-
-		[BridgeExport]
+		[BridgeIgnore]
 		public static function getConnMcText():String {
 			return _instance.game.mcConnDetail.stage == null ? "null" : _instance.game.mcConnDetail.txtDetail.text;
-		}
-
-		[BridgeExport]
-		public static function hideConnMc():void {
-			_instance.game.mcConnDetail.hideConn();
 		}
 	}
 }

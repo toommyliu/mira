@@ -1,17 +1,13 @@
 use serde_json::json;
 
 use super::auth;
-use crate::bridge::{self, BridgeError, Loader, Value};
+use crate::bridge::{self, BridgeError, Loader};
 
 pub(crate) fn send_to_server(loader: &impl Loader, packet: &str) -> Result<bool, BridgeError> {
     if !bridge::auth::is_logged_in(loader)? {
         return Ok(false);
     }
-    bridge::flash::call_game_function(
-        loader,
-        "sfc.sendString",
-        vec![Value::String(packet.to_owned())],
-    )?;
+    bridge::packets::send_to_server(loader, packet)?;
     Ok(true)
 }
 
@@ -23,7 +19,7 @@ pub(crate) fn send_to_client(
         return Ok(false);
     }
     let packet = json!({ "t": "xt", "b": { "r": -1, "o": data } });
-    bridge::flash::send_client_packet(loader, &packet.to_string(), "json")?;
+    bridge::packets::send_to_client(loader, &packet.to_string(), "json")?;
     Ok(true)
 }
 
@@ -91,14 +87,10 @@ pub(crate) fn send(
     let filled = fill(loader, packet)?;
     match (target, client_format(packet)) {
         (PacketTarget::Client, Some(format)) => {
-            bridge::flash::send_client_packet(loader, &filled, format)?;
+            bridge::packets::send_to_client(loader, &filled, format)?;
         }
         _ => {
-            bridge::flash::call_game_function(
-                loader,
-                "sfc.sendString",
-                vec![Value::String(filled)],
-            )?;
+            bridge::packets::send_to_server(loader, &filled)?;
         }
     }
     Ok(Delivery::Sent)
@@ -108,22 +100,14 @@ const ROOM: &str = "{room}";
 
 fn fill(loader: &impl Loader, packet: &str) -> Result<String, BridgeError> {
     let mut packet = packet.to_owned();
-    let game_object = |path| -> Result<String, BridgeError> {
-        Ok(
-            match bridge::flash::get_game_object(loader, path)?
-                .and_then(|json| serde_json::from_str(&json).ok())
-            {
-                Some(serde_json::Value::String(text)) => text,
-                Some(serde_json::Value::Number(number)) => number.to_string(),
-                _ => String::new(),
-            },
-        )
-    };
     if packet.contains(ROOM) {
-        packet = packet.replace(ROOM, &game_object("world.curRoom")?);
+        packet = packet.replace(ROOM, &bridge::world::get_area_id(loader)?.to_string());
     }
     if packet.contains("{map}") {
-        packet = packet.replace("{map}", &game_object("world.strAreaName")?);
+        packet = packet.replace(
+            "{map}",
+            &bridge::world::get_area_name(loader)?.unwrap_or_default(),
+        );
     }
     if packet.contains("{player}") {
         let name = super::player::identity(loader)?.map(|identity| identity.name);
@@ -150,6 +134,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use super::*;
+    use crate::bridge::Value;
     use crate::domain::testing::{FakeLoader, readiness};
 
     type Sent = Rc<RefCell<Vec<(String, Vec<Value>)>>>;
@@ -160,7 +145,7 @@ mod tests {
         let loader = FakeLoader::new(move |callback, args| match callback {
             "auth.isLoggedIn" => Ok(Value::Bool(logged_in)),
             "player.getReadiness" => Ok(readiness(logged_in, logged_in, logged_in)),
-            "flash.callGameFunction" | "flash.sendClientPacket" => {
+            "packets.sendToServer" | "packets.sendToClient" => {
                 seen.borrow_mut().push((callback.to_owned(), args.to_vec()));
                 Ok(Value::Null)
             }
@@ -179,14 +164,14 @@ mod tests {
         assert_eq!(
             sent[0],
             (
-                "flash.callGameFunction".to_owned(),
-                vec!["sfc.sendString".into(), "%xt%zm%afk%1%false%".into()]
+                "packets.sendToServer".to_owned(),
+                vec!["%xt%zm%afk%1%false%".into()]
             )
         );
         let [Value::String(packet), Value::String(format)] = sent[1].1.as_slice() else {
             panic!("the client packet was sent with its format: {:?}", sent[1]);
         };
-        assert_eq!(sent[1].0, "flash.sendClientPacket");
+        assert_eq!(sent[1].0, "packets.sendToClient");
         assert_eq!(format, "json");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(packet).unwrap(),
@@ -206,14 +191,8 @@ mod tests {
     fn placeholders_take_the_tabs_room_map_and_player_when_sent() {
         let (loader, sent) = sending(true);
         let loader = FakeLoader::new(move |callback, args| match (callback, args) {
-            ("flash.getGameObject", [Value::String(path)]) => Ok(Value::String(
-                match path.as_str() {
-                    "world.curRoom" => "16842",
-                    "world.strAreaName" => "\"battleon-1234\"",
-                    other => panic!("unexpected {other}"),
-                }
-                .into(),
-            )),
+            ("world.getAreaId", []) => Ok(Value::Number(16842.0)),
+            ("world.getAreaName", []) => Ok(Value::from("battleon-1234")),
             ("player.getData", _) => Ok(Value::Object(
                 [("strUsername".to_owned(), Value::String("Artix".into()))].into(),
             )),
@@ -228,7 +207,7 @@ mod tests {
             Ok(Delivery::Sent)
         );
         assert_eq!(
-            sent.borrow()[0].1[1],
+            sent.borrow()[0].1[0],
             Value::String("%xt%zm%cmd%16842%tfer%Artix%battleon-1234%{other}%".into())
         );
 

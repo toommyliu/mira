@@ -5,8 +5,14 @@ use super::{DecodeError, Value, arg, decode};
 
 pub(crate) const EXPORTS: &[&str] = &[
     "auth.connectTo",
+    "auth.getConnectionDialog",
+    "auth.getCurrentServer",
+    "auth.getKickSeconds",
+    "auth.getPassword",
     "auth.getServers",
+    "auth.getUsername",
     "auth.isLoggedIn",
+    "auth.isServerSelectionShown",
     "auth.isTemporarilyKicked",
     "auth.login",
     "auth.logout",
@@ -53,25 +59,21 @@ pub(crate) const EXPORTS: &[&str] = &[
     "flash.callGameFunction",
     "flash.callGameFunction0",
     "flash.getArrayObject",
-    "flash.getConnMcText",
     "flash.getGameObject",
     "flash.getGameObjectKey",
     "flash.getGameObjectS",
-    "flash.hideConnMc",
-    "flash.isConnMcBackButtonVisible",
     "flash.isNull",
     "flash.selectArrayObjects",
-    "flash.sendClientPacket",
     "flash.setArrayObject",
     "flash.setGameObject",
     "flash.setGameObjectKey",
-    "flash.setServerPacketLines",
     "house.getAvailableSlots",
     "house.getItem",
     "house.getItems",
     "house.getQuantity",
     "house.getSlots",
     "house.getUsedSlots",
+    "house.isOwn",
     "inventory.bestEnhancedItem",
     "inventory.equip",
     "inventory.getAvailableSlots",
@@ -86,6 +88,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "inventory.unequip",
     "inventory.use",
     "inventory.wear",
+    "items.getEnhancementPatterns",
     "items.held",
     "items.holdings",
     "items.locate",
@@ -94,6 +97,9 @@ pub(crate) const EXPORTS: &[&str] = &[
     "outfits.getNames",
     "outfits.isEquipped",
     "outfits.wear",
+    "packets.sendToClient",
+    "packets.sendToServer",
+    "packets.setServerLines",
     "player.getAcs",
     "player.getAura",
     "player.getAuras",
@@ -129,6 +135,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "player.isMember",
     "player.joinMap",
     "player.jump",
+    "player.jumpLocal",
     "player.rest",
     "player.walkTo",
     "players.get",
@@ -233,6 +240,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.rejectExcept",
     "skua.restReady",
     "skua.selfAuras",
+    "skua.sendClientPacket",
     "skua.skillTurn",
     "skua.targetAuras",
     "skua.untargetSelf",
@@ -253,14 +261,17 @@ pub(crate) const EXPORTS: &[&str] = &[
     "world.getMonster",
     "world.getMonsters",
     "world.getPendingMapLoad",
+    "world.hasPad",
     "world.isActionAvailable",
     "world.isCellReady",
     "world.isMonsterAvailable",
     "world.loadSwf",
     "world.reload",
     "world.requestMonsterDrops",
+    "world.restoreReturnInfo",
     "world.retryMapLoad",
     "world.setSpawnPoint",
+    "world.takeReturnInfo",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -310,16 +321,54 @@ pub(crate) mod auth {
         Ok(decode("auth.connectTo", reply)?)
     }
 
+    pub(crate) fn get_connection_dialog(
+        loader: &impl Loader,
+    ) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("auth.getConnectionDialog", call_args)?;
+        Ok(decode("auth.getConnectionDialog", reply)?)
+    }
+
+    pub(crate) fn get_current_server(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("auth.getCurrentServer", call_args)?;
+        Ok(decode("auth.getCurrentServer", reply)?)
+    }
+
+    pub(crate) fn get_kick_seconds(loader: &impl Loader) -> Result<f64, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("auth.getKickSeconds", call_args)?;
+        Ok(decode("auth.getKickSeconds", reply)?)
+    }
+
+    pub(crate) fn get_password(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("auth.getPassword", call_args)?;
+        Ok(decode("auth.getPassword", reply)?)
+    }
+
     pub(crate) fn get_servers(loader: &impl Loader) -> Result<Value, BridgeError> {
         let call_args = vec![];
         let reply = loader.call("auth.getServers", call_args)?;
         Ok(decode("auth.getServers", reply)?)
     }
 
+    pub(crate) fn get_username(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("auth.getUsername", call_args)?;
+        Ok(decode("auth.getUsername", reply)?)
+    }
+
     pub(crate) fn is_logged_in(loader: &impl Loader) -> Result<bool, BridgeError> {
         let call_args = vec![];
         let reply = loader.call("auth.isLoggedIn", call_args)?;
         Ok(decode("auth.isLoggedIn", reply)?)
+    }
+
+    pub(crate) fn is_server_selection_shown(loader: &impl Loader) -> Result<bool, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("auth.isServerSelectionShown", call_args)?;
+        Ok(decode("auth.isServerSelectionShown", reply)?)
     }
 
     pub(crate) fn is_temporarily_kicked(loader: &impl Loader) -> Result<bool, BridgeError> {
@@ -719,12 +768,6 @@ pub(crate) mod flash {
         Ok(decode("flash.getArrayObject", reply)?)
     }
 
-    pub(crate) fn get_conn_mc_text(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
-        let call_args = vec![];
-        let reply = loader.call("flash.getConnMcText", call_args)?;
-        Ok(decode("flash.getConnMcText", reply)?)
-    }
-
     pub(crate) fn get_game_object(
         loader: &impl Loader,
         path: &str,
@@ -756,20 +799,6 @@ pub(crate) mod flash {
         Ok(decode("flash.getGameObjectS", reply)?)
     }
 
-    pub(crate) fn hide_conn_mc(loader: &impl Loader) -> Result<(), BridgeError> {
-        let call_args = vec![];
-        let reply = loader.call("flash.hideConnMc", call_args)?;
-        Ok(decode("flash.hideConnMc", reply)?)
-    }
-
-    pub(crate) fn is_conn_mc_back_button_visible(
-        loader: &impl Loader,
-    ) -> Result<bool, BridgeError> {
-        let call_args = vec![];
-        let reply = loader.call("flash.isConnMcBackButtonVisible", call_args)?;
-        Ok(decode("flash.isConnMcBackButtonVisible", reply)?)
-    }
-
     pub(crate) fn is_null(loader: &impl Loader, path: &str) -> Result<bool, BridgeError> {
         let call_args = vec![Value::String(path.to_owned())];
         let reply = loader.call("flash.isNull", call_args)?;
@@ -787,19 +816,6 @@ pub(crate) mod flash {
         ];
         let reply = loader.call("flash.selectArrayObjects", call_args)?;
         Ok(decode("flash.selectArrayObjects", reply)?)
-    }
-
-    pub(crate) fn send_client_packet(
-        loader: &impl Loader,
-        packet: &str,
-        r#type: &str,
-    ) -> Result<(), BridgeError> {
-        let call_args = vec![
-            Value::String(packet.to_owned()),
-            Value::String(r#type.to_owned()),
-        ];
-        let reply = loader.call("flash.sendClientPacket", call_args)?;
-        Ok(decode("flash.sendClientPacket", reply)?)
     }
 
     pub(crate) fn set_array_object(
@@ -841,15 +857,6 @@ pub(crate) mod flash {
         let reply = loader.call("flash.setGameObjectKey", call_args)?;
         Ok(decode("flash.setGameObjectKey", reply)?)
     }
-
-    pub(crate) fn set_server_packet_lines(
-        loader: &impl Loader,
-        enabled: bool,
-    ) -> Result<(), BridgeError> {
-        let call_args = vec![Value::Bool(enabled)];
-        let reply = loader.call("flash.setServerPacketLines", call_args)?;
-        Ok(decode("flash.setServerPacketLines", reply)?)
-    }
 }
 
 pub(crate) mod house {
@@ -889,6 +896,12 @@ pub(crate) mod house {
         let call_args = vec![];
         let reply = loader.call("house.getUsedSlots", call_args)?;
         Ok(decode("house.getUsedSlots", reply)?)
+    }
+
+    pub(crate) fn is_own(loader: &impl Loader) -> Result<bool, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("house.isOwn", call_args)?;
+        Ok(decode("house.isOwn", reply)?)
     }
 }
 
@@ -989,6 +1002,12 @@ pub(crate) mod inventory {
 pub(crate) mod items {
     use crate::bridge::{BridgeError, Loader, Value, decode};
 
+    pub(crate) fn get_enhancement_patterns(loader: &impl Loader) -> Result<Value, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("items.getEnhancementPatterns", call_args)?;
+        Ok(decode("items.getEnhancementPatterns", reply)?)
+    }
+
     pub(crate) fn held(loader: &impl Loader, selector: Value) -> Result<Value, BridgeError> {
         let call_args = vec![selector];
         let reply = loader.call("items.held", call_args)?;
@@ -1053,6 +1072,35 @@ pub(crate) mod outfits {
         ];
         let reply = loader.call("outfits.wear", call_args)?;
         Ok(decode("outfits.wear", reply)?)
+    }
+}
+
+pub(crate) mod packets {
+    use crate::bridge::{BridgeError, Loader, Value, decode};
+
+    pub(crate) fn send_to_client(
+        loader: &impl Loader,
+        packet: &str,
+        r#type: &str,
+    ) -> Result<(), BridgeError> {
+        let call_args = vec![
+            Value::String(packet.to_owned()),
+            Value::String(r#type.to_owned()),
+        ];
+        let reply = loader.call("packets.sendToClient", call_args)?;
+        Ok(decode("packets.sendToClient", reply)?)
+    }
+
+    pub(crate) fn send_to_server(loader: &impl Loader, packet: &str) -> Result<(), BridgeError> {
+        let call_args = vec![Value::String(packet.to_owned())];
+        let reply = loader.call("packets.sendToServer", call_args)?;
+        Ok(decode("packets.sendToServer", reply)?)
+    }
+
+    pub(crate) fn set_server_lines(loader: &impl Loader, enabled: bool) -> Result<(), BridgeError> {
+        let call_args = vec![Value::Bool(enabled)];
+        let reply = loader.call("packets.setServerLines", call_args)?;
+        Ok(decode("packets.setServerLines", reply)?)
     }
 }
 
@@ -1292,6 +1340,19 @@ pub(crate) mod player {
         ];
         let reply = loader.call("player.jump", call_args)?;
         Ok(decode("player.jump", reply)?)
+    }
+
+    pub(crate) fn jump_local(
+        loader: &impl Loader,
+        cell: &str,
+        pad: &str,
+    ) -> Result<(), BridgeError> {
+        let call_args = vec![
+            Value::String(cell.to_owned()),
+            Value::String(pad.to_owned()),
+        ];
+        let reply = loader.call("player.jumpLocal", call_args)?;
+        Ok(decode("player.jumpLocal", reply)?)
     }
 
     pub(crate) fn rest(loader: &impl Loader) -> Result<bool, BridgeError> {
@@ -2185,6 +2246,19 @@ pub(crate) mod skua {
         Ok(decode("skua.selfAuras", reply)?)
     }
 
+    pub(crate) fn send_client_packet(
+        loader: &impl Loader,
+        packet: &str,
+        r#type: &str,
+    ) -> Result<(), BridgeError> {
+        let call_args = vec![
+            Value::String(packet.to_owned()),
+            Value::String(r#type.to_owned()),
+        ];
+        let reply = loader.call("skua.sendClientPacket", call_args)?;
+        Ok(decode("skua.sendClientPacket", reply)?)
+    }
+
     pub(crate) fn skill_turn(
         loader: &impl Loader,
         ignore_target: bool,
@@ -2349,6 +2423,12 @@ pub(crate) mod world {
         Ok(decode("world.getPendingMapLoad", reply)?)
     }
 
+    pub(crate) fn has_pad(loader: &impl Loader, pad: &str) -> Result<bool, BridgeError> {
+        let call_args = vec![Value::String(pad.to_owned())];
+        let reply = loader.call("world.hasPad", call_args)?;
+        Ok(decode("world.hasPad", reply)?)
+    }
+
     pub(crate) fn is_action_available(
         loader: &impl Loader,
         game_action: crate::bridge::GameAction,
@@ -2401,6 +2481,15 @@ pub(crate) mod world {
         Ok(decode("world.requestMonsterDrops", reply)?)
     }
 
+    pub(crate) fn restore_return_info(
+        loader: &impl Loader,
+        saved: Value,
+    ) -> Result<(), BridgeError> {
+        let call_args = vec![saved];
+        let reply = loader.call("world.restoreReturnInfo", call_args)?;
+        Ok(decode("world.restoreReturnInfo", reply)?)
+    }
+
     pub(crate) fn retry_map_load(
         loader: &impl Loader,
         loader_name: &str,
@@ -2421,5 +2510,11 @@ pub(crate) mod world {
         ];
         let reply = loader.call("world.setSpawnPoint", call_args)?;
         Ok(decode("world.setSpawnPoint", reply)?)
+    }
+
+    pub(crate) fn take_return_info(loader: &impl Loader) -> Result<Value, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("world.takeReturnInfo", call_args)?;
+        Ok(decode("world.takeReturnInfo", reply)?)
     }
 }

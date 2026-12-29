@@ -12,6 +12,7 @@ use serde::{
 };
 use tokio::time::{Instant, timeout_at};
 
+pub(crate) use super::generated::packets::{send_to_client, send_to_server, set_server_lines};
 use super::{Event, Lagged, Subscription, Value, decode::Decode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

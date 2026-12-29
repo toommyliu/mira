@@ -7,7 +7,6 @@ use crate::bridge::{self, BridgeError, Event, Loader, Subscription};
 
 const ATTEMPTS: u32 = 3;
 const ARRIVAL_TIMEOUT: Duration = Duration::from_secs(5);
-const RETURN_INFO: &str = "world.returnInfo";
 
 enum Spot {
     House { username: String },
@@ -23,7 +22,7 @@ pub(crate) async fn retreat(
         return Ok(false);
     }
     let spot = if has_house(loader)? {
-        if in_own_house(loader)? {
+        if bridge::house::is_own(loader)? {
             return Ok(true);
         }
         let Some(username) = auth::username(loader)? else {
@@ -64,10 +63,6 @@ fn has_house(loader: &impl Loader) -> Result<bool, BridgeError> {
         .any(|item| item.equipped && item.category == "House"))
 }
 
-fn in_own_house(loader: &impl Loader) -> Result<bool, BridgeError> {
-    Ok(bridge::flash::call_game_function0(loader, "world.isMyHouse")?.as_deref() == Some("true"))
-}
-
 async fn visit_house(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
@@ -92,7 +87,7 @@ async fn visit_house(
 }
 
 fn home(loader: &impl Loader) -> Result<bool, BridgeError> {
-    Ok(in_own_house(loader)? && ready(loader)?)
+    Ok(bridge::house::is_own(loader)? && ready(loader)?)
 }
 
 // On entering a house the game moves the avatar to `world.returnInfo.strCell` instead of the
@@ -104,14 +99,9 @@ struct ReturnInfo<'a, L: Loader> {
 
 impl<'a, L: Loader> ReturnInfo<'a, L> {
     fn clear(loader: &'a L) -> Result<Self, BridgeError> {
-        let saved = if bridge::flash::is_null(loader, RETURN_INFO)? {
-            None
-        } else {
-            let saved = bridge::flash::get_game_object(loader, RETURN_INFO)?
-                .and_then(|json| serde_json::from_str(&json).ok())
-                .map(bridge::from_json);
-            bridge::flash::set_game_object(loader, RETURN_INFO, bridge::Value::Null)?;
-            saved
+        let saved = match bridge::world::take_return_info(loader)? {
+            bridge::Value::Null | bridge::Value::Undefined => None,
+            value => Some(value),
         };
         Ok(Self { loader, saved })
     }
@@ -120,7 +110,7 @@ impl<'a, L: Loader> ReturnInfo<'a, L> {
 impl<L: Loader> Drop for ReturnInfo<'_, L> {
     fn drop(&mut self) {
         if let Some(saved) = self.saved.take()
-            && let Err(error) = bridge::flash::set_game_object(self.loader, RETURN_INFO, saved)
+            && let Err(error) = bridge::world::restore_return_info(self.loader, saved)
         {
             tracing::debug!(%error, "couldn't restore the game's return info");
         }
@@ -169,7 +159,6 @@ mod tests {
         let client = client.clone();
         FakeLoader::new(move |callback, args| {
             let mut client = client.borrow_mut();
-            let path = args.first().cloned();
             Ok(match callback {
                 "auth.isLoggedIn" => Value::Bool(client.logged_in),
                 "player.getReadiness" => readiness(client.logged_in, true, true),
@@ -180,27 +169,22 @@ mod tests {
                 } else {
                     Vec::new()
                 }),
-                "flash.callGameFunction0" => Value::String(client.in_house.to_string()),
-                "flash.isNull" if path == Some("world.returnInfo".into()) => {
-                    Value::Bool(client.return_info.is_none())
-                }
-                "flash.getGameObject" if path == Some("world.returnInfo".into()) => {
-                    Value::String(client.return_info.as_ref().unwrap().to_string())
-                }
-                "flash.setGameObject" => {
-                    client.return_info = (args[1] != Value::Null).then(|| to_json(args[1].clone()));
+                "house.isOwn" => Value::Bool(client.in_house),
+                "world.takeReturnInfo" => client.return_info.take().map_or(Value::Null, value),
+                "world.restoreReturnInfo" => {
+                    client.return_info = Some(to_json(args[0].clone()));
                     Value::Undefined
                 }
                 "world.getAreaName" => Value::String("battleon-1".into()),
-                "flash.getGameObjectS" => Value::String(r#""Alice""#.into()),
+                "auth.getUsername" => Value::from("Alice"),
                 "player.getMap" => Value::String("battleon".into()),
                 "player.isAlive" => Value::Bool(true),
                 "player.getAvatarState" => Value::Number(1.0),
                 "world.isActionAvailable" => Value::Bool(client.can_travel),
-                "flash.callGameFunction" => {
+                "packets.sendToServer" => {
                     let snapshot = client.return_info.clone();
                     client.return_info_while_moving.push(snapshot);
-                    let Some(Value::String(packet)) = args.get(1) else {
+                    let Some(Value::String(packet)) = args.first() else {
                         panic!("unexpected packet {args:?}");
                     };
                     client.events.publish(&Event::SmartFoxDebug {

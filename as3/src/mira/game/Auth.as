@@ -69,6 +69,43 @@ package mira.game
     }
 
     [BridgeExport]
+    public static function getConnectionDialog():String
+    {
+      var text:String = Main.getConnMcText();
+      return text == "null" ? null : text;
+    }
+
+    [BridgeExport]
+    public static function getCurrentServer():String
+    {
+      return Main.resolvePath(Main.Game, ["objServerInfo", "sName"], true) as String;
+    }
+
+    [BridgeExport]
+    public static function isServerSelectionShown():Boolean
+    {
+      return getServerListSource(Main.Game) != null;
+    }
+
+    [BridgeExport]
+    public static function getKickSeconds():Number
+    {
+      return Number(Main.resolvePath(Main.Game, ["mcLogin", "warning", "n"], true));
+    }
+
+    [BridgeExport]
+    public static function getUsername():String
+    {
+      return Main.resolvePath(Main.Game.constructor, ["loginInfo", "strUsername"], true) as String;
+    }
+
+    [BridgeExport]
+    public static function getPassword():String
+    {
+      return Main.resolvePath(Main.Game.constructor, ["loginInfo", "strPassword"], true) as String;
+    }
+
+    [BridgeExport]
     public static function isLoggedIn():Boolean
     {
       var game:Object = Main.Game;

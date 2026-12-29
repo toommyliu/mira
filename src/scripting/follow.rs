@@ -118,10 +118,6 @@ mod tests {
         },
     };
 
-    fn quoted(text: &str) -> Flash {
-        Flash::String(serde_json::to_string(text).unwrap())
-    }
-
     fn start(username: &str) -> Request {
         Request::Start {
             username: username.into(),
@@ -132,7 +128,7 @@ mod tests {
     async fn a_follow_does_not_start_on_a_logged_out_tab_that_remembers_its_username() {
         let loader = FakeLoader::new(|callback, _| {
             Ok(match callback {
-                "flash.getGameObjectS" => quoted("Follower"),
+                "auth.getUsername" => Flash::from("Follower"),
                 "auth.isLoggedIn" => Flash::Bool(false),
                 other => panic!("unexpected call {other}"),
             })
@@ -158,9 +154,7 @@ mod tests {
     async fn a_follow_starts_once_per_script_never_on_this_tab_and_again_after_stop() {
         let loader = Rc::new(FakeLoader::new(|callback, args| {
             Ok(match callback {
-                "flash.getGameObjectS" if args == ["loginInfo.strUsername".into()] => {
-                    quoted("Follower")
-                }
+                "auth.getUsername" => Flash::from("Follower"),
                 "auth.isLoggedIn" => Flash::Bool(true),
                 "player.getReadiness" => readiness(true, true, true),
                 "player.isAlive" => Flash::Bool(true),

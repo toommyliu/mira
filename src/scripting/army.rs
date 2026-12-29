@@ -275,7 +275,7 @@ mod tests {
     fn login(username: &'static str, connected: bool) -> FakeLoader {
         FakeLoader::new(move |callback, _| {
             Ok(match callback {
-                "flash.getGameObjectS" => LoaderValue::from(format!("\"{username}\"")),
+                "auth.getUsername" => LoaderValue::from(username),
                 "auth.isLoggedIn" => LoaderValue::Bool(connected),
                 _ => panic!("unexpected {callback}"),
             })
@@ -456,7 +456,7 @@ mod tests {
     fn facing_the_boss(username: &'static str) -> FakeLoader {
         FakeLoader::new(move |callback, _| {
             Ok(match callback {
-                "flash.getGameObjectS" => LoaderValue::from(format!("\"{username}\"")),
+                "auth.getUsername" => LoaderValue::from(username),
                 "auth.isLoggedIn" | "player.hasAvatar" => LoaderValue::Bool(true),
                 "player.getCell" => LoaderValue::String("r1".into()),
                 "player.isAlive" => LoaderValue::Bool(true),

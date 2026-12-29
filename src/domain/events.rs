@@ -640,7 +640,7 @@ mod tests {
         let mut names = ["", "First", "Second", "Third"].into_iter();
         let mut ids = [None, Some(0), Some(1), Some(2), Some(3)].into_iter();
         let loader = FakeLoader::new(move |callback, _| match callback {
-            "flash.getGameObjectS" => Ok(Value::String(format!(r#""{}""#, names.next().unwrap()))),
+            "auth.getUsername" => Ok(Value::from(names.next().unwrap())),
             "player.getUserId" => ids
                 .next()
                 .unwrap()
@@ -687,12 +687,12 @@ mod tests {
     fn player_updates_share_the_username_and_retry_on_the_next_packet() {
         let mut replies = [
             Err(BridgeError::Stopped),
-            Ok(Value::from(r#""Player1""#.to_owned())),
-            Ok(Value::from(r#""Player2""#.to_owned())),
+            Ok(Value::from("Player1")),
+            Ok(Value::from("Player2")),
         ]
         .into_iter();
         let loader = FakeLoader::new(move |callback, _| {
-            assert_eq!(callback, "flash.getGameObjectS");
+            assert_eq!(callback, "auth.getUsername");
             replies.next().unwrap()
         });
         for is_self in [false, true, false] {

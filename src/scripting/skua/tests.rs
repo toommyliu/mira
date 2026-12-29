@@ -799,7 +799,7 @@ async fn only_supported_callbacks_reach_the_loader_and_events_stream_raw() {
         "world.jumpToCell",
         "skua.jumpCorrectRoom",
         "skua.walkTo",
-        "flash.setServerPacketLines",
+        "packets.setServerLines",
     ] {
         assert_eq!(
             export(refused, Vec::new()).await,
@@ -863,20 +863,12 @@ async fn client_only_jumps_guard_the_landing_even_without_a_move_packet() {
         Ok(match callback {
             "player.getReadiness" => Flash::Number(3.0),
             "world.getCells" => Flash::List(vec!["Den".into()]),
-            "skua.jumpCorrectRoom" => {
-                assert_eq!(
-                    args,
-                    [
-                        "Den".into(),
-                        "Left".into(),
-                        Flash::Bool(false),
-                        Flash::Bool(true)
-                    ]
-                );
+            "player.jumpLocal" => {
+                assert_eq!(args, ["Den".into(), "Left".into()]);
                 Flash::Null
             }
             "world.isCellReady" => Flash::Bool(std::mem::replace(&mut ready, true)),
-            "flash.isNull" => Flash::Bool(false),
+            "world.hasPad" => Flash::Bool(true),
             other => panic!("unexpected call {other}"),
         })
     });
@@ -918,7 +910,7 @@ async fn skua_jumps_to_cells_the_map_does_not_list() {
                 ("world.isCellReady", [Flash::String(cell), ..]) => {
                     Flash::Bool(*cell == *frame.borrow())
                 }
-                ("flash.isNull", _) => Flash::Bool(false),
+                ("world.hasPad", _) => Flash::Bool(true),
                 (other, args) => panic!("unexpected call {other} {args:?}"),
             })
         }
@@ -984,7 +976,7 @@ fn room_with_a_frogzard(room: &Rc<RefCell<Room>>, events: &Rc<Events>) -> Rc<Fak
             ("player.getReadiness", _) => Flash::Number(if room.reloading { 1.0 } else { 3.0 }),
             ("auth.isLoggedIn", _) => Flash::Bool(true),
             ("world.getCells", _) => Flash::List(vec!["Enter".into(), "r2".into()]),
-            ("flash.isNull", _) => Flash::Bool(false),
+            ("world.hasPad", _) => Flash::Bool(true),
             ("world.isCellReady", [Flash::String(cell), ..]) => {
                 Flash::Bool(!room.loading && *cell == room.cell)
             }
@@ -1031,9 +1023,7 @@ fn room_with_a_frogzard(room: &Rc<RefCell<Room>>, events: &Rc<Events>) -> Rc<Fak
                 (room.reloading, room.loading, room.target) = (true, true, None);
                 Flash::Null
             }
-            ("flash.callGameFunction", [Flash::String(path), Flash::String(packet)])
-                if path == "sfc.sendString" =>
-            {
+            ("packets.sendToServer", [Flash::String(packet)]) => {
                 if let Some(cell) = packet.strip_prefix("%xt%zm%moveToCell%1%") {
                     room.cell = cell.split('%').next().unwrap_or_default().into();
                     (room.loading, room.target) = (true, None);

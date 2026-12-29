@@ -101,6 +101,27 @@ public class World
     }
 
     [BridgeExport]
+    public static function hasPad(pad:String):Boolean
+    {
+      return Main.resolvePath(Main.Game.world, ["map", pad], true) != null;
+    }
+
+    [BridgeExport]
+    public static function takeReturnInfo():Object
+    {
+      var world:Object = Main.Game.world;
+      var saved:Object = world.returnInfo;
+      world.returnInfo = null;
+      return saved;
+    }
+
+    [BridgeExport]
+    public static function restoreReturnInfo(saved:Object):void
+    {
+      Main.Game.world.returnInfo = saved;
+    }
+
+    [BridgeExport]
     public static function getAreaId():Number
     {
       var id:* = Player.hasAvatar() ? Main.Game.world.curRoom : null;

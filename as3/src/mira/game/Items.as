@@ -8,6 +8,15 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function getEnhancementPatterns():Object {
+      var names:Object = {};
+      for each (var pattern:Object in Main.Game.world.enhp) {
+        names[pattern.ID] = pattern.sName;
+      }
+      return names;
+    }
+
+    [BridgeExport]
     public static function locate(selector:Object):Object {
       if (!Player.hasAvatar()) {
         return null;

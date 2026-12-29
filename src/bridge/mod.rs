@@ -515,7 +515,10 @@ pub(crate) mod tests {
     #[test]
     fn replies_decode_to_the_declared_type() {
         assert_eq!(auth::is_logged_in(&replying(Value::Bool(true))), Ok(true));
-        assert_eq!(flash::get_conn_mc_text(&replying(Value::Null)), Ok(None));
+        assert_eq!(
+            auth::get_connection_dialog(&replying(Value::Null)),
+            Ok(None)
+        );
         assert!(matches!(
             auth::is_logged_in(&replying(Value::String("yes".into()))),
             Err(BridgeError::Decode(_))

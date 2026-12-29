@@ -19,6 +19,11 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function jumpLocal(cell:String, pad:String):void {
+      Main.Game.world.moveToCell(cell, pad, true);
+    }
+
+    [BridgeExport]
     public static function jump(cell:String, pad:String = "Spawn"):void {
       if (!cell)
         return;

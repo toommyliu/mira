@@ -147,7 +147,7 @@ pub(super) async fn wait_for_stuck_dialog(
     let mut previous = None;
     let mut since = Instant::now();
     loop {
-        if let Ok(Some(text)) = auth::connection_dialog(loader) {
+        if let Ok(Some(text)) = bridge::auth::get_connection_dialog(loader) {
             if previous.as_ref() != Some(&text) {
                 since = Instant::now();
             }
@@ -232,10 +232,11 @@ async fn attempt_once(
     if auth::in_game(loader)? && reached()? {
         return Ok(LoginOutcome::InGame);
     }
-    if bridge::auth::is_logged_in(loader)? || auth::connection_dialog(loader)?.is_some() {
+    if bridge::auth::is_logged_in(loader)? || bridge::auth::get_connection_dialog(loader)?.is_some()
+    {
         bridge::auth::logout(loader)?;
     }
-    let listed = auth::server_selection_shown(loader)?;
+    let listed = bridge::auth::is_server_selection_shown(loader)?;
     let reuse_list = listed
         && auth::username(loader)?
             .is_some_and(|name| crate::domain::same_name(&name, &credentials.username));
@@ -350,26 +351,20 @@ pub(crate) mod tests {
                         reply
                     }
                     "auth.isTemporarilyKicked" => Value::Bool(false),
-                    "flash.isNull" => {
+                    "auth.isServerSelectionShown" => {
                         let listed = game.listed;
                         game.listed |= std::mem::take(&mut game.listing);
-                        Value::Bool(!listed)
+                        Value::Bool(listed)
                     }
-                    "flash.getConnMcText" => text(game.dialog.as_deref().unwrap_or("null")),
+                    "auth.getConnectionDialog" => game.dialog.as_deref().map_or(Value::Null, text),
                     "auth.getServers" => Value::List(vec![
                         object(&[("sName", "Twilly")]),
                         object(&[("sName", "Yorumi")]),
                     ]),
-                    "flash.getGameObjectS" if game.missing_login => Value::Null,
-                    "flash.getGameObjectS" if args == [text("loginInfo.strUsername")] => {
-                        text(r#""player1""#)
-                    }
-                    "flash.getGameObjectS" if args == [text("loginInfo.strPassword")] => {
-                        text(r#""hunter2""#)
-                    }
-                    "flash.getGameObject" if args == [text("objServerInfo.sName")] => text(
-                        &serde_json::to_string(game.server.as_deref().unwrap_or("Twilly")).unwrap(),
-                    ),
+                    "auth.getUsername" | "auth.getPassword" if game.missing_login => Value::Null,
+                    "auth.getUsername" => text("player1"),
+                    "auth.getPassword" => text("hunter2"),
+                    "auth.getCurrentServer" => text(game.server.as_deref().unwrap_or("Twilly")),
                     "player.getData" if game.nameless => Value::Null,
                     "player.getData" => object(&[("strUsername", "player1")]),
                     "auth.login" => {
@@ -990,17 +985,20 @@ pub(crate) mod tests {
         after(1).await;
         running.world.connect();
         after(1).await;
-        let initial = running.loader.count("flash.getConnMcText");
+        let initial = running.loader.count("auth.getConnectionDialog");
         running
             .settings
             .send_modify(|settings| settings.retries += 1);
         after(10).await;
-        assert_eq!(running.loader.count("flash.getConnMcText") - initial, 0);
+        assert_eq!(
+            running.loader.count("auth.getConnectionDialog") - initial,
+            0
+        );
         assert_eq!(initial, 1);
         running.world.lose_connection();
         after(10).await;
         assert_eq!(running.world.game.borrow().connects, ["Twilly"]);
-        assert_eq!(running.loader.count("flash.getConnMcText"), 3);
+        assert_eq!(running.loader.count("auth.getConnectionDialog"), 3);
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
@@ -1029,11 +1027,11 @@ pub(crate) mod tests {
         after(30).await;
         assert_eq!(running.world.game.borrow().connects, ["Twilly"]);
         assert!(is_joining(&running));
-        let reads = running.loader.count("flash.getConnMcText");
+        let reads = running.loader.count("auth.getConnectionDialog");
         running.world.game.borrow_mut().nameless = false;
         after(1).await;
         assert!(is_online(&running));
-        assert_eq!(running.loader.count("flash.getConnMcText"), reads);
+        assert_eq!(running.loader.count("auth.getConnectionDialog"), reads);
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
@@ -1737,7 +1735,7 @@ pub(crate) mod tests {
         after(1).await;
         running.world.show_dialog(Some("Server restart"));
         after(10).await;
-        assert_eq!(running.loader.count("flash.getConnMcText"), 2);
+        assert_eq!(running.loader.count("auth.getConnectionDialog"), 2);
         assert!(running.world.game.borrow().logins.is_empty());
     }
 
@@ -1778,10 +1776,10 @@ pub(crate) mod tests {
         after(1).await;
         running.world.show_dialog(Some("Loading"));
         after(5).await;
-        assert_eq!(running.loader.count("flash.getConnMcText"), 0);
+        assert_eq!(running.loader.count("auth.getConnectionDialog"), 0);
         running.settings.send(enabled()).unwrap();
         after(2).await;
-        assert!(running.loader.count("flash.getConnMcText") > 0);
+        assert!(running.loader.count("auth.getConnectionDialog") > 0);
         running.world.game.borrow_mut().dialog = Some("Server maintenance".into());
         after(6).await;
         assert_eq!(running.world.game.borrow().logins.len(), 1);
@@ -1834,9 +1832,9 @@ pub(crate) mod tests {
         running.world.show_dialog(Some("Loading Map..."));
         after(5).await;
         running.world.show_dialog(None);
-        let reads = running.loader.count("flash.getConnMcText");
+        let reads = running.loader.count("auth.getConnectionDialog");
         after(60).await;
-        assert_eq!(running.loader.count("flash.getConnMcText"), reads);
+        assert_eq!(running.loader.count("auth.getConnectionDialog"), reads);
         let game = running.world.game.borrow();
         assert_eq!(game.logouts, 0);
         assert!(game.logins.is_empty());
@@ -1849,7 +1847,7 @@ pub(crate) mod tests {
         assert!(!running.reports.borrow().contains(&Report::LoginCaptured));
         running.world.connect();
         after(1).await;
-        assert_eq!(running.loader.count("flash.getGameObject"), 1);
+        assert_eq!(running.loader.count("auth.getCurrentServer"), 1);
         assert_eq!(running.world.events.subscribers(), 1);
         let reports = running.reports.borrow();
         assert!(reports.contains(&Report::Servers(vec!["Twilly".into(), "Yorumi".into()])));
@@ -2020,12 +2018,12 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "local", start_paused = true)]
     async fn already_connected_script_login_preserves_stuck_dialog_watcher() {
         let running = online_without_delay().await;
-        let before_idle = running.loader.count("flash.getConnMcText");
+        let before_idle = running.loader.count("auth.getConnectionDialog");
         let restored = running.logins.script(auth::ScriptRequest::Login).await;
         assert_eq!(restored, Some(Ok(true)));
         after(1).await;
         assert_eq!(
-            running.loader.count("flash.getConnMcText"),
+            running.loader.count("auth.getConnectionDialog"),
             before_idle,
             "no-op script login must not rebuild the dialog watcher"
         );

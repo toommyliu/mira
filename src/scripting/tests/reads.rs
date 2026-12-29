@@ -99,8 +99,8 @@ async fn direct_reads_with_loaded_data_only_make_their_budgeted_game_calls() {
     check_reads! {
         Auth(auth::Request) skip [Login, Connect, Logout] {
             LoggedIn => {"auth.isLoggedIn": true},
-            Username => {"flash.getGameObjectS": "\"Ally\""},
-            Server => {"auth.isLoggedIn": true, "flash.getGameObject": "\"Artix\""},
+            Username => {"auth.getUsername": "Ally"},
+            Server => {"auth.isLoggedIn": true, "auth.getCurrentServer": "Artix"},
             Servers => {"auth.getServers": [{"sName": "Artix"}]},
         }
         Player(player::Request) skip [

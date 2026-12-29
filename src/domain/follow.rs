@@ -526,10 +526,6 @@ pub(crate) mod tests {
         }
     }
 
-    fn quoted(text: &str) -> Value {
-        Value::String(serde_json::to_string(text).unwrap())
-    }
-
     pub(crate) fn scene(me: Spot, leader: Spot) -> Scene {
         let world = Rc::new(RefCell::new(World {
             me,
@@ -592,16 +588,12 @@ pub(crate) mod tests {
                     "world.getAreaName" => {
                         Value::String(format!("{}-{}", world.me.map, world.me.room))
                     }
-                    "flash.getGameObject" if args == ["objServerInfo.sName".into()] => {
-                        quoted(world.me.server)
-                    }
-                    "flash.getGameObjectS" if args == ["loginInfo.strUsername".into()] => {
-                        quoted("Follower")
-                    }
-                    "flash.getGameObjectS" => quoted("secret"),
-                    "flash.isNull" if args == ["mcLogin.sl.iList".into()] => Value::Bool(!listed),
-                    "flash.isNull" => Value::Bool(false),
-                    "flash.getConnMcText" | "auth.getServers" => Value::Null,
+                    "auth.getCurrentServer" => Value::from(world.me.server),
+                    "auth.getUsername" => Value::from("Follower"),
+                    "auth.getPassword" => Value::from("secret"),
+                    "auth.isServerSelectionShown" => Value::Bool(listed),
+                    "world.hasPad" => Value::Bool(true),
+                    "auth.getConnectionDialog" | "auth.getServers" => Value::Null,
                     "world.getCells" => Value::List(
                         ["Enter", "r2", "r3", "Boss"]
                             .map(|cell| Value::String(cell.into()))

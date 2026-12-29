@@ -104,8 +104,8 @@ mod tests {
             Ok(match (callback, args) {
                 ("auth.isLoggedIn", _) => Value::Bool(true),
                 ("player.isAfk", _) => Value::Bool(*state.borrow()),
-                ("flash.getGameObjectS", _) => Value::String(r#""Player1""#.into()),
-                ("flash.callGameFunction", [_, Value::String(packet)]) => {
+                ("auth.getUsername", _) => Value::String("Player1".into()),
+                ("packets.sendToServer", [Value::String(packet)]) => {
                     log.borrow_mut().push(packet.clone());
                     Value::Null
                 }

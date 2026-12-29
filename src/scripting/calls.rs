@@ -486,7 +486,7 @@ mod tests {
         let armies = Armies::new(folder.path().to_owned());
         let loader = Rc::new(FakeLoader::new(|callback, _| {
             Ok(match callback {
-                "flash.getGameObjectS" => Value::from("\"me\""),
+                "auth.getUsername" => Value::from("me"),
                 "auth.isLoggedIn" => Value::Bool(true),
                 "world.findMonster" => crate::bridge::from_json(json!({
                     "monMapId": 7, "name": "Boss", "cell": "r1", "hp": 100, "state": 1

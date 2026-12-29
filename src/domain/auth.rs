@@ -172,12 +172,8 @@ pub(crate) fn servers(loader: &impl Loader) -> Result<Vec<Server>, BridgeError> 
     Ok(inventory::rows(servers, Server::parse))
 }
 
-pub(crate) fn connection_dialog(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
-    Ok(bridge::flash::get_conn_mc_text(loader)?.filter(|text| text != "null"))
-}
-
 pub(crate) fn username(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
-    Ok(game_class_string(loader, "loginInfo.strUsername")?
+    Ok(bridge::auth::get_username(loader)?
         .map(|username| username.trim().to_owned())
         .filter(|username| !username.is_empty()))
 }
@@ -191,24 +187,18 @@ pub(crate) fn connected_username(loader: &impl Loader) -> Result<Option<String>,
 
 pub(crate) fn credentials(loader: &impl Loader) -> Result<Option<Credentials>, BridgeError> {
     let username = username(loader)?;
-    let password =
-        game_class_string(loader, "loginInfo.strPassword")?.filter(|password| !password.is_empty());
+    let password = bridge::auth::get_password(loader)?.filter(|password| !password.is_empty());
     Ok(username
         .zip(password)
         .map(|(username, password)| Credentials { username, password }))
 }
 
 pub(crate) fn current_server(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
-    let json = bridge::flash::get_game_object(loader, "objServerInfo.sName")?;
-    Ok(json_string(json).filter(|server| !server.is_empty()))
+    Ok(bridge::auth::get_current_server(loader)?.filter(|server| !server.is_empty()))
 }
 
 pub(crate) fn in_game(loader: &impl Loader) -> Result<bool, BridgeError> {
     Ok(Readiness::read(loader)? >= Readiness::InWorld)
-}
-
-pub(crate) fn server_selection_shown(loader: &impl Loader) -> Result<bool, BridgeError> {
-    Ok(!bridge::flash::is_null(loader, "mcLogin.sl.iList")?)
 }
 
 pub(crate) async fn login(
@@ -221,7 +211,8 @@ pub(crate) async fn login(
         if in_game(loader)? {
             return Ok(Some(LoginOutcome::InGame));
         }
-        Ok(server_selection_shown(loader)?.then_some(LoginOutcome::ServerSelection))
+        Ok(bridge::auth::is_server_selection_shown(loader)?
+            .then_some(LoginOutcome::ServerSelection))
     })
     .await?
     .ok_or(LoginError::NoServerSelection)
@@ -540,7 +531,8 @@ impl Logins {
 
     async fn restore(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
         let ready = || -> Result<bool, BridgeError> {
-            Ok(bridge::auth::is_logged_in(loader)? || server_selection_shown(loader)?)
+            Ok(bridge::auth::is_logged_in(loader)?
+                || bridge::auth::is_server_selection_shown(loader)?)
         };
         if ready()? {
             return Ok(true);
@@ -572,7 +564,7 @@ impl Logins {
         if connected && matches_server(Some(server), current_server(loader)?.as_deref()) {
             return Ok(false);
         }
-        if connected || !server_selection_shown(loader)? {
+        if connected || !bridge::auth::is_server_selection_shown(loader)? {
             let last = self.last().ok_or(SwitchError::NoLogin)?;
             tokio::select! {
                 biased;
@@ -603,11 +595,12 @@ async fn wait_out_kick(loader: &impl Loader) -> Result<(), LoginError> {
         return Ok(());
     }
     let until = Instant::now() + KICK_LIMIT;
-    let remaining = json_number(bridge::flash::get_game_object(loader, "mcLogin.warning.n")?)
-        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
-        .map_or(KICK_DEFAULT, |seconds| {
-            Duration::from_secs_f64(seconds.ceil())
-        });
+    let seconds = bridge::auth::get_kick_seconds(loader)?;
+    let remaining = if seconds.is_finite() && seconds > 0.0 {
+        Duration::from_secs_f64(seconds.ceil().min(KICK_LIMIT.as_secs_f64()))
+    } else {
+        KICK_DEFAULT
+    };
     sleep((remaining + Duration::from_secs(1)).min(KICK_LIMIT)).await;
     loop {
         if !kicked(loader) {
@@ -623,20 +616,6 @@ async fn wait_out_kick(loader: &impl Loader) -> Result<(), LoginError> {
 
 fn kicked(loader: &impl Loader) -> bool {
     matches!(bridge::auth::is_temporarily_kicked(loader), Ok(true))
-}
-
-fn game_class_string(loader: &impl Loader, path: &str) -> Result<Option<String>, BridgeError> {
-    Ok(json_string(bridge::flash::get_game_object_s(loader, path)?))
-}
-
-fn json_string(json: Option<String>) -> Option<String> {
-    serde_json::from_str::<Option<String>>(&json?)
-        .ok()
-        .flatten()
-}
-
-fn json_number(json: Option<String>) -> Option<f64> {
-    serde_json::from_str::<f64>(&json?).ok()
 }
 
 enum Selection {
@@ -731,19 +710,17 @@ mod tests {
                 let elapsed = state.start.elapsed();
                 Ok(match callback {
                     "auth.isTemporarilyKicked" => Value::Bool(elapsed < state.kicked_for),
-                    "flash.getGameObject" if args == ["mcLogin.warning.n".into()] => {
-                        Value::from(format!("{}", state.kicked_for.as_secs()))
-                    }
+                    "auth.getKickSeconds" => Value::Number(state.kicked_for.as_secs_f64()),
                     "auth.login" => {
                         assert_eq!(args, ["player1".into(), "hunter2".into()]);
                         state.submitted_at.replace(Some(elapsed));
                         Value::Undefined
                     }
                     "player.getReadiness" => readiness(false, false, false),
-                    "flash.isNull" => {
+                    "auth.isServerSelectionShown" => {
                         let shown = state.submitted_at.borrow().is_some()
                             && state.list_after.is_some_and(|after| elapsed >= after);
-                        Value::Bool(!shown)
+                        Value::Bool(shown)
                     }
                     other => panic!("unexpected call {other}"),
                 })
@@ -813,7 +790,7 @@ mod tests {
                     let ready = ready_after.is_some_and(|after| start.elapsed() >= after);
                     readiness(ready, ready, ready)
                 }
-                "flash.getGameObject" => Value::from(r#"" Twilly ""#.to_owned()),
+                "auth.getCurrentServer" => Value::from(" Twilly "),
                 other => panic!("unexpected call {other}"),
             })
         })
@@ -889,20 +866,15 @@ mod tests {
 
     #[test]
     fn credentials_come_from_the_game_login_record() {
-        let loader = FakeLoader::new(|callback, args| {
-            assert_eq!(callback, "flash.getGameObjectS");
-            Ok(match args.first() {
-                Some(Value::String(path)) if path == "loginInfo.strUsername" => {
-                    Value::from(r#"" player1 ""#.to_owned())
-                }
-                Some(Value::String(path)) if path == "loginInfo.strPassword" => {
-                    Value::from(r#""hunter2""#.to_owned())
-                }
-                _ => panic!("unexpected path {args:?}"),
+        let loader = FakeLoader::new(|callback, _| {
+            Ok(match callback {
+                "auth.getUsername" => Value::from(" player1 "),
+                "auth.getPassword" => Value::from("hunter2"),
+                _ => panic!("unexpected call {callback}"),
             })
         });
         assert!(super::credentials(&loader) == Ok(Some(credentials())));
-        let empty = FakeLoader::new(|_, _| Ok(Value::from(r#""""#.to_owned())));
+        let empty = FakeLoader::new(|_, _| Ok(Value::from("")));
         assert!(super::credentials(&empty) == Ok(None));
     }
 }
