@@ -436,10 +436,9 @@ impl Client {
         if matches!(skill.target.as_str(), "s" | "f") {
             write!(aims, "{reference}>p:{}", me.user_id).unwrap();
             if skill.target == "f" {
-                for p in room
-                    .players
-                    .iter()
-                    .filter(|p| p.cell == me.cell && p.state != Some(State::Dead))
+                for p in self
+                    .world
+                    .allies()
                     .take(skill.max_targets.saturating_sub(1))
                 {
                     write!(aims, ",{reference}>p:{}", p.user_id).unwrap();

@@ -137,6 +137,38 @@ fn bank_replaces_only_the_current_http_generation_and_swaps_using_item_ids() {
 }
 
 #[test]
+fn healing_uses_only_living_allies_in_the_current_cell() {
+    let mut w = play();
+    apply(
+        &mut w,
+        json!({"cmd":"ct","p":{"Ally":{"intHP":25,"intHPMax":100,"intState":1}}}),
+    );
+    assert_eq!(w.allies().next().unwrap().hp, 25.);
+    w.place("Hall", "Spawn");
+    assert_eq!(w.allies().count(), 0);
+    w.place("Enter", "Spawn");
+    apply(&mut w, json!({"cmd":"ct","p":{"Ally":{"intHP":0}}}));
+    assert_eq!(w.allies().count(), 0);
+}
+
+#[test]
+fn stacks_and_swaps_use_the_destination_pool() {
+    let mut world = play();
+    let bag = &mut world.inventory;
+    bag.capacity = 1;
+    bag.house_capacity = 1;
+    assert!(!bag.has_space(401, ItemPool::Bag, 1, None));
+    assert!(bag.has_space(402, ItemPool::Misc, 87, None));
+    assert!(!bag.has_space(402, ItemPool::Misc, 88, None));
+    assert!(!bag.has_space(400, ItemPool::Bag, 1, Some(402)));
+    assert!(bag.has_space(400, ItemPool::Bag, 1, Some(401)));
+    bag.capacity = 10;
+    assert!(!bag.has_space(504, ItemPool::House, 1, Some(401)));
+    assert!(bag.has_space(504, ItemPool::House, 1, Some(503)));
+    assert!(bag.has_space(505, ItemPool::Class, 1, None));
+}
+
+#[test]
 fn shop_bundles_combine_costs_and_only_an_acknowledged_purchase_changes_the_bag() {
     let mut w = play();
     apply(

@@ -66,12 +66,7 @@ impl CombatSnapshot {
                 Vec::new()
             },
             allies: if needs.allies {
-                w.room
-                    .players
-                    .iter()
-                    .filter(|p| p.cell == w.me.cell)
-                    .map(vitals)
-                    .collect()
+                w.allies().map(vitals).collect()
             } else {
                 Vec::new()
             },

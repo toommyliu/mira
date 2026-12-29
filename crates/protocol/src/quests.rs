@@ -118,6 +118,17 @@ fn metadata(info: &Value, id: i32) -> &Value {
         .map_or(&Value::Null, |(_, v)| v)
 }
 
+impl RewardKind {
+    pub fn group(self) -> &'static str {
+        match self {
+            Self::Guaranteed => "itemsS",
+            Self::Choice => "itemsC",
+            Self::Roll => "itemsR",
+            Self::Random => "itemsrand",
+        }
+    }
+}
+
 impl Quest {
     fn read((key, v): (Option<i32>, &Value)) -> Option<Self> {
         let id = v["QuestID"].int().or(key).filter(|id| *id > 0)?;
@@ -133,13 +144,13 @@ impl Quest {
             }
         }
         let mut rewards = Vec::new();
-        for (group, kind) in [
-            ("itemsS", RewardKind::Guaranteed),
-            ("itemsC", RewardKind::Choice),
-            ("itemsR", RewardKind::Roll),
-            ("itemsrand", RewardKind::Random),
+        for kind in [
+            RewardKind::Guaranteed,
+            RewardKind::Choice,
+            RewardKind::Roll,
+            RewardKind::Random,
         ] {
-            let items = &v["oRewards"][group];
+            let items = &v["oRewards"][kind.group()];
             let count = rows(items).count();
             for (key, row) in rows(items) {
                 let Some(item) = ItemCount::read(key, row) else {

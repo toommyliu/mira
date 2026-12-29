@@ -173,6 +173,31 @@ impl Inventory {
         self.items.iter().filter(|item| item.pool == pool).count() as i32
     }
 
+    pub fn free_slots(&self, pool: ItemPool) -> i32 {
+        match pool {
+            ItemPool::Class => i32::MAX,
+            ItemPool::House => self.house_capacity.saturating_sub(self.house.len() as i32),
+            _ => self.capacity.saturating_sub(self.used(pool)),
+        }
+        .max(0)
+    }
+
+    pub fn has_space(&self, id: i32, pool: ItemPool, quantity: i32, outgoing: Option<i32>) -> bool {
+        if quantity <= 0 {
+            return false;
+        }
+        let items = if pool == ItemPool::House {
+            &self.house
+        } else {
+            &self.items
+        };
+        if let Some(held) = items.iter().find(|i| i.item_id == id) {
+            return held.max_stack.saturating_sub(held.quantity) >= quantity;
+        }
+        self.free_slots(pool) > 0
+            || outgoing.is_some_and(|id| items.iter().any(|i| i.item_id == id && i.pool == pool))
+    }
+
     pub fn begin_bank_load(&mut self) -> u64 {
         self.bank_epoch += 1;
         self.bank_epoch
@@ -601,42 +626,38 @@ impl World {
         let Some(units) = listing.units(requested) else {
             return false;
         };
-        if units > self.max_buy(listing) {
+        units <= self.max_buy(listing) && self.fits_purchase(listing, units)
+    }
+
+    pub fn fits_purchase(&self, listing: &ShopItem, units: i32) -> bool {
+        let inv = &self.inventory;
+        let bundle = listing.quantity.max(1);
+        let limit = listing.max_stack.max(bundle);
+        if units <= 0 || units > limit {
             return false;
         }
-        let inv = &self.inventory;
-        if inv
+        if let Some(held) = inv
             .items
             .iter()
             .chain(&inv.house)
             .chain(&inv.bank)
-            .any(|i| i.item_id == listing.item_id)
+            .find(|i| i.item_id == listing.item_id)
         {
-            return true;
+            return limit.saturating_sub(held.quantity) >= units;
         }
         let pool = ItemPool::of(
             &listing.category,
             &listing.meta,
             self.shop.as_ref().is_some_and(|s| s.house),
         );
-        match pool {
-            ItemPool::Class => true,
-            ItemPool::House => {
-                inv.house_capacity == 0 || (inv.house.len() as i32) < inv.house_capacity
-            }
-            _ => {
-                inv.capacity == 0
-                    || inv.used(pool) < inv.capacity
-                    || listing.requirements.iter().any(|r| {
-                        inv.items.iter().any(|i| {
-                            i.item_id == r.item_id
-                                && i.pool == pool
-                                && i.quantity
-                                    <= r.quantity.saturating_mul(units / listing.quantity.max(1))
-                        })
-                    })
-            }
-        }
+        inv.free_slots(pool) > 0
+            || listing.requirements.iter().any(|r| {
+                inv.items.iter().any(|i| {
+                    i.item_id == r.item_id
+                        && i.pool == pool
+                        && i.quantity <= r.quantity.saturating_mul(units / bundle)
+                })
+            })
     }
 
     pub fn can_enhance(&self, listing: &ShopItem) -> bool {

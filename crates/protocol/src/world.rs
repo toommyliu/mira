@@ -185,6 +185,13 @@ impl World {
         }
     }
 
+    pub fn allies(&self) -> impl Iterator<Item = &RoomPlayer> {
+        self.room
+            .players
+            .iter()
+            .filter(|p| p.cell == self.me.cell && p.hp > 0. && p.state != Some(State::Dead))
+    }
+
     pub fn player(&self, name: &str) -> Option<&RoomPlayer> {
         std::iter::once(&self.me)
             .chain(&self.room.players)
