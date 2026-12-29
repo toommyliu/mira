@@ -200,7 +200,7 @@ class PackageAppTest(unittest.TestCase):
         subprocess.run(dev, env=self.env, check=True)
         self.assertFalse(link.exists())
 
-    def test_a_runner_from_before_typed_skua_requests_is_not_reused(self):
+    def test_dev_skips_runners_with_incompatible_skua_callbacks(self):
         dev = ["scripts/run-dev", "target/debug/mira", "arg"]
         link = Path("target/debug/Mira (Dev).app/Contents/Resources/skua")
         manifest = Path("skua/runtime.json")
@@ -213,7 +213,9 @@ class PackageAppTest(unittest.TestCase):
         subprocess.run(dev, env=self.env, check=True)
         self.assertFalse(link.exists())
 
-        shutil.copytree(bundle, "target/Resources/skua")
+        local = Path("target/Resources/skua")
+        shutil.copytree(bundle, local)
+        (local / "runtime.json").write_text(json.dumps({**current, "runnerApi": 2}))
         subprocess.run(dev, env=self.env, check=True)
         self.assertFalse(link.exists())
         shutil.copyfile(manifest, bundle / "runtime.json")
