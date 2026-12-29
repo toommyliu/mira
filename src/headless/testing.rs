@@ -130,7 +130,7 @@ impl Drop for Game {
 }
 
 #[tokio::test]
-async fn selection_reports_rejection_and_distinguishes_full_from_missing() {
+async fn selection_reports_login_rejection_and_server_refusals_in_order() {
     let game = Game::new().await;
     let backend = game.backend();
     game.login();
@@ -151,15 +151,22 @@ async fn selection_reports_rejection_and_distinguishes_full_from_missing() {
     game.serve(game.server.http.reply(
         LOGIN,
         200,
-        r#"{"login":{"bSuccess":1,"sToken":"secret"},
-            "servers":[{"sName":"Full","sIP":"127.0.0.1","iPort":5588,"bOnline":1,"iCount":10,"iMax":10}]}"#,
+        r#"{"login":{"bSuccess":1,"sToken":"secret"},"servers":[
+            {"sName":"Offline","sIP":"127.0.0.1","iPort":5588,"bOnline":0,"bUpg":1},
+            {"sName":"Members","sIP":"127.0.0.1","iPort":5588,"bOnline":1,"bUpg":1,"iCount":10,"iMax":10},
+            {"sName":"Full","sIP":"127.0.0.1","iPort":5588,"bOnline":1,"iCount":9,"iMax":9}]}"#,
     )).await;
     game.until(|| backend.is_server_selection_shown().unwrap())
         .await;
-    assert_eq!(
-        to_json(backend.connect_to("full".into()).unwrap())["reason"],
-        "full"
-    );
+    for (name, code, message) in [
+        ("offline", "offline", "Server is offline"),
+        ("members", "member-only", "Membership required"),
+        ("full", "full", "Server is full"),
+    ] {
+        let result = to_json(backend.connect_to(name.into()).unwrap());
+        assert_eq!(result["reason"], code);
+        assert_eq!(result["message"], message);
+    }
     assert_eq!(
         to_json(backend.connect_to("missing".into()).unwrap())["status"],
         "not-found"
