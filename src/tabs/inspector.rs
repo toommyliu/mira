@@ -44,7 +44,7 @@ fn read_skua(
 
 pub(crate) fn read_for_tab(
     script: PathBuf,
-    exit: crate::ruffle::PlayerExit,
+    exit: crate::session::PlayerExit,
     discovery: scripting::SkuaDiscovery,
     cx: &mut App,
 ) -> impl Future<Output = Option<Inspected>> + use<> {

@@ -1,7 +1,6 @@
 mod backends;
 mod bridge;
 pub(crate) mod context_menu;
-mod executor;
 pub(crate) mod extras;
 mod pacing;
 pub(crate) mod shared_objects;
@@ -10,10 +9,10 @@ mod surface;
 pub(crate) mod view;
 
 use std::{
+    cell::OnceCell,
     num::NonZeroU32,
     rc::Rc,
-    sync::{Arc, Mutex, OnceLock, mpsc},
-    thread,
+    sync::{Arc, Mutex, Weak, mpsc},
     time::{Duration, Instant},
 };
 
@@ -24,37 +23,18 @@ use ruffle_core::{
 use ruffle_render::backend::RenderBackend;
 
 use crate::{
-    army::Armies,
-    automation::{
-        anti_afk, anti_counter, auto_attack, auto_relogin, auto_zone, boosts, drops, game_settings,
-        packets::{self as packet_capture, PacketOutbox},
-        quests::{self, QuestRegistryState},
-        register_items,
-        settings::Automation,
-        sign_in::{self, ConnectionStatus},
-        spammer, watchdog,
-    },
-    bridge::{Bridge, BridgeError, Event, Packets},
+    bridge::Bridge,
     domain::{
         CombatCooldown,
         auth::{Credentials, LOGIN_GATE, Logins, Request as AuthRequest},
-        bank,
         counter_attack::{self, CounterAttacks},
-        grabber::{self, GrabJob},
-        packets::{self, PacketTarget},
-        player,
-        profiles::ProfileLibrary,
-        retreat,
-        roster::Viewer,
-        server_clock,
-        world::{self, Location},
     },
     scripting::{self, Calls, GameSession, ToPlayer},
+    session::{self, Command, Executor, PlayerExit, SessionCalls, Shutdown, run_command},
 };
 use backends::{Headless, Navigator, Storage, Ui};
 use bridge::PlayerEvents;
 use context_menu::{ContextMenu, MenuSelection, PlayerInput};
-use executor::Executor;
 pub(crate) use surface::Surface;
 use view::{Effect, FrameLayout, ViewEvent, Viewport};
 
@@ -79,51 +59,19 @@ pub(crate) enum Msg {
 }
 
 pub(crate) enum Output {
+    Session(session::Output),
     Menu(ContextMenu),
-    AutoRelogin(auto_relogin::Report),
     FrameClock(bool),
     Cursor(MouseCursor),
     TextFieldFocused(bool),
     FullScreen(bool),
-    Loading(u8),
-    Loaded,
-    Location(Option<world::Arrival>),
-    Connection(ConnectionStatus),
-    Beep,
     Link(url::Url),
-    Watchdog(watchdog::Fired),
 }
 
-#[derive(Clone)]
-pub(crate) enum Command {
-    JumpChoices {
-        here: Location,
-        include_cells: bool,
-        reply: async_channel::Sender<Option<world::JumpChoices>>,
-    },
-    Jump {
-        cell: String,
-        pad: String,
-    },
-    SendPacket {
-        target: PacketTarget,
-        packet: String,
-        sent: async_channel::Sender<Result<packets::Delivery, BridgeError>>,
-    },
-    OpenBank,
-    ReloadMap,
-    SetSpawnPoint,
-    FetchBoosts(async_channel::Sender<Result<boosts::Fetched, BridgeError>>),
-    TakeBoosts {
-        picked: Vec<boosts::Owned>,
-        missed: async_channel::Sender<Result<Vec<String>, BridgeError>>,
-    },
-    QuestPickups {
-        after: QuestRegistryState,
-        waiting: async_channel::Sender<Result<Vec<drops::Waiting>, BridgeError>>,
-    },
-    Grabber(GrabJob),
-    Retreat(async_channel::Sender<Result<bool, BridgeError>>),
+impl From<session::Output> for Output {
+    fn from(output: session::Output) -> Self {
+        Self::Session(output)
+    }
 }
 
 #[derive(Clone)]
@@ -133,6 +81,11 @@ pub(crate) struct Inbox {
 }
 
 impl Inbox {
+    fn executor(&self) -> Rc<Executor<Msg>> {
+        let inbox = self.clone();
+        Executor::new(move |runnable| inbox.post(Msg::Poll(runnable)))
+    }
+
     pub(crate) fn post(&self, msg: Msg) {
         let _ = self.messages.send(msg);
     }
@@ -144,91 +97,13 @@ impl Inbox {
     }
 }
 
-pub(crate) struct Shutdown;
-
-pub(crate) const UNEXPECTED_EXIT: &str = "The player exited unexpectedly.";
-
-// Tab work ends as soon as shutdown starts or the player fails. Storage
-// still follows Runtime::until_stop so final saves can finish in order.
-#[derive(Clone, Default)]
-pub(crate) struct PlayerExit(Arc<ExitState>);
-
-#[derive(Default)]
-struct ExitState {
-    result: OnceLock<Result<Shutdown, String>>,
-    exited: tokio::sync::Notify,
-}
-
-impl PlayerExit {
-    pub(crate) fn fail(&self, reason: impl ToString) {
-        self.0.result.get_or_init(|| Err(reason.to_string()));
-        self.0.exited.notify_waiters();
-    }
-
-    fn shutdown(&self) {
-        let _ = self.0.result.set(Ok(Shutdown));
-        self.0.exited.notify_waiters();
-    }
-
-    pub(crate) fn stopped(&self) -> bool {
-        self.0.result.get().is_some()
-    }
-
-    pub(crate) async fn wait(&self) {
-        let exited = self.0.exited.notified();
-        if !self.stopped() {
-            exited.await;
-        }
-    }
-
-    pub(crate) fn failure(&self) -> Option<&str> {
-        self.0.result.get()?.as_ref().err().map(String::as_str)
-    }
-}
-
-// Dropping an unanswered call can finish a script on another thread before
-// the UI receives the player exit. Publish the reason before freeing calls.
-struct PlayerCalls<'a> {
-    exit: &'a PlayerExit,
-    bridge: &'a Bridge,
-    scripts: Calls,
-}
-
-impl PlayerCalls<'_> {
-    fn fail(&self, reason: impl ToString) {
-        // Cancelling a suspended task can call back into the game from Drop.
-        self.bridge.detach();
-        self.exit.fail(reason);
-    }
-
-    fn finish(self, result: &anyhow::Result<Shutdown>) {
-        if let Err(error) = result {
-            self.fail(error);
-        }
-    }
-}
-
-impl Drop for PlayerCalls<'_> {
-    fn drop(&mut self) {
-        if thread::panicking() {
-            self.fail(UNEXPECTED_EXIT);
-        }
-    }
-}
-
 pub(crate) struct PlayerLaunch {
+    pub(crate) session: session::Launch,
     pub(crate) preferences: crate::settings::Player,
     pub(crate) storage: shared_objects::PlayerStorage,
-    pub(crate) network: Arc<crate::net::PlayerNetwork>,
     pub(crate) outputs: async_channel::Sender<Output>,
-    pub(crate) captured: PacketOutbox,
     pub(crate) stats: tokio::sync::watch::Sender<Option<stats::Report>>,
-    pub(crate) automation: Automation,
     pub(crate) extras: tokio::sync::watch::Receiver<extras::Presentation>,
-    pub(crate) profiles: tokio::sync::watch::Receiver<Arc<ProfileLibrary>>,
-    pub(crate) armies: Armies,
-    pub(crate) roster: Viewer,
-    pub(crate) span: tracing::Span,
 }
 
 pub(crate) struct Runtime {
@@ -255,7 +130,7 @@ impl Runtime {
         let (running, active) = tokio::sync::watch::channel(());
         let writes = launch.storage.writes.clone();
         let worker = crate::worker::Worker::spawn("mira-player", move || {
-            let _session = launch.span.clone().entered();
+            let _session = launch.session.span.clone().entered();
             let result = run(launch, active, &rx, &worker_exit, outbox);
             if let Err(error) = &result {
                 worker_exit.fail(error);
@@ -317,6 +192,11 @@ impl Runtime {
         self.inbox.clone()
     }
 
+    pub(crate) fn script_sender(&self) -> Box<dyn Fn(ToPlayer) + Send> {
+        let inbox = self.inbox();
+        Box::new(move |message| inbox.post(Msg::Script(message)))
+    }
+
     pub(crate) fn close_menu(&self, selection: Option<MenuSelection>) {
         self.inbox.post(Msg::MenuClosed(selection));
     }
@@ -346,9 +226,12 @@ impl Runtime {
 }
 
 #[cfg(test)]
+use crate::{automation::settings::Automation, bridge::BridgeError};
+
+#[cfg(test)]
 impl Runtime {
     pub(crate) fn fail_with_pending_call(&self, message: ToPlayer, error: anyhow::Error) {
-        let mut calls = PlayerCalls {
+        let mut calls = SessionCalls {
             exit: &self.exit,
             bridge: &Bridge::default(),
             scripts: Calls::new(
@@ -403,17 +286,20 @@ fn run(
     let PlayerLaunch {
         preferences,
         storage,
-        network,
         outputs,
-        captured,
         stats,
-        automation,
         extras,
+        session,
+    } = launch;
+    let session::Launch {
+        network,
+        captured,
+        automation,
         profiles,
         armies,
         roster,
         span: _,
-    } = launch;
+    } = session;
     let writes = storage.writes.clone();
     let Some(folder) = futures::executor::block_on(storage.open(active))? else {
         return Ok(Shutdown);
@@ -433,7 +319,7 @@ fn run(
     let runtime = network.io.handle()?;
     let _timers = runtime.enter();
     let net = network.open(runtime.clone())?;
-    let executor = Executor::new(inbox.clone());
+    let executor = inbox.executor();
     let shutdown = executor.cancel_on_drop(rx);
     let movie = SwfMovie::from_data(
         include_bytes!("../../assets/loader.swf"),
@@ -441,64 +327,17 @@ fn run(
         None,
         None,
     )?;
-    let bridge = Bridge::default();
-    let (anti_afk, refresh_afk) = anti_afk::run(
-        bridge.clone(),
-        subscribe(&bridge),
-        automation.watch_anti_afk(),
-    );
-    let (auto_zone, refresh_zones) = auto_zone::run(
-        bridge.clone(),
-        subscribe(&bridge),
-        automation.watch_auto_zone(),
-        auto_zone::random_point,
-    );
-    let counter_attacks = CounterAttacks::new(automation.game_settings().anti_counter, {
-        let bridge = bridge.clone();
-        move || bridge.subscribe_unbounded(counter_attack::wants)
-    });
-    let (anti_counter, refresh_counters) = anti_counter::run(
-        bridge.clone(),
-        automation.watch_game_settings(),
-        counter_attacks.clone(),
-    );
-    let beeps = outputs.clone();
-    let (drops, refresh_drops) = drops::run(
-        bridge.clone(),
-        subscribe(&bridge),
-        automation.watch_drops(),
-        automation.watch_quests(),
-        move || {
-            let _ = beeps.try_send(Output::Beep);
-        },
-        {
-            let automation = automation.clone();
-            move |released: &[i32]| {
-                automation.update_drops(|state| {
-                    state.held.retain(|id| !released.contains(id));
-                });
-            }
-        },
-        {
-            let automation = automation.clone();
-            move |names: &[String]| automation.report_quest_items(names.to_vec())
-        },
-    );
     pacing.minimal = automation.minimal_rendering();
     let output = Rc::new(surface::Output::default());
-    let player = PlayerBuilder::new()
+    let builder = PlayerBuilder::new()
         .with_boxed_renderer(renderer(&output, viewport, pacing.minimal)?)
-        .with_navigator(Navigator::new(net, executor.clone(), outputs.clone()))
+        .with_navigator(Navigator::new(
+            net,
+            executor.clone(),
+            inbox.clone(),
+            outputs.clone(),
+        ))
         .with_boxed_audio(Box::new(backends::audio::audio()))
-        .with_external_interface(Box::new(PlayerEvents {
-            bridge: bridge.clone(),
-            before_dispatch: move || {
-                refresh_afk();
-                refresh_zones();
-                refresh_counters();
-                refresh_drops();
-            },
-        }))
         .with_ui(Ui::new(
             arboard::Clipboard::new()?,
             outputs.clone(),
@@ -509,15 +348,12 @@ fn run(
         .with_autoplay(true)
         .with_letterbox(Letterbox::On)
         .with_fullscreen(full_screen)
-        .with_movie(movie)
-        .build();
-    {
-        let mut player = player.lock().unwrap();
-        // Ruffle clears to white until it reads the movie's background tag; a preset color replaces that tag.
-        player.set_background_color(Some(ruffle_core::Color::BLACK));
-        player.set_mouse_in_stage(false);
-    }
-    bridge::attach(&bridge, &player);
+        .with_movie(movie);
+    let bridge = Bridge::default();
+    let counter_attacks = CounterAttacks::new(automation.game_settings().anti_counter, {
+        let bridge = bridge.clone();
+        move || bridge.subscribe_unbounded(counter_attack::wants)
+    });
     let session = Rc::new(GameSession {
         bridge: bridge.clone(),
         logins: Rc::new(Logins::gated(&LOGIN_GATE)),
@@ -527,33 +363,53 @@ fn run(
         cooldown: CombatCooldown::default(),
         profiles,
     });
-    executor.spawn_local(anti_afk);
-    executor.spawn_local(auto_zone);
-    executor.spawn_local(anti_counter);
-    executor.spawn_local(drops);
     let listeners = extras::Listeners::new(bridge.clone());
     executor.spawn_local(
         listeners
             .clone()
             .run(bridge.subscribe(extras::wants), extras),
     );
-    let world = install_background_tasks(
+    let player_ref = Rc::new(OnceCell::<Weak<Mutex<Player>>>::new());
+    let (before_dispatch, world) = session::install_background_tasks(
         &executor,
-        &player,
         &session,
         &automation,
-        &outputs,
         captured,
+        {
+            let player_ref = player_ref.clone();
+            move || {
+                let player = player_ref.get()?.upgrade()?;
+                let rate = player.try_lock().ok()?.frame_rate();
+                Some(rate.round() as u32)
+            }
+        },
+        {
+            let outputs = outputs.clone();
+            move |event| {
+                let _ = outputs.try_send(event.into());
+            }
+        },
     );
-    player
-        .lock()
-        .unwrap()
-        .set_frame_interpolation(preferences.smooth_motion);
+    let player = builder
+        .with_external_interface(Box::new(PlayerEvents {
+            bridge: bridge.clone(),
+            before_dispatch,
+        }))
+        .build();
+    {
+        let mut player = player.lock().unwrap();
+        // Ruffle clears to white until it reads the movie's background tag; a preset color replaces that tag.
+        player.set_background_color(Some(ruffle_core::Color::BLACK));
+        player.set_mouse_in_stage(false);
+        player.set_frame_interpolation(preferences.smooth_motion);
+    }
+    player_ref.set(Arc::downgrade(&player)).unwrap();
+    bridge::attach(&bridge, &player);
     let mut open_menu = None;
-    let mut calls = PlayerCalls {
+    let mut calls = SessionCalls {
         exit,
         bridge: &bridge,
-        scripts: Calls::new(executor.local.clone(), automation.clone()),
+        scripts: Calls::new(executor.local(), automation.clone()),
     };
     let mut input = PlayerInput::new(bridge.clone());
     let mut stats = stats::Collector::new(stats, preferences.performance_stats);
@@ -771,161 +627,6 @@ fn run(
     result
 }
 
-fn subscribe<F: Fn(&Event) -> bool + 'static>(
-    bridge: &Bridge,
-) -> impl Fn(F) -> crate::bridge::Subscription + 'static {
-    let bridge = bridge.clone();
-    move |wants| bridge.subscribe(wants)
-}
-
-fn install_background_tasks(
-    executor: &Executor,
-    player: &Arc<Mutex<Player>>,
-    session: &GameSession,
-    automation: &Automation,
-    outputs: &async_channel::Sender<Output>,
-    captured: PacketOutbox,
-) -> Rc<game_settings::World<Bridge>> {
-    let GameSession {
-        bridge,
-        logins,
-        counter_attacks,
-        cooldown,
-        profiles,
-        ..
-    } = session;
-    let reports = outputs.clone();
-    let report = move |report| {
-        let _ = reports.try_send(Output::AutoRelogin(report));
-    };
-    executor.spawn_local(
-        cooldown
-            .clone()
-            .track(bridge.clone(), bridge.subscribe(CombatCooldown::wants)),
-    );
-    let reported = outputs.clone();
-    let online = automation.clone();
-    let controller = sign_in::ConnectionController::new(
-        logins.clone(),
-        bridge.subscribe(sign_in::wants),
-        bridge.watch_connection_dialog(),
-        automation.watch_auto_relogin(),
-        move |status| {
-            online.set_online(matches!(status, ConnectionStatus::Online { .. }));
-            let _ = reported.try_send(Output::Connection(status));
-        },
-        report,
-    );
-    let watched = bridge.clone();
-    executor.spawn_local(async move {
-        watched.ready().await;
-        controller.run(watched).await
-    });
-    executor.spawn_local(server_clock::watch(
-        Packets::subscribe(|wants| bridge.subscribe(wants)),
-        chrono::Utc::now,
-    ));
-    executor.spawn_local(auto_attack::run(
-        bridge.clone(),
-        automation.watch_auto_attack(),
-        counter_attacks.clone(),
-        subscribe(bridge),
-        profiles.clone(),
-    ));
-    executor.spawn_local(quests::run(
-        bridge.clone(),
-        subscribe(bridge),
-        automation.watch_quests(),
-    ));
-    executor.spawn_local(boosts::run(
-        bridge.clone(),
-        subscribe(bridge),
-        automation.watch_boosts(),
-    ));
-    let fired = outputs.clone();
-    executor.spawn_local(watchdog::run(
-        subscribe(bridge),
-        automation.watch_scripts(),
-        automation.watch_script_run(),
-        move |fire| {
-            let _ = fired.try_send(Output::Watchdog(fire));
-        },
-    ));
-    executor.spawn_local(player::land_moves(bridge.clone(), subscribe(bridge)));
-    let located = outputs.clone();
-    executor.spawn_local(world::track_location(
-        bridge.clone(),
-        bridge.subscribe(world::moves),
-        move |location| {
-            let _ = located.try_send(Output::Location(location));
-        },
-    ));
-    let world = game_settings::World::new(bridge.clone());
-    let settings = game_settings::run(
-        world.clone(),
-        automation.watch_game_settings(),
-        {
-            let player = Arc::downgrade(player);
-            move || {
-                let player = player.upgrade()?;
-                let rate = player.try_lock().ok()?.frame_rate();
-                Some(rate.round() as u32)
-            }
-        },
-        automation.watch_stage_frame_rate(),
-        automation.watch_frame_rate_requests(),
-        automation.watch_presentation(),
-        {
-            let automation = automation.clone();
-            move |fps| automation.settle_frame_rate(fps)
-        },
-    );
-    let settings_ready = bridge.clone();
-    executor.spawn_local(async move {
-        settings_ready.ready().await;
-        settings.await
-    });
-    let spammer_reports = automation.clone();
-    let spammer_stops = automation.clone();
-    executor.spawn_local(spammer::run(
-        bridge.clone(),
-        automation.watch_spammer(),
-        move |status| spammer_reports.report_spammer(status),
-        move || {
-            spammer_stops.update_spammer(|settings| settings.enabled = false);
-        },
-    ));
-    let capture_bridge = bridge.clone();
-    let capture = packet_capture::capture(
-        bridge.clone(),
-        move || capture_bridge.subscribe(packet_capture::wants),
-        automation.watch_capture(),
-        captured,
-    );
-    let capture_ready = bridge.clone();
-    executor.spawn_local(async move {
-        capture_ready.ready().await;
-        capture.await
-    });
-    let loading = bridge.subscribe(|event| matches!(event, Event::Progress { .. } | Event::Loaded));
-    let loading_bridge = bridge.clone();
-    let loading_outputs = outputs.clone();
-    executor.spawn_local(async move {
-        loop {
-            match loading.next().await {
-                Ok(Event::Progress { percent }) => {
-                    let _ = loading_outputs.try_send(Output::Loading(percent.clamp(0, 100) as u8));
-                }
-                Ok(_) => break,
-                Err(_) if loading_bridge.loaded() => break,
-                Err(_) => {}
-            }
-        }
-        let _ = loading_outputs.try_send(Output::Loaded);
-    });
-    world
-}
-
 fn renderer(
     output: &Rc<surface::Output>,
     viewport: Viewport,
@@ -935,80 +636,6 @@ fn renderer(
         Ok(Box::new(Headless::new(viewport.dimensions())))
     } else {
         output.renderer(viewport)
-    }
-}
-
-async fn run_command(
-    bridge: Bridge,
-    automation: Automation,
-    cooldown: CombatCooldown,
-    command: Command,
-) {
-    bridge.ready().await;
-    let done = match command {
-        Command::FetchBoosts(found) => {
-            let _ = found.try_send(boosts::fetch(&bridge).await);
-            Ok(())
-        }
-        Command::QuestPickups { after, waiting } => {
-            let before = automation.quests();
-            let found = drops::newly_taken(&bridge, &automation.drops(), &before, &after).await;
-            let _ = waiting.try_send(found);
-            Ok(())
-        }
-        Command::TakeBoosts { picked, missed } => {
-            let taken = boosts::take(&bridge, |wants| bridge.subscribe(wants), picked).await;
-            let _ = missed.try_send(taken.map(|taken| {
-                automation.update_boosts(|state| register_items(&mut state.items, taken.usable));
-                taken.missed
-            }));
-            Ok(())
-        }
-        Command::JumpChoices {
-            here,
-            include_cells,
-            reply,
-        } => {
-            tokio::select! {
-                biased;
-                () = reply.closed() => Ok(()),
-                choices = world::jump_choices(&bridge, &here, include_cells) => choices.map(|choices| {
-                    let _ = reply.try_send(choices);
-                }),
-            }
-        }
-        Command::Jump { cell, pad } => player::jump(&bridge, &cell, Some(&pad), true)
-            .await
-            .map(drop),
-        Command::OpenBank => bank::open(&bridge).await.map(drop),
-        Command::SendPacket {
-            target,
-            packet,
-            sent,
-        } => {
-            let _ = sent.try_send(packets::send(&bridge, target, &packet));
-            Ok(())
-        }
-        Command::ReloadMap => world::reload(&bridge).await.map(drop),
-        Command::SetSpawnPoint => world::set_spawn_point(&bridge, None, None).await.map(drop),
-        Command::Grabber(job) => {
-            grabber::run(&bridge, |wants| bridge.subscribe(wants), &cooldown, job).await;
-            Ok(())
-        }
-        Command::Retreat(moved) => {
-            let subscribe = |wants| bridge.subscribe(wants);
-            tokio::select! {
-                biased;
-                () = moved.closed() => {}
-                result = retreat::retreat(&bridge, &subscribe, automation.scripts().rooms) => {
-                    let _ = moved.try_send(result);
-                }
-            }
-            Ok(())
-        }
-    };
-    if let Err(error) = done {
-        tracing::warn!(%error, "a game bar command failed");
     }
 }
 
@@ -1035,7 +662,7 @@ mod tests {
     async fn zone_packets_follow_the_setting_at_dispatch_even_between_task_polls() {
         use ruffle_core::external::ExternalInterface;
 
-        use crate::{bridge::Value, domain::testing::FakeLoader};
+        use crate::{automation::auto_zone, bridge::Value, domain::testing::FakeLoader};
 
         let automation = Automation::default();
         let bridge = Bridge::default();
@@ -1045,7 +672,10 @@ mod tests {
         }));
         let (task, before_dispatch) = auto_zone::run(
             loader.clone(),
-            subscribe(&bridge),
+            {
+                let bridge = bridge.clone();
+                move |wants| bridge.subscribe(wants)
+            },
             automation.watch_auto_zone(),
             auto_zone::random_point,
         );
@@ -1086,36 +716,6 @@ mod tests {
     }
 
     #[test]
-    fn pending_exit_waiters_wake_on_failure_and_shutdown() {
-        use std::task::{Context, Wake, Waker};
-
-        struct Waiting(mpsc::Sender<()>);
-
-        impl Wake for Waiting {
-            fn wake(self: Arc<Self>) {
-                self.0.send(()).unwrap();
-            }
-        }
-
-        for fail in [false, true] {
-            let exit = PlayerExit::default();
-            let (send, wake) = mpsc::channel();
-            let waker = Waker::from(Arc::new(Waiting(send)));
-            let mut cx = Context::from_waker(&waker);
-            let mut waiting = std::pin::pin!(exit.wait());
-            assert!(waiting.as_mut().poll(&mut cx).is_pending());
-            assert!(wake.try_recv().is_err());
-            if fail {
-                exit.fail("Renderer failed");
-            } else {
-                exit.shutdown();
-            }
-            assert_eq!(wake.try_recv(), Ok(()));
-            assert!(waiting.poll(&mut cx).is_ready());
-        }
-    }
-
-    #[test]
     fn player_failure_blocks_cleanup_calls_while_the_player_is_still_alive() {
         use crate::bridge::{Loader, Value};
 
@@ -1131,11 +731,11 @@ mod tests {
 
         let (_player, bridge) = crate::bridge::tests::fixture();
         let (session, rx) = Runtime::observed();
-        let executor = Executor::new(session.inbox.clone());
-        let calls = PlayerCalls {
+        let executor = session.inbox.executor();
+        let calls = SessionCalls {
             exit: &session.exit,
             bridge: &bridge,
-            scripts: Calls::new(executor.local.clone(), Automation::default()),
+            scripts: Calls::new(executor.local(), Automation::default()),
         };
         let start = || {
             let (send, reply) = mpsc::channel();
@@ -1162,15 +762,18 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn player_failure_discards_a_sign_in_wakeup_without_taking_the_next_login_slot() {
-        use crate::domain::{auth::LoginGate, testing::FakeLoader};
+        use crate::{
+            automation::auto_relogin,
+            domain::{auth::LoginGate, testing::FakeLoader},
+        };
 
         static GATE: LoginGate = LoginGate::new();
         let (session, rx) = Runtime::observed();
         let loader = Rc::new(FakeLoader::new(|_, _| Err(BridgeError::Stopped)));
         let settings = auto_relogin::Settings::default();
         let delay = Duration::from_secs(settings.delay_seconds.into());
-        let executor = Executor::new(session.inbox.clone());
-        let signing_in = executor.local.spawn({
+        let executor = session.inbox.executor();
+        let signing_in = executor.local().spawn({
             let loader = loader.clone();
             async move {
                 let _ = auto_relogin::recover(

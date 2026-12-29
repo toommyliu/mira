@@ -11,9 +11,10 @@ use crate::{
     automation::watchdog::{Fired, WatchdogAction},
     bridge::BridgeError,
     packages::{self, is_skua_script},
-    ruffle::{Command, Msg, Runtime},
+    ruffle::Runtime,
     script_inputs::{self, Declared},
     scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery, ToDialogs},
+    session::Command,
     tabs::{
         access::PendingRuns,
         inspector::{self, InputRead, StartBlocker, ready_to_run},
@@ -545,7 +546,6 @@ pub(crate) trait ScriptHost:
         }
         let entry = launch.entry.clone();
         script_catalog::refresh_name(&entry, cx);
-        let inbox = self.runtime().inbox();
         let path = entry.clone();
         let (finished, outcome) = async_channel::bounded(1);
         let (asks, asked) = async_channel::unbounded();
@@ -566,7 +566,7 @@ pub(crate) trait ScriptHost:
                         }
                         sink.push(level, message);
                     }),
-                    player: Box::new(move |message| inbox.post(Msg::Script(message))),
+                    player: self.runtime().script_sender(),
                     dialogs: Box::new(move |message| {
                         let _ = asks.try_send(message);
                     }),

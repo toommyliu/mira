@@ -388,9 +388,10 @@ mod tests {
         bridge::BridgeError,
         domain::player::Identity,
         packages,
-        ruffle::{Command, Msg},
+        ruffle::Msg,
         script_inputs::{self, Values},
         scripting::{self, SkuaDiscovery},
+        session::Command,
         tabs::{
             access::PendingRuns,
             jobs::{JobRequest, Queue, ScriptStatus},

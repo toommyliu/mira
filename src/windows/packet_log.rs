@@ -49,7 +49,7 @@ pub(crate) struct PacketLog {
 impl PacketLog {
     pub(crate) fn new(
         inbox: PacketInbox,
-        exit: crate::ruffle::PlayerExit,
+        exit: crate::session::PlayerExit,
         cx: &mut Context<Self>,
     ) -> Self {
         let receiver = inbox.clone();

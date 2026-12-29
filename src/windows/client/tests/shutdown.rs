@@ -161,7 +161,7 @@ pub(super) fn player_channels(
     tab: &Entity<PlayerView>,
     cx: &mut gpui::VisualTestContext,
 ) -> (
-    tokio::sync::oneshot::Sender<anyhow::Result<crate::ruffle::Shutdown>>,
+    tokio::sync::oneshot::Sender<anyhow::Result<crate::session::Shutdown>>,
     async_channel::Sender<crate::ruffle::Output>,
     tokio::sync::watch::Sender<Option<crate::ruffle::stats::Report>>,
 ) {
@@ -206,14 +206,14 @@ fn a_connection_change_reaches_the_tab_while_its_context_menu_is_open(
     .unwrap();
     cx.run_until_parked();
 
-    send.try_send(Output::Connection(online_as("main")))
+    send.try_send(crate::session::Output::Connection(online_as("main")).into())
         .unwrap();
     cx.run_until_parked();
     assert!(tab.read_with(cx, |tab, _| tab.online()));
     let menu = cx.update(|_, cx| cx.global::<OpenMenu>().0.clone());
     assert!(!menu.is_closed());
 
-    assert!(exit.send(Ok(crate::ruffle::Shutdown)).is_ok());
+    assert!(exit.send(Ok(crate::session::Shutdown)).is_ok());
     cx.run_until_parked();
     assert!(menu.is_closed());
     std::fs::remove_dir_all(folder).unwrap();
@@ -221,13 +221,13 @@ fn a_connection_change_reaches_the_tab_while_its_context_menu_is_open(
 
 #[gpui::test]
 fn review_player_failure(cx: &mut gpui::TestAppContext) {
-    use crate::ruffle::Output;
+    use crate::session::Output;
     use crate::tabs::presence::Login;
 
     let (client, cx, folder) = launching("player-failure", cx);
     let tab = opened_by_hand(&client, cx);
     let (exit, send, _) = player_channels(&tab, cx);
-    send.try_send(Output::Connection(online_as("main")))
+    send.try_send(Output::Connection(online_as("main")).into())
         .unwrap();
     cx.run_until_parked();
     let revision = tab.read_with(cx, |tab, cx| {
@@ -239,7 +239,8 @@ fn review_player_failure(cx: &mut gpui::TestAppContext) {
         );
         tab.control_revision()
     });
-    send.try_send(Output::Connection(online_as("alt"))).unwrap();
+    send.try_send(Output::Connection(online_as("alt")).into())
+        .unwrap();
     assert!(exit.send(Err(anyhow::anyhow!("Renderer failed"))).is_ok());
     cx.run_until_parked();
     tab.read_with(cx, |tab, cx| {
@@ -268,28 +269,32 @@ fn review_player_failure(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn player_failure_rejects_buffered_presence_and_stats_before_exit(cx: &mut gpui::TestAppContext) {
     use crate::domain::world::{Arrival, Location};
-    use crate::ruffle::{Output, stats::Report};
+    use crate::ruffle::stats::Report;
+    use crate::session::Output;
 
     let (client, cx, folder) = launching("player-failure-outputs", cx);
     let tab = opened_by_hand(&client, cx);
     let (exit, send, sample) = player_channels(&tab, cx);
-    send.try_send(Output::Connection(online_as("main")))
+    send.try_send(Output::Connection(online_as("main")).into())
         .unwrap();
     cx.run_until_parked();
     let ConnectionStatus::Online { player, .. } = online_as("alt") else {
         unreachable!()
     };
-    send.try_send(Output::Location(Some(Arrival {
-        location: Location {
-            map: "battleon".into(),
-            room: None,
-            house: None,
-            cell: "Enter".into(),
-            pad: "Spawn".into(),
-        },
-        identity: Some(player),
-        joined: true,
-    })))
+    send.try_send(
+        Output::Location(Some(Arrival {
+            location: Location {
+                map: "battleon".into(),
+                room: None,
+                house: None,
+                cell: "Enter".into(),
+                pad: "Spawn".into(),
+            },
+            identity: Some(player),
+            joined: true,
+        }))
+        .into(),
+    )
     .unwrap();
     sample.send(Some(Report::sample())).unwrap();
     tab.update(cx, |tab, cx| {
@@ -414,7 +419,7 @@ fn player_failure_distinguishes_panics_from_shutdown(cx: &mut gpui::TestAppConte
     let stopped = opened_by_hand(&client, cx);
     let (exit, _, _) = player_channels(&stopped, cx);
     let before = stopped.read_with(cx, |tab, cx| tab.summary(cx));
-    assert!(exit.send(Ok(crate::ruffle::Shutdown)).is_ok());
+    assert!(exit.send(Ok(crate::session::Shutdown)).is_ok());
 
     let crashed = opened_by_hand(&client, cx);
     let (exit, _, _) = player_channels(&crashed, cx);

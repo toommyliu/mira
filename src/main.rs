@@ -19,6 +19,7 @@ mod ruffle;
 mod schedules;
 mod script_inputs;
 mod scripting;
+mod session;
 mod settings;
 mod tabs;
 #[cfg(test)]

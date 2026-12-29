@@ -38,7 +38,7 @@ use crate::{
         profiles, same_name,
         world::{Arrival, Location, PADS},
     },
-    ruffle::Command,
+    session::Command,
     tabs::{script::ScriptHost, script_catalog},
 };
 

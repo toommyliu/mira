@@ -9,11 +9,12 @@ const HEADLESS = new Set([
   "army",
   "scripting",
   "net",
+  "session",
   "ruffle",
   "redact",
 ]);
 
-const RUFFLE_FREE = new Set(["net"]);
+const RUFFLE_FREE = new Set(["net", "session"]);
 
 const TIMER_OWNERS = new Set([
   "automation/anti_afk.rs::clear_afk",

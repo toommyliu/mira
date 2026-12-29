@@ -982,7 +982,8 @@ fn game_text_fields_receive_keys_bound_to_shortcuts(cx: &mut gpui::TestAppContex
 fn game_shortcuts_follow_the_requested_tab_before_its_first_frame(cx: &mut gpui::TestAppContext) {
     use crate::{
         domain::world::{Arrival, Location},
-        ruffle::{Command, Msg, Surface},
+        ruffle::{Msg, Surface},
+        session::Command,
         windows::OpenBank,
     };
     let (client, cx) = client_window(cx);

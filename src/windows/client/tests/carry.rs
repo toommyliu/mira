@@ -446,7 +446,7 @@ async fn a_player_streams_and_reports_from_its_new_window_after_the_old_one_clos
         })
         .unwrap();
     frames.try_send(Surface::new(viewport)).unwrap();
-    send.try_send(Output::Connection(online_as("main")))
+    send.try_send(crate::session::Output::Connection(online_as("main")).into())
         .unwrap();
     cx.run_until_parked();
     tab.read_with(cx, |tab, _| {

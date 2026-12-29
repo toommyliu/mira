@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::rc::Rc;
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
@@ -13,24 +14,27 @@ use ruffle_core::socket::{ConnectionState, SocketAction, SocketHandle};
 use url::{ParseError, Url};
 
 use crate::net::{HttpBody, HttpRequest, HttpResponse, Net, SocketEvent};
-use crate::ruffle::executor::Executor;
-use crate::ruffle::{Msg, Output};
+use crate::ruffle::{Inbox, Msg, Output};
+use crate::session::Executor;
 
 pub(crate) struct Navigator {
     net: Net,
-    executor: Executor,
+    executor: Rc<Executor<Msg>>,
+    inbox: Inbox,
     outputs: async_channel::Sender<Output>,
 }
 
 impl Navigator {
     pub(crate) fn new(
         net: Net,
-        executor: Executor,
+        executor: Rc<Executor<Msg>>,
+        inbox: Inbox,
         outputs: async_channel::Sender<Output>,
     ) -> Navigator {
         Navigator {
             net,
             executor,
+            inbox,
             outputs,
         }
     }
@@ -132,7 +136,7 @@ impl NavigatorBackend for Navigator {
         receiver: Receiver<Vec<u8>>,
         sender: Sender<SocketAction>,
     ) {
-        let inbox = self.executor.inbox.clone();
+        let inbox = self.inbox.clone();
         self.net
             .connect(host, port, timeout, receiver, move |event| {
                 let action = match event {
