@@ -236,12 +236,21 @@ pub struct Listing {
     pub is_class: bool,
 }
 
-pub fn buy_item(room: AreaId, listing: Listing, qty: u32) -> Result<String, EncodeError> {
-    if qty == 0 || !qty.is_multiple_of(listing.bundle) || listing.is_class && qty > 1 {
-        return Err(EncodeError::Quantity);
+impl Listing {
+    pub fn units(self, qty: u32) -> Result<u32, EncodeError> {
+        let bundle = self.bundle.max(1);
+        let units = if qty == 1 { bundle } else { qty };
+        if units == 0 || !units.is_multiple_of(bundle) || self.is_class && units > 1 {
+            return Err(EncodeError::Quantity);
+        }
+        Ok(units)
     }
+}
+
+pub fn buy_item(room: AreaId, listing: Listing, qty: u32) -> Result<String, EncodeError> {
+    let units = listing.units(qty)?;
     Ok(format!(
-        "%xt%zm%buyItem%{room}%{}%{}%{}%{qty}%\0",
+        "%xt%zm%buyItem%{room}%{}%{}%{}%{units}%\0",
         listing.item, listing.shop, listing.shop_item
     ))
 }

@@ -136,6 +136,13 @@ impl<'a> XtMessage<'a> {
     pub fn arg(&self, index: usize) -> Option<&'a str> {
         self.args().nth(index)
     }
+
+    pub fn cell_and_pad(&self) -> Option<(&'a str, &'a str)> {
+        let mut args = self.args();
+        let cell = args.next()?;
+        let pad = args.next()?;
+        (!cell.is_empty() && !pad.is_empty()).then_some((cell, pad))
+    }
 }
 
 pub fn parse(text: &str) -> Result<Message<'_>, DecodeError> {

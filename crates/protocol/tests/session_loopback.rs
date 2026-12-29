@@ -30,23 +30,38 @@ fn maps(http: &Http) -> MapCache {
 #[tokio::test]
 async fn login_classifies_rejections_and_temporary_errors() {
     let http = Http::new().await;
-    for (status, body) in [
-        (401, ""),
-        (403, ""),
+    for (status, body, rejected) in [
+        (401, "", true),
         (
             200,
             r#"{"login":{"bSuccess":0,"sMsg":"denied","sToken":"unused"}}"#,
+            true,
         ),
-        (200, r#"{"login":{"bSuccess":"1","sToken":""}}"#),
-        (503, ""),
+        (200, r#"{"login":{"bSuccess":false}}"#, true),
+        (403, "", false),
+        (503, "", false),
+        (200, r#"{"login":{"bSuccess":"1","sToken":""}}"#, false),
+        (200, r#"{"login":{"bSuccess":true}}"#, false),
+        (200, r#"{"login":{"sToken":"unused"}}"#, false),
+        (
+            200,
+            r#"{"login":{"bSuccess":"bad","sToken":"unused"}}"#,
+            false,
+        ),
+        (200, "invalid JSON", false),
     ] {
         let (result, ()) = tokio::join!(
             auth::login(&http.client, &http.base, "Aster", "a+b &c"),
             http.reply(LOGIN, status, body)
         );
         let err = result.unwrap_err();
-        assert_eq!(err.retryable(), status == 503);
-        assert_eq!(matches!(err, AuthError::Rejected(_)), status != 503);
+        assert_eq!(err.retryable(), !rejected, "{status} {body}");
+        match err {
+            AuthError::Rejected(_) => assert!(rejected),
+            AuthError::HttpStatus(code) => assert_eq!(code, status),
+            AuthError::Invalid(_) => assert_eq!(status, 200),
+            _ => panic!("unexpected login error: {err}"),
+        }
     }
 }
 

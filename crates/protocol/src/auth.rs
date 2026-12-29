@@ -100,7 +100,10 @@ pub enum AuthError {
 
 impl AuthError {
     pub fn retryable(&self) -> bool {
-        matches!(self, Self::Transport(_) | Self::HttpStatus(_))
+        matches!(
+            self,
+            Self::Transport(_) | Self::HttpStatus(_) | Self::Invalid(_)
+        )
     }
 }
 
@@ -161,20 +164,25 @@ pub async fn login(
         .post(url)
         .form(&[("user", username), ("pass", password), ("option", "1")]);
     let reply = match json(request).await {
-        Err(AuthError::HttpStatus(status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN))) => {
+        Err(AuthError::HttpStatus(status @ StatusCode::UNAUTHORIZED)) => {
             return Err(AuthError::Rejected(status.to_string()));
         }
         result => result?,
     };
     let grant = &reply["login"];
-    let token = grant["sToken"].as_str().unwrap_or_default();
-    if !matches!(flex::bool(&grant["bSuccess"]), Ok(true)) || token.trim().is_empty() {
+    let success =
+        flex::bool(&grant["bSuccess"]).map_err(|_| AuthError::Invalid("invalid login status"))?;
+    if !success {
         let message = grant["sMsg"]
             .as_str()
             .or_else(|| reply["sMsg"].as_str())
-            .unwrap_or("Login did not return a token");
+            .unwrap_or("Login refused");
         return Err(AuthError::Rejected(message.into()));
     }
+    let token = grant["sToken"]
+        .as_str()
+        .filter(|token| !token.trim().is_empty())
+        .ok_or(AuthError::Invalid("missing login token"))?;
     let member = match flex::int::<_, i64>(&grant["iUpgDays"]) {
         Ok(days) => days >= 0,
         Err(_) => flex::int::<_, i64>(&grant["iUpg"]).unwrap_or_default() > 0,

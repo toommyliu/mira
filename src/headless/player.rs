@@ -105,6 +105,16 @@ impl ProtocolBackend<'_> {
     fn me<T>(&self, f: impl FnOnce(&Player) -> T) -> Option<T> {
         self.read(|w| w.me().map(f))
     }
+
+    pub(super) fn move_to_cell(&self, cell: &str, pad: &str) -> Result<()> {
+        if cell.is_empty() {
+            return Ok(());
+        }
+        let room = self
+            .read(|w| w.room.id)
+            .ok_or(BridgeError::NotReady(self.callback))?;
+        self.packet(encode::move_to_cell(room, cell, pad).map_err(|e| self.error(e))?)
+    }
 }
 
 impl PlayerBackend for ProtocolBackend<'_> {
@@ -311,13 +321,7 @@ impl PlayerBackend for ProtocolBackend<'_> {
     }
 
     fn jump(&self, cell: String, pad: String) -> Result<()> {
-        if cell.is_empty() {
-            return Ok(());
-        }
-        let room = self
-            .read(|w| w.room.id)
-            .ok_or(BridgeError::NotReady(self.callback))?;
-        self.packet(encode::move_to_cell(room, &cell, &pad).map_err(|e| self.error(e))?)
+        self.move_to_cell(&cell, &pad)
     }
 
     fn join_map(&self, map: String, cell: String, pad: String) -> Result<()> {
@@ -328,14 +332,7 @@ impl PlayerBackend for ProtocolBackend<'_> {
         let room = room.ok_or(BridgeError::NotReady(self.callback))?;
         let packet =
             encode::transfer_to(room, &user, &map, &cell, &pad).map_err(|e| self.error(e))?;
-        if !self.action(GameAction::Tfer, || self.packet(packet))? {
-            return Ok(());
-        }
-        self.connection()?.client.return_info.replace(Some(object([
-            field("strMap", map),
-            field("strCell", cell),
-            field("strPad", pad),
-        ])));
+        self.action(GameAction::Tfer, || self.packet(packet))?;
         Ok(())
     }
 

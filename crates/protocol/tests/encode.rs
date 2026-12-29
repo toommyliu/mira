@@ -156,6 +156,10 @@ fn purchases_use_total_units_and_removal_omits_one() {
         is_class: false,
     };
     assert_eq!(
+        buy_item(ROOM, listing, 1).unwrap(),
+        "%xt%zm%buyItem%42%45739%7%23%3%\0"
+    );
+    assert_eq!(
         buy_item(ROOM, listing, 6).unwrap(),
         "%xt%zm%buyItem%42%45739%7%23%6%\0"
     );

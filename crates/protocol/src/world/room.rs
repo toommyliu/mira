@@ -92,6 +92,8 @@ pub struct Room {
 }
 
 impl Room {
+    pub const DEFAULT_SPAWN: (&str, &str) = ("Enter", "Spawn");
+
     pub fn locked(&self, cell: &str) -> bool {
         self.kill_locks
             .get(cell)
@@ -309,17 +311,18 @@ impl World {
                 }
                 out.push(WorldEvent::PlayerLeft(uid));
             }
-            "gtc" => self.jump_local(arg(0)?, arg(1)?),
+            "gtc" => {
+                let (cell, pad) = xt.cell_and_pad().ok_or("argument")?;
+                self.jump_local(cell, pad);
+            }
             "dungeonMTC" if arg(0)? == "true" => {
                 let (cell, pad) = arg(1)?.split_once(',').ok_or("dungeonMTC")?;
                 self.jump_local(cell, pad);
             }
-            "resTimed" => match (xt.arg(0), xt.arg(1)) {
-                (Some(cell), Some(pad)) if !cell.is_empty() && !pad.is_empty() => {
-                    self.jump_local(cell, pad)
-                }
-                _ => self.jump_local("Enter", "Spawn"),
-            },
+            "resTimed" => {
+                let (cell, pad) = xt.cell_and_pad().unwrap_or(Room::DEFAULT_SPAWN);
+                self.jump_local(cell, pad);
+            }
             "mtcid" => self.move_through_door(id(0)?, out),
             "mtls" => {
                 self.monster_update(MonMapId(id(0)?), &leaf(arg(1)?), out)?;
@@ -448,10 +451,10 @@ impl World {
                         me.gender = std::mem::take(&mut old.gender);
                     }
                     if me.cell.is_empty() {
-                        me.cell = "Enter".into();
+                        me.cell = Room::DEFAULT_SPAWN.0.into();
                     }
                     if me.pad.is_empty() {
-                        me.pad = "Spawn".into();
+                        me.pad = Room::DEFAULT_SPAWN.1.into();
                     }
                 }
                 self.room = room;

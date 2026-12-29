@@ -58,7 +58,7 @@ impl BankBackend for ProtocolBackend<'_> {
 
     fn load_items(&self) -> Result<()> {
         let (loaded, character) = self.read(|w| (w.inventory.bank_loaded, w.char_id));
-        if loaded {
+        if loaded || self.connection()?.client.loading_bank.get() {
             return Ok(());
         }
         if character.is_none() {

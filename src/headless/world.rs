@@ -286,11 +286,10 @@ impl WorldBackend for ProtocolBackend<'_> {
     }
 
     fn take_return_info(&self) -> Result<Value> {
-        Ok(optional(self.connection()?.client.return_info.take()))
+        Ok(Value::Null)
     }
 
-    fn restore_return_info(&self, saved: Value) -> Result<()> {
-        self.connection()?.client.return_info.replace(Some(saved));
+    fn restore_return_info(&self, _: Value) -> Result<()> {
         Ok(())
     }
 

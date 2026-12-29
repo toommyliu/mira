@@ -491,7 +491,7 @@ async fn dropped_connections_retry_transient_errors_and_stop_on_rejected_credent
     old.shutdown().await;
     let mut next = {
         let reconnect = async {
-            game.server.http.reply(LOGIN, 503, "").await;
+            game.server.http.reply(LOGIN, 403, "").await;
             loop {
                 match game.status().await {
                     ConnectionStatus::Reconnecting(Recovery::Backoff { attempt: 1, .. }) => break,

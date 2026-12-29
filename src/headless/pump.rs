@@ -10,7 +10,7 @@ use mira_protocol::{
 
 use super::{ProtocolBackend, Result, Session, auth::Login, client::ClientState};
 use crate::{
-    bridge::{Event, Format, GameAction, PacketsBackend, Response},
+    bridge::{Event, Format, PacketsBackend, Response},
     domain::{Readiness, world},
 };
 
@@ -44,7 +44,7 @@ impl Connection {
     }
 
     fn area_changed(&self) {
-        self.client.reset();
+        self.client.reset_area();
         self.map_loaded
             .set(self.handle.with_world(|w| w.room.filename.is_empty()));
         self.readiness.set(Readiness::InWorld);
@@ -162,6 +162,15 @@ impl Session {
                 format!(r#"{{"type":"json","dataObj":{}}}"#, data.get()),
             ),
             Ok(Message::Xt(xt)) => {
+                if matches!(xt.cmd, "gtc" | "resTimed") {
+                    let backend = ProtocolBackend {
+                        session: self,
+                        callback: "player.jump",
+                    };
+                    if let Err(error) = backend.server_move(link, &xt) {
+                        tracing::debug!(%error, "server move failed");
+                    }
+                }
                 let room = xt.room.to_string();
                 let fields: Vec<_> = [xt.cmd, &room].into_iter().chain(xt.args()).collect();
                 (
@@ -227,24 +236,7 @@ impl PacketsBackend for ProtocolBackend<'_> {
     }
 
     fn send_to_server(&self, packet: String) -> Result<()> {
-        let action = match parse(packet.trim_end_matches('\0')) {
-            Ok(Message::Xt(xt)) => match xt.cmd {
-                "cmd" => xt.arg(0).and_then(GameAction::named),
-                "ia" | "castr" => Some(GameAction::DoIA),
-                "restRequest" => Some(GameAction::Rest),
-                "enhanceItemShop" => Some(GameAction::BuyItem),
-                name => GameAction::named(name),
-            },
-            _ => None,
-        };
-        if let Some(action) = action {
-            if !self.action(action, || self.packet(packet))? {
-                return Err(self.error("action is cooling down"));
-            }
-            Ok(())
-        } else {
-            self.packet(packet)
-        }
+        self.packet(packet)
     }
 
     fn set_server_lines(&self, enabled: bool) -> Result<()> {

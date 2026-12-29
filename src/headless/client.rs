@@ -9,6 +9,8 @@ use mira_protocol::{
     MonMapId, World,
     encode::{Boost, Target},
     session::{ActionError, SessionHandle},
+    wire::XtMessage,
+    world::Room,
 };
 use tokio::time::sleep;
 
@@ -17,7 +19,7 @@ use super::{
     combat::{disabling_auras, enemy},
     world::here,
 };
-use crate::bridge::{GameAction, Value};
+use crate::bridge::GameAction;
 
 #[derive(Default)]
 pub(super) struct ClientState {
@@ -29,7 +31,6 @@ pub(super) struct ClientState {
     pub buying: Cell<bool>,
     pub walk_speed: Cell<u32>,
     pub spawn: RefCell<Option<(String, String)>>,
-    pub return_info: RefCell<Option<Value>>,
     locks: [Cell<i64>; GameAction::COUNT],
     attack: Timer,
     respawn: Timer,
@@ -84,10 +85,14 @@ enum Combat {
 }
 
 impl ClientState {
-    pub fn reset(&self) {
+    pub fn reset_area(&self) {
         self.spawn.take();
         self.disengage();
         self.respawn.cancel();
+    }
+
+    pub fn reset(&self) {
+        self.reset_area();
         for timer in &self.boosts {
             timer.cancel();
         }
@@ -139,6 +144,23 @@ impl ClientState {
 }
 
 impl ProtocolBackend<'_> {
+    pub(super) fn server_move(&self, link: &Connection, xt: &XtMessage<'_>) -> Result<()> {
+        if let Some((cell, pad)) = xt.cell_and_pad() {
+            return self.move_to_cell(cell, pad);
+        }
+        if xt.cmd != "resTimed" {
+            return Ok(());
+        }
+        let Some((cell, pad)) = link.client.spawn.borrow().clone() else {
+            let (cell, pad) = Room::DEFAULT_SPAWN;
+            return self.move_to_cell(cell, pad);
+        };
+        link.handle
+            .jump_local(&cell, &pad)
+            .map_err(|e| self.error(e))?;
+        self.move_to_cell(&cell, &pad)
+    }
+
     pub(super) fn action(
         &self,
         action: GameAction,
@@ -204,7 +226,7 @@ impl Session {
     pub(super) fn observe(self: &Rc<Self>, link: &Rc<Connection>, command: &str) {
         match command {
             "ct" | "cb" | "uotls" | "initUserData" | "initUserDatas" => self.player_changed(link),
-            "gtc" | "dungeonMTC" | "resTimed" | "mtcid" => link.client.disengage(),
+            "dungeonMTC" | "mtcid" => link.client.disengage(),
             "mtls" | "spcs" | "exitArea" | "sAct" | "stu" | "aura+" | "aura++" | "aura-"
             | "aura--" | "clearAuras" => {
                 self.auto_attack(link);

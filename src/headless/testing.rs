@@ -363,6 +363,53 @@ async fn departure_is_synchronous_and_each_move_is_published_once() {
 }
 
 #[tokio::test]
+async fn server_moves_depart_once_before_the_response_and_use_the_area_spawn() {
+    use crate::bridge::WorldBackend;
+
+    let game = Game::new().await;
+    let mut peer = game.ready("[]").await;
+    let backend = game.backend();
+    backend
+        .set_spawn_point(Some("r2".into()), Some("Left".into()))
+        .unwrap();
+    let events = game.bridge.subscribe_unbounded(|_| true);
+    let mut expect_move = async |packet: &str, cell: &str, pad: &str| {
+        peer.send(packet).await;
+        let sent = format!("%xt%zm%moveToCell%42%{cell}%{pad}%");
+        assert_eq!(
+            game.serve(events.next()).await,
+            Event::SmartFoxDebug {
+                line: format!("[Sending - STR]: {sent}")
+            }
+        );
+        assert!(matches!(
+            game.serve(events.next()).await,
+            Event::ExtensionResponse { .. }
+        ));
+        assert!(
+            backend
+                .is_cell_ready(cell.into(), Some(pad.into()))
+                .unwrap()
+        );
+        peer.expect(&sent).await;
+    };
+    expect_move("%xt%gtc%-1%Hall%Right%", "Hall", "Right").await;
+    expect_move("%xt%resTimed%-1%Exit%North%", "Exit", "North").await;
+    expect_move("%xt%resTimed%-1%", "r2", "Left").await;
+    game.inject(ARENA).await;
+    assert!(matches!(
+        events.next().await,
+        Event::ExtensionResponse { .. }
+    ));
+    expect_move("%xt%resTimed%-1%", "Enter", "Spawn").await;
+    game.inject(r#""cmd":"levelUp","intLevel":32"#).await;
+    assert!(matches!(
+        events.next().await,
+        Event::ExtensionResponse { .. }
+    ));
+}
+
+#[tokio::test]
 async fn casts_are_reserved_before_write_and_then_use_the_hasted_cooldown() {
     use crate::{
         bridge::{CombatBackend, PlayerBackend, PlayersBackend, WorldBackend},
@@ -601,20 +648,40 @@ async fn shop_limits_follow_funds_materials_membership_and_stack_space() {
     assert!(bridge::shops::buy(b, object([field("shopItemId", 1)]), Some(2)).unwrap());
     let backend = game.backend();
     let again = || crate::bridge::ShopsBackend::buy(&backend, object([field("shopItemId", 1)]), 2);
-    assert_eq!(again(), Err(backend.error(ActionError::Pending)));
+    assert_eq!(again(), Ok(false));
     peer.expect("%xt%zm%buyItem%42%3%45%1%2%").await;
     game.inject(r#""cmd":"levelUp","intLevel":32"#).await;
-    assert_eq!(again(), Err(backend.error(ActionError::Pending)));
-    game.clock.advance(10_000);
-    game.until(|| match again() {
-        Ok(sent) => sent,
-        Err(error) => {
-            assert_eq!(error, backend.error(ActionError::Pending));
-            false
-        }
-    })
-    .await;
+    game.clock.advance(9_999);
+    assert_eq!(again(), Ok(false));
+    game.clock.advance(1);
+    game.until(|| again().unwrap()).await;
     peer.expect("%xt%zm%buyItem%42%3%45%1%2%").await;
+}
+
+#[tokio::test]
+async fn default_purchase_buys_one_bundle_and_checks_limits_in_units() {
+    use crate::bridge::shops;
+
+    let game = Game::new().await;
+    let mut peer = game.ready("[]").await;
+    game.inject(
+        r#""cmd":"loadShop","shopinfo":{"ShopID":45,"bLimited":1,"items":[
+        {"ShopItemID":1,"ItemID":7,"iQty":5,"iStk":12,"iQtyRemain":9},
+        {"ShopItemID":2,"ItemID":8,"iQty":5,"iStk":12,"iQtyRemain":4},
+        {"ShopItemID":3,"ItemID":9,"iQty":5,"iStk":4}
+    ]}"#,
+    )
+    .await;
+    let b = &game.bridge;
+    let item = |id: i32| object([field("shopItemId", id)]);
+    assert_eq!(shops::get_max_buy_quantity(b, item(1)), Ok(12));
+    assert_eq!(shops::can_buy_item(b, item(1), None), Ok(true));
+    assert_eq!(shops::can_buy_item(b, item(1), Some(6)), Ok(false));
+    assert_eq!(shops::can_buy_item(b, item(1), Some(10)), Ok(false));
+    assert_eq!(shops::can_buy_item(b, item(2), None), Ok(false));
+    assert_eq!(shops::can_buy_item(b, item(3), None), Ok(false));
+    assert_eq!(shops::buy(b, item(1), None), Ok(true));
+    peer.expect("%xt%zm%buyItem%42%7%45%1%5%").await;
 }
 
 #[tokio::test]
@@ -718,10 +785,7 @@ async fn opening_a_bank_fetches_the_inventory_once_and_reuses_it() {
     let backend = game.backend();
     assert!(!backend.is_loaded().unwrap());
     assert!(backend.open().unwrap());
-    assert_eq!(
-        backend.load_items(),
-        Err(backend.error(ActionError::Pending))
-    );
+    assert_eq!(backend.load_items(), Ok(()));
     game.serve(
         game.server
             .http
@@ -731,6 +795,7 @@ async fn opening_a_bank_fetches_the_inventory_once_and_reuses_it() {
     game.until(|| backend.is_open().unwrap()).await;
     assert!(backend.open().unwrap());
     assert_eq!(to_json(backend.get_items().unwrap())[0]["name"], "Ring");
+    game.server.http.no_more_requests();
 }
 
 #[tokio::test]
@@ -926,7 +991,7 @@ async fn aggressive_respawns_require_a_living_player_in_the_cell() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn boost_expiry_tracks_extensions_and_cancels_cleared_and_old_area_deadlines() {
+async fn boost_expiry_survives_area_changes_until_cleared_or_disconnected() {
     let game = Game::new().await;
     let (mut peer, _manual_time) = game.arena().await;
     game.inject(r#""cmd":"xpboost","op":"+","iSecsLeft":5"#)
@@ -945,7 +1010,10 @@ async fn boost_expiry_tracks_extensions_and_cancels_cleared_and_old_area_deadlin
     game.inject(r#""cmd":"repboost","op":"+","iSecsLeft":4"#)
         .await;
     game.inject(ARENA).await;
-    game.quiet(10_000).await;
+    game.quiet(2999).await;
+    game.advance(1).await;
+    game.serve(peer.expect("%xt%zm%serverUseItem%-1%-%repboost%"))
+        .await;
     game.inject(r#""cmd":"cpboost","op":"+","iSecsLeft":4"#)
         .await;
     game.backend().logout().unwrap();
@@ -977,18 +1045,22 @@ async fn action_locks_are_independent_and_rejections_do_not_extend_them() {
     peer.expect("%xt%zm%cmd%42%tfer%aster%town%Enter%Spawn%")
         .await;
     for packet in [
+        "%xt%zm%loadShop%42%7%",
         "%xt%zm%ia%1%1%door%Hall%",
         "%xt%zm%dungeonQueue%42%1%",
         "%xt%zm%dungeonRejoin%42%",
     ] {
-        backend.send_to_server(packet.into()).unwrap();
-        assert!(backend.send_to_server(packet.into()).is_err());
-        peer.expect(packet).await;
+        for _ in 0..2 {
+            backend.send_to_server(packet.into()).unwrap();
+            peer.expect(packet).await;
+        }
     }
+    assert!(ready(GameAction::DoIA));
+    assert!(ready(GameAction::DungeonQueue) && ready(GameAction::DungeonRejoin));
     game.quiet(999).await;
-    assert!(!ready(GameAction::GetMapItem) && !ready(GameAction::DoIA));
+    assert!(!ready(GameAction::GetMapItem));
     game.quiet(1).await;
-    assert!(ready(GameAction::GetMapItem) && ready(GameAction::DoIA));
+    assert!(ready(GameAction::GetMapItem));
     game.quiet(899).await;
     assert!(!backend.rest().unwrap());
     game.quiet(1).await;
@@ -999,9 +1071,6 @@ async fn action_locks_are_independent_and_rejections_do_not_extend_them() {
     assert!(ready(GameAction::LoadShop) && ready(GameAction::Tfer));
     backend.load(7).unwrap();
     peer.expect("%xt%zm%loadShop%42%7%").await;
-    assert!(!ready(GameAction::DungeonQueue) && !ready(GameAction::DungeonRejoin));
-    game.quiet(2000).await;
-    assert!(ready(GameAction::DungeonQueue) && ready(GameAction::DungeonRejoin));
 }
 
 #[tokio::test(start_paused = true)]

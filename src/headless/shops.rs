@@ -5,7 +5,7 @@ use super::{
 };
 use crate::bridge::{BridgeError, GameAction, ShopsBackend, Value};
 use mira_protocol::{
-    ItemId, ShopId, World,
+    ItemId, ShopId, ShopItemId, World,
     world::{Item, Listing, Shop},
 };
 
@@ -130,17 +130,16 @@ fn eligible(w: &World, shop: &Shop, l: &Listing) -> bool {
         && budget(w, i) >= i.cost
 }
 
-fn purchase<'a>(w: &'a World, selector: &Value, qty: i32) -> Option<&'a Listing> {
+fn purchase(w: &World, selector: &Value, qty: i32) -> Option<(ShopItemId, u32)> {
     let shop = w.shop.as_ref()?;
     let l = listing(shop, selector)?;
     let qty = u32::try_from(qty).ok()?;
-    (qty > 0
-        && qty.is_multiple_of(l.item.qty.max(1))
-        && maximum(w, l) >= qty
+    let units = l.purchase(shop.id).units(qty).ok()?;
+    (maximum(w, l) >= units
         && eligible(w, shop, l)
-        && (!shop.limited || l.remaining < 0 || l.remaining as u32 >= qty)
-        && w.inventory.has_space_for_purchase(l, qty))
-    .then_some(l)
+        && (!shop.limited || l.remaining < 0 || l.remaining as u32 >= units)
+        && w.inventory.has_space_for_purchase(l, units))
+    .then_some((l.id, units))
 }
 
 fn enhance(w: &World, selector: &Value) -> Option<(ItemId, ShopId)> {
@@ -237,22 +236,18 @@ impl ShopsBackend for ProtocolBackend<'_> {
 
     fn buy(&self, selector: Value, qty: i32) -> Result<bool> {
         let now = self.session.now();
-        let (listing, pending) = self.read(|w| {
-            (
-                purchase(w, &selector, qty).map(|l| l.id),
-                w.purchase_pending(now),
-            )
-        });
-        let Some(id) = listing else {
+        let (listing, pending) =
+            self.read(|w| (purchase(w, &selector, qty), w.purchase_pending(now)));
+        let Some((id, units)) = listing else {
             return Ok(false);
         };
         if pending || self.connection()?.client.buying.get() {
-            return Err(self.error(mira_protocol::session::ActionError::Pending));
+            return Ok(false);
         }
         self.action(GameAction::BuyItem, || {
             self.send_once(
                 |client| &client.buying,
-                async move |h| h.buy_item(id, qty as u32).await,
+                async move |h| h.buy_item(id, units).await,
             )
         })
     }

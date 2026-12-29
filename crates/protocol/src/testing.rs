@@ -109,11 +109,9 @@ impl Http {
         respond(self.request(route).await, status, data.as_ref()).await;
     }
 
-    pub fn no_more_requests(self) {
+    pub fn no_more_requests(&self) {
         assert_eq!(
-            self.listener
-                .into_std()
-                .unwrap()
+            socket2::SockRef::from(&self.listener)
                 .accept()
                 .unwrap_err()
                 .kind(),
