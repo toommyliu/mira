@@ -7,7 +7,7 @@ use crate::{ItemId, encode::Boost, flex};
 
 #[derive(Default)]
 pub struct Boosts {
-    ends: [Option<i64>; 4],
+    ends: [Option<i64>; Boost::COUNT],
 }
 
 impl Boosts {
@@ -29,12 +29,7 @@ impl Boosts {
     }
 
     pub(super) fn load(&mut self, data: &Value, now_ms: i64, out: &mut Events) -> Checked {
-        for (key, kind) in [
-            ("iBoostXP", Boost::Experience),
-            ("iBoostG", Boost::Gold),
-            ("iBoostRep", Boost::Reputation),
-            ("iBoostCP", Boost::ClassPoints),
-        ] {
+        for &(kind, key) in Boost::LOAD_KEYS {
             if let Some(seconds) = data.num(key)? {
                 self.set(kind, seconds, now_ms, out);
             }
@@ -44,18 +39,11 @@ impl Boosts {
 
     pub(super) fn update(
         &mut self,
-        cmd: &str,
+        boost: Boost,
         data: &Value,
         now_ms: i64,
         out: &mut Events,
     ) -> Checked {
-        let boost = match cmd {
-            "xpboost" => Boost::Experience,
-            "gboost" => Boost::Gold,
-            "repboost" => Boost::Reputation,
-            "cpboost" => Boost::ClassPoints,
-            _ => unreachable!(),
-        };
         let seconds = match data.text("op") {
             "+" => data.required("iSecsLeft")?,
             "-" => 0,

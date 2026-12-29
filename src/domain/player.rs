@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use mira_protocol::encode::Boost as ProtocolBoost;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use tokio::time::{Instant, sleep, timeout_at};
 
@@ -38,6 +39,25 @@ pub(crate) enum Boost {
     Xp,
     Rep,
     ClassPoints,
+}
+
+impl Boost {
+    // Player.hasActiveBoost checks substrings in this order.
+    pub(crate) const KINDS: [(Self, ProtocolBoost); ProtocolBoost::COUNT] = [
+        (Self::Gold, ProtocolBoost::Gold),
+        (Self::Xp, ProtocolBoost::Experience),
+        (Self::Rep, ProtocolBoost::Reputation),
+        (Self::ClassPoints, ProtocolBoost::ClassPoints),
+    ];
+
+    pub(crate) fn bridge_name(self) -> &'static str {
+        match self {
+            Self::Gold => "gold",
+            Self::Xp => "xp",
+            Self::Rep => "rep",
+            Self::ClassPoints => "class",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -122,13 +142,7 @@ pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, Bridg
 }
 
 pub(crate) fn has_boost(loader: &impl Loader, boost: Boost) -> Result<bool, BridgeError> {
-    let kind = match boost {
-        Boost::Gold => "gold",
-        Boost::Xp => "xp",
-        Boost::Rep => "rep",
-        Boost::ClassPoints => "class",
-    };
-    bridge::player::has_active_boost(loader, kind)
+    bridge::player::has_active_boost(loader, boost.bridge_name())
 }
 
 fn faction_from(value: Value) -> Option<Faction> {

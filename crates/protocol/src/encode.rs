@@ -157,12 +157,38 @@ pub fn house(name: &str) -> Result<String, EncodeError> {
     Ok(format!("%xt%zm%house%1%{}%\0", arg(name)?))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Boost {
-    Experience,
-    Gold,
-    Reputation,
-    ClassPoints,
+macro_rules! boosts {
+    ($($kind:ident => $cmd:literal, $key:literal),* $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Boost {
+            $($kind),*
+        }
+
+        impl Boost {
+            pub(crate) const LOAD_KEYS: &[(Self, &str)] = &[$((Self::$kind, $key)),*];
+            pub const COUNT: usize = Self::LOAD_KEYS.len();
+
+            pub fn command(self) -> &'static str {
+                match self {
+                    $(Self::$kind => $cmd),*
+                }
+            }
+
+            pub(crate) fn from_command(cmd: &str) -> Option<Self> {
+                match cmd {
+                    $($cmd => Some(Self::$kind),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+boosts! {
+    Experience => "xpboost", "iBoostXP",
+    Gold => "gboost", "iBoostG",
+    Reputation => "repboost", "iBoostRep",
+    ClassPoints => "cpboost", "iBoostCP",
 }
 
 pub fn use_item(room: AreaId, item: ItemId) -> String {
@@ -170,13 +196,7 @@ pub fn use_item(room: AreaId, item: ItemId) -> String {
 }
 
 pub fn end_boost(room: AreaId, boost: Boost) -> String {
-    let name = match boost {
-        Boost::Experience => "xpboost",
-        Boost::Gold => "gboost",
-        Boost::Reputation => "repboost",
-        Boost::ClassPoints => "cpboost",
-    };
-    format!("%xt%zm%serverUseItem%{room}%-%{name}%\0")
+    format!("%xt%zm%serverUseItem%{room}%-%{}%\0", boost.command())
 }
 
 pub fn move_to_cell(room: AreaId, cell: &str, pad: &str) -> Result<String, EncodeError> {

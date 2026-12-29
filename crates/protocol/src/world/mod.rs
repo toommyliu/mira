@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde_json::Value;
 
 use crate::wire::XtMessage;
-use crate::{EntityId, ItemId, Message, MonMapId, QuestId, ShopId, flex};
+use crate::{EntityId, ItemId, Message, MonMapId, QuestId, ShopId, encode::Boost, flex};
 
 pub use combat::{ActionResult, Animation, Aura, Auras, CombatText, Target, Vitals};
 pub(crate) use inventory::BankSnapshot;
@@ -43,7 +43,7 @@ pub enum WorldEvent {
     PlayerLeft(EntityId),
     MonsterKilled(MonMapId),
     MonsterRespawned(MonMapId),
-    BoostChanged(crate::encode::Boost),
+    BoostChanged(Boost),
     Action(ActionResult),
     SkillResult {
         caster: Target,
@@ -259,9 +259,6 @@ impl World {
             "moveToArea" | "ga" | "gr" | "uotls" | "mtls" | "initUserData" | "initUserDatas"
             | "updateClass" => self.room_update(cmd, &data()?, now_ms, out),
             "sAct" | "stu" | "seia" => self.skills.update(cmd, &data()?, now_ms, out),
-            "xpboost" | "gboost" | "repboost" | "cpboost" => {
-                self.boosts.update(cmd, &data()?, now_ms, out)
-            }
             "loadShop" | "loadHairShop" | "buyItem" | "enhanceItemShop" | "enhanceItemLocal" => {
                 self.shop_update(cmd, &data()?, now_ms, out)
             }
@@ -282,6 +279,9 @@ impl World {
             | "dropItem" | "addItems" | "getDrop" | "sellItem" | "removeItem" | "turnIn"
             | "equipItem" | "unequipItem" | "wearItem" | "unwearItem" | "wearLoadout" => {
                 self.inventory_update(cmd, &data()?, out)
+            }
+            _ if let Some(boost) = Boost::from_command(cmd) => {
+                self.boosts.update(boost, &data()?, now_ms, out)
             }
             _ => Ok(()),
         }

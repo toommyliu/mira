@@ -1145,16 +1145,21 @@ async fn aggressive_respawns_require_a_living_player_in_the_cell() {
 
 #[tokio::test(start_paused = true)]
 async fn boost_expiry_survives_area_changes_until_cleared_or_disconnected() {
+    use crate::domain::player::{Boost, has_boost};
+
     let game = Game::new().await;
     let (mut peer, _manual_time) = game.arena().await;
-    game.inject(r#""cmd":"xpboost","op":"+","iSecsLeft":5"#)
-        .await;
-    game.inject(r#""cmd":"gboost","op":"+","iSecsLeft":6"#)
-        .await;
+    game.inject(
+        r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","iBoostXP":5,"iBoostG":6}"#,
+    )
+    .await;
+    assert!(has_boost(&game.bridge, Boost::Gold).unwrap());
     game.quiet(2000).await;
     game.inject(r#""cmd":"xpboost","op":"+","iSecsLeft":8"#)
         .await;
     game.inject(r#""cmd":"gboost","op":"-""#).await;
+    assert!(!has_boost(&game.bridge, Boost::Gold).unwrap());
+    assert!(has_boost(&game.bridge, Boost::Xp).unwrap());
     game.quiet(6999).await;
     game.advance(1).await;
     game.serve(peer.expect("%xt%zm%serverUseItem%-1%-%xpboost%"))
@@ -1169,6 +1174,7 @@ async fn boost_expiry_survives_area_changes_until_cleared_or_disconnected() {
         .await;
     game.inject(r#""cmd":"cpboost","op":"+","iSecsLeft":4"#)
         .await;
+    assert!(has_boost(&game.bridge, Boost::ClassPoints).unwrap());
     game.backend().logout().unwrap();
     peer.expect("%xt%zm%cmd%1%logout%").await;
     peer.eof().await;
