@@ -259,13 +259,12 @@ fn boost_kind(category: &str, link: &str) -> Option<Boost> {
     if !category.eq_ignore_ascii_case("ServerUse") {
         return None;
     }
-    match link.to_lowercase().split("::").next()?.trim() {
-        "xpboost" => Some(Boost::Xp),
-        "gboost" => Some(Boost::Gold),
-        "repboost" => Some(Boost::Rep),
-        "cpboost" => Some(Boost::ClassPoints),
-        _ => None,
-    }
+    let command = link.split("::").next()?.trim();
+    Boost::KINDS.into_iter().find_map(|(kind, boost)| {
+        command
+            .eq_ignore_ascii_case(boost.command())
+            .then_some(kind)
+    })
 }
 
 pub(crate) struct BoostItem {

@@ -34,7 +34,7 @@ pub(super) struct ClientState {
     locks: [Cell<i64>; GameAction::COUNT],
     attack: Timer,
     respawn: Timer,
-    boosts: [Timer; 4],
+    boosts: [Timer; Boost::COUNT],
 }
 
 #[derive(Default)]
