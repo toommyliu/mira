@@ -1073,6 +1073,42 @@ async fn quests_drops_and_local_injection_share_the_reducer_without_echoing() {
 }
 
 #[tokio::test]
+async fn raw_xt_prioritizes_only_long_packets_but_counts_both_forms_of_gar() {
+    let (mut game, mut peer) = Game::ready("[]").await;
+    game.update(
+        &mut peer,
+        r#""cmd":"sAct","actions":{"active":[{"ref":"aa","cd":0}]}"#,
+    )
+    .await;
+    let h = &game.handle;
+    let aggro = "%xt%zm%aggroMon%42%4%";
+    let short_aggro = "%xt%aggroMon%42%4%";
+    let short_item = "%xt%gar%1%0%i1>p:101%9%wvz%";
+    let item = "%xt%zm%gar%1%1%i1>p:101%9%wvz%";
+    tokio::try_join!(
+        biased;
+        h.send_raw(aggro),
+        h.send_raw(short_aggro),
+        h.send_raw(short_item),
+        h.send_raw(item),
+    )
+    .unwrap();
+    h.send_raw(short_aggro).await.unwrap();
+    assert_eq!(h.send_raw(aggro).await, Err(ActionError::Superseded));
+    h.cast_skill(Action::Skill("aa"), &[]).await.unwrap();
+    for packet in [
+        item,
+        short_aggro,
+        short_item,
+        aggro,
+        short_aggro,
+        "%xt%zm%gar%1%2%aa>%wvz%",
+    ] {
+        peer.expect(packet).await;
+    }
+}
+
+#[tokio::test]
 async fn slow_down_spaces_writes_and_prioritizes_items_and_the_latest_walk() {
     let (mut game, mut peer) = Game::ready("[]").await;
     let h = game.handle.clone();
