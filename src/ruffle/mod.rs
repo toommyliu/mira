@@ -23,13 +23,8 @@ use ruffle_core::{
 use ruffle_render::backend::RenderBackend;
 
 use crate::{
-    bridge::Bridge,
-    domain::{
-        CombatCooldown,
-        auth::{Credentials, LOGIN_GATE, Logins, Request as AuthRequest},
-        counter_attack::{self, CounterAttacks},
-    },
-    scripting::{self, Calls, GameSession, ToPlayer},
+    domain::auth::{Credentials, LOGIN_GATE, Logins, Request as AuthRequest},
+    scripting::{self, Calls, ToPlayer},
     session::{self, Command, Executor, PlayerExit, SessionCalls, Shutdown, run_command},
 };
 use backends::{Headless, Navigator, Storage, Ui};
@@ -230,7 +225,10 @@ impl Runtime {
 }
 
 #[cfg(test)]
-use crate::{automation::settings::Automation, bridge::BridgeError};
+use crate::{
+    automation::settings::Automation,
+    bridge::{Bridge, BridgeError},
+};
 
 #[cfg(test)]
 impl Runtime {
@@ -297,14 +295,6 @@ fn run(
         extras,
         session,
     } = launch;
-    let session::Launch {
-        captured,
-        automation,
-        profiles,
-        armies,
-        roster,
-        span: _,
-    } = session;
     let writes = storage.writes.clone();
     let Some(folder) = futures::executor::block_on(storage.open(active))? else {
         return Ok(Shutdown);
@@ -332,7 +322,7 @@ fn run(
         None,
         None,
     )?;
-    pacing.minimal = automation.minimal_rendering();
+    pacing.minimal = session.automation.minimal_rendering();
     let output = Rc::new(surface::Output::default());
     let builder = PlayerBuilder::new()
         .with_boxed_renderer(renderer(&output, viewport, pacing.minimal)?)
@@ -354,20 +344,8 @@ fn run(
         .with_letterbox(Letterbox::On)
         .with_fullscreen(full_screen)
         .with_movie(movie);
-    let bridge = Bridge::default();
-    let counter_attacks = CounterAttacks::new(automation.game_settings().anti_counter, {
-        let bridge = bridge.clone();
-        move || bridge.subscribe_unbounded(counter_attack::wants)
-    });
-    let session = Rc::new(GameSession {
-        bridge: bridge.clone(),
-        logins: Rc::new(Logins::gated(&LOGIN_GATE)),
-        armies,
-        roster,
-        counter_attacks,
-        cooldown: CombatCooldown::default(),
-        profiles,
-    });
+    let (session, automation, captured) = session.into_session(Logins::gated(&LOGIN_GATE));
+    let bridge = session.bridge.clone();
     let listeners = extras::Listeners::new(bridge.clone());
     executor.spawn_local(
         listeners
