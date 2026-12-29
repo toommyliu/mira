@@ -275,7 +275,7 @@ fn row_menu(
                     }),
                 )
             });
-            tools.push(MenuItem::submenu("Client mode", choices.into()));
+            tools.push(MenuItem::submenu("Tab mode", choices.into()));
         }
         tools
     } else {
@@ -1149,26 +1149,30 @@ impl Client {
         }
     }
 
-    fn close_title(&self, views: &[EntityId], cx: &App) -> SharedString {
-        let [view] = views else {
-            return format!("Close {} tabs?", views.len()).into();
-        };
+    fn tab_name(&self, view: EntityId, cx: &App) -> SharedString {
         self.sessions
             .iter()
-            .find(|session| session.view.entity_id() == *view)
-            .map_or("Close tab?".into(), |session| {
-                let name = super::redacted::tab(session.view.read(cx), cx);
-                format!("Close {name}?").into()
-            })
+            .find(|session| session.view.entity_id() == view)
+            .map_or_else(
+                || "tab".into(),
+                |session| super::redacted::tab(session.view.read(cx), cx),
+            )
+    }
+
+    fn close_title(&self, views: &[EntityId], cx: &App) -> SharedString {
+        match views {
+            [view] => format!("Close {}?", self.tab_name(*view, cx)).into(),
+            _ => format!("Close {} tabs?", views.len()).into(),
+        }
     }
 
     fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
         let closing = self.closing.as_ref()?;
         let (title, description, action) = match &closing.target {
-            CloseTarget::Switch { to, .. } => (
-                format!("Switch this tab to {}?", to.label()).into(),
-                "This stops the script and logs you back in.".into(),
-                "Switch modes",
+            CloseTarget::Switch { view, to } => (
+                format!("Switch {} to {}?", self.tab_name(*view, cx), to.label()).into(),
+                "Switching stops the running script and logs you back in.".into(),
+                to.switch_label(),
             ),
             CloseTarget::Tabs { views, description } => {
                 let action = if views.len() == 1 {

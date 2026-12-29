@@ -245,7 +245,7 @@ impl PlayerView {
         let span = tracing::error_span!(
             "session",
             id = SESSIONS.fetch_add(1, Ordering::Relaxed),
-            mode = mode.label()
+            mode = ?mode
         );
         let (captured_tx, captured) = crate::automation::packets::pending();
         let (exit, exited) = tokio::sync::oneshot::channel();
@@ -1293,9 +1293,12 @@ impl PlayerView {
                     view: view.entity_id(),
                     to: ClientMode::Headed,
                 };
-                Some(PanelAction::button("Show game", move |_, window, cx| {
-                    window.dispatch_action(Box::new(action.clone()), cx);
-                }))
+                Some(PanelAction::button(
+                    action.to.switch_label(),
+                    move |_, window, cx| {
+                        window.dispatch_action(Box::new(action.clone()), cx);
+                    },
+                ))
             }
             ConnectionStatus::LoggingIn { .. }
             | ConnectionStatus::Joining { .. }

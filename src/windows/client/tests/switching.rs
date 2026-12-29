@@ -1020,7 +1020,7 @@ fn headless_canvas_signs_in_once_for_each_login_and_server_choice(cx: &mut TestA
 }
 
 #[gpui::test]
-fn show_game_reopens_the_online_tab_headed(cx: &mut TestAppContext) {
+fn switch_to_standard_reopens_the_online_lite_tab(cx: &mut TestAppContext) {
     let (_dir, game) = setup(cx);
     let view = open(game, "main", ClientMode::Headless, cx);
     view.update(cx, |view, cx| view.signed_in(online_as("main"), cx));
@@ -1051,12 +1051,12 @@ fn only_a_saved_tab_offers_a_mode_menu_and_selecting_it_switches_in_place(cx: &m
         cx.run_until_parked();
         let menu = window.update(|window, _| window.debug_a11y_tree_json().unwrap());
         assert!(menu.contains("Close tab"), "{menu}");
-        assert_eq!(menu.contains("Client mode"), saved);
+        assert_eq!(menu.contains("Tab mode"), saved);
         if !saved {
             window.simulate_keystrokes("escape");
         }
     }
-    window.simulate_keystrokes("c l i right home enter");
+    window.simulate_keystrokes("t a b right home enter");
     assert_reopened(&view, ClientMode::Headed, cx);
     assert_eq!(
         cx.read(|cx| account_settings::get(&AccountId::of("main"), cx).client_mode),

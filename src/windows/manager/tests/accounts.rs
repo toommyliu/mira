@@ -495,7 +495,10 @@ fn the_account_form_saves_its_mode_with_a_new_username(cx: &mut gpui::TestAppCon
         set_text(&manager.form.as_ref().unwrap().username, "renamed", cx);
     });
     cx.run_until_parked();
-    cx.simulate_click(gpui::point(px(585.0), px(388.0)), gpui::Modifiers::none());
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    tab_to("Tab mode", cx);
+    keystroke("right", cx);
     manager.update(cx, |manager, cx| manager.save(cx));
     cx.run_until_parked();
     manager.update(cx, |manager, cx| {

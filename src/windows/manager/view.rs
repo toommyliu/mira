@@ -637,22 +637,28 @@ impl Manager {
                 .children(stats),
             )
             .items(move |_, cx| server_items(&servers, Some(current.as_deref()), &pick, cx));
-        let this = cx.weak_entity();
-        let mode = ToggleGroup::new(
-            "account-mode",
-            "Client mode",
-            ClientMode::ALL.map(ClientMode::label),
-            form.client_mode() as usize,
-        )
-        .full_width()
-        .on_select(move |index, _, cx| {
-            let _ = this.update(cx, |manager, cx| {
-                if let Some(form) = &mut manager.form {
-                    form.mode = Some(ClientMode::ALL[index]);
-                    cx.notify();
-                }
+        let mode = {
+            let this = cx.weak_entity();
+            let mode = ToggleGroup::new(
+                "account-mode",
+                "Tab mode",
+                ClientMode::ALL.map(ClientMode::label),
+                form.client_mode() as usize,
+            )
+            .full_width()
+            .on_select(move |index, _, cx| {
+                let _ = this.update(cx, |manager, cx| {
+                    if let Some(form) = &mut manager.form {
+                        form.mode = Some(ClientMode::ALL[index]);
+                        cx.notify();
+                    }
+                });
             });
-        });
+            Field::new("Tab mode", mode).description(
+                "Lite runs without Ruffle, so you can't play by hand. \
+                 Changes apply the next time you open this account.",
+            )
+        };
         let checking = matches!(
             ServerDirectory::status(cx),
             ServerCheckStatus::Idle | ServerCheckStatus::Running
@@ -696,10 +702,7 @@ impl Manager {
                             .child(refresh),
                     ),
                 )
-                .child(
-                    Field::new("Client mode", mode)
-                        .description("Applies the next time you open this account."),
-                )
+                .child(mode)
                 .children(other.map(|error| problem(theme, "account-problem", error)));
         let (title, save) = match form.editing {
             Some(_) => ("Edit account", "Save"),
