@@ -737,3 +737,60 @@ fn headless_shortcuts_leave_hidden_options_and_the_bank_alone(cx: &mut TestAppCo
         assert_eq!(account_settings::get(&id, cx).options, expected);
     });
 }
+
+#[gpui::test]
+fn headless_canvas_signs_in_once_for_each_login_and_server_choice(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headless, cx);
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    for (status, server) in [
+        (ConnectionStatus::Disconnected(Relogin::Off), None),
+        (ConnectionStatus::ChooseServer, Some("Yorumi")),
+    ] {
+        view.update(cx, |view, cx| {
+            view.servers = vec!["Artix".into(), "Yorumi".into()];
+            view.signed_in(status, cx);
+        });
+        cx.run_until_parked();
+        let button = window.debug_bounds("panel-action").unwrap();
+        window.simulate_click(button.center(), Modifiers::default());
+        if server.is_some() {
+            window.simulate_keystrokes("y enter");
+        }
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Inbox::Headless(rx) = &cx.global::<Players>().0.last().unwrap().inbox else {
+                unreachable!()
+            };
+            let logins: Vec<_> = rx
+                .try_iter()
+                .filter_map(|msg| match msg {
+                    headless::Msg::SignIn {
+                        credentials,
+                        server,
+                    } => Some((credentials.username, credentials.password, server)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                logins,
+                [("main".into(), "hunter2".into(), server.map(str::to_owned))]
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn show_game_reopens_the_online_tab_headed(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headless, cx);
+    view.update(cx, |view, cx| view.signed_in(online_as("main"), cx));
+    cx.run_until_parked();
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    let button = window.debug_bounds("panel-action").unwrap();
+    window.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(window.debug_bounds("panel-action").is_none());
+    retreat(cx).unwrap().try_send(Ok(true)).unwrap();
+    assert_reopened(&view, ClientMode::Headed, cx);
+}

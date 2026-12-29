@@ -57,13 +57,13 @@ use std::{
 
 use crate::{
     accounts::{
-        AccountId,
+        AccountId, AccountsStore,
         account_settings::{self, ClientMode, GameOptions},
         combat_profiles::{self, CombatProfileStore},
     },
     automation::{
         auto_attack, auto_relogin, game_settings, scripts::Settings as ScriptOptions,
-        settings::Automation,
+        settings::Automation, sign_in::ConnectionStatus,
     },
     domain::roster::Seat,
     headless,
@@ -79,7 +79,7 @@ use crate::{
         Runtime,
         jobs::RunEvent,
         presence::PresenceChanged,
-        registry::{TabRegistry, TabResources},
+        registry::{TabPlayer as _, TabRegistry, TabResources, TabWindow as _},
         script::{Script, ScriptHost, TabRequest},
         script_log::ScriptLog,
     },
@@ -99,7 +99,7 @@ use gpui::{
 use mira_ui::{
     ActiveTheme as _, StyledExt as _, Theme, h_flex,
     primitives::{
-        Button, Spinner,
+        Align, Button, DropdownMenu, MenuItem, Spinner,
         button::{self, Variant},
         text_field,
     },
@@ -1188,29 +1188,145 @@ fn loading(
         })
 }
 
+struct PanelAction {
+    label: &'static str,
+    control: gpui::AnyElement,
+    extra_width: Pixels,
+}
+
+impl PanelAction {
+    fn trigger(label: &'static str) -> Button {
+        Button::new("panel-trigger", label)
+            .variant(Variant::Secondary)
+            .size(button::Size::XSmall)
+    }
+
+    fn button(
+        label: &'static str,
+        click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            label,
+            control: Self::trigger(label).on_click(click).into_any_element(),
+            extra_width: Pixels::ZERO,
+        }
+    }
+
+    fn servers(view: gpui::WeakEntity<PlayerView>, theme: &Theme) -> Self {
+        let label = "Choose server";
+        let menu = DropdownMenu::new("panel-servers")
+            .trigger(Self::trigger(label).shows_value())
+            .align(Align::Center)
+            .items(move |_, cx| {
+                let Some(view) = view.upgrade() else {
+                    return Vec::new();
+                };
+                view.read(cx)
+                    .servers
+                    .iter()
+                    .map(|server| {
+                        let view = view.downgrade();
+                        let server = server.clone();
+                        MenuItem::action(server.clone(), move |_, cx| {
+                            let _ = view.read_with(cx, |view, cx| view.choose_server(&server, cx));
+                        })
+                    })
+                    .collect()
+            });
+        Self {
+            label,
+            control: menu.into_any_element(),
+            extra_width: button::Size::XSmall.icon_size() + theme.space(1.0),
+        }
+    }
+}
+
+impl PlayerView {
+    fn choose_server(&self, server: &str, cx: &App) {
+        if !self.switching()
+            && self.session.mode() == ClientMode::Headless
+            && matches!(
+                self.login_status(),
+                Ok(Some(ConnectionStatus::ChooseServer))
+            )
+            && let Some(id) = self.account_id()
+            && let Some(account) = AccountsStore::read(cx)
+                .account(&id)
+                .filter(|a| a.has_credentials())
+        {
+            self.session
+                .sign_in(account.credentials(), Some(server.to_owned()));
+        }
+    }
+
+    fn panel_action(&self, cx: &Context<Self>) -> Option<PanelAction> {
+        if self.session.mode() == ClientMode::Headed {
+            return Some(PanelAction::button(
+                "Show game",
+                cx.listener(|this, _, _, cx| {
+                    let mut rendering = this.automation.game_settings().rendering;
+                    rendering.resume();
+                    this.change_game_settings(
+                        move |settings| settings.rendering.set(rendering.mode()),
+                        cx,
+                    )
+                }),
+            ));
+        }
+        self.account.as_ref()?;
+        let view = cx.weak_entity();
+        match self.login_status().ok()?? {
+            ConnectionStatus::ChooseServer => Some(PanelAction::servers(view, cx.theme())),
+            ConnectionStatus::LoggedOut
+            | ConnectionStatus::Disconnected(_)
+            | ConnectionStatus::Failed(_) => {
+                Some(PanelAction::button("Log in", move |_, _, cx| {
+                    if let Some(view) = view.upgrade() {
+                        cx.defer(move |cx| {
+                            Client::log_in(&view, cx);
+                        });
+                    }
+                }))
+            }
+            ConnectionStatus::Online { .. } => {
+                let action = client::SwitchMode {
+                    view: view.entity_id(),
+                    to: ClientMode::Headed,
+                };
+                Some(PanelAction::button("Show game", move |_, window, cx| {
+                    window.dispatch_action(Box::new(action.clone()), cx);
+                }))
+            }
+            ConnectionStatus::LoggingIn { .. }
+            | ConnectionStatus::Joining { .. }
+            | ConnectionStatus::Reconnecting(_) => None,
+        }
+    }
+}
+
 fn minimal_rendering(
     title: SharedString,
     glance: &Glance,
     area: Size<Pixels>,
     window: &Window,
     theme: &Theme,
-    resume: Option<impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static>,
+    action: Option<PanelAction>,
 ) -> gpui::Div {
     let typography = theme.typography;
-    let label: SharedString = "Show game".into();
     let button_gap = theme.space(3.0);
     let lines = typography.body_line + typography.secondary_line;
     let shows_status = lines <= area.height;
     let button_height = button_gap + theme.layout.control_xs;
-    let resume = resume.filter(|_| {
+    let action = action.filter(|action| {
         lines + button_height <= area.height
             && text_width(
-                &label,
+                action.label,
                 typography.secondary,
                 gpui::FontWeight::MEDIUM,
                 window,
                 theme,
             ) + theme.space(4.0)
+                + action.extra_width
                 <= area.width
     });
     v_flex()
@@ -1239,13 +1355,14 @@ fn minimal_rendering(
             )
         })
         .when_some(
-            glance.first_detail_line().filter(|_| {
-                let reserved = if resume.is_some() {
+            glance.first_detail_line().filter(|detail| {
+                let reserved = if action.is_some() {
                     button_height
                 } else {
                     Pixels::ZERO
                 };
-                lines + reserved + typography.secondary_line <= area.height
+                action.as_ref().is_none_or(|a| a.label != detail.as_str())
+                    && lines + reserved + typography.secondary_line <= area.height
             }),
             |panel, detail| {
                 panel.child(
@@ -1260,17 +1377,12 @@ fn minimal_rendering(
                 )
             },
         )
-        .when_some(resume, |panel, resume| {
+        .when_some(action, |panel, action| {
             panel.child(
                 div()
-                    .debug_selector(|| "show-game".into())
+                    .debug_selector(|| "panel-action".into())
                     .mt(button_gap)
-                    .child(
-                        Button::new("resume-rendering", label)
-                            .variant(Variant::Secondary)
-                            .size(button::Size::XSmall)
-                            .on_click(resume),
-                    ),
+                    .child(action.control),
             )
         })
 }
@@ -1396,6 +1508,7 @@ impl Render for PlayerView {
         self.sync_minimal_state();
         let headless = self.session.mode() == ClientMode::Headless;
         let show_panel = headless
+            || self.switching()
             || (self.covering_minimal
                 && !self.display.unavailable()
                 && matches!(self.loading, Loading::Done)
@@ -1411,25 +1524,27 @@ impl Render for PlayerView {
             .flex_1()
             .w_full()
             .track_focus(&self.focus)
-            .when(!headless, |game| self.game_canvas(game, window, cx))
+            .when(!headless && !self.switching(), |game| {
+                self.game_canvas(game, window, cx)
+            })
             .when(show_panel || inactive_tile, |view| {
                 let panel = show_panel.then(|| {
+                    let mut glance = self.glance(Instant::now(), cx);
+                    let action = if self.switching() {
+                        glance.standing = crate::tabs::presence::Standing::Starting;
+                        glance.problem = None;
+                        glance.detail = Some("Switching modes".into());
+                        None
+                    } else {
+                        self.panel_action(cx)
+                    };
                     minimal_rendering(
                         redacted::tab(self, cx),
-                        &self.glance(Instant::now(), cx),
+                        &glance,
                         self.game_size,
                         window,
                         cx.theme(),
-                        (!headless).then(|| {
-                            cx.listener(|this, _, _, cx| {
-                                let mut rendering = this.automation.game_settings().rendering;
-                                rendering.resume();
-                                this.change_game_settings(
-                                    move |settings| settings.rendering.set(rendering.mode()),
-                                    cx,
-                                )
-                            })
-                        }),
+                        action,
                     )
                 });
                 let this = cx.weak_entity();
@@ -1593,10 +1708,13 @@ mod tests {
                                 size(px(420.0), px(240.0)),
                                 window,
                                 cx.theme(),
-                                Some(cx.listener(|grid, _, _, cx| {
-                                    grid.resumed = true;
-                                    cx.notify();
-                                })),
+                                Some(PanelAction::button(
+                                    "Show game",
+                                    cx.listener(|grid, _, _, cx| {
+                                        grid.resumed = true;
+                                        cx.notify();
+                                    }),
+                                )),
                             )
                         });
                         let grid = cx.entity();
@@ -1651,7 +1769,7 @@ mod tests {
                                 area,
                                 window,
                                 &theme,
-                                Some(|_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {}),
+                                Some(PanelAction::button("Show game", |_, _, _| {})),
                             )
                         })
                         .map(|panel| {
@@ -1754,7 +1872,7 @@ mod tests {
     fn show_game_appears_only_where_it_fits(cx: &mut gpui::TestAppContext) {
         appears_only_where_it_fits(
             cx,
-            "show-game",
+            "panel-action",
             size(px(80.0), px(53.0)),
             |area, window, cx| {
                 minimal_rendering(
@@ -1763,7 +1881,7 @@ mod tests {
                     area,
                     window,
                     cx.theme(),
-                    Some(|_: &gpui::ClickEvent, _: &mut Window, _: &mut App| {}),
+                    Some(PanelAction::button("Show game", |_, _, _| {})),
                 )
                 .into_any_element()
             },

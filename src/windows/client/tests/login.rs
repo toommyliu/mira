@@ -396,7 +396,9 @@ async fn only_accounts_with_credentials_can_open_a_headless_tab(cx: &mut gpui::T
         assert!(tab.game_size.width > Pixels::ZERO);
     });
     assert!(cx.update(|window, cx| tab.read(cx).focus.is_focused(window)));
-    assert!(cx.debug_bounds("show-game").is_none());
+    tab.update(cx, |tab, cx| tab.signed_in(ConnectionStatus::LoggedOut, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("panel-action").is_none());
     let (player, incoming) = crate::ruffle::Runtime::observed();
     cx.update(|window, cx| {
         bind_keys(cx);
