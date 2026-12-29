@@ -33,22 +33,25 @@ test("stopping says who stays logged in and who won't open", () => {
   assert.equal(ask("Bo").body, "1 account won't open.");
 });
 
-test("closing names a few accounts, counts many, and says how many scripts stop", () => {
+test("closing names a few accounts, counts many, and says what stops", () => {
   const ask = (...names: string[]) => bulkQuestion("close", named(...names));
   assert.deepEqual(ask("Jade"), {
     title: "Close Jade?",
-    body: null,
+    body: "The game closes.",
     confirm: "Close account",
   });
+  assert.equal(ask("Ruby").body, "The game closes and its script stops.");
+  assert.equal(ask("Jade", "Opal").body, "The games close.");
+  assert.equal(ask("Bo").body, "1 account won't open.");
   assert.deepEqual(ask("Ruby", "Jade", "Opal"), {
     title: "Close Ruby, Jade and Opal?",
-    body: "1 script stops.",
+    body: "The games close and 1 script stops.",
     confirm: "Close accounts",
   });
   assert.equal(ask("Ruby", "Onyx", "Jade", "Opal", "Bo").title, "Close 5 accounts?");
   assert.equal(
     ask("Ruby", "Onyx", "Jade", "Opal", "Bo").body,
-    "2 scripts stop. 1 account won't open.",
+    "The games close and 2 scripts stop. 1 account won't open.",
   );
 });
 

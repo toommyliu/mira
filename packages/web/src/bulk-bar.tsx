@@ -141,7 +141,7 @@ export function BulkAsk(props: { ask: Ask | null; onClose: () => void; onSent: O
           if (!open) props.onClose();
         }}
         title={question()?.title ?? ""}
-        body={question()?.body ?? null}
+        body={question()?.body ?? ""}
       >
         <Answer variant="danger" onPress={confirm}>
           {question()?.confirm}

@@ -45,15 +45,20 @@ export function bulkFailure(action: BulkAction, failed: readonly Member[], error
   return `Couldn't ${BULK[action].failure} ${who(failed, `${failed.length} accounts`)}. ${error}`;
 }
 
-const sentences = (...parts: readonly (string | null)[]) => {
-  const said = parts.filter((part) => part !== null);
-  return said.length === 0 ? null : said.join(" ");
-};
+const sentences = (...parts: readonly (string | null)[]) =>
+  parts.filter((part) => part !== null).join(" ");
+
+function gamesClose(games: number, scripts: number): string {
+  const close = games === 1 ? "The game closes" : "The games close";
+  if (scripts === 0) return `${close}.`;
+  if (games === 1) return `${close} and its script stops.`;
+  return `${close} and ${count(scripts, "script stops", "scripts stop")}.`;
+}
 
 export function bulkQuestion(
   action: "stop" | "close",
   list: readonly Member[],
-): { title: string; body: string | null; confirm: string } {
+): { title: string; body: string; confirm: string } {
   const one = list.length === 1;
   const open = list.filter(({ row }) => row.tabId !== null);
   const unopened = list.length - open.length;
@@ -69,13 +74,10 @@ export function bulkQuestion(
       confirm: one ? "Stop script" : "Stop scripts",
     };
   }
-  const running = open.filter(({ row }) => can(row, "stop")).length;
+  const scripts = open.filter(({ row }) => can(row, "stop")).length;
   return {
     title: `Close ${who(list, `${list.length} accounts`)}?`,
-    body: sentences(
-      running === 0 ? null : `${count(running, "script stops", "scripts stop")}.`,
-      waiting,
-    ),
+    body: sentences(open.length === 0 ? null : gamesClose(open.length, scripts), waiting),
     confirm: one ? "Close account" : "Close accounts",
   };
 }
