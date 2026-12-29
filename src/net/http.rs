@@ -268,7 +268,10 @@ mod tests {
             Origin::new([reply("Set-Cookie: __cflb=fixture; Path=/\r\n"), reply("")]).await;
         let net = origin
             .network
-            .open(tokio::runtime::Handle::current())
+            .open(
+                tokio::runtime::Handle::current(),
+                tokio::sync::watch::Sender::new(()),
+            )
             .unwrap();
         for method in [Method::GET, Method::POST] {
             send(

@@ -11,6 +11,7 @@ mod surface;
 pub(crate) mod view;
 
 use std::{
+    collections::VecDeque,
     num::NonZeroU32,
     rc::Rc,
     sync::{Arc, Mutex, OnceLock, mpsc},
@@ -24,6 +25,8 @@ use ruffle_core::{
     tag_utils::SwfMovie,
 };
 use ruffle_render::backend::RenderBackend;
+
+use tokio::sync::watch;
 
 use crate::{
     army::Armies,
@@ -76,6 +79,7 @@ pub(crate) enum Msg {
         server: Option<String>,
     },
     Relog,
+    PreviousClosed,
     Wake,
     Stop,
 }
@@ -162,6 +166,10 @@ struct ExitState {
 }
 
 impl PlayerExit {
+    pub(crate) fn same_player(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn fail(&self, reason: impl ToString) {
         self.0.result.get_or_init(|| Err(reason.to_string()));
         self.0.exited.notify_waiters();
@@ -220,6 +228,7 @@ impl Drop for PlayerCalls<'_> {
 
 pub(crate) struct PlayerLaunch {
     pub(crate) lite: bool,
+    pub(crate) previous: Option<watch::Receiver<()>>,
     pub(crate) preferences: crate::settings::Player,
     pub(crate) storage: shared_objects::PlayerStorage,
     pub(crate) network: Arc<net::PlayerNetwork>,
@@ -236,6 +245,8 @@ pub(crate) struct PlayerLaunch {
 
 pub(crate) struct Runtime {
     inbox: Inbox,
+    pub(crate) lite: bool,
+    pub(crate) finishing: watch::Receiver<()>,
     pub(crate) exit: PlayerExit,
     running: Option<tokio::sync::watch::Sender<()>>,
     writes: shared_objects::SaveOrder,
@@ -257,9 +268,11 @@ impl Runtime {
         let worker_exit = exit.clone();
         let (running, active) = tokio::sync::watch::channel(());
         let writes = launch.storage.writes.clone();
+        let lite = launch.lite;
+        let (lifetime, finishing) = watch::channel(());
         let worker = crate::worker::Worker::spawn("mira-player", move || {
             let _session = launch.span.clone().entered();
-            let result = run(launch, active, &rx, &worker_exit, outbox);
+            let result = run(launch, active, &rx, &worker_exit, outbox, lifetime);
             if let Err(error) = &result {
                 worker_exit.fail(error);
                 tracing::error!(%error, "player failed");
@@ -270,6 +283,8 @@ impl Runtime {
             Self {
                 inbox,
                 exit,
+                lite,
+                finishing,
                 running: Some(running),
                 writes,
                 viewport: None,
@@ -382,6 +397,8 @@ impl Runtime {
                 messages,
                 shown_at: Arc::default(),
             },
+            lite: false,
+            finishing: watch::channel(()).1,
             running: Some(tokio::sync::watch::channel(()).0),
             writes: Default::default(),
             viewport: None,
@@ -396,15 +413,50 @@ impl Drop for Runtime {
     }
 }
 
+struct Startup {
+    resize: Option<(Viewport, Option<surface::Frames>)>,
+    full_screen: bool,
+    visible: bool,
+    pending: VecDeque<Msg>,
+}
+
+fn startup(
+    rx: &mpsc::Receiver<Msg>,
+    lite: bool,
+    mut switching: bool,
+) -> Result<Option<Startup>, mpsc::RecvError> {
+    let mut start = Startup {
+        resize: None,
+        full_screen: false,
+        visible: true,
+        pending: VecDeque::new(),
+    };
+    while switching || (!lite && start.resize.is_none()) {
+        match rx.recv()? {
+            Msg::Stop => return Ok(None),
+            Msg::PreviousClosed => switching = false,
+            Msg::Resize(viewport, frames) if start.resize.is_none() => {
+                start.resize = Some((viewport, frames))
+            }
+            Msg::View(ViewEvent::Visible(visible)) => start.visible = visible,
+            Msg::FullScreen(full) => start.full_screen = full,
+            msg => start.pending.push_back(msg),
+        }
+    }
+    Ok(Some(start))
+}
+
 fn run(
     launch: PlayerLaunch,
     active: tokio::sync::watch::Receiver<()>,
     rx: &mpsc::Receiver<Msg>,
     exit: &PlayerExit,
     inbox: Inbox,
+    lifetime: watch::Sender<()>,
 ) -> anyhow::Result<Shutdown> {
     let PlayerLaunch {
         lite,
+        previous,
         preferences,
         storage,
         network,
@@ -420,6 +472,26 @@ fn run(
     } = launch;
     let runtime = network.io.handle()?;
     let _timers = runtime.enter();
+    let switching = previous.is_some();
+    if let Some(mut previous) = previous {
+        let ready = inbox.clone();
+        // A third mode can start waiting before the second starts playing.
+        let hold = lifetime.clone();
+        runtime.spawn(async move {
+            let _ = previous.changed().await;
+            ready.post(Msg::PreviousClosed);
+            drop(hold);
+        });
+    }
+    let Some(Startup {
+        resize,
+        full_screen,
+        visible,
+        mut pending,
+    }) = startup(rx, lite, switching)?
+    else {
+        return Ok(Shutdown);
+    };
     let executor = Executor::new(inbox.clone());
     let shutdown = executor.cancel_on_drop(rx);
     let bridge = if lite {
@@ -529,7 +601,8 @@ fn run(
         install_background_tasks(&executor, None, &session, &automation, &outputs, captured);
         let _ = outputs.try_send(Output::Loaded);
         loop {
-            if matches!(dispatch(rx.recv()?, &mut calls), Some(Msg::Stop)) {
+            let msg = pending.pop_front().map_or_else(|| rx.recv(), Ok)?;
+            if matches!(dispatch(msg, &mut calls), Some(Msg::Stop)) {
                 game.logout();
                 while game.running() {
                     if let Msg::Poll(task) = rx.recv()? {
@@ -547,18 +620,9 @@ fn run(
     };
     let storage = Storage::new(folder, writes);
     let mut pacing = pacing::Pacing::new(Instant::now());
-    let mut full_screen = false;
-    let mut pending = std::collections::VecDeque::new();
-    let (viewport, mut frames) = loop {
-        match rx.recv()? {
-            Msg::Resize(viewport, presented) => break (viewport, presented),
-            Msg::View(ViewEvent::Visible(visible)) => pacing.visible = visible,
-            Msg::Stop => return Ok(Shutdown),
-            Msg::FullScreen(full) => full_screen = full,
-            msg => pending.push_back(msg),
-        }
-    };
-    let net = network.open(runtime.clone())?;
+    pacing.visible = visible;
+    let (viewport, mut frames) = resize.expect("regular players start with a viewport");
+    let net = network.open(runtime.clone(), lifetime.clone())?;
     let movie = SwfMovie::from_data(
         include_bytes!("../../assets/loader.swf"),
         "file:///mira/loader.swf".into(),
@@ -1270,6 +1334,26 @@ mod tests {
         executor.cancel(&rx);
         assert_eq!(loader.total_calls(), 0);
         assert_eq!(Logins::gated(&GATE).reserve_slot(), Duration::ZERO);
+    }
+
+    #[test]
+    fn regular_startup_keeps_requests_before_resize_and_during_handoff() {
+        let (mut runtime, rx) = Runtime::observed();
+        runtime.sign_in(mira_protocol::loopback::credentials(), Some("Test".into()));
+        runtime.relog();
+        runtime.resize(Viewport::new(500.0, 300.0, 1.0).unwrap());
+        runtime.command(Command::OpenBank);
+        runtime.inbox.post(Msg::PreviousClosed);
+        let start = startup(&rx, false, true).unwrap().unwrap();
+        assert!(start.resize.is_some());
+        assert!(matches!(
+            start.pending.iter().collect::<Vec<_>>().as_slice(),
+            [
+                Msg::SignIn { .. },
+                Msg::Relog,
+                Msg::Command(Command::OpenBank)
+            ]
+        ));
     }
 
     #[test]

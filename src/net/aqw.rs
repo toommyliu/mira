@@ -95,6 +95,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cancelled_game_socket_keeps_the_next_login_waiting_until_drop() {
+        use crate::net::{PlayerNetwork, SocketEvent};
+        use std::sync::mpsc;
+        use tokio::{io::AsyncReadExt as _, sync::watch};
+        let network = PlayerNetwork::new(Default::default());
+        let rt = network.io.handle().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let roster = format!(r#"[{{"sName":"Local","sIP":"127.0.0.1","iPort":{port}}}]"#);
+            let addr = parse_servers(roster.as_bytes())
+                .unwrap()
+                .pop()
+                .unwrap()
+                .address
+                .unwrap();
+            let (hold, mut finishing) = watch::channel(());
+            let net = network.open(rt.clone(), hold).unwrap();
+            let (connected, waiting) = mpsc::channel();
+            let (resume, pause) = mpsc::channel();
+            let (_write, outgoing) = async_channel::bounded(1);
+            let limit = Duration::from_secs(3);
+            net.connect_game(addr, limit, outgoing, move |event| {
+                if event == SocketEvent::Connected {
+                    connected.send(()).unwrap();
+                    pause.recv_timeout(limit).unwrap();
+                }
+                true
+            });
+            waiting.recv_timeout(limit).unwrap();
+            drop(net);
+            assert!(finishing.has_changed().is_ok());
+            resume.send(()).unwrap();
+            assert!(
+                tokio::time::timeout(limit, finishing.changed())
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+            let (mut peer, _) = tokio::time::timeout(limit, listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                tokio::time::timeout(limit, peer.read(&mut [0]))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                0
+            );
+        });
+    }
+
+    #[test]
     fn the_server_list_keeps_each_servers_population_in_order() {
         let json = br#"[
             {"sName":"Twilly","sIP":"sock7.aq.com","iPort":5593,"iCount":949,"iMax":1000,"bOnline":1,"bUpg":0},

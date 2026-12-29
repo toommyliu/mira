@@ -51,12 +51,17 @@ impl PlayerNetwork {
             .clone())
     }
 
-    pub(super) fn open(&self, rt: tokio::runtime::Handle) -> Result<Net, NetError> {
+    pub(super) fn open(
+        &self,
+        rt: tokio::runtime::Handle,
+        finishing: tokio::sync::watch::Sender<()>,
+    ) -> Result<Net, NetError> {
         let http = self
             .http
             .get_or_try_init(|| http_client(reqwest::Client::builder()))?;
         Ok(Net {
             rt,
+            finishing,
             http: http.clone(),
             cookies: Default::default(),
             cache: cache::Cache::shared(),
@@ -79,6 +84,7 @@ fn http_client(builder: reqwest::ClientBuilder) -> reqwest::Result<reqwest::Clie
 }
 
 pub(super) struct Net {
+    finishing: tokio::sync::watch::Sender<()>,
     rt: tokio::runtime::Handle,
     http: reqwest::Client,
     cookies: Arc<reqwest::cookie::Jar>,
@@ -162,7 +168,21 @@ impl Net {
             deliver(SocketEvent::Failed);
             return;
         };
+        self.connect_game((host, port), timeout, outgoing, deliver);
+    }
+
+    fn connect_game(
+        &self,
+        (host, port): (GameHost, u16),
+        timeout: Duration,
+        outgoing: async_channel::Receiver<Vec<u8>>,
+        mut deliver: impl FnMut(SocketEvent) -> bool + Send + 'static,
+    ) {
+        let finishing = self.finishing.clone();
         self.spawn(async move {
+            // Aborting the task only schedules cancellation. Keep the next login
+            // waiting until both halves of this socket have actually dropped.
+            let _finishing = finishing;
             let connecting = dial(&host, port);
             let stream = match tokio::time::timeout(timeout, connecting).await {
                 Ok(Ok(stream)) => stream,
@@ -231,8 +251,12 @@ mod tests {
         let network = PlayerNetwork::new(Arc::default());
         let runtime = network.io.handle().unwrap();
         let _timers = runtime.enter();
-        let first = network.open(runtime.clone()).unwrap();
-        let second = network.open(runtime.clone()).unwrap();
+        let first = network
+            .open(runtime.clone(), tokio::sync::watch::Sender::new(()))
+            .unwrap();
+        let second = network
+            .open(runtime.clone(), tokio::sync::watch::Sender::new(()))
+            .unwrap();
 
         let pending = |net: &Net| {
             let (mut tx, rx) = tokio::sync::oneshot::channel::<()>();

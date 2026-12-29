@@ -82,7 +82,11 @@ impl Session {
         !self.closing.get() && self.game.borrow().is_some()
     }
     pub(crate) fn choosing(&self) -> bool {
-        self.account.borrow().is_some() && !self.connected()
+        self.account
+            .borrow()
+            .as_ref()
+            .is_some_and(|a| !a.servers.is_empty())
+            && !self.connected()
     }
     pub(crate) fn credentials(&self) -> Option<Credentials> {
         self.credentials.borrow().clone()

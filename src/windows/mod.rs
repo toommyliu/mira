@@ -216,6 +216,7 @@ impl PlayerView {
         let preferences = crate::settings::player(cx);
         let folder = storage.folder.clone();
         let launch = PlayerLaunch {
+            previous: None,
             lite: false,
             preferences,
             storage,

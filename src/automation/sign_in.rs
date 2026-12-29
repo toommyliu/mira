@@ -427,6 +427,9 @@ impl ConnectionController {
                             dialog = None;
                             aborted_target = None;
                             if !self.connected() {
+                                if loader.session().is_some() {
+                                    self.report_servers(&loader);
+                                }
                                 self.set(ConnectionStatus::ChooseServer);
                             }
                             action = Action::Observe;
@@ -776,6 +779,16 @@ impl ConnectionController {
             && (self.connected() || self.join(loader, desired_server))
     }
 
+    fn report_servers(&self, loader: &impl Loader) {
+        if let Ok(servers) = auth::servers(loader)
+            && (!servers.is_empty() || loader.session().is_some())
+        {
+            (self.report)(Report::Servers(
+                servers.into_iter().map(|server| server.name).collect(),
+            ));
+        }
+    }
+
     fn join(&self, loader: &impl Loader, desired_server: Option<&str>) -> bool {
         let server = auth::current_server(loader).ok().flatten();
         if !auth::matches_server(desired_server, server.as_deref()) {
@@ -784,13 +797,7 @@ impl ConnectionController {
         if self.logins.capture(loader, server.as_deref()) {
             (self.report)(Report::LoginCaptured);
         }
-        if let Ok(servers) = auth::servers(loader)
-            && !servers.is_empty()
-        {
-            (self.report)(Report::Servers(
-                servers.into_iter().map(|server| server.name).collect(),
-            ));
-        }
+        self.report_servers(loader);
         self.set(ConnectionStatus::Joining { server });
         true
     }

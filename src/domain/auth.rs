@@ -488,7 +488,12 @@ impl Logins {
             Request::Script(script) => self.script.set(Some(script)),
             explicit => {
                 self.script.set(None);
-                self.explicit.set(Some(explicit));
+                // A late watchdog relog cannot replace the credentials queued for a new player.
+                let next = match explicit {
+                    Request::Relog => self.explicit.take().unwrap_or(Request::Relog),
+                    _ => explicit,
+                };
+                self.explicit.set(Some(next));
             }
         }
         self.requested.notify_one();
@@ -754,6 +759,19 @@ mod tests {
             username: "player1".into(),
             password: "hunter2".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_relog_cannot_discard_a_pending_sign_in() {
+        let logins = Logins::default();
+        logins.request(Request::SignIn {
+            credentials: credentials(),
+            server: Some("Artix".into()),
+        });
+        logins.request(Request::Relog);
+        assert!(
+            matches!(logins.next().await, Request::SignIn {server: Some(server), ..} if server == "Artix")
+        );
     }
 
     fn selection(status: &str, reason: Option<&str>, message: &str) -> Value {
