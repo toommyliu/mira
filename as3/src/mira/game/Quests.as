@@ -336,12 +336,6 @@ package mira.game {
       return quest != null && inProgress(questId) && maxTurnIns(quest) > 0;
     }
 
-    [BridgeExport]
-    public static function getMaxTurnIns(questId:int):int {
-      var quest:Object = Player.hasAvatar() ? find(questId) : null;
-      return quest ? maxTurnIns(quest) : 0;
-    }
-
     // The server ignores a quest load sent too soon after the last one, so loads wait their turn here.
     // The client's quest log does nothing while a greedy window is open.
     [BridgeExport]

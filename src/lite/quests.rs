@@ -277,14 +277,6 @@ impl QuestsBackend for ProtocolBackend<'_> {
         }))
     }
 
-    fn get_max_turn_ins(&self, id: i32) -> Result<i32> {
-        Ok(self.read(|w| {
-            w.quests
-                .get(&QuestId(id.into()))
-                .map_or(0, |q| maximum(w, q))
-        }))
-    }
-
     fn can_complete(&self, id: i32) -> Result<bool> {
         let id = QuestId(id.into());
         Ok(self.read(|w| {

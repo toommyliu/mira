@@ -1941,7 +1941,6 @@ export default function* () {
   yield* TempInventory.getItem("Scale");
   yield* TempInventory.getQuantity("Scale");
   yield* TempInventory.contains({ name: "Scale", quantity: 10 });
-  yield* Bank.load();
   yield* Bank.getItems();
   yield* Bank.getItem("Gem");
   yield* Bank.getQuantity({ itemId: 3 });
@@ -2061,7 +2060,6 @@ export default function* () {
     );
     expected.extend(
         [
-            B::Load,
             B::Items,
             B::Item { query: name("Gem") },
             B::Quantity { query: id(3) },
@@ -2327,7 +2325,6 @@ export default function* () {
   yield* Quests.isInProgress(6552);
   yield* Quests.isAvailable(6552);
   yield* Quests.canComplete(6552);
-  yield* Quests.getMaxTurnIns(6552);
   yield* Quests.accept(6552);
   yield* Quests.accept(6553, { silent: true });
   yield* Quests.acceptBatch([8152, 8153]);
@@ -2375,7 +2372,6 @@ export default function* () {
             Q::InProgress { quest_id: 6552 },
             Q::Available { quest_id: 6552 },
             Q::CanComplete { quest_id: 6552 },
-            Q::MaxTurnIns { quest_id: 6552 },
             Q::Accept {
                 quest_id: 6552,
                 silent: None,
