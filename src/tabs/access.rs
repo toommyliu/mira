@@ -840,7 +840,7 @@ impl TabHandle {
                         view.edit_queue(cx, |queue| queue.resume(active));
                     }),
                     TabCommand::SkipCurrent => {
-                        if !view.read(cx).script().status().can_skip {
+                        if !player.queue_jobs().status().can_skip {
                             return false;
                         }
                         view.update(cx, ScriptHost::skip_script);
@@ -902,6 +902,7 @@ impl TabHandle {
             TabCommand::Enqueue(..)
             | TabCommand::PauseQueue
             | TabCommand::ResumeQueue
+            | TabCommand::SkipCurrent
             | TabCommand::MoveQueued { .. }
             | TabCommand::RemoveQueued(_)
             | TabCommand::ClearQueue

@@ -121,6 +121,30 @@ fn a_running_job_restarts_only_when_the_quit_ended_it() {
 }
 
 #[test]
+fn quitting_mid_switch_restarts_only_a_script_the_switch_interrupted() {
+    for (outcome, current) in [
+        (Outcome::Completed, None),
+        (Outcome::Stopped, Some(job("farm.ts", 20, true))),
+    ] {
+        let mut tab = Scene::online("main");
+        tab.list(&[("farm.ts", 20), ("boss.ts", 1)], true);
+        let terminal = Terminal::default();
+        let held = tab.jobs.take_for_switch(|_| terminal.clone());
+        let work = held.capture(&main(), |_| terminal.clone()).unwrap();
+        terminal
+            .set(RunTerminal {
+                outcome,
+                shutdown: false,
+            })
+            .unwrap();
+        assert_eq!(
+            work.settle(main()),
+            Some(plan(current, true, vec![row("boss.ts", 1)]))
+        );
+    }
+}
+
+#[test]
 fn a_standalone_run_stays_standalone_and_leaves_nothing_once_it_ends() {
     let mut tab = Scene::online("main");
     tab.send(run_kills("hunt.ts", 3));

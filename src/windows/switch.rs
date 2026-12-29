@@ -46,7 +46,7 @@ impl PlayerView {
             to,
             account,
             server,
-            held: Box::new(self.script.jobs.take_waiting()),
+            held: Box::new(self.script.jobs.take_for_switch(Run::terminal)),
             stage: Stage::Retreating,
         });
         if !self.defer_close(cx) {
@@ -128,6 +128,7 @@ impl PlayerView {
             return;
         };
         self.script.jobs = *switch.held;
+        self.script.jobs.settle_switch();
         self.reset_automation();
         match self.remount(switch.to, &switch.account, resources, window, cx) {
             Ok(mut account) => {

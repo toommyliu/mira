@@ -11,6 +11,8 @@ use crate::{
     fleet::{commands, view::FleetView},
     headless,
     ruffle::{self, Msg, view::ViewEvent},
+    script_inputs::Supplied,
+    scripting::Launch,
     session::{Command, Shutdown},
     tabs::{
         Runtime,
@@ -303,28 +305,42 @@ fn switching_waits_for_the_worker_and_preserves_the_tab_and_logs(cx: &mut TestAp
     }
 }
 
-#[gpui::test]
-fn a_running_script_needs_confirmation_before_retreating(cx: &mut TestAppContext) {
-    let (dir, game) = setup(cx);
-    let file = dir.path().join("forever.ts");
+fn hunt(dir: &Path) -> PathBuf {
+    let file = dir.join("hunt.ts");
     std::fs::write(
         &file,
-        r#"import { Effect } from "effect";
-export default function* () { yield* Effect.never; }"#,
+        r#"import { Script } from "mira";
+export const inputs = { kills: { type: "number", label: "Kills" } };
+export default function* () {
+  yield* Script.status("Goal " + Script.inputs(inputs).kills);
+  yield* Script.sleep("1 minute");
+}"#,
     )
     .unwrap();
+    file
+}
+
+#[gpui::test]
+fn a_confirmed_switch_restarts_the_running_script_after_login(cx: &mut TestAppContext) {
+    let (dir, game) = setup(cx);
+    let file = hunt(dir.path());
     for (name, from, to) in DIRECTIONS {
         let view = open(game, name, from, cx);
         view.update(cx, |view, cx| {
             view.signed_in(online_as(name), cx);
             view.automation
                 .update_scripts(|s| s.safe_start_stop = false);
-            view.queue_script(file.clone(), Values::new(), false, cx);
+            view.queue_script(file.clone(), kills(4), false, cx);
+            view.queue_script("next.ts".into(), kills(8), false, cx);
             view.automation.update_scripts(|s| s.safe_start_stop = true);
         });
-        until(cx, |cx| {
-            view.read_with(cx, |view, _| view.watched_run().is_some())
-        });
+        let running = |cx: &mut TestAppContext| {
+            view.read_with(cx, |view, _| {
+                view.script_activity().as_deref() == Some("Goal 4")
+            })
+        };
+        until(cx, running);
+        let jobs = view.read_with(cx, |view, _| view.script.entries());
         let before = mounts(cx);
         switch(game, &view, to, cx);
         game.update(cx, |client, _, cx| {
@@ -353,17 +369,95 @@ export default function* () { yield* Effect.never; }"#,
         reply.unwrap().try_send(Ok(true)).unwrap();
         assert_reopened(&view, to, cx);
         view.read_with(cx, |view, cx| {
-            assert!(view.script.entries().is_empty());
+            assert_eq!(view.script.entry(), Some(&file));
+            assert!(!view.script.status().live);
             let lines = view.script_log.read(cx).page(None).lines;
             assert_eq!(
                 lines
                     .iter()
-                    .filter(|line| line.text == "forever.ts stopped")
+                    .filter(|line| line.text == "hunt.ts stopped")
                     .count(),
                 1
             );
         });
+        view.update(cx, |view, cx| view.signed_in(online_as(name), cx));
+        retreat(cx).unwrap().try_send(Ok(true)).unwrap();
+        until(cx, running);
+        view.read_with(cx, |view, _| assert_eq!(view.script.entries(), jobs));
     }
+}
+
+#[gpui::test]
+fn switching_without_retreat_restarts_a_standalone_script_and_leaves_the_queue_paused(
+    cx: &mut TestAppContext,
+) {
+    let (dir, game) = setup(cx);
+    cx.update(|cx| settings::set_confirm_close(false, cx));
+    let view = open(game, "main", ClientMode::Headed, cx);
+    let launch = Launch {
+        entry: hunt(dir.path()),
+        inputs: Supplied::Values(kills(7)),
+    };
+    view.update(cx, |view, cx| {
+        view.signed_in(online_as("main"), cx);
+        view.automation
+            .update_scripts(|s| s.safe_start_stop = false);
+        view.start_script(launch, cx);
+        view.edit_queue(cx, |queue| {
+            queue.add("later.ts".into(), kills(8));
+        });
+    });
+    let running = |cx: &mut TestAppContext| {
+        view.read_with(cx, |view, _| {
+            view.script_activity().as_deref() == Some("Goal 7")
+        })
+    };
+    until(cx, running);
+    switch(game, &view, ClientMode::Headless, cx);
+    assert_reopened(&view, ClientMode::Headless, cx);
+    view.update(cx, |view, cx| view.signed_in(online_as("main"), cx));
+    until(cx, running);
+    view.read_with(cx, |view, _| {
+        assert!(!view.script.status().playing);
+        let jobs = view.script.entries();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].script, Path::new("later.ts"));
+        assert!(jobs[0].waiting());
+    });
+}
+
+#[gpui::test]
+fn switching_does_not_repeat_a_script_that_finished_before_the_tab_heard_back(
+    cx: &mut TestAppContext,
+) {
+    let (dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headed, cx);
+    let file = dir.path().join("once.ts");
+    std::fs::write(&file, "export default function* () {}").unwrap();
+    game.update(cx, |client, _, cx| {
+        view.update(cx, |view, cx| {
+            view.signed_in(online_as("main"), cx);
+            view.automation
+                .update_scripts(|s| s.safe_start_stop = false);
+            view.queue_script(file, Values::new(), false, cx);
+        });
+        let Inbox::Headed(rx) = &cx.global::<Players>().0.last().unwrap().inbox else {
+            unreachable!()
+        };
+        loop {
+            let msg = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            if matches!(msg, Msg::Script(crate::scripting::ToPlayer::Ended(_))) {
+                break;
+            }
+        }
+        client.request_switch(&[view.entity_id()], ClientMode::Headless, true, cx);
+    })
+    .unwrap();
+    assert_reopened(&view, ClientMode::Headless, cx);
+    view.update(cx, |view, cx| {
+        view.signed_in(online_as("main"), cx);
+        assert!(!view.script.status().running);
+    });
 }
 
 #[gpui::test]
@@ -591,13 +685,24 @@ fn a_tab_that_moves_while_the_player_stops_reopens_in_its_new_window(cx: &mut Te
 
 #[gpui::test]
 fn stopping_mid_switch_keeps_existing_and_later_jobs_paused_after_login(cx: &mut TestAppContext) {
-    let (_dir, game) = setup(cx);
+    let (dir, game) = setup(cx);
     let view = open(game, "main", ClientMode::Headed, cx);
-    view.update(cx, |view, cx| view.signed_in(online_as("main"), cx));
+    let launch = Launch {
+        entry: hunt(dir.path()),
+        inputs: Supplied::Values(kills(3)),
+    };
+    view.update(cx, |view, cx| {
+        view.signed_in(online_as("main"), cx);
+        view.start_script(launch, cx);
+    });
     switch(game, &view, ClientMode::Headless, cx);
     let reply = retreat(cx).unwrap();
     view.update(cx, |view, cx| {
         view.queue_script("first.ts".into(), kills(4), false, cx);
+        assert_eq!(
+            view.summary(cx).script.shown.as_ref().unwrap().phase,
+            ScriptPhase::Held
+        );
     });
     cx.update(|cx| {
         let number = view.read(cx).tab_id().number();
@@ -613,11 +718,39 @@ fn stopping_mid_switch_keeps_existing_and_later_jobs_paused_after_login(cx: &mut
     assert_reopened(&view, ClientMode::Headless, cx);
     view.update(cx, |view, cx| {
         view.signed_in(online_as("main"), cx);
+        assert!(!view.script.status().running);
         assert!(!view.script.status().playing);
         assert_eq!(view.script.status().waiting, 2);
         let jobs = view.script.entries();
         assert_eq!(jobs[0].script, Path::new("first.ts"));
         assert_eq!(jobs[1].script, Path::new("second.ts"));
+    });
+}
+
+#[gpui::test]
+fn skipping_mid_switch_waits_for_login_to_start_the_next_job(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headed, cx);
+    let number = view.update(cx, |view, cx| {
+        view.signed_in(online_as("main"), cx);
+        view.queue_script("first.ts".into(), kills(4), false, cx);
+        view.queue_script("second.ts".into(), kills(8), false, cx);
+        view.tab_id().number()
+    });
+    switch(game, &view, ClientMode::Headless, cx);
+    let reply = retreat(cx).unwrap();
+    cx.update(|cx| commands::skip_current(number, cx).unwrap());
+    assert!(retreat(cx).is_none());
+    reply.try_send(Ok(true)).unwrap();
+    assert_reopened(&view, ClientMode::Headless, cx);
+    view.update(cx, |view, cx| {
+        assert!(!view.script.status().running);
+        view.signed_in(online_as("main"), cx);
+        assert_eq!(
+            view.script.entry().map(PathBuf::as_path),
+            Some(Path::new("second.ts"))
+        );
+        assert!(view.script.status().running);
     });
 }
 
@@ -832,7 +965,7 @@ fn switching_through_a_headless_worker_starts_login_and_joins_before_returning(
 }
 
 #[gpui::test]
-fn quitting_mid_switch_saves_waiting_jobs_during_retreat_and_reopen(cx: &mut TestAppContext) {
+fn quitting_mid_switch_saves_current_and_waiting_jobs(cx: &mut TestAppContext) {
     cx.update(|cx| TabRegistry::on_quit(cx, || {}));
     let (dir, game) = setup(cx);
     cx.update(|cx| {
@@ -847,6 +980,7 @@ fn quitting_mid_switch_saves_waiting_jobs_during_retreat_and_reopen(cx: &mut Tes
             });
             if retreating {
                 view.signed_in(online_as(name), cx);
+                view.queue_script("current.ts".into(), kills(2), true, cx);
             } else {
                 view.worker = cx.spawn(async |_, _| std::future::pending().await).shared();
             }
@@ -863,7 +997,14 @@ fn quitting_mid_switch_saves_waiting_jobs_during_retreat_and_reopen(cx: &mut Tes
     assert_eq!(saved.accounts.len(), 2);
     for plan in saved.accounts {
         assert!(plan.playing);
-        assert!(plan.current.is_none());
+        if plan.account == AccountId::of("main") {
+            let current = plan.current.unwrap();
+            assert_eq!(current.script, Path::new("current.ts"));
+            assert_eq!(current.values, kills(2));
+            assert!(current.queued);
+        } else {
+            assert!(plan.current.is_none());
+        }
         assert_eq!(plan.waiting.len(), 2);
         let first = format!("{}.ts", plan.account.as_str());
         assert_eq!(plan.waiting[0].script, Path::new(&first));

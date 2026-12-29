@@ -980,6 +980,7 @@ impl World {
             Some(JobState::Held { until, .. }) => match until {
                 ResumeCondition::Online => "held until online",
                 ResumeCondition::Dropped => "held until the relog drops",
+                ResumeCondition::Switching(_) => "held until the player reopens",
             },
             Some(JobState::Ended(_)) if self.jobs.leaving.is_some() => "retreating after the run",
             Some(JobState::Ended(_)) => "ended",
