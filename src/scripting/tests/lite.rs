@@ -64,6 +64,39 @@ pub(crate) fn requests(player: Player) {
         true
     );
     assert_eq!(
+        ask(callback("skua.GetAuraRuleStacks", json!(["Self", "Ward"]))),
+        2.5
+    );
+    assert_eq!(
+        ask(callback("skua.getAuraStacks", json!(["Self", "Ward"]))),
+        2
+    );
+    assert_eq!(
+        ask(callback("skua.GetAuraRuleStacks", json!(["Self", "Focus"]))),
+        3.
+    );
+    let active = ask(callback("skua.activeQuests", json!([])));
+    assert_eq!(active[0]["oRewards"]["itemsS"]["700"]["sName"], "Shell");
+    assert_eq!(active[0]["reward"][0]["ItemID"], 700);
+    let (waiting, arrived) = mpsc::channel();
+    let id = CallId(999);
+    player(ToPlayer::Call(Call{
+        run:ScriptRun::Skua(run),id,
+        request:skua::asked(json!({"domain":"skua","op":"wait","condition":{"kind":"cellChange","name":"Bridge","intervalMs":100},"timeoutMs":1000})).unwrap(),
+        reply:Replier::new(id,waiting),
+    }));
+    assert_eq!(
+        ask(
+            json!({"domain":"skua","op":"jump","cell":"Bridge","pad":"Spawn","autoCorrect":false,"clientOnly":true})
+        ),
+        true
+    );
+    let Command::Reply { reply, .. } = arrived.recv_timeout(Duration::from_secs(2)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(reply.unwrap(), true);
+
+    assert_eq!(
         ask(
             json!({"domain":"skua","op":"jump","cell":"Hall","pad":"Spawn","autoCorrect":true,"clientOnly":false})
         ),
@@ -160,10 +193,17 @@ public class Farm {
         if (bot.Player.Level != 70 || bot.Player.Health != 800) throw new Exception("player stats");
         if (core.Username() != "Walker" || bot.Flash.GetGameObject<int>("world.myAvatar.objData.CharID") != 192)
             throw new Exception("character");
+        if (bot.Inventory.HasSpaceFor(bot.Inventory.GetItem(401)) || !bot.Inventory.HasSpaceFor(bot.Inventory.GetItem(402),87))
+            throw new Exception("stack space");
         bot.Bank.Load();
         if (!core.CheckInventory("Spare", 2, false)) throw new Exception("bank");
         if (bot.Quests.EnsureLoad(71) == null || !core.EnsureAccept(71) || !bot.Quests.IsInProgress(71))
             throw new Exception("accept");
+        var loaded=bot.Quests.EnsureLoad(71);
+        if (loaded.Rewards.Count != 1 || loaded.Rewards[0].ID != 700 || loaded.SimpleRewards.Count != 1)
+            throw new Exception("quest rewards");
+        if (bot.Self.GetAuraRuleStacks("Ward") != 2.5f || bot.Self.GetAura("Ward")?.RemainingTime is not > 0)
+            throw new Exception("aura rules");
         bot.Map.Jump("Hall", "Spawn");
         bot.Kill.Monster("Frogzard");
         bot.Drops.Pickup(604);

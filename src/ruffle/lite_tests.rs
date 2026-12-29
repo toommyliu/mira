@@ -191,8 +191,16 @@ async fn farmer(game: &mut Game) {
     .await;
     let peer = &mut game.socket;
     assert_eq!(read(peer).await, "%xt%zm%getQuests%32%71%");
+    packet(
+        peer,
+        json!({"cmd":"aura+","tInf":"p:9","auras":[
+            {"nam":"Ward","stk":2,"val":2.5,"dur":120}, {"nam":"Focus","stk":3,"val":1,"dur":45}
+        ]}),
+    )
+    .await;
     packet(peer,json!({"cmd":"getQuests","quests":{"71":{
         "QuestID":71,"sName":"Collect a Scale","iSlot":9,"iValue":1,
+        "oRewards":{"itemsS":{"700":{"ItemID":700,"sName":"Shell","iQty":1,"iStk":99}}},
         "turnin":[{"ItemID":601,"iQty":1}],"oItems":{"601":{"ItemID":601,"sName":"Scale","bTemp":1}}
     }}})).await;
     assert_eq!(read(peer).await, "%xt%zm%acceptQuest%32%71%");

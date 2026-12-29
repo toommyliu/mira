@@ -199,6 +199,15 @@ impl Session {
         false
     }
 
+    pub(crate) fn place(&self, cell: &str, pad: &str) -> bool {
+        let Some(client) = self.client() else {
+            return false;
+        };
+        client.borrow_mut().world.place(cell, pad);
+        self.changed.notify_waiters();
+        true
+    }
+
     pub(crate) fn abandon(&self, quest: i32) -> bool {
         let removed = self
             .client()

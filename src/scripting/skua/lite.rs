@@ -63,17 +63,17 @@ fn requirements(items: &[ItemCount]) -> Value {
 
 fn quest(w: &World, q: &Quest) -> Value {
     let rules = &q.rules;
-    let rewards = q
-        .rewards
-        .iter()
-        .map(|r| {
-            json!({"ItemID": r.item.item_id, "sName": r.item.name,
-        "iQty": r.item.quantity, "iStk": r.max_stack, "iRate": r.drop_chance})
-        })
-        .collect::<Vec<_>>();
+    let mut groups = json!({});
+    let mut rewards = Vec::with_capacity(q.rewards.len());
+    for r in &q.rewards {
+        let row = json!({"ItemID": r.item.item_id, "sName": r.item.name,
+            "iQty": r.item.quantity, "iStk": r.max_stack, "iRate": r.drop_chance});
+        groups[r.kind.group()][r.item.item_id.to_string()] = row.clone();
+        rewards.push(row);
+    }
     json!({"QuestID": q.id, "sName": q.name, "iSlot": q.slot.unwrap_or(-1), "iValue": q.value.unwrap_or_default(),
         "sField": rules.period, "iIndex": rules.index, "bUpg": rules.member, "iLvl": rules.level, "bOnce": q.once,
-        "status": w.accepted.contains(&q.id).then_some("In Progress"), "reward": rewards,
+        "status": w.accepted.contains(&q.id).then_some("In Progress"), "reward": rewards, "oRewards":groups,
         "oReqd": requirements(&rules.required), "oItems": requirements(&q.requirements),
         "turnin": q.requirements.iter().map(|i|json!({"ItemID": i.item_id, "iQty": i.quantity})).collect::<Vec<_>>()})
 }
@@ -256,8 +256,32 @@ pub(in crate::scripting) fn call(s: &Session, path: &str, args: &[Value]) -> Val
     }
 }
 
-fn free(w: &World, pool: ItemPool) -> i32 {
-    (w.inventory.capacity - w.inventory.used(pool)).max(0)
+fn space_for(
+    w: &World,
+    data: &Value,
+    pool: ItemPool,
+    quantity: i32,
+    purchase: bool,
+    outgoing: &Value,
+) -> bool {
+    let id = number(&data["ItemID"]);
+    let shop_id = number(&data["ShopItemID"]);
+    if purchase
+        && let Some(listing) = w.shop.as_ref().and_then(|s| {
+            s.items
+                .iter()
+                .find(|item| item.item_id == id && item.shop_item_id == shop_id)
+        })
+    {
+        return listing
+            .units(quantity)
+            .is_some_and(|units| w.fits_purchase(listing, units));
+    }
+    let outgoing = outgoing
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .map(|v| number(&v["ItemID"]));
+    w.inventory.has_space(id, pool, quantity, outgoing)
 }
 
 fn monsters(w: &World, available: bool) -> Value {
@@ -282,6 +306,7 @@ fn auras(rows: &[Aura]) -> Value {
             .map(|a| {
                 json!({"nam": a.name, "val": a.number().unwrap_or(1.), "n": a.stack,
         "icon": a.icon, "cat": a.category, "dur": a.duration, "persist": a.persistent,
+        "ts": a.expires_at.map_or(0, |end| (end - a.duration * 1000.).round() as i64),
         "remaining": a.expires_at.map_or(0.,|end|(end-now).max(0.)/1000.)})
             })
             .collect(),
@@ -294,13 +319,13 @@ fn target_auras(w: &World) -> &[Aura] {
 
 pub(super) fn read(s: &Session, request: &Request) -> Option<Value> {
     Some(match request {
-        Request::BagFreeSlots => json!(s.read(|w| free(w, ItemPool::Bag))),
-        Request::MiscFreeSlots => json!(s.read(|w| free(w, ItemPool::Misc))),
+        Request::BagFreeSlots => json!(s.read(|w| w.inventory.free_slots(ItemPool::Bag))),
+        Request::MiscFreeSlots => json!(s.read(|w| w.inventory.free_slots(ItemPool::Misc))),
         Request::BankFreeSlots => {
             json!(s.read(|w| (w.inventory.bank_capacity - w.inventory.bank_count).max(0)))
         }
         Request::HouseFreeSlots => {
-            json!(s.read(|w| (w.inventory.house_capacity - w.inventory.house.len() as i32).max(0)))
+            json!(s.read(|w| w.inventory.free_slots(ItemPool::House)))
         }
         Request::Position => s.read(|w| {
             w.me.position
@@ -446,30 +471,29 @@ pub(super) fn callback(s: &Session, function: &str, args: &[Value]) -> CallResul
                 "skua.inventoryBagUsedSlots" => json!(inv.used(ItemPool::Bag)),
                 "skua.inventoryMiscUsedSlots" => json!(inv.used(ItemPool::Misc)),
                 "skua.inventoryMiscSlots" => json!(inv.capacity),
-                "skua.freeSlots" => json!(free(
-                    w,
-                    if first == "misc" {
-                        ItemPool::Misc
-                    } else {
-                        ItemPool::Bag
-                    }
-                )),
+                "skua.freeSlots" => json!(inv.free_slots(if first == "misc" {
+                    ItemPool::Misc
+                } else {
+                    ItemPool::Bag
+                })),
                 "skua.inventoryPool" | "skua.inventoryHasSpaceFor" => {
                     let data: Value = serde_json::from_str(first).unwrap_or_default();
-                    let id = number(&data["ItemID"]);
                     let pool = ItemPool::of(
                         data["sType"].as_str().unwrap_or_default(),
                         data["sMeta"].as_str().unwrap_or_default(),
-                        data["bHouse"] == true,
+                        data["bHouse"] == true || number(&data["bHouse"]) == 1,
                     );
                     if function == "skua.inventoryPool" {
                         json!(pool)
                     } else {
-                        json!(
-                            inv.items.iter().any(|i| i.item_id == id)
-                                || free(w, pool) > 0
-                                || arg(3).is_string()
-                        )
+                        json!(space_for(
+                            w,
+                            &data,
+                            pool,
+                            number(arg(1)),
+                            arg(2) == true,
+                            arg(3)
+                        ))
                     }
                 }
                 "skua.getUnmetPurchaseRequirements" => {
@@ -489,8 +513,9 @@ pub(super) fn callback(s: &Session, function: &str, args: &[Value]) -> CallResul
                 "skua.selfAuras" => auras(&w.me.auras),
                 "skua.targetAuras" => auras(target_auras(w)),
                 "skua.GetAuraSnapshots" => auras(subject),
-                "skua.getAuraStacks" | "skua.GetAuraRuleStacks" => {
-                    json!(aura().map_or(0, |a| a.stack))
+                "skua.getAuraStacks" => json!(aura().map_or(0, |a| a.stack)),
+                "skua.GetAuraRuleStacks" => {
+                    json!(aura().map_or(0., |a| f64::from(a.stack).max(a.number().unwrap_or(0.))))
                 }
                 "skua.GetAurasValue" => json!(aura().and_then(Aura::number).unwrap_or(0.)),
                 "skua.HasAnyActiveAura" => json!(

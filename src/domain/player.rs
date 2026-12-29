@@ -755,28 +755,25 @@ async fn move_and_correct(
     let pad = pad.unwrap_or(DEFAULT_PAD);
     let _moving = loader.moves().begin();
     if let Some(s) = loader.session() {
-        return Ok(s.act(|c| {
-            let map = c.world.room.map.clone();
-            let known = map.as_ref().and_then(|m| {
-                m.cells
+        let map = s.read(|w| w.room.map.clone());
+        let known = map.as_ref().and_then(|m| {
+            m.cells
+                .iter()
+                .find(|v| v.name == cell || auto_correct && same_name(&v.name, cell))
+        });
+        let cell = known.map_or(cell, |v| &v.name);
+        let pad = known
+            .and_then(|v| {
+                v.pads
                     .iter()
-                    .find(|v| v.name == cell || auto_correct && same_name(&v.name, cell))
-            });
-            let cell = known.map_or(cell, |v| &v.name);
-            let pad = known
-                .and_then(|v| {
-                    v.pads
-                        .iter()
-                        .find(|p| auto_correct && same_name(&p.name, pad))
-                })
-                .map_or(pad, |p| &p.name);
-            if client_only {
-                c.world.place(cell, pad);
-                Ok(())
-            } else {
-                c.jump(cell, pad)
-            }
-        }));
+                    .find(|p| auto_correct && same_name(&p.name, pad))
+            })
+            .map_or(pad, |p| &p.name);
+        return Ok(if client_only {
+            s.place(cell, pad)
+        } else {
+            s.act(|c| c.jump(cell, pad))
+        });
     }
     if !move_to(loader, cell, pad, client_only).await? {
         return Ok(false);
