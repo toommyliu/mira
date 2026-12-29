@@ -140,6 +140,24 @@ fn a_script_listed_while_signing_in_starts_for_that_account_and_no_other() {
 }
 
 #[test]
+fn replacing_the_player_retires_the_walk_after_a_finished_run() {
+    let mut tab = Scene::online("main");
+    tab.tab.safe = true;
+    tab.run("hunt.ts");
+    tab.arrive();
+    tab.end(Outcome::Completed);
+    let walk = tab.walk();
+    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Stopping)));
+    tab.tab.online = false;
+    tab.send(JobEvent::PlayerReplaced);
+    assert!(tab.recalled(walk));
+    tab.come_online("main");
+    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Finished)));
+    tab.answer(walk);
+    assert_eq!(tab.runs, 1);
+}
+
+#[test]
 fn an_answer_to_a_retreat_from_before_a_lost_connection_does_not_launch_the_restart() {
     let mut tab = Scene::online("main");
     tab.tab.safe = true;

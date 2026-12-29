@@ -30,7 +30,7 @@ use self::{
     tab_row::{TabRow, Tally},
 };
 use super::{
-    PlayerView, TabRequest, Tool, ToolTarget, clock,
+    PlayerConfig, PlayerView, TabRequest, Tool, ToolTarget, clock,
     display::FrameRequest,
     file_panel::{self, Pick},
     glance::Glance,
@@ -364,6 +364,9 @@ pub(crate) fn init(data: PathBuf, armies: Armies, cx: &mut App) {
     cx.set_global(ScriptCatalog::new(data.join("scripts")));
     if !cx.has_global::<crate::accounts::AccountsStore>() {
         crate::accounts::install_from(&data, cx);
+    }
+    if !cx.has_global::<account_settings::AccountSettingsStore>() {
+        account_settings::init(data.join("characters"), cx);
     }
     let tabs = TabRegistry::new(data, armies, Default::default(), cx);
     register(tabs, cx);
@@ -811,6 +814,7 @@ impl Client {
                         match request {
                             TabRequest::Select => this.select(index, window, cx),
                             TabRequest::ShowSingle => this.show_single(index, window, cx),
+                            TabRequest::SwitchMode => this.switch_mode(view, window, cx),
                             TabRequest::Close => this.close_session(index, window, cx),
                             TabRequest::CancelLogin => {
                                 if let Some(account) = this.sessions[index].account(cx) {
@@ -847,6 +851,66 @@ impl Client {
         }
     }
 
+    fn player_config(
+        &self,
+        account: Option<&Account>,
+        lite: bool,
+        cx: &mut App,
+    ) -> anyhow::Result<PlayerConfig> {
+        let character = account
+            .filter(|_| !lite && settings::separate_aqw_settings(cx))
+            .map(|account| account_settings::folder(&account.id(), cx))
+            .transpose()?;
+        let storage = TabRegistry::storage(shared_objects::seed(&self.data), character, cx);
+        Ok(PlayerConfig {
+            storage,
+            network: self.network.clone(),
+            armies: self.armies.clone(),
+            lite,
+        })
+    }
+
+    fn switch_mode(
+        &mut self,
+        view: &Entity<PlayerView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = view.read(cx);
+        if self.asking() || !tab.can_switch() {
+            return;
+        }
+        let Some(account) = tab
+            .account_id()
+            .and_then(|id| crate::accounts::AccountsStore::read(cx).account(&id))
+            .cloned()
+        else {
+            return;
+        };
+        let result = self
+            .player_config(Some(&account), !tab.session.lite, cx)
+            .and_then(|config| {
+                let area = self.games_area(window, cx);
+                view.update(cx, |tab, cx| {
+                    tab.switch_mode(config, &account, window, cx)?;
+                    tab.seed_layout(area, window);
+                    anyhow::Ok(())
+                })
+            });
+        if let Err(error) = result {
+            tracing::error!(%error, "couldn't switch game mode");
+            self.notices.show(
+                None,
+                mira_ui::primitives::Toast::new("Couldn't switch modes")
+                    .body("Try again in this tab")
+                    .tone(mira_ui::Tone::Danger),
+                window,
+                cx,
+            );
+            cx.notify();
+        }
+    }
+
     fn open_session(
         &mut self,
         account: Option<&Account>,
@@ -854,23 +918,16 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Entity<PlayerView>> {
-        let character = account
-            .filter(|_| settings::separate_aqw_settings(cx))
-            .map(|account| account_settings::folder(&account.id(), cx))
-            .transpose()?;
-        let storage = TabRegistry::storage(shared_objects::seed(&self.data), character, cx);
-        let view = PlayerView::new(
-            storage,
-            self.network.clone(),
-            self.armies.clone(),
-            &self.roster,
-            Rc::clone(&self.extras),
-            window,
-            cx,
-        );
+        let lite = account.is_some_and(|a| account_settings::get(&a.id(), cx).launch_in_lite);
+        let config = self.player_config(account, lite, cx)?;
+        let view = PlayerView::new(config, &self.roster, Rc::clone(&self.extras), window, cx);
         #[cfg(test)]
         let view = match cx.default_global::<TabRegistry>().detached {
-            true => Ok(cx.new(|cx| PlayerView::detached(window, cx))),
+            true => Ok(cx.new(|cx| {
+                let mut tab = PlayerView::detached(window, cx);
+                tab.session.lite = lite;
+                tab
+            })),
             false => view,
         };
         let view = view?;
@@ -1232,7 +1289,7 @@ impl Client {
         let from = self.shown();
         let can_hold = self.sessions.get(from.active).is_some_and(|tab| {
             let view = tab.view.read(cx);
-            view.picture().is_some() || view.covering_minimal
+            view.session.lite || view.picture().is_some() || view.covering_minimal
         });
         let focusing_tile =
             from.layout == Layout::Grid && to.layout == Layout::Grid && from.sidebar == to.sidebar;

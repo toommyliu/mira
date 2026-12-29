@@ -25,3 +25,13 @@ Each account runs in its own tab, and tool windows follow whichever tab is selec
 | **Environment**     | Manage automatic drops, quest turn-ins, and boosts.                          |
 | **Packets**         | Inspect and send game packets.                                               |
 | **Loader/grabber**  | Load shops and quests, and inspect game data.                                |
+
+## Mira Lite
+
+Lite runs scripts without loading or drawing the game. The tab shows the character, connection status, and location. If the account has no login server, click **Choose server** in the tab.
+
+Mira opens the regular game by default. In **Manager**, add or edit an account and turn on **Launch in Lite** to change how that account starts.
+
+Click the eye button in the game bar to switch the current tab. Mira disconnects and signs back in on the same server. This leaves the saved launch setting unchanged. If a script was running, Mira restarts it when the same character comes back online.
+
+Use regular Mira for manual play, the in-game bank window, and scripts that depend on Flash objects or the game's interface. Lite supports script access to bank items and ignores cosmetic Flash calls.

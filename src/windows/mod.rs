@@ -15,6 +15,7 @@ mod input;
 mod inputs_dialog;
 mod inputs_form;
 mod launch_notice;
+mod lite;
 mod loader_grabber;
 mod log_page;
 mod manager;
@@ -193,38 +194,59 @@ pub struct PlayerView {
     outputs: Option<gpui::Task<()>>,
 }
 
-impl PlayerView {
-    pub fn new(
-        storage: PlayerStorage,
-        network: std::sync::Arc<crate::net::PlayerNetwork>,
-        armies: crate::army::Armies,
-        roster: &Roster,
-        extras: Rc<ExtrasStore>,
-        window: &mut Window,
+struct PlayerConfig {
+    storage: PlayerStorage,
+    network: std::sync::Arc<crate::net::PlayerNetwork>,
+    armies: crate::army::Armies,
+    lite: bool,
+}
+
+struct Started {
+    session: Runtime,
+    span: tracing::Span,
+    native: NativeView,
+    captured: crate::automation::packets::PacketInbox,
+    outputs: async_channel::Receiver<Output>,
+    stats: tokio::sync::watch::Receiver<Option<crate::ruffle::stats::Report>>,
+    exited: tokio::sync::oneshot::Receiver<anyhow::Result<crate::ruffle::Shutdown>>,
+}
+
+impl PlayerConfig {
+    fn start(
+        self,
+        previous: Option<tokio::sync::watch::Receiver<()>>,
+        automation: &Automation,
+        seat: &Seat,
+        extras: &ExtrasStore,
+        window: &Window,
         cx: &mut App,
-    ) -> anyhow::Result<Entity<PlayerView>> {
+    ) -> anyhow::Result<Started> {
+        let Self {
+            storage,
+            network,
+            armies,
+            lite,
+        } = self;
         let mut native = NativeView::attach(window)?;
         let (exit, exited) = tokio::sync::oneshot::channel();
         let (outputs_tx, outputs) = async_channel::unbounded();
         let (captured_tx, captured) = crate::automation::packets::pending();
         let (stats_tx, stats) = tokio::sync::watch::channel(None);
-        let automation = Automation::default();
-        let seat = roster.seat();
         static SESSIONS: AtomicU64 = AtomicU64::new(1);
         // At error level the span stays enabled under any filter, so every event names its session.
         let span = tracing::error_span!("session", id = SESSIONS.fetch_add(1, Ordering::Relaxed));
         let preferences = crate::settings::player(cx);
         let folder = storage.folder.clone();
         let launch = PlayerLaunch {
-            previous: None,
-            lite: false,
+            previous,
+            lite,
             preferences,
             storage,
             network,
             outputs: outputs_tx,
             captured: captured_tx,
             stats: stats_tx,
-            automation: Automation::clone(&automation),
+            automation: automation.clone(),
             extras: extras.watch(),
             profiles: combat_profiles::watch(cx),
             armies,
@@ -235,19 +257,56 @@ impl PlayerView {
         TabRegistry::track(
             worker,
             (),
-            session.until_stop().map(|running| (folder, running)),
+            session
+                .until_stop()
+                .filter(|_| !lite)
+                .map(|running| (folder, running)),
             cx,
         );
-        let inbox = session.inbox();
-        let watched = session.inbox();
-        let occlusion = Automation::clone(&automation);
-        native.connect(
-            move |shown_at| inbox.request_frame(shown_at),
-            move |visible| {
-                occlusion.set_occluded(!visible);
-                watched.post(Msg::View(ViewEvent::Visible(visible)));
-            },
-        );
+        if !lite {
+            let inbox = session.inbox();
+            let watched = session.inbox();
+            let occlusion = automation.clone();
+            native.connect(
+                move |shown_at| inbox.request_frame(shown_at),
+                move |visible| {
+                    occlusion.set_occluded(!visible);
+                    watched.post(Msg::View(ViewEvent::Visible(visible)));
+                },
+            );
+        }
+        session.set_full_screen(window.is_fullscreen());
+        Ok(Started {
+            session,
+            span,
+            native,
+            captured,
+            outputs,
+            stats,
+            exited,
+        })
+    }
+}
+
+impl PlayerView {
+    fn new(
+        config: PlayerConfig,
+        roster: &Roster,
+        extras: Rc<ExtrasStore>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> anyhow::Result<Entity<PlayerView>> {
+        let automation = Automation::default();
+        let seat = roster.seat();
+        let Started {
+            session,
+            span,
+            native,
+            captured,
+            outputs,
+            stats,
+            exited,
+        } = config.start(None, &automation, &seat, &extras, window, cx)?;
         Ok(cx.new(|cx| {
             watch_changes(automation.watch_quests(), cx).detach();
             watch_changes(automation.watch_drops(), cx).detach();
@@ -275,7 +334,6 @@ impl PlayerView {
                 cx,
             );
             let full_screen = window.is_fullscreen();
-            session.set_full_screen(full_screen);
             let focus = cx.focus_handle();
             let observers = Self::watch_window(&focus, window, cx);
             let profiles = cx.observe_global::<CombatProfileStore>(|this: &mut Self, cx| {
@@ -329,6 +387,92 @@ impl PlayerView {
                 outputs: Some(outputs),
             }
         }))
+    }
+
+    fn can_switch(&self) -> bool {
+        self.account.is_some()
+            && self.player_running()
+            && !self.closing()
+            && matches!(self.loading, Loading::Done)
+    }
+
+    fn switch_mode(
+        &mut self,
+        config: PlayerConfig,
+        account: &crate::accounts::Account,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let started = config.start(
+            Some(self.session.finishing.clone()),
+            &self.automation,
+            &self.seat,
+            &self.extras,
+            window,
+            cx,
+        )?;
+
+        self.replace_player(started, account, window, cx);
+        Ok(())
+    }
+
+    fn replace_player(
+        &mut self,
+        started: Started,
+        account: &crate::accounts::Account,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Started {
+            session,
+            span,
+            native,
+            captured,
+            outputs,
+            stats,
+            exited,
+        } = started;
+        // Keep the tab, queued jobs and script inputs. A running script gets
+        // a fresh player mailbox when the same character comes back online.
+        self.status = Ok(None);
+        self.script_event(crate::tabs::jobs::JobEvent::PlayerReplaced, cx);
+        self.outputs = None;
+        self.session.stop();
+        self.clear_display();
+        self.session = session;
+        self.span = span;
+        self.native = native;
+        self.automation.set_online(false);
+        if self.session.lite {
+            self.automation.set_occluded(false);
+        }
+        self.seat.publish(None);
+        self.loading = Loading::Started;
+        self.login_captured = false;
+        self.servers.clear();
+        self.bar.located(None);
+        self.bar.identified(None);
+        self.stats = None;
+        self.hovered = false;
+        self.mouse = input::Mouse::default();
+        self.cursor = MouseCursor::Arrow;
+        self.text_field_focused = false;
+        self.marked = None;
+        self.covering_minimal = false;
+        self.packets.update(cx, |log, cx| {
+            log.listen(captured, self.session.exit.clone(), cx)
+        });
+        self.outputs = Some(Self::watch_player(
+            self.session.exit.clone(),
+            exited,
+            outputs,
+            stats,
+            Self::present_menu,
+            cx,
+        ));
+        self.throttle(window);
+        self.reconnect(account, None);
+        self.changed(cx);
     }
 
     fn watch_window(
@@ -1111,6 +1255,14 @@ impl Render for PlayerView {
         reason = "Flash letterboxes the stage in black"
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .when(!self.tiled, |root| root.child(self.bar(cx)));
+        if self.session.lite {
+            return root.bg(cx.theme().background).child(self.lite_panel(cx));
+        }
         let this = cx.entity();
         self.sync_minimal_state();
         let picture = self.picture().map(|frame| frame.layout);
@@ -1239,12 +1391,7 @@ impl Render for PlayerView {
                     .ok();
                 }))
             });
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .when(!self.tiled, |root| root.child(self.bar(cx)))
-            .child(player)
+        root.child(player)
     }
 }
 

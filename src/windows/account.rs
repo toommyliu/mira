@@ -4,7 +4,7 @@ use gpui::{App, Context, EventEmitter, SharedString};
 
 use super::{Loading, PlayerView, glance::Glance};
 use crate::{
-    accounts::{Account, AccountId},
+    accounts::{Account, AccountId, AccountsStore},
     automation::sign_in::ConnectionStatus,
     domain::{
         player::Identity,
@@ -29,6 +29,7 @@ impl EventEmitter<PresenceChanged> for PlayerView {}
 impl EventEmitter<PlayerIdentified> for PlayerView {}
 
 pub(super) struct Link {
+    server: Option<String>,
     name: String,
     username: String,
 }
@@ -36,6 +37,7 @@ pub(super) struct Link {
 impl Link {
     fn new(account: &Account) -> Self {
         Self {
+            server: account.server.clone(),
             name: account.name.clone(),
             username: account.username.clone(),
         }
@@ -57,8 +59,8 @@ impl PlayerView {
             return;
         }
         // The launch belongs to this tab even if player initialization failed.
-        self.link(account);
         self.status = Ok(None);
+        self.link(account);
         self.signing_in(account.id(), pending_jobs, cx);
         if !self.ensure_player(cx) {
             return;
@@ -69,12 +71,35 @@ impl PlayerView {
         self.changed(cx);
     }
 
+    pub(super) fn reconnect(&mut self, account: &Account, server: Option<String>) {
+        let server = if let Some(link) = &mut self.account {
+            if server.is_some() {
+                link.server = server;
+            }
+            link.server.clone()
+        } else {
+            None
+        };
+        self.session.sign_in(
+            account.credentials(),
+            server.or_else(|| account.server.clone()),
+        );
+    }
+
     fn link(&mut self, account: &Account) {
         if self.account_id() != Some(account.id()) {
             self.span
                 .in_scope(|| tracing::trace!(account = %account.username, "linked an account"));
         }
-        self.account = Some(Link::new(account));
+        let mut link = Link::new(account);
+        if let Ok(Some(ConnectionStatus::Online {
+            server: Some(server),
+            ..
+        })) = self.login_status()
+        {
+            link.server = Some(server.clone());
+        }
+        self.account = Some(link);
     }
 
     pub(super) fn identified(
@@ -113,6 +138,19 @@ impl PlayerView {
         }
         if let ConnectionStatus::Online { player, .. } = &status {
             self.identified(Some(player.clone()), cx);
+        }
+        if let Some(link) = &mut self.account {
+            match &status {
+                ConnectionStatus::Online {
+                    server: Some(server),
+                    ..
+                }
+                | ConnectionStatus::Joining {
+                    server: Some(server),
+                } => link.server = Some(server.clone()),
+                ConnectionStatus::ChooseServer | ConnectionStatus::Failed(_) => link.server = None,
+                _ => {}
+            }
         }
         let lost = matches!(
             status,
@@ -315,6 +353,17 @@ impl TabPlayer for PlayerView {
             )
     }
 
+    fn log_in(&mut self, server: Option<String>, cx: &App) -> bool {
+        let Some(account) = self
+            .account_id()
+            .and_then(|id| AccountsStore::read(cx).account(&id))
+        else {
+            return false;
+        };
+        self.reconnect(account, server);
+        true
+    }
+
     fn sign_in_again(&mut self, account: &Account, cx: &mut Context<Self>) {
         if self.signed_out() {
             self.sign_in(account, Queue::default(), cx);
@@ -415,6 +464,107 @@ mod tests {
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Held));
             tab.signed_in(online_as("main"), cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
+        });
+    }
+
+    #[gpui::test]
+    fn retrying_after_a_refused_server_returns_to_the_picker(cx: &mut TestAppContext) {
+        use crate::ruffle::{Msg, Runtime};
+        let (tab, cx) = tab(cx);
+        let account = account("main");
+        let (session, messages) = Runtime::observed();
+        tab.update(cx, |tab, cx| {
+            tab.session = session;
+            tab.adopt(&account, Queue::default(), cx);
+            tab.signed_in(ConnectionStatus::ChooseServer, cx);
+            tab.reconnect(&account, Some("Twig".into()));
+            tab.signed_in(ConnectionStatus::Failed("Members only".into()), cx);
+            tab.reconnect(&account, None);
+        });
+        let requests: Vec<_> = messages
+            .try_iter()
+            .filter_map(|msg| match msg {
+                Msg::SignIn { server, .. } => Some(server),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(requests, [Some("Twig".into()), None]);
+    }
+
+    #[gpui::test]
+    fn switching_modes_reconnects_on_the_current_server_and_restarts_the_same_job(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{
+            ruffle::{Msg, Runtime},
+            windows::{NativeView, Started},
+        };
+        let (tab, cx) = tab(cx);
+        let account = account("main");
+        tab.update(cx, |tab, cx| {
+            assert!(!tab.can_switch());
+            tab.adopt(&account, Queue::default(), cx);
+            let mut status = online_as("main");
+            if let ConnectionStatus::Online { server, .. } = &mut status {
+                *server = Some("Artix".into());
+            }
+            tab.signed_in(status, cx);
+            tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
+            assert!(tab.can_switch());
+        });
+        let mut lifetimes = Vec::new();
+        for lite in [true, false] {
+            let (mut session, messages) = Runtime::observed();
+            session.lite = lite;
+            let (output, outputs) = async_channel::unbounded();
+            let (exit, exited) = tokio::sync::oneshot::channel();
+            lifetimes.push(exit);
+            let started = Started {
+                session,
+                span: tracing::Span::none(),
+                native: NativeView::detached(),
+                captured: crate::automation::packets::pending().1,
+                outputs,
+                stats: tokio::sync::watch::channel(None).1,
+                exited,
+            };
+            cx.update(|window, cx| {
+                tab.update(cx, |tab, cx| {
+                    let old = tab.session.exit.clone();
+                    tab.replace_player(started, &account, window, cx);
+                    assert!(old.stopped());
+                    assert_eq!(tab.session.lite, lite);
+                    assert!(!tab.can_switch());
+                    assert_eq!(phase(tab, cx), Some(ScriptPhase::Held));
+                })
+            });
+            let Some(Msg::SignIn {
+                credentials,
+                server,
+            }) = messages
+                .try_iter()
+                .find(|msg| matches!(msg, Msg::SignIn { .. }))
+            else {
+                panic!("expected login")
+            };
+            assert_eq!(server.as_deref(), Some("Artix"));
+            assert_eq!(credentials.username, "main");
+            output.try_send(crate::ruffle::Output::Loaded).unwrap();
+            let status = if lite {
+                ConnectionStatus::LoggingIn { attempt: 1, of: 1 }
+            } else {
+                online_as("main")
+            };
+            output
+                .try_send(crate::ruffle::Output::Connection(status))
+                .unwrap();
+            cx.run_until_parked();
+            assert!(tab.read_with(cx, |tab, _| tab.can_switch()));
+        }
+        tab.read_with(cx, |tab, cx| {
+            assert!(tab.can_switch());
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
+            assert_eq!(tab.account_id(), Some(account.id()));
         });
     }
 

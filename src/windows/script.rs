@@ -574,6 +574,28 @@ export default function* () {
     }
 
     #[gpui::test]
+    fn replacing_a_player_finishes_pending_skua_input_checks(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = running_tab(cx);
+        let path = folder.join("missing.cs");
+        let answered = std::rc::Rc::new(Cell::new(0));
+        tab.update(cx, |tab, cx| {
+            for discovery in [SkuaDiscovery::Explicit, SkuaDiscovery::Automatic] {
+                let done = answered.clone();
+                tab.read_inputs(path.clone(), discovery, cx, move |_, _, _, latest, _| {
+                    assert_eq!(latest, discovery == SkuaDiscovery::Automatic);
+                    done.set(done.get() + 1)
+                });
+            }
+            tab.session.stop();
+            tab.session = crate::ruffle::Runtime::detached();
+        });
+        settle(&tab, cx, |tab, _| {
+            answered.get() == 2 && tab.script.loading_options.is_none()
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     async fn player_failure_cancels_a_skua_input_check_before_the_exit_notification(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1726,7 +1748,13 @@ export default function* () {
         assert!(player.try_iter().any(
             |message| matches!(message, Msg::SignIn {server: Some(name), ..} if name == "Twig")
         ));
-        tab.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
+        tab.update(cx, |tab, cx| {
+            tab.reconnect(&account("main"), None);
+            tab.signed_in(online_as("main"), cx);
+        });
+        assert!(player.try_iter().any(
+            |message| matches!(message, Msg::SignIn {server: Some(name), ..} if name == "Twig")
+        ));
         cx.update(|cx| {
             cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
                 crate::net::Server::sample("Twig", 42, 100, 20),

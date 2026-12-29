@@ -767,14 +767,7 @@ impl TabHandle {
                             .unwrap_or(false);
                     }
                     TabCommand::SelectServer(server) => {
-                        let player = view.read(cx);
-                        let Some(account) = player
-                            .account_id()
-                            .and_then(|id| AccountsStore::read(cx).account(&id))
-                        else {
-                            return false;
-                        };
-                        let summary = player.summary(cx);
+                        let summary = view.read(cx).summary(cx);
                         match summary.login {
                             Login::Online
                                 if summary
@@ -785,9 +778,9 @@ impl TabHandle {
                             | Login::Online
                             | Login::LoggingIn { .. }
                             | Login::Joining
-                            | Login::Reconnecting => player
-                                .runtime()
-                                .sign_in(account.credentials(), Some(server)),
+                            | Login::Reconnecting => {
+                                return view.update(cx, |tab, cx| tab.log_in(Some(server), cx));
+                            }
                             _ => return false,
                         }
                     }

@@ -247,6 +247,7 @@ pub(super) fn refresh<W: TabTool>(
     let available = view.read(cx).player_running();
     if let Some(current) = shown
         && current.id == view.entity_id()
+        && current.exit.same_player(&view.read(cx).session.exit)
         && current.watching.is_some() == available
     {
         if current.title != title || current.numbered != numbered {
@@ -453,6 +454,17 @@ mod tests {
             .update(|cx| single_window::shown::<Environment>(cx))
             .unwrap();
         let environment = handle.root(cx).unwrap();
+        main.update(cx, |main, cx| {
+            main.session = crate::ruffle::Runtime::detached();
+            main.session.lite = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        environment.update(cx, |tool, cx| {
+            let shown = tool.binding().shown.as_ref().unwrap();
+            assert!(shown.available());
+            assert!(shown.exit.same_player(&main.read(cx).session.exit));
+        });
         let mut tool = VisualTestContext::from_window(handle.into(), cx);
         tool.simulate_accessibility_activation();
         tool.update(|window, cx| {

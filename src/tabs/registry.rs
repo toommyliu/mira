@@ -71,6 +71,7 @@ pub(crate) trait TabPlayer: ScriptHost + EventEmitter<PresenceChanged> {
     fn can_replace(&self) -> bool;
     fn tab_id(&self) -> crate::ids::TabId;
     fn adopt(&mut self, account: &Account, jobs: Queue, cx: &mut Context<Self>);
+    fn log_in(&mut self, server: Option<String>, cx: &App) -> bool;
     fn sign_in_again(&mut self, account: &Account, cx: &mut Context<Self>);
     fn could_not_sign_in(&mut self, error: String, cx: &mut Context<Self>);
 }

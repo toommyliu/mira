@@ -508,6 +508,7 @@ pub(crate) enum JobEvent<R> {
     },
     SigningIn(AccountId),
     Identified(AccountId),
+    PlayerReplaced,
     Offline {
         lost: bool,
     },
@@ -893,6 +894,11 @@ impl<R> Jobs<R> {
             }
             JobEvent::Identified(character) => {
                 named_a_run = self.identified(character, tab, &mut effects);
+            }
+            JobEvent::PlayerReplaced => {
+                // A walk sent to the old player can no longer report its arrival.
+                self.leaving = None;
+                self.offline(true, tab, &mut effects);
             }
             JobEvent::Offline { lost } => self.offline(lost, tab, &mut effects),
             JobEvent::Online => {}

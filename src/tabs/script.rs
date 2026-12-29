@@ -40,6 +40,7 @@ pub(crate) struct Finished;
 
 pub(crate) enum TabRequest {
     Select,
+    SwitchMode,
     ShowSingle,
     Close,
     CancelLogin,
@@ -470,11 +471,30 @@ pub(crate) trait ScriptHost:
         }
         let issued = self.script_mut().next_read();
         let preview = discovery == SkuaDiscovery::Automatic && is_skua_script(&entry);
-        let read =
-            inspector::read_for_tab(entry.clone(), self.runtime().exit.clone(), discovery, cx);
+        let mut exit = self.runtime().exit.clone();
+        let mut read = inspector::read_for_tab(entry.clone(), exit.clone(), discovery, cx);
         let task = cx.spawn(async move |this, cx| {
-            let Some(read) = read.await else {
-                return;
+            let read = loop {
+                if let Some(read) = read.await {
+                    break read;
+                }
+                // Keep the same request and its order if only the player was replaced.
+                let Ok(Some(retry)) = this.update(cx, |this, cx| {
+                    let player = &this.runtime().exit;
+                    if exit.same_player(player) || player.stopped() || this.closing() {
+                        return None;
+                    }
+                    exit = player.clone();
+                    Some(inspector::read_for_tab(
+                        entry.clone(),
+                        exit.clone(),
+                        discovery,
+                        cx,
+                    ))
+                }) else {
+                    return;
+                };
+                read = retry;
             };
             let _ = this.update(cx, |this, cx| {
                 if !this.ensure_player(cx) {

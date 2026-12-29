@@ -358,3 +358,37 @@ fn an_error_opening_an_account_lasts_until_it_is_asked_for_again_or_a_tab_holds_
     assert_eq!(error(cx), None, "a tab holds the account");
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[gpui::test]
+fn only_opted_in_accounts_launch_without_frame_requests(cx: &mut gpui::TestAppContext) {
+    let (client, cx, folder) = launching("lite-launch", cx);
+    let main = account("main");
+    cx.update(|_, cx| {
+        account_settings::change(&main.id(), cx, |settings| settings.launch_in_lite = true)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            for (who, lite) in [
+                (Some(&main), true),
+                (Some(&account("alt")), false),
+                (None, false),
+            ] {
+                let tab = client
+                    .open_session(who, Attention::Front, window, cx)
+                    .unwrap();
+                let area = client.games_area(window, cx);
+                tab.update(cx, |view, cx| {
+                    assert_eq!(view.session.lite, lite);
+                    let (mut runtime, messages) = crate::ruffle::Runtime::observed();
+                    runtime.lite = lite;
+                    view.session = runtime;
+                    view.seed_layout(area, window);
+                    view.prepare(area, FrameRequest::Current, window, cx);
+                    assert_eq!(messages.try_iter().count() == 0, lite);
+                });
+            }
+        })
+    });
+    std::fs::remove_dir_all(folder).unwrap();
+}
