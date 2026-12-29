@@ -72,18 +72,14 @@ impl PlayerView {
     }
 
     pub(super) fn reconnect(&mut self, account: &Account, server: Option<String>) {
-        let server = if let Some(link) = &mut self.account {
-            if server.is_some() {
-                link.server = server;
-            }
-            link.server.clone()
-        } else {
-            None
+        let Some(link) = &mut self.account else {
+            return;
         };
-        self.session.sign_in(
-            account.credentials(),
-            server.or_else(|| account.server.clone()),
-        );
+        if server.is_some() {
+            link.server = server;
+        }
+        self.session
+            .sign_in(account.credentials(), link.server.clone());
     }
 
     fn link(&mut self, account: &Account) {
@@ -472,14 +468,17 @@ mod tests {
     fn retrying_after_a_refused_server_returns_to_the_picker(cx: &mut TestAppContext) {
         use crate::ruffle::{Msg, Runtime};
         let (tab, cx) = tab(cx);
-        let account = account("main");
+        let mut account = account("main");
+        account.server = Some("Sir Ver".into());
         let (session, messages) = Runtime::observed();
         tab.update(cx, |tab, cx| {
             tab.session = session;
-            tab.adopt(&account, Queue::default(), cx);
+            tab.sign_in(&account, Queue::default(), cx);
+            tab.signed_in(ConnectionStatus::Failed("Members only".into()), cx);
+            tab.reconnect(&account, None);
             tab.signed_in(ConnectionStatus::ChooseServer, cx);
             tab.reconnect(&account, Some("Twig".into()));
-            tab.signed_in(ConnectionStatus::Failed("Members only".into()), cx);
+            tab.signed_in(ConnectionStatus::Failed("Server full".into()), cx);
             tab.reconnect(&account, None);
         });
         let requests: Vec<_> = messages
@@ -489,7 +488,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(requests, [Some("Twig".into()), None]);
+        assert_eq!(
+            requests,
+            [Some("Sir Ver".into()), None, Some("Twig".into()), None]
+        );
     }
 
     #[gpui::test]
