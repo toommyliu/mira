@@ -81,7 +81,7 @@ pub(crate) struct Inbox {
 }
 
 impl Inbox {
-    fn executor(&self) -> Rc<Executor<Msg>> {
+    fn executor(&self) -> Rc<Executor> {
         let inbox = self.clone();
         Executor::new(move |runnable| inbox.post(Msg::Poll(runnable)))
     }

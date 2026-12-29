@@ -322,13 +322,14 @@ function analyze(files: Record<string, string>) {
         owners.set(key, file);
       }
     }
-    for (const {
-      from,
-      path: [to],
-      test,
-    } of references) {
+    for (const { from, path, test } of references) {
+      const [to] = path;
       if (!to || to === from) continue;
       const prod = !testFile && !test;
+      if (prod && from === "bridge" && to === "ruffle_core") {
+        const name = path.join("::");
+        if (name !== "ruffle_core::external::Value") violations.push(file + " imports " + name);
+      }
       if (
         (to === "windows" && from !== "app") ||
         (to === "app" && from !== "main") ||
@@ -663,6 +664,27 @@ test("ruffle-free production code cannot use ruffle or ruffle_core", () => {
       file + " imports ruffle_core",
     ]);
   }
+});
+
+test("production bridge code can only import Value from ruffle_core", () => {
+  const result = analyze({
+    "main.rs": "mod bridge;",
+    "bridge/mod.rs": `
+      pub(crate) use ruffle_core::external::Value;
+      use ruffle_core::{Player, external::ExternalInterfaceProvider};
+      use ruffle_core::external::*;
+      fn run(_: &ruffle_core::context::UpdateContext) {}
+      #[cfg(test)] use ruffle_core::PlayerBuilder;
+      #[cfg(test)] mod fixtures;
+    `,
+    "bridge/fixtures.rs": "use ruffle_core::Player;",
+  });
+  assert.deepEqual(result.violations, [
+    "bridge/mod.rs imports ruffle_core::Player",
+    "bridge/mod.rs imports ruffle_core::external::ExternalInterfaceProvider",
+    "bridge/mod.rs imports ruffle_core::external::*",
+    "bridge/mod.rs imports ruffle_core::context::UpdateContext",
+  ]);
 });
 
 test("generated bindings stay private to bridge", () => {

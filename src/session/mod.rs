@@ -163,8 +163,8 @@ fn subscribe<F: Fn(&Event) -> bool + 'static>(
     move |wants| bridge.subscribe(wants)
 }
 
-pub(crate) fn install_background_tasks<M: Send + 'static>(
-    executor: &Executor<M>,
+pub(crate) fn install_background_tasks(
+    executor: &Executor,
     session: &GameSession,
     automation: &Automation,
     captured: PacketOutbox,

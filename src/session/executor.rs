@@ -1,19 +1,17 @@
-use std::{cell::RefCell, marker::PhantomData, rc::Rc, sync::mpsc};
+use std::{cell::RefCell, rc::Rc, sync::mpsc};
 
 use crate::worker::LocalTasks;
 
-pub(crate) struct Executor<M: Send + 'static> {
+pub(crate) struct Executor {
     local: Rc<LocalTasks>,
     tasks: RefCell<Vec<async_task::Task<()>>>,
-    message: PhantomData<fn(M)>,
 }
 
-impl<M: Send + 'static> Executor<M> {
+impl Executor {
     pub(crate) fn new(schedule: impl Fn(async_task::Runnable) + Send + Sync + 'static) -> Rc<Self> {
         Rc::new(Self {
             local: LocalTasks::new(schedule),
             tasks: RefCell::default(),
-            message: PhantomData,
         })
     }
 
@@ -28,11 +26,11 @@ impl<M: Send + 'static> Executor<M> {
         tasks.push(task);
     }
 
-    pub(crate) fn cancel_on_drop<'a>(&'a self, rx: &'a mpsc::Receiver<M>) -> Shutdown<'a, M> {
+    pub(crate) fn cancel_on_drop<'a, M>(&'a self, rx: &'a mpsc::Receiver<M>) -> Shutdown<'a, M> {
         Shutdown { executor: self, rx }
     }
 
-    pub(crate) fn cancel(&self, rx: &mpsc::Receiver<M>) {
+    pub(crate) fn cancel<M>(&self, rx: &mpsc::Receiver<M>) {
         self.tasks.borrow_mut().clear();
         // A background wake can mark a local task scheduled before its runnable reaches the inbox.
         while !self.local.is_empty() {
@@ -44,12 +42,12 @@ impl<M: Send + 'static> Executor<M> {
     }
 }
 
-pub(crate) struct Shutdown<'a, M: Send + 'static> {
-    executor: &'a Executor<M>,
+pub(crate) struct Shutdown<'a, M> {
+    executor: &'a Executor,
     rx: &'a mpsc::Receiver<M>,
 }
 
-impl<M: Send + 'static> Drop for Shutdown<'_, M> {
+impl<M> Drop for Shutdown<'_, M> {
     fn drop(&mut self) {
         self.executor.cancel(self.rx);
     }

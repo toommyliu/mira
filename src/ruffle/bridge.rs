@@ -1,7 +1,4 @@
-use std::{
-    rc::Rc,
-    sync::{self, Arc, Mutex, TryLockError},
-};
+use std::sync::{Arc, Mutex, TryLockError};
 
 use ruffle_core::{
     Player,
@@ -9,23 +6,12 @@ use ruffle_core::{
     external::{CallbackError, ExternalInterfaceProvider},
 };
 
-use crate::bridge::{Bridge, BridgeError, Loader, Moves, Value};
-
-struct RuffleLoader {
-    player: sync::Weak<Mutex<Player>>,
-    moves: Moves,
-}
+use crate::bridge::{Bridge, BridgeError, Value};
 
 pub(super) fn attach(bridge: &Bridge, player: &Arc<Mutex<Player>>) {
-    bridge.attach(Rc::new(RuffleLoader {
-        player: Arc::downgrade(player),
-        moves: bridge.moves().clone(),
-    }));
-}
-
-impl Loader for RuffleLoader {
-    fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
-        let player = self.player.upgrade().ok_or(BridgeError::Stopped)?;
+    let player = Arc::downgrade(player);
+    bridge.attach(move |callback, args| {
+        let player = player.upgrade().ok_or(BridgeError::Stopped)?;
         let mut player = player.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => BridgeError::Reentrant(callback),
             TryLockError::Poisoned(_) => BridgeError::Stopped,
@@ -44,11 +30,7 @@ impl Loader for RuffleLoader {
                     }
                 })
         })
-    }
-
-    fn moves(&self) -> &Moves {
-        &self.moves
-    }
+    });
 }
 
 pub(super) struct PlayerEvents<F> {
@@ -75,9 +57,10 @@ impl<F: Fn()> ExternalInterfaceProvider for PlayerEvents<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::Loader;
 
     #[test]
-    fn a_busy_player_rejects_calls_until_unlocked() {
+    fn loader_calls_report_callback_and_player_errors() {
         let (player, bridge) = crate::bridge::tests::fixture();
         attach(&bridge, &player);
         let locked = player.lock().unwrap();
@@ -89,6 +72,17 @@ mod tests {
         assert_eq!(
             bridge.call("probe.echo", vec!["ready".into()]),
             Ok("ready".into())
+        );
+        assert_eq!(
+            bridge.call("probe.throw", vec![]),
+            Err(BridgeError::Threw {
+                callback: "probe.throw",
+                message: "boom".into()
+            })
+        );
+        assert_eq!(
+            bridge.call("probe.missing", vec![]),
+            Err(BridgeError::Unavailable("probe.missing"))
         );
         drop(player);
         assert_eq!(bridge.call("probe.echo", vec![]), Err(BridgeError::Stopped));

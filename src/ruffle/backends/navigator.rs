@@ -19,7 +19,7 @@ use crate::session::Executor;
 
 pub(crate) struct Navigator {
     net: Net,
-    executor: Rc<Executor<Msg>>,
+    executor: Rc<Executor>,
     inbox: Inbox,
     outputs: async_channel::Sender<Output>,
 }
@@ -27,7 +27,7 @@ pub(crate) struct Navigator {
 impl Navigator {
     pub(crate) fn new(
         net: Net,
-        executor: Rc<Executor<Msg>>,
+        executor: Rc<Executor>,
         inbox: Inbox,
         outputs: async_channel::Sender<Output>,
     ) -> Navigator {

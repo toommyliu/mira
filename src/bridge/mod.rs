@@ -93,9 +93,11 @@ pub(crate) trait Loader {
 #[derive(Clone, Default)]
 pub(crate) struct Bridge(Rc<Shared>);
 
+type LoaderCall = Rc<dyn Fn(&'static str, Vec<Value>) -> Result<Value, BridgeError>>;
+
 #[derive(Default)]
 struct Shared {
-    loader: RefCell<Option<Rc<dyn Loader>>>,
+    loader: RefCell<Option<LoaderCall>>,
     loaded: Cell<bool>,
     identity: RefCell<Rc<packets::SessionIdentity>>,
     dialog: tokio::sync::watch::Sender<bool>,
@@ -106,15 +108,17 @@ struct Shared {
 impl Bridge {
     #[cfg(test)]
     pub(crate) fn with_loader(loader: Rc<dyn Loader>) -> Self {
-        Self(Rc::new(Shared {
-            loader: RefCell::new(Some(loader)),
-            loaded: Cell::new(true),
-            ..Shared::default()
-        }))
+        let bridge = Self::default();
+        bridge.attach(move |callback, args| loader.call(callback, args));
+        bridge.0.loaded.set(true);
+        bridge
     }
 
-    pub(crate) fn attach(&self, loader: Rc<dyn Loader>) {
-        self.0.loader.replace(Some(loader));
+    pub(crate) fn attach(
+        &self,
+        loader: impl Fn(&'static str, Vec<Value>) -> Result<Value, BridgeError> + 'static,
+    ) {
+        self.0.loader.replace(Some(Rc::new(loader)));
     }
 
     pub(crate) fn detach(&self) {
@@ -130,7 +134,7 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn deliver(&self, event: Event) {
+    fn deliver(&self, event: Event) {
         match &event {
             Event::ConnectionDialog { mounted } => {
                 self.0.dialog.send_replace(*mounted);
@@ -243,7 +247,7 @@ impl Events {
 impl Loader for Bridge {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
         let loader = self.0.loader.borrow().clone().ok_or(BridgeError::Stopped)?;
-        loader.call(callback, args)
+        loader(callback, args)
     }
 
     fn moves(&self) -> &Moves {
@@ -413,7 +417,7 @@ pub(crate) mod tests {
         cell::RefCell,
         pin::pin,
         sync::{
-            self, Arc, Mutex, TryLockError,
+            Arc, Mutex, TryLockError,
             atomic::{AtomicUsize, Ordering},
         },
         task::{Context, Wake},
@@ -649,21 +653,10 @@ pub(crate) mod tests {
         (player, bridge)
     }
 
-    struct FixtureLoader {
-        player: sync::Weak<Mutex<Player>>,
-        moves: Moves,
-    }
-
     pub(super) fn attach(bridge: &Bridge, player: &Arc<Mutex<Player>>) {
-        bridge.attach(Rc::new(FixtureLoader {
-            player: Arc::downgrade(player),
-            moves: bridge.moves().clone(),
-        }));
-    }
-
-    impl Loader for FixtureLoader {
-        fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
-            let player = self.player.upgrade().ok_or(BridgeError::Stopped)?;
+        let player = Arc::downgrade(player);
+        bridge.attach(move |callback, args| {
+            let player = player.upgrade().ok_or(BridgeError::Stopped)?;
             let mut player = player.try_lock().map_err(|error| match error {
                 TryLockError::WouldBlock => BridgeError::Reentrant(callback),
                 TryLockError::Poisoned(_) => BridgeError::Stopped,
@@ -683,11 +676,7 @@ pub(crate) mod tests {
                         }
                     })
             })
-        }
-
-        fn moves(&self) -> &Moves {
-            &self.moves
-        }
+        });
     }
 
     impl ExternalInterfaceProvider for Bridge {
@@ -847,27 +836,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn calls_reach_loader_callbacks_and_report_their_failures() {
-        let (_player, bridge) = fixture();
-        assert!(bridge.loaded());
-        assert_eq!(
-            bridge.call("probe.echo", vec!["hello".into()]),
-            Ok("hello".into())
-        );
-        assert_eq!(
-            bridge.call("probe.throw", vec![]),
-            Err(BridgeError::Threw {
-                callback: "probe.throw",
-                message: "boom".into()
-            })
-        );
-        assert_eq!(
-            bridge.call("probe.missing", vec![]),
-            Err(BridgeError::Unavailable("probe.missing"))
-        );
-    }
-
-    #[test]
     fn waiting_for_the_loader_ends_once_its_callbacks_are_registered() {
         let (player, bridge) = unloaded_fixture(&fixture_swf());
         let mut waiting = pin!(bridge.ready());
@@ -885,16 +853,6 @@ pub(crate) mod tests {
             Ok("hello".into())
         );
         assert_eq!(bridge.ready().now_or_never(), Some(()));
-    }
-
-    #[test]
-    fn a_call_after_the_player_is_gone_reports_that_it_stopped() {
-        let (player, bridge) = fixture();
-        drop(player);
-        assert_eq!(
-            bridge.call("probe.echo", vec!["hello".into()]),
-            Err(BridgeError::Stopped)
-        );
     }
 
     #[test]
