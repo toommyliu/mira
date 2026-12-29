@@ -246,6 +246,7 @@ pub(super) struct ListingRow<'a> {
     s_faction: &'a str,
     i_req_rep: u32,
     b_staff: bool,
+    s_quest: &'a str,
     #[serde(rename = "iQSindex")]
     quest_slot: i32,
     #[serde(rename = "iQSvalue")]
@@ -269,6 +270,7 @@ pub(super) fn listing(l: &Listing) -> ListingRow<'_> {
         s_faction: &l.faction_name,
         i_req_rep: l.required_rep,
         b_staff: l.staff,
+        s_quest: &l.required_quest,
         quest_slot: l.item.quest_slot,
         quest_value: l.item.quest_value,
         turnin: l

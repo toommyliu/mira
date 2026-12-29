@@ -51,6 +51,8 @@ public class HeadlessTests
 
         Assert.Equal((45, "Forge"), (bot.Shops.ID, bot.Shops.Name));
         var listing = Assert.Single(bot.Shops.Items);
+        var raw = Assert.Single(bot.Flash.GetGameObject<List<Newtonsoft.Json.Linq.JObject>>("world.shopinfo.items")!);
+        Assert.Equal("Light", (string?)raw["sQuest"]);
         Assert.Equal((32, 13, "Shield", 20, 80, "Vale", 300),
             (listing.ID, listing.ShopItemID, listing.Name, listing.Level, listing.Cost, listing.Faction, listing.RequiredReputation));
         Assert.Equal((7, "Shard", 3d), (listing.TokenID, listing.TokenName, listing.TokenQuantity));

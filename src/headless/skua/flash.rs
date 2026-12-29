@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 
-use mira_protocol::{ItemId, QuestId, World};
+use mira_protocol::{ItemId, QuestId, ShopItemId, World, world::Listing};
 use serde::Serialize;
 use serde_json::Value as Json;
 
-use super::super::{Login, combat::SLOTS, inventory::bag, items::house};
-use super::{BridgeError, ProtocolBackend, Result, Value, rows};
+use super::super::{
+    Login, combat::SLOTS, field, inventory::bag, items::house, object, quests::held,
+};
+use super::{BridgeError, ProtocolBackend, Result, Value, exports, rows};
 use crate::{
-    bridge::{AuthBackend, FlashBackend, GameAction},
+    bridge::{AuthBackend, FlashBackend, GameAction, InventoryBackend, PlayerBackend, to_json},
     domain::Readiness,
 };
 
@@ -167,6 +169,188 @@ fn shop<'a>(w: &World, mut parts: impl Iterator<Item = &'a str>) -> serde_json::
     }
 }
 
+fn integer(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(n) if n.fract() == 0. => Some(*n as i64),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn flag(value: &Value) -> bool {
+    match value {
+        Value::Bool(on) => *on,
+        Value::Number(n) => *n != 0.,
+        Value::String(s) => matches!(s.as_str(), "true" | "1"),
+        _ => false,
+    }
+}
+
+fn quest_value(w: &World, slot: i64) -> i64 {
+    u32::try_from(slot)
+        .ok()
+        .and_then(|s| w.progress.value(s))
+        .map_or(-1, i64::from)
+}
+
+fn maximum_turn_ins(w: &World, id: QuestId) -> i32 {
+    let Some(quest) = w.quests.get(&id) else {
+        return 0;
+    };
+    if quest.turn_in.is_empty() {
+        return -1;
+    }
+    let mut maximum = 250;
+    for need in &quest.turn_in {
+        let Some(item) = held(w, need.id).filter(|i| !i.equipped) else {
+            return 0;
+        };
+        maximum = maximum.min(item.qty.checked_div(need.qty).unwrap_or(0));
+    }
+    maximum as i32
+}
+
+type Fields = BTreeMap<String, Value>;
+
+fn quantity(row: &Fields, key: &str) -> Option<u32> {
+    u32::try_from(integer(row.get(key)?)?).ok()
+}
+
+struct Selection<'a> {
+    row: &'a Fields,
+    item: ItemId,
+    listing: Option<ShopItemId>,
+    loaded: Option<&'a Listing>,
+    bundle: u32,
+    token: Option<(ItemId, u32)>,
+}
+
+impl<'a> Selection<'a> {
+    fn read(w: &'a World, row: &'a Fields) -> Option<Self> {
+        let item = ItemId(integer(row.get("ItemID")?)?);
+        let listing = row.get("ShopItemID").and_then(integer).map(ShopItemId);
+        let loaded = exports::listing(w, item, listing);
+        let bundle = quantity(row, "iQty")
+            .or_else(|| loaded.map(|l| l.item.qty))
+            .unwrap_or(1)
+            .max(1);
+        let token = match (row.get("TokID").and_then(integer), quantity(row, "TokQty")) {
+            (Some(id), Some(qty)) if id > 0 && qty > 0 => Some((ItemId(id), qty)),
+            (None, None) => loaded.and_then(|l| l.token.as_ref()).map(|t| (t.id, t.qty)),
+            _ => None,
+        };
+        Some(Self {
+            row,
+            item,
+            listing,
+            loaded,
+            bundle,
+            token,
+        })
+    }
+
+    fn maximum(&self, w: &World) -> u64 {
+        let item = self.loaded.map(|l| &l.item);
+        let class = match self.row.get("sES") {
+            Some(Value::String(slot)) => slot == "ar",
+            _ => item.is_some_and(|i| i.slot == "ar"),
+        };
+        if class {
+            return 1;
+        }
+        let number = |key| u64::try_from(integer(self.row.get(key)?)?).ok();
+        let stack = number("iStk").unwrap_or_else(|| item.map_or(0, |i| i.max_stack.into()));
+        let space = stack.saturating_sub(w.inventory.item(self.item).map_or(0, |i| i.qty.into()));
+        let cost = number("iCost").unwrap_or_else(|| item.map_or(0, |i| i.cost));
+        let coins = self
+            .row
+            .get("bCoins")
+            .map_or_else(|| item.is_some_and(|i| i.coins), flag);
+        let funds = if coins { w.coins } else { w.gold };
+        let mut units = space.min(funds.checked_div(cost).unwrap_or(space));
+        let bundle = u64::from(self.bundle);
+        let batches = |id, qty| {
+            w.inventory
+                .item(id)
+                .and_then(|i| i.qty.checked_div(qty))
+                .map_or(0, u64::from)
+        };
+        if let Some(Value::List(materials)) = self.row.get("turnin") {
+            for material in materials {
+                let Value::Object(row) = material else {
+                    return 0;
+                };
+                let Some(id) = row.get("ItemID").and_then(integer) else {
+                    return 0;
+                };
+                let Some(qty) = quantity(row, "iQty") else {
+                    return 0;
+                };
+                units = units.min(batches(ItemId(id), qty));
+            }
+            units = units.saturating_mul(bundle);
+        } else if let Some(row) = self.loaded.filter(|l| !l.turn_in.is_empty()) {
+            for material in &row.turn_in {
+                units = units.min(batches(material.id, material.qty));
+            }
+            units = units.saturating_mul(bundle);
+        }
+        if let Some((id, qty)) = self.token {
+            let have = held(w, id).map_or(0, |i| i.qty);
+            units = units.min(u64::from(have / qty) * bundle);
+        }
+        units.min(space).min(100_000)
+    }
+
+    fn purchase(&self, w: &World, qty: u32) -> Option<String> {
+        let slot = self
+            .row
+            .get("iQSindex")
+            .and_then(integer)
+            .or_else(|| self.loaded.map(|l| i64::from(l.item.quest_slot)));
+        let required = self
+            .row
+            .get("iQSvalue")
+            .and_then(integer)
+            .or_else(|| self.loaded.map(|l| i64::from(l.item.quest_value)))
+            .unwrap_or(0);
+        if slot.is_some_and(|slot| slot >= 0 && quest_value(w, slot) < required) {
+            return None;
+        }
+        if let Some((id, cost)) = self.token {
+            let have = held(w, id).map_or(0, |i| i.qty);
+            if have / cost < (qty / self.bundle).max(1) {
+                return None;
+            }
+        }
+        let room = w.room.id?;
+        let shop = self
+            .row
+            .get("ShopID")
+            .and_then(integer)
+            .or_else(|| w.shop.as_ref().map(|s| s.id.0))?;
+        let listing = self.listing?;
+        Some(format!(
+            "%xt%zm%buyItem%{room}%{}%{shop}%{listing}%{qty}%",
+            self.item
+        ))
+    }
+}
+
+fn preference(value: Value) -> Json {
+    match value {
+        Value::Number(n) if n.fract() == 0. => Json::from(n as i64),
+        Value::List(items) => Json::Array(items.into_iter().map(preference).collect()),
+        Value::Object(fields) => Json::Object(
+            fields
+                .into_iter()
+                .map(|(k, v)| (k, preference(v)))
+                .collect(),
+        ),
+        other => to_json(other),
+    }
+}
+
 impl ProtocolBackend<'_> {
     fn resolve<'a>(&self, path: &'a str, key: Option<&'a str>) -> Result<Option<String>> {
         let mut parts = path.split('.').chain(key);
@@ -286,6 +470,51 @@ impl ProtocolBackend<'_> {
         });
         result.map(Some).map_err(|e| self.error(e))
     }
+
+    fn write_property(&self, parent: &str, key: &str, value: Value) -> Result<()> {
+        match (parent, key) {
+            ("world", "WALKSPEED") => {
+                let speed = integer(&value)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| self.error("invalid walk speed"))?;
+                self.connection()?.client.walk_speed.set(speed);
+            }
+            ("world", "questTree") if matches!(&value, Value::Object(row) if row.is_empty()) => {
+                self.connection()?
+                    .handle
+                    .forget_quests()
+                    .map_err(|e| self.error(e))?;
+            }
+            ("world", "SCALE")
+            | ("ui.mcFPS", "visible")
+            | ("world.myAvatar.pMC.pname.ti" | "world.myAvatar.pMC.pname.tg", "textColor")
+            | ("ui.mcInterface.mcGold.strGold", "text")
+            | (
+                "world.myAvatar.objData",
+                "intGold" | "intCoins" | "strClassName" | "iRank" | "intAccessLevel",
+            )
+            | ("world.myAvatar.objData.eqp", _) => {}
+            _ if parent == "litePreference.data" || parent.starts_with("litePreference.data.") => {
+                let mut prefs = self.session.preferences.borrow_mut();
+                let mut parts = parent.split('.').skip(2).chain([key]);
+                let mut entry = prefs.entry(parts.next().unwrap()).or_insert(Json::Null);
+                for part in parts {
+                    entry = match entry {
+                        Json::Null | Json::Object(_) => &mut entry[part],
+                        Json::Array(items) => part
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|i| items.get_mut(i))
+                            .ok_or_else(|| self.error("invalid preference index"))?,
+                        _ => return Err(self.error("invalid preference path")),
+                    };
+                }
+                *entry = preference(value);
+            }
+            _ => return Err(BridgeError::Unsupported(self.callback)),
+        }
+        Ok(())
+    }
 }
 
 impl FlashBackend for ProtocolBackend<'_> {
@@ -346,24 +575,145 @@ impl FlashBackend for ProtocolBackend<'_> {
         })
     }
 
-    fn call_game_function(&self, _: String, _: Vec<Value>) -> Result<Option<String>> {
-        Err(BridgeError::Unsupported(self.callback))
+    fn call_game_function(&self, path: String, args: Vec<Value>) -> Result<Option<String>> {
+        let number = |value| integer(value).ok_or_else(|| self.error("expected an integer"));
+        match (path.as_str(), args.as_slice()) {
+            ("loaderInfo.applicationDomain.hasDefinition", [Value::String(name)]) => {
+                return self.json(name == "InvCat");
+            }
+            ("loaderInfo.applicationDomain.getDefinition", [Value::String(name)])
+                if name == "InvCat" =>
+            {
+                return Ok(Some(
+                    r#"{"MISC_TYPES":["Item","Note","Quest Item","Resource"]}"#.into(),
+                ));
+            }
+            ("world.getQuestValue", [slot]) => {
+                let slot = number(slot)?;
+                return self.json(self.read(|w| w.me().map(|_| quest_value(w, slot))));
+            }
+            ("world.getAchievement", [Value::String(field), index]) => {
+                let index = number(index)?;
+                return self.json(self.read(|w| match w.progress.achievements.get(field) {
+                    Some(bits) if (0..32).contains(&index) => ((bits >> index) & 1) as i32,
+                    _ => -1,
+                }));
+            }
+            ("world.maximumQuestTurnIns", [id]) => {
+                let id = QuestId(number(id)?);
+                return self.json(self.read(|w| maximum_turn_ins(w, id)));
+            }
+            ("world.maximumShopBuys", [Value::Null]) => return self.json(0),
+            ("world.maximumShopBuys", [Value::Object(row)]) => {
+                return self.json(
+                    self.read(|w| Selection::read(w, row).map_or(0, |item| item.maximum(w))),
+                );
+            }
+            ("world.sendBuyItemRequestWithQuantity", [Value::Object(request)]) => {
+                if request.get("accept").is_some_and(flag) {
+                    let Some(Value::Object(row)) = request.get("iSel") else {
+                        return Err(self.error("missing shop selection"));
+                    };
+                    let qty = quantity(request, "iQty")
+                        .ok_or_else(|| self.error("invalid purchase quantity"))?;
+                    if let Some(packet) = self.read(|w| Selection::read(w, row)?.purchase(w, qty)) {
+                        self.packet(packet)?;
+                        self.connection()?
+                            .client
+                            .start_lock(GameAction::BuyItem, self.session.now());
+                    }
+                }
+            }
+            ("world.tryQuestComplete", [id, item, special, times]) => {
+                let room = self
+                    .read(|w| w.room.id)
+                    .ok_or(BridgeError::NotReady(self.callback))?;
+                self.packet(format!(
+                    "%xt%zm%tryQuestComplete%{room}%{}%{}%{}%{}%wvz%",
+                    number(id)?,
+                    number(item)?,
+                    flag(special),
+                    number(times)?
+                ))?;
+            }
+            ("world.abandonQuest", [id]) => {
+                self.connection()?
+                    .handle
+                    .abandon_quest(QuestId(number(id)?))
+                    .map_err(|e| self.error(e))?;
+            }
+            ("world.goto", [Value::String(name)]) => {
+                self.go_to_player(name.clone())?;
+            }
+            ("login", [Value::String(user), Value::String(pass)]) => {
+                self.login(user.clone(), pass.clone())?;
+            }
+            ("sfc.sendString", [Value::String(packet)]) => self.packet(packet.clone())?,
+            ("world.approachTarget", []) => {
+                if let Some(target) = self.read(|w| w.target) {
+                    self.engage(target)?;
+                }
+            }
+            ("world.testAction", [_]) => {
+                self.cast(5, None, None, false)?;
+            }
+            ("toggleItemEquip" | "world.toggleItemEquip", [Value::Object(row)]) => {
+                let id = row
+                    .get("ItemID")
+                    .and_then(integer)
+                    .ok_or_else(|| self.error("missing item ID"))?;
+                let selector = object([field("itemId", id)]);
+                let changed =
+                    if self.read(|w| w.inventory.item(ItemId(id)).is_some_and(|i| i.equipped)) {
+                        self.unequip(selector)?
+                    } else {
+                        self.equip(selector)?
+                    };
+                return self.json(changed);
+            }
+            ("world.myAvatar.getCPByID", [id]) => {
+                let id = ItemId(number(id)?);
+                return self
+                    .json(self.read(|w| w.inventory.item(id).map_or(-1, |i| i64::from(i.qty))));
+            }
+            ("world.myAvatar.getRep", [query]) => {
+                let query = integer(query).map_or_else(|| query.clone(), Value::from);
+                return self.json(self.get_faction_rep(query)?);
+            }
+            ("world.myAvatar.isEmailVerified", []) => {
+                return self.json(self.read(|w| w.activation == 5));
+            }
+            (
+                "world.toggleMonsters"
+                | "world.toggleQuestLog"
+                | "world.reloadCurrentMap"
+                | "world.loadMap"
+                | "world.myAvatar.addItem"
+                | "world.myAvatar.loadMovieAtES",
+                _,
+            ) => {}
+            _ => return Err(BridgeError::Unsupported(self.callback)),
+        }
+        Ok(Some("null".into()))
     }
 
-    fn call_game_function0(&self, _: String) -> Result<Option<String>> {
-        Err(BridgeError::Unsupported(self.callback))
+    fn call_game_function0(&self, path: String) -> Result<Option<String>> {
+        self.call_game_function(path, Vec::new())
     }
 
-    fn set_array_object(&self, _: String, _: i32, _: Value) -> Result<()> {
-        Err(BridgeError::Unsupported(self.callback))
+    fn set_array_object(&self, path: String, index: i32, value: Value) -> Result<()> {
+        self.write_property(&path, &index.to_string(), value)
     }
 
-    fn set_game_object(&self, _: String, _: Value) -> Result<()> {
-        Err(BridgeError::Unsupported(self.callback))
+    fn set_game_object(&self, path: String, value: Value) -> Result<()> {
+        let (parent, key) = path
+            .rsplit_once('.')
+            .ok_or(BridgeError::Unsupported(self.callback))?;
+        self.write_property(parent, key, value)
     }
 
-    fn set_game_object_key(&self, _: String, _: String, _: Value) -> Result<()> {
-        Err(BridgeError::Unsupported(self.callback))
+    fn set_game_object_key(&self, path: String, key: String, value: Value) -> Result<()> {
+        self.write_property(&path, &key, value)
     }
 }
 
@@ -457,10 +807,8 @@ mod tests {
             let text = flash::get_game_object_s(b, path).unwrap().unwrap();
             assert_eq!(serde_json::from_str::<String>(&text).unwrap(), expected);
         }
-        game.session
-            .preferences
-            .borrow_mut()
-            .insert("dOptions".into(), json!({"show.names":true}));
+        flash::set_game_object_key(b, "litePreference.data.dOptions", "show.names", true.into())
+            .unwrap();
         assert_eq!(
             flash::get_game_object_key(b, "litePreference.data.dOptions", "show.names"),
             Ok(Some("true".into()))
@@ -472,12 +820,10 @@ mod tests {
             flash::get_game_object(b, "world.unknown.path"),
             Err(BridgeError::Unsupported("flash.getGameObject"))
         );
+        flash::set_game_object(b, "world.WALKSPEED", 20.into()).unwrap();
+        assert_eq!(read(&game, "world.WALKSPEED"), 20);
         assert_eq!(
-            flash::set_game_object(b, "world.WALKSPEED", 20.into()),
-            Err(BridgeError::Unsupported("flash.setGameObject"))
-        );
-        assert_eq!(
-            flash::call_game_function0(b, "world.approachTarget"),
+            flash::call_game_function0(b, "openArmorCustomize"),
             Err(BridgeError::Unsupported("flash.callGameFunction0"))
         );
     }

@@ -333,6 +333,7 @@
         "sFaction": "Vale",
         "iReqRep": 300,
         "bStaff": false,
+        "sQuest": "Light",
         "iQSindex": -1,
         "iQSvalue": 0,
         "turnin": [

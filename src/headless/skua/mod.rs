@@ -81,7 +81,7 @@ mod tests {
         game.inject(r#""cmd":"acceptQuest","bSuccess":1,"QuestID":12"#)
             .await;
         game.inject(r#""cmd":"loadShop","shopinfo":{"ShopID":45,"sName":"Forge","sField":"ia1","iIndex":8,"items":[
-            {"ShopItemID":13,"ItemID":32,"sName":"Shield","iLvl":20,"iCost":80,"sFaction":"Vale","iReqRep":300,
+            {"ShopItemID":13,"ItemID":32,"sName":"Shield","iLvl":20,"iCost":80,"sQuest":"Light","sFaction":"Vale","iReqRep":300,
             "TokID":7,"TokName":"Shard","TokQty":3,"turnin":[{"ItemID":8,"sName":"Pin","iQty":12}]}]}"#).await;
         game.inject(
             r#""cmd":"sAct","actions":{"active":[

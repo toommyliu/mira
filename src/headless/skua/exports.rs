@@ -139,7 +139,7 @@ impl ItemQuery {
     }
 }
 
-fn listing(w: &World, id: ItemId, shop_item: Option<ShopItemId>) -> Option<&Listing> {
+pub(super) fn listing(w: &World, id: ItemId, shop_item: Option<ShopItemId>) -> Option<&Listing> {
     w.shop
         .as_ref()?
         .items
