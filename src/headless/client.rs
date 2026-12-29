@@ -12,12 +12,17 @@ use mira_protocol::{
 };
 use tokio::time::sleep;
 
-use super::{Connection, ProtocolBackend, Result, Session, combat::enemy, world::here};
+use super::{
+    Connection, ProtocolBackend, Result, Session,
+    combat::{disabling_auras, enemy},
+    world::here,
+};
 use crate::bridge::{GameAction, Value};
 
 #[derive(Default)]
 pub(super) struct ClientState {
     pub casting: Cell<u8>,
+    pub engaged: Cell<Option<Target>>,
     pub last_load: Cell<Option<i64>>,
     pub bank_open: Cell<bool>,
     pub loading_bank: Cell<bool>,
@@ -26,7 +31,6 @@ pub(super) struct ClientState {
     pub spawn: RefCell<Option<(String, String)>>,
     pub return_info: RefCell<Option<Value>>,
     locks: [Cell<i64>; GameAction::COUNT],
-    engaged: Cell<Option<Target>>,
     attack: Timer,
     respawn: Timer,
     boosts: [Timer; 4],
@@ -72,6 +76,13 @@ impl Timer {
     }
 }
 
+enum Combat {
+    Dead,
+    Idle,
+    Waiting,
+    AttackAt(i64),
+}
+
 impl ClientState {
     pub fn reset(&self) {
         self.spawn.take();
@@ -89,6 +100,41 @@ impl ClientState {
 
     pub fn available(&self, action: GameAction, now: i64) -> bool {
         now >= self.locks[action as usize].get()
+    }
+
+    fn combat(&self, w: &World, now: i64) -> Combat {
+        let Some(me) = w.me() else {
+            return Combat::Idle;
+        };
+        if me.vitals.dead() {
+            return Combat::Dead;
+        }
+        let Some(target) = self.engaged.get() else {
+            return Combat::Idle;
+        };
+        if w.target != Some(target) || !enemy(w, target) {
+            return Combat::Idle;
+        }
+        if self.casting.get() & 1 != 0 {
+            return Combat::Waiting;
+        }
+        let Some(skill) = w.skills.active.get("aa") else {
+            return Combat::Waiting;
+        };
+        let mut at = now;
+        if let Some(last) = skill.last_use_ms {
+            let Some(cd) = w.skills.cooldown_ms("aa").filter(|cd| *cd > 0) else {
+                return Combat::Waiting;
+            };
+            at = last.saturating_add(cd);
+        }
+        for aura in disabling_auras(me, now) {
+            let Some(end) = aura.expires_ms() else {
+                return Combat::Waiting;
+            };
+            at = at.max(end);
+        }
+        Combat::AttackAt(at)
     }
 }
 
@@ -115,6 +161,43 @@ impl ProtocolBackend<'_> {
     ) -> Result<bool> {
         self.action(action, || self.send(command))
     }
+
+    pub(super) fn update_combat(&self, link: &Rc<Connection>) -> Result<()> {
+        let client = &link.client;
+        let now = self.session.now();
+        let state = link.handle.with_world(|w| client.combat(w, now));
+        if !matches!(state, Combat::Dead) {
+            client.respawn.cancel();
+        }
+        match state {
+            Combat::Dead => {
+                client.disengage();
+                if client.respawn.at.get().is_none() {
+                    client.respawn.schedule(
+                        self.session,
+                        now.saturating_add(10_000),
+                        Session::respawn_player,
+                    );
+                }
+            }
+            Combat::Idle => client.disengage(),
+            Combat::Waiting => client.attack.cancel(),
+            Combat::AttackAt(at) if at > now => {
+                client.attack.schedule(self.session, at, |session, link| {
+                    link.client.attack.at.set(None);
+                    session.auto_attack(&link);
+                });
+            }
+            Combat::AttackAt(_) => {
+                client.attack.cancel();
+                if let Err(error) = self.cast(0, None, None, false) {
+                    client.disengage();
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Session {
@@ -122,7 +205,8 @@ impl Session {
         match command {
             "ct" | "cb" | "uotls" | "initUserData" | "initUserDatas" => self.player_changed(link),
             "gtc" | "dungeonMTC" | "resTimed" | "mtcid" => link.client.disengage(),
-            "mtls" | "spcs" | "exitArea" | "sAct" | "stu" | "aura-" | "aura--" | "clearAuras" => {
+            "mtls" | "spcs" | "exitArea" | "sAct" | "stu" | "aura+" | "aura++" | "aura-"
+            | "aura--" | "clearAuras" => {
                 self.auto_attack(link);
             }
             _ => {}
@@ -130,35 +214,18 @@ impl Session {
     }
 
     fn player_changed(self: &Rc<Self>, link: &Rc<Connection>) {
-        let client = &link.client;
-        let engaged = client.engaged.get();
-        let (died, lost_target) = link.handle.with_world(|w| {
-            (
-                dead(w),
-                engaged.is_some_and(|t| w.target != Some(t) || !enemy(w, t)),
-            )
-        });
-        if died || lost_target {
-            client.disengage();
+        let backend = ProtocolBackend {
+            session: self,
+            callback: "combat.attackMonster",
+        };
+        if let Err(error) = backend.update_combat(link) {
+            tracing::debug!(%error, "auto-attack failed");
         }
-        if died {
-            if client.respawn.at.get().is_none() {
-                client.respawn.schedule(
-                    self,
-                    self.now().saturating_add(10_000),
-                    |session, link| {
-                        if let Some(uid) = link.handle.with_world(|w| w.uid.filter(|_| dead(w))) {
-                            session
-                                .automatic(async move { link.handle.res_player_timed(uid).await });
-                        }
-                    },
-                );
-            }
-        } else {
-            client.respawn.cancel();
-            if client.attack.at.get().is_none() {
-                self.auto_attack(link);
-            }
+    }
+
+    pub(super) fn auto_attack(self: &Rc<Self>, link: &Rc<Connection>) {
+        if link.client.engaged.get().is_some() {
+            self.player_changed(link);
         }
     }
 
@@ -173,6 +240,15 @@ impl Session {
                 session.automatic(async move { link.handle.end_boost(boost).await });
             }
         });
+    }
+
+    fn respawn_player(self: &Rc<Self>, link: Rc<Connection>) {
+        let uid = link
+            .handle
+            .with_world(|w| w.uid.filter(|_| w.me().is_some_and(|p| p.vitals.dead())));
+        if let Some(uid) = uid {
+            self.automatic(async move { link.handle.res_player_timed(uid).await });
+        }
     }
 
     pub(super) fn respawn_monster(&self, link: &Rc<Connection>, id: MonMapId) {
@@ -198,60 +274,4 @@ impl Session {
             tracing::debug!(%error, "client action failed");
         }
     }
-
-    pub(super) fn engage(self: &Rc<Self>, link: &Rc<Connection>, target: Target) {
-        link.client.engaged.set(Some(target));
-        if link.client.casting.get() & 1 == 0 {
-            self.auto_attack(link);
-        }
-    }
-
-    pub(super) fn auto_attack(self: &Rc<Self>, link: &Rc<Connection>) {
-        let client = &link.client;
-        let Some(target) = client.engaged.get() else {
-            return;
-        };
-        let now = self.now();
-        let next = link.handle.with_world(|w| {
-            if w.target != Some(target) || dead(w) || !enemy(w, target) {
-                return None;
-            }
-            let skill = w.skills.active.get("aa")?;
-            let cd = w.skills.cooldown_ms("aa")?;
-            if cd == 0 && skill.last_use_ms.is_some() {
-                return None;
-            }
-            Some(
-                skill
-                    .last_use_ms
-                    .map_or(now, |last| last.saturating_add(cd)),
-            )
-        });
-        let Some(at) = next else {
-            client.disengage();
-            return;
-        };
-        if client.casting.get() & 1 != 0 {
-            return;
-        }
-        if at > now {
-            client.attack.schedule(self, at, |session, link| {
-                link.client.attack.at.set(None);
-                session.auto_attack(&link);
-            });
-            return;
-        }
-        client.attack.cancel();
-        let backend = ProtocolBackend {
-            session: self,
-            callback: "combat.attackMonster",
-        };
-        if let Err(error) = backend.cast(0, None, None, false) {
-            tracing::debug!(%error, "auto-attack failed");
-        }
-    }
-}
-
-fn dead(w: &World) -> bool {
-    w.me().is_some_and(|p| p.vitals.dead())
 }

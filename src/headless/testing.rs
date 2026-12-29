@@ -1003,3 +1003,57 @@ async fn action_locks_are_independent_and_rejections_do_not_extend_them() {
     game.quiet(2000).await;
     assert!(ready(GameAction::DungeonQueue) && ready(GameAction::DungeonRejoin));
 }
+
+#[tokio::test(start_paused = true)]
+async fn attacks_wait_for_skills_and_timed_disables_without_polling() {
+    use crate::bridge::CombatBackend;
+
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    game.inject(r#""cmd":"sAct","actions":{"active":[]}"#).await;
+    assert!(game.backend().attack_monster(wolf()).unwrap());
+    game.quiet(5000).await;
+    game.inject(r#""cmd":"sAct","actions":{"active":[{"ref":"aa","tgt":"h","cd":2000}]}"#)
+        .await;
+    game.serve(peer.expect("%xt%zm%gar%1%0%aa>m:3%wvz%")).await;
+    let stun = r#""cmd":"ct","a":[{
+        "cmd":"aura+","tInf":"p:101","aura":{"nam":"Stun","cat":"stun","dur":4,"t":"s"}
+    }]"#;
+    game.inject(stun).await;
+    game.quiet(3999).await;
+    game.advance(1).await;
+    game.serve(peer.expect("%xt%zm%gar%1%1%aa>m:3%wvz%")).await;
+    game.inject(stun).await;
+    game.quiet(2000).await;
+    game.inject(r#""cmd":"ct","a":[{"cmd":"aura-","tInf":"p:101","aura":{"nam":"Stun"}}]"#)
+        .await;
+    game.serve(peer.expect("%xt%zm%gar%1%2%aa>m:3%wvz%")).await;
+    game.backend().cancel_target().unwrap();
+    game.quiet(10_000).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rejected_first_attack_does_not_engage_the_target() {
+    use crate::bridge::CombatBackend;
+
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    let backend = game.backend();
+    for _ in 0..64 {
+        backend
+            .send_to_server("%xt%zm%afk%1%false%".into())
+            .unwrap();
+    }
+    assert_eq!(
+        backend.attack_monster(wolf()),
+        Err(backend.error(ActionError::QueueFull))
+    );
+    for _ in 0..64 {
+        peer.expect("%xt%zm%afk%1%false%").await;
+    }
+    game.inject(r#""cmd":"ct","p":{"aster":{"intHP":800}}"#)
+        .await;
+    game.quiet(5000).await;
+    assert!(backend.attack_monster(wolf()).unwrap());
+    peer.expect("%xt%zm%gar%1%0%aa>m:3%wvz%").await;
+}

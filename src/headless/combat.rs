@@ -1,7 +1,7 @@
 use mira_protocol::{
     ItemId, MonMapId, World,
     encode::{Action, Target},
-    world::{Auras, Player, Skill},
+    world::{Aura, Auras, Player, Skill},
 };
 
 use super::{
@@ -44,6 +44,15 @@ fn target_auras(w: &World) -> Option<&Auras> {
     }
 }
 
+pub(super) fn disabling_auras(me: &Player, now: i64) -> impl Iterator<Item = &Aura> {
+    me.auras.active(now).filter(|a| {
+        matches!(
+            a.category.as_str(),
+            "stun" | "stone" | "paralyze" | "disable" | "disabled"
+        )
+    })
+}
+
 struct Fight<'a> {
     w: &'a World,
     me: &'a Player,
@@ -55,13 +64,7 @@ struct Fight<'a> {
 impl<'a> Fight<'a> {
     fn new(w: &'a World, now: i64, casting: u8) -> Option<Self> {
         let me = w.me()?;
-        let disabled = me.vitals.dead()
-            || me.auras.active(now).any(|a| {
-                matches!(
-                    a.category.as_str(),
-                    "stun" | "stone" | "paralyze" | "disable" | "disabled"
-                )
-            });
+        let disabled = me.vitals.dead() || disabling_auras(me, now).next().is_some();
         Some(Self {
             w,
             me,
@@ -308,7 +311,10 @@ impl ProtocolBackend<'_> {
                 .map_err(|e| self.error(e))?;
         }
         if hostile {
-            self.session.engage(&link, primary);
+            link.client.engaged.set(Some(primary));
+            if index != 0 {
+                self.session.auto_attack(&link);
+            }
         }
         Ok(Some((id, primary)))
     }
@@ -347,7 +353,8 @@ impl CombatBackend for ProtocolBackend<'_> {
         link.handle
             .set_target(Some(Target::Monster(id)))
             .map_err(|e| self.error(e))?;
-        self.session.engage(&link, Target::Monster(id));
+        link.client.engaged.set(Some(Target::Monster(id)));
+        self.update_combat(&link)?;
         Ok(true)
     }
 
