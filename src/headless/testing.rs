@@ -882,6 +882,18 @@ async fn map_metadata_controls_cells_and_pad_checks_after_loading() {
 }
 
 #[tokio::test]
+async fn bank_swap_rejects_a_zero_stack_id_before_queueing() {
+    use crate::bridge::bank;
+
+    let game = Game::new().await;
+    let _peer = game.ready(r#"[{"ItemID":1,"CharItemID":11}]"#).await;
+    game.inject(r#""cmd":"loadBank","bitSuccess":1,"items":[{"ItemID":3,"CharItemID":0}]"#)
+        .await;
+    let item = |id: i32| object([field("itemId", id)]);
+    assert!(!bank::swap(&game.bridge, item(1), item(3)).unwrap());
+}
+
+#[tokio::test]
 async fn opening_a_bank_fetches_the_inventory_once_and_reuses_it() {
     use crate::bridge::BankBackend;
     use mira_protocol::testing::BANK;
