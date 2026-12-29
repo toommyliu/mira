@@ -1,6 +1,6 @@
 use mira_protocol::{
     ItemId, MonMapId, World,
-    encode::{Action, Target},
+    encode::{AUTO_ATTACK_SLOT, Action, CONSUMABLE_SLOT, Target},
     world::{Aura, Auras, Player, Skill},
 };
 
@@ -14,8 +14,9 @@ use crate::{
     domain::same_name,
 };
 
-pub(super) const SLOTS: [&str; 6] = ["aa", "a1", "a2", "a3", "a4", "i1"];
-const CONSUMABLE: usize = 5;
+pub(super) const SLOTS: [&str; 6] = [AUTO_ATTACK_SLOT, "a1", "a2", "a3", "a4", CONSUMABLE_SLOT];
+pub(super) const AUTO_ATTACK: usize = 0;
+pub(super) const CONSUMABLE: usize = 5;
 
 pub(super) fn player(w: &World, id: mira_protocol::EntityId) -> Option<&Player> {
     w.room.players.values().find(|p| p.uid == Some(id))
@@ -329,7 +330,7 @@ impl ProtocolBackend<'_> {
                     .client
                     .casting
                     .set(pending.client.casting.get() & !(1 << index));
-                if result.is_ok() && index == 0 {
+                if result.is_ok() && index == AUTO_ATTACK {
                     session.auto_attack(&pending);
                 }
                 result
@@ -342,7 +343,7 @@ impl ProtocolBackend<'_> {
         }
         if hostile {
             link.client.engaged.set(Some(primary));
-            if index != 0 {
+            if index != AUTO_ATTACK {
                 self.session.auto_attack(&link);
             }
         }
@@ -420,8 +421,9 @@ impl CombatBackend for ProtocolBackend<'_> {
 
     fn get_consumable_skill_item(&self) -> Result<Value> {
         Ok(optional(self.fight(|f| {
-            let skill = f.w.skills.active.get("i1")?;
-            let ready = f.casting == 0 && f.potion_ready(skill) && f.w.skills.ready("i1", f.now);
+            let skill = f.w.skills.active.get(CONSUMABLE_SLOT)?;
+            let ready =
+                f.casting == 0 && f.potion_ready(skill) && f.w.skills.ready(CONSUMABLE_SLOT, f.now);
             Some(object([
                 field("itemId", skill.item?.0),
                 field("ready", ready),

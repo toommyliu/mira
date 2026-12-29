@@ -3,7 +3,11 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{Checked, Events, Fields, WorldEvent, rows};
-use crate::{ItemId, encode::Boost, flex};
+use crate::{
+    ItemId,
+    encode::{AUTO_ATTACK_SLOT, Boost, CONSUMABLE_SLOT},
+    flex,
+};
 
 #[derive(Default)]
 pub struct Boosts {
@@ -156,7 +160,7 @@ pub struct Skills {
 
 impl Skills {
     pub(super) fn equip_consumable(&mut self, item: ItemId, now_ms: i64) {
-        if let Some(skill) = self.active.get_mut("i1") {
+        if let Some(skill) = self.active.get_mut(CONSUMABLE_SLOT) {
             skill.item = Some(item);
             self.consumable_pending_since = Some(now_ms);
         }
@@ -192,7 +196,7 @@ impl Skills {
             .get(slot)
             .is_some_and(|s| s.unlocked && !s.locked && !s.skill_lock)
             && !self.cooling(slot, now_ms)
-            && (slot == "aa" || self.gcd_until_ms.is_none_or(|end| now_ms >= end))
+            && (slot == AUTO_ATTACK_SLOT || self.gcd_until_ms.is_none_or(|end| now_ms >= end))
     }
 
     pub(super) fn cast(&mut self, slot: &str, id: i64, now_ms: i64) {
@@ -210,7 +214,7 @@ impl Skills {
                 id,
                 previous: skill.last_use_ms.replace(now_ms),
             });
-            if slot != "aa" {
+            if slot != AUTO_ATTACK_SLOT {
                 self.gcd_until_ms = Some(now_ms.saturating_add(self.gcd_ms()));
             }
         }
@@ -252,15 +256,15 @@ impl Skills {
                     return Err("actions.active");
                 }
                 let mut active = BTreeMap::new();
-                if let Some(item) = self.active.remove("i1") {
-                    active.insert("i1".into(), item);
+                if let Some(item) = self.active.remove(CONSUMABLE_SLOT) {
+                    active.insert(CONSUMABLE_SLOT.into(), item);
                 }
                 rows(actions, "active", out, |_, row, _| {
                     let slot = row.text("ref");
                     if slot.is_empty() {
                         return Err("ref");
                     }
-                    if slot == "i1" && active.contains_key(slot) {
+                    if slot == CONSUMABLE_SLOT && active.contains_key(slot) {
                         return Ok(());
                     }
                     let mut skill = Skill {
@@ -268,7 +272,7 @@ impl Skills {
                         kind: row.text("typ").into(),
                         description: row.text("desc").into(),
                         unlocked: true,
-                        auto: slot == "aa",
+                        auto: slot == AUTO_ATTACK_SLOT,
                         ..Skill::default()
                     };
                     skill.patch(row)?;
@@ -289,8 +293,8 @@ impl Skills {
                 if !data["o"].is_object() {
                     return Err("seia.o");
                 }
-                let cooling = self.cooling("i1", now_ms);
-                if let Some(skill) = self.active.get_mut("i1") {
+                let cooling = self.cooling(CONSUMABLE_SLOT, now_ms);
+                if let Some(skill) = self.active.get_mut(CONSUMABLE_SLOT) {
                     if cooling {
                         skill.old_cd.get_or_insert(skill.cooldown_ms);
                     } else {

@@ -106,6 +106,9 @@ pub enum Target {
     Player(EntityId),
 }
 
+pub const AUTO_ATTACK_SLOT: &str = "aa";
+pub const CONSUMABLE_SLOT: &str = "i1";
+
 pub enum Action<'a> {
     Skill(&'a str),
     Item(ItemId),
@@ -113,11 +116,11 @@ pub enum Action<'a> {
 
 pub fn gar(id: ActionId, action: Action<'_>, targets: &[Target]) -> Result<String, EncodeError> {
     let slot = match action {
-        Action::Skill(s) if s.is_empty() || s == "i1" || s.contains([',', '>']) => {
+        Action::Skill(s) if s.is_empty() || s == CONSUMABLE_SLOT || s.contains([',', '>']) => {
             return Err(EncodeError::Argument);
         }
         Action::Skill(s) => arg(s)?,
-        Action::Item(_) => "i1",
+        Action::Item(_) => CONSUMABLE_SLOT,
     };
     let mut packet = format!("%xt%zm%gar%1%{}%{slot}>", id.value());
     for (i, target) in targets.iter().enumerate() {
