@@ -807,6 +807,31 @@ mod tests {
         ]"#;
 
     #[tokio::test]
+    async fn approaching_the_selected_target_starts_auto_attack() {
+        let game = Game::new().await;
+        let mut peer = game.ready("[]").await;
+        game.inject(ARENA).await;
+        game.inject(r#""cmd":"sAct","actions":{"active":[{"ref":"aa","tgt":"h","cd":2000}]}"#)
+            .await;
+        let b = &game.bridge;
+        bridge::flash::call_game_function(
+            b,
+            "sfc.sendString",
+            vec!["%xt%zm%gar%1%0%a1>m:3%wvz%".into()],
+        )
+        .unwrap();
+        peer.expect("%xt%zm%gar%1%0%a1>m:3%wvz%").await;
+        assert_eq!(
+            decode(bridge::flash::call_game_function0(
+                b,
+                "world.approachTarget"
+            )),
+            Json::Null
+        );
+        peer.expect("%xt%zm%gar%1%1%aa>m:3%wvz%").await;
+    }
+
+    #[tokio::test]
     async fn dead_monsters_count_for_spawns_but_cannot_keep_a_skill_turn_ready() {
         let game = Game::new().await;
         let _peer = game
@@ -905,8 +930,8 @@ mod tests {
     #[tokio::test]
     async fn a_bank_swap_only_frees_space_in_the_outgoing_pool() {
         let game = Game::new().await;
-        let _peer = game
-            .ready(r#"[{"ItemID":1,"sType":"Sword"},{"ItemID":2,"sType":"Note"}]"#)
+        let mut peer = game
+            .ready(r#"[{"ItemID":1,"CharItemID":11,"sType":"Sword"},{"ItemID":2,"sType":"Note"}]"#)
             .await;
         game.inject(r#""cmd":"initUserData","uid":101,"data":{"strUsername":"Aster","iBagSlots":1,"CharID":201}"#).await;
         let b = &game.bridge;
@@ -914,7 +939,7 @@ mod tests {
         game.serve(game.server.http.reply(
             mira_protocol::testing::BANK,
             200,
-            r#"[{"ItemID":3,"sType":"Cape"}]"#,
+            r#"[{"ItemID":3,"CharItemID":13,"sType":"Cape"}]"#,
         ))
         .await;
         game.until(|| bridge::bank::is_loaded(b).unwrap()).await;
@@ -936,6 +961,21 @@ mod tests {
                 .unwrap(),
             "bag"
         );
+        let item = |id| bridge::from_json(json!({"itemId":id}));
+        assert!(bridge::bank::swap(b, item(1), item(3)).unwrap());
+        peer.expect("%xt%zm%bankSwapInv%42%1%11%3%13%").await;
+        game.inject(r#""cmd":"bankSwapInv","invItemID":1,"bankItemID":3"#)
+            .await;
+        let ids = |path| {
+            let rows = decode(bridge::flash::get_game_object(b, path));
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["ItemID"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("world.myAvatar.items"), [2, 3]);
+        assert_eq!(ids("world.bankinfo.items"), [1]);
         game.inject(r#""cmd":"addItems","items":[{"ItemID":4,"sType":"Helm","bTemp":0}]"#)
             .await;
         assert_eq!(skua::free_slots(b, "bag"), Ok(-1));

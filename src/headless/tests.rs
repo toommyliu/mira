@@ -143,8 +143,8 @@ impl Running {
         }
     }
 
-    fn script(&self, source: &str) -> Script {
-        let entry = self.folder.path().join("main.ts");
+    fn script(&self, name: &str, source: &str) -> Script {
+        let entry = self.folder.path().join(name);
         std::fs::write(&entry, source).unwrap();
         let (log, lines) = async_channel::unbounded();
         let (finish, ended) = oneshot::channel();
@@ -160,7 +160,11 @@ impl Running {
                     let _ = log.try_send(text.to_owned());
                 }),
                 player: self.runtime.script_sender(),
-                dialogs: Box::new(|_| panic!("unexpected dialog")),
+                dialogs: Box::new(|message| {
+                    if let scripting::ToDialogs::Open(dialog) = message {
+                        panic!("unexpected dialog: {:?}", dialog.request);
+                    }
+                }),
             },
             move |outcome| {
                 let _ = finish.send(outcome);
@@ -342,6 +346,83 @@ impl Script {
 }
 
 #[tokio::test]
+#[ignore = "needs scripts/build-skua"]
+async fn csharp_runner_buys_and_completes_a_quest_in_headless() {
+    let game = Running::start().await;
+    let mut peer = game.enter(TOWN, r#"[{"ItemID":1,"sName":"Blade"}]"#).await;
+    let home = game.folder.path();
+    std::fs::create_dir(home.join("Scripts")).unwrap();
+    scripting::init_skua_runner(
+        crate::packages::dotnet::init(
+            &std::env::current_dir().unwrap().join("target/Resources"),
+            home.join("runtimes"),
+            Default::default(),
+            game.io.clone(),
+        ),
+        home.to_owned(),
+        home.join("packages"),
+        home.join("cache"),
+    );
+    let mut script = game.script(
+        "Scripts/Main.cs",
+        r#"using Skua.Core.Interfaces;
+
+public class Main
+{
+    public void ScriptMain(IScriptInterface bot)
+    {
+        bot.Shops.Load(45);
+        if (!bot.Wait.ForTrue(() => bot.Shops.ID == 45, 20))
+            throw new Exception("Shop did not load");
+        var row = bot.Flash.GetArrayObject<System.Dynamic.ExpandoObject>("world.shopinfo.items", 0);
+        bot.Flash.CallGameFunction("world.sendBuyItemRequestWithQuantity", new { accept = 1, iSel = row, iQty = 2 });
+        if (!bot.Wait.ForTrue(() => bot.Inventory.Contains(32, 2), 20))
+            throw new Exception("Missing purchase");
+        if (!bot.Quests.Accept(7))
+            throw new Exception("Quest was not accepted");
+        int count = bot.Flash.CallGameFunction<int>("world.maximumQuestTurnIns", 7);
+        bot.Flash.CallGameFunction("world.tryQuestComplete", 7, -1, false, count);
+        if (!bot.Wait.ForQuestComplete(7) || bot.Quests.IsInProgress(7))
+            throw new Exception("Quest did not complete");
+    }
+}"#,
+    );
+    let exchange = async {
+        peer.expect_within("%xt%zm%loadShop%42%45%", Duration::from_secs(60))
+            .await;
+        peer.send(&object(
+            r#""cmd":"loadShop","shopinfo":{"ShopID":45,"sName":"Forge","items":[
+        {"ItemID":32,"ShopItemID":13,"sName":"Shield","iStk":10,"iCost":80}]}"#,
+        ))
+        .await;
+        peer.expect("%xt%zm%buyItem%42%32%45%13%2%").await;
+        peer.send(&object(
+            r#""cmd":"buyItem","bitSuccess":1,"ItemID":32,"iQty":2,"CharItemID":201"#,
+        ))
+        .await;
+        peer.expect("%xt%zm%getQuests%42%7%").await;
+        peer.send(&object(
+            r#""cmd":"getQuests","quests":[{"QuestID":7,"sName":"Forge",
+        "turnin":[{"ItemID":32,"iQty":1}],"oItems":{"32":{"sName":"Shield"}}}]"#,
+        ))
+        .await;
+        peer.expect("%xt%zm%acceptQuest%42%7%").await;
+        peer.send(&object(r#""cmd":"acceptQuest","bSuccess":1,"QuestID":7"#))
+            .await;
+        peer.expect("%xt%zm%tryQuestComplete%42%7%-1%false%2%wvz%")
+            .await;
+        peer.send(&object(r#""cmd":"ccqr","bSuccess":1,"QuestID":7"#))
+            .await;
+    };
+    tokio::select! {
+        result = &mut script.ended => panic!("script ended before the quest reply: {result:?}"),
+        () = exchange => {}
+    }
+    script.finish().await;
+    game.logout(peer).await;
+}
+
+#[tokio::test]
 async fn hunt_example_jumps_to_the_prey_and_finishes_after_five_kills() {
     let game = Running::start().await;
     let mut peer = game.enter(
@@ -353,7 +434,7 @@ async fn hunt_example_jumps_to_the_prey_and_finishes_after_five_kills() {
     ).await;
     game.skills(&mut peer, r#"[{"ref":"aa","tgt":"h","cd":250}]"#)
         .await;
-    let script = game.script(include_str!("../../examples/hunt.ts"));
+    let script = game.script("main.ts", include_str!("../../examples/hunt.ts"));
     peer.expect("%xt%zm%moveToCell%42%Hall%Spawn%").await;
     for kill in 1..=5 {
         if kill > 1 {
@@ -400,6 +481,7 @@ async fn drops_collect_only_the_registered_requirement_and_quests_turn_it_in() {
     let game = Running::start().await;
     let mut peer = game.enter(TOWN, "[]").await;
     let script = game.script(
+        "main.ts",
         r#"import { Drops, Packets, Quests, Wait } from "mira";
 export default function* () {
   const quest = yield* Wait.forEvent(
@@ -518,6 +600,7 @@ async fn dropped_connections_retry_transient_errors_and_stop_on_rejected_credent
     next.enter_area(TOWN, "[]").await;
     game.online().await;
     let script = game.script(
+        "main.ts",
         r#"import { Player } from "mira";
 export default function* () {
   console.log(yield* Player.isReady());
@@ -560,6 +643,7 @@ async fn capture_only_gates_the_packet_log_while_scripts_receive_packets_and_eve
         game.automation.set_capture(on);
         game.polls().await;
         let script = game.script(
+            "main.ts",
             r#"import { Packets, Wait } from "mira";
 export default function* () {
   const packet = yield* Wait.forPacket(

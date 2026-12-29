@@ -1,5 +1,7 @@
 mod exports;
 mod flash;
+#[cfg(test)]
+mod loopback;
 mod rows;
 
 use super::{BridgeError, ProtocolBackend, Result, Value};
