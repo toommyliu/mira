@@ -688,3 +688,52 @@ async fn switching_requires_saved_credentials_and_a_working_settings_folder(
     switch(game, &missing, ClientMode::Headless, cx);
     assert_eq!(mounts(cx), before + 1);
 }
+
+#[gpui::test]
+fn headless_shortcuts_leave_hidden_options_and_the_bank_alone(cx: &mut TestAppContext) {
+    use crate::windows::game_bar::{
+        GameOption, OpenBank, ToggleInterfaceRendering, ToggleMinimalRendering, ToggleOption,
+    };
+
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headless, cx);
+    let id = AccountId::of("main");
+    view.update(cx, |view, _| {
+        view.bar.located(Some(crate::domain::world::Arrival {
+            location: crate::test_support::located("battleon"),
+            identity: None,
+            joined: true,
+        }));
+    });
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    window.update(|_, cx| cx.bind_keys([gpui::KeyBinding::new("cmd-b", OpenBank, None)]));
+    let mut expected = cx.read(|cx| account_settings::get(&id, cx).options);
+    for option in [
+        GameOption::InfiniteRange,
+        GameOption::EnemyMagnet,
+        GameOption::HidePlayers,
+        GameOption::SkipCutscenes,
+        GameOption::Animations,
+        GameOption::Collisions,
+        GameOption::Ads,
+    ] {
+        window.dispatch_action(ToggleOption(option));
+    }
+    window.dispatch_action(ToggleMinimalRendering);
+    window.dispatch_action(ToggleInterfaceRendering);
+    window.simulate_keystrokes("cmd-b");
+    window.dispatch_action(ToggleOption(GameOption::ProvokeCell));
+    expected.game.provoke_cell = true;
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        let Inbox::Headless(rx) = &cx.global::<Players>().0.last().unwrap().inbox else {
+            unreachable!()
+        };
+        assert!(
+            !rx.try_iter()
+                .any(|msg| matches!(msg, headless::Msg::Command(_)))
+        );
+        assert_eq!(view.automation.game_settings(), expected.game);
+        assert_eq!(account_settings::get(&id, cx).options, expected);
+    });
+}
