@@ -332,12 +332,7 @@ impl ProtocolBackend<'_> {
             Root::MapFile => leaf(&w.room.filename, parts),
             Root::Room => leaf(w.room.id, parts),
             Root::Loading => leaf(self.session.readiness() == Readiness::InWorld, parts),
-            Root::WalkSpeed => {
-                let speed = self
-                    .connection()
-                    .map_or(0, |link| link.client.walk_speed.get());
-                leaf(if speed == 0 { 8 } else { speed }, parts)
-            }
+            Root::WalkSpeed => leaf(self.session.walk_speed.get(), parts),
             Root::Scale => leaf(1, parts),
             Root::Names => array(w.room.players.keys(), std::convert::identity, parts),
             Root::Players => match parts.next() {
@@ -439,7 +434,12 @@ impl ProtocolBackend<'_> {
                 let speed = integer(&value)
                     .and_then(|n| u32::try_from(n).ok())
                     .ok_or_else(|| self.error("invalid walk speed"))?;
-                self.connection()?.client.walk_speed.set(speed);
+                self.connection()?;
+                self.session.walk_speed.set(if speed == 0 {
+                    crate::automation::game_settings::Settings::default().walk_speed
+                } else {
+                    speed
+                });
             }
             ("world", "questTree") if matches!(&value, Value::Object(row) if row.is_empty()) => {
                 self.connection()?

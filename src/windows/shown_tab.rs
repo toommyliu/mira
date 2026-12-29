@@ -22,7 +22,7 @@ use super::{
     shortcuts::keys_for,
     single_window::{self, Spec},
 };
-use crate::automation::settings::Automation;
+use crate::{automation::settings::Automation, tabs::script::ScriptHost as _};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToolTarget {
@@ -37,13 +37,14 @@ pub(super) struct ShownTab {
     pub(super) exit: crate::session::PlayerExit,
     title: SharedString,
     numbered: Option<SharedString>,
+    switching: bool,
     watching: Option<Vec<Task<()>>>,
     _renamed: Subscription,
 }
 
 impl ShownTab {
     pub(super) fn available(&self) -> bool {
-        !self.exit.stopped()
+        !self.switching && !self.exit.stopped()
     }
 
     pub(super) fn player(&self) -> Option<Entity<PlayerView>> {
@@ -63,6 +64,7 @@ impl ShownTab {
             automation,
             title: title.into(),
             numbered: None,
+            switching: false,
             watching: Some(Vec::new()),
             _renamed: Subscription::new(|| {}),
         }
@@ -243,10 +245,13 @@ pub(super) fn refresh<W: TabTool>(
         cx.notify();
         return true;
     };
-    // Losing the player invalidates outstanding requests just like switching tabs.
-    let available = view.read(cx).player_running();
+    let player = view.read(cx);
+    let switching = player.switching();
+    let available = !switching && player.player_running();
     if let Some(current) = shown
         && current.id == view.entity_id()
+        && current.exit.same(player.session.exit())
+        && current.switching == switching
         && current.watching.is_some() == available
     {
         if current.title != title || current.numbered != numbered {
@@ -256,13 +261,14 @@ pub(super) fn refresh<W: TabTool>(
         }
         return false;
     }
-    let automation = view.read(cx).automation.clone();
+    let automation = player.automation.clone();
     *shown = Some(ShownTab {
         id: view.entity_id(),
         view: view.downgrade(),
         title,
         numbered,
-        exit: view.read(cx).session.exit.clone(),
+        exit: player.session.exit().clone(),
+        switching,
         watching: available.then(|| watch(&automation, cx)),
         automation,
         _renamed: cx.observe(&view, |tool, _, cx| tool.show(cx)),
@@ -272,7 +278,12 @@ pub(super) fn refresh<W: TabTool>(
 }
 
 pub(super) fn unavailable(shown: Option<&ShownTab>, hint: &'static str) -> Div {
-    let message = if shown.is_some() {
+    let message = if shown.is_some_and(|shown| shown.switching) {
+        Empty::new(
+            "Switching modes...",
+            "The tab will log back in automatically.",
+        )
+    } else if shown.is_some() {
         Empty::new("Player stopped", "Close the tab and open a new one.")
     } else {
         Empty::new("No tabs open", hint)
@@ -426,6 +437,37 @@ mod tests {
             resolve(ToolTarget::Pinned(gone), &[], None),
             (ToolTarget::Selected, None)
         );
+    }
+
+    #[gpui::test]
+    fn a_pinned_tool_follows_a_new_player_in_the_same_tab(cx: &mut TestAppContext) {
+        use crate::windows::environment::{self, Environment};
+
+        cx.update(mira_ui::init);
+        let (view, game) = cx.add_window_view(PlayerView::detached);
+        game.update(|window, cx| {
+            let client = Client::empty_for_tests(&std::env::temp_dir(), cx);
+            client.update(cx, |client, cx| client.hold(view.clone(), window, cx));
+            environment::open(client, ToolTarget::Pinned(view.entity_id()), cx);
+        });
+        cx.run_until_parked();
+        let tool = cx
+            .update(|cx| single_window::shown::<Environment>(cx))
+            .unwrap()
+            .root(cx)
+            .unwrap();
+        let player = |cx: &mut TestAppContext| {
+            tool.update(cx, |tool, _| {
+                tool.binding().shown.as_ref().unwrap().player()
+            })
+        };
+        assert_eq!(player(cx), Some(view.clone()));
+        view.update(cx, |view, cx| {
+            view.session = crate::ruffle::Runtime::detached().into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(player(cx), Some(view));
     }
 
     #[gpui::test]

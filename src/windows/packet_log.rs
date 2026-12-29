@@ -52,10 +52,25 @@ impl PacketLog {
         exit: crate::session::PlayerExit,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut log = Self::default();
+        log.attach(inbox, exit, cx);
+        log
+    }
+
+    pub(super) fn attach(
+        &mut self,
+        inbox: PacketInbox,
+        exit: crate::session::PlayerExit,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((old, _)) = self.capture.take() {
+            self.append_pending(old.take());
+            cx.notify();
+        }
         let receiver = inbox.clone();
         let drain = cx.spawn(async move |log, cx| {
             while let Some(batch) = receiver.recv().await {
-                if exit.stopped() {
+                if exit.failure().is_some() {
                     break;
                 }
                 if !batch.captured.is_empty()
@@ -71,10 +86,7 @@ impl PacketLog {
                 cx.background_executor().timer(FRAME).await;
             }
         });
-        Self {
-            capture: Some((inbox, drain)),
-            ..Self::default()
-        }
+        self.capture = Some((inbox, drain));
     }
 
     fn append_pending(&mut self, pending: CaptureBuffer) {
@@ -352,20 +364,48 @@ mod tests {
         assert_eq!(previews[2], format!("{}…", "é".repeat(PREVIEW)));
     }
 
+    fn send(outbox: &packets::PacketOutbox, text: &str) {
+        outbox.send(
+            &Drained {
+                events: vec![Event::SmartFoxDebug {
+                    line: format!("[ RECEIVED ]: {text}"),
+                }],
+                lagged: false,
+            },
+            SystemTime::UNIX_EPOCH,
+        );
+    }
+
+    #[gpui::test]
+    fn reattaching_keeps_line_ids_and_flushes_the_old_inbox(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let (old, inbox) = packets::pending();
+        let exit = crate::session::PlayerExit::default();
+        let log = cx.new(|cx| PacketLog::new(inbox, exit.clone(), cx));
+        send(&old, "cleared");
+        log.update(cx, |log, _| log.clear());
+        send(&old, "visible");
+        cx.run_until_parked();
+        let visible = log.read_with(cx, |log, _| log.line(1).unwrap().clone());
+        send(&old, "pending");
+        exit.shutdown();
+        let (new, inbox) = packets::pending();
+        log.update(cx, |log, cx| log.attach(inbox, Default::default(), cx));
+        send(&new, "new");
+        cx.run_until_parked();
+        log.read_with(cx, |log, _| {
+            assert_eq!(log.line(1), Some(&visible));
+            assert_eq!(texts(log), ["visible", "pending", "new"]);
+        });
+    }
+
     #[gpui::test]
     fn clearing_during_the_drain_delay_retires_unread_packets(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
         let (outbox, inbox) = packets::pending();
         let log = cx.new(|cx| PacketLog::new(inbox, Default::default(), cx));
-        let send = |text: &str| {
-            let drained = Drained {
-                events: vec![Event::SmartFoxDebug {
-                    line: format!("[ RECEIVED ]: {text}"),
-                }],
-                lagged: false,
-            };
-            outbox.send(&drained, SystemTime::UNIX_EPOCH);
-        };
+        let send = |text: &str| send(&outbox, text);
 
         send("visible");
         cx.run_until_parked();

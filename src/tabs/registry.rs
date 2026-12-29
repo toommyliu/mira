@@ -13,6 +13,7 @@ use crate::{
     accounts::{Account, AccountId, AccountsStore, account_settings, setups::SetupId},
     army::Armies,
     domain::roster::Roster,
+    headless,
     net::PlayerNetwork,
     ruffle::{
         extras::{ExtrasStore, Presentation},
@@ -79,9 +80,29 @@ pub(crate) trait TabPlayer: ScriptHost + EventEmitter<PresenceChanged> {
 pub(crate) struct TabResources {
     pub(crate) data: PathBuf,
     pub(crate) network: Arc<PlayerNetwork>,
+    pub(crate) headless: Arc<headless::Resources>,
     pub(crate) armies: Armies,
     pub(crate) roster: Roster,
     pub(crate) extras: Rc<ExtrasStore>,
+}
+
+impl TabResources {
+    pub(crate) fn new(
+        data: PathBuf,
+        armies: Armies,
+        io: Arc<AppIoRuntime>,
+        presentation: Presentation,
+    ) -> Self {
+        let network = Arc::new(PlayerNetwork::new(io));
+        Self {
+            data,
+            headless: Arc::new(headless::Resources::new(network.clone())),
+            network,
+            armies,
+            roster: Roster::default(),
+            extras: Rc::new(ExtrasStore::new(presentation)),
+        }
+    }
 }
 
 pub(crate) struct WindowTabs {
@@ -154,16 +175,15 @@ impl Global for TabRegistry {}
 
 impl TabRegistry {
     pub(crate) fn new(data: PathBuf, armies: Armies, io: Arc<AppIoRuntime>, cx: &App) -> Self {
-        let resources = TabResources {
-            extras: Rc::new(ExtrasStore::new(Presentation {
+        let resources = TabResources::new(
+            data,
+            armies,
+            io,
+            Presentation {
                 extras: settings::extras(cx),
                 redact: settings::redact(cx),
-            })),
-            data,
-            network: Arc::new(PlayerNetwork::new(io)),
-            armies,
-            roster: Roster::default(),
-        };
+            },
+        );
         Self {
             resources: Some(resources),
             ..Self::default()
@@ -1197,7 +1217,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                 }
                 for session in client.sessions() {
                     let view = &session.view;
-                    if view.read(cx).script().jobs.has_any(ids) {
+                    if view.read(cx).queue_jobs().has_any(ids) {
                         view.update(cx, |view, cx| view.stop_restored(ids, cx));
                     }
                 }
@@ -1223,6 +1243,10 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                     continue;
                 };
                 let view = session.view.read(cx);
+                if let Some(held) = view.held_jobs() {
+                    captured.push((account, held.capture_waiting()));
+                    continue;
+                }
                 let left = match view.summary(cx).login {
                     Login::Broken(_) => true,
                     Login::LoggedOut => launches.position(&account).is_none(),

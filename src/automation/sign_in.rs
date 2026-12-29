@@ -427,6 +427,7 @@ impl ConnectionController {
                             dialog = None;
                             aborted_target = None;
                             if !self.connected() {
+                                self.report_servers(&loader);
                                 self.set(ConnectionStatus::ChooseServer);
                             }
                             action = Action::Observe;
@@ -778,6 +779,12 @@ impl ConnectionController {
         if self.logins.capture(loader, server.as_deref()) {
             (self.report)(Report::LoginCaptured);
         }
+        self.report_servers(loader);
+        self.set(ConnectionStatus::Joining { server });
+        true
+    }
+
+    fn report_servers(&self, loader: &impl Loader) {
         if let Ok(servers) = auth::servers(loader)
             && !servers.is_empty()
         {
@@ -785,8 +792,6 @@ impl ConnectionController {
                 servers.into_iter().map(|server| server.name).collect(),
             ));
         }
-        self.set(ConnectionStatus::Joining { server });
-        true
     }
 
     fn identify(&self, player: Identity) {
@@ -981,6 +986,7 @@ mod tests {
             ConnectionStatus::LoggingIn { attempt: 2, of: 4 }
         );
         assert_eq!(reports.last(), Some(&ConnectionStatus::ChooseServer));
+        assert_eq!(running.loader.count("auth.getServers"), 1);
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]

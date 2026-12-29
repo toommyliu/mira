@@ -6,6 +6,7 @@ mod replacement;
 mod shutdown;
 mod sidebar;
 mod snapshots;
+mod switching;
 mod tabs;
 
 use super::*;
@@ -92,7 +93,7 @@ fn launching<'a>(
         script_inputs::init(folder.join("inputs"), cx);
     });
     client.update(cx, |client, _| {
-        client.data = folder.clone();
+        client.resources.data = folder.clone();
         client.group.launches.pacing = Some(Task::ready(()));
     });
     (client, cx, folder)
@@ -209,7 +210,7 @@ fn hold_player(
 ) -> Entity<PlayerView> {
     let tab = cx.new(|cx| {
         let mut view = PlayerView::detached(window, cx);
-        view.session = runtime;
+        view.session = runtime.into();
         view
     });
     client.hold(tab.clone(), window, cx);

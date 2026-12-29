@@ -4,12 +4,9 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 
-use mira_protocol::{
-    SystemClock,
-    testing::{LOGIN, MAP, Peer, Server, VERSION, bounded, map_swf, object},
-};
+use mira_protocol::testing::{LOGIN, MAP, Peer, Server, VERSION, bounded, map_swf, object};
 
-use super::{Config, Runtime, runtime::Msg};
+use super::{Resources, Runtime, runtime::Msg};
 use crate::{
     army::Armies,
     automation::{
@@ -26,11 +23,10 @@ use crate::{
         packets::{Delivery, PacketTarget},
         roster::Roster,
     },
-    net::PlayerNetwork,
     script_inputs::Supplied,
     scripting::{self, ToPlayer},
     session::{self, Command, Launch, Output, Shutdown},
-    worker::{AppIoRuntime, Worker},
+    worker::Worker,
 };
 
 const TOWN: &str = r#""cmd":"moveToArea","areaId":42,"areaName":"town-9","strMapName":"town",
@@ -39,29 +35,33 @@ const TOWN: &str = r#""cmd":"moveToArea","areaId":42,"areaName":"town-9","strMap
     "monmap":[{"MonID":8,"MonMapID":3,"strFrame":"Enter","intState":1,"intHP":400,"bRed":1}]"#;
 
 struct Running {
-    io: Arc<AppIoRuntime>,
+    resources: Arc<Resources>,
     automation: Automation,
     captured: PacketInbox,
     runtime: Runtime,
     worker: Worker,
     outputs: async_channel::Receiver<Output>,
     exited: oneshot::Receiver<anyhow::Result<Shutdown>>,
-    server: Server,
+    server: Arc<Server>,
     folder: tempfile::TempDir,
 }
 
 impl Running {
     async fn start() -> Self {
-        let io = Arc::<AppIoRuntime>::default();
-        let server = Server::new().await;
+        let server = Arc::new(Server::new().await);
+        let resources = Arc::new(Resources::for_server(server.http.base.clone()));
+        Self::with_resources(server, resources).await
+    }
+
+    async fn with_resources(server: Arc<Server>, resources: Arc<Resources>) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let (emit, outputs) = async_channel::unbounded();
         let (done, exited) = oneshot::channel();
         let automation = Automation::default();
         let (outbox, captured) = packets::pending();
         let (runtime, worker) = Runtime::spawn_with(
+            resources.clone(),
             Launch {
-                network: Arc::new(PlayerNetwork::new(io.clone())),
                 captured: outbox,
                 automation: automation.clone(),
                 profiles: watch::channel(Arc::default()).1,
@@ -71,19 +71,12 @@ impl Running {
             },
             emit,
             done,
-            Some((
-                Config {
-                    base_url: server.http.base.clone(),
-                    http: server.http.client.clone(),
-                    clock: Arc::new(SystemClock),
-                },
-                Logins::default(),
-            )),
+            Logins::default(),
         )
         .unwrap();
         while !matches!(bounded(outputs.recv()).await.unwrap(), Output::Loaded) {}
         Self {
-            io,
+            resources,
             automation,
             captured,
             runtime,
@@ -205,7 +198,6 @@ impl Running {
     }
 
     async fn logout(self, mut peer: Peer) {
-        let _io = self.io.clone();
         self.stop().await;
         peer.expect("%xt%zm%cmd%1%logout%").await;
         peer.eof().await;
@@ -227,10 +219,116 @@ impl Running {
 }
 
 #[tokio::test]
+async fn two_sessions_download_the_game_and_map_once() {
+    let first = Running::start().await;
+    let server = first.server.clone();
+    let second = Running::with_resources(server.clone(), first.resources.clone()).await;
+    let area = format!(r#"{TOWN},"strMapFileName":"Town/Hall.swf""#);
+    let a = first.enter(&area, "[]").await;
+    second.sign_in();
+    server.login().await;
+    server
+        .http
+        .reply(VERSION, 200, r#"{"sFile":"Game.swf"}"#)
+        .await;
+    let mut b = server.accept().await;
+    b.login("5.4").await;
+    b.enter_area(&area, "[]").await;
+    second.online().await;
+    server.http.no_more_requests();
+    first.logout(a).await;
+    second.logout(b).await;
+}
+
+#[tokio::test]
+async fn flash_settings_and_custom_walk_speed_leave_an_online_session_idle() {
+    use crate::automation::game_settings::{RenderingMode, Settings};
+
+    let game = Running::start().await;
+    let saved = Settings {
+        infinite_range: true,
+        enemy_magnet: true,
+        hide_players: true,
+        skip_cutscenes: true,
+        animations: false,
+        collisions: false,
+        ads: false,
+        rendering: RenderingMode::Minimal.into(),
+        run_frame_rate: Some(20),
+        custom_name: Some("Star".into()),
+        custom_guild: Some("Stars".into()),
+        walk_speed: 17,
+        ..Settings::default()
+    };
+    game.automation.load_game_settings(saved.clone(), Some(30));
+    let peer = game.enter(TOWN, "[]").await;
+    game.idle().await;
+    assert_eq!(game.automation.game_settings(), saved);
+    game.logout(peer).await;
+}
+
+#[tokio::test]
 async fn loads_once_and_does_not_wake_while_idle() {
     let game = Running::start().await;
     game.idle().await;
     game.stop().await;
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_the_driver_to_log_out_and_close_the_socket() {
+    use std::io::Read as _;
+
+    let mut game = Running::start().await;
+    let peer = game.enter(TOWN, "[]").await.into_stream();
+    let io = game.resources.network.io.handle().unwrap();
+    let (paused, mut ready) = tokio::sync::mpsc::channel(2);
+    let (release, blocked) = async_channel::bounded::<()>(1);
+    for _ in 0..2 {
+        let paused = paused.clone();
+        let blocked = blocked.clone();
+        io.spawn(async move {
+            paused.try_send(()).unwrap();
+            let _ = blocked.recv_blocking();
+        });
+        bounded(ready.recv()).await.unwrap();
+    }
+    game.runtime.stop();
+    let mut join = std::pin::pin!(game.worker.join());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut join)
+            .await
+            .is_err()
+    );
+    drop(release);
+    tokio::time::timeout(Duration::from_secs(1), join)
+        .await
+        .unwrap();
+    game.exited.await.unwrap().unwrap();
+    let mut bytes = Vec::new();
+    peer.into_std().unwrap().read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"%xt%zm%cmd%1%logout%\0");
+}
+
+#[tokio::test]
+async fn shutdown_joins_within_a_second_when_the_peer_stops_reading() {
+    use tokio::io::AsyncReadExt as _;
+
+    let game = Running::start().await;
+    let mut peer = game.enter(TOWN, "[]").await.into_stream();
+    let (sent, result) = async_channel::bounded(1);
+    game.runtime.command(Command::SendPacket {
+        target: PacketTarget::Server,
+        packet: "x".repeat(mira_protocol::MAX_FRAME_BYTES),
+        sent,
+    });
+    assert_eq!(
+        bounded(result.recv()).await.unwrap().unwrap(),
+        Delivery::Sent
+    );
+    assert_eq!(bounded(peer.read_u8()).await.unwrap(), b'x');
+    tokio::time::timeout(Duration::from_secs(1), game.stop())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -357,7 +455,7 @@ async fn csharp_runner_buys_and_completes_a_quest_in_headless() {
             &std::env::current_dir().unwrap().join("target/Resources"),
             home.join("runtimes"),
             Default::default(),
-            game.io.clone(),
+            game.resources.network.io.clone(),
         ),
         home.to_owned(),
         home.join("packages"),
@@ -564,12 +662,23 @@ async fn boost_automation_uses_the_item_and_expires_it_once() {
 #[tokio::test]
 async fn dropped_connections_retry_transient_errors_and_stop_on_rejected_credentials() {
     let game = Running::start().await;
+    game.automation.update_game_settings(|s| s.walk_speed = 17);
     game.automation.update_auto_relogin(|settings| {
         settings.enabled = true;
         settings.delay_seconds = 0;
         settings.backoff_seconds = 1;
     });
     let mut old = game.enter(TOWN, "[]").await;
+    let script = game.script(
+        "speed.ts",
+        r#"import { Flash } from "mira";
+export default function* () {
+  yield* Flash.set("world.WALKSPEED", 31);
+  console.log(yield* Flash.get("world.WALKSPEED"));
+}"#,
+    );
+    script.line("31").await;
+    script.finish().await;
     old.shutdown().await;
     let mut next = {
         let reconnect = async {
@@ -601,12 +710,14 @@ async fn dropped_connections_retry_transient_errors_and_stop_on_rejected_credent
     game.online().await;
     let script = game.script(
         "main.ts",
-        r#"import { Player } from "mira";
+        r#"import { Flash, Player } from "mira";
 export default function* () {
   console.log(yield* Player.isReady());
+  console.log(yield* Flash.get("world.WALKSPEED"));
 }"#,
     );
     script.line("true").await;
+    script.line("17").await;
     script.finish().await;
     drop(next);
     game.server

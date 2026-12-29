@@ -56,7 +56,10 @@ impl Origin {
     pub(super) fn client(&self, cache: Arc<Cache>) -> Net {
         let mut net = self
             .network
-            .open(tokio::runtime::Handle::current())
+            .open(
+                tokio::runtime::Handle::current(),
+                crate::net::Sockets::test(),
+            )
             .unwrap();
         net.cache = Some(cache);
         net

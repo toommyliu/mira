@@ -1,9 +1,12 @@
+#[cfg(test)]
+use crate::army::Armies;
+#[cfg(test)]
+use std::path::PathBuf;
+
 use mira_ui::StyledExt as _;
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -49,11 +52,10 @@ use mira_ui::{
 };
 
 use crate::{
-    accounts::{Account, AccountId, account_settings},
-    army::Armies,
-    domain::roster::Roster,
-    net::PlayerNetwork,
-    ruffle::{extras::ExtrasStore, shared_objects},
+    accounts::{
+        Account, AccountId, AccountsStore,
+        account_settings::{self, ClientMode},
+    },
     settings,
     tabs::{
         access::PendingRuns,
@@ -90,6 +92,13 @@ actions!(
 #[action(namespace = mira, no_json)]
 struct SelectSession(usize);
 
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = mira, no_json)]
+pub(super) struct SwitchMode {
+    pub(super) view: EntityId,
+    pub(super) to: ClientMode,
+}
+
 const BAR_PADDING: Pixels = px(6.0);
 pub(super) const TRAFFIC_LIGHTS_WIDTH: Pixels = px(78.0);
 const SHORTCUT_HINT_DELAY: Duration = Duration::from_millis(400);
@@ -123,12 +132,8 @@ pub struct Client {
     dotnet: Option<super::dotnet::Notice>,
     notices: super::notices::Notices,
     save_toast: Option<ToastId>,
-    data: PathBuf,
+    resources: TabResources,
     group: WindowTabs,
-    network: Arc<PlayerNetwork>,
-    armies: Armies,
-    roster: Roster,
-    extras: Rc<ExtrasStore>,
     sessions: Vec<GameTab<PlayerView>>,
     last_closed: Option<AccountId>,
     active: usize,
@@ -162,6 +167,10 @@ struct Closing {
 }
 
 enum CloseTarget {
+    Switch {
+        view: EntityId,
+        to: ClientMode,
+    },
     Tabs {
         views: Vec<EntityId>,
         description: SharedString,
@@ -253,6 +262,21 @@ fn row_menu(
     let mut items = if tabs.len() == 1 {
         let mut tools = tool_menu(client, view, title);
         tools.push(MenuItem::separator());
+        if let Some(owner) = client.upgrade()
+            && let Some((tab, _)) = owner.read(cx).switch_target(view, cx)
+        {
+            let current = tab.view.read(cx).session.mode();
+            let choices = ClientMode::ALL.map(|mode| {
+                MenuItem::radio(
+                    mode.label(),
+                    mode == current,
+                    on_client(client, move |client, _, cx| {
+                        client.request_switch(view, mode, false, cx);
+                    }),
+                )
+            });
+            tools.push(MenuItem::submenu("Client mode", choices.into()));
+        }
         tools
     } else {
         Vec::new()
@@ -365,6 +389,12 @@ pub(crate) fn init(data: PathBuf, armies: Armies, cx: &mut App) {
     if !cx.has_global::<crate::accounts::AccountsStore>() {
         crate::accounts::install_from(&data, cx);
     }
+    if !cx.has_global::<account_settings::AccountSettingsStore>() {
+        account_settings::init(data.join("characters"), cx);
+    }
+    if !cx.has_global::<super::CombatProfileStore>() {
+        crate::accounts::combat_profiles::init(data.join("combat-profiles.json"), cx);
+    }
     let tabs = TabRegistry::new(data, armies, Default::default(), cx);
     register(tabs, cx);
 }
@@ -468,7 +498,7 @@ impl TabWindow for Client {
         if view.read(cx).closing() {
             return;
         }
-        if view.update(cx, PlayerView::defer_close) {
+        if view.update(cx, PlayerView::close_tab) {
             self.release_account(index, cx);
         } else {
             self.close_session(index, window, cx);
@@ -598,13 +628,6 @@ impl Client {
         cx: &mut App,
     ) -> anyhow::Result<Entity<Client>> {
         super::redacted::init(cx);
-        let TabResources {
-            data,
-            network,
-            armies,
-            roster,
-            extras,
-        } = shared;
         let client = cx.new(|cx| {
             cx.on_release(|client: &mut Self, cx| client.shutdown(cx))
                 .detach();
@@ -616,12 +639,8 @@ impl Client {
                 dotnet: None,
                 notices: Default::default(),
                 save_toast: None,
-                extras,
-                data,
+                resources: shared,
                 group: WindowTabs::new(cx),
-                network,
-                armies,
-                roster,
                 sessions: Vec::new(),
                 last_closed: None,
                 active: 0,
@@ -722,12 +741,13 @@ impl Client {
                 dotnet: None,
                 notices: Default::default(),
                 save_toast: None,
-                extras: Rc::new(ExtrasStore::new(Default::default())),
-                data: folder.to_path_buf(),
+                resources: TabResources::new(
+                    folder.to_path_buf(),
+                    Armies::new(folder.join("armies")),
+                    Default::default(),
+                    Default::default(),
+                ),
                 group: WindowTabs::new(cx),
-                network: Arc::new(PlayerNetwork::new(Arc::default())),
-                armies: Armies::new(folder.join("armies")),
-                roster: Roster::default(),
                 sessions: Vec::new(),
                 last_closed: None,
                 active: 0,
@@ -767,7 +787,7 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        view.update(cx, |view, _| view.seat = self.roster.seat());
+        view.update(cx, |view, _| view.seat = self.resources.roster.seat());
         self.add_session(view, window, cx);
     }
 
@@ -812,6 +832,9 @@ impl Client {
                             TabRequest::Select => this.select(index, window, cx),
                             TabRequest::ShowSingle => this.show_single(index, window, cx),
                             TabRequest::Close => this.close_session(index, window, cx),
+                            TabRequest::Reopen => {
+                                view.update(cx, |view, cx| view.reopen(&this.resources, cx))
+                            }
                             TabRequest::CancelLogin => {
                                 if let Some(account) = this.sessions[index].account(cx) {
                                     this.cancel_launch(&account, cx);
@@ -854,26 +877,12 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Entity<PlayerView>> {
-        let character = account
-            .filter(|_| settings::separate_aqw_settings(cx))
-            .map(|account| account_settings::folder(&account.id(), cx))
-            .transpose()?;
-        let storage = TabRegistry::storage(shared_objects::seed(&self.data), character, cx);
-        let view = PlayerView::new(
-            storage,
-            self.network.clone(),
-            self.armies.clone(),
-            &self.roster,
-            Rc::clone(&self.extras),
-            window,
-            cx,
-        );
-        #[cfg(test)]
-        let view = match cx.default_global::<TabRegistry>().detached {
-            true => Ok(cx.new(|cx| PlayerView::detached(window, cx))),
-            false => view,
-        };
-        let view = view?;
+        let mode = account
+            .filter(|account| account.has_credentials())
+            .map_or(ClientMode::Headed, |account| {
+                account_settings::client_mode(&account.id(), cx)
+            });
+        let view = PlayerView::new(mode, account.map(Account::id), &self.resources, window, cx)?;
         let player = self.games_area(window, cx);
         let bar = bar_layout(window, self.sidebar, cx.theme());
         view.update(cx, |view, _| {
@@ -991,7 +1000,7 @@ impl Client {
         self.cancel_pending_runs(cx);
         let mut waiting = 0;
         for session in &self.sessions {
-            if session.view.update(cx, PlayerView::defer_close) {
+            if session.view.update(cx, PlayerView::close_tab) {
                 waiting += 1;
             }
         }
@@ -1026,6 +1035,56 @@ impl Client {
             self.group.ended.insert(account.clone(), last);
         }
         self.last_closed = Some(account);
+    }
+
+    fn switch_target<'a>(
+        &'a self,
+        view: EntityId,
+        cx: &'a App,
+    ) -> Option<(&'a GameTab<PlayerView>, &'a Account)> {
+        let tab = self
+            .sessions
+            .iter()
+            .find(|tab| tab.view.entity_id() == view)?;
+        let id = tab.account(cx)?;
+        let account = AccountsStore::read(cx).account(&id)?;
+        (account.has_credentials()
+            && !tab.view.read(cx).switching()
+            && !account_settings::move_failed(&id, cx))
+        .then_some((tab, account))
+    }
+
+    fn request_switch(
+        &mut self,
+        view: EntityId,
+        to: ClientMode,
+        confirmed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.asking() {
+            return;
+        }
+        let Some((tab, account)) = self.switch_target(view, cx) else {
+            return;
+        };
+        let player = tab.view.read(cx);
+        if player.session.mode() == to && player.player_running() {
+            return;
+        }
+        if !confirmed && settings::confirm_close(cx) && tab.running_script(cx) {
+            self.closing = Some(Closing {
+                open: true,
+                target: CloseTarget::Switch { view, to },
+            });
+            cx.notify();
+            return;
+        }
+        let id = account.id();
+        let server = account.server.clone();
+        let view = tab.view.clone();
+        account_settings::change(&id, cx, move |settings| settings.client_mode = to);
+        self.cancel_launch(&id, cx);
+        view.update(cx, |view, cx| view.switch_mode(to, id, server, cx));
     }
 
     fn request_close(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1067,6 +1126,10 @@ impl Client {
         closing.open = false;
         cx.notify();
         match &closing.target {
+            CloseTarget::Switch { view, to } => {
+                let (view, to) = (*view, *to);
+                self.request_switch(view, to, true, cx);
+            }
             CloseTarget::Tabs { views, .. } => {
                 let views = views.clone();
                 self.close_tabs(&views, window, cx);
@@ -1102,6 +1165,11 @@ impl Client {
     fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
         let closing = self.closing.as_ref()?;
         let (title, description, action) = match &closing.target {
+            CloseTarget::Switch { to, .. } => (
+                format!("Switch this tab to {}?", to.label()).into(),
+                "This stops the script and logs you back in.".into(),
+                "Switch modes",
+            ),
             CloseTarget::Tabs { views, description } => {
                 let action = if views.len() == 1 {
                     "Close tab"
@@ -1143,14 +1211,17 @@ impl Client {
         }
         let session = self.sessions.remove(index);
         cx.emit(TabsChanged);
-        if let Some(Closing {
-            target: CloseTarget::Tabs { views, .. },
-            ..
-        }) = &self.closing
-            && !self
-                .sessions
-                .iter()
-                .any(|session| views.contains(&session.view.entity_id()))
+        if self
+            .closing
+            .as_ref()
+            .is_some_and(|closing| match &closing.target {
+                CloseTarget::Switch { view, .. } => *view == session.view.entity_id(),
+                CloseTarget::Tabs { views, .. } => !self
+                    .sessions
+                    .iter()
+                    .any(|tab| views.contains(&tab.view.entity_id())),
+                CloseTarget::Window { .. } => false,
+            })
         {
             self.dismiss_close(cx);
         }
@@ -1232,7 +1303,9 @@ impl Client {
         let from = self.shown();
         let can_hold = self.sessions.get(from.active).is_some_and(|tab| {
             let view = tab.view.read(cx);
-            view.picture().is_some() || view.covering_minimal
+            view.picture().is_some()
+                || view.covering_minimal
+                || view.session.mode() == ClientMode::Headless
         });
         let focusing_tile =
             from.layout == Layout::Grid && to.layout == Layout::Grid && from.sidebar == to.sidebar;
@@ -2312,6 +2385,9 @@ impl Client {
                 let can_edit = view.read(cx).can_edit_inputs(cx);
                 super::game_bar::on_actions(root, view, can_edit, cx.weak_entity())
             })
+            .on_action(cx.listener(|this, action: &SwitchMode, _, cx| {
+                this.request_switch(action.view, action.to, false, cx)
+            }))
             .on_action(cx.listener(|this, action: &SelectSession, window, cx| {
                 this.select(action.0, window, cx)
             }))

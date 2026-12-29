@@ -1645,7 +1645,7 @@ mod tests {
         let tab = cx.update(|window, cx| {
             let tab = cx.new(|cx| PlayerView::detached(window, cx));
             tab.update(cx, |tab, cx| {
-                tab.packets = cx.new(|cx| PacketLog::new(inbox, tab.session.exit.clone(), cx))
+                tab.packets = cx.new(|cx| PacketLog::new(inbox, tab.session.exit().clone(), cx))
             });
             tab.read(cx)
                 .automation
@@ -1668,7 +1668,7 @@ mod tests {
             assert!(tab.automation.capturing());
             assert!(tab.automation.spammer().enabled);
             capture("buffered");
-            tab.session.exit.fail("Player stopped");
+            tab.session.exit().fail("Player stopped");
         });
         cx.executor().advance_clock(Duration::from_millis(50));
         cx.run_until_parked();

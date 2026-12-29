@@ -1,0 +1,1065 @@
+use std::{sync::mpsc, time::SystemTime};
+
+use futures::FutureExt as _;
+use gpui::{TestAppContext, VisualTestContext};
+
+use super::*;
+use crate::{
+    accounts::Draft,
+    automation::packets::{self, Captured},
+    bridge::{BridgeError, packets::Sender},
+    fleet::{commands, view::FleetView},
+    headless,
+    ruffle::{self, Msg, view::ViewEvent},
+    session::{Command, Shutdown},
+    tabs::{
+        Runtime,
+        access::{Rejected, TabCommand},
+        jobs::{BatchMode, ResolvedStep},
+        presence::Login,
+        queue::QueuedJobId,
+        resume::{RestoredRow, RestoredWork, ResumeFile},
+        setup::DispatchOutcome,
+    },
+    test_support::until,
+    windows::{Mounted, NativeView, Outputs, TestMount},
+    worker::Worker,
+};
+
+type Game = WindowHandle<Client>;
+type Retreat = async_channel::Sender<Result<bool, BridgeError>>;
+
+enum Inbox {
+    Headed(mpsc::Receiver<Msg>),
+    Headless(mpsc::Receiver<headless::Msg>),
+}
+
+struct Player {
+    inbox: Inbox,
+    window: gpui::AnyWindowHandle,
+    _exit: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
+}
+
+#[derive(Default)]
+struct Players(Vec<Player>);
+
+impl gpui::Global for Players {}
+
+fn mount(mode: ClientMode, window: &Window, cx: &mut App) -> anyhow::Result<Mounted> {
+    let (session, inbox, native, outputs) = match mode {
+        ClientMode::Headed => {
+            let (session, messages) = ruffle::Runtime::observed();
+            (
+                Runtime::Headed(session),
+                Inbox::Headed(messages),
+                Some(NativeView::detached()),
+                Outputs::Headed(
+                    async_channel::unbounded().1,
+                    tokio::sync::watch::channel(None).1,
+                ),
+            )
+        }
+        ClientMode::Headless => {
+            let (session, messages) = headless::Runtime::observed();
+            (
+                Runtime::Headless(session),
+                Inbox::Headless(messages),
+                None,
+                Outputs::Headless(async_channel::unbounded().1),
+            )
+        }
+    };
+    let (exit, exited) = tokio::sync::oneshot::channel();
+    cx.default_global::<Players>().0.push(Player {
+        inbox,
+        window: window.window_handle(),
+        _exit: exit,
+    });
+    Ok(Mounted {
+        session,
+        native,
+        worker: Task::ready(()).shared(),
+        span: tracing::Span::none(),
+        captured: packets::pending().1,
+        exited,
+        outputs,
+    })
+}
+
+fn retreat(cx: &TestAppContext) -> Option<Retreat> {
+    cx.read(|cx| match &cx.global::<Players>().0.last().unwrap().inbox {
+        Inbox::Headed(rx) => rx.try_iter().find_map(|msg| match msg {
+            Msg::Command(Command::Retreat(reply)) => Some(reply),
+            _ => None,
+        }),
+        Inbox::Headless(rx) => rx.try_iter().find_map(|msg| match msg {
+            headless::Msg::Command(Command::Retreat(reply)) => Some(reply),
+            _ => None,
+        }),
+    })
+}
+
+fn mounts(cx: &TestAppContext) -> usize {
+    cx.read(|cx| cx.global::<Players>().0.len())
+}
+
+fn setup(cx: &mut TestAppContext) -> (tempfile::TempDir, Game) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    crate::accounts::write_accounts(folder, &["main", "alt"]);
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        settings::init(folder.join("settings.json"), cx);
+        script_inputs::init(folder.join("inputs"), cx);
+        crate::packages::init_against(String::new(), folder.into(), folder.into(), cx);
+        init(folder.into(), Armies::new(folder.join("armies")), cx);
+        cx.set_global(TestMount(mount));
+    });
+    driver::open(Home::Shared, true, cx);
+    let game = cx
+        .read(|cx| Client::home_window(&Home::Shared, cx))
+        .unwrap();
+    (dir, game)
+}
+
+const DIRECTIONS: [(&str, ClientMode, ClientMode); 2] = [
+    ("main", ClientMode::Headed, ClientMode::Headless),
+    ("alt", ClientMode::Headless, ClientMode::Headed),
+];
+
+fn open(game: Game, name: &str, from: ClientMode, cx: &mut TestAppContext) -> Entity<PlayerView> {
+    let account = account(name);
+    cx.update(|cx| account_settings::change(&account.id(), cx, move |s| s.client_mode = from));
+    cx.run_until_parked();
+    let view = game
+        .update(cx, |client, window, cx| {
+            let view = client
+                .open_session(Some(&account), Attention::Front, window, cx)
+                .unwrap();
+            view.update(cx, |view, cx| {
+                assert_eq!(view.session.mode(), from);
+                view.adopt(&account, Queue::default(), cx);
+                view.use_account_settings(account.id(), cx);
+            });
+            view
+        })
+        .unwrap();
+    cx.run_until_parked();
+    view
+}
+
+fn switch(game: Game, view: &Entity<PlayerView>, to: ClientMode, cx: &mut TestAppContext) {
+    game.update(cx, |client, _, cx| {
+        client.request_switch(view.entity_id(), to, false, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn stall(view: &Entity<PlayerView>, cx: &mut TestAppContext) -> mpsc::Sender<()> {
+    let (resume, stalled) = mpsc::channel();
+    view.update(cx, |view, cx| {
+        let automation = view.automation.clone();
+        let worker = Worker::spawn("player", move || {
+            stalled.recv_timeout(Duration::from_secs(5)).unwrap();
+            automation.set_online(true);
+            automation.set_script_run(Some(Instant::now()));
+            automation.update_spammer(|s| s.enabled = true);
+        })
+        .unwrap();
+        view.worker = TabRegistry::track(worker, (), None, cx);
+    });
+    resume
+}
+
+fn assert_reopened(view: &Entity<PlayerView>, to: ClientMode, cx: &mut TestAppContext) {
+    until(cx, |cx| view.read_with(cx, |view, _| !view.switching()));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.session.mode(), to);
+        assert_eq!(view.native.is_some(), to == ClientMode::Headed);
+        assert!(view.player_running());
+    });
+}
+
+#[gpui::test]
+fn switching_waits_for_the_worker_and_preserves_the_tab_and_logs(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    for (name, from, to) in DIRECTIONS {
+        let view = open(game, name, from, cx);
+        let id = AccountId::of(name);
+        let slot = game.read_with(cx, |client, _| client.active).unwrap();
+        let (tab, log, packets, line, old) = view.update(cx, |view, cx| {
+            view.automation.set_capture(true);
+            view.automation.set_occluded(true);
+            view.automation.set_unfocused(true);
+            view.automation.update_game_settings(|s| s.anti_afk = true);
+            view.automation
+                .update_scripts(|s| s.safe_start_stop = false);
+            let mut status = online_as(name);
+            if let ConnectionStatus::Online { server, .. } = &mut status {
+                *server = Some("Artix".into());
+            }
+            view.signed_in(status, cx);
+            view.log_run(
+                Path::new("hunt.ts"),
+                crate::tabs::jobs::RunEvent::Started { place: None },
+                cx,
+            );
+            view.packets.update(cx, |log, _| {
+                log.extend([Captured::Packet {
+                    at: SystemTime::UNIX_EPOCH,
+                    from: Sender::Server,
+                    text: "before".into(),
+                }])
+            });
+            let line = view.packets.read(cx).line(0).unwrap().clone();
+            (
+                view.tab_id(),
+                view.script_log.clone(),
+                view.packets.clone(),
+                line,
+                view.session.exit().clone(),
+            )
+        });
+        let resume = stall(&view, cx);
+        let before = mounts(cx);
+        switch(game, &view, to, cx);
+        switch(game, &view, to, cx);
+        assert_eq!(mounts(cx), before);
+        assert!(old.stopped());
+        view.read_with(cx, |view, _| {
+            assert!(view.switching());
+            assert!(view.native.is_none());
+            assert!(view.seat.viewer().get(name).is_none());
+        });
+        cx.update(|cx| {
+            let mut draft = Draft::of(AccountsStore::read(cx).account(&id).unwrap());
+            draft.password = "updated".into();
+            draft.server = Some("Yorumi".into());
+            AccountsStore::save_account(Some(&id), draft, cx).unwrap();
+        });
+        resume.send(()).unwrap();
+        assert_reopened(&view, to, cx);
+        assert_eq!(mounts(cx), before + 1);
+        game.read_with(cx, |client, cx| {
+            assert_eq!(client.active, slot);
+            assert_eq!(client.sessions[slot].view, view);
+            assert_eq!(client.sessions[slot].account(cx), Some(id.clone()));
+            assert_eq!(account_settings::get(&id, cx).client_mode, to);
+        })
+        .unwrap();
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.tab_id(), tab);
+            assert_eq!(view.script_log, log);
+            assert_eq!(log.read(cx).page(None).lines[0].text, "hunt.ts started");
+            assert_eq!(view.packets, packets);
+            assert_eq!(packets.read(cx).line(0), Some(&line));
+            assert!(view.automation.capturing());
+            assert!(view.automation.game_settings().anti_afk);
+            assert!(!view.automation.online());
+            assert!(!view.automation.spammer().enabled);
+            assert!(view.automation.watch_script_run().borrow().is_none());
+            let player = cx.global::<Players>().0.last().unwrap();
+            let mut logins = Vec::new();
+            match &player.inbox {
+                Inbox::Headed(rx) => {
+                    let (mut resized, mut focused, mut throttled, mut fullscreen) =
+                        (false, false, false, false);
+                    for message in rx.try_iter() {
+                        match message {
+                            Msg::Resize(_, _) => resized = true,
+                            Msg::View(ViewEvent::Focus(_)) => focused = true,
+                            Msg::View(ViewEvent::Throttle(_)) => throttled = true,
+                            Msg::FullScreen(_) => fullscreen = true,
+                            Msg::SignIn {
+                                credentials,
+                                server,
+                            } => {
+                                assert!(resized && focused && throttled && fullscreen);
+                                logins.push((credentials.password, server));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Inbox::Headless(rx) => {
+                    let presentation = *view.automation.watch_presentation().borrow();
+                    assert!(!presentation.unfocused_tab && !presentation.occluded_window);
+                    for message in rx.try_iter() {
+                        if let headless::Msg::SignIn {
+                            credentials,
+                            server,
+                        } = message
+                        {
+                            logins.push((credentials.password, server));
+                        }
+                    }
+                }
+            }
+            assert_eq!(logins, [("updated".to_string(), Some("Artix".to_string()))]);
+        });
+    }
+}
+
+#[gpui::test]
+fn a_running_script_needs_confirmation_before_retreating(cx: &mut TestAppContext) {
+    let (dir, game) = setup(cx);
+    let file = dir.path().join("forever.ts");
+    std::fs::write(
+        &file,
+        r#"import { Effect } from "effect";
+export default function* () { yield* Effect.never; }"#,
+    )
+    .unwrap();
+    for (name, from, to) in DIRECTIONS {
+        let view = open(game, name, from, cx);
+        view.update(cx, |view, cx| {
+            view.signed_in(online_as(name), cx);
+            view.automation
+                .update_scripts(|s| s.safe_start_stop = false);
+            view.queue_script(file.clone(), Values::new(), false, cx);
+            view.automation.update_scripts(|s| s.safe_start_stop = true);
+        });
+        until(cx, |cx| {
+            view.read_with(cx, |view, _| view.watched_run().is_some())
+        });
+        let before = mounts(cx);
+        switch(game, &view, to, cx);
+        game.update(cx, |client, _, cx| {
+            assert!(client.asking());
+            client.dismiss_close(cx);
+        })
+        .unwrap();
+        view.read_with(cx, |view, cx| {
+            assert!(view.watched_run().is_some());
+            assert!(!view.switching());
+            assert_eq!(
+                account_settings::get(&AccountId::of(name), cx).client_mode,
+                from
+            );
+        });
+        assert!(retreat(cx).is_none());
+        switch(game, &view, to, cx);
+        game.update(cx, Client::confirm_close).unwrap();
+        let mut reply = None;
+        until(cx, |cx| {
+            reply = retreat(cx);
+            reply.is_some()
+        });
+        assert_eq!(mounts(cx), before);
+        assert!(view.read_with(cx, |view, _| view.player_running() && view.switching()));
+        reply.unwrap().try_send(Ok(true)).unwrap();
+        assert_reopened(&view, to, cx);
+        view.read_with(cx, |view, cx| {
+            assert!(view.script.entries().is_empty());
+            let lines = view.script_log.read(cx).page(None).lines;
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|line| line.text == "forever.ts stopped")
+                    .count(),
+                1
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn switching_keeps_waiting_jobs_in_order_and_preserves_playback(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    for ((name, from, to), playing) in DIRECTIONS.into_iter().zip([true, false]) {
+        let view = open(game, name, from, cx);
+        let first = view.update(cx, |view, cx| {
+            view.queue_script("first.ts".into(), kills(4), false, cx);
+            if !playing {
+                view.edit_queue(cx, Queue::pause);
+                view.signed_in(online_as(name), cx);
+            }
+            view.script.entries().remove(0)
+        });
+        let resume = stall(&view, cx);
+        switch(game, &view, to, cx);
+        if let Some(reply) = retreat(cx) {
+            cx.update(|cx| {
+                let tab = TabRegistry::find(view.read(cx).tab_id().number(), cx).unwrap();
+                let enqueue = TabCommand::Enqueue("second.ts".into(), kills(8));
+                assert!(tab.dispatch(enqueue, cx).is_ok());
+            });
+            reply.try_send(Ok(true)).unwrap();
+        } else {
+            view.update(cx, |view, cx| {
+                view.edit_queue(cx, |queue| {
+                    queue.add("second.ts".into(), kills(8));
+                });
+            });
+        }
+        resume.send(()).unwrap();
+        assert_reopened(&view, to, cx);
+        view.read_with(cx, |view, _| {
+            let jobs = view.script.entries();
+            assert_eq!(jobs.len(), 2);
+            assert_eq!(jobs[0], first);
+            assert_eq!(jobs[1].script, Path::new("second.ts"));
+            assert_eq!(jobs[1].values.as_deref(), Some(&kills(8)));
+            assert_eq!(view.script.status().playing, playing);
+        });
+    }
+}
+
+#[gpui::test]
+async fn fleet_can_edit_the_waiting_queue_while_the_player_reopens(cx: &mut TestAppContext) {
+    let (dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headed, cx);
+    let first = dir.path().join("first.ts");
+    std::fs::write(&first, "export default function* () {}").unwrap();
+    let restored = QueuedJobId::next();
+    let number = view.update(cx, |view, cx| {
+        view.restore_jobs(
+            AccountId::of("main"),
+            RestoredWork {
+                current: None,
+                playing: true,
+                waiting: vec![RestoredRow {
+                    id: restored,
+                    script: first.clone(),
+                    values: None,
+                }],
+            },
+            cx,
+        );
+        view.tab_id().number()
+    });
+    let fleet = cx.update(FleetView::lease);
+    let read = |cx: &TestAppContext| {
+        fleet.read_with(cx, |fleet, _| {
+            fleet
+                .snapshot()
+                .tabs
+                .iter()
+                .find(|tab| tab.id.number() == number)
+                .unwrap()
+                .clone()
+        })
+    };
+    let resume = stall(&view, cx);
+    switch(game, &view, ClientMode::Headless, cx);
+    assert!(view.read_with(cx, |view, _| view.switching() && !view.player_running()));
+    assert_eq!(read(cx).input_job, Some(restored));
+    commands::run_script(
+        commands::ScriptTarget::Tab(number),
+        commands::RunMode::AnswerInputs(restored),
+        commands::ScriptRef::Path(first),
+        commands::RunInputs::Current,
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read(cx).input_job, None);
+    let dispatch =
+        |command, cx: &mut App| TabRegistry::find(number, cx).unwrap().dispatch(command, cx);
+    cx.update(|cx| {
+        assert!(matches!(
+            dispatch(TabCommand::Login, cx),
+            Err(Rejected::Stopped)
+        ));
+        commands::pause_queue(number, cx).unwrap();
+        assert!(dispatch(TabCommand::Enqueue("second.ts".into(), kills(8)), cx).is_ok());
+    });
+    let paused = read(cx);
+    assert!(paused.queue_paused);
+    assert_eq!(paused.status.script.waiting, 2);
+    assert_eq!(paused.queue[0].id, restored);
+    let second = paused.queue[1].id;
+    cx.update(|cx| commands::move_queued(number, second, 0, cx).unwrap());
+    assert_eq!(read(cx).queue[0].id, second);
+    cx.update(|cx| TabRegistry::stop_restored(&[restored].into(), cx));
+    let remaining = read(cx);
+    assert_eq!(remaining.queue.len(), 1);
+    assert_eq!(remaining.queue[0].id, second);
+    cx.update(|cx| commands::resume_queue(number, cx).unwrap());
+    assert!(!read(cx).queue_paused);
+    cx.update(|cx| commands::remove_queued(number, second, cx).unwrap());
+    assert!(read(cx).queue.is_empty());
+    cx.update(|cx| assert!(dispatch(TabCommand::Enqueue("third.ts".into(), kills(1)), cx).is_ok()));
+    assert_eq!(read(cx).queue.len(), 1);
+    cx.update(|cx| commands::clear_queue(number, cx).unwrap());
+    assert!(read(cx).queue.is_empty());
+    resume.send(()).unwrap();
+    assert_reopened(&view, ClientMode::Headless, cx);
+    assert!(read(cx).queue.is_empty());
+}
+
+#[gpui::test]
+fn blank_tabs_and_repeated_requests_do_not_start_another_player(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let blank = cx.read(|cx| driver::tab(None, cx)).unwrap();
+    switch(game, &blank, ClientMode::Headless, cx);
+    assert_eq!(mounts(cx), 1);
+    assert!(!blank.read_with(cx, |view, _| view.switching()));
+    for (name, from, to) in DIRECTIONS {
+        let view = open(game, name, from, cx);
+        let before = mounts(cx);
+        view.update(cx, |view, cx| view.signed_in(online_as(name), cx));
+        switch(game, &view, from, cx);
+        assert!(retreat(cx).is_none());
+        switch(game, &view, to, cx);
+        let reply = retreat(cx).unwrap();
+        cx.update(|cx| {
+            let tab = TabRegistry::find(view.read(cx).tab_id().number(), cx).unwrap();
+            let select = TabCommand::SelectServer("Yorumi".into());
+            assert!(tab.dispatch(select, cx).is_err());
+        });
+        view.update(cx, |view, cx| view.signed_in(online_as("other"), cx));
+        switch(game, &view, to, cx);
+        assert!(retreat(cx).is_none());
+        assert_eq!(mounts(cx), before);
+        reply.try_send(Ok(true)).unwrap();
+        assert_reopened(&view, to, cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.account_id()),
+            Some(AccountId::of(name))
+        );
+        assert_eq!(mounts(cx), before + 1);
+    }
+}
+
+#[gpui::test]
+async fn closing_during_retreat_or_reopen_never_mounts_another_player(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    for (name, from, to) in DIRECTIONS {
+        for safe in [true, false] {
+            let view = open(game, name, from, cx);
+            let before = mounts(cx);
+            view.update(cx, |view, cx| {
+                view.signed_in(online_as(name), cx);
+                view.automation.update_scripts(|s| s.safe_start_stop = safe);
+            });
+            let resume = stall(&view, cx);
+            switch(game, &view, to, cx);
+            let reply = retreat(cx);
+            assert_eq!(reply.is_some(), safe);
+            assert_eq!(view.read_with(cx, |view, _| view.player_running()), safe);
+            game.update(cx, |client, window, cx| {
+                client.close_tab(client.active, window, cx)
+            })
+            .unwrap();
+            if let Some(reply) = reply {
+                assert!(view.read_with(cx, |view, _| view.closing()));
+                reply.try_send(Ok(true)).unwrap();
+                cx.run_until_parked();
+            }
+            let worker = view.read_with(cx, |view, _| view.worker.clone());
+            resume.send(()).unwrap();
+            worker.await;
+            cx.run_until_parked();
+            assert_eq!(mounts(cx), before);
+            assert!(!view.read_with(cx, |view, _| view.player_running() || view.switching()));
+            assert_eq!(
+                game.read_with(cx, |client, _| client.sessions.len())
+                    .unwrap(),
+                1
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_tab_that_moves_while_the_player_stops_reopens_in_its_new_window(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    for (name, from, to) in DIRECTIONS {
+        let view = open(game, name, from, cx);
+        let resume = stall(&view, cx);
+        switch(game, &view, to, cx);
+        game.update(cx, |client, _, cx| client.move_out(cx))
+            .unwrap();
+        cx.run_until_parked();
+        let destination = view.read_with(cx, |view, _| view.window);
+        assert_ne!(destination, game.into());
+        resume.send(()).unwrap();
+        assert_reopened(&view, to, cx);
+        cx.read(|cx| {
+            assert_eq!(cx.global::<Players>().0.last().unwrap().window, destination);
+            assert_eq!(
+                driver::tab(Some(&AccountId::of(name)), cx),
+                Some(view.clone())
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn stopping_mid_switch_keeps_existing_and_later_jobs_paused_after_login(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headed, cx);
+    view.update(cx, |view, cx| view.signed_in(online_as("main"), cx));
+    switch(game, &view, ClientMode::Headless, cx);
+    let reply = retreat(cx).unwrap();
+    view.update(cx, |view, cx| {
+        view.queue_script("first.ts".into(), kills(4), false, cx);
+    });
+    cx.update(|cx| {
+        let number = view.read(cx).tab_id().number();
+        for command in [
+            TabCommand::Stop,
+            TabCommand::Enqueue("second.ts".into(), kills(8)),
+        ] {
+            let tab = TabRegistry::find(number, cx).unwrap();
+            assert!(tab.dispatch(command, cx).is_ok());
+        }
+    });
+    reply.try_send(Ok(true)).unwrap();
+    assert_reopened(&view, ClientMode::Headless, cx);
+    view.update(cx, |view, cx| {
+        view.signed_in(online_as("main"), cx);
+        assert!(!view.script.status().playing);
+        assert_eq!(view.script.status().waiting, 2);
+        let jobs = view.script.entries();
+        assert_eq!(jobs[0].script, Path::new("first.ts"));
+        assert_eq!(jobs[1].script, Path::new("second.ts"));
+    });
+}
+
+#[gpui::test]
+async fn fleet_reuses_the_switching_tab_and_each_held_job_runs_once(cx: &mut TestAppContext) {
+    let (dir, game) = setup(cx);
+    let [first, second] = ["first.ts", "second.ts"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "export default function* () {}").unwrap();
+        path
+    });
+    for (name, from, to) in DIRECTIONS {
+        let account = account(name);
+        let id = account.id();
+        let view = open(game, name, from, cx);
+        let resume = stall(&view, cx);
+        view.update(cx, |view, cx| view.signed_in(online_as(name), cx));
+        switch(game, &view, to, cx);
+        let reply = retreat(cx).unwrap();
+        let before = mounts(cx);
+        let launch = cx.update(|cx| commands::launch_account(&id, Attention::Front, cx).unwrap());
+        assert_eq!(launch.await, DispatchOutcome::Reached);
+        assert_eq!(cx.read(|cx| driver::tab(Some(&id), cx)), Some(view.clone()));
+        assert!(!cx.read(|cx| driver::waiting(&id, cx)));
+        game.update(cx, |client, window, cx| {
+            client.run_script(
+                &account,
+                JobRequest {
+                    script: first.clone(),
+                    values: Values::new().into(),
+                    preset: None,
+                    replace: false,
+                },
+                Attention::Background,
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+        reply.try_send(Ok(true)).unwrap();
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |view, _| view.player_running()));
+        game.update(cx, |client, window, cx| {
+            client.run_batch(
+                &account,
+                BatchMode::Enqueue,
+                &[ResolvedStep {
+                    script: second.clone(),
+                    values: Values::new().into(),
+                    preset: None,
+                }],
+                Attention::Background,
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+        driver::next_login(cx);
+        assert_eq!(mounts(cx), before);
+        assert_eq!(cx.read(|cx| driver::tab(Some(&id), cx)), Some(view.clone()));
+        resume.send(()).unwrap();
+        assert_reopened(&view, to, cx);
+        view.update(cx, |view, cx| {
+            assert_eq!(view.script.status().waiting, 2);
+            view.automation
+                .update_scripts(|s| s.safe_start_stop = false);
+            view.signed_in(online_as(name), cx);
+        });
+        until(cx, |cx| {
+            view.read_with(cx, |view, _| !view.script.status().playing)
+        });
+        view.read_with(cx, |view, cx| {
+            let started: Vec<_> = view
+                .script_log
+                .read(cx)
+                .page(None)
+                .lines
+                .into_iter()
+                .filter(|line| line.text.contains(" started"))
+                .map(|line| line.text)
+                .collect();
+            assert_eq!(started.len(), 2);
+            assert!(started[0].starts_with("first.ts started"));
+            assert!(started[1].starts_with("second.ts started"));
+            assert_eq!(view.script.status().waiting, 0);
+        });
+        assert_eq!(mounts(cx), before + 1);
+    }
+}
+
+#[gpui::test]
+fn a_failed_mount_keeps_the_account_and_held_queue(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    for (name, from, to) in DIRECTIONS {
+        let view = open(game, name, from, cx);
+        let resume = stall(&view, cx);
+        switch(game, &view, to, cx);
+        view.update(cx, |view, cx| {
+            view.queue_script("hunt.ts".into(), kills(4), false, cx)
+        });
+        cx.update(|cx| cx.set_global(TestMount(|_, _, _| anyhow::bail!("Player could not start"))));
+        resume.send(()).unwrap();
+        until(cx, |cx| view.read_with(cx, |view, _| !view.switching()));
+        view.read_with(cx, |view, cx| {
+            assert_eq!(
+                view.summary(cx).login,
+                Login::Broken("Player could not start".into())
+            );
+            assert_eq!(view.account_id(), Some(AccountId::of(name)));
+            let jobs = view.script.entries();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].script, Path::new("hunt.ts"));
+            assert_eq!(jobs[0].values.as_deref(), Some(&kills(4)));
+            assert!(!view.script.status().playing);
+        });
+        cx.update(|cx| cx.set_global(TestMount(mount)));
+        switch(game, &view, from, cx);
+        assert_reopened(&view, from, cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.script.status().waiting, 1);
+            assert!(!view.script.status().playing);
+        });
+    }
+}
+
+#[gpui::test]
+fn removing_the_account_during_a_switch_prevents_a_new_mount(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headed, cx);
+    let before = mounts(cx);
+    let resume = stall(&view, cx);
+    switch(game, &view, ClientMode::Headless, cx);
+    cx.update(|cx| AccountsStore::remove_account(&AccountId::of("main"), cx).unwrap());
+    resume.send(()).unwrap();
+    until(cx, |cx| view.read_with(cx, |view, _| !view.switching()));
+    assert_eq!(mounts(cx), before);
+    assert!(view.read_with(cx, |view, cx| matches!(
+        view.summary(cx).login,
+        Login::Broken(_)
+    )));
+}
+
+#[gpui::test]
+fn departure_timeout_lost_reply_and_player_failure_all_resume_the_switch(cx: &mut TestAppContext) {
+    enum Exit {
+        Timeout,
+        Dropped,
+        Failure,
+    }
+
+    let (_dir, game) = setup(cx);
+    for (name, from, to) in DIRECTIONS {
+        for reason in [Exit::Timeout, Exit::Dropped, Exit::Failure] {
+            let view = open(game, name, from, cx);
+            view.update(cx, |view, cx| view.signed_in(online_as(name), cx));
+            switch(game, &view, to, cx);
+            let before = mounts(cx);
+            let reply = retreat(cx).unwrap();
+            match reason {
+                Exit::Timeout => cx.executor().advance_clock(Duration::from_secs(5)),
+                Exit::Dropped => drop(reply),
+                Exit::Failure => view.update(cx, |view, cx| {
+                    view.player_failed("Player stopped".into(), cx)
+                }),
+            }
+            assert_reopened(&view, to, cx);
+            assert_eq!(mounts(cx), before + 1);
+            game.update(cx, |client, window, cx| {
+                client.close_session(client.active, window, cx)
+            })
+            .unwrap();
+        }
+    }
+}
+
+#[gpui::test]
+fn switching_through_a_headless_worker_starts_login_and_joins_before_returning(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headed, cx);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/game/", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    game.update(cx, |client, _, cx| {
+        client.resources.headless = std::sync::Arc::new(headless::Resources::for_server(base));
+        cx.remove_global::<TestMount>();
+    })
+    .unwrap();
+    VisualTestContext::from_window(game.into(), cx).dispatch_action(SwitchMode {
+        view: view.entity_id(),
+        to: ClientMode::Headless,
+    });
+    until(cx, |cx| {
+        view.read_with(cx, |view, _| {
+            matches!(
+                view.login_status(),
+                Ok(Some(ConnectionStatus::LoggingIn { .. }))
+            )
+        })
+    });
+    let worker = view.read_with(cx, |view, _| {
+        assert_eq!(view.session.mode(), ClientMode::Headless);
+        assert!(view.native.is_none());
+        view.worker.clone()
+    });
+    cx.update(|cx| cx.set_global(TestMount(mount)));
+    switch(game, &view, ClientMode::Headed, cx);
+    assert_reopened(&view, ClientMode::Headed, cx);
+    assert!(worker.peek().is_some());
+}
+
+#[gpui::test]
+fn quitting_mid_switch_saves_waiting_jobs_during_retreat_and_reopen(cx: &mut TestAppContext) {
+    cx.update(|cx| TabRegistry::on_quit(cx, || {}));
+    let (dir, game) = setup(cx);
+    cx.update(|cx| {
+        settings::set_restart_scripts_at_launch(true, cx);
+        TabRegistry::mark_resume_ready(cx);
+    });
+    for ((name, from, to), retreating) in DIRECTIONS.into_iter().zip([true, false]) {
+        let view = open(game, name, from, cx);
+        view.update(cx, |view, cx| {
+            view.edit_queue(cx, |queue| {
+                queue.add(format!("{name}.ts").into(), kills(4));
+            });
+            if retreating {
+                view.signed_in(online_as(name), cx);
+            } else {
+                view.worker = cx.spawn(async |_, _| std::future::pending().await).shared();
+            }
+        });
+        switch(game, &view, to, cx);
+        view.update(cx, |view, cx| {
+            assert!(view.switching());
+            assert_eq!(view.player_running(), retreating);
+            view.queue_script("second.ts".into(), kills(8), false, cx);
+        });
+    }
+    cx.quit();
+    let saved = ResumeFile::claim(dir.path()).unwrap().unwrap();
+    assert_eq!(saved.accounts.len(), 2);
+    for plan in saved.accounts {
+        assert!(plan.playing);
+        assert!(plan.current.is_none());
+        assert_eq!(plan.waiting.len(), 2);
+        let first = format!("{}.ts", plan.account.as_str());
+        assert_eq!(plan.waiting[0].script, Path::new(&first));
+        assert_eq!(plan.waiting[0].values, Some(kills(4)));
+        assert_eq!(plan.waiting[1].script, Path::new("second.ts"));
+        assert_eq!(plan.waiting[1].values, Some(kills(8)));
+    }
+}
+
+#[gpui::test]
+async fn shutdown_cancels_the_pending_reopen_even_after_the_player_has_stopped(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, game) = setup(cx);
+    for (name, from, to) in DIRECTIONS {
+        let view = open(game, name, from, cx);
+        let before = mounts(cx);
+        let resume = stall(&view, cx);
+        switch(game, &view, to, cx);
+        let number = view.read_with(cx, |view, _| view.tab_id().number());
+        let handle = cx.read(|cx| TabRegistry::find(number, cx).unwrap());
+        let worker = view.update(cx, |view, _| {
+            assert!(view.session.closing());
+            view.shutdown();
+            view.worker.clone()
+        });
+        cx.update(|cx| {
+            assert!(matches!(
+                handle.dispatch(TabCommand::PauseQueue, cx),
+                Err(Rejected::Stopped)
+            ));
+            assert_eq!(
+                commands::clear_queue(number, cx),
+                Err(commands::TabRefusal::NotNow)
+            );
+        });
+        resume.send(()).unwrap();
+        worker.await;
+        cx.run_until_parked();
+        assert_eq!(mounts(cx), before);
+        assert!(!view.read_with(cx, |view, _| view.switching()));
+    }
+}
+
+#[gpui::test]
+async fn switching_requires_saved_credentials_and_a_working_settings_folder(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headed, cx);
+    let id = AccountId::of("main");
+    let before = mounts(cx);
+    let pending = cx.update(|cx| {
+        account_settings::rename(&AccountId::of("bad/name"), &id, cx);
+        account_settings::pending_folders(cx).unwrap()
+    });
+    pending.await;
+    assert!(cx.read(|cx| account_settings::move_failed(&id, cx)));
+    switch(game, &view, ClientMode::Headless, cx);
+    assert_eq!(mounts(cx), before);
+    let missing = open(game, "unsaved", ClientMode::Headed, cx);
+    switch(game, &missing, ClientMode::Headless, cx);
+    assert_eq!(mounts(cx), before + 1);
+}
+
+#[gpui::test]
+fn headless_shortcuts_leave_hidden_options_and_the_bank_alone(cx: &mut TestAppContext) {
+    use crate::windows::game_bar::{
+        GameOption, OpenBank, ToggleInterfaceRendering, ToggleMinimalRendering, ToggleOption,
+    };
+
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headless, cx);
+    let id = AccountId::of("main");
+    view.update(cx, |view, _| {
+        view.bar.located(Some(crate::domain::world::Arrival {
+            location: crate::test_support::located("battleon"),
+            identity: None,
+            joined: true,
+        }));
+    });
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    window.update(|_, cx| cx.bind_keys([gpui::KeyBinding::new("cmd-b", OpenBank, None)]));
+    let mut expected = cx.read(|cx| account_settings::get(&id, cx).options);
+    for option in [
+        GameOption::InfiniteRange,
+        GameOption::EnemyMagnet,
+        GameOption::HidePlayers,
+        GameOption::SkipCutscenes,
+        GameOption::Animations,
+        GameOption::Collisions,
+        GameOption::Ads,
+    ] {
+        window.dispatch_action(ToggleOption(option));
+    }
+    window.dispatch_action(ToggleMinimalRendering);
+    window.dispatch_action(ToggleInterfaceRendering);
+    window.simulate_keystrokes("cmd-b");
+    window.dispatch_action(ToggleOption(GameOption::ProvokeCell));
+    expected.game.provoke_cell = true;
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        let Inbox::Headless(rx) = &cx.global::<Players>().0.last().unwrap().inbox else {
+            unreachable!()
+        };
+        assert!(
+            !rx.try_iter()
+                .any(|msg| matches!(msg, headless::Msg::Command(_)))
+        );
+        assert_eq!(view.automation.game_settings(), expected.game);
+        assert_eq!(account_settings::get(&id, cx).options, expected);
+    });
+}
+
+#[gpui::test]
+fn headless_canvas_signs_in_once_for_each_login_and_server_choice(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headless, cx);
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    for (status, server) in [
+        (ConnectionStatus::Disconnected(Relogin::Off), None),
+        (ConnectionStatus::ChooseServer, Some("Yorumi")),
+    ] {
+        view.update(cx, |view, cx| {
+            view.servers = vec!["Artix".into(), "Yorumi".into()];
+            view.signed_in(status, cx);
+        });
+        cx.run_until_parked();
+        let button = window.debug_bounds("panel-action").unwrap();
+        window.simulate_click(button.center(), Modifiers::default());
+        if server.is_some() {
+            window.simulate_keystrokes("y enter");
+        }
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Inbox::Headless(rx) = &cx.global::<Players>().0.last().unwrap().inbox else {
+                unreachable!()
+            };
+            let logins: Vec<_> = rx
+                .try_iter()
+                .filter_map(|msg| match msg {
+                    headless::Msg::SignIn {
+                        credentials,
+                        server,
+                    } => Some((credentials.username, credentials.password, server)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                logins,
+                [("main".into(), "hunter2".into(), server.map(str::to_owned))]
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn show_game_reopens_the_online_tab_headed(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headless, cx);
+    view.update(cx, |view, cx| view.signed_in(online_as("main"), cx));
+    cx.run_until_parked();
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    let button = window.debug_bounds("panel-action").unwrap();
+    window.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(window.debug_bounds("panel-action").is_none());
+    retreat(cx).unwrap().try_send(Ok(true)).unwrap();
+    assert_reopened(&view, ClientMode::Headed, cx);
+}
+
+#[gpui::test]
+fn only_a_saved_tab_offers_a_mode_menu_and_selecting_it_switches_in_place(cx: &mut TestAppContext) {
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Headless, cx);
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    window.simulate_accessibility_activation();
+    for (index, saved) in [(0, false), (1, true)] {
+        let at = game
+            .read_with(cx, |client, _| {
+                client.tab_scroll.bounds_for_item(index).unwrap().center()
+            })
+            .unwrap();
+        window.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        window.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        let menu = window.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(menu.contains("Close tab"), "{menu}");
+        assert_eq!(menu.contains("Client mode"), saved);
+        if !saved {
+            window.simulate_keystrokes("escape");
+        }
+    }
+    window.simulate_keystrokes("c l i right home enter");
+    assert_reopened(&view, ClientMode::Headed, cx);
+    assert_eq!(
+        cx.read(|cx| account_settings::get(&AccountId::of("main"), cx).client_mode),
+        ClientMode::Headed
+    );
+}

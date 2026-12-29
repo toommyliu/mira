@@ -16,14 +16,14 @@ mod world;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     task::{Context, Poll, Waker},
 };
 
 use futures::future::AbortHandle;
 use mira_protocol::{
-    Clock, World,
-    auth::VersionCache,
+    Clock, SystemClock, World,
+    auth::{DEFAULT_BASE_URL, VersionCache},
     map_cache::MapCache,
     session::{ActionError, SessionHandle},
 };
@@ -32,10 +32,13 @@ use reqwest::{Client, Url};
 use crate::{
     bridge::{BridgeError, Event, Value, WeakBridge},
     domain::auth::Credentials,
+    net::PlayerNetwork,
     session::Executor,
 };
 use auth::Login;
 use pump::Connection;
+#[cfg(test)]
+pub(crate) use runtime::Msg;
 
 type Result<T> = std::result::Result<T, BridgeError>;
 
@@ -45,20 +48,42 @@ pub(crate) struct Runtime {
     running: Option<tokio::sync::watch::Sender<()>>,
 }
 
-struct Config {
+pub(crate) struct Resources {
+    network: Arc<PlayerNetwork>,
     base_url: Url,
-    http: Client,
     clock: Arc<dyn Clock>,
+    maps: OnceLock<MapCache>,
+    version: VersionCache,
+}
+
+impl Resources {
+    pub(crate) fn new(network: Arc<PlayerNetwork>) -> Self {
+        Self {
+            network,
+            base_url: DEFAULT_BASE_URL.parse().expect("valid game URL"),
+            clock: Arc::new(SystemClock),
+            maps: OnceLock::new(),
+            version: VersionCache::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_server(base_url: Url) -> Self {
+        Self {
+            base_url,
+            ..Self::new(Arc::new(PlayerNetwork::new(Arc::default())))
+        }
+    }
 }
 
 struct Session {
-    config: Config,
-    maps: MapCache,
-    version: VersionCache,
+    resources: Arc<Resources>,
+    http: Client,
     executor: Rc<Executor>,
     bridge: WeakBridge,
     before_dispatch: Box<dyn Fn()>,
     server_lines: Cell<bool>,
+    walk_speed: Cell<u32>,
     credentials: RefCell<Option<Credentials>>,
     preferences: skua::Preferences,
     login: RefCell<Login>,
@@ -69,26 +94,26 @@ struct Session {
 
 impl Session {
     fn new(
-        config: Config,
+        resources: Arc<Resources>,
         executor: Rc<Executor>,
         bridge: WeakBridge,
         before_dispatch: impl Fn() + 'static,
-    ) -> Rc<Self> {
-        Rc::new(Self {
-            maps: MapCache::new(config.http.clone(), config.base_url.clone()),
-            config,
+    ) -> reqwest::Result<Rc<Self>> {
+        Ok(Rc::new(Self {
+            http: resources.network.http()?,
+            resources,
             executor,
             bridge,
             before_dispatch: Box::new(before_dispatch),
-            version: VersionCache::default(),
             server_lines: Cell::default(),
+            walk_speed: Cell::new(crate::automation::game_settings::Settings::default().walk_speed),
             credentials: RefCell::default(),
             preferences: Default::default(),
             login: RefCell::default(),
             task: Cell::default(),
             connection: RefCell::default(),
             closing: RefCell::default(),
-        })
+        }))
     }
 
     fn deliver(&self, event: Event) {
@@ -99,7 +124,7 @@ impl Session {
     }
 
     fn now(&self) -> i64 {
-        self.config.clock.now_ms()
+        self.resources.clock.now_ms()
     }
 
     fn submit(

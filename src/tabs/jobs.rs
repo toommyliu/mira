@@ -245,6 +245,11 @@ impl Queue {
     }
 
     pub(super) fn take(&mut self, pending_jobs: Queue) {
+        if self.waiting.is_empty() {
+            self.waiting = pending_jobs.waiting;
+            self.playing |= pending_jobs.playing;
+            return;
+        }
         let (ahead, behind): (Vec<Job>, Vec<Job>) =
             pending_jobs.waiting.into_iter().partition(|job| job.ahead);
         self.waiting.splice(0..0, ahead);
@@ -967,6 +972,18 @@ impl<R> Jobs<R> {
             return Vec::new();
         }
         self.edit(|queue| queue.take(pending_jobs), tab)
+    }
+
+    pub(crate) fn take_waiting(&mut self) -> Self {
+        let mut held = Self::default();
+        held.queue.waiting = mem::take(&mut self.queue.waiting);
+        held.queue.playing = mem::take(&mut self.queue.playing);
+        held.publish();
+        held
+    }
+
+    pub(super) fn capture_waiting(&self) -> CapturedWork {
+        self.queue.capture()
     }
 
     pub(crate) fn enqueue(&mut self, request: JobRequest, tab: &Tab) -> Vec<Effect> {

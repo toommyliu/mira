@@ -89,6 +89,7 @@ pub(super) fn shoot_with(
             crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("inputs"), cx);
             crate::accounts::install_from(&dir, cx);
+            account_settings::init(dir.join("characters"), cx);
             init_schedules(&dir, fixed_now, cx);
             let presences = scene_presences(scene, Instant::now(), &shown_scripts());
             cx.new(|cx| {
@@ -409,7 +410,7 @@ fn snapshot_every_confirmation() {
         opening(),
         Scene::MidRun,
         None,
-        click_at(500.0, 373.0),
+        click_at(500.0, 327.0),
         |manager, _, cx| {
             let alt2 = accounts(cx, &["alt2"]).remove(0);
             let mut members = Server::sample("Sir Ver", 1000, 1000, 240);
@@ -886,4 +887,21 @@ fn snapshot_stress() {
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn snapshot_manager_account_mode() {
+    shoot_with(
+        "manager-account-mode",
+        opening(),
+        Scene::MidRun,
+        None,
+        click_at(585.0, 388.0),
+        |manager, _, cx| {
+            cx.set_global(ServerDirectory::sample(vec![Server::sample(
+                "Twig", 451, 1000, 57,
+            )]));
+            manager.edit(Some(&accounts(cx, &["alt8"])[0]), cx);
+        },
+    );
 }

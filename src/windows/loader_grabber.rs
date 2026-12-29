@@ -553,7 +553,17 @@ impl LoaderGrabber {
         }));
     }
 
+    fn extra_loads(&self, cx: &App) -> bool {
+        self.shown
+            .as_ref()
+            .and_then(ShownTab::player)
+            .is_none_or(|view| view.read(cx).session.headed().is_some())
+    }
+
     fn load(&mut self, source: GrabSource, kind: LoadKind, cx: &mut Context<Self>) {
+        if matches!(kind, LoadKind::HairShop | LoadKind::ArmorCustomizer) && !self.extra_loads(cx) {
+            return;
+        }
         let Some(loader) = self.loader_mut(source) else {
             return;
         };
@@ -907,7 +917,7 @@ impl LoaderGrabber {
                 };
                 this.load(source, kind, cx)
             }));
-        let control = if source == GrabSource::Shop {
+        let control = if source == GrabSource::Shop && self.extra_loads(cx) {
             let this = cx.weak_entity();
             let more = DropdownMenu::new("load-more")
                 .trigger(
@@ -1785,7 +1795,15 @@ mod tests {
         std::sync::mpsc::Receiver<Msg>,
     ) {
         let (session, player) = Runtime::observed();
-        let tab = cx.update(|window, cx| {
+        (attach(grabber, session.into(), cx), player)
+    }
+
+    fn attach(
+        grabber: &Entity<LoaderGrabber>,
+        session: crate::tabs::Runtime,
+        cx: &mut VisualTestContext,
+    ) -> Entity<super::super::PlayerView> {
+        cx.update(|window, cx| {
             let tab = cx.new(|cx| super::super::PlayerView::detached(window, cx));
             tab.update(cx, |tab, _| tab.session = session);
             grabber.update(cx, |grabber, cx| {
@@ -1795,8 +1813,51 @@ mod tests {
                 grabber.show(cx);
             });
             tab
+        })
+    }
+
+    #[gpui::test]
+    fn headless_raw_copy_uses_the_selected_source_and_skips_flash_loads(cx: &mut TestAppContext) {
+        use crate::headless::{Msg, Runtime};
+
+        let (grabber, cx) = open(cx);
+        let (session, player) = Runtime::observed();
+        attach(&grabber, crate::tabs::Runtime::Headless(session), cx);
+        grabber.update(cx, |grabber, cx| {
+            grabber
+                .shop
+                .input
+                .update(cx, |input, cx| input.set_text("45", cx));
+            grabber.load(GrabSource::Shop, LoadKind::HairShop, cx);
+            grabber.load(GrabSource::Shop, LoadKind::ArmorCustomizer, cx);
         });
-        (tab, player)
+        assert!(
+            !player
+                .try_iter()
+                .any(|msg| matches!(msg, Msg::Command(Command::Grabber(GrabJob::Load { .. }))))
+        );
+        for source in GrabSource::ALL {
+            cx.update(|window, cx| {
+                grabber.update(cx, |grabber, cx| {
+                    grabber.open_source(source, cx);
+                    grabber.take_all(false, window, cx);
+                });
+            });
+            let text = format!(r#"["{}"]"#, source.name());
+            let (requested, reply) = player
+                .try_iter()
+                .find_map(|msg| match msg {
+                    Msg::Command(Command::Grabber(GrabJob::Raw { source, reply })) => {
+                        Some((source, reply))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(requested, source);
+            reply.try_send(Ok(Some(text.clone()))).unwrap();
+            cx.run_until_parked();
+            assert_eq!(cx.read_from_clipboard().unwrap().text(), Some(text));
+        }
     }
 
     #[gpui::test]
@@ -1816,7 +1877,7 @@ mod tests {
         let before = cx.read_from_clipboard().and_then(|item| item.text());
         tab.update(cx, |tab, _| {
             reply.try_send(Ok(Some("buffered data".into()))).unwrap();
-            tab.session.exit.fail("Player stopped");
+            tab.session.exit().fail("Player stopped");
         });
         cx.run_until_parked();
         assert_eq!(
@@ -2198,6 +2259,36 @@ mod tests {
         assert_eq!(
             clipboard(cx).as_deref(),
             Some("Item ID: 8802\nShop item ID: 44102\nCategory: Sword\nPrice: 40 AC")
+        );
+    }
+
+    #[test]
+    fn snapshot_headless_grabber_loads() {
+        let folder = crate::test_support::scratch("headless-grabber");
+        mira_ui::snapshot(
+            "headless-grabber-loads",
+            size(px(WIDTH), px(HEIGHT)),
+            |window, cx| {
+                let client = Client::empty_for_tests(&folder, cx);
+                let tab = cx.new(|cx| {
+                    let mut view = super::super::PlayerView::detached(window, cx);
+                    view.session =
+                        crate::tabs::Runtime::Headless(crate::headless::Runtime::observed().0);
+                    view.native = None;
+                    view
+                });
+                client.update(cx, |client, cx| client.hold(tab, window, cx));
+                cx.new(|cx| {
+                    let mut grabber = LoaderGrabber::new(client, ToolTarget::Selected, window, cx);
+                    grabber
+                        .shop
+                        .input
+                        .update(cx, |input, cx| input.set_text("1234", cx));
+                    grabber.take(blacksmith(), cx);
+                    grabber.select(2, cx);
+                    grabber
+                })
+            },
         );
     }
 

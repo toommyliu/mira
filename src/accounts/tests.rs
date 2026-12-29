@@ -44,6 +44,7 @@ fn saved_accounts_come_back_after_a_restart_in_a_file_only_the_owner_can_read(
                 username: " player1 ".into(),
                 password: " pass word ".into(),
                 server: Some(" Twilly ".into()),
+                client_mode: None,
             },
             cx,
         )

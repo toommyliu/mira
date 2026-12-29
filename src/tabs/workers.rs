@@ -19,7 +19,7 @@ impl TabRegistry {
         keep_alive: T,
         storage: Option<(PathBuf, watch::Receiver<()>)>,
         cx: &mut App,
-    ) {
+    ) -> Shared<Task<()>> {
         let id = worker.id();
         let joined = cx.background_spawn(worker.join()).shared();
         cx.default_global::<Self>().workers.pending.insert(
@@ -30,13 +30,15 @@ impl TabRegistry {
                 _keep_alive: Box::new(keep_alive),
             },
         );
+        let waiting = joined.clone();
         cx.spawn(async move |cx| {
-            joined.await;
+            waiting.await;
             cx.update(|cx| {
                 cx.global_mut::<Self>().workers.pending.remove(&id);
             });
         })
         .detach();
+        joined
     }
 }
 
@@ -150,7 +152,7 @@ mod tests {
         let (active, closing) = watch::channel(());
         let (running, next) = watch::channel(());
         let (new, established) = cx.update(|cx| {
-            TabRegistry::track(
+            drop(TabRegistry::track(
                 Worker::spawn("player", move || {
                     pending.recv_timeout(Duration::from_secs(5)).unwrap();
                     write(&options, "saved");
@@ -159,7 +161,7 @@ mod tests {
                 (),
                 Some((source.clone(), closing)),
                 cx,
-            );
+            ));
             drop(active);
             (
                 TabRegistry::storage(source.clone(), Some(first.clone()), cx),

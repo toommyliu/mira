@@ -601,7 +601,7 @@ fn a_player_that_fails_as_mira_quits_does_not_come_back() {
     mira.until_logged("main", "20 kills to go");
     let main = mira.tab("main");
     mira.cx
-        .read(|cx| main.read(cx).runtime().exit.fail("Renderer failed"));
+        .read(|cx| main.read(cx).runtime().exit().fail("Renderer failed"));
     let mira = mira.relaunch(&data);
     assert_eq!(mira.opened(), [None]);
     mira.quit();

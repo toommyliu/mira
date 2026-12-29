@@ -12,13 +12,13 @@ use super::{
     script_dialog::ScriptDialogs,
 };
 use crate::{
-    ruffle::Runtime,
     script_inputs::Supplied,
-    scripting::{Launch, Outcome, ToDialogs},
+    scripting::{Launch, Outcome, Run, ToDialogs},
     tabs::{
+        Runtime,
         dialogs::{DialogQueue, DialogQueueChanged},
         inspector,
-        jobs::{JobEvent, ScriptPhase, ScriptTimestamp, Tab},
+        jobs::{JobEvent, Jobs, ScriptPhase, ScriptTimestamp, Tab},
         script::{Finished, Purpose, Script, ScriptHost},
         script_log::ScriptLog,
     },
@@ -93,11 +93,21 @@ pub(super) fn failure(outcome: &Outcome) -> Option<SharedString> {
 }
 
 impl ScriptHost for PlayerView {
+    fn held_jobs(&self) -> Option<&Jobs<Run>> {
+        self.switch.as_ref().map(|switch| switch.held.as_ref())
+    }
+
+    fn queue_jobs_mut(&mut self) -> &mut Jobs<Run> {
+        self.switch
+            .as_mut()
+            .map_or(&mut self.script.jobs, |switch| &mut switch.held)
+    }
+
     fn ensure_player(&mut self, cx: &mut Context<Self>) -> bool {
         if self.session.closing() || self.status.is_err() {
             return false;
         }
-        if let Some(error) = self.session.exit.failure() {
+        if let Some(error) = self.session.exit().failure() {
             self.player_failed(error.to_owned(), cx);
             return false;
         }
@@ -554,7 +564,7 @@ export default function* () {
     ) -> std::sync::mpsc::Receiver<Msg> {
         let (session, player) = crate::ruffle::Runtime::observed();
         tab.update(cx, |tab, _| {
-            tab.session = session;
+            tab.session = session.into();
             tab.automation
                 .update_scripts(|scripts| scripts.safe_start_stop = true);
         });
@@ -581,8 +591,8 @@ export default function* () {
         cx.executor().allow_parking();
         let (tab, folder, cx) = tab(cx);
         let read = tab.update(cx, |tab, cx| {
-            let exit = tab.session.exit.clone();
-            tab.session.exit.fail("Renderer failed");
+            let exit = tab.session.exit().clone();
+            tab.session.exit().fail("Renderer failed");
             inspector::read_for_tab(folder.join("hunt.cs"), exit, SkuaDiscovery::Automatic, cx)
         });
         assert!(read.await.is_none());
@@ -594,7 +604,7 @@ export default function* () {
         cx.executor().allow_parking();
         let (tab, folder, cx) = tab(cx);
         let read = tab.update(cx, |tab, cx| {
-            let exit = tab.session.exit.clone();
+            let exit = tab.session.exit().clone();
             tab.shutdown();
             inspector::read_for_tab(folder.join("hunt.cs"), exit, SkuaDiscovery::Automatic, cx)
         });
@@ -612,7 +622,7 @@ export default function* () {
         std::fs::write(&entry, FOREVER).unwrap();
         let (runtime, player) = crate::ruffle::Runtime::observed();
         tab.update(cx, |tab, cx| {
-            tab.session = runtime;
+            tab.session = runtime.into();
             tab.start_script(with_no_inputs(entry), cx);
         });
         assert!(tab.read_with(cx, |tab, _| tab.script.status().live));
@@ -724,7 +734,7 @@ export default function* () { yield* Player.getMap(); }"#,
         .unwrap();
         std::fs::write(&farm, FOREVER).unwrap();
         tab.update(cx, |tab, cx| {
-            tab.session = session;
+            tab.session = session.into();
             tab.queue_script(hunt, Values::new(), false, cx);
             tab.queue_script(farm, Values::new(), false, cx);
         });
@@ -737,6 +747,8 @@ export default function* () { yield* Player.getMap(); }"#,
         };
         tab.read_with(cx, |tab, _| {
             tab.session
+                .headed()
+                .unwrap()
                 .fail_with_pending_call(call, anyhow::anyhow!("Renderer failed"))
         });
         settle(&tab, cx, |tab, _| {
@@ -784,7 +796,7 @@ export default function* () { yield* Player.getMap(); }"#,
             tab.queue_script(hunt, kills(7), false, cx);
             tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
             walks(&player).pop().unwrap().try_send(Ok(true)).unwrap();
-            tab.session.exit.fail("Renderer failed");
+            tab.session.exit().fail("Renderer failed");
         });
         cx.run_until_parked();
         tab.read_with(cx, |tab, cx| {
@@ -860,7 +872,7 @@ export default function* () { yield* Player.getMap(); }"#,
         let hunt = folder.join("hunt.ts");
         std::fs::write(&hunt, FOREVER).unwrap();
         tab.update(cx, |tab, cx| {
-            tab.session = session;
+            tab.session = session.into();
             tab.queue_script(hunt, Values::new(), false, cx);
             tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
             let late = fired(tab, WatchdogAction::Restart);
@@ -1091,6 +1103,28 @@ export default function* () { yield* Player.getMap(); }"#,
     }
 
     #[gpui::test]
+    fn a_late_script_result_cannot_end_the_new_players_run(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = running_tab(cx);
+        let entry = folder.join("forever.ts");
+        std::fs::write(&entry, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            let previous = tab.session.exit().clone();
+            tab.session = crate::ruffle::Runtime::detached().into();
+            tab.queue_script(entry, Values::new(), false, cx);
+            tab.script_ended(previous, Outcome::Completed, cx);
+            assert_eq!(
+                shown(tab, cx),
+                Some(("forever.ts".into(), ScriptPhase::Running))
+            );
+        });
+        end_runs(&tab, cx);
+        assert_eq!(
+            tab.read_with(cx, shown),
+            Some(("forever.ts".into(), ScriptPhase::Stopped))
+        );
+    }
+
+    #[gpui::test]
     fn a_run_that_exits_while_a_restart_is_planned_does_not_restart(cx: &mut gpui::TestAppContext) {
         let (tab, _, cx) = running_tab(cx);
         tab.update(cx, |tab, cx| {
@@ -1100,7 +1134,7 @@ export default function* () { yield* Player.getMap(); }"#,
                 logout: false,
                 close_tab: false,
             };
-            tab.script_ended(exited, cx);
+            tab.script_ended(tab.session.exit().clone(), exited, cx);
             tab.signed_in(online_as("main"), cx);
             assert_eq!(
                 shown(tab, cx),
@@ -1239,7 +1273,7 @@ export default function* () {
         )
         .unwrap();
         tab.update(cx, |tab, cx| {
-            tab.session = session;
+            tab.session = session.into();
             tab.start_script(with_no_inputs(hunt.clone()), cx);
         });
         let next_call = || loop {
@@ -2481,7 +2515,7 @@ export default function* () {
         let tab = held_tab(game, "main", online_as("main"), cx);
         let sent = cx.update(|cx| {
             let sent = crate::remote::send(&tab, "run", Some(&hunt), cx);
-            tab.read(cx).session.exit.fail("Renderer failed");
+            tab.read(cx).session.exit().fail("Renderer failed");
             sent
         });
         assert_eq!(answered(sent, cx), Err("NotNow".into()));
@@ -2506,7 +2540,7 @@ export default function* () {
         waiting.update(cx, |tab, cx| {
             tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
             assert!(tab.signed_out() && tab.can_stop());
-            tab.session.exit.fail("Player stopped");
+            tab.session.exit().fail("Player stopped");
             assert_eq!(
                 crate::remote::sent(tab, cx)["actions"],
                 serde_json::json!(["close"])
@@ -3327,7 +3361,7 @@ export default function* () {
             tab.stop_script(cx);
             assert!(!readers(tab, cx).stops);
             assert_eq!(stoppable(tab, cx), None);
-            tab.script_ended(Outcome::Stopped, cx);
+            tab.script_ended(tab.session.exit().clone(), Outcome::Stopped, cx);
             let stopped = Some(("hunt.ts".into(), ScriptPhase::Stopped));
             assert_eq!(shown(tab, cx), stopped, "the watchdog restarted it");
         });
@@ -3396,7 +3430,7 @@ export default function* () {
             let stopping = Some(("hunt.ts".into(), ScriptPhase::Stopping));
             assert_eq!(shown(tab, cx), stopping);
             assert_eq!(busy_with(tab, cx), Some("hunt.ts".into()));
-            tab.script_ended(Outcome::Stopped, cx);
+            tab.script_ended(tab.session.exit().clone(), Outcome::Stopped, cx);
             let held = Some(("hunt.ts".into(), ScriptPhase::Held));
             assert_eq!(shown(tab, cx), held);
             assert_eq!(busy_with(tab, cx), Some("hunt.ts".into()));

@@ -443,7 +443,7 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
     cx.update(|_, cx| {
         account_settings::init(root.clone(), cx);
         let folder = storage.clone();
-        TabRegistry::track(
+        drop(TabRegistry::track(
             Worker::spawn("player", move || {
                 pending.recv_timeout(Duration::from_secs(5)).unwrap();
                 fs::create_dir_all(&folder).unwrap();
@@ -453,7 +453,7 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
             released,
             Some((storage, tokio::sync::watch::channel(()).1)),
             cx,
-        );
+        ));
     });
     manager.update(cx, |manager, cx| {
         let account = accounts(cx, &["alt8"]).remove(0);
@@ -475,4 +475,38 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
     cx.run_until_parked();
     assert!(!root.join("renamed").exists());
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_account_form_saves_its_mode_with_a_new_username(cx: &mut gpui::TestAppContext) {
+    use account_settings::ClientMode;
+
+    let (manager, cx, dir) = open_manager("rename-with-mode", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        account_settings::change(&id("alt8"), cx, |settings| {
+            settings.options.game.anti_afk = true
+        });
+    });
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| {
+        manager.edit(Some(&accounts(cx, &["alt8"])[0]), cx);
+        set_text(&manager.form.as_ref().unwrap().username, "renamed", cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_click(gpui::point(px(585.0), px(388.0)), gpui::Modifiers::none());
+    manager.update(cx, |manager, cx| manager.save(cx));
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| {
+        let saved = account_settings::get(&id("renamed"), cx);
+        assert_eq!(saved.client_mode, ClientMode::Headless);
+        assert!(saved.options.game.anti_afk);
+        manager.edit(Some(&accounts(cx, &["renamed"])[0]), cx);
+        assert_eq!(
+            manager.form.as_ref().unwrap().client_mode(),
+            ClientMode::Headless
+        );
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }

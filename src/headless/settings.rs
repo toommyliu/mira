@@ -13,9 +13,7 @@ impl SettingsBackend for ProtocolBackend<'_> {
     }
 
     fn set_walk_speed(&self, speed: i32) -> Result<()> {
-        if let Ok(link) = self.connection() {
-            link.client.walk_speed.set(speed.max(1) as u32);
-        }
+        self.session.walk_speed.set(speed.max(1) as u32);
         Ok(())
     }
 

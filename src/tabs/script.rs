@@ -11,11 +11,11 @@ use crate::{
     automation::watchdog::{Fired, WatchdogAction},
     bridge::BridgeError,
     packages::{self, is_skua_script},
-    ruffle::Runtime,
     script_inputs::{self, Declared},
     scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery, ToDialogs},
-    session::Command,
+    session::{Command, PlayerExit},
     tabs::{
+        Runtime,
         access::PendingRuns,
         inspector::{self, InputRead, StartBlocker, ready_to_run},
         jobs::{
@@ -43,6 +43,7 @@ pub(crate) enum TabRequest {
     Select,
     ShowSingle,
     Close,
+    Reopen,
     CancelLogin,
     Return {
         account: AccountId,
@@ -66,7 +67,7 @@ pub(crate) struct Script {
     pub(crate) loading_options: Option<Task<()>>,
     reads: u64,
     retreat: Option<PendingRetreat>,
-    close_timeout: Option<Task<()>>,
+    departure: Option<Task<()>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -121,17 +122,16 @@ impl Script {
         self.jobs.script()
     }
 
-    pub(super) fn queue_summary(&self, cx: &App) -> Arc<[QueuedJobSummary]> {
+    pub(super) fn queue_summary(&self, jobs: &Jobs<Run>, cx: &App) -> Arc<[QueuedJobSummary]> {
         let mut cache = self.queue_summary.borrow_mut();
         let names = script_catalog::ScriptCatalog::names_generation(cx);
         if let Some(summary) = cache.as_ref()
-            && summary.status.as_ptr() == Arc::as_ptr(self.status())
+            && summary.status.as_ptr() == Arc::as_ptr(jobs.status())
             && summary.names == names
         {
             return summary.rows.clone();
         }
-        let rows: Arc<[_]> = self
-            .jobs
+        let rows: Arc<[_]> = jobs
             .summaries()
             .map(|(id, script, phase, took)| QueuedJobSummary {
                 id,
@@ -142,7 +142,7 @@ impl Script {
             })
             .collect();
         *cache = Some(QueueSummary {
-            status: Arc::downgrade(self.status()),
+            status: Arc::downgrade(jobs.status()),
             names,
             rows: rows.clone(),
         });
@@ -237,21 +237,42 @@ pub(crate) trait ScriptHost:
 
     fn watched_run(&self) -> Option<Instant>;
 
+    fn held_jobs(&self) -> Option<&Jobs<Run>>;
+    fn queue_jobs_mut(&mut self) -> &mut Jobs<Run>;
+
+    fn queue_jobs(&self) -> &Jobs<Run> {
+        self.held_jobs().unwrap_or(&self.script().jobs)
+    }
+
+    fn switching(&self) -> bool {
+        self.held_jobs().is_some()
+    }
+
     fn closing(&self) -> bool {
-        self.script().close_timeout.is_some()
+        self.script().departure.is_some() && !self.switching()
+    }
+
+    fn finish_departure(&self, cx: &mut Context<Self>) {
+        if self.script().departure.is_some() {
+            cx.emit(if self.switching() {
+                TabRequest::Reopen
+            } else {
+                TabRequest::Close
+            });
+        }
     }
 
     fn defer_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.closing() {
+        if self.script().departure.is_some() {
             return true;
         }
         let tab = self.tab();
         if !tab.online || !tab.safe || !self.ensure_player(cx) {
             return false;
         }
-        self.script_mut().close_timeout = Some(cx.spawn(async move |this, cx| {
+        self.script_mut().departure = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CLOSE_TIMEOUT).await;
-            let _ = this.update(cx, |_, cx| cx.emit(TabRequest::Close));
+            let _ = this.update(cx, |this, cx| this.finish_departure(cx));
         }));
         self.script_mut().forget_reads();
         let effects = self.script_mut().jobs.handle(JobEvent::Close, &tab);
@@ -269,7 +290,7 @@ pub(crate) trait ScriptHost:
         let acted = !effects.is_empty();
         self.carry_out(effects, cx);
         if self.script().jobs.ready_to_close(&tab) {
-            cx.emit(TabRequest::Close);
+            self.finish_departure(cx);
         }
         acted
     }
@@ -466,19 +487,19 @@ pub(crate) trait ScriptHost:
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PathBuf, inspector::Inspected, bool, &mut Context<Self>) + 'static,
     ) {
-        if self.runtime().exit.stopped() {
+        if self.runtime().exit().stopped() {
             return;
         }
         let issued = self.script_mut().next_read();
         let preview = discovery == SkuaDiscovery::Automatic && is_skua_script(&entry);
-        let read =
-            inspector::read_for_tab(entry.clone(), self.runtime().exit.clone(), discovery, cx);
+        let exit = self.runtime().exit().clone();
+        let read = inspector::read_for_tab(entry.clone(), exit.clone(), discovery, cx);
         let task = cx.spawn(async move |this, cx| {
             let Some(read) = read.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                if !this.ensure_player(cx) {
+                if !exit.same(this.runtime().exit()) || !this.ensure_player(cx) {
                     return;
                 }
                 let latest = this.script().latest(issued);
@@ -500,7 +521,7 @@ pub(crate) trait ScriptHost:
 
     fn retreat(&mut self, walk: RetreatId, cx: &mut Context<Self>) {
         let (moved, arrived) = async_channel::bounded(1);
-        if !self.runtime().exit.stopped() {
+        if !self.runtime().exit().stopped() {
             self.runtime().command(Command::Retreat(moved));
         }
         let span = self.span().clone();
@@ -513,11 +534,7 @@ pub(crate) trait ScriptHost:
                 }
                 Ok(Ok(_)) => None,
                 Err(_) => {
-                    let _ = this.update(cx, |this, cx| {
-                        if this.closing() {
-                            cx.emit(TabRequest::Close);
-                        }
-                    });
+                    let _ = this.update(cx, |this, cx| this.finish_departure(cx));
                     return;
                 }
             };
@@ -587,8 +604,9 @@ pub(crate) trait ScriptHost:
         });
         match started {
             Ok((run, skua_inputs, worker)) => {
-                TabRegistry::track(worker, (), None, cx);
-                let updates = Self::watch_activity(&run, cx);
+                drop(TabRegistry::track(worker, (), None, cx));
+                let exit = self.runtime().exit().clone();
+                let updates = Self::watch_activity(&run, exit.clone(), cx);
                 self.start_dialogs(entry.clone(), asked, cx);
                 let inputs = match skua_inputs {
                     Some(inputs) => Some((entry, self.script_mut().next_read(), inputs)),
@@ -602,7 +620,9 @@ pub(crate) trait ScriptHost:
                         && let Ok(declares) = inputs.await
                     {
                         let _ = this.update(cx, |this, cx| {
-                            if this.script_mut().read(&entry, declares, issued) {
+                            if exit.same(this.runtime().exit())
+                                && this.script_mut().read(&entry, declares, issued)
+                            {
                                 this.changed(cx);
                             }
                         });
@@ -612,7 +632,7 @@ pub(crate) trait ScriptHost:
                         stack: None,
                     });
                     drop(updates);
-                    let _ = this.update(cx, |this, cx| this.script_ended(outcome, cx));
+                    let _ = this.update(cx, |this, cx| this.script_ended(exit, outcome, cx));
                 })
                 .detach();
                 Ok(run)
@@ -638,13 +658,13 @@ pub(crate) trait ScriptHost:
             .filter(|_| self.watched_run().is_some())
     }
 
-    fn watch_activity(run: &Run, cx: &mut Context<Self>) -> Task<()> {
+    fn watch_activity(run: &Run, exit: PlayerExit, cx: &mut Context<Self>) -> Task<()> {
         let mut messages = run.activity.clone();
         cx.spawn(async move |this, cx| {
-            while messages.changed().await.is_ok() {
+            while messages.changed().await.is_ok() && !exit.stopped() {
                 let next = messages.borrow_and_update().clone().map(SharedString::from);
                 let result = this.update(cx, |this, cx| {
-                    if this.script().activity == next {
+                    if !exit.same(this.runtime().exit()) || this.script().activity == next {
                         return;
                     }
                     this.script_mut().activity = next;
@@ -663,11 +683,11 @@ pub(crate) trait ScriptHost:
         })
     }
 
-    fn script_ended(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
-        self.script_mut().activity = None;
-        if self.runtime().closing() {
+    fn script_ended(&mut self, exit: PlayerExit, outcome: Outcome, cx: &mut Context<Self>) {
+        if !exit.same(self.runtime().exit()) || self.runtime().closing() {
             return;
         }
+        self.script_mut().activity = None;
         self.end_dialogs(cx);
         self.script_event(JobEvent::RunEnded(outcome), cx);
         self.changed(cx);
@@ -697,11 +717,11 @@ pub(crate) trait ScriptHost:
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Jobs<Run>, &Tab) -> Vec<Effect>,
     ) {
-        if !self.ensure_player(cx) {
+        if !self.switching() && !self.ensure_player(cx) {
             return;
         }
         let tab = self.tab();
-        let effects = change(&mut self.script_mut().jobs, &tab);
+        let effects = change(self.queue_jobs_mut(), &tab);
         self.carry_out(effects, cx);
         self.changed(cx);
     }
@@ -754,7 +774,7 @@ pub(crate) trait ScriptHost:
 
     fn stop_restored(&mut self, ids: &HashSet<QueuedJobId>, cx: &mut Context<Self>) {
         let tab = self.tab();
-        let effects = self.script_mut().jobs.stop_restored(ids, &tab);
+        let effects = self.queue_jobs_mut().stop_restored(ids, &tab);
         self.carry_out(effects, cx);
         self.changed(cx);
     }
@@ -769,6 +789,10 @@ pub(crate) trait ScriptHost:
     }
 
     fn halt_script(&mut self, cx: &mut Context<Self>) {
+        if self.switching() {
+            self.apply_queue_edit(cx, Queue::pause);
+            return;
+        }
         self.script_mut().forget_reads();
         self.script_event(JobEvent::Stop, cx);
         self.changed(cx);

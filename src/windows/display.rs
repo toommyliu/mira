@@ -179,18 +179,23 @@ impl PlayerView {
     }
 
     pub(super) fn throttle(&self, window: &Window) {
+        let Some(player) = self.session.headed() else {
+            return;
+        };
         let focused = self.selected && window.is_window_active();
         self.automation.set_unfocused(!focused);
-        self.session
-            .send(ViewEvent::Throttle((!focused).then_some(UNFOCUSED_FRAME)));
+        player.send(ViewEvent::Throttle((!focused).then_some(UNFOCUSED_FRAME)));
     }
 
     pub(super) fn hide(&mut self) {
         if !matches!(self.display.source, Source::Hidden) {
             self.display.source = Source::Hidden;
-            self.session.hide();
+            let Some(player) = self.session.headed() else {
+                return;
+            };
+            player.hide();
             if self.hovered {
-                self.session.send(ViewEvent::MouseLeave);
+                player.send(ViewEvent::MouseLeave);
                 self.hovered = false;
             }
         }
@@ -202,6 +207,9 @@ impl PlayerView {
     }
 
     pub(super) fn sync_minimal_state(&mut self) {
+        if self.session.headed().is_none() {
+            return;
+        }
         if self.automation.minimal_rendering() {
             self.clear_display();
             self.covering_minimal = true;
@@ -238,13 +246,18 @@ impl PlayerView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.session.headed().is_none() {
+            return true;
+        }
         let Some(slot) = input::viewport(area, window.scale_factor()) else {
             self.hide();
             return true;
         };
         if !self.can_draw() {
             self.clear_display();
-            self.session.resize(slot);
+            if let Some(player) = self.session.headed_mut() {
+                player.resize(slot);
+            }
             return true;
         }
         let current = request == FrameRequest::Current;
@@ -296,15 +309,20 @@ impl PlayerView {
         } else {
             FrameState::Waiting
         };
-        let frames = self.session.prepare_frame(slot);
+        let Some(player) = self.session.headed_mut() else {
+            return true;
+        };
+        let frames = player.prepare_frame(slot);
         self.display.source = Source::Streaming(Stream::new(slot, frames, state, window, cx));
         preview
     }
 
     pub(super) fn seed_layout(&mut self, area: Bounds<Pixels>, window: &Window) {
         self.layout(area, window);
-        if let Some(slot) = input::viewport(area, window.scale_factor()) {
-            self.session.resize(slot);
+        if let Some(player) = self.session.headed_mut()
+            && let Some(slot) = input::viewport(area, window.scale_factor())
+        {
+            player.resize(slot);
         }
     }
 

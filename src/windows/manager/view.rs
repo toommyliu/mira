@@ -12,7 +12,7 @@ use mira_ui::{
     h_flex,
     primitives::{
         Alert, Align, Button, Dialog, DropdownMenu, Field, Icon, Kbd, MenuItem, Placement, Side,
-        Signal, Tab, Tabs,
+        Signal, Tab, Tabs, ToggleGroup,
         button::{Size, Variant},
         icon, text_field,
     },
@@ -21,8 +21,8 @@ use mira_ui::{
 };
 
 use super::{
-    AddAccount, Ask, Confirming, Form, Manager, NewSetup, OpenSearch, PickServer, Problem, Scope,
-    ServerCheckStatus, ServerDirectory, join_names,
+    AddAccount, Ask, ClientMode, Confirming, Form, Manager, NewSetup, OpenSearch, PickServer,
+    Problem, Scope, ServerCheckStatus, ServerDirectory, join_names,
     overview::{need_you, small},
     plural,
     schedule::problem,
@@ -637,6 +637,22 @@ impl Manager {
                 .children(stats),
             )
             .items(move |_, cx| server_items(&servers, Some(current.as_deref()), &pick, cx));
+        let this = cx.weak_entity();
+        let mode = ToggleGroup::new(
+            "account-mode",
+            "Client mode",
+            ClientMode::ALL.map(ClientMode::label),
+            form.client_mode() as usize,
+        )
+        .full_width()
+        .on_select(move |index, _, cx| {
+            let _ = this.update(cx, |manager, cx| {
+                if let Some(form) = &mut manager.form {
+                    form.mode = Some(ClientMode::ALL[index]);
+                    cx.notify();
+                }
+            });
+        });
         let checking = matches!(
             ServerDirectory::status(cx),
             ServerCheckStatus::Idle | ServerCheckStatus::Running
@@ -679,6 +695,10 @@ impl Manager {
                             )
                             .child(refresh),
                     ),
+                )
+                .child(
+                    Field::new("Client mode", mode)
+                        .description("Applies the next time you open this account."),
                 )
                 .children(other.map(|error| problem(theme, "account-problem", error)));
         let (title, save) = match form.editing {

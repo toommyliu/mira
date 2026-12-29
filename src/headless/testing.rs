@@ -34,15 +34,15 @@ impl Game {
             notify.notify_one();
         });
         let session = Session::new(
-            Config {
-                base_url: server.http.base.clone(),
-                http: server.http.client.clone(),
+            Arc::new(Resources {
                 clock: clock.clone(),
-            },
+                ..Resources::for_server(server.http.base.clone())
+            }),
             executor,
             bridge.downgrade(),
             || {},
-        );
+        )
+        .unwrap();
         session.attach(&bridge);
         Self {
             session,
@@ -208,12 +208,15 @@ async fn version_retry_keeps_one_connection_and_kick_expires() {
 }
 
 #[tokio::test]
-async fn logout_releases_the_old_socket_and_reconnects() {
+async fn logout_releases_the_old_socket_and_reconnects_with_the_same_walk_speed() {
+    use crate::bridge::{PlayerBackend, SettingsBackend};
+
     let game = Game::new().await;
     let mut peer = game.ready("[]").await;
     let changes = game
         .bridge
         .subscribe(|e| matches!(e, Event::Connection { .. }));
+    game.backend().set_walk_speed(17).unwrap();
     game.backend().logout().unwrap();
     assert!(!game.backend().is_logged_in().unwrap());
     game.select().await;
@@ -228,6 +231,15 @@ async fn logout_releases_the_old_socket_and_reconnects() {
     let mut next = game.serve(game.server.accept()).await;
     next.login("5.4").await;
     game.until(|| game.backend().is_logged_in().unwrap()).await;
+    next.enter_area(
+        r#""cmd":"moveToArea","areaId":42,"strMapName":"town""#,
+        "[]",
+    )
+    .await;
+    game.until(|| game.session.readiness() == Readiness::Ready)
+        .await;
+    game.backend().walk_to(120, 225, 0.).unwrap();
+    next.expect("%xt%zm%mv%42%120%225%17%").await;
     for status in ["OnConnectionLost", "OnConnection"] {
         assert_eq!(
             bounded(changes.next()).await.unwrap(),
@@ -1220,4 +1232,46 @@ async fn a_rejected_first_attack_does_not_engage_the_target() {
     game.quiet(5000).await;
     assert!(backend.attack_monster(wolf()).unwrap());
     peer.expect("%xt%zm%gar%1%0%aa>m:3%wvz%").await;
+}
+
+#[tokio::test]
+async fn grabber_raw_copy_returns_each_source_as_json() {
+    use crate::domain::grabber::{self, GrabJob, GrabSource};
+
+    let game = Game::new().await;
+    let _peer = game.ready(r#"[{"ItemID":1,"sName":"Sword"}]"#).await;
+    for packet in [
+        ARENA,
+        r#""cmd":"addItems","items":[{"ItemID":2,"sName":"Token","bTemp":1,"iQty":1}]"#,
+        r#""cmd":"loadBank","bitSuccess":1,"items":[{"ItemID":3,"sName":"Staff","CharItemID":11}]"#,
+        r#""cmd":"loadShop","shopinfo":{"ShopID":45,"items":[{"ShopItemID":1,"ItemID":4,"sName":"Gem"}]}"#,
+        r#""cmd":"getQuests","quests":[{"QuestID":5,"sName":"Delivery"}]"#,
+    ] {
+        game.inject(packet).await;
+    }
+    for source in GrabSource::ALL {
+        let (reply, answer) = async_channel::bounded(1);
+        grabber::run(
+            &game.bridge,
+            |wants| game.bridge.subscribe(wants),
+            &Default::default(),
+            GrabJob::Raw { source, reply },
+        )
+        .await;
+        let text = answer.try_recv().unwrap().unwrap().unwrap();
+        let data: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let (path, name) = match source {
+            GrabSource::Shop => ("/items/0/sName", "Gem"),
+            GrabSource::Quests => ("/5/sName", "Delivery"),
+            GrabSource::Inventory => ("/0/sName", "Sword"),
+            GrabSource::TempInventory => ("/0/sName", "Token"),
+            GrabSource::Bank => ("/0/sName", "Staff"),
+            GrabSource::Monsters => ("/0/name", "Wolf"),
+        };
+        assert_eq!(
+            data.pointer(path).and_then(|v| v.as_str()),
+            Some(name),
+            "{source:?}: {text}"
+        );
+    }
 }

@@ -98,6 +98,7 @@ impl Inbox {
 }
 
 pub(crate) struct PlayerLaunch {
+    pub(crate) network: Arc<crate::net::PlayerNetwork>,
     pub(crate) session: session::Launch,
     pub(crate) preferences: crate::settings::Player,
     pub(crate) storage: shared_objects::PlayerStorage,
@@ -131,7 +132,10 @@ impl Runtime {
         let writes = launch.storage.writes.clone();
         let worker = crate::worker::Worker::spawn("mira-player", move || {
             let _session = launch.session.span.clone().entered();
-            let result = run(launch, active, &rx, &worker_exit, outbox);
+            let network = launch.network.clone();
+            let result = network.with_sockets(active.clone(), |sockets| {
+                run(launch, active, &rx, &worker_exit, outbox, sockets)
+            });
             if let Err(error) = &result {
                 worker_exit.fail(error);
                 tracing::error!(%error, "player failed");
@@ -282,8 +286,10 @@ fn run(
     rx: &mpsc::Receiver<Msg>,
     exit: &PlayerExit,
     inbox: Inbox,
+    sockets: crate::net::Sockets,
 ) -> anyhow::Result<Shutdown> {
     let PlayerLaunch {
+        network,
         preferences,
         storage,
         outputs,
@@ -292,7 +298,6 @@ fn run(
         session,
     } = launch;
     let session::Launch {
-        network,
         captured,
         automation,
         profiles,
@@ -318,7 +323,7 @@ fn run(
     };
     let runtime = network.io.handle()?;
     let _timers = runtime.enter();
-    let net = network.open(runtime.clone())?;
+    let net = network.open(runtime.clone(), sockets)?;
     let executor = inbox.executor();
     let shutdown = executor.cancel_on_drop(rx);
     let movie = SwfMovie::from_data(
@@ -375,14 +380,14 @@ fn run(
         &session,
         &automation,
         captured,
-        {
+        crate::automation::game_settings::Policy::Flash(Box::new({
             let player_ref = player_ref.clone();
             move || {
                 let player = player_ref.get()?.upgrade()?;
                 let rate = player.try_lock().ok()?.frame_rate();
                 Some(rate.round() as u32)
             }
-        },
+        })),
         {
             let outputs = outputs.clone();
             move |event| {

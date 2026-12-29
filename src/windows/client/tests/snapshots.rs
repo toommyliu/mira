@@ -1,3 +1,4 @@
+mod headless;
 mod sidebar;
 
 use super::*;
@@ -1044,7 +1045,7 @@ fn snapshot_grid_and_sidebar_keep_one_pixel_detail_through_a_cancelled_change() 
             let (w, h) = original.dimensions();
             let left = w - narrow.width();
             for x in left..w {
-                let value = if (x - left) % 3 == 0 { 255 } else { 0 };
+                let value = if (x - left).is_multiple_of(3) { 255 } else { 0 };
                 assert_eq!(
                     original.get_pixel(x, h / 2).0,
                     [value, value, value, 255],
