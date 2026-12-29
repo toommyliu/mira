@@ -380,7 +380,7 @@ impl ProtocolBackend<'_> {
             ),
             Root::Servers => match &*self.session.login.borrow() {
                 Login::Selecting(ticket) | Login::Selected(ticket) => {
-                    array(ticket.servers.iter(), rows::server, parts)
+                    array(ticket.servers.iter(), std::convert::identity, parts)
                 }
                 _ => leaf(Vec::<()>::new(), parts),
             },
