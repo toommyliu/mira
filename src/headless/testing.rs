@@ -981,38 +981,6 @@ fn wolf() -> Value {
 }
 
 #[tokio::test(start_paused = true)]
-async fn auto_attack_follows_haste_and_sleeps_only_while_engaged() {
-    use crate::bridge::CombatBackend;
-
-    let game = Game::new().await;
-    let (mut peer, _manual_time) = game.arena().await;
-    let backend = game.backend();
-    game.quiet(60_000).await;
-    assert!(backend.attack_monster(wolf()).unwrap());
-    peer.expect("%xt%zm%gar%1%0%aa>m:3%wvz%").await;
-    game.quiet(1499).await;
-    game.advance(1).await;
-    game.serve(peer.expect("%xt%zm%gar%1%1%aa>m:3%wvz%")).await;
-    game.inject(r#""cmd":"stu","sta":{"$tha":0.5}"#).await;
-    game.quiet(999).await;
-    game.advance(1).await;
-    game.serve(peer.expect("%xt%zm%gar%1%2%aa>m:3%wvz%")).await;
-    backend.cancel_auto_attack().unwrap();
-    assert!(backend.has_target().unwrap());
-    game.quiet(10_000).await;
-    assert!(backend.use_skill("2".into(), None, false).unwrap());
-    peer.expect("%xt%zm%gar%1%3%a2>p:101%wvz%").await;
-    game.quiet(2000).await;
-    assert!(backend.use_skill("1".into(), Some(wolf()), false).unwrap());
-    peer.expect("%xt%zm%gar%1%4%a1>m:3%wvz%").await;
-    peer.expect("%xt%zm%gar%1%5%aa>m:3%wvz%").await;
-    game.drain();
-    backend.cancel_target().unwrap();
-    game.quiet(10_000).await;
-    assert!(!backend.has_target().unwrap());
-}
-
-#[tokio::test(start_paused = true)]
 async fn explicit_auto_flags_control_the_global_cooldown_and_attack_timer() {
     use crate::bridge::CombatBackend;
 
@@ -1042,6 +1010,38 @@ async fn explicit_auto_flags_control_the_global_cooldown_and_attack_timer() {
     assert!(!backend.can_use_skill(0).unwrap());
     game.advance(1).await;
     game.serve(peer.expect("%xt%zm%gar%1%2%aa>m:3%wvz%")).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_attack_follows_haste_and_sleeps_only_while_engaged() {
+    use crate::bridge::CombatBackend;
+
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    let backend = game.backend();
+    game.quiet(60_000).await;
+    assert!(backend.attack_monster(wolf()).unwrap());
+    peer.expect("%xt%zm%gar%1%0%aa>m:3%wvz%").await;
+    game.quiet(1499).await;
+    game.advance(1).await;
+    game.serve(peer.expect("%xt%zm%gar%1%1%aa>m:3%wvz%")).await;
+    game.inject(r#""cmd":"stu","sta":{"$tha":0.5}"#).await;
+    game.quiet(999).await;
+    game.advance(1).await;
+    game.serve(peer.expect("%xt%zm%gar%1%2%aa>m:3%wvz%")).await;
+    backend.cancel_auto_attack().unwrap();
+    assert!(backend.has_target().unwrap());
+    game.quiet(10_000).await;
+    assert!(backend.use_skill("2".into(), None, false).unwrap());
+    peer.expect("%xt%zm%gar%1%3%a2>p:101%wvz%").await;
+    game.quiet(2000).await;
+    assert!(backend.use_skill("1".into(), Some(wolf()), false).unwrap());
+    peer.expect("%xt%zm%gar%1%4%a1>m:3%wvz%").await;
+    peer.expect("%xt%zm%gar%1%5%aa>m:3%wvz%").await;
+    game.drain();
+    backend.cancel_target().unwrap();
+    game.quiet(10_000).await;
+    assert!(!backend.has_target().unwrap());
 }
 
 #[tokio::test(start_paused = true)]

@@ -5,9 +5,10 @@ use std::{
 };
 
 use futures::future::{AbortHandle, abortable};
+use mira_protocol::encode::AUTO_ATTACK_SLOT;
 use mira_protocol::{
     AreaId, MonMapId, World,
-    encode::{AUTO_ATTACK_SLOT, Boost, Target},
+    encode::{Boost, Target},
     session::{ActionError, SessionHandle},
     wire::XtMessage,
     world::Room,
