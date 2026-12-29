@@ -138,13 +138,10 @@ impl ClientState {
         let Some(skill) = w.skills.active.get(AUTO_ATTACK_SLOT) else {
             return Combat::Waiting;
         };
-        let mut at = now;
-        if let Some(last) = skill.last_use_ms {
-            let Some(cd) = w.skills.cooldown_ms(AUTO_ATTACK_SLOT).filter(|cd| *cd > 0) else {
-                return Combat::Waiting;
-            };
-            at = last.saturating_add(cd);
+        if skill.last_use_ms.is_some() && skill.base_cooldown_ms() == 0 {
+            return Combat::Waiting;
         }
+        let mut at = w.skills.cooldown_until_ms(skill).unwrap_or(now);
         for aura in disabling_auras(me, now) {
             let Some(end) = aura.expires_ms() else {
                 return Combat::Waiting;

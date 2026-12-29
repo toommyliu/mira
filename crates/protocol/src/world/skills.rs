@@ -107,6 +107,10 @@ struct Cast {
 }
 
 impl Skill {
+    pub fn base_cooldown_ms(&self) -> u32 {
+        self.old_cd.unwrap_or(self.cooldown_ms)
+    }
+
     fn patch(&mut self, data: &Value) -> Checked {
         self.cooldown_ms = data.num("cd")?.unwrap_or(self.cooldown_ms);
         self.old_cd = data.num("OldCD")?.or(self.old_cd);
@@ -174,29 +178,49 @@ impl Skills {
             .clamp(-1.0, 0.5)
     }
 
+    fn hasted_ms(&self, base: u32) -> i64 {
+        (f64::from(base) * (1.0 - self.haste())).round() as i64
+    }
+
     pub fn cooldown_ms(&self, slot: &str) -> Option<i64> {
-        let skill = self.active.get(slot)?;
-        let base = skill.old_cd.unwrap_or(skill.cooldown_ms);
-        Some((f64::from(base) * (1.0 - self.haste())).round() as i64)
+        Some(self.hasted_ms(self.active.get(slot)?.base_cooldown_ms()))
     }
 
     pub fn gcd_ms(&self) -> i64 {
-        (1500.0 * (1.0 - self.haste())).round() as i64
+        self.hasted_ms(1500)
+    }
+
+    fn own_cooldown_until_ms(&self, skill: &Skill) -> Option<i64> {
+        skill
+            .last_use_ms
+            .map(|start| start.saturating_add(self.hasted_ms(skill.base_cooldown_ms())))
+    }
+
+    pub fn cooldown_until_ms(&self, skill: &Skill) -> Option<i64> {
+        let own = self.own_cooldown_until_ms(skill);
+        if skill.auto {
+            own
+        } else {
+            own.max(self.gcd_until_ms)
+        }
     }
 
     pub fn cooling(&self, slot: &str, now_ms: i64) -> bool {
         self.active
             .get(slot)
-            .and_then(|s| s.last_use_ms)
-            .is_some_and(|start| now_ms < start.saturating_add(self.cooldown_ms(slot).unwrap_or(0)))
+            .and_then(|s| self.own_cooldown_until_ms(s))
+            .is_some_and(|end| now_ms < end)
     }
 
     pub fn ready(&self, slot: &str, now_ms: i64) -> bool {
-        self.active
-            .get(slot)
-            .is_some_and(|s| s.unlocked && !s.locked && !s.skill_lock)
-            && !self.cooling(slot, now_ms)
-            && (slot == AUTO_ATTACK_SLOT || self.gcd_until_ms.is_none_or(|end| now_ms >= end))
+        self.active.get(slot).is_some_and(|skill| {
+            skill.unlocked
+                && !skill.locked
+                && !skill.skill_lock
+                && self
+                    .cooldown_until_ms(skill)
+                    .is_none_or(|end| now_ms >= end)
+        })
     }
 
     pub(super) fn cast(&mut self, slot: &str, id: i64, now_ms: i64) {
@@ -214,7 +238,7 @@ impl Skills {
                 id,
                 previous: skill.last_use_ms.replace(now_ms),
             });
-            if slot != AUTO_ATTACK_SLOT {
+            if !skill.auto {
                 self.gcd_until_ms = Some(now_ms.saturating_add(self.gcd_ms()));
             }
         }

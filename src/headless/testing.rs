@@ -1013,6 +1013,38 @@ async fn auto_attack_follows_haste_and_sleeps_only_while_engaged() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn explicit_auto_flags_control_the_global_cooldown_and_attack_timer() {
+    use crate::bridge::CombatBackend;
+
+    let game = Game::new().await;
+    let (mut peer, _manual_time) = game.arena().await;
+    game.inject(
+        r#""cmd":"sAct","actions":{"active":[
+            {"ref":"aa","tgt":"h","cd":500,"auto":false},
+            {"ref":"a1","tgt":"s","cd":1000},
+            {"ref":"a2","tgt":"s","cd":500,"auto":true}
+        ]}"#,
+    )
+    .await;
+    let backend = game.backend();
+    assert!(backend.attack_monster(wolf()).unwrap());
+    peer.expect("%xt%zm%gar%1%0%aa>m:3%wvz%").await;
+    game.quiet(125).await;
+    assert_eq!(backend.get_skill_cooldown_remaining(1), Ok(1000));
+    assert!(!backend.can_use_skill(1).unwrap());
+    assert_eq!(backend.get_skill_cooldown_remaining(2), Ok(0));
+    assert!(backend.can_use_skill(2).unwrap());
+    assert!(backend.use_skill("2".into(), None, false).unwrap());
+    peer.expect("%xt%zm%gar%1%1%a2>p:101%wvz%").await;
+    assert_eq!(backend.get_skill_cooldown_remaining(2), Ok(375));
+    game.quiet(999).await;
+    assert_eq!(backend.get_skill_cooldown_remaining(0), Ok(1));
+    assert!(!backend.can_use_skill(0).unwrap());
+    game.advance(1).await;
+    game.serve(peer.expect("%xt%zm%gar%1%2%aa>m:3%wvz%")).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn death_movement_and_teardown_cancel_the_attack_deadline() {
     use crate::bridge::{CombatBackend, PlayerBackend};
 

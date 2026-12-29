@@ -75,17 +75,8 @@ impl<'a> Fight<'a> {
         })
     }
 
-    fn cooldown(&self, slot: &str, skill: &Skill) -> i32 {
-        let skills = &self.w.skills;
-        let own = skill
-            .last_use_ms
-            .map(|t| t.saturating_add(skills.cooldown_ms(slot).unwrap_or_default()));
-        let gcd = if skill.auto {
-            None
-        } else {
-            skills.gcd_until_ms
-        };
-        own.max(gcd).map_or(0, |end| {
+    fn cooldown(&self, skill: &Skill) -> i32 {
+        self.w.skills.cooldown_until_ms(skill).map_or(0, |end| {
             end.saturating_sub(self.now).clamp(0, i32::MAX.into()) as i32
         })
     }
@@ -210,7 +201,7 @@ impl<'a> Fight<'a> {
                 return Value::Null;
             };
             object([
-                field("cooldown", self.cooldown(slot, skill)),
+                field("cooldown", self.cooldown(skill)),
                 field("castable", self.castable(i, skill, self.w.target, false)),
             ])
         }));
@@ -414,7 +405,7 @@ impl CombatBackend for ProtocolBackend<'_> {
         Ok(self
             .fight(|f| {
                 let slot = *SLOTS.get(index as usize)?;
-                Some(f.cooldown(slot, f.w.skills.active.get(slot)?))
+                Some(f.cooldown(f.w.skills.active.get(slot)?))
             })
             .unwrap_or(0))
     }
