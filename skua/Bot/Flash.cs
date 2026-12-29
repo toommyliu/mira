@@ -15,6 +15,8 @@ public sealed class Flash(Game game) : IFlashUtil
 
     public event FlashCallHandler? FlashCall;
 
+    internal bool HasCallHandlers => FlashCall is not null;
+
     public void Raise(string function, params object[] args) => Faults.Invoke(nameof(FlashCall), FlashCall, function, args);
 
     public void InitializeFlash() { }

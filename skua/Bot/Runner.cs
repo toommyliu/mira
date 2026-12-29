@@ -156,7 +156,8 @@ public sealed class Runner : IRunner
                 break;
             case "extensionResponse":
                 var packet = new JObject { ["params"] = JToken.Parse(Json.Text(item["packet"]) ?? "null") };
-                flash.Raise("pext", packet.ToString(Newtonsoft.Json.Formatting.None));
+                if (flash.HasCallHandlers)
+                    flash.Raise("pext", packet.ToString(Newtonsoft.Json.Formatting.None));
                 bot.EventSource.Extension(packet);
                 break;
             case "smartFoxDebug":
