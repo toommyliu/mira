@@ -248,11 +248,23 @@ impl Listing {
 }
 
 pub fn buy_item(room: AreaId, listing: Listing, qty: u32) -> Result<String, EncodeError> {
-    let units = listing.units(qty)?;
-    Ok(format!(
-        "%xt%zm%buyItem%{room}%{}%{}%{}%{units}%\0",
-        listing.item, listing.shop, listing.shop_item
+    Ok(buy_item_raw(
+        room,
+        listing.item,
+        listing.shop,
+        listing.shop_item,
+        listing.units(qty)?,
     ))
+}
+
+pub fn buy_item_raw(
+    room: AreaId,
+    item: ItemId,
+    shop: ShopId,
+    shop_item: ShopItemId,
+    units: u32,
+) -> String {
+    format!("%xt%zm%buyItem%{room}%{item}%{shop}%{shop_item}%{units}%\0")
 }
 
 pub fn sell_item(
@@ -426,10 +438,23 @@ pub fn try_quest_complete(
     if times == 0 {
         return Err(EncodeError::Quantity);
     }
-    let reward = reward.unwrap_or(ItemId(-1));
-    Ok(format!(
-        "%xt%zm%tryQuestComplete%{room}%{quest}%{reward}%{special}%{times}%wvz%\0"
+    Ok(try_quest_complete_raw(
+        room,
+        quest,
+        reward.unwrap_or(ItemId(-1)),
+        special,
+        i64::from(times),
     ))
+}
+
+pub fn try_quest_complete_raw(
+    room: AreaId,
+    quest: QuestId,
+    reward: ItemId,
+    special: bool,
+    times: i64,
+) -> String {
+    format!("%xt%zm%tryQuestComplete%{room}%{quest}%{reward}%{special}%{times}%wvz%\0")
 }
 
 pub fn get_map_item(room: AreaId, item: MapItemId) -> String {
