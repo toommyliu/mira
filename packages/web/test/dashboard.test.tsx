@@ -2464,7 +2464,7 @@ async function openDashboard(
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <Dashboard session={{ token }} onSignedOut={() => {}} />, root);
   const hello = () =>
-    emit("hello", { api: API, instance: start.instance, streamId: live.streamId });
+    emit("hello", { api: API, instance: start.instance, streamId: live.streamId, time: 40 });
   void hello();
   const update = async (next: Fleet) => {
     void emit("fleet", next);
@@ -2522,6 +2522,7 @@ test("new schedules start five minutes after refresh and save any chosen time as
     const { body, answer } = commands.at(-1) ?? only([]);
     expect(body).toEqual({
       instance: "instance",
+      sentAt: expect.any(Number),
       type: "set_schedule",
       setupId: DAILY,
       accountsRevision: 3,
@@ -2649,6 +2650,7 @@ test("going back to another setup closes the schedule without touching either on
   expect(commands.map(({ body }) => body)).toEqual([
     {
       instance: "instance",
+      sentAt: expect.any(Number),
       type: "set_schedule",
       setupId: BOSS,
       accountsRevision: 3,
@@ -2692,6 +2694,7 @@ test("removing a schedule clears only the setup it was opened on", async () => {
   const { body, answer } = only(commands);
   expect(body).toEqual({
     instance: "instance",
+    sentAt: expect.any(Number),
     type: "clear_schedule",
     setupId: BOSS,
     accountsRevision: 3,
@@ -3438,7 +3441,7 @@ test("on a phone, the header says when Mira is offline", async () => {
 
 test("an updated Mira fades the page and asks for a reload right away", async () => {
   const { emit } = await openDashboard("/");
-  void emit("hello", { api: API + 1, instance: "instance", streamId: live.streamId });
+  void emit("hello", { api: API + 1, instance: "instance", streamId: live.streamId, time: 40 });
   await vi.waitFor(() => find("button", "Reload to update"));
   expect(faded()).toBe(true);
   expect(status()).toBe("Reload to update");
@@ -3886,6 +3889,7 @@ for (const [where, path] of [
     const { body, answer } = only(commands);
     expect(body).toEqual({
       instance: "instance",
+      sentAt: expect.any(Number),
       type: "delete_setup",
       setupId: BOSS,
       accountsRevision: 3,
@@ -3912,6 +3916,7 @@ test("duplicating a setup from its menu shows the copy once it's listed", async 
   const { body, answer } = only(commands);
   expect(body).toEqual({
     instance: "instance",
+    sentAt: expect.any(Number),
     type: "duplicate_setup",
     setupId: BOSS,
     accountsRevision: 3,

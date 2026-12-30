@@ -29,6 +29,8 @@ pub(super) type Reply = oneshot::Sender<Result<Value, Refusal>>;
 #[derive(Deserialize)]
 pub(super) struct Command {
     instance: String,
+    #[serde(rename = "sentAt")]
+    pub(super) sent_at: u64,
     #[serde(flatten)]
     action: Action,
 }
@@ -60,14 +62,21 @@ impl Command {
 #[serde(deny_unknown_fields)]
 pub(super) struct Bulk {
     instance: String,
+    #[serde(rename = "sentAt")]
+    pub(super) sent_at: u64,
     commands: Vec<Action>,
 }
 
 impl Bulk {
     pub(super) fn into_commands(self) -> impl Iterator<Item = Command> {
-        let instance = self.instance;
-        self.commands.into_iter().map(move |action| Command {
+        let Self {
+            instance,
+            sent_at,
+            commands,
+        } = self;
+        commands.into_iter().map(move |action| Command {
             instance: instance.clone(),
+            sent_at,
             action,
         })
     }
@@ -262,6 +271,7 @@ impl From<Draft> for SetupDraft {
 #[derive(Debug, PartialEq)]
 pub(super) enum Refusal {
     Busy,
+    Late,
     Stream,
     Revoked,
     Gone,
@@ -299,6 +309,10 @@ impl Refusal {
             Self::Busy => (
                 S::SERVICE_UNAVAILABLE,
                 "Mira didn't respond in time. Check the latest changes before trying again.",
+            ),
+            Self::Late => (
+                S::GONE,
+                "This took too long to reach Mira. Check the latest status and try again.",
             ),
             Self::Stream => (
                 S::NOT_FOUND,
@@ -807,6 +821,7 @@ fn post(paired: usize, action: Action, cx: &mut App) -> Sent {
     let device = super::devices(cx).unwrap().list(now())[paired].id.clone();
     let command = Command {
         instance: cx.global::<RemoteService>().instance.to_string(),
+        sent_at: now(),
         action,
     };
     let (reply, received) = oneshot::channel();
@@ -901,7 +916,7 @@ mod tests {
                     json!({"kind":"preset","id":Uuid::new_v4()}),
                     json!({"kind":"overrides","values":{"kills":4}}),
                 ] {
-                    let body = json!({"instance":"a","type":kind,"target":target,"scriptId":"script","inputs":inputs});
+                    let body = json!({"instance":"a","sentAt":0,"type":kind,"target":target,"scriptId":"script","inputs":inputs});
                     serde_json::from_value::<Command>(body).unwrap();
                 }
             }
@@ -913,14 +928,14 @@ mod tests {
         ] {
             assert!(
                 serde_json::from_value::<Command>(
-                    json!({"instance":"a","type":"run","scriptId":"s","target":target})
+                    json!({"instance":"a","sentAt":0,"type":"run","scriptId":"s","target":target})
                 )
                 .is_err()
             );
         }
         assert!(
             serde_json::from_value::<Command>(
-                json!({"instance":"a","type":"run","target":tab,"path":"/Users/example/private.ts"})
+                json!({"instance":"a","sentAt":0,"type":"run","target":tab,"path":"/Users/example/private.ts"})
             )
             .is_err()
         );
@@ -930,7 +945,8 @@ mod tests {
     fn setup_commands_take_only_the_fields_they_use() {
         let id = SetupId::numbered(1);
         let accepts = |kind: &str, fields: Value| {
-            let mut body = json!({"instance":"a","type":kind,"setupId":id,"name":"Daily"});
+            let mut body =
+                json!({"instance":"a","sentAt":0,"type":kind,"setupId":id,"name":"Daily"});
             body.as_object_mut()
                 .unwrap()
                 .extend(fields.as_object().unwrap().clone());
@@ -959,7 +975,7 @@ mod tests {
     fn set_schedule_takes_only_a_fixed_time_and_days() {
         let accepts = |trigger: Value| {
             serde_json::from_value::<Command>(json!({
-                "instance": "a", "type": "set_schedule", "setupId": SetupId::numbered(1),
+                "instance": "a", "sentAt": 0, "type": "set_schedule", "setupId": SetupId::numbered(1),
                 "accountsRevision": 1, "trigger": trigger,
             }))
             .is_ok()
@@ -1022,6 +1038,7 @@ export default function* () {}"#;
         let initial = revision();
         let edit = |mut body: Value| {
             body["instance"] = json!("abc");
+            body["sentAt"] = json!(0);
             let command: Command = serde_json::from_value(body).unwrap();
             let mut app = cx.to_async();
             async move { run(command.action, &mut app).await }

@@ -1,4 +1,4 @@
-export type API = 6;
+export type API = 7;
 export type Values = Readonly<Record<string, unknown>>;
 export type AccountId = string;
 export type SetupId = string;
@@ -206,7 +206,12 @@ export type LineJson = {
   readonly run?: true;
   readonly repeats?: number;
 };
-export type Hello = { readonly api: number; readonly instance: string; readonly streamId: string };
+export type Hello = {
+  readonly api: number;
+  readonly instance: string;
+  readonly streamId: string;
+  readonly time: number;
+};
 export type LogEvent = {
   readonly tabId: number;
   readonly reset?: number;
@@ -375,5 +380,9 @@ export type Action =
       readonly setupId: SetupId;
       readonly trigger: ScheduleTrigger;
     });
-export type Command = { readonly instance: string } & Action;
-export type Bulk = { readonly instance: string; readonly commands: ReadonlyArray<Action> };
+export type Command = { readonly instance: string; readonly sentAt: number } & Action;
+export type Bulk = {
+  readonly instance: string;
+  readonly sentAt: number;
+  readonly commands: ReadonlyArray<Action>;
+};

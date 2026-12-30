@@ -9,6 +9,7 @@ import {
   type Link,
   PAUSE_AFTER_MS,
   type Page,
+  SILENCE_MS,
   openStream,
 } from "../src/stream.ts";
 import { token } from "./fixtures.ts";
@@ -22,6 +23,7 @@ type Connection = {
   send: (event: string, data: unknown) => Promise<void>;
   end: () => Promise<void>;
   aborted: () => boolean;
+  page: string | null;
 };
 
 function fakeServer() {
@@ -50,6 +52,7 @@ function fakeServer() {
       send: (event, data) => writer.write(frame(event, data)),
       end: () => writer.close(),
       aborted: () => aborted,
+      page: new Headers(init?.headers).get("Mira-Page"),
     });
     return new Response(readable, { status: 200 });
   };
@@ -70,20 +73,26 @@ function fakeServer() {
 function fakePage(hidden = false) {
   let state = hidden;
   const listeners = new Set<() => void>();
+  const online = new Set<() => void>();
+  const listen = (to: Set<() => void>) => (listener: () => void) => {
+    to.add(listener);
+    return () => {
+      to.delete(listener);
+    };
+  };
   const page: Page = {
     hidden: () => state,
-    onChange: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    onChange: listen(listeners),
+    onOnline: listen(online),
   };
   return {
     page,
     set(next: boolean) {
       state = next;
       for (const listener of listeners) listener();
+    },
+    online() {
+      for (const listener of online) listener();
     },
   };
 }
@@ -92,7 +101,7 @@ const settle = async () => {
   for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 };
 
-const hello = (streamId: string, api = API) => ({ api, instance: "instance", streamId });
+const hello = (streamId: string, api = API) => ({ api, instance: "instance", streamId, time: 40 });
 
 let server = fakeServer();
 const realFetch = globalThis.fetch;
@@ -100,7 +109,7 @@ const realFetch = globalThis.fetch;
 beforeEach(() => {
   server = fakeServer();
   globalThis.fetch = server.fetch;
-  mock.timers.enable({ apis: ["setTimeout"] });
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
 });
 
 afterEach(() => {
@@ -111,16 +120,24 @@ afterEach(() => {
 function open(page: Page) {
   const links: Link["kind"][] = [];
   const logs: number[] = [];
+  let current: Link | null = null;
   const stream = openStream({
     token,
     page,
     listener: {
-      link: (link) => links.push(link.kind),
+      link: (link) => {
+        links.push(link.kind);
+        if (link.kind === "live") current = link;
+      },
       fleet: () => undefined,
       log: (event) => logs.push(event.tabId),
     },
   });
-  return { stream, links, logs };
+  const live = () => {
+    if (current?.kind !== "live") throw new Error("never went live");
+    return current;
+  };
+  return { stream, links, logs, live };
 }
 
 test("follows the chosen tab on the open stream and again after each reconnect", async () => {
@@ -311,11 +328,116 @@ test("gives up on an attempt Mira never answers and tries again", async () => {
   await settle();
   await server.connections[1]?.send("hello", hello("second"));
   await settle();
-  mock.timers.tick(ANSWER_MS);
+  mock.timers.tick(ANSWER_MS - 1);
+  await server.connections[1]?.send("beat", 55);
+  await settle();
+  mock.timers.tick(1);
   await settle();
   assert.equal(server.connections[1]?.aborted(), false);
   assert.equal(links.at(-1), "live");
   stream.close();
+});
+
+test("beats keep a quiet stream open and 15 silent seconds end it", async () => {
+  const { stream, links, live } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  const first = live();
+  assert.equal(first.time(), 40);
+  mock.timers.tick(SILENCE_MS - 1);
+  assert.equal(first.time(), 54);
+  await server.connections[0]?.send("beat", 55);
+  await settle();
+  assert.equal(first.time(), 55);
+
+  mock.timers.tick(SILENCE_MS - 1);
+  await settle();
+  assert.deepEqual([links.at(-1), first.lost.aborted], ["live", false]);
+  mock.timers.tick(1);
+  await settle();
+  assert.deepEqual([links.at(-1), first.lost.aborted], ["retrying", true]);
+  assert.equal(server.connections[0]?.aborted(), true);
+  stream.close();
+});
+
+test("a stream that ends on its own is lost too", async () => {
+  const { stream, links, live } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  await server.connections[0]?.end();
+  await settle();
+  assert.deepEqual([links.at(-1), live().lost.aborted], ["retrying", true]);
+  stream.close();
+});
+
+test("letting go of the stream on purpose doesn't call it lost", async () => {
+  const visibility = fakePage();
+  const { stream, links, live } = open(visibility.page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  visibility.set(true);
+  mock.timers.tick(PAUSE_AFTER_MS);
+  await settle();
+  mock.timers.tick(SILENCE_MS);
+  await settle();
+  assert.deepEqual([links.at(-1), live().lost.aborted], ["paused", false]);
+  stream.close();
+});
+
+test("coming back online reconnects at once but leaves a live stream alone", async () => {
+  const network = fakePage();
+  const { stream, links } = open(network.page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  network.online();
+  await settle();
+  assert.equal(server.connections.length, 1);
+
+  server.refuse(503);
+  await server.connections[0]?.end();
+  await settle();
+  for (const wait of [1_000, 2_000, 4_000]) {
+    mock.timers.tick(wait);
+    await settle();
+  }
+  server.refuse(200);
+  network.online();
+  await settle();
+  await server.connections[1]?.send("hello", hello("second"));
+  await settle();
+  assert.equal(links.at(-1), "live");
+  stream.close();
+});
+
+test("a page that slept past the silence limit reconnects as soon as it wakes", async () => {
+  for (const wake of [
+    (page: ReturnType<typeof fakePage>) => page.set(false),
+    (page: ReturnType<typeof fakePage>) => page.online(),
+  ]) {
+    const phone = fakePage();
+    const from = server.connections.length;
+    const { stream, links, live } = open(phone.page);
+    await server.connections[from]?.send("hello", hello("first"));
+    await settle();
+
+    mock.timers.setTime(Date.now() + SILENCE_MS - 1);
+    wake(phone);
+    await settle();
+    assert.equal(server.connections.length, from + 1);
+
+    mock.timers.setTime(Date.now() + 1);
+    wake(phone);
+    await settle();
+    assert.equal(server.connections.length, from + 2);
+    assert.equal(server.connections[from]?.aborted(), true);
+    assert.equal(live().lost.aborted, true);
+    await server.connections[from + 1]?.send("hello", hello("second"));
+    await settle();
+    assert.deepEqual(links, ["connecting", "live", "connecting", "live"]);
+    assert.equal(server.connections[from]?.page, server.connections[from + 1]?.page);
+    assert.notEqual(server.connections[from]?.page, null);
+    stream.close();
+  }
 });
 
 test("reconnecting by hand replaces an attempt that is still waiting for Mira", async () => {
@@ -336,7 +458,10 @@ test("reconnecting by hand replaces an attempt that is still waiting for Mira", 
   assert.deepEqual(links, ["connecting", "live", "retrying", "live"]);
 
   await stream.reconnect();
-  mock.timers.tick(ANSWER_MS);
+  mock.timers.tick(ANSWER_MS - 1);
+  await server.connections[2]?.send("beat", 55);
+  await settle();
+  mock.timers.tick(1);
   await settle();
   assert.equal(server.connections.length, 3);
   assert.equal(server.connections[2]?.aborted(), false);
@@ -471,6 +596,8 @@ test("keeps the stream when the page shows again within 10 s", async () => {
   visibility.set(true);
   mock.timers.tick(PAUSE_AFTER_MS - 1);
   visibility.set(false);
+  await server.connections[0]?.send("beat", 55);
+  await settle();
   mock.timers.tick(PAUSE_AFTER_MS);
   await settle();
   assert.equal(server.connections.length, 1);

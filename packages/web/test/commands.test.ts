@@ -41,12 +41,12 @@ test("refuses commands without a request until Mira is live", async () => {
   assert.deepEqual(bodies, []);
 });
 
-test("sends the instance with each command while live", async () => {
+test("sends the instance and the time it was sent with each command while live", async () => {
   const bodies = recordFetch(() => new Response("{}"));
   const sent = await send({ token, link: live, instance: current.instance }, stop);
   assert.deepEqual(sent, { kind: "ok", setupId: null });
   assert.deepEqual(bodies, [
-    { instance: "instance", type: "stop", target: { tabId: 1, revision: 7 } },
+    { instance: "instance", sentAt: 40, type: "stop", target: { tabId: 1, revision: 7 } },
   ]);
 });
 
@@ -88,7 +88,7 @@ test("sends every order in one request and matches each answer to its order", as
     { ...jobs[1], sent: { kind: "refused", ...gone } },
   ]);
   assert.deepEqual(bodies, [
-    { instance: "instance", commands: [stop, { type: "restart", ...target }] },
+    { instance: "instance", sentAt: 40, commands: [stop, { type: "restart", ...target }] },
   ]);
   assert.deepEqual(await sendAll(context, []), []);
   assert.equal(bodies.length, 1);
@@ -107,7 +107,33 @@ test("reports every order as failed when the whole request fails", async () => {
   ]);
   assert.deepEqual(await sent(new Response("[{", { status: 200 })), ["unreachable", "unreachable"]);
   assert.deepEqual(await sent(Response.json([{ status: 200, body: null }])), ["ok", "unreachable"]);
+  const cutOff = new ReadableStream({
+    start: (body) => body.error(new DOMException("", "AbortError")),
+  });
+  assert.deepEqual(await sent(new Response(cutOff)), ["unreachable", "unreachable"]);
   assert.deepEqual(await sent(new Response(), { kind: "retrying" }), ["offline", "offline"]);
+});
+
+test("stops waiting on a lost connection without cancelling what Mira may have started", async () => {
+  const signals: (AbortSignal | null | undefined)[] = [];
+  globalThis.fetch = (_input, init) => {
+    signals.push(init?.signal);
+    return new Promise(() => undefined);
+  };
+  const connection = new AbortController();
+  const link = { ...live, lost: connection.signal };
+  const context = { token, link, instance: current.instance };
+  const pending = Promise.all([send(context, stop), sendAll(context, [{ order: stop }])]);
+  connection.abort();
+  const lost = {
+    kind: "offline",
+    reason: "Lost the connection to Mira. Check the latest status before trying again.",
+  };
+  assert.deepEqual(await pending, [lost, [{ order: stop, sent: lost }]]);
+  assert.deepEqual(
+    signals.map((signal) => signal?.aborted ?? false),
+    [false, false],
+  );
 });
 
 test("hands back the ID of a new setup", async () => {
