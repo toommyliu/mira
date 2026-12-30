@@ -156,8 +156,9 @@ fn the_walk_after_a_run_still_counts_from_when_the_run_began() {
     let began = tab.tab.now;
     assert_eq!(tab.since(), Some(began));
 
-    tab.tab.now.instant += Duration::from_secs(14 * 60);
-    tab.tab.now.unix_ms += 74 * 60 * 1_000; // The Mac also slept for an hour.
+    tab.tab
+        .now
+        .pass(Duration::from_secs(14 * 60), Duration::from_secs(3600));
     let effects = tab
         .jobs
         .handle(JobEvent::RunEnded(Outcome::Completed), &tab.tab);
@@ -185,7 +186,10 @@ fn the_walk_before_closing_a_tab_that_runs_nothing_has_no_run_to_time() {
     finished.arrive();
     finished.end(Outcome::Completed);
     finished.arrive();
-    finished.tab.now.instant += Duration::from_secs(2 * 3600);
+    finished
+        .tab
+        .now
+        .pass(Duration::from_secs(2 * 3600), Duration::ZERO);
 
     let mut relogging = Scene::online("main");
     relogging.tab.safe = true;

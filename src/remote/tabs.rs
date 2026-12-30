@@ -712,8 +712,8 @@ impl Projection<'_> {
             phase: phase(&fact.shown.phase),
             activity: fact.activity.cloned(),
             time: fact.time.map(|time| match time {
-                ScriptTime::Running(at) => Time::Running { at: at.unix_ms },
-                ScriptTime::Ended(at) => Time::Ended { at: at.unix_ms },
+                ScriptTime::Running(at) => Time::Running { at: at.unix_ms() },
+                ScriptTime::Ended(at) => Time::Ended { at: at.unix_ms() },
             }),
         });
         let (login, percent, attempt) = match live.map(|s| &s.login) {
@@ -1454,11 +1454,8 @@ mod tests {
     }
 
     fn timed_script(phase: ScriptPhase, instant: Instant, ms: u64) -> ScriptState {
-        use crate::tabs::jobs::{ScriptSummary, ScriptTimestamp};
-        let at = ScriptTimestamp {
-            instant,
-            unix_ms: ms,
-        };
+        use crate::{moment::Moment, tabs::jobs::ScriptSummary};
+        let at = Moment::of(instant, ms);
         ScriptState {
             name: "hunt.ts".into(),
             shown: ScriptSummary::new("/s/hunt.ts", phase, Some(at)),
