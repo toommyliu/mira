@@ -132,19 +132,20 @@ async fn serve(listener: StdListener, state: Arc<State>, mut stopped: oneshot::R
     };
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
-        let stream = tokio::select! {
+        let next = async {
+            let permit = connections.clone().acquire_owned().await;
+            (permit, listener.accept().await)
+        };
+        let (permit, stream) = tokio::select! {
             _ = &mut stopped => return,
-            accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => stream,
+            (permit, accepted) = next => match accepted {
+                Ok((stream, _)) => (permit, stream),
                 Err(error) => {
                     tracing::warn!(%error, "couldn't accept a remote access connection");
                     time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }
             },
-        };
-        let Ok(permit) = connections.clone().try_acquire_owned() else {
-            continue;
         };
         let state = state.clone();
         tokio::spawn(async move {

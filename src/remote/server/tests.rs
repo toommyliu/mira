@@ -697,6 +697,29 @@ fn slow_unauthenticated_connections_do_not_hold_up_a_viewer() {
 }
 
 #[test]
+fn a_connection_past_the_limit_waits_for_a_place() {
+    let harness = harness();
+    let mut idle: Vec<_> = (0..MAX_CONNECTIONS)
+        .map(|_| {
+            let mut stream = connect(harness.port);
+            stream.write_all(b"GET / HTTP/1.1\r\nHost: ").unwrap();
+            stream
+        })
+        .collect();
+    let mut waiting = connect(harness.port);
+    write!(
+        waiting,
+        "GET /api/v1/health HTTP/1.1\r\nHost: {HOST}\r\n\r\n"
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(100));
+    drop(idle.pop());
+    let mut status = String::new();
+    BufReader::new(waiting).read_line(&mut status).unwrap();
+    assert!(status.starts_with("HTTP/1.1 200"), "{status:?}");
+}
+
+#[test]
 fn only_so_many_event_streams_stay_open_and_a_closed_one_frees_its_place() {
     let harness = harness();
     let bearer = pair(&harness);
