@@ -71,16 +71,22 @@ static partial class Worker
             }
             if (body.WrittenCount > MaxFrame)
                 throw new MiraException("The script sent a message larger than 16 MiB.");
-            Span<byte> length = stackalloc byte[4];
-            BinaryPrimitives.WriteInt32BigEndian(length, body.WrittenCount);
+            // Most requests fit in 256 bytes with their header.
+            Span<byte> frame = stackalloc byte[256];
+            BinaryPrimitives.WriteInt32BigEndian(frame, body.WrittenCount);
             lock (writing)
             {
                 if (closed)
                     return;
                 try
                 {
-                    Write(length);
-                    Write(body.WrittenSpan);
+                    if (body.WrittenSpan.TryCopyTo(frame[4..]))
+                        Write(frame[..(4 + body.WrittenCount)]);
+                    else
+                    {
+                        Write(frame[..4]);
+                        Write(body.WrittenSpan);
+                    }
                 }
                 catch (IOException)
                 {
