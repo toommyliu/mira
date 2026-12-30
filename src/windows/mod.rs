@@ -347,9 +347,6 @@ impl PlayerView {
             outputs,
         } = Self::mount(mode, account, resources, &automation, &seat, window, cx)?;
         Ok(cx.new(|cx| {
-            watch_changes(automation.watch_quests(), cx).detach();
-            watch_changes(automation.watch_drops(), cx).detach();
-            watch_changes(automation.watch_boosts(), cx).detach();
             watch_changes(automation.watch_auto_relogin(), cx).detach();
             on_change(
                 automation.watch_game_settings(),
