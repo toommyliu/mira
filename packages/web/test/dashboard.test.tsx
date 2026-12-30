@@ -1975,6 +1975,85 @@ test("a long library draws only the scripts near the view and the chosen one", a
   expect(listedScripts()).toEqual(["Script 100"]);
 });
 
+test.each([
+  {
+    list: "the Run dialog",
+    rowPx: 30,
+    options: ".library-list [role=option]",
+    open: async () => {
+      show(fleet({ accounts: FOUR, recentScript: "s0" }), dialog);
+      await settle();
+    },
+  },
+  {
+    list: "the setup editor",
+    rowPx: 28,
+    options: ".script-list [role=option]",
+    open: async () => {
+      show(daily(), editor(null));
+      await settle();
+      await press("Add script");
+    },
+  },
+])(
+  "scrolling or resizing the scripts in $list draws the ones that come into view",
+  async (view) => {
+    const watching: { target: Element; resized: ResizeObserverCallback; by: ResizeObserver }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        resized: ResizeObserverCallback;
+        constructor(resized: ResizeObserverCallback) {
+          this.resized = resized;
+        }
+        observe(target: Element) {
+          watching.push({ target, resized: this.resized, by: this });
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(300);
+    serve(() => INPUTS, {
+      sources: [],
+      entries: Array.from({ length: 1000 }, (_, i) =>
+        entry(`s${i}`, { name: `${i}`, folder: null }),
+      ),
+    });
+    await view.open();
+    const rows = () => [...document.querySelectorAll<HTMLElement>(view.options)];
+    const scroller = only(rows().slice(0, 1)).closest<HTMLElement>(".scroller-view");
+    if (scroller === null) throw new Error("the scripts don't scroll");
+    const resize = async (px: number) => {
+      height.mockReturnValue(px);
+      for (const { target, resized, by } of watching) if (target === scroller) resized([], by);
+      await settle();
+    };
+    const drawn = () => rows().map(({ textContent }) => Number(textContent));
+
+    expect(drawn()).toEqual(expect.arrayContaining([0, 9]));
+    expect(drawn()).not.toContain(500);
+
+    scroller.scrollTop = 500 * view.rowPx;
+    scroller.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(drawn()).toEqual(expect.arrayContaining([0, 500, 509]));
+    expect(drawn()).not.toContain(9);
+    expect(drawn()).not.toContain(529);
+    expect(rows().find(({ textContent }) => textContent === "500")?.style.top).toBe(
+      `${500 * view.rowPx}px`,
+    );
+
+    await resize(900);
+    expect(drawn()).toEqual(expect.arrayContaining([500, 529]));
+
+    scroller.scrollTop = 0;
+    await resize(300);
+    expect(drawn()).toEqual(expect.arrayContaining([0, 9]));
+    expect(drawn()).not.toContain(500);
+  },
+);
+
 test("pointing at Run loads the scripts, and opening it again shows them while it checks", async () => {
   const [open, setOpen] = createSignal(false);
   let loads = 0;
