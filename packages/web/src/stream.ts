@@ -22,7 +22,7 @@ const RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
 
 export type Link =
   | { kind: "connecting" }
-  | { kind: "live"; streamId: StreamId; time: () => MiraTime; silent: AbortSignal }
+  | { kind: "live"; streamId: StreamId; time: () => MiraTime; lost: AbortSignal }
   | { kind: "retrying" }
   | { kind: "paused" }
   | { kind: "outdated" }
@@ -71,7 +71,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
   let syncing: StreamId | null = null;
   let beat = { time: MiraTime.make(0), at: 0 };
   let heardAt = 0;
-  let silence = new AbortController();
+  let loss = new AbortController();
   let closed = false;
   let finishReconnect = () => {};
 
@@ -124,7 +124,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
     if (settled()) return;
     if (liveStream() !== null) {
       if (Date.now() - heardAt < SILENCE_MS) return;
-      silence.abort();
+      loss.abort();
     }
     stop(null);
     failures = 0;
@@ -135,15 +135,12 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
   }
 
   async function read(controller: AbortController): Promise<End> {
-    const silent = new AbortController();
-    silence = silent;
+    const lost = new AbortController();
+    loss = lost;
     let watchdog: Timer | undefined;
     const expect = (within: number) => {
       clearTimeout(watchdog);
-      watchdog = setTimeout(() => {
-        silent.abort();
-        controller.abort();
-      }, within);
+      watchdog = setTimeout(() => controller.abort(), within);
     };
     expect(ANSWER_MS);
     try {
@@ -165,7 +162,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
           const frame = buffer.slice(0, end);
           buffer = buffer.slice(end + 2);
-          const outcome = dispatch(frame, silent.signal);
+          const outcome = dispatch(frame, lost.signal);
           if (outcome !== null) return outcome;
         }
       }
@@ -173,10 +170,11 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
       return "lost";
     } finally {
       clearTimeout(watchdog);
+      if (attempt === controller) lost.abort();
     }
   }
 
-  function dispatch(frame: string, silent: AbortSignal): End | null {
+  function dispatch(frame: string, lost: AbortSignal): End | null {
     let event = "message";
     let data = "";
     for (const line of frame.split("\n")) {
@@ -191,7 +189,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         refollows = 0;
         followed = null;
         heard(hello.value.time);
-        set({ kind: "live", streamId: hello.value.streamId, time, silent });
+        set({ kind: "live", streamId: hello.value.streamId, time, lost });
         void sync();
         return null;
       }

@@ -16,7 +16,7 @@ export const live = {
   kind: "live" as const,
   streamId: Schema.decodeSync(StreamId)("stream"),
   time: () => MiraTime.make(40),
-  silent: new AbortController().signal,
+  lost: new AbortController().signal,
 };
 
 export function row(over: Record<string, unknown> = {}) {

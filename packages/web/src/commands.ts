@@ -94,19 +94,23 @@ function unavailable(link: Exclude<Link, Live>): string {
 
 type Context = { token: Token; link: Link; instance: Instance | null };
 
-const unlessSilent = <T>(answer: Promise<T>, { silent }: Live): Promise<T | null> =>
-  Promise.race([
-    answer,
-    new Promise<null>((resolve) => {
-      silent.addEventListener("abort", () => resolve(null), { once: true });
-    }),
-  ]);
+async function unlessLost<T>(answer: Promise<T>, { lost }: Live): Promise<T | null> {
+  const answered = new AbortController();
+  const gone = new Promise<null>((resolve) => {
+    lost.addEventListener("abort", () => resolve(null), { signal: answered.signal });
+  });
+  try {
+    return await Promise.race([answer, gone]);
+  } finally {
+    answered.abort();
+  }
+}
 
 export async function send({ token, link, instance }: Context, order: Order): Promise<Sent> {
   if (link.kind !== "live") return { kind: "offline", reason: unavailable(link) };
   if (instance === null) return { kind: "offline", reason: RECONNECTS };
   const command = { instance, sentAt: link.time(), ...order };
-  return (await unlessSilent(post(token, "/api/v1/commands", command), link)) ?? LOST;
+  return (await unlessLost(post(token, "/api/v1/commands", command), link)) ?? LOST;
 }
 
 export async function sendAll<Job extends { order: Order }>(
@@ -118,7 +122,7 @@ export async function sendAll<Job extends { order: Order }>(
   if (link.kind !== "live") return all({ kind: "offline", reason: unavailable(link) });
   if (instance === null) return all({ kind: "offline", reason: RECONNECTS });
   const bulk = { instance, sentAt: link.time(), commands: jobs.map(({ order }) => order) };
-  const answers = await unlessSilent(postBulk(token, bulk), link);
+  const answers = await unlessLost(postBulk(token, bulk), link);
   if (answers === null) return all(LOST);
   return jobs.map((job, index) => ({ ...job, sent: answers[index] ?? { kind: "unreachable" } }));
 }

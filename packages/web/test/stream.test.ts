@@ -352,15 +352,25 @@ test("beats keep a quiet stream open and 15 silent seconds end it", async () => 
 
   mock.timers.tick(SILENCE_MS - 1);
   await settle();
-  assert.deepEqual([links.at(-1), first.silent.aborted], ["live", false]);
+  assert.deepEqual([links.at(-1), first.lost.aborted], ["live", false]);
   mock.timers.tick(1);
   await settle();
-  assert.deepEqual([links.at(-1), first.silent.aborted], ["retrying", true]);
+  assert.deepEqual([links.at(-1), first.lost.aborted], ["retrying", true]);
   assert.equal(server.connections[0]?.aborted(), true);
   stream.close();
 });
 
-test("letting go of the stream on purpose doesn't call it silent", async () => {
+test("a stream that ends on its own is lost too", async () => {
+  const { stream, links, live } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  await server.connections[0]?.end();
+  await settle();
+  assert.deepEqual([links.at(-1), live().lost.aborted], ["retrying", true]);
+  stream.close();
+});
+
+test("letting go of the stream on purpose doesn't call it lost", async () => {
   const visibility = fakePage();
   const { stream, links, live } = open(visibility.page);
   await server.connections[0]?.send("hello", hello("first"));
@@ -370,7 +380,7 @@ test("letting go of the stream on purpose doesn't call it silent", async () => {
   await settle();
   mock.timers.tick(SILENCE_MS);
   await settle();
-  assert.deepEqual([links.at(-1), live().silent.aborted], ["paused", false]);
+  assert.deepEqual([links.at(-1), live().lost.aborted], ["paused", false]);
   stream.close();
 });
 
@@ -420,7 +430,7 @@ test("a page that slept past the silence limit reconnects as soon as it wakes", 
     await settle();
     assert.equal(server.connections.length, from + 2);
     assert.equal(server.connections[from]?.aborted(), true);
-    assert.equal(live().silent.aborted, true);
+    assert.equal(live().lost.aborted, true);
     await server.connections[from + 1]?.send("hello", hello("second"));
     await settle();
     assert.deepEqual(links, ["connecting", "live", "connecting", "live"]);

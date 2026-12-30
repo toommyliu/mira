@@ -114,17 +114,17 @@ test("reports every order as failed when the whole request fails", async () => {
   assert.deepEqual(await sent(new Response(), { kind: "retrying" }), ["offline", "offline"]);
 });
 
-test("stops waiting on a silent connection without cancelling what Mira may have started", async () => {
+test("stops waiting on a lost connection without cancelling what Mira may have started", async () => {
   const signals: (AbortSignal | null | undefined)[] = [];
   globalThis.fetch = (_input, init) => {
     signals.push(init?.signal);
     return new Promise(() => undefined);
   };
-  const silent = new AbortController();
-  const link = { ...live, silent: silent.signal };
+  const connection = new AbortController();
+  const link = { ...live, lost: connection.signal };
   const context = { token, link, instance: current.instance };
   const pending = Promise.all([send(context, stop), sendAll(context, [{ order: stop }])]);
-  silent.abort();
+  connection.abort();
   const lost = {
     kind: "offline",
     reason: "Lost the connection to Mira. Check the latest status before trying again.",
