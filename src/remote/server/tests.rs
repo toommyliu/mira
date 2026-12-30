@@ -13,13 +13,15 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const SNAPSHOT: &str = r#"{"api":7,"revision":1,"tabs":[]}"#;
+fn snapshot(revision: u64, tabs: &[Value]) -> Arc<Snapshot> {
+    Arc::new(Snapshot::of(&json!({"api": 8, "revision": revision})).list("tabs", tabs))
+}
 
 struct Harness {
     port: u16,
     devices: Arc<Devices>,
     saved: PathBuf,
-    snapshots: watch::Sender<Bytes>,
+    snapshots: watch::Sender<Arc<Snapshot>>,
     serve: watch::Sender<Option<Serve>>,
     _server: Handle,
 }
@@ -32,7 +34,7 @@ fn paired_app() -> (
     State,
     DeviceId,
     async_channel::Receiver<Request>,
-    watch::Sender<Bytes>,
+    watch::Sender<Arc<Snapshot>>,
 ) {
     let folder = crate::test_support::scratch("remote-deadlines");
     let lock = File::create(folder.join("remote.lock")).unwrap();
@@ -42,7 +44,7 @@ fn paired_app() -> (
         .redeem(&grant, LOOPBACK, "Test".into(), now())
         .unwrap();
     let (requests, received) = async_channel::unbounded();
-    let snapshots = watch::Sender::new(Bytes::from_static(SNAPSHOT.as_bytes()));
+    let snapshots = watch::Sender::new(snapshot(1, &[]));
     let state = State {
         shared: Shared {
             devices: Arc::new(devices),
@@ -87,7 +89,7 @@ fn harness_with(mut gpui: impl FnMut(Request, &Devices) + Send + 'static) -> Har
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let (requests, received) = async_channel::unbounded();
-    let snapshots = watch::Sender::new(Bytes::from_static(SNAPSHOT.as_bytes()));
+    let snapshots = watch::Sender::new(snapshot(1, &[]));
     let serve = watch::Sender::new(None);
     thread::spawn(move || {
         while let Ok(request) = received.recv_blocking() {
@@ -383,25 +385,21 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     let tabs = get(harness.port, "/api/v1/fleet", &[("Authorization", &bearer)]);
     assert_eq!(tabs.status, 200);
     assert_eq!(tabs.header("cache-control"), Some("no-store"));
-    assert_eq!(tabs.body, SNAPSHOT.as_bytes());
+    assert_eq!(tabs.body, snapshot(1, &[]).body());
 
-    let large = format!(
-        r#"{{"api":7,"revision":2,"tabs":[{}]}}"#,
-        vec![r#"{"id":"abc-1","title":"Artix","login":"online"}"#; 40].join(",")
-    );
-    harness
-        .snapshots
-        .send_replace(Bytes::from(large.clone().into_bytes()));
+    let row = json!({"id": "abc-1", "title": "Artix", "login": "online"});
+    let large = snapshot(2, &vec![row; 40]);
+    harness.snapshots.send_replace(large.clone());
     let gzipped = get(
         harness.port,
         "/api/v1/fleet",
         &[("Authorization", &bearer), ("Accept-Encoding", "gzip")],
     );
     assert_eq!(gzipped.header("content-encoding"), Some("gzip"));
-    assert!(gzipped.body.len() * 4 < large.len());
+    assert!(gzipped.body.len() * 4 < large.body().len());
     let mut decoded = GzDecoder::new(Vec::new());
     decoded.write_all(&gzipped.body).unwrap();
-    assert_eq!(decoded.finish().unwrap(), large.as_bytes());
+    assert_eq!(decoded.finish().unwrap(), large.body());
 
     let repair = || {
         let grant = harness.devices.grant(LOOPBACK, now());
@@ -539,7 +537,7 @@ impl Stream {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(hello["api"], 7);
+        assert_eq!(hello["api"], 8);
         assert_eq!(hello["instance"], "abc");
         self.time = hello["time"].as_u64().unwrap();
         hello["streamId"].clone()
@@ -547,34 +545,70 @@ impl Stream {
 }
 
 #[test]
-fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked() {
+fn an_event_stream_sends_only_changed_rows_and_ends_when_its_device_is_revoked() {
     let harness = harness();
     let bearer = pair(&harness);
     let (status, mut stream) = Stream::open(harness.port, &bearer);
     assert_eq!(status, 200);
-    stream.until(&format!("event: fleet\ndata: {SNAPSHOT}\n\n"));
-
-    let rows = [r#"{"id":"abc-1","title":"Artix","login":"online","area":"battleon"}"#; 10];
-    let first = format!(r#"{{"api":7,"revision":2,"tabs":[{}]}}"#, rows.join(","));
-    harness
-        .snapshots
-        .send_replace(Bytes::from(first.clone().into_bytes()));
-    stream.until(&first);
-    let second = first.replace(r#""revision":2"#, r#""revision":3"#);
-    harness
-        .snapshots
-        .send_replace(Bytes::from(second.clone().into_bytes()));
-    stream.until(&second);
-    let repeated = *stream.chunks.last().unwrap();
-    assert!(
-        repeated < 64,
-        "a repeated snapshot took {repeated} bytes for {} bytes of JSON",
-        second.len()
+    let mut sends = |next: Arc<Snapshot>, event: &str| {
+        harness.snapshots.send_replace(next);
+        stream.until(event);
+    };
+    sends(
+        snapshot(1, &[]),
+        "event: fleet\ndata: {\"api\":8,\"revision\":1,\"tabs\":[]}\n\n",
+    );
+    sends(
+        snapshot(2, &[json!("Artix"), json!("Cysero")]),
+        "event: fleet\ndata: {\"api\":8,\"revision\":2,\"tabs\":[\"Artix\",\"Cysero\"]}\n\n",
+    );
+    sends(
+        snapshot(3, &[json!("Artix"), json!("Twilly")]),
+        "event: changes\ndata: {\"api\":8,\"revision\":3,\"tabs\":[[1,\"Twilly\"]]}\n\n",
+    );
+    sends(
+        snapshot(4, &[json!("Artix"), json!("Cysero")]),
+        "event: changes\ndata: {\"api\":8,\"revision\":4,\"tabs\":[[1,\"Cysero\"]]}\n\n",
+    );
+    sends(
+        snapshot(5, &[json!("Artix")]),
+        "event: fleet\ndata: {\"api\":8,\"revision\":5,\"tabs\":[\"Artix\"]}\n\n",
     );
 
     let device = harness.devices.list(now()).remove(0).id;
     harness.devices.revoke(&device);
     assert!(stream.next_chunk().is_none());
+}
+
+#[test]
+fn an_update_to_one_of_a_hundred_accounts_takes_under_300_bytes() {
+    let harness = harness();
+    let bearer = pair(&harness);
+    let (_, mut stream) = Stream::open(harness.port, &bearer);
+    let mut accounts: Vec<_> = (0..100)
+        .map(|n| {
+            let mut row: Value =
+                serde_json::from_str(include_str!("../../../packages/web/test/fixtures/row.json"))
+                    .unwrap();
+            row["id"] = json!(format!("hero{n}"));
+            row["name"] = json!(format!("Hero {n}"));
+            row["tabId"] = json!(n);
+            row["script"]["activity"] = json!(format!("Killed {n} of 200"));
+            row
+        })
+        .collect();
+    harness.snapshots.send_replace(snapshot(2, &accounts));
+    stream.until("Killed 99 of 200");
+    for (revision, at) in [(3, 7), (4, 61), (5, 99)] {
+        let activity = format!("Killing Escherion {revision}");
+        accounts[at]["script"]["activity"] = json!(activity);
+        harness
+            .snapshots
+            .send_replace(snapshot(revision, &accounts));
+        stream.until(&activity);
+        let bytes = *stream.chunks.last().unwrap();
+        assert!(bytes < 300, "one changed account took {bytes} bytes");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -934,14 +968,11 @@ fn a_fleet_update_during_a_log_read_does_not_read_the_page_again() {
     );
     assert_eq!(followed.status, 204);
     let reply = held.recv_timeout(Duration::from_secs(2)).unwrap();
-    let update = SNAPSHOT.replace(r#""revision":1"#, r#""revision":2"#);
-    harness
-        .snapshots
-        .send_replace(Bytes::from(update.clone().into_bytes()));
+    harness.snapshots.send_replace(snapshot(2, &[]));
     thread::sleep(Duration::from_millis(100));
     reply.send(Some(page("first read"))).unwrap();
     stream.until("event: log");
-    stream.until(&update);
+    stream.until(r#""revision":2"#);
     assert!(stream.text().contains("first read"));
     assert!(!stream.text().contains("read again"));
 }

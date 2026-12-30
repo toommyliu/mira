@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 7;
+export const API = 8;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -250,18 +250,30 @@ const Setup = Schema.Struct({
 });
 export type Setup = typeof Setup.Type;
 
-export const Fleet = Schema.Struct({
+const head = {
   api: Schema.Literal(API),
   instance: Instance,
   revision: Schema.Int,
   accountsRevision: Schema.Int,
   scriptsRevision: Schema.Int,
   clock: Schema.Struct({ zone: Text, refresh: Schema.String }),
+};
+
+export const Fleet = Schema.Struct({
+  ...head,
   accounts: Schema.Array(Account),
   tabs: Schema.Array(Row),
   setups: Schema.Array(Setup),
 });
 export type Fleet = typeof Fleet.Type;
+
+export const Changes = Schema.Struct({
+  ...head,
+  accounts: Schema.Array(Schema.Tuple([Schema.Int, Account])),
+  tabs: Schema.Array(Schema.Tuple([Schema.Int, Row])),
+  setups: Schema.Array(Schema.Tuple([Schema.Int, Setup])),
+});
+export type Changes = typeof Changes.Type;
 
 export const MiraTime = Schema.Int.pipe(Schema.brand("MiraTime"));
 export type MiraTime = typeof MiraTime.Type;
@@ -411,6 +423,7 @@ export const Created = Schema.Struct({ setupId: Schema.optionalKey(SetupId) });
 export const Answered = Schema.Struct({ status: Schema.Int, body: Schema.Unknown });
 
 export const decodeFleet = Schema.decodeUnknownExit(Schema.fromJsonString(Fleet));
+export const decodeChanges = Schema.decodeUnknownExit(Schema.fromJsonString(Changes));
 export const decodeHello = Schema.decodeUnknownExit(Schema.fromJsonString(Hello));
 export const decodeBeat = Schema.decodeUnknownExit(Schema.fromJsonString(MiraTime));
 export const decodeLog = Schema.decodeUnknownExit(Schema.fromJsonString(LogEvent));

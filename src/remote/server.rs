@@ -38,6 +38,7 @@ use super::{
     assets::{self, Accepted},
     commands::{Bulk, Command, Refusal},
     devices::{self, Devices, Refused, Signed, now},
+    snapshot::Snapshot,
 };
 use crate::{
     scripting::{Level, SKUA_COMPILE_TIMEOUT},
@@ -69,7 +70,7 @@ type Body = Either<Full<Bytes>, Events>;
 pub(super) struct Shared {
     pub(super) devices: Arc<Devices>,
     pub(super) requests: async_channel::Sender<Request>,
-    pub(super) snapshots: watch::Receiver<Bytes>,
+    pub(super) snapshots: watch::Receiver<Arc<Snapshot>>,
     pub(super) serve: watch::Receiver<Option<Serve>>,
     pub(super) instance: Arc<str>,
 }
@@ -722,7 +723,7 @@ async fn fleet(state: &State, accepted: Accepted) -> Response<Body> {
     let Some(_attached) = attach(state).await else {
         return refused(Refusal::Busy, accepted);
     };
-    let json = state.shared.snapshots.borrow().clone();
+    let json = Bytes::copy_from_slice(state.shared.snapshots.borrow().body());
     json_bytes(StatusCode::OK, json, accepted)
 }
 
@@ -838,8 +839,8 @@ async fn feed(
         )
         .await?;
     let mut snapshots = state.shared.snapshots.clone();
-    let first = snapshots.borrow_and_update().clone();
-    writer.event("fleet", &first).await?;
+    let mut sent = snapshots.borrow_and_update().clone();
+    writer.event("fleet", sent.body()).await?;
     let mut following: Option<Following> = None;
     loop {
         tokio::select! {
@@ -855,8 +856,12 @@ async fn feed(
             }
             changed = snapshots.changed() => {
                 changed.ok()?;
-                let json = snapshots.borrow_and_update().clone();
-                writer.event("fleet", &json).await?;
+                let latest = snapshots.borrow_and_update().clone();
+                match latest.changes_since(&sent) {
+                    Some(changes) => writer.event("changes", &changes).await?,
+                    None => writer.event("fleet", latest.body()).await?,
+                }
+                sent = latest;
             }
             _ = writer.beats.tick() => writer.beat().await?,
             ticked = async { following.as_mut()?.tick.changed().await.ok() }, if following.as_ref().is_some_and(|follow| !follow.pending) => {

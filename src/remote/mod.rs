@@ -4,6 +4,7 @@ mod commands;
 mod devices;
 mod server;
 mod setups;
+mod snapshot;
 mod tabs;
 mod tailscale;
 
@@ -37,7 +38,7 @@ use crate::{tabs::script_log, worker::AppIoRuntime};
 
 pub(crate) const PORT: u16 = 47613;
 pub(crate) const LOOPBACK: &str = "http://127.0.0.1:47613";
-const API: u32 = 7;
+const API: u32 = 8;
 const RETRY: Duration = Duration::from_secs(15);
 
 enum Request {
@@ -272,7 +273,7 @@ fn start(devices: Arc<Devices>, cx: &mut App) {
         }
     };
     let (requests, received) = async_channel::unbounded();
-    let snapshots = watch::Sender::new(Bytes::new());
+    let snapshots = watch::Sender::new(Arc::default());
     let serve = watch::Sender::new(None);
     let server = match server::spawn(
         listener,
@@ -676,7 +677,7 @@ pub(crate) fn redeem(link: &str, cx: &App) -> bool {
 
 #[cfg(test)]
 pub(crate) fn published(cx: &App) -> serde_json::Value {
-    serde_json::from_slice(&tabs::published(cx)).unwrap()
+    serde_json::from_slice(tabs::published(cx).body()).unwrap()
 }
 
 #[cfg(test)]

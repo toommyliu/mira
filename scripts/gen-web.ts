@@ -211,8 +211,9 @@ export async function generateWeb(read = rust) {
   variants(tabs, "Time", "kind", [camel]);
   structure(tabs, "QueuedJob", [camel]);
   for (const name of ["Queue", "TabScript", "FleetClock", "Plan"]) structure(tabs, name);
-  for (const name of ["Row", "AccountRow", "SetupStep", "LaunchOptions", "SetupRow", "Fleet"])
+  for (const name of ["Row", "AccountRow", "SetupStep", "LaunchOptions", "SetupRow"])
     structure(tabs, name, [camel]);
+  for (const name of ["Head", "Fleet"]) structure(tabs, name, [camel]);
   literals(tabs, "ServerState", "lowercase");
   structure(tabs, "Server", [camel]);
   structure(tabs, "Servers", [camel]);

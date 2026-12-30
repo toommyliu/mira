@@ -2,6 +2,7 @@ import type {
   Account,
   AccountId,
   Action,
+  Changes,
   DialogId,
   DialogRequest,
   Fleet,
@@ -14,6 +15,7 @@ import type {
 } from "./api.ts";
 import type { Order, RunInputs, Target } from "./commands.ts";
 import { character, place } from "./facts.ts";
+import { reuse } from "./reuse.ts";
 import { hasWords } from "./words.ts";
 
 export type MemberKey = { kind: "account"; id: AccountId } | { kind: "tab"; tabId: TabId };
@@ -27,28 +29,37 @@ export type Member = {
 
 export type Scope = { kind: "all" } | { kind: "setup"; id: SetupId };
 
-export function members(fleet: Fleet): Member[] {
-  return [
-    ...fleet.accounts.map((account) => ({
-      key: { kind: "account" as const, id: account.id },
-      name: account.name,
-      account,
-      row: account,
-    })),
-    ...fleet.tabs.flatMap((row) =>
-      row.tabId === null
-        ? []
-        : [
-            {
-              key: { kind: "tab" as const, tabId: row.tabId },
-              name: row.title ?? "",
-              account: null,
-              row,
-            },
-          ],
-    ),
-  ];
+function patched<T>(rows: readonly T[], changes: readonly (readonly [number, T])[]): readonly T[] {
+  if (changes.length === 0) return rows;
+  const next = [...rows];
+  for (const [at, row] of changes) next[at] = row;
+  return next;
 }
+
+export const applyChanges = (fleet: Fleet, changes: Changes): Fleet => ({
+  ...changes,
+  accounts: patched(fleet.accounts, changes.accounts),
+  tabs: patched(fleet.tabs, changes.tabs),
+  setups: patched(fleet.setups, changes.setups),
+});
+
+const accountMember = reuse((account: Account): Member => ({
+  key: { kind: "account", id: account.id },
+  name: account.name,
+  account,
+  row: account,
+}));
+
+const tabMember = reuse((row: Row): readonly Member[] =>
+  row.tabId === null
+    ? []
+    : [{ key: { kind: "tab", tabId: row.tabId }, name: row.title ?? "", account: null, row }],
+);
+
+export const members = (fleet: Fleet): Member[] => [
+  ...fleet.accounts.map(accountMember),
+  ...fleet.tabs.flatMap(tabMember),
+];
 
 export const sameKey = (a: MemberKey, b: MemberKey) =>
   a.kind === "account"
