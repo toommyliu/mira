@@ -257,7 +257,7 @@ function Actions(props: { member: Member; onRun: () => void }) {
         </Act>
       </Show>
       <Show when={runnable()}>
-        <Act variant="outline" onPress={props.onRun}>
+        <Act variant="outline" onPress={props.onRun} opensScripts>
           <Icon name="play" />
           Run…
         </Act>

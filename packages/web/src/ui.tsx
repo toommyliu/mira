@@ -36,7 +36,6 @@ import {
   type Row,
   type Token,
   UNREACHABLE,
-  library,
 } from "./api.ts";
 import { type Change, bulkFailure, bulkOrder } from "./bulk.ts";
 import type { Captured, Order, Sent } from "./commands.ts";
@@ -45,6 +44,7 @@ import { recoverFocus } from "./focus.ts";
 import { type Member, type MemberKey, find } from "./fleet.ts";
 import { ICONS, type IconName } from "./icons.ts";
 import type { View } from "./route.ts";
+import { type ScriptList, listingOf } from "./scripts.ts";
 import { Scroller } from "./scroller.tsx";
 import { type Link, reconnecting } from "./stream.ts";
 import { type Keys, keysOf } from "./targets.ts";
@@ -105,6 +105,7 @@ export interface Remote {
   readonly path: (view: View) => string;
   readonly memberKey: (key: MemberKey) => string;
   readonly signOut: () => void;
+  readonly scripts: ScriptList;
 }
 
 export const RemoteContext = createContext<Remote>();
@@ -160,6 +161,7 @@ export type Variant = "primary" | "secondary" | "outline" | "ghost" | "danger";
 export function Act(props: {
   children: JSX.Element;
   onPress: () => unknown;
+  opensScripts?: boolean;
   variant?: Variant;
   disabled?: boolean;
   reason?: string | null;
@@ -184,6 +186,11 @@ export function Act(props: {
     reason() !== null || (props.label === undefined && (props.tip ?? null) !== null);
   const recover = recoverFocus(() => props.next?.());
   const hover = createHoverTip();
+  const approached = () => {
+    const link = remote.link();
+    if (props.opensScripts === true && link.kind === "live")
+      remote.scripts.preload(listingOf(remote.fleet()), link.lost);
+  };
   return (
     <Tooltip
       controller={hover.controller}
@@ -193,6 +200,8 @@ export function Act(props: {
       type="description"
     >
       <TooltipTrigger
+        onPointerEnter={approached}
+        onFocus={approached}
         onPointerLeave={hover.leave}
         render={(trigger) => (
           <Button
@@ -364,7 +373,7 @@ type RefreshError = Extract<Loaded<never>, { kind: "refused" | "unreachable" }>;
 export function createLoad<K, T>(
   key: () => K | null,
   load: (key: K, signal: AbortSignal) => Promise<Fetched<T>>,
-  options?: { keep?: boolean | ((previous: K, next: K) => boolean) },
+  options?: { keep?: boolean | ((previous: K, next: K) => boolean); held?: (key: K) => T | null },
 ) {
   const remote = useRemote();
   const [attempt, setAttempt] = createSignal(0);
@@ -395,14 +404,16 @@ export function createLoad<K, T>(
       }
       const dropped = new AbortController();
       const started = untrack(remote.link);
-      const kept =
+      const shown =
         previous !== null &&
         attempt === before?.attempt &&
         keeps(previous, key) &&
         untrack(state)?.kind === "ok";
-      if (!kept) {
+      const held = previous === null ? (options?.held?.(key) ?? null) : null;
+      const kept = shown || held !== null;
+      if (!shown) {
         setRefreshError(null);
-        setState({ kind: "loading" });
+        setState(held === null ? { kind: "loading" } : { kind: "ok", value: held });
       }
       void load(key, dropped.signal).then((result) => {
         if (dropped.signal.aborted) return;
@@ -442,11 +453,16 @@ export function createLoad<K, T>(
 
 export function createLibrary() {
   const remote = useRemote();
-  const listing = createMemo(() => {
-    const { instance, scriptsRevision } = remote.fleet();
-    return `${instance}:${scriptsRevision}`;
-  });
-  return createLoad(listing, (_, signal) => library(remote.token, signal), { keep: true });
+  return createLoad(
+    createMemo(() => listingOf(remote.fleet())),
+    (listing) => {
+      const link = remote.link();
+      return link.kind === "live"
+        ? remote.scripts.ask(listing, link.lost)
+        : Promise.resolve({ kind: "unreachable" });
+    },
+    { keep: true, held: remote.scripts.held },
+  );
 }
 
 export function LoadProblem(props: {

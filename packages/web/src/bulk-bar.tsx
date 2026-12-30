@@ -101,7 +101,7 @@ function Bar(props: BarProps) {
       </div>
       <Actions of={["login"]} />
       <Show when={props.picked.some(eligible)}>
-        <Act variant="ghost" onPress={() => props.onRun()}>
+        <Act variant="ghost" onPress={() => props.onRun()} opensScripts>
           <Icon name="play" />
           Run…
         </Act>

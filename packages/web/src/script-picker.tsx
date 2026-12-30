@@ -11,25 +11,25 @@ import {
   SelectTrigger,
 } from "@ui-sdk/solid/select";
 import type { JSX } from "@solidjs/web";
-import { For, Show, createSignal } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 
 import type { Entry, Library, ScriptId } from "./api.ts";
-import { folders, lookalikeSources, matchesScript } from "./library.ts";
-import { Marquee } from "./marquee.tsx";
+import { folders, lookalikeSources, searchScripts } from "./library.ts";
+import { NO_SOURCES, ScriptRows, scriptItems } from "./script-rows.tsx";
 import { Scroller } from "./scroller.tsx";
 import { Icon, flag } from "./ui.tsx";
 
 export type Shelf = {
   entries: ReadonlyMap<ScriptId, Entry>;
-  sections: ReturnType<typeof folders>;
   sources: ReturnType<typeof lookalikeSources>;
 };
 
 export const shelfOf = (library: Library): Shelf => ({
   entries: new Map(library.entries.map((entry) => [entry.id, entry])),
-  sections: folders(library.entries),
   sources: lookalikeSources(library),
 });
+
+const ROW_PX = matchMedia("(pointer: coarse)").matches ? 40 : 28;
 
 export function ScriptPicker(props: {
   label: string;
@@ -41,14 +41,21 @@ export function ScriptPicker(props: {
   children: JSX.Element;
 }) {
   const [open, setOpen] = createSignal(false);
+  const [query, setQuery] = createSignal("");
+  const [highlighted, setHighlighted] = createSignal<ScriptId | null>(null);
+  const sections = createMemo(() =>
+    open() ? folders(searchScripts([...(props.shelf?.entries.values() ?? [])], query())) : [],
+  );
+  const items = createMemo(() => scriptItems(sections()));
   return (
     <Select
       value={props.value}
       onOpenChange={setOpen}
-      filter={({ value }, query) => {
-        const entry = props.shelf?.entries.get(value);
-        return entry !== undefined && matchesScript(entry, query);
-      }}
+      items={items()}
+      filter={false}
+      query={query()}
+      onQueryChange={setQuery}
+      onHighlight={setHighlighted}
       onValueChange={(id, details) => {
         details.cancel();
         const entry = id === null ? undefined : props.shelf?.entries.get(id);
@@ -78,44 +85,32 @@ export function ScriptPicker(props: {
         </SelectEmpty>
         <Scroller class="select-options" tabindex={-1}>
           <SelectList>
-            <For each={open() ? props.shelf?.sections : []} keyed={({ folder }) => folder}>
-              {(section) => (
-                <Show
-                  when={section().folder}
-                  fallback={<Scripts entries={section().entries} shelf={props.shelf} />}
+            <ScriptRows
+              sections={sections()}
+              sources={props.shelf?.sources ?? NO_SOURCES}
+              rowPx={ROW_PX}
+              kept={highlighted()}
+              Group={SelectGroup}
+              GroupLabel={SelectGroupLabel}
+            >
+              {(row, name) => (
+                <SelectItem
+                  class="select-item"
+                  value={row().entry.id}
+                  label={row().entry.name}
+                  index={row().index}
+                  style={row().style}
                 >
-                  {(folder) => (
-                    <SelectGroup>
-                      <SelectGroupLabel class="folder">
-                        <Marquee>{folder()}</Marquee>
-                      </SelectGroupLabel>
-                      <Scripts entries={section().entries} shelf={props.shelf} />
-                    </SelectGroup>
-                  )}
-                </Show>
+                  {name}
+                  <SelectItemIndicator class="select-check">
+                    <Icon name="check" class="small" />
+                  </SelectItemIndicator>
+                </SelectItem>
               )}
-            </For>
+            </ScriptRows>
           </SelectList>
         </Scroller>
       </SelectContent>
     </Select>
-  );
-}
-
-function Scripts(props: { entries: readonly Entry[]; shelf: Shelf | null }) {
-  return (
-    <For each={props.entries} keyed={({ id }) => id}>
-      {(entry) => (
-        <SelectItem class="select-item" value={entry().id} label={entry().name}>
-          <span class="script-name">{entry().name}</span>
-          <Show when={props.shelf?.sources.get(entry().id)}>
-            {(source) => <span class="muted script-source">{source()}</span>}
-          </Show>
-          <SelectItemIndicator class="select-check">
-            <Icon name="check" class="small" />
-          </SelectItemIndicator>
-        </SelectItem>
-      )}
-    </For>
   );
 }

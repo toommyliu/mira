@@ -38,7 +38,7 @@ use crate::{tabs::script_log, worker::AppIoRuntime};
 
 pub(crate) const PORT: u16 = 47613;
 pub(crate) const LOOPBACK: &str = "http://127.0.0.1:47613";
-const API: u32 = 8;
+const API: u32 = 9;
 const RETRY: Duration = Duration::from_secs(15);
 
 enum Request {
@@ -63,7 +63,7 @@ enum Request {
         accepted: Option<oneshot::Sender<()>>,
         reply: commands::Reply,
     },
-    Scripts(oneshot::Sender<Bytes>),
+    Scripts(oneshot::Sender<catalog::Listing>),
     Inputs {
         id: String,
         reply: commands::Reply,
