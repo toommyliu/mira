@@ -245,7 +245,7 @@ fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>
         ))
     };
     let (ours, theirs) = UnixStream::pair().map_err(channel_error)?;
-    // A single inventory reply can fill the default 8 KiB send buffer many times.
+    // A single reply can fill the default 8 KiB send buffer many times.
     if let Err(error) = socket2::SockRef::from(&ours).set_send_buffer_size(FRAME_BUFFER) {
         tracing::debug!(%error, "using the default Skua send buffer");
     }
