@@ -522,8 +522,12 @@ impl Worker {
 
     fn forward(&self, reader: &mut UnixStream) -> io::Result<()> {
         let mut reader = BufReader::new(reader);
-        while let Some(frame) = read(&mut reader)? {
-            match serde_json::from_value::<Inbound>(frame) {
+        while let Some(body) = read_body(&mut reader)? {
+            let decoded = match serde_json::from_slice(&body) {
+                Ok(frame) => Ok(frame),
+                Err(_) => serde_json::from_value(parse_json(&body)?),
+            };
+            match decoded {
                 Ok(frame) => self.route(frame),
                 Err(error) => {
                     tracing::warn!(%error, "the Skua runner sent a frame Mira can't read")
@@ -590,6 +594,14 @@ fn footprint(pid: libc::pid_t) -> Option<u64> {
 }
 
 pub(super) fn read(stream: &mut impl Read) -> io::Result<Option<Json>> {
+    read_body(stream)?.as_deref().map(parse_json).transpose()
+}
+
+fn parse_json(body: &[u8]) -> io::Result<Json> {
+    serde_json::from_slice(body).map_err(io::Error::other)
+}
+
+fn read_body(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
     let mut length = [0; 4];
     match stream.read_exact(&mut length) {
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
@@ -604,9 +616,7 @@ pub(super) fn read(stream: &mut impl Read) -> io::Result<Option<Json>> {
     }
     let mut body = vec![0; length];
     stream.read_exact(&mut body)?;
-    serde_json::from_slice(&body)
-        .map(Some)
-        .map_err(io::Error::other)
+    Ok(Some(body))
 }
 
 struct Writer<W> {
@@ -676,6 +686,24 @@ mod tests {
         ready["protocol"] = json!(2);
         write(&mut runner, &ready).unwrap();
         assert!(greet(&mut socket).is_err());
+    }
+
+    #[test]
+    fn an_unknown_message_is_skipped_but_invalid_json_disconnects_the_runner() {
+        let (socket, mut runner) = UnixStream::pair().unwrap();
+        let worker = Worker::connected(socket);
+        let (inbox, events) = mpsc::channel();
+        assert!(worker.admit(RunId(1), &inbox));
+        write(&mut runner, &json!({"type": "unknown"})).unwrap();
+        write(&mut runner, &json!({"type": "cancel", "run": 1, "id": 2})).unwrap();
+        runner.write_all(b"\0\0\0\x01{").unwrap();
+
+        let receive = || events.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            receive(),
+            Command::Skua(Event::Frame(Inbound::Cancel { run: 1, id: 2 }))
+        ));
+        assert!(matches!(receive(), Command::Skua(Event::Lost(_))));
     }
 
     #[test]
