@@ -1780,7 +1780,7 @@ impl Manager {
     }
 
     fn keep_clock(&mut self, ticking: bool, cx: &mut Context<Self>) {
-        clock::keep(&mut self.clock, ticking, cx);
+        clock::keep(&mut self.clock, ticking, |_, cx| cx.notify(), cx);
     }
 }
 
