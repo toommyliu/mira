@@ -53,6 +53,7 @@ fn paired_app() -> (
         },
         streams: Mutex::default(),
         asks: Semaphore::new(MAX_ASKS),
+        bulk_asks: Semaphore::new(MAX_BULK_ASKS),
     };
     (state, device.id, received, snapshots)
 }
@@ -987,7 +988,7 @@ async fn only_accepted_script_starts_can_wait_for_queued_compiles() {
         order["instance"] = json!("abc");
         order["type"] = json!(action);
         let command = serde_json::from_value(order).unwrap();
-        let send = send_command(&state, device.clone(), command);
+        let send = send_command(&state, device.clone(), command, None);
         let slow = async {
             let Request::Command {
                 accepted, reply, ..
@@ -1009,7 +1010,11 @@ async fn only_accepted_script_starts_can_wait_for_queued_compiles() {
         "target": {"tabId": 7, "revision": 1}
     }))
     .unwrap();
-    assert!(send_command(&state, device, unclaimed).await.is_none());
+    assert!(
+        send_command(&state, device, unclaimed, None)
+            .await
+            .is_none()
+    );
     let Request::Command {
         accepted, reply, ..
     } = requests.recv().await.unwrap()
@@ -1020,30 +1025,33 @@ async fn only_accepted_script_starts_can_wait_for_queued_compiles() {
     assert!(reply.is_closed());
 }
 
+fn bulk_of(kind: &str, accounts: usize) -> Bulk {
+    let commands: Vec<_> = (0..accounts)
+        .map(|tab| {
+            let mut command = json!({"type": kind, "target": {"tabId": tab, "revision": 1}});
+            if kind == "run" {
+                command["scriptId"] = json!("hunt");
+            }
+            command
+        })
+        .collect();
+    serde_json::from_value(json!({"instance": "abc", "commands": commands})).unwrap()
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_bulk_request_answers_every_command_in_order_and_leaves_room_for_other_requests() {
-    const ACCOUNTS: usize = 60;
+async fn bulk_requests_answer_in_order_and_together_leave_room_for_other_requests() {
     let (state, device, requests, _snapshots) = paired_app();
-    let bulk = serde_json::from_value(json!({
-        "instance": "abc",
-        "commands": (0..ACCOUNTS)
-            .map(|tab| json!({"type": "stop", "target": {"tabId": tab, "revision": 1}}))
-            .collect::<Vec<_>>(),
-    }))
-    .unwrap();
     let app = async {
         let mut busiest = 0;
-        for start in (0..ACCOUNTS).step_by(MAX_BULK_ASKS) {
+        for _ in 0..60_usize.div_ceil(MAX_BULK_ASKS) {
             time::sleep(Duration::from_secs(1)).await;
-            let replies: Vec<_> = std::iter::from_fn(|| requests.try_recv().ok())
-                .map(|request| match request {
-                    Request::Command { reply, .. } => reply,
-                    _ => panic!(),
-                })
-                .collect();
-            busiest = busiest.max(replies.len());
-            for (index, reply) in replies.into_iter().enumerate().rev() {
-                let _ = reply.send(if (start + index).is_multiple_of(2) {
+            let waiting: Vec<_> = std::iter::from_fn(|| requests.try_recv().ok()).collect();
+            busiest = busiest.max(waiting.len());
+            for request in waiting.into_iter().rev() {
+                let Request::Command { command, reply, .. } = request else {
+                    panic!()
+                };
+                let _ = reply.send(if command.tab().is_multiple_of(2) {
                     Ok(Value::Null)
                 } else {
                     Err(Refusal::Gone)
@@ -1052,15 +1060,48 @@ async fn a_bulk_request_answers_every_command_in_order_and_leaves_room_for_other
         }
         busiest
     };
-    let (answers, busiest) = tokio::join!(send_bulk(&state, &device, bulk), app);
-    assert_eq!(busiest, MAX_BULK_ASKS);
-    let statuses: Vec<_> = answers.iter().map(|answer| answer.status).collect();
-    assert_eq!(statuses, [200, 404].repeat(ACCOUNTS / 2));
-    assert_eq!(answers[0].body, Value::Null);
-    assert_eq!(
-        answers[1].body,
-        json!({"error": "This tab closed. Open the account again."})
+    let (first, second, busiest) = tokio::join!(
+        send_bulk(&state, &device, bulk_of("stop", 30)),
+        send_bulk(&state, &device, bulk_of("stop", 30)),
+        app
     );
+    assert_eq!(busiest, MAX_BULK_ASKS);
+    for answers in [first, second] {
+        let statuses: Vec<_> = answers.iter().map(|answer| answer.status).collect();
+        assert_eq!(statuses, [200, 404].repeat(15));
+        assert_eq!(answers[0].body, Value::Null);
+        assert_eq!(
+            answers[1].body,
+            json!({"error": "This tab closed. Open the account again."})
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bulk_run_reaches_every_account_before_the_first_one_finishes() {
+    const ACCOUNTS: usize = 60;
+    let (state, device, requests, _snapshots) = paired_app();
+    let app = async {
+        let mut replies = Vec::new();
+        while replies.len() < ACCOUNTS {
+            let Request::Command {
+                accepted, reply, ..
+            } = requests.recv().await.unwrap()
+            else {
+                panic!()
+            };
+            accepted.unwrap().send(()).unwrap();
+            replies.push(reply);
+        }
+        for reply in replies {
+            let _ = reply.send(Ok(Value::Null));
+        }
+    };
+    let bulk = send_bulk(&state, &device, bulk_of("run", ACCOUNTS));
+    let (answers, ()) = time::timeout(ASK_DEADLINE, async { tokio::join!(bulk, app) })
+        .await
+        .expect("a run waited for another to finish");
+    assert!(answers.iter().all(|answer| answer.status == 200));
 }
 
 #[test]

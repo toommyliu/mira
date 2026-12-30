@@ -13,7 +13,7 @@ use std::{
 };
 
 use flate2::{Compression, write::GzEncoder};
-use futures::StreamExt as _;
+use futures::future::join_all;
 use http_body_util::{BodyExt as _, Either, Full, Limited, channel::Channel};
 use hyper::{
     HeaderMap, Method, Request as HttpRequest, Response, StatusCode,
@@ -28,7 +28,7 @@ use serde_json::json;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpListener,
-    sync::{Semaphore, oneshot, watch},
+    sync::{Semaphore, SemaphorePermit, oneshot, watch},
     task::AbortHandle,
     time::{self, Instant, Sleep},
 };
@@ -88,6 +88,7 @@ struct State {
     shared: Shared,
     streams: Mutex<HashMap<uuid::Uuid, StreamControl>>,
     asks: Semaphore,
+    bulk_asks: Semaphore,
 }
 
 pub(super) struct Handle {
@@ -113,6 +114,7 @@ pub(super) fn spawn(listener: StdListener, shared: Shared) -> io::Result<Handle>
         shared,
         streams: Mutex::default(),
         asks: Semaphore::new(MAX_ASKS),
+        bulk_asks: Semaphore::new(MAX_BULK_ASKS),
     });
     let thread = thread::Builder::new()
         .name("mira-remote".into())
@@ -277,7 +279,10 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                 Ok(command) => Box::new(command),
                 Err(code) => return invalid(code, accepted),
             };
-            result(send_command(&state, signed.device, command).await, accepted)
+            result(
+                send_command(&state, signed.device, command, None).await,
+                accepted,
+            )
         }
         (_, path) if path == "/api" || path.starts_with("/api/") => status(StatusCode::NOT_FOUND),
         (&Method::GET | &Method::HEAD, path) => asset(path, request.headers(), accepted),
@@ -596,7 +601,12 @@ impl Drop for Unfollow {
     }
 }
 
-async fn send_command(state: &State, device: DeviceId, command: Box<Command>) -> Outcome {
+async fn send_command(
+    state: &State,
+    device: DeviceId,
+    command: Box<Command>,
+    turn: Option<SemaphorePermit<'_>>,
+) -> Outcome {
     let reads_inputs = command.reads_script_inputs();
     let request = |reply, accepted| Request::Command {
         device,
@@ -611,6 +621,7 @@ async fn send_command(state: &State, device: DeviceId, command: Box<Command>) ->
     // gets its own timeout once it starts. Dropping the reply still cancels.
     let (reply, received) = oneshot::channel();
     ask(state, |ack| request(reply, Some(ack))).await?;
+    drop(turn);
     received.await.ok()
 }
 
@@ -621,18 +632,16 @@ struct Answered {
 }
 
 async fn send_bulk(state: &State, device: &DeviceId, bulk: Bulk) -> Vec<Answered> {
-    futures::stream::iter(bulk.into_commands())
-        .map(async |command| {
-            let outcome = send_command(state, device.clone(), Box::new(command)).await;
-            let (code, body) = describe(outcome);
-            Answered {
-                status: code.as_u16(),
-                body,
-            }
-        })
-        .buffered(MAX_BULK_ASKS)
-        .collect()
-        .await
+    join_all(bulk.into_commands().map(async |command| {
+        let turn = state.bulk_asks.acquire().await.ok();
+        let (code, body) =
+            describe(send_command(state, device.clone(), Box::new(command), turn).await);
+        Answered {
+            status: code.as_u16(),
+            body,
+        }
+    }))
+    .await
 }
 
 async fn ask<T>(state: &State, request: impl FnOnce(oneshot::Sender<T>) -> Request) -> Option<T> {

@@ -34,6 +34,16 @@ pub(super) struct Command {
 }
 
 impl Command {
+    #[cfg(test)]
+    pub(super) fn tab(&self) -> u64 {
+        match self.action {
+            Action::Stop {
+                target: Target::Tab { tab_id, .. },
+            } => tab_id,
+            _ => unreachable!(),
+        }
+    }
+
     pub(super) fn reads_script_inputs(&self) -> bool {
         matches!(
             self.action,
