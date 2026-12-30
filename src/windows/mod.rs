@@ -348,15 +348,6 @@ impl PlayerView {
         } = Self::mount(mode, account, resources, &automation, &seat, window, cx)?;
         Ok(cx.new(|cx| {
             watch_changes(automation.watch_auto_relogin(), cx).detach();
-            on_change(
-                automation.watch_game_settings(),
-                cx,
-                |this: &mut Self, cx| {
-                    this.sync_minimal_state();
-                    cx.notify();
-                },
-            )
-            .detach();
             Self::watch_script_options(&automation, cx);
             let packets =
                 cx.new(|cx| packet_log::PacketLog::new(captured, session.exit().clone(), cx));
@@ -538,7 +529,18 @@ impl PlayerView {
         present_menu: fn(&Self, ContextMenu, &mut Context<Self>) -> gpui::Task<()>,
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {
-        let frame_rate = watch_changes(automation.watch_frame_rate(), cx);
+        let minimal = on_change(
+            automation.watch_game_settings(),
+            cx,
+            |this: &mut Self, cx| {
+                let minimal = this.automation.minimal_rendering();
+                let covered = this.covering_minimal && this.display.is_hidden();
+                if minimal != covered && (minimal || this.selected || this.tiled) {
+                    this.sync_minimal_state();
+                    cx.notify();
+                }
+            },
+        );
         let stats_exit = exit.clone();
         let stats = cx.spawn(async move |this, cx| {
             while stats.changed().await.is_ok() {
@@ -599,7 +601,7 @@ impl PlayerView {
                 },
             )
             .await;
-            drop((stats, frame_rate));
+            drop((stats, minimal));
         })
     }
 

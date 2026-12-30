@@ -1058,3 +1058,237 @@ fn a_hotkey_during_grid_entry_changes_the_selection_without_cancelling_the_grid(
         && view.selected
         && view.pointer_ready()));
 }
+
+#[gpui::test]
+fn standard_game_settings_redraw_only_for_minimal_or_open_options(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        automation::game_settings::RenderingMode,
+        domain::world::{Arrival, Location},
+        ruffle::Surface,
+        windows::game_bar::ToggleOptionsMenu,
+    };
+
+    let (client, cx) = client_window(cx);
+    cx.simulate_accessibility_activation();
+    let [(active, messages)] = players(&client, Layout::Single, 0, cx);
+    let (_exit, _outputs, _stats) = shutdown::player_channels(&active, cx);
+    let (viewport, reply) = next_frame_request(&messages);
+    let picture = Surface::new(viewport);
+    assert!(reply.try_send(picture.clone()).is_ok());
+    active.update(cx, |view, cx| {
+        view.bar.located(Some(Arrival {
+            location: Location {
+                map: "battleon".into(),
+                room: Some(1),
+                house: None,
+                cell: "Enter".into(),
+                pad: "Spawn".into(),
+            },
+            joined: true,
+            identity: None,
+        }));
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let automation = active.read_with(cx, |view, _| view.automation.clone());
+    let before_renders = client.read_with(cx, |client, _| client.renders);
+
+    automation.update_game_settings(|s| {
+        s.hide_players = true;
+        s.walk_speed = 16;
+    });
+    automation.settle_frame_rate(37);
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        before_renders
+    );
+
+    cx.update(|window, cx| {
+        window.focus(&active.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("options-form").is_some());
+    let opened = crate::test_support::screen(cx);
+    assert!(opened.contains("\"16\""), "{opened}");
+    assert!(opened.contains("\"37\""), "{opened}");
+    assert!(!opened.contains("\"20\""), "{opened}");
+    assert!(!opened.contains("\"45\""), "{opened}");
+
+    automation.update_game_settings(|s| s.walk_speed = 20);
+    let updated_speed = crate::test_support::screen(cx);
+    assert!(updated_speed.contains("\"20\""), "{updated_speed}");
+    assert!(updated_speed.contains("\"37\""), "{updated_speed}");
+
+    automation.settle_frame_rate(45);
+    let updated_rate = crate::test_support::screen(cx);
+    assert!(updated_rate.contains("\"45\""), "{updated_rate}");
+
+    cx.update(|window, cx| {
+        window.focus(&active.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("options-form").is_none());
+
+    let after_close = client.read_with(cx, |client, _| client.renders);
+    automation.update_game_settings(|s| s.walk_speed = 22);
+    automation.settle_frame_rate(28);
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        after_close
+    );
+
+    automation.update_game_settings(|s| s.rendering.set(RenderingMode::Minimal));
+    cx.run_until_parked();
+    assert!(active.read_with(cx, |view, _| view.covering_minimal && !view.pointer_ready()));
+
+    let while_minimal = client.read_with(cx, |client, _| client.renders);
+    automation.update_game_settings(|s| s.provoke_cell = true);
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        while_minimal
+    );
+
+    automation.update_game_settings(|s| s.rendering.resume());
+    cx.run_until_parked();
+    let (_, pending) = next_frame_request(&messages);
+    automation.update_game_settings(|s| s.rendering.set(RenderingMode::Minimal));
+    cx.run_until_parked();
+    assert!(pending.is_closed());
+    assert!(active.read_with(cx, |view, _| view.covering_minimal && !view.pointer_ready()));
+
+    automation.update_game_settings(|s| s.rendering.resume());
+    cx.run_until_parked();
+    let (_, broken) = next_frame_request(&messages);
+    drop(broken);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("retry-display").is_some());
+    automation.update_game_settings(|s| s.rendering.set(RenderingMode::Minimal));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("retry-display").is_none());
+    assert!(active.read_with(cx, |view, _| view.covering_minimal && !view.pointer_ready()));
+
+    automation.update_game_settings(|s| s.rendering.resume());
+    cx.run_until_parked();
+    assert!(active.read_with(cx, |view, _| view.covering_minimal && !view.pointer_ready()));
+    let (again, reply) = next_frame_request(&messages);
+    assert_eq!(again, viewport);
+    assert!(reply.try_send(picture.clone()).is_ok());
+    cx.run_until_parked();
+    assert!(active.read_with(cx, |view, _| !view.covering_minimal && view.pointer_ready()));
+
+    automation.update_game_settings(|s| s.rendering.set(RenderingMode::Minimal));
+    cx.update(|window, _| window.refresh());
+    assert!(active.read_with(cx, |view, _| view.covering_minimal));
+    automation.update_game_settings(|s| s.rendering.resume());
+    cx.run_until_parked();
+    let (recovered, reply) = next_frame_request(&messages);
+    assert_eq!(recovered, viewport);
+    assert!(reply.try_send(picture).is_ok());
+    cx.run_until_parked();
+    assert!(active.read_with(cx, |view, _| !view.covering_minimal && view.pointer_ready()));
+
+    automation.update_game_settings(|s| s.rendering.set(RenderingMode::Minimal));
+    cx.run_until_parked();
+    automation.update_game_settings(|s| s.rendering.resume());
+    cx.update(|window, _| window.refresh());
+    let (_, superseded) = next_frame_request(&messages);
+    automation.update_game_settings(|s| s.rendering.set(RenderingMode::Minimal));
+    cx.run_until_parked();
+    assert!(superseded.is_closed());
+    assert!(active.read_with(cx, |view, _| view.covering_minimal && !view.pointer_ready()));
+}
+
+#[gpui::test]
+fn background_minimal_resume_and_grid_options_watch_only_when_needed(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::{
+        automation::game_settings::RenderingMode,
+        domain::world::{Arrival, Location},
+        ruffle::Surface,
+        windows::game_bar::ToggleOptionsMenu,
+    };
+
+    let (client, cx) = client_window(cx);
+    cx.simulate_accessibility_activation();
+    let [(first, first_messages), (second, second_messages)] =
+        players(&client, Layout::Single, 0, cx);
+    let (_exit_first, _out_first, _stats_first) = shutdown::player_channels(&first, cx);
+    let (_exit_second, _out_second, _stats_second) = shutdown::player_channels(&second, cx);
+    let (slot, reply) = next_frame_request(&first_messages);
+    assert!(reply.try_send(Surface::new(slot)).is_ok());
+    for tab in [&first, &second] {
+        tab.update(cx, |view, cx| {
+            view.bar.located(Some(Arrival {
+                location: Location {
+                    map: "battleon".into(),
+                    room: Some(1),
+                    house: None,
+                    cell: "Enter".into(),
+                    pad: "Spawn".into(),
+                },
+                joined: true,
+                identity: None,
+            }));
+            cx.notify();
+        });
+    }
+    cx.run_until_parked();
+
+    let bg = second.read_with(cx, |view, _| view.automation.clone());
+    bg.update_game_settings(|s| s.rendering.set(RenderingMode::Minimal));
+    cx.run_until_parked();
+    bg.update_game_settings(|s| s.rendering.resume());
+    cx.run_until_parked();
+    let after_resume = client.read_with(cx, |client, _| client.renders);
+    bg.update_game_settings(|s| s.walk_speed = 16);
+    bg.update_game_settings(|s| s.walk_speed = 18);
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        after_resume
+    );
+
+    cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+    cx.run_until_parked();
+    let (a_slot, a_reply) = next_frame_request(&first_messages);
+    let (b_slot, b_reply) = next_frame_request(&second_messages);
+    assert!(a_reply.try_send(Surface::new(a_slot)).is_ok());
+    assert!(b_reply.try_send(Surface::new(b_slot)).is_ok());
+    cx.run_until_parked();
+
+    let active = first.read_with(cx, |view, _| view.automation.clone());
+    cx.update(|window, cx| {
+        window.focus(&first.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("options-form").is_some());
+    active.update_game_settings(|s| s.walk_speed = 23);
+    let updated_speed = crate::test_support::screen(cx);
+    assert!(updated_speed.contains("\"23\""), "{updated_speed}");
+    active.settle_frame_rate(41);
+    let updated_rate = crate::test_support::screen(cx);
+    assert!(updated_rate.contains("\"41\""), "{updated_rate}");
+
+    cx.update(|window, cx| {
+        window.focus(&first.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("options-form").is_none());
+    let after_grid_close = client.read_with(cx, |client, _| client.renders);
+    active.update_game_settings(|s| s.walk_speed = 25);
+    active.settle_frame_rate(33);
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        after_grid_close
+    );
+}

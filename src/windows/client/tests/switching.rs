@@ -1432,3 +1432,84 @@ fn registry_updates_skip_player_redraws_while_updating_open_tools(cx: &mut TestA
     assert!(shown_env.contains("4570"), "{shown_env}");
     assert!(shown_env.contains("XP Boost"), "{shown_env}");
 }
+
+#[gpui::test]
+fn game_settings_redraw_lite_tab_only_while_options_open(cx: &mut TestAppContext) {
+    use crate::{
+        automation::game_settings::RenderingMode,
+        domain::world::{Arrival, Location},
+        windows::game_bar::ToggleOptionsMenu,
+    };
+
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Lite, cx);
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    window.simulate_accessibility_activation();
+    view.update(&mut window, |view, cx| {
+        view.bar.located(Some(Arrival {
+            location: Location {
+                map: "battleon".into(),
+                room: Some(1),
+                house: None,
+                cell: "Enter".into(),
+                pad: "Spawn".into(),
+            },
+            joined: true,
+            identity: None,
+        }));
+        cx.notify();
+    });
+    window.run_until_parked();
+
+    let automation = view.read_with(&window, |view, _| view.automation.clone());
+    let before_renders = game
+        .update(&mut window, |client, _, _| client.renders)
+        .unwrap();
+
+    automation.update_game_settings(|s| {
+        s.provoke_cell = true;
+        s.walk_speed = 16;
+        s.rendering.set(RenderingMode::Minimal);
+    });
+    window.run_until_parked();
+    assert_eq!(
+        game.update(&mut window, |client, _, _| client.renders)
+            .unwrap(),
+        before_renders
+    );
+
+    window.update(|window, cx| {
+        window.focus(&view.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    window.run_until_parked();
+    assert!(window.debug_bounds("options-form").is_some());
+    let opened = crate::test_support::screen(&mut window);
+    assert!(opened.contains("\"16\""), "{opened}");
+    assert!(!opened.contains("\"20\""), "{opened}");
+
+    automation.update_game_settings(|s| {
+        s.provoke_cell = false;
+        s.walk_speed = 20;
+    });
+    let updated = crate::test_support::screen(&mut window);
+    assert!(updated.contains("\"20\""), "{updated}");
+
+    window.update(|window, cx| {
+        window.focus(&view.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    window.run_until_parked();
+    assert!(window.debug_bounds("options-form").is_none());
+
+    let after_close = game
+        .update(&mut window, |client, _, _| client.renders)
+        .unwrap();
+    automation.update_game_settings(|s| s.walk_speed = 24);
+    window.run_until_parked();
+    assert_eq!(
+        game.update(&mut window, |client, _, _| client.renders)
+            .unwrap(),
+        after_close
+    );
+}
