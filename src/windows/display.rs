@@ -21,6 +21,10 @@ pub(super) struct Display {
 }
 
 impl Display {
+    pub(super) fn is_hidden(&self) -> bool {
+        matches!(self.source, Source::Hidden)
+    }
+
     pub(super) fn unavailable(&self) -> bool {
         self.picture.is_none() && matches!(self.source, Source::Unavailable(_))
     }

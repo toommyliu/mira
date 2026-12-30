@@ -23,7 +23,7 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{OpenTool, PlayerView, Tool, redacted, shortcuts};
+use super::{OpenTool, PlayerView, Tool, redacted, shortcuts, shown_tab::watch_changes};
 use crate::{
     accounts::{account_settings::ClientMode, combat_profiles},
     automation::{
@@ -1379,6 +1379,12 @@ fn options_panel(
         inputs,
         redacted: redact,
     } = options;
+    window.use_keyed_state("options-watch", cx, |_, cx| {
+        [
+            watch_changes(automation.watch_game_settings(), cx),
+            watch_changes(automation.watch_frame_rate(), cx),
+        ]
+    });
     let mut settings = automation.game_settings();
     let mode = settings.rendering.mode();
     let mut switch = |option: GameOption, cx: &App| {
