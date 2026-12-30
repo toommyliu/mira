@@ -274,25 +274,23 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     if (current === null || sending) return;
     sending = true;
     const chosenInputs = runInputs();
-    const results = await Promise.all(
-      targets().map(async (member) => {
-        const order = build(member, current.id, chosenInputs);
-        if (order === null)
-          return { member, error: "This account can't run scripts right now", reload: false };
-        const sent = await remote.send(order);
-        if (sent.kind === "signedOut") return { member, error: null, reload: false };
-        return {
-          member,
-          error: problem(sent),
-          reload: sent.kind === "refused" && sent.status === 422,
-        };
-      }),
-    ).finally(() => {
+    const unable: Member[] = [];
+    const jobs = targets().flatMap((member) => {
+      const order = build(member, current.id, chosenInputs);
+      if (order !== null) return [{ member, order }];
+      unable.push(member);
+      return [];
+    });
+    const answered = await remote.sendAll(jobs).finally(() => {
       sending = false;
     });
-    const failed = results.flatMap(({ member, error, reload }) =>
-      error === null ? [] : [{ member, error, reload }],
-    );
+    const failed = [
+      ...unable.map((member) => ({ member, error: "This account can't run scripts right now" })),
+      ...answered.flatMap(({ member, sent }) => {
+        const error = problem(sent);
+        return error === null ? [] : [{ member, error }];
+      }),
+    ];
     if (failed.length === 0) {
       props.onClose();
       return;
@@ -302,7 +300,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
       action,
       errors: new Map(failed.map(({ member, error }) => [keyText(member.key), error])),
     });
-    if (failed.some(({ reload }) => reload)) load.retry();
+    if (answered.some(({ sent }) => sent.kind === "refused" && sent.status === 422)) load.retry();
   };
   const run = () =>
     dispatch("run", (member, scriptId, chosenInputs) =>

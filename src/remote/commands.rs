@@ -47,6 +47,23 @@ impl Command {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Bulk {
+    instance: String,
+    commands: Vec<Action>,
+}
+
+impl Bulk {
+    pub(super) fn into_commands(self) -> impl Iterator<Item = Command> {
+        let instance = self.instance;
+        self.commands.into_iter().map(move |action| Command {
+            instance: instance.clone(),
+            action,
+        })
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "snake_case",

@@ -1020,6 +1020,49 @@ async fn only_accepted_script_starts_can_wait_for_queued_compiles() {
     assert!(reply.is_closed());
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_bulk_request_answers_every_command_in_order_and_leaves_room_for_other_requests() {
+    const ACCOUNTS: usize = 60;
+    let (state, device, requests, _snapshots) = paired_app();
+    let bulk = serde_json::from_value(json!({
+        "instance": "abc",
+        "commands": (0..ACCOUNTS)
+            .map(|tab| json!({"type": "stop", "target": {"tabId": tab, "revision": 1}}))
+            .collect::<Vec<_>>(),
+    }))
+    .unwrap();
+    let app = async {
+        let mut busiest = 0;
+        for start in (0..ACCOUNTS).step_by(MAX_BULK_ASKS) {
+            time::sleep(Duration::from_secs(1)).await;
+            let replies: Vec<_> = std::iter::from_fn(|| requests.try_recv().ok())
+                .map(|request| match request {
+                    Request::Command { reply, .. } => reply,
+                    _ => panic!(),
+                })
+                .collect();
+            busiest = busiest.max(replies.len());
+            for (index, reply) in replies.into_iter().enumerate().rev() {
+                let _ = reply.send(if (start + index).is_multiple_of(2) {
+                    Ok(Value::Null)
+                } else {
+                    Err(Refusal::Gone)
+                });
+            }
+        }
+        busiest
+    };
+    let (answers, busiest) = tokio::join!(send_bulk(&state, &device, bulk), app);
+    assert_eq!(busiest, MAX_BULK_ASKS);
+    let statuses: Vec<_> = answers.iter().map(|answer| answer.status).collect();
+    assert_eq!(statuses, [200, 404].repeat(ACCOUNTS / 2));
+    assert_eq!(answers[0].body, Value::Null);
+    assert_eq!(
+        answers[1].body,
+        json!({"error": "This tab closed. Open the account again."})
+    );
+}
+
 #[test]
 fn operational_routes_require_a_device_and_edits_require_its_origin() {
     let harness = harness_with(|request, _| match request {
@@ -1056,7 +1099,11 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
             json!({"status":200,"body":body})
         );
     }
-    for path in ["/api/v1/commands", "/api/v1/events/follow"] {
+    for path in [
+        "/api/v1/commands",
+        "/api/v1/commands/bulk",
+        "/api/v1/events/follow",
+    ] {
         assert_eq!(
             post(harness.port, path, "Bearer unknown", json!({})).status,
             401
@@ -1074,25 +1121,36 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
         );
         assert_eq!(post(harness.port, path, &bearer, json!({})).status, 400);
     }
-    let reply = post(
-        harness.port,
-        "/api/v1/commands",
-        &bearer,
-        json!({
-            "instance": "abc",
-            "type": "start_setup",
-            "setupId": "00000000-0000-4000-8000-000000000001",
-            "name": "Daily",
-        }),
-    );
-    assert_eq!(reply.status, 409);
-    assert_eq!(
-        reply.contract()["body"],
-        json!({
+    let start = json!({
+        "type": "start_setup",
+        "setupId": "00000000-0000-4000-8000-000000000001",
+        "name": "Daily",
+    });
+    let mut single = start.clone();
+    single["instance"] = json!("abc");
+    let conflict = json!({
+        "status": 409,
+        "body": {
             "error": "Some accounts already have scripts. Skip those accounts, add to their queues, or replace their scripts.",
             "names": ["Main"],
             "confirm": "seen",
-        })
+        },
+    });
+    assert_eq!(
+        post(harness.port, "/api/v1/commands", &bearer, single).contract(),
+        conflict
+    );
+    let starts = vec![start; 200];
+    assert!(json!(starts).to_string().len() > MAX_BODY);
+    assert_eq!(
+        post(
+            harness.port,
+            "/api/v1/commands/bulk",
+            &bearer,
+            json!({"instance": "abc", "commands": starts})
+        )
+        .contract(),
+        json!({"status": 200, "body": vec![conflict; 200]})
     );
     assert_eq!(get(harness.port, "/api/v1/tabs", &[]).status, 404);
 }

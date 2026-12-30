@@ -149,6 +149,8 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
     now: () => 0,
     blocked: () => blocked(link()),
     send,
+    sendAll: (jobs) =>
+      Promise.all(jobs.map(async (job) => ({ ...job, sent: await send(job.order) }))),
     act: send,
     report: (sent) => {
       reported.push(sent);
@@ -2407,6 +2409,17 @@ async function openDashboard(
   libraries: readonly unknown[] = [LIBRARY],
 ) {
   const commands: { body: unknown; answer: (response: Response) => Promise<void> }[] = [];
+  let requests = 0;
+  const receive = (body: unknown) =>
+    new Promise<Response>((resolve) => {
+      commands.push({
+        body,
+        answer: async (response) => {
+          resolve(response);
+          await settle();
+        },
+      });
+    });
   let events = new TransformStream<string, string>();
   let writer = events.writable.getWriter();
   const emit = (event: string, data: unknown) =>
@@ -2425,20 +2438,26 @@ async function openDashboard(
       return Promise.resolve(new Response(events.readable.pipeThrough(new TextEncoderStream())));
     }
     if (path === "/api/v1/events/follow") return Promise.resolve(accepted());
-    if (path !== "/api/v1/commands") {
+    if (!path.startsWith("/api/v1/commands")) {
       const current = libraries[Math.min(libraryIndex, libraries.length - 1)] ?? LIBRARY;
       libraryIndex += 1;
       return Promise.resolve(Response.json(current));
     }
-    return new Promise<Response>((resolve) => {
-      commands.push({
-        body: JSON.parse(String(init?.body)),
-        answer: async (response) => {
-          resolve(response);
-          await settle();
-        },
-      });
-    });
+    requests += 1;
+    const body = JSON.parse(String(init?.body));
+    if (path === "/api/v1/commands") return receive(body);
+    const { instance, commands: orders }: { instance: string; commands: object[] } = body;
+    return Promise.all(orders.map((order) => receive({ instance, ...order }))).then(
+      async (answers) =>
+        Response.json(
+          await Promise.all(
+            answers.map(async (each) => ({
+              status: each.status,
+              body: each.status === 204 ? null : await each.json(),
+            })),
+          ),
+        ),
+    );
   };
   vi.stubGlobal("fetch", serve);
   history.replaceState(null, "", path);
@@ -2464,7 +2483,7 @@ async function openDashboard(
     vi.stubGlobal("fetch", serve);
     void hello();
   };
-  return { commands, update, emit, drop, restore };
+  return { commands, requests: () => requests, update, emit, drop, restore };
 }
 
 const heading = () => find("h1").textContent;
@@ -4731,8 +4750,8 @@ test("on a phone the bar holds Select all and Clear and the header keeps its but
   expect(headerActions()).toEqual(["Stop all", "Run…"]);
 });
 
-test("Log in opens the closed accounts and signs the open ones back in", async () => {
-  const { commands } = await openDashboard(
+test("Log in opens the closed accounts and signs the open ones back in with one request", async () => {
+  const { commands, requests } = await openDashboard(
     "/",
     fleet({
       accounts: [
@@ -4748,6 +4767,7 @@ test("Log in opens the closed accounts and signs the open ones back in", async (
     { type: "login", tabId: 2 },
     { type: "launch", accountId: "jade" },
   ]);
+  expect(requests()).toBe(1);
   for (const { answer } of commands) await answer(accepted());
   expect(barText()).toBeNull();
 });

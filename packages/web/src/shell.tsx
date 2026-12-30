@@ -6,7 +6,7 @@ import { Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup 
 import type { JSX } from "@solidjs/web";
 
 import type { Fleet, Session, SetupId, Status, Token } from "./api.ts";
-import { type Order, type Sent, blocked, send } from "./commands.ts";
+import { type Order, type Sent, blocked, send, sendAll } from "./commands.ts";
 import { needWords, span } from "./facts.ts";
 import {
   type MemberKey,
@@ -501,6 +501,12 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
           now,
           blocked: () => blocked(link()),
           send: sendOrder,
+          sendAll: async (jobs) => {
+            const instance = fleet()?.instance ?? null;
+            const answered = await sendAll({ token, link: link(), instance }, jobs);
+            if (answered.some(({ sent }) => sent.kind === "signedOut")) props.onSignedOut(token);
+            return answered;
+          },
           act: async (order, instance) => {
             const sent = await sendOrder(order, instance);
             report(sent);

@@ -1,5 +1,6 @@
 import {
   post,
+  postBulk,
   type AccountId,
   type DialogId,
   type Instance,
@@ -68,6 +69,8 @@ export type Sent = Posted | { kind: "offline"; reason: string };
 
 export type Captured = { readonly instance: Instance; readonly orders: readonly Order[] };
 
+const RECONNECTS = "Available once Mira reconnects";
+
 export function blocked(link: Link): string | null {
   switch (link.kind) {
     case "live":
@@ -75,7 +78,7 @@ export function blocked(link: Link): string | null {
     case "connecting":
     case "retrying":
     case "paused":
-      return "Available once Mira reconnects";
+      return RECONNECTS;
     case "outdated":
       return "Reload the page to use the updated Mira";
     case "signedOut":
@@ -83,13 +86,25 @@ export function blocked(link: Link): string | null {
   }
 }
 
-export async function send(
-  context: { token: Token; link: Link; instance: Instance | null },
-  order: Order,
-): Promise<Sent> {
-  const reason = blocked(context.link);
-  if (reason !== null || context.instance === null) {
-    return { kind: "offline", reason: reason ?? "Available once Mira reconnects" };
+type Context = { token: Token; link: Link; instance: Instance | null };
+
+export async function send({ token, link, instance }: Context, order: Order): Promise<Sent> {
+  const reason = blocked(link);
+  return reason !== null || instance === null
+    ? { kind: "offline", reason: reason ?? RECONNECTS }
+    : post(token, "/api/v1/commands", { instance, ...order });
+}
+
+export async function sendAll<Job extends { order: Order }>(
+  { token, link, instance }: Context,
+  jobs: readonly Job[],
+): Promise<readonly (Job & { sent: Sent })[]> {
+  if (jobs.length === 0) return [];
+  const reason = blocked(link);
+  if (reason !== null || instance === null) {
+    const sent: Sent = { kind: "offline", reason: reason ?? RECONNECTS };
+    return jobs.map((job) => ({ ...job, sent }));
   }
-  return post(context.token, "/api/v1/commands", { instance: context.instance, ...order });
+  const answers = await postBulk(token, { instance, commands: jobs.map(({ order }) => order) });
+  return jobs.map((job, index) => ({ ...job, sent: answers[index] ?? { kind: "unreachable" } }));
 }
