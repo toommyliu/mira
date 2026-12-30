@@ -1292,3 +1292,289 @@ fn background_minimal_resume_and_grid_options_watch_only_when_needed(
         after_grid_close
     );
 }
+
+#[gpui::test]
+fn location_updates_redraw_only_for_live_transitions_or_open_popovers(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::{
+        domain::{
+            player::Identity,
+            world::{Arrival, JumpChoices, Location},
+        },
+        ruffle::{Msg, Surface},
+        session::{Command, Output},
+        tabs::jobs::Queue,
+        windows::game_bar::{OpenJump, ToggleOptionsMenu},
+    };
+
+    let settings_dir = tempfile::tempdir().unwrap();
+    let (client, cx) = client_window(cx);
+    cx.update(|_, cx| crate::accounts::account_settings::init(settings_dir.path().into(), cx));
+    cx.simulate_accessibility_activation();
+    let [(first, first_messages), (second, second_messages)] =
+        players(&client, Layout::Single, 0, cx);
+    let (_exit_first, first_out, _stats_first) = shutdown::player_channels(&first, cx);
+    let (_exit_second, second_out, _stats_second) = shutdown::player_channels(&second, cx);
+    let (slot, reply) = next_frame_request(&first_messages);
+    assert!(reply.try_send(Surface::new(slot)).is_ok());
+
+    let main = account("main");
+    let alt = account("alt");
+    first.update(cx, |view, cx| view.adopt(&main, Queue::default(), cx));
+    second.update(cx, |view, cx| view.adopt(&alt, Queue::default(), cx));
+    first_out
+        .try_send(
+            Output::Connection(ConnectionStatus::Online {
+                server: Some("Artix".into()),
+                player: Identity {
+                    name: "main".into(),
+                    guild: None,
+                    level: Some(50),
+                    class: Some("Mage".into()),
+                },
+            })
+            .into(),
+        )
+        .unwrap();
+    second_out
+        .try_send(
+            Output::Connection(ConnectionStatus::Online {
+                server: Some("Artix".into()),
+                player: Identity {
+                    name: "alt".into(),
+                    guild: None,
+                    level: Some(50),
+                    class: Some("Mage".into()),
+                },
+            })
+            .into(),
+        )
+        .unwrap();
+    cx.run_until_parked();
+
+    let arrival = |map: &str, cell: &str, joined: bool, guild: Option<&str>| {
+        Output::Location(Some(Arrival {
+            location: Location {
+                map: map.into(),
+                room: Some(1),
+                house: None,
+                cell: cell.into(),
+                pad: "Spawn".into(),
+            },
+            joined,
+            identity: Some(Identity {
+                name: "main".into(),
+                guild: guild.map(Into::into),
+                level: Some(50),
+                class: Some("Mage".into()),
+            }),
+        }))
+        .into()
+    };
+
+    let before_bg_join = client.read_with(cx, |client, _| client.renders);
+    second_out
+        .try_send(
+            Output::Location(Some(Arrival {
+                location: Location {
+                    map: "battleon".into(),
+                    room: Some(1),
+                    house: None,
+                    cell: "Enter".into(),
+                    pad: "Spawn".into(),
+                },
+                joined: true,
+                identity: Some(Identity {
+                    name: "alt".into(),
+                    guild: None,
+                    level: Some(50),
+                    class: Some("Mage".into()),
+                }),
+            }))
+            .into(),
+        )
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        before_bg_join
+    );
+
+    let before_fg_join = client.read_with(cx, |client, _| client.renders);
+    first_out
+        .try_send(arrival("battleon", "Enter", true, None))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(client.read_with(cx, |client, _| client.renders) > before_fg_join);
+
+    let before_moves = client.read_with(cx, |client, _| client.renders);
+    first_out
+        .try_send(arrival("battleon", "r2", false, None))
+        .unwrap();
+    first_out
+        .try_send(arrival("shadowattack", "Enter", true, None))
+        .unwrap();
+    second_out
+        .try_send(
+            Output::Location(Some(Arrival {
+                location: Location {
+                    map: "dage".into(),
+                    room: Some(2),
+                    house: None,
+                    cell: "r3".into(),
+                    pad: "Left".into(),
+                },
+                joined: true,
+                identity: Some(Identity {
+                    name: "alt".into(),
+                    guild: None,
+                    level: Some(50),
+                    class: Some("Mage".into()),
+                }),
+            }))
+            .into(),
+        )
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        before_moves
+    );
+    first.read_with(cx, |view, _| {
+        let place = view
+            .seat
+            .viewer()
+            .get("main")
+            .unwrap()
+            .status
+            .place
+            .unwrap();
+        assert_eq!(place.map, "shadowattack");
+        assert_eq!(place.cell, "Enter");
+    });
+
+    let next_jump = |messages: &std::sync::mpsc::Receiver<Msg>| {
+        messages.try_iter().find_map(|msg| match msg {
+            Msg::Command(Command::JumpChoices {
+                here,
+                include_cells,
+                reply,
+            }) => Some((here, include_cells, reply)),
+            _ => None,
+        })
+    };
+
+    cx.update(|window, cx| {
+        window.focus(&first.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(OpenJump), cx);
+    });
+    cx.run_until_parked();
+    let (here, include_cells, reply) = next_jump(&first_messages).unwrap();
+    assert_eq!((here.cell.as_str(), include_cells), ("Enter", true));
+    reply
+        .try_send(Some(JumpChoices {
+            cells: Some(vec!["Enter".into(), "r2".into()]),
+            pads: vec!["Spawn".into()],
+        }))
+        .unwrap();
+    cx.run_until_parked();
+
+    first_out
+        .try_send(arrival("shadowattack", "r2", false, None))
+        .unwrap();
+    cx.run_until_parked();
+    let (here, include_cells, _reply) = next_jump(&first_messages).unwrap();
+    assert_eq!((here.cell.as_str(), include_cells), ("r2", false));
+
+    first_out
+        .try_send(arrival("battleon", "Enter", true, None))
+        .unwrap();
+    cx.run_until_parked();
+    let (here, include_cells, _reply) = next_jump(&first_messages).unwrap();
+    assert_eq!((here.cell.as_str(), include_cells), ("Enter", true));
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let after_jump_close = client.read_with(cx, |client, _| client.renders);
+    first_out
+        .try_send(arrival("battleon", "r3", false, None))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        after_jump_close
+    );
+    assert!(next_jump(&first_messages).is_none());
+
+    cx.update(|window, cx| {
+        window.focus(&first.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    cx.run_until_parked();
+    let before_guild = crate::test_support::screen(cx);
+    assert!(!before_guild.contains("Shadow Guild"), "{before_guild}");
+    first_out
+        .try_send(arrival("battleon", "r3", false, Some("Shadow Guild")))
+        .unwrap();
+    let after_guild = crate::test_support::screen(cx);
+    assert!(after_guild.contains("Shadow Guild"), "{after_guild}");
+    cx.update(|window, cx| {
+        window.focus(&first.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    cx.run_until_parked();
+    let after_options_close = client.read_with(cx, |client, _| client.renders);
+    first_out
+        .try_send(arrival("battleon", "r4", false, Some("Shadow Guild")))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        after_options_close
+    );
+
+    cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+    cx.run_until_parked();
+    let (a_slot, a_reply) = next_frame_request(&first_messages);
+    let (b_slot, b_reply) = next_frame_request(&second_messages);
+    assert!(a_reply.try_send(Surface::new(a_slot)).is_ok());
+    assert!(b_reply.try_send(Surface::new(b_slot)).is_ok());
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        window.focus(&first.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(OpenJump), cx);
+    });
+    cx.run_until_parked();
+    let (_, _, reply) = next_jump(&first_messages).unwrap();
+    reply
+        .try_send(Some(JumpChoices {
+            cells: Some(vec!["Enter".into(), "r4".into(), "r5".into()]),
+            pads: vec!["Spawn".into()],
+        }))
+        .unwrap();
+    cx.run_until_parked();
+    first_out
+        .try_send(arrival("battleon", "r5", false, Some("Shadow Guild")))
+        .unwrap();
+    cx.run_until_parked();
+    let (here, include_cells, _) = next_jump(&first_messages).unwrap();
+    assert_eq!((here.cell.as_str(), include_cells), ("r5", false));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let after_grid_jump = client.read_with(cx, |client, _| client.renders);
+    first_out
+        .try_send(arrival("battleon", "r6", false, Some("Shadow Guild")))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        after_grid_jump
+    );
+
+    let before_leave = client.read_with(cx, |client, _| client.renders);
+    first_out.try_send(Output::Location(None).into()).unwrap();
+    cx.run_until_parked();
+    assert!(client.read_with(cx, |client, _| client.renders) > before_leave);
+}

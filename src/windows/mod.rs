@@ -660,13 +660,16 @@ impl PlayerView {
                 })
             }
             session::Output::Location(arrival) => this.update(cx, |this: &mut Self, cx| {
+                let was_live = this.in_game();
                 let identity = this.bar.located(arrival);
                 cx.emit(PresenceChanged);
                 if this.identified(identity, cx) {
                     this.changed(cx);
                 } else {
                     this.publish_status(cx);
-                    cx.notify();
+                    if was_live != this.in_game() && this.selected {
+                        cx.notify();
+                    }
                 }
             }),
             session::Output::Connection(status) => {
