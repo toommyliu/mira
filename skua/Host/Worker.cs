@@ -1,9 +1,9 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
-using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 using Mira.Skua.Protocol;
 
 namespace Mira.Skua;
@@ -95,8 +95,9 @@ static partial class Worker
 
         public void Listen()
         {
-            using var socket = new Socket(new SafeSocketHandle(channel, ownsHandle: false));
-            using var input = new BufferedStream(new NetworkStream(socket, FileAccess.Read));
+            var handle = new SafeFileHandle(channel, ownsHandle: false);
+            // FileStream skips read-ahead on non-seekable descriptors.
+            using var input = new BufferedStream(new FileStream(handle, FileAccess.Read, bufferSize: 0), 8 << 10);
             byte[] buffer = [];
             while (ReadSize(input) is { } size)
             {
