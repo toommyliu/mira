@@ -471,13 +471,14 @@ async fn room_entry_requests_missing_player_classes_on_join_and_transfer() {
 async fn ready_before_map_download_then_door_moves_locally_and_logout_closes_tcp() {
     let mut game = Game::connect().await;
     let mut peer = game.handshake("5.4").await;
-    game.enter(&mut peer, "Town/Hall.swf", "[]").await;
+    game.enter(&mut peer, "/Town/Hall.swf", "[]").await;
     let download = game.server.http.request(MAP).await;
     let h = game.handle.clone();
     h.with_world(|w| {
         assert!(w.inventory.loaded);
         assert!(w.room.map.is_none());
         assert_eq!(w.room.id, Some(AreaId(42)));
+        assert_eq!(w.room.filename, "/Town/Hall.swf");
     });
     h.use_item(ItemId(77), None).await.unwrap();
     peer.expect("%xt%zm%serverUseItem%42%+%77%").await;
