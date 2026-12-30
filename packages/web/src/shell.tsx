@@ -72,6 +72,10 @@ const page: Page = {
     document.addEventListener("visibilitychange", listener);
     return () => document.removeEventListener("visibilitychange", listener);
   },
+  onOnline: (listener) => {
+    window.addEventListener("online", listener);
+    return () => window.removeEventListener("online", listener);
+  },
 };
 
 type Section = "accounts" | "setups";

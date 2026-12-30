@@ -1,5 +1,7 @@
 import {
   API,
+  MiraTime,
+  decodeBeat,
   decodeFleet,
   decodeHello,
   decodeLog,
@@ -14,13 +16,13 @@ import {
 
 export const PAUSE_AFTER_MS = 10_000;
 export const ANSWER_MS = 15_000;
-export const SILENCE_MS = 45_000;
+export const SILENCE_MS = 15_000;
 export const FOLLOW_TIMEOUT_MS = 10_000;
 const RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
 
 export type Link =
   | { kind: "connecting" }
-  | { kind: "live"; streamId: StreamId }
+  | { kind: "live"; streamId: StreamId; time: () => MiraTime; silent: AbortSignal }
   | { kind: "retrying" }
   | { kind: "paused" }
   | { kind: "outdated" }
@@ -38,6 +40,7 @@ export interface Listener {
 export interface Page {
   readonly hidden: () => boolean;
   readonly onChange: (listener: () => void) => () => void;
+  readonly onOnline: (listener: () => void) => () => void;
 }
 
 export interface Stream {
@@ -55,6 +58,7 @@ const transient = (sent: Posted) =>
 
 export function openStream(options: { token: Token; page: Page; listener: Listener }): Stream {
   const { token, page, listener } = options;
+  const pageId = crypto.randomUUID();
   let link: Link = { kind: "connecting" };
   let attempt: AbortController | null = null;
   let failures = 0;
@@ -65,6 +69,9 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
   let wanted: TabId | null = null;
   let followed: TabId | null | undefined;
   let syncing: StreamId | null = null;
+  let beat = { time: MiraTime.make(0), at: 0 };
+  let heardAt = 0;
+  let silence = new AbortController();
   let closed = false;
   let finishReconnect = () => {};
 
@@ -74,6 +81,11 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
     listener.link(next);
   };
   const settled = () => closed || link.kind === "outdated" || link.kind === "signedOut";
+  const heard = (time: MiraTime) => {
+    beat = { time, at: Date.now() };
+  };
+  const time = () =>
+    MiraTime.make(beat.time + Math.max(0, Math.floor((Date.now() - beat.at) / 1_000)));
   const liveStream = (): StreamId | null => (link.kind === "live" ? link.streamId : null);
 
   function stop(next: Link | null) {
@@ -109,7 +121,11 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
   }
 
   async function reconnect() {
-    if (settled() || liveStream() !== null) return;
+    if (settled()) return;
+    if (liveStream() !== null) {
+      if (Date.now() - heardAt < SILENCE_MS) return;
+      silence.abort();
+    }
     stop(null);
     failures = 0;
     connect();
@@ -119,15 +135,20 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
   }
 
   async function read(controller: AbortController): Promise<End> {
+    const silent = new AbortController();
+    silence = silent;
     let watchdog: Timer | undefined;
     const expect = (within: number) => {
       clearTimeout(watchdog);
-      watchdog = setTimeout(() => controller.abort(), within);
+      watchdog = setTimeout(() => {
+        silent.abort();
+        controller.abort();
+      }, within);
     };
     expect(ANSWER_MS);
     try {
       const response = await fetch("/api/v1/events", {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, "Mira-Page": pageId },
         cache: "no-store",
         signal: controller.signal,
       });
@@ -139,11 +160,12 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         const chunk = await reader.read();
         if (chunk.done || controller.signal.aborted) return "lost";
         expect(SILENCE_MS);
+        heardAt = Date.now();
         buffer += chunk.value;
         for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
           const frame = buffer.slice(0, end);
           buffer = buffer.slice(end + 2);
-          const outcome = dispatch(frame);
+          const outcome = dispatch(frame, silent.signal);
           if (outcome !== null) return outcome;
         }
       }
@@ -154,7 +176,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
     }
   }
 
-  function dispatch(frame: string): End | null {
+  function dispatch(frame: string, silent: AbortSignal): End | null {
     let event = "message";
     let data = "";
     for (const line of frame.split("\n")) {
@@ -168,8 +190,15 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         failures = 0;
         refollows = 0;
         followed = null;
-        set({ kind: "live", streamId: hello.value.streamId });
+        heard(hello.value.time);
+        set({ kind: "live", streamId: hello.value.streamId, time, silent });
         void sync();
+        return null;
+      }
+      case "beat": {
+        const next = decodeBeat(data);
+        if (next._tag === "Failure") return "outdated";
+        heard(next.value);
         return null;
       }
       case "fleet": {
@@ -250,6 +279,9 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
     void reconnect();
   };
   const unwatch = page.onChange(visibility);
+  const unwatchOnline = page.onOnline(() => {
+    if (!page.hidden()) void reconnect();
+  });
 
   connect();
   if (page.hidden()) visibility();
@@ -265,6 +297,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
       closed = true;
       clearTimeout(pause);
       unwatch();
+      unwatchOnline();
     },
   };
 }

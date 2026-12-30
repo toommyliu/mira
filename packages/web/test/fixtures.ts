@@ -1,11 +1,22 @@
 import * as Schema from "effect/Schema";
 
-import { API, type Entry, type Fleet, ScriptId, StreamId, Token, decodeFleet } from "../src/api.ts";
+import {
+  API,
+  type Entry,
+  type Fleet,
+  MiraTime,
+  ScriptId,
+  StreamId,
+  Token,
+  decodeFleet,
+} from "../src/api.ts";
 
 export const token = Schema.decodeSync(Token)("token");
 export const live = {
   kind: "live" as const,
   streamId: Schema.decodeSync(StreamId)("stream"),
+  time: () => MiraTime.make(40),
+  silent: new AbortController().signal,
 };
 
 export function row(over: Record<string, unknown> = {}) {

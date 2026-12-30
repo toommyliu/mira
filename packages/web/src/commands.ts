@@ -70,11 +70,17 @@ export type Sent = Posted | { kind: "offline"; reason: string };
 export type Captured = { readonly instance: Instance; readonly orders: readonly Order[] };
 
 const RECONNECTS = "Available once Mira reconnects";
+const LOST: Sent = {
+  kind: "offline",
+  reason: "Lost the connection to Mira. Check the latest status before trying again.",
+};
 
-export function blocked(link: Link): string | null {
+type Live = Extract<Link, { kind: "live" }>;
+
+export const blocked = (link: Link) => (link.kind === "live" ? null : unavailable(link));
+
+function unavailable(link: Exclude<Link, Live>): string {
   switch (link.kind) {
-    case "live":
-      return null;
     case "connecting":
     case "retrying":
     case "paused":
@@ -88,23 +94,31 @@ export function blocked(link: Link): string | null {
 
 type Context = { token: Token; link: Link; instance: Instance | null };
 
+const unlessSilent = <T>(answer: Promise<T>, { silent }: Live): Promise<T | null> =>
+  Promise.race([
+    answer,
+    new Promise<null>((resolve) => {
+      silent.addEventListener("abort", () => resolve(null), { once: true });
+    }),
+  ]);
+
 export async function send({ token, link, instance }: Context, order: Order): Promise<Sent> {
-  const reason = blocked(link);
-  return reason !== null || instance === null
-    ? { kind: "offline", reason: reason ?? RECONNECTS }
-    : post(token, "/api/v1/commands", { instance, ...order });
+  if (link.kind !== "live") return { kind: "offline", reason: unavailable(link) };
+  if (instance === null) return { kind: "offline", reason: RECONNECTS };
+  const command = { instance, sentAt: link.time(), ...order };
+  return (await unlessSilent(post(token, "/api/v1/commands", command), link)) ?? LOST;
 }
 
 export async function sendAll<Job extends { order: Order }>(
   { token, link, instance }: Context,
   jobs: readonly Job[],
 ): Promise<readonly (Job & { sent: Sent })[]> {
+  const all = (sent: Sent) => jobs.map((job) => ({ ...job, sent }));
   if (jobs.length === 0) return [];
-  const reason = blocked(link);
-  if (reason !== null || instance === null) {
-    const sent: Sent = { kind: "offline", reason: reason ?? RECONNECTS };
-    return jobs.map((job) => ({ ...job, sent }));
-  }
-  const answers = await postBulk(token, { instance, commands: jobs.map(({ order }) => order) });
+  if (link.kind !== "live") return all({ kind: "offline", reason: unavailable(link) });
+  if (instance === null) return all({ kind: "offline", reason: RECONNECTS });
+  const bulk = { instance, sentAt: link.time(), commands: jobs.map(({ order }) => order) };
+  const answers = await unlessSilent(postBulk(token, bulk), link);
+  if (answers === null) return all(LOST);
   return jobs.map((job, index) => ({ ...job, sent: answers[index] ?? { kind: "unreachable" } }));
 }

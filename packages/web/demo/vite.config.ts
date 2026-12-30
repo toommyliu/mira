@@ -31,7 +31,7 @@ function demo(): Plugin {
     const streamId = `demo-${++opened}`;
     const stream: Stream = { response, tabId: null };
     response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
-    emit(stream, "hello", { api: API, instance: "demo", streamId });
+    emit(stream, "hello", { api: API, instance: "demo", streamId, time: 0 });
     emit(stream, "fleet", mira.fleet());
     streams.set(streamId, stream);
     response.on("close", () => streams.delete(streamId));
@@ -83,7 +83,7 @@ function demo(): Plugin {
     ],
     configureServer(server) {
       const work = setInterval(() => {
-        for (const { response } of streams.values()) response.write(": ping\n\n");
+        for (const stream of streams.values()) emit(stream, "beat", 0);
         mira.work();
       }, 2_500);
       server.httpServer?.on("close", () => clearInterval(work));

@@ -54,7 +54,7 @@ const INSTANT_OWNERS = new Set([
   "remote/mod.rs::expiry_timer",
   "remote/mod.rs::invite_on",
   "remote/mod.rs::waiting",
-  "remote/server.rs::feed",
+  "remote/server.rs::events",
   "remote/tabs.rs::mark",
   "remote/tailscale.rs::check",
   "remote/tailscale.rs::settle",

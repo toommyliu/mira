@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 6;
+export const API = 7;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -263,7 +263,15 @@ export const Fleet = Schema.Struct({
 });
 export type Fleet = typeof Fleet.Type;
 
-export const Hello = Schema.Struct({ api: Schema.Finite, instance: Instance, streamId: StreamId });
+export const MiraTime = Schema.Int.pipe(Schema.brand("MiraTime"));
+export type MiraTime = typeof MiraTime.Type;
+
+export const Hello = Schema.Struct({
+  api: Schema.Finite,
+  instance: Instance,
+  streamId: StreamId,
+  time: MiraTime,
+});
 export type Hello = typeof Hello.Type;
 
 const Level = Schema.Literals(["debug", "info", "warn", "error"]);
@@ -404,6 +412,7 @@ export const Answered = Schema.Struct({ status: Schema.Int, body: Schema.Unknown
 
 export const decodeFleet = Schema.decodeUnknownExit(Schema.fromJsonString(Fleet));
 export const decodeHello = Schema.decodeUnknownExit(Schema.fromJsonString(Hello));
+export const decodeBeat = Schema.decodeUnknownExit(Schema.fromJsonString(MiraTime));
 export const decodeLog = Schema.decodeUnknownExit(Schema.fromJsonString(LogEvent));
 const decodeLibrary = Schema.decodeUnknownExit(Library);
 const decodeInputs = Schema.decodeUnknownExit(ScriptInputs);
@@ -472,7 +481,13 @@ const REFUSED = "Mira refused the request. Reload the page and try again.";
 
 type Refusal = { error: string; names: readonly string[]; confirm: string | null };
 
-const bodyOf = (response: Response): Promise<unknown> => response.json().catch(() => null);
+async function bodyOf(response: Response): Promise<{ body: unknown } | null> {
+  try {
+    return { body: await response.json() };
+  } catch (error) {
+    return error instanceof SyntaxError ? { body: null } : null;
+  }
+}
 
 function refusal(body: unknown): Refusal {
   const decoded = decodeProblem(body);
@@ -494,14 +509,10 @@ async function read<T>(
   }).catch(() => null);
   if (response === null) return { kind: "unreachable" };
   if (response.status === 401) return { kind: "signedOut" };
-  if (!response.ok) return { kind: "refused", error: refusal(await bodyOf(response)).error };
-  let body: unknown = null;
-  try {
-    body = await response.json();
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) return { kind: "unreachable" };
-  }
-  const decoded = decode(body);
+  const answer = await bodyOf(response);
+  if (answer === null) return { kind: "unreachable" };
+  if (!response.ok) return { kind: "refused", error: refusal(answer.body).error };
+  const decoded = decode(answer.body);
   return decoded._tag === "Success"
     ? { kind: "ok", value: decoded.value }
     : { kind: "refused", error: UNREADABLE };
@@ -524,13 +535,21 @@ type Requests = {
   "/api/v1/events/follow": Wire.Follow;
 };
 
-const request = (token: Token, path: string, body: unknown, signal?: AbortSignal) =>
-  fetch(path, {
+async function request(
+  token: Token,
+  path: string,
+  sending: unknown,
+  signal?: AbortSignal,
+): Promise<{ status: number; body: unknown } | null> {
+  const response = await fetch(path, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(sending),
     signal: signal ?? null,
   }).catch(() => null);
+  const answer = response === null ? null : await bodyOf(response);
+  return response === null || answer === null ? null : { status: response.status, ...answer };
+}
 
 function posted(status: number, body: unknown): Posted {
   if (status === 401) return { kind: "signedOut" };
@@ -548,23 +567,16 @@ export async function post<Path extends keyof Requests>(
   body: Requests[Path],
   signal?: AbortSignal,
 ): Promise<Posted> {
-  const response = await request(token, path, body, signal);
-  return response === null
-    ? { kind: "unreachable" }
-    : posted(response.status, await bodyOf(response));
+  const answer = await request(token, path, body, signal);
+  return answer === null ? { kind: "unreachable" } : posted(answer.status, answer.body);
 }
 
-export async function postBulk(
-  token: Token,
-  bulk: Wire.Bulk,
-  signal?: AbortSignal,
-): Promise<readonly Posted[]> {
+export async function postBulk(token: Token, bulk: Wire.Bulk): Promise<readonly Posted[]> {
   const all = (each: Posted) => bulk.commands.map(() => each);
-  const response = await request(token, "/api/v1/commands/bulk", bulk, signal);
-  if (response === null) return all({ kind: "unreachable" });
-  const body = await bodyOf(response);
-  if (!response.ok) return all(posted(response.status, body));
-  const answers = decodeAnswers(body);
+  const answer = await request(token, "/api/v1/commands/bulk", bulk);
+  if (answer === null) return all({ kind: "unreachable" });
+  if (answer.status !== 200) return all(posted(answer.status, answer.body));
+  const answers = decodeAnswers(answer.body);
   return answers._tag === "Success"
     ? answers.value.map((answer) => posted(answer.status, answer.body))
     : all({ kind: "unreachable" });

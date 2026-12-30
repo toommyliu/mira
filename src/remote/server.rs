@@ -5,7 +5,7 @@ use std::{
     io::{self, Write as _},
     mem,
     net::TcpListener as StdListener,
-    pin::Pin,
+    pin::{Pin, pin},
     sync::{Arc, Mutex},
     task::{Context, Poll},
     thread,
@@ -18,7 +18,7 @@ use http_body_util::{BodyExt as _, Either, Full, Limited, channel::Channel};
 use hyper::{
     HeaderMap, Method, Request as HttpRequest, Response, StatusCode,
     body::{Bytes, Frame, Incoming},
-    header::{self, HeaderValue},
+    header::{self, HeaderName, HeaderValue},
     server::conn::http1,
     service::service_fn,
 };
@@ -30,7 +30,7 @@ use tokio::{
     net::TcpListener,
     sync::{Semaphore, SemaphorePermit, oneshot, watch},
     task::AbortHandle,
-    time::{self, Instant, Sleep},
+    time::{self, Instant, Interval, Sleep},
 };
 
 use super::{
@@ -58,8 +58,10 @@ const BODY_DEADLINE: Duration = Duration::from_secs(10);
 const BODY_DEADLINE: Duration = Duration::from_millis(300);
 const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 const ASK_DEADLINE: Duration = Duration::from_secs(5);
-const KEEPALIVE: Duration = Duration::from_secs(20);
+const BEAT: Duration = Duration::from_secs(5);
+const MAX_COMMAND_AGE: u64 = 30;
 const GZIP_AT: usize = 512;
+const PAGE: HeaderName = HeaderName::from_static("mira-page");
 const SHELL_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 type Body = Either<Full<Bytes>, Events>;
@@ -81,6 +83,7 @@ pub(super) struct Serve {
 
 struct StreamControl {
     device: DeviceId,
+    page: uuid::Uuid,
     target: watch::Sender<Option<u64>>,
 }
 
@@ -210,7 +213,12 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                 Err(code) => return status(code),
             };
             match path.as_str() {
-                "/api/v1/events" => events(state, signed, accepted).await,
+                "/api/v1/events" => {
+                    let page = text(request.headers(), PAGE)
+                        .and_then(|id| id.parse().ok())
+                        .unwrap_or_else(uuid::Uuid::new_v4);
+                    events(state, signed, page, accepted).await
+                }
                 "/api/v1/fleet" => fleet(&state, accepted).await,
                 _ => {
                     let query = if path == "/api/v1/scripts" {
@@ -267,6 +275,7 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
             }
             if path.ends_with("/bulk") {
                 return match read_json::<Bulk>(request, MAX_BULK_BODY).await {
+                    Ok(bulk) if late(bulk.sent_at) => refused(Refusal::Late, accepted),
                     Ok(bulk) => json(
                         StatusCode::OK,
                         &send_bulk(&state, &signed.device, bulk).await,
@@ -276,6 +285,9 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                 };
             }
             let command = match read_json::<Command>(request, MAX_BODY).await {
+                Ok(command) if late(command.sent_at) => {
+                    return refused(Refusal::Late, accepted);
+                }
                 Ok(command) => Box::new(command),
                 Err(code) => return invalid(code, accepted),
             };
@@ -290,7 +302,11 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
     }
 }
 
-fn text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+fn late(sent_at: u64) -> bool {
+    sent_at.abs_diff(now()) > MAX_COMMAND_AGE
+}
+
+fn text(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
@@ -718,11 +734,17 @@ impl Drop for Slot {
     }
 }
 
-async fn events(state: Arc<State>, signed: Signed, accepted: Accepted) -> Response<Body> {
+async fn events(
+    state: Arc<State>,
+    signed: Signed,
+    page: uuid::Uuid,
+    accepted: Accepted,
+) -> Response<Body> {
     let id = uuid::Uuid::new_v4();
     let (target, log) = watch::channel(None);
     {
         let mut streams = state.streams.lock().unwrap();
+        streams.retain(|_, stream| stream.device != signed.device || stream.page != page);
         if streams.len() >= MAX_STREAMS {
             return refused(Refusal::Busy, accepted);
         }
@@ -730,6 +752,7 @@ async fn events(state: Arc<State>, signed: Signed, accepted: Accepted) -> Respon
             id,
             StreamControl {
                 device: signed.device.clone(),
+                page,
                 target,
             },
         );
@@ -746,6 +769,7 @@ async fn events(state: Arc<State>, signed: Signed, accepted: Accepted) -> Respon
         gzip: accepted
             .gzip
             .then(|| GzEncoder::new(Vec::new(), Compression::default())),
+        beats: time::interval_at(Instant::now() + BEAT, BEAT),
     };
     let gzipped = writer.gzip.is_some();
     let producer = tokio::spawn(async move {
@@ -805,6 +829,7 @@ async fn feed(
         api: super::API,
         instance: &state.shared.instance,
         stream_id: id,
+        time: now(),
     };
     writer
         .event(
@@ -815,7 +840,6 @@ async fn feed(
     let mut snapshots = state.shared.snapshots.clone();
     let first = snapshots.borrow_and_update().clone();
     writer.event("fleet", &first).await?;
-    let mut keepalive = time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
     let mut following: Option<Following> = None;
     loop {
         tokio::select! {
@@ -825,7 +849,7 @@ async fn feed(
                 following = None;
                 let selected = *target.borrow_and_update();
                 if let Some(tab) = selected {
-                    following = follow(state, tab).await?;
+                    following = writer.meanwhile(follow(state, tab)).await??;
                     if following.is_none() {writer.closed(tab).await?;}
                 }
             }
@@ -834,7 +858,7 @@ async fn feed(
                 let json = snapshots.borrow_and_update().clone();
                 writer.event("fleet", &json).await?;
             }
-            _ = keepalive.tick() => writer.comment().await?,
+            _ = writer.beats.tick() => writer.beat().await?,
             ticked = async { following.as_mut()?.tick.changed().await.ok() }, if following.as_ref().is_some_and(|follow| !follow.pending) => {
                 if ticked.is_none() {
                     if let Some(follow) = following.take() {writer.closed(follow.tab).await?;}
@@ -845,7 +869,8 @@ async fn feed(
             () = std::future::ready(()), if following.as_ref().is_some_and(|follow| follow.pending) => {
                 let Some(follow) = following.as_mut() else {continue};
                 let (tab, after) = (follow.tab, follow.after);
-                let page = ask(state, |reply| Request::Read { tab, after, reply }).await?;
+                let read = ask(state, |reply| Request::Read { tab, after, reply });
+                let page = writer.meanwhile(read).await??;
                 if target.has_changed().ok()? {continue;}
                 let Some(follow) = following.as_mut() else {continue};
                 if let Some(page) = page {
@@ -868,9 +893,25 @@ struct Writer {
     device: DeviceId,
     sender: http_body_util::channel::Sender<Bytes>,
     gzip: Option<GzEncoder<Vec<u8>>>,
+    beats: Interval,
 }
 
 impl Writer {
+    async fn meanwhile<T>(&mut self, work: impl Future<Output = T>) -> Option<T> {
+        let mut work = pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                done = &mut work => return Some(done),
+                _ = self.beats.tick() => self.beat().await?,
+            }
+        }
+    }
+
+    async fn beat(&mut self) -> Option<()> {
+        self.event("beat", now().to_string().as_bytes()).await
+    }
+
     async fn closed(&mut self, tab: u64) -> Option<()> {
         let closed = Closed {
             tab_id: tab,
@@ -891,10 +932,6 @@ impl Writer {
         frame.extend_from_slice(data);
         frame.extend_from_slice(b"\n\n");
         self.send(frame).await
-    }
-
-    async fn comment(&mut self) -> Option<()> {
-        self.send(b":\n\n".to_vec()).await
     }
 
     async fn send(&mut self, frame: Vec<u8>) -> Option<()> {
@@ -1015,6 +1052,7 @@ struct Hello<'a> {
     api: u32,
     instance: &'a str,
     stream_id: uuid::Uuid,
+    time: u64,
 }
 
 #[derive(Serialize)]

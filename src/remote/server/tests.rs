@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const SNAPSHOT: &str = r#"{"api":6,"revision":1,"tabs":[]}"#;
+const SNAPSHOT: &str = r#"{"api":7,"revision":1,"tabs":[]}"#;
 
 struct Harness {
     port: u16,
@@ -386,7 +386,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     assert_eq!(tabs.body, SNAPSHOT.as_bytes());
 
     let large = format!(
-        r#"{{"api":6,"revision":2,"tabs":[{}]}}"#,
+        r#"{{"api":7,"revision":2,"tabs":[{}]}}"#,
         vec![r#"{"id":"abc-1","title":"Artix","login":"online"}"#; 40].join(",")
     );
     harness
@@ -457,18 +457,23 @@ struct Stream {
     reader: BufReader<TcpStream>,
     decoder: GzDecoder<Vec<u8>>,
     chunks: Vec<usize>,
+    time: u64,
 }
 
 impl Stream {
     fn open(port: u16, bearer: &str) -> (u16, Self) {
-        Self::open_path(port, "/api/v1/events", bearer)
+        Self::open_with(port, bearer, "")
     }
 
-    fn open_path(port: u16, path: &str, bearer: &str) -> (u16, Self) {
+    fn open_page(port: u16, bearer: &str, page: uuid::Uuid) -> (u16, Self) {
+        Self::open_with(port, bearer, &format!("Mira-Page: {page}\r\n"))
+    }
+
+    fn open_with(port: u16, bearer: &str, headers: &str) -> (u16, Self) {
         let mut stream = connect(port);
         write!(
             stream,
-            "GET {path} HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: {bearer}\r\nAccept-Encoding: gzip\r\n\r\n"
+            "GET /api/v1/events HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: {bearer}\r\n{headers}Accept-Encoding: gzip\r\n\r\n"
         )
         .unwrap();
         let mut reader = BufReader::new(stream);
@@ -488,6 +493,7 @@ impl Stream {
                 reader,
                 decoder: GzDecoder::new(Vec::new()),
                 chunks: Vec::new(),
+                time: 0,
             },
         )
     }
@@ -533,8 +539,9 @@ impl Stream {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(hello["api"], 6);
+        assert_eq!(hello["api"], 7);
         assert_eq!(hello["instance"], "abc");
+        self.time = hello["time"].as_u64().unwrap();
         hello["streamId"].clone()
     }
 }
@@ -548,7 +555,7 @@ fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked
     stream.until(&format!("event: fleet\ndata: {SNAPSHOT}\n\n"));
 
     let rows = [r#"{"id":"abc-1","title":"Artix","login":"online","area":"battleon"}"#; 10];
-    let first = format!(r#"{{"api":6,"revision":2,"tabs":[{}]}}"#, rows.join(","));
+    let first = format!(r#"{{"api":7,"revision":2,"tabs":[{}]}}"#, rows.join(","));
     harness
         .snapshots
         .send_replace(Bytes::from(first.clone().into_bytes()));
@@ -568,6 +575,43 @@ fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked
     let device = harness.devices.list(now()).remove(0).id;
     harness.devices.revoke(&device);
     assert!(stream.next_chunk().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quiet_stream_beats_every_five_seconds() {
+    let (state, device, requests, _snapshots) = paired_app();
+    let state = Arc::new(state);
+    let app = async {
+        while let Ok(request) = requests.recv().await {
+            answer(request);
+        }
+    };
+    let watch = async {
+        let signed = Signed {
+            device,
+            expires: u64::MAX,
+        };
+        let response = events(
+            state.clone(),
+            signed,
+            uuid::Uuid::nil(),
+            Accepted::parse(None),
+        )
+        .await;
+        let mut body = response.into_body();
+        let mut text = String::new();
+        let opened = Instant::now();
+        while opened.elapsed() < Duration::from_secs(15) {
+            let frame = body.frame().await.unwrap().unwrap();
+            text.push_str(std::str::from_utf8(&frame.into_data().unwrap()).unwrap());
+        }
+        text
+    };
+    let text = tokio::select! {
+        text = watch => text,
+        () = app => panic!(),
+    };
+    assert_eq!(text.matches("event: beat\ndata: ").count(), 3, "{text}");
 }
 
 #[test]
@@ -743,6 +787,22 @@ fn only_so_many_event_streams_stay_open_and_a_closed_one_frees_its_place() {
 }
 
 #[test]
+fn a_page_that_reconnects_replaces_the_stream_it_lost() {
+    let harness = harness();
+    let bearer = pair(&harness);
+    let page = uuid::Uuid::new_v4();
+    let mut held: Vec<_> = (0..=MAX_STREAMS)
+        .map(|_| {
+            let (status, stream) = Stream::open_page(harness.port, &bearer, page);
+            assert_eq!(status, 200);
+            stream
+        })
+        .collect();
+    while held[0].next_chunk().is_some() {}
+    held.last_mut().unwrap().hello();
+}
+
+#[test]
 fn one_stream_switches_logs_only_for_its_owner_and_releases_its_viewer() {
     let (events, received) = std::sync::mpsc::channel();
     let mut ticks = HashMap::new();
@@ -887,7 +947,7 @@ fn a_fleet_update_during_a_log_read_does_not_read_the_page_again() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_log_timeout_ends_the_stream_without_claiming_the_tab_closed() {
+async fn a_log_timeout_ends_a_beating_stream_without_claiming_the_tab_closed() {
     let (state, device, requests, _snapshots) = paired_app();
     for read in [false, true] {
         let (sender, body) = Channel::new(4);
@@ -896,6 +956,7 @@ async fn a_log_timeout_ends_the_stream_without_claiming_the_tab_closed() {
             device: device.clone(),
             sender,
             gzip: None,
+            beats: time::interval_at(Instant::now() + BEAT, BEAT),
         };
         let (target, log) = watch::channel(None);
         target.send_replace(Some(7));
@@ -905,6 +966,7 @@ async fn a_log_timeout_ends_the_stream_without_claiming_the_tab_closed() {
                 panic!()
             };
             if read {
+                time::sleep(BEAT / 2).await;
                 let (_tick, changes) = watch::channel(());
                 reply.send(Some(changes)).unwrap();
                 let Request::Read { mut reply, .. } = requests.recv().await.unwrap() else {
@@ -924,6 +986,7 @@ async fn a_log_timeout_ends_the_stream_without_claiming_the_tab_closed() {
         let text = std::str::from_utf8(&frames).unwrap();
         assert!(text.contains("event: fleet"));
         assert!(!text.contains("event: log"), "{text}");
+        assert_eq!(text.contains("event: beat"), read, "{text}");
         assert!(matches!(
             requests.try_recv(),
             Ok(Request::Unfollow { tab: 7 })
@@ -986,6 +1049,7 @@ async fn only_accepted_script_starts_can_wait_for_queued_compiles() {
             _ => json!({"target": target, "scriptId": "hunt"}),
         };
         order["instance"] = json!("abc");
+        order["sentAt"] = json!(now());
         order["type"] = json!(action);
         let command = serde_json::from_value(order).unwrap();
         let send = send_command(&state, device.clone(), command, None);
@@ -1006,7 +1070,7 @@ async fn only_accepted_script_starts_can_wait_for_queued_compiles() {
         assert_eq!(response.is_some(), action != "stop", "{action}");
     }
     let unclaimed = serde_json::from_value(json!({
-        "type": "run", "instance": "abc", "scriptId": "hunt",
+        "type": "run", "instance": "abc", "sentAt": now(), "scriptId": "hunt",
         "target": {"tabId": 7, "revision": 1}
     }))
     .unwrap();
@@ -1035,7 +1099,8 @@ fn bulk_of(kind: &str, accounts: usize) -> Bulk {
             command
         })
         .collect();
-    serde_json::from_value(json!({"instance": "abc", "commands": commands})).unwrap()
+    serde_json::from_value(json!({"instance": "abc", "sentAt": now(), "commands": commands}))
+        .unwrap()
 }
 
 #[tokio::test(start_paused = true)]
@@ -1105,6 +1170,38 @@ async fn a_bulk_run_reaches_every_account_before_the_first_one_finishes() {
 }
 
 #[test]
+fn a_command_that_arrives_long_after_it_was_sent_never_runs() {
+    let (ran, commands) = std::sync::mpsc::channel();
+    let harness = harness_with(move |request, _| match request {
+        Request::Command { reply, .. } => {
+            let _ = reply.send(Ok(Value::Null));
+            ran.send(()).unwrap();
+        }
+        request => answer(request),
+    });
+    let bearer = pair(&harness);
+    let (_, mut stream) = Stream::open(harness.port, &bearer);
+    stream.hello();
+    let stop = json!({"type": "stop", "target": {"tabId": 1, "revision": 1}});
+    let at = |sent_at: u64| {
+        let mut single = stop.clone();
+        single["instance"] = json!("abc");
+        single["sentAt"] = json!(sent_at);
+        let bulk = json!({"instance": "abc", "sentAt": sent_at, "commands": [stop]});
+        [
+            ("/api/v1/commands", single),
+            ("/api/v1/commands/bulk", bulk),
+        ]
+        .map(|(path, body)| post(harness.port, path, &bearer, body).status)
+    };
+    let heard = stream.time;
+    assert_eq!(at(heard), [200, 200]);
+    assert_eq!(at(heard - 2 * MAX_COMMAND_AGE), [410, 410]);
+    assert_eq!(at(heard + 2 * MAX_COMMAND_AGE), [410, 410]);
+    assert_eq!(commands.try_iter().count(), 2);
+}
+
+#[test]
 fn operational_routes_require_a_device_and_edits_require_its_origin() {
     let harness = harness_with(|request, _| match request {
         Request::Scripts(reply) => reply
@@ -1164,6 +1261,7 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
     }
     let single = json!({
         "instance": "abc",
+        "sentAt": now(),
         "type": "start_setup",
         "setupId": "00000000-0000-4000-8000-000000000001",
         "name": "Daily",
@@ -1191,7 +1289,7 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
             harness.port,
             "/api/v1/commands/bulk",
             &bearer,
-            json!({"instance": "abc", "commands": vec![run; 100]})
+            json!({"instance": "abc", "sentAt": now(), "commands": vec![run; 100]})
         )
         .contract(),
         json!({"status": 200, "body": vec![conflict; 100]})
