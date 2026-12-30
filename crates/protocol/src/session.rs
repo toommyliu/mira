@@ -1078,7 +1078,8 @@ impl Driver {
                     let filename = room.filename.clone();
                     let maps = self.maps.clone();
                     self.loading.spawn(async move {
-                        let result = maps.get(&filename).await;
+                        let path = filename.strip_prefix('/').unwrap_or(&filename);
+                        let result = maps.get(path).await;
                         (room_id, filename, result)
                     });
                 }
