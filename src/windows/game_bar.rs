@@ -39,7 +39,7 @@ use crate::{
         world::{Arrival, Location, PADS},
     },
     session::Command,
-    tabs::{script::ScriptHost, script_catalog},
+    tabs::{presence::PresenceChanged, script::ScriptHost, script_catalog},
 };
 
 actions!(
@@ -515,7 +515,7 @@ pub(super) fn on_actions<E: gpui::InteractiveElement>(
 }
 
 impl PlayerView {
-    fn in_game(&self) -> bool {
+    pub(super) fn in_game(&self) -> bool {
         self.bar.location.is_some() && self.player_running()
     }
 
@@ -1098,6 +1098,9 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
                     let Some(view) = this.upgrade() else {
                         return div().into_any_element();
                     };
+                    window.use_keyed_state("jump-watch", cx, |_, cx| {
+                        cx.subscribe(&view, |_, _, _: &PresenceChanged, cx| cx.notify())
+                    });
                     let bar = &view.read(cx).bar;
                     let Some(here) = bar.location.clone() else {
                         return note("Log in to travel", cx);
@@ -1380,10 +1383,14 @@ fn options_panel(
         redacted: redact,
     } = options;
     window.use_keyed_state("options-watch", cx, |_, cx| {
-        [
+        let presence = this
+            .upgrade()
+            .map(|view| cx.subscribe(&view, |_, _, _: &PresenceChanged, cx| cx.notify()));
+        (
             watch_changes(automation.watch_game_settings(), cx),
             watch_changes(automation.watch_frame_rate(), cx),
-        ]
+            presence,
+        )
     });
     let mut settings = automation.game_settings();
     let mode = settings.rendering.mode();
