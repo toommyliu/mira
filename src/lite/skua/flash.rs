@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use mira_protocol::{ItemId, QuestId, ShopItemId, World, encode};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::Value as Json;
 
 use super::super::{Login, combat, field, inventory::bag, items::house, object, quests::held};
@@ -125,7 +125,11 @@ fn array<'a, T, U: Serialize>(
     mut parts: impl Iterator<Item = &'a str>,
 ) -> serde_json::Result<String> {
     match parts.next() {
-        None => serde_json::to_string(&items.map(row).collect::<Vec<_>>()),
+        None => {
+            let mut json = serde_json::Serializer::new(Vec::with_capacity(128));
+            json.collect_seq(items.map(row))?;
+            String::from_utf8(json.into_inner()).map_err(serde::ser::Error::custom)
+        }
         Some("length") => leaf(items.count(), parts),
         Some(index) => leaf(
             index.parse().ok().and_then(|i| items.nth(i)).map(row),
