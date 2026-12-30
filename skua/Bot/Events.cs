@@ -54,7 +54,8 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
     {
         try
         {
-            switch (packet.SelectToken("params.type")?.ToString(), packet.SelectToken("params.dataObj"))
+            var parameters = packet["params"] as JObject;
+            switch (parameters?["type"]?.ToString(), parameters?["dataObj"])
             {
                 case ("json", JObject data):
                     Json(data);
