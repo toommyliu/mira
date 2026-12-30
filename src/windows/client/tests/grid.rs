@@ -1578,3 +1578,117 @@ fn location_updates_redraw_only_for_live_transitions_or_open_popovers(
     cx.run_until_parked();
     assert!(client.read_with(cx, |client, _| client.renders) > before_leave);
 }
+
+#[gpui::test]
+fn auto_relogin_reports_and_grid_popover_redraw_only_when_needed(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        automation::auto_relogin::Report, ruffle::Surface, session::Output,
+        windows::game_bar::ToggleOptionsMenu,
+    };
+
+    let (client, cx) = client_window(cx);
+    cx.simulate_accessibility_activation();
+    let [(first, first_messages), (second, second_messages)] =
+        players(&client, Layout::Single, 0, cx);
+    let (_exit_first, first_out, _stats_first) = shutdown::player_channels(&first, cx);
+    let (_exit_second, second_out, _stats_second) = shutdown::player_channels(&second, cx);
+    let (slot, reply) = next_frame_request(&first_messages);
+    assert!(reply.try_send(Surface::new(slot)).is_ok());
+    cx.run_until_parked();
+
+    let before_bg = client.read_with(cx, |client, _| client.renders);
+    second_out
+        .try_send(Output::AutoRelogin(Report::LoginCaptured).into())
+        .unwrap();
+    second_out
+        .try_send(Output::AutoRelogin(Report::Servers(vec!["Artix".into()])).into())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(client.read_with(cx, |client, _| client.renders), before_bg);
+    assert!(second.read_with(cx, |view, _| view.login_captured
+        && view.servers == ["Artix"]));
+
+    let before_capture = client.read_with(cx, |client, _| client.renders);
+    first_out
+        .try_send(Output::AutoRelogin(Report::LoginCaptured).into())
+        .unwrap();
+    cx.run_until_parked();
+    let after_capture = client.read_with(cx, |client, _| client.renders);
+    assert!(after_capture > before_capture);
+
+    first_out
+        .try_send(Output::AutoRelogin(Report::LoginCaptured).into())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        after_capture
+    );
+
+    let before_servers = client.read_with(cx, |client, _| client.renders);
+    first_out
+        .try_send(Output::AutoRelogin(Report::Servers(vec!["Artix".into()])).into())
+        .unwrap();
+    cx.run_until_parked();
+    let after_servers = client.read_with(cx, |client, _| client.renders);
+    assert!(after_servers > before_servers);
+
+    first_out
+        .try_send(Output::AutoRelogin(Report::Servers(vec!["Artix".into()])).into())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        after_servers
+    );
+
+    cx.update(|window, cx| client.update(cx, |client, cx| client.select(1, window, cx)));
+    cx.run_until_parked();
+    let (second_slot, second_reply) = next_frame_request(&second_messages);
+    assert!(second_reply.try_send(Surface::new(second_slot)).is_ok());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.focus(&second.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    let second_relogin = crate::test_support::screen(cx);
+    assert!(
+        second_relogin.contains("Last server"),
+        "selecting the background tab should enable Auto relogin: {second_relogin}"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    cx.update(|window, cx| client.update(cx, |client, cx| client.toggle_grid(window, cx)));
+    cx.run_until_parked();
+    let (a_slot, a_reply) = next_frame_request(&first_messages);
+    let (b_slot, b_reply) = next_frame_request(&second_messages);
+    assert!(a_reply.try_send(Surface::new(a_slot)).is_ok());
+    assert!(b_reply.try_send(Surface::new(b_slot)).is_ok());
+    cx.run_until_parked();
+
+    let fg = second.read_with(cx, |view, _| view.automation.clone());
+    cx.update(|window, cx| {
+        window.focus(&second.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    let grid_open = crate::test_support::screen(cx);
+    assert!(!grid_open.contains("Gravelyn"), "{grid_open}");
+    fg.update_auto_relogin(|s| s.server = Some("Gravelyn".into()));
+    let grid_updated = crate::test_support::screen(cx);
+    assert!(grid_updated.contains("Gravelyn"), "{grid_updated}");
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let after_grid_close = client.read_with(cx, |client, _| client.renders);
+    fg.update_auto_relogin(|s| s.server = Some("Yorumi".into()));
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        after_grid_close
+    );
+}
