@@ -376,6 +376,7 @@ pub(super) struct BarState {
     location: Option<Location>,
     map_revision: u64,
     identity: Option<Identity>,
+    pub(super) relogin_shown: bool,
     toggle_panel: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
@@ -389,6 +390,7 @@ impl BarState {
             location: None,
             map_revision: 0,
             identity: None,
+            relogin_shown: false,
             toggle_panel: None,
             _subscriptions: subscriptions,
         }
@@ -517,6 +519,10 @@ pub(super) fn on_actions<E: gpui::InteractiveElement>(
 impl PlayerView {
     pub(super) fn in_game(&self) -> bool {
         self.bar.location.is_some() && self.player_running()
+    }
+
+    pub(super) fn relogin_enabled(&self) -> bool {
+        self.player_running() && self.automation.auto_relogin().enabled
     }
 
     pub(super) fn toggle_script(&mut self, cx: &mut Context<Self>) {
@@ -818,8 +824,8 @@ enum Detail {
     Counting(SharedString, Countdown),
 }
 
-fn relogin_value(view: &PlayerView) -> Option<Detail> {
-    if !view.automation.auto_relogin().enabled {
+fn relogin_value(view: &PlayerView, enabled: bool) -> Option<Detail> {
+    if !enabled {
         return None;
     }
     match view.login_status().ok()?? {
@@ -981,6 +987,8 @@ pub(super) fn min_width(window: &Window, theme: &Theme) -> Pixels {
 pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl IntoElement {
     let script = script_control(view, cx);
     let available = view.player_running();
+    let relogin = view.relogin_enabled();
+    view.bar.relogin_shown = relogin;
     let bar = Bar {
         mode: view.session.mode(),
         inset: view.bar_layout.inset,
@@ -991,9 +999,9 @@ pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl I
         },
         available,
         live: view.in_game(),
-        relogin: available && view.automation.auto_relogin().enabled,
+        relogin,
         login_captured: view.login_captured,
-        relogin_detail: relogin_value(view),
+        relogin_detail: relogin_value(view, relogin),
         attack: available && view.automation.auto_attack().enabled,
         script,
         asking_inputs: view.asking_inputs(cx),
@@ -1583,6 +1591,9 @@ fn relogin_panel(
     cx: &mut App,
 ) -> AnyElement {
     let layout = cx.theme().layout;
+    window.use_keyed_state("relogin-watch", cx, |_, cx| {
+        watch_changes(relogin.automation.watch_auto_relogin(), cx)
+    });
     let settings = relogin.automation.auto_relogin();
     let mut servers = relogin.servers.clone();
     if let Some(saved) = &settings.server

@@ -1513,3 +1513,137 @@ fn game_settings_redraw_lite_tab_only_while_options_open(cx: &mut TestAppContext
         after_close
     );
 }
+
+#[gpui::test]
+fn auto_relogin_redraws_only_for_selected_toggle_or_open_popover(cx: &mut TestAppContext) {
+    use crate::windows::game_bar::ToggleOptionsMenu;
+
+    let (_dir, game) = setup(cx);
+    let background = open(game, "alt", ClientMode::Lite, cx);
+    let selected = open(game, "main", ClientMode::Lite, cx);
+    let mut window = VisualTestContext::from_window(game.into(), cx);
+    window.simulate_accessibility_activation();
+    window.run_until_parked();
+
+    let bg_automation = background.read_with(&window, |view, _| view.automation.clone());
+    let fg_automation = selected.read_with(&window, |view, _| view.automation.clone());
+
+    let before_bg = game
+        .update(&mut window, |client, _, _| client.renders)
+        .unwrap();
+    bg_automation.update_auto_relogin(|s| {
+        s.enabled = true;
+        s.server = Some("Twilly".into());
+    });
+    window.run_until_parked();
+    assert_eq!(
+        game.update(&mut window, |client, _, _| client.renders)
+            .unwrap(),
+        before_bg
+    );
+
+    let before_enable = game
+        .update(&mut window, |client, _, _| client.renders)
+        .unwrap();
+    fg_automation.update_auto_relogin(|s| s.enabled = true);
+    let enabled = crate::test_support::screen(&mut window);
+    assert!(
+        game.update(&mut window, |client, _, _| client.renders)
+            .unwrap()
+            > before_enable
+    );
+    assert!(enabled.contains("Auto relogin, on"), "{enabled}");
+
+    let before_fields = game
+        .update(&mut window, |client, _, _| client.renders)
+        .unwrap();
+    fg_automation.update_auto_relogin(|s| {
+        s.server = Some("Gravelyn".into());
+        s.delay_seconds = 17;
+        s.retries = 9;
+    });
+    window.run_until_parked();
+    assert_eq!(
+        game.update(&mut window, |client, _, _| client.renders)
+            .unwrap(),
+        before_fields
+    );
+
+    fg_automation.update_auto_relogin(|s| s.enabled = false);
+    window.update(|window, _| window.refresh());
+    let briefly_off = window
+        .update(|window, _| window.debug_a11y_tree_json())
+        .unwrap();
+    assert!(briefly_off.contains("Auto relogin, off"), "{briefly_off}");
+    fg_automation.update_auto_relogin(|s| s.enabled = true);
+    let recovered = crate::test_support::screen(&mut window);
+    assert!(recovered.contains("Auto relogin, on"), "{recovered}");
+
+    window.update(|window, cx| {
+        window.focus(&selected.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    window.run_until_parked();
+    window.simulate_keystrokes("right");
+    let opened = crate::test_support::screen(&mut window);
+    assert!(opened.contains("Gravelyn"), "{opened}");
+    assert!(!opened.contains("Yorumi"), "{opened}");
+
+    fg_automation.update_auto_relogin(|s| s.server = Some("Yorumi".into()));
+    let updated = crate::test_support::screen(&mut window);
+    assert!(updated.contains("Yorumi"), "{updated}");
+
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    let after_close = game
+        .update(&mut window, |client, _, _| client.renders)
+        .unwrap();
+    fg_automation.update_auto_relogin(|s| s.server = Some("Artix".into()));
+    window.run_until_parked();
+    assert_eq!(
+        game.update(&mut window, |client, _, _| client.renders)
+            .unwrap(),
+        after_close
+    );
+
+    let bg_id = background.entity_id();
+    game.update(&mut window, |client, window, cx| {
+        let index = client
+            .sessions
+            .iter()
+            .position(|tab| tab.view.entity_id() == bg_id)
+            .unwrap();
+        client.select(index, window, cx);
+    })
+    .unwrap();
+    let switched = crate::test_support::screen(&mut window);
+    assert!(switched.contains("Auto relogin, on"), "{switched}");
+
+    game.update(&mut window, |client, window, cx| {
+        client.toggle_grid(window, cx);
+    })
+    .unwrap();
+    window.run_until_parked();
+    let before_grid_unselected = game
+        .update(&mut window, |client, _, _| client.renders)
+        .unwrap();
+    fg_automation.update_auto_relogin(|s| s.enabled = false);
+    window.run_until_parked();
+    assert_eq!(
+        game.update(&mut window, |client, _, _| client.renders)
+            .unwrap(),
+        before_grid_unselected
+    );
+
+    let before_grid_selected = game
+        .update(&mut window, |client, _, _| client.renders)
+        .unwrap();
+    bg_automation.update_auto_relogin(|s| s.enabled = false);
+    let grid_off = crate::test_support::screen(&mut window);
+    assert!(
+        game.update(&mut window, |client, _, _| client.renders)
+            .unwrap()
+            > before_grid_selected
+    );
+    assert!(grid_off.contains("Auto relogin, off"), "{grid_off}");
+}

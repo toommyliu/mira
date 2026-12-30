@@ -127,7 +127,7 @@ pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
 use scripts::LoadScript;
-use shown_tab::{ToolTarget, on_change, watch_changes};
+use shown_tab::{ToolTarget, on_change};
 pub(crate) use tools::init as init_tools;
 use tools::{OpenTool, Tool};
 
@@ -347,7 +347,16 @@ impl PlayerView {
             outputs,
         } = Self::mount(mode, account, resources, &automation, &seat, window, cx)?;
         Ok(cx.new(|cx| {
-            watch_changes(automation.watch_auto_relogin(), cx).detach();
+            on_change(
+                automation.watch_auto_relogin(),
+                cx,
+                |this: &mut Self, cx| {
+                    if this.selected && this.bar.relogin_shown != this.relogin_enabled() {
+                        cx.notify();
+                    }
+                },
+            )
+            .detach();
             Self::watch_script_options(&automation, cx);
             let packets =
                 cx.new(|cx| packet_log::PacketLog::new(captured, session.exit().clone(), cx));
@@ -644,11 +653,19 @@ impl PlayerView {
                 Ok(())
             }
             session::Output::AutoRelogin(report) => this.update(cx, |this: &mut Self, cx| {
-                match report {
-                    auto_relogin::Report::Servers(servers) => this.servers = servers,
-                    auto_relogin::Report::LoginCaptured => this.login_captured = true,
+                let notify = match report {
+                    auto_relogin::Report::Servers(servers) => {
+                        let changed = this.servers != servers;
+                        this.servers = servers;
+                        changed && (this.selected || this.tiled)
+                    }
+                    auto_relogin::Report::LoginCaptured => {
+                        !std::mem::replace(&mut this.login_captured, true) && this.selected
+                    }
+                };
+                if notify {
+                    cx.notify();
                 }
-                cx.notify();
             }),
             session::Output::Loading(_) | session::Output::Loaded => {
                 this.update(cx, |this: &mut Self, cx| {
