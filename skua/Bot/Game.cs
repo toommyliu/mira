@@ -141,7 +141,7 @@ public sealed class Game
         call.Token.ThrowIfCancellationRequested();
         byte[] asked = request.Encode();
         if (calls.Value.Worker is not null)
-            return Json.Parse(connection.Call(asked, call.Token));
+            return Json.ParseReply(connection.Call(asked, call.Token));
 
         var pace = Thread.CurrentThread.IsThreadPoolThread ? pooled : threads.Value!;
         var delay = pace.Delay();
@@ -155,7 +155,7 @@ public sealed class Game
         byte[]? reply = null;
         try
         {
-            return Json.Parse(reply = connection.Call(asked, call.Token));
+            return Json.ParseReply(reply = connection.Call(asked, call.Token));
         }
         finally
         {
@@ -185,6 +185,11 @@ public static class Json
     internal static byte[] Bytes(JsonNode node) => JsonSerializer.SerializeToUtf8Bytes(node, Options);
 
     internal static JsonNode? Parse(byte[]? json) => json is null ? null : JsonNode.Parse(json);
+
+    // JsonNode.Parse would copy the entire UTF-8 string before we read its text.
+    internal static JsonNode? ParseReply(byte[]? json) => json is [(byte)'"', ..]
+        ? JsonValue.Create(JsonSerializer.Deserialize<string>(json))
+        : Parse(json);
 
     public static string? Text(JsonNode? node) => node switch
     {
