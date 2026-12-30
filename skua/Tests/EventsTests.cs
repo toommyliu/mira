@@ -281,6 +281,21 @@ public class EventsTests
     }
 
     [Fact]
+    public void Extension_packets_reach_scripts_with_or_without_a_raw_listener()
+    {
+        var bot = Offline.Bot();
+        var received = new List<string>();
+        bot.Events.ExtensionPacketReceived += _ => received.Add("event");
+        var item = new JsonObject { ["event"] = "extensionResponse", ["packet"] = """{ "type": "str", "dataObj": ["chatm","hi"] }""" };
+
+        Runner.Deliver(bot, (Flash)bot.Flash, item);
+        bot.Flash.FlashCall += (function, args) => received.Add($"{function} {args[0]}");
+        Runner.Deliver(bot, (Flash)bot.Flash, item);
+
+        Assert.Equal(["event", """pext {"params":{"type":"str","dataObj":["chatm","hi"]}}""", "event"], received);
+    }
+
+    [Fact]
     public void A_sent_packet_reaches_scripts_without_the_debug_length()
     {
         var bot = Offline.Bot();
