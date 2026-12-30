@@ -36,7 +36,7 @@ use super::{
     PlayerView, TabRequest, Tool, ToolTarget, clock,
     display::FrameRequest,
     file_panel::{self, Pick},
-    glance::Glance,
+    glance::{Glance, script_time},
     script::DialogArea,
     shortcuts::keys_for,
 };
@@ -154,6 +154,7 @@ pub struct Client {
     status: Option<Status>,
     closing: Option<Closing>,
     clock: Option<Task<()>>,
+    sidebar_rendered_at: Instant,
     #[cfg(test)]
     renders: usize,
     _activation: Subscription,
@@ -694,6 +695,7 @@ impl Client {
                 status: None,
                 closing: None,
                 clock: None,
+                sidebar_rendered_at: cx.background_executor().now(),
                 #[cfg(test)]
                 renders: 0,
                 _visibility: Self::watch_visibility(window, cx),
@@ -804,6 +806,7 @@ impl Client {
                 status: None,
                 closing: None,
                 clock: None,
+                sidebar_rendered_at: cx.background_executor().now(),
                 #[cfg(test)]
                 renders: 0,
                 _activation: Subscription::new(|| {}),
@@ -1688,10 +1691,30 @@ impl Client {
     }
 
     fn rows(&self, cx: &App) -> Rc<[TabRow]> {
-        let now = Instant::now();
+        self.rows_at(Instant::now(), cx)
+    }
+
+    fn rows_at(&self, now: Instant, cx: &App) -> Rc<[TabRow]> {
         (0..self.sessions.len())
             .map(|index| self.row(index, now, cx))
             .collect()
+    }
+
+    fn tick_sidebar(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let changed = self.sessions.iter().any(|session| {
+            let status = session.view.read(cx).script.status();
+            status
+                .shown
+                .as_ref()
+                .and_then(|script| script.time())
+                .is_some_and(|time| {
+                    script_time(time, self.sidebar_rendered_at) != script_time(time, now)
+                })
+        });
+        if changed {
+            cx.notify();
+        }
     }
 
     fn row(&self, index: usize, now: Instant, cx: &App) -> TabRow {
@@ -2321,12 +2344,15 @@ impl Client {
             cx.stop_active_drag(window);
             self.put_down(cx);
         }
-        let rows = shown.then(|| self.rows(cx));
+        let rows = shown.then(|| {
+            self.sidebar_rendered_at = cx.background_executor().now();
+            self.rows_at(self.sidebar_rendered_at, cx)
+        });
         let ticking = window.is_visible()
             && rows
                 .as_ref()
                 .is_some_and(|rows| rows.iter().any(|row| row.glance.time.is_some()));
-        clock::keep(&mut self.clock, ticking, cx);
+        clock::keep(&mut self.clock, ticking, Self::tick_sidebar, cx);
         let tally = if shown {
             None
         } else {

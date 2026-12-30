@@ -18,6 +18,33 @@ fn with_sidebar(cx: &mut gpui::TestAppContext) -> (Entity<Client>, &mut gpui::Vi
     (client, cx)
 }
 
+#[gpui::test]
+fn the_sidebar_clock_redraws_only_when_a_time_label_changes(cx: &mut gpui::TestAppContext) {
+    let (client, cx) = with_sidebar(cx);
+    let now = cx.executor().now();
+    for (phase, since) in [
+        (ScriptPhase::Finished, now - Duration::from_secs(3600)),
+        (ScriptPhase::Running, now),
+    ] {
+        opened_by_hand(&client, cx).update(cx, |tab, cx| {
+            tab.script
+                .jobs
+                .publish_as(ScriptStatus::showing("hunt.ts", phase, Some(since)));
+            tab.changed(cx);
+        });
+    }
+    cx.run_until_parked();
+    let renders =
+        |cx: &mut gpui::VisualTestContext| client.read_with(cx, |client, _| client.renders);
+    let initial = renders(cx);
+    cx.executor().advance_clock(clock::TICK);
+    cx.run_until_parked();
+    assert_eq!(renders(cx), initial);
+    cx.executor().advance_clock(clock::TICK);
+    cx.run_until_parked();
+    assert!(renders(cx) > initial);
+}
+
 fn shown(client: &Entity<Client>, cx: &mut gpui::VisualTestContext) -> f32 {
     let width = cx.update(|window, cx| client.read(cx).sidebar.shown_width(window, cx.theme()));
     let edge = cx.debug_bounds("sidebar-edge");
