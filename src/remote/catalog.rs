@@ -3,12 +3,10 @@ use std::sync::{Arc, Weak};
 use super::{
     RemoteService,
     commands::{Refusal, Reply},
+    tabs,
 };
 use crate::{
-    fleet::{
-        commands::{self, ScriptInputsSnapshot},
-        view::FleetView,
-    },
+    fleet::commands::{self, ScriptInputsSnapshot},
     script_inputs::{self, ScriptInputStore},
     scripting::catalog::SourceKind,
     tabs::script_catalog::{LibrarySnapshot, ScriptCatalog, script_identity},
@@ -18,34 +16,44 @@ use gpui::{App, AppContext as _, Task};
 use hyper::body::Bytes;
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use tokio::sync::oneshot;
 
 pub(super) struct ScriptListingCache {
     snapshot: Weak<LibrarySnapshot>,
-    recents: Vec<String>,
     _inputs: gpui::Subscription,
-    json: Shared<Task<Bytes>>,
+    listing: Shared<Task<Listing>>,
 }
 
-pub(super) fn list(reply: oneshot::Sender<Bytes>, cx: &mut App) {
+#[derive(Clone, Debug)]
+pub(super) struct Listing {
+    pub(super) json: Bytes,
+    pub(super) etag: String,
+}
+
+impl Listing {
+    pub(super) fn new(json: Bytes) -> Self {
+        let etag = format!("\"{:x}\"", Sha256::digest(&json));
+        Self { json, etag }
+    }
+}
+
+pub(super) fn list(reply: oneshot::Sender<Listing>, cx: &mut App) {
     let scan = ScriptCatalog::ensure_fresh(cx);
     cx.spawn(async move |cx| {
         let snapshot = scan.await;
-        let json = cx.update(|cx| {
-            let recents = recent_ids(&snapshot, cx);
+        let shared = cx.update(|cx| {
             let running = cx.global::<RemoteService>().running.as_ref()?;
             let key = Arc::downgrade(&snapshot);
-            if let Some(listing) = &running.catalog
-                && listing.snapshot.ptr_eq(&key)
-                && listing.recents == recents
+            if let Some(cached) = &running.catalog
+                && cached.snapshot.ptr_eq(&key)
             {
-                return Some(listing.json.clone());
+                return Some(cached.listing.clone());
             }
             let resolve = script_inputs::preset_lookup(cx);
             let snapshot = snapshot.clone();
-            let recent = recents.clone();
-            let json = cx
-                .background_spawn(async move { serialize(&snapshot, &recent, resolve) })
+            let listing = cx
+                .background_spawn(async move { Listing::new(serialize(&snapshot, resolve)) })
                 .shared();
             let inputs = cx.observe_global::<ScriptInputStore>(|cx| {
                 if let Some(running) = cx.global_mut::<RemoteService>().running.as_mut() {
@@ -54,24 +62,23 @@ pub(super) fn list(reply: oneshot::Sender<Bytes>, cx: &mut App) {
             });
             cx.global_mut::<RemoteService>().running.as_mut()?.catalog = Some(ScriptListingCache {
                 snapshot: key,
-                recents,
-                json: json.clone(),
+                listing: listing.clone(),
                 _inputs: inputs,
             });
-            Some(json)
+            Some(listing)
         });
-        if let Some(json) = json {
-            let listing = json.clone();
-            let json = json.await;
+        if let Some(shared) = shared {
+            let listing = shared.clone().await;
             cx.update(|cx| {
                 let current = cx
                     .global::<RemoteService>()
                     .running
                     .as_ref()
                     .and_then(|running| running.catalog.as_ref())
-                    .is_some_and(|cache| cache.json.ptr_eq(&listing));
+                    .is_some_and(|cache| cache.listing.ptr_eq(&shared));
                 if current && ScriptCatalog::is_current(&snapshot, cx) {
-                    let _ = reply.send(json);
+                    tabs::flush(cx);
+                    let _ = reply.send(listing);
                 } else if !reply.is_closed() {
                     list(reply, cx);
                 }
@@ -81,30 +88,10 @@ pub(super) fn list(reply: oneshot::Sender<Bytes>, cx: &mut App) {
     .detach();
 }
 
-fn recent_ids(snapshot: &LibrarySnapshot, cx: &mut App) -> Vec<String> {
-    let fleet = FleetView::lease(cx);
-    let fleet = fleet.read(cx).snapshot();
-    let setup_steps = fleet.setups.iter().flat_map(|view| &view.setup.queue);
-    let setup_scripts = setup_steps.map(|step| &step.script);
-    let mut ids = vec![];
-    for path in fleet.loaded.iter().chain(setup_scripts) {
-        if let Some(id) = snapshot.id_for(path)
-            && !ids.iter().any(|seen| seen == id)
-        {
-            ids.push(id.to_owned());
-            if ids.len() == 8 {
-                break;
-            }
-        }
-    }
-    ids
-}
-
 #[derive(Serialize)]
 struct Library<'a> {
     sources: Vec<Source<'a>>,
     entries: Vec<Entry<'a>>,
-    recents: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -145,7 +132,6 @@ struct Entry<'a> {
 
 fn serialize(
     snapshot: &LibrarySnapshot,
-    recents: &[String],
     presets: impl Fn(&std::path::Path) -> (u64, Vec<(uuid::Uuid, String)>),
 ) -> Bytes {
     let sources = snapshot
@@ -191,13 +177,9 @@ fn serialize(
             })
         })
         .collect();
-    serde_json::to_vec(&Library {
-        sources,
-        entries,
-        recents,
-    })
-    .expect("library serializes")
-    .into()
+    serde_json::to_vec(&Library { sources, entries })
+        .expect("library serializes")
+        .into()
 }
 
 pub(super) fn inputs(id: String, mut reply: Reply, cx: &mut App) {
@@ -301,7 +283,7 @@ mod tests {
         scripts
     }
 
-    fn enqueue(cx: &mut App) -> oneshot::Receiver<Bytes> {
+    fn enqueue(cx: &mut App) -> oneshot::Receiver<Listing> {
         let (reply, result) = oneshot::channel();
         list(reply, cx);
         result
@@ -310,7 +292,7 @@ mod tests {
     fn request(cx: &mut gpui::TestAppContext) -> Bytes {
         let mut result = cx.update(enqueue);
         cx.run_until_parked();
-        result.try_recv().unwrap()
+        result.try_recv().unwrap().json
     }
 
     fn listed(json: &Bytes) -> Vec<Value> {
@@ -377,7 +359,7 @@ mod tests {
             &first_scan,
             &second_scan.now_or_never().unwrap()
         ));
-        let rows = listed(&remote.try_recv().unwrap());
+        let rows = listed(&remote.try_recv().unwrap().json);
         assert_eq!(rows[0]["name"], "Hunt Ultra");
         assert_ne!(rows[0]["id"], old);
         assert_eq!(changes.get(), 1);
@@ -401,7 +383,7 @@ mod tests {
             pending
         });
         let next = request(cx);
-        assert_eq!(next.as_ptr(), pending.try_recv().unwrap().as_ptr());
+        assert_eq!(next.as_ptr(), pending.try_recv().unwrap().json.as_ptr());
         assert_eq!(listed(&next).len(), 1);
         assert_ne!(listed(&next)[0]["id"], old);
         assert!(
@@ -426,8 +408,11 @@ mod tests {
         });
         cx.run_until_parked();
         let listing = before.try_recv().unwrap();
-        assert_eq!(listing.as_ptr(), after.try_recv().unwrap().as_ptr());
-        let rows = listed(&listing);
+        assert_eq!(
+            listing.json.as_ptr(),
+            after.try_recv().unwrap().json.as_ptr()
+        );
+        let rows = listed(&listing.json);
         assert_eq!(rows.len(), 2);
         cx.update(|cx| {
             let id = rows[1]["id"].as_str().unwrap();

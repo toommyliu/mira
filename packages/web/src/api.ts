@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 8;
+export const API = 9;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -256,6 +256,7 @@ const head = {
   revision: Schema.Int,
   accountsRevision: Schema.Int,
   scriptsRevision: Schema.Int,
+  recentScript: Schema.NullOr(ScriptId),
   clock: Schema.Struct({ zone: Text, refresh: Schema.String }),
 };
 
@@ -334,7 +335,6 @@ export const Library = Schema.Struct({
       presetsRevision: Schema.optionalKey(Schema.Int),
     }),
   ),
-  recents: Schema.Array(ScriptId),
 });
 export type Library = typeof Library.Type;
 export type Entry = Library["entries"][number];
@@ -509,17 +509,16 @@ function refusal(body: unknown): Refusal {
   return { error, names, confirm };
 }
 
-async function read<T>(
-  token: Token,
-  path: string,
-  decode: (input: unknown) => { _tag: "Success"; value: T } | { _tag: "Failure" },
-  signal?: AbortSignal,
-): Promise<Fetched<T>> {
-  const response = await fetch(path, {
-    headers: { Authorization: `Bearer ${token}` },
+type Decode<T> = (input: unknown) => { _tag: "Success"; value: T } | { _tag: "Failure" };
+
+const get = (token: Token, path: string, signal?: AbortSignal, etag?: string | null) =>
+  fetch(path, {
+    headers: { Authorization: `Bearer ${token}`, ...(etag ? { "If-None-Match": etag } : {}) },
     cache: "no-store",
     signal: signal ?? null,
   }).catch(() => null);
+
+async function received<T>(response: Response | null, decode: Decode<T>): Promise<Fetched<T>> {
   if (response === null) return { kind: "unreachable" };
   if (response.status === 401) return { kind: "signedOut" };
   const answer = await bodyOf(response);
@@ -531,8 +530,24 @@ async function read<T>(
     : { kind: "refused", error: UNREADABLE };
 }
 
-export const library = (token: Token, signal?: AbortSignal) =>
-  read(token, "/api/v1/scripts", decodeLibrary, signal);
+const read = async <T>(token: Token, path: string, decode: Decode<T>, signal?: AbortSignal) =>
+  received(await get(token, path, signal), decode);
+
+export type Listing = { library: Library; etag: string | null };
+
+export async function scripts(
+  token: Token,
+  held: Listing | null,
+  signal?: AbortSignal,
+): Promise<Fetched<Listing>> {
+  const response = await get(token, "/api/v1/scripts", signal, held?.etag);
+  if (held !== null && response?.status === 304) return { kind: "ok", value: held };
+  const answer = await received(response, decodeLibrary);
+  return answer.kind === "ok"
+    ? { ...answer, value: { library: answer.value, etag: response?.headers.get("ETag") ?? null } }
+    : answer;
+}
+
 export const inputs = (token: Token, id: ScriptId, signal: AbortSignal) =>
   read(token, `/api/v1/scripts/${encodeURIComponent(id)}/inputs`, decodeInputs, signal);
 export const servers = (token: Token) => read(token, "/api/v1/servers", decodeServers);

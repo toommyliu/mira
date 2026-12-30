@@ -25,6 +25,7 @@ import { type Log, applyLog, emptyLog } from "./log.ts";
 import { AccountView } from "./account.tsx";
 import { Overview } from "./overview.tsx";
 import { RunDialog, type RunRequest } from "./run.tsx";
+import { createScriptList } from "./scripts.ts";
 import { Scroller } from "./scroller.tsx";
 import { SEARCH_KEYS, SearchDialog } from "./search.tsx";
 import { SetupDialog } from "./setup.tsx";
@@ -108,6 +109,7 @@ type Dialog =
 
 export function Dashboard(props: { session: Session; onSignedOut: (token: Token) => void }) {
   const token = props.session.token;
+  const scripts = createScriptList(token);
   const [link, setLink] = createSignal<Link>({ kind: "connecting" }, { ownedWrite: true });
   const [fleet, setFleet] = createSignal<Fleet | null>(null);
   const [lostAt, setLostAt] = createSignal<number | null>(null, { ownedWrite: true });
@@ -522,6 +524,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
           path,
           memberKey,
           signOut: () => props.onSignedOut(token),
+          scripts,
         };
         return (
           <RemoteContext value={remote}>

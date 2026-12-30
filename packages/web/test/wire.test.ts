@@ -10,7 +10,6 @@ import {
   API,
   decodeFleet,
   decodeLog,
-  library,
   type Answered,
   type Created,
   type Fleet,
@@ -21,6 +20,7 @@ import {
   type Problem,
   type ScriptInputs,
   type Servers,
+  scripts,
 } from "../src/api.ts";
 import type {
   Answer,
@@ -83,10 +83,12 @@ test("the dashboard reads all catalog fields and tolerates an omitted presets re
     const listing = {
       sources: [{ id: 0, name: "Scripts", kind: "folder" }],
       entries: [item],
-      recents: ["hunt"],
     };
     t.mock.method(globalThis, "fetch", async () => Response.json(listing));
-    assert.deepEqual(await library(token), { kind: "ok", value: listing });
+    assert.deepEqual(await scripts(token, null), {
+      kind: "ok",
+      value: { library: listing, etag: null },
+    });
   }
 });
 

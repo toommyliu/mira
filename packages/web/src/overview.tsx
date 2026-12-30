@@ -227,7 +227,7 @@ export function Overview(props: {
                   <Show when={stoppable().length > 0}>
                     <Act onPress={stopAll}>Stop all</Act>
                   </Show>
-                  <Act variant="primary" onPress={run}>
+                  <Act variant="primary" onPress={run} opensScripts>
                     Run…
                   </Act>
                 </div>

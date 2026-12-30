@@ -278,7 +278,7 @@ fn scan(cx: &mut App) -> Option<script_catalog::Scan> {
     .then(|| ScriptCatalog::ensure_fresh(cx))
 }
 
-fn flush(cx: &mut App) {
+pub(super) fn flush(cx: &mut App) {
     let instance = cx.global::<RemoteService>().instance.clone();
     with_watching(cx, |watching, cx| {
         let Some(projector) = watching.projector.as_mut() else {
@@ -409,6 +409,7 @@ struct Head<'a> {
     revision: u64,
     accounts_revision: u64,
     scripts_revision: u64,
+    recent_script: Option<&'a str>,
     clock: FleetClock,
 }
 
@@ -647,6 +648,15 @@ impl Projection<'_> {
         self.library?.id_for(path)
     }
 
+    fn recent_script(&self, snapshot: &FleetSnapshot) -> Option<&str> {
+        let steps = snapshot.setups.iter().flat_map(|view| &view.setup.queue);
+        snapshot
+            .loaded
+            .iter()
+            .chain(steps.map(|step| &step.script))
+            .find_map(|path| self.id(path))
+    }
+
     fn fleet<'a>(
         &'a self,
         snapshot: &'a FleetSnapshot,
@@ -693,6 +703,7 @@ impl Projection<'_> {
                 revision,
                 accounts_revision: snapshot.accounts_revision,
                 scripts_revision,
+                recent_script: self.recent_script(snapshot),
                 clock: FleetClock {
                     zone: snapshot.zone,
                     refresh: snapshot.refresh.format("%H:%M").to_string(),
@@ -1061,6 +1072,35 @@ mod tests {
         let known =
             cx.read(|cx| ScriptCatalog::resolve_id(id.as_str().unwrap(), cx).map(|(path, _)| path));
         assert_eq!(known, Some(hunt));
+        assert_eq!(cx.read(crate::remote::published)["recentScript"], id);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_recent_script_is_published_before_a_new_script_list_is_answered(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = watch_library("remote-recent-script", cx);
+        let farm = Step::of(folder.join("scripts/farm.ts"));
+        std::fs::write(&farm.script, "export default function* () {}").unwrap();
+        cx.update(|cx| {
+            AccountsStore::save_setup(Some(DAILY), "Daily", |setup| setup.queue = vec![farm], cx)
+        })
+        .unwrap();
+        publish(cx);
+        let recent =
+            |cx: &gpui::TestAppContext| cx.read(crate::remote::published)["recentScript"].clone();
+        assert_eq!(recent(cx), Value::Null);
+
+        let (reply, mut replied) = oneshot::channel();
+        cx.update(|cx| {
+            ScriptCatalog::invalidate(cx);
+            handle(Request::Scripts(reply), cx);
+        });
+        while replied.try_recv().is_err() {
+            assert!(cx.executor().tick(), "the list was never answered");
+        }
+        assert!(recent(cx).is_string());
         std::fs::remove_dir_all(folder).unwrap();
     }
 

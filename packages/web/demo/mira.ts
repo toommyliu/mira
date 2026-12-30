@@ -637,6 +637,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
       revision,
       accountsRevision: 1,
       scriptsRevision: 1,
+      recentScript: "hunt",
       clock: { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, refresh: "21:00" },
       accounts: accounts.map((each) => ({
         ...rowOf(each, true),

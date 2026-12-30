@@ -110,6 +110,21 @@ mod tests {
     }
 
     #[test]
+    fn a_first_visit_downloads_less_than_235_kb() {
+        let brotli = Accepted::parse(Some("br"));
+        let sent: usize = ASSETS
+            .iter()
+            .filter(|asset| {
+                [".html", ".js", ".css"]
+                    .iter()
+                    .any(|end| asset.path.ends_with(end))
+            })
+            .map(|asset| asset.body(brotli).1.len())
+            .sum();
+        assert!(sent < 235_000, "a first visit downloads {sent} bytes");
+    }
+
+    #[test]
     fn the_smallest_accepted_encoding_wins() {
         let shell = find("/").unwrap();
         let both = Accepted::parse(Some("gzip, deflate, br, zstd"));

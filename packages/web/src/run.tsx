@@ -10,7 +10,7 @@ import { Listbox, ListboxGroup, ListboxGroupLabel, ListboxItem } from "@ui-sdk/s
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 
 import { AccountPicker } from "./account-picker.tsx";
-import { type Entry, type PresetId, type ScriptId, type ScriptInputs, inputs } from "./api.ts";
+import { type PresetId, type ScriptId, type ScriptInputs, inputs } from "./api.ts";
 import type { Order, RunInputs, Values } from "./commands.ts";
 import { count, names } from "./facts.ts";
 import {
@@ -29,6 +29,7 @@ import { InputFields } from "./inputs.tsx";
 import { folders, lookalikeSources, searchScripts } from "./library.ts";
 import { Marquee } from "./marquee.tsx";
 import { PresetMenu } from "./preset-menu.tsx";
+import { NO_SOURCES, ScriptRows, scriptItems } from "./script-rows.tsx";
 import { ColumnScroller, Scroller } from "./scroller.tsx";
 import { SearchField } from "./search-field.tsx";
 import {
@@ -54,16 +55,16 @@ type Draft = { preset: PresetId | null; edits: Values };
 type Failure = { action: "run" | "queue"; errors: ReadonlyMap<string, string> };
 
 const RUN_KEYS = "mod+enter";
+const ROW_PX = matchMedia("(pointer: coarse)").matches ? 44 : 30;
 const SETTLE_MS = 120;
-const NO_SOURCES: ReturnType<typeof lookalikeSources> = new Map();
 
 export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   const remote = useRemote();
   const load = createLibrary();
-  const lib = () => {
+  const lib = createMemo(() => {
     const state = load.state();
     return state?.kind === "ok" ? state.value : null;
-  };
+  });
   const finalFocus = returnFocus();
   const [query, setQuery] = createSignal("");
   const [chosen, setChosen] = createSignal<ScriptId | null>(null);
@@ -126,6 +127,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   });
   const listed = (text: string) => folders(searchScripts(entries(), text));
   const sections = createMemo(() => listed(query()));
+  const items = createMemo(() => scriptItems(sections()));
   const search = (text: string) => {
     setQuery(text);
     const left = listed(text).flatMap((section) => section.entries);
@@ -155,7 +157,8 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     }
     if (autoPicked) return;
     const left = listed(untrack(query)).flatMap((section) => section.entries);
-    const recent = left.find(({ id }) => id === current.recents[0]);
+    const recentScript = untrack(() => remote.fleet().recentScript);
+    const recent = left.find(({ id }) => id === recentScript);
     const next = recent ?? left[0];
     if (next === undefined) return;
     autoPicked = true;
@@ -386,28 +389,32 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                   ref={(element: HTMLElement) => {
                     scripts = element;
                   }}
+                  items={items()}
                   value={chosen()}
                   onValueChange={(next) => {
                     if (next !== null) setChosen(next);
                   }}
                 >
-                  <For each={sections()} keyed={({ folder }) => folder}>
-                    {(section) => (
-                      <Show
-                        when={section().folder}
-                        fallback={<Scripts entries={section().entries} sources={sources()} />}
+                  <ScriptRows
+                    sections={sections()}
+                    sources={sources()}
+                    rowPx={ROW_PX}
+                    kept={chosen()}
+                    Group={ListboxGroup}
+                    GroupLabel={ListboxGroupLabel}
+                  >
+                    {(row, name) => (
+                      <ListboxItem
+                        class="script"
+                        value={row().entry.id}
+                        label={row().entry.name}
+                        index={row().index}
+                        style={row().style}
                       >
-                        {(folder) => (
-                          <ListboxGroup>
-                            <ListboxGroupLabel class="folder">
-                              <Marquee>{folder()}</Marquee>
-                            </ListboxGroupLabel>
-                            <Scripts entries={section().entries} sources={sources()} />
-                          </ListboxGroup>
-                        )}
-                      </Show>
+                        {name}
+                      </ListboxItem>
                     )}
-                  </For>
+                  </ScriptRows>
                 </Listbox>
               </Show>
               <div role="status">
@@ -546,23 +553,5 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
         </DialogClose>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function Scripts(props: {
-  entries: readonly Entry[];
-  sources: ReturnType<typeof lookalikeSources>;
-}) {
-  return (
-    <For each={props.entries} keyed={({ id }) => id}>
-      {(entry) => (
-        <ListboxItem class="script" value={entry().id} label={entry().name}>
-          <span class="script-name">{entry().name}</span>
-          <Show when={props.sources.get(entry().id)}>
-            {(source) => <span class="muted script-source">{source()}</span>}
-          </Show>
-        </ListboxItem>
-      )}
-    </For>
   );
 }

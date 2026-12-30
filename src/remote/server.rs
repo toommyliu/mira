@@ -36,6 +36,7 @@ use tokio::{
 use super::{
     DeviceId, LOOPBACK, Request,
     assets::{self, Accepted},
+    catalog::Listing,
     commands::{Bulk, Command, Refusal},
     devices::{self, Devices, Refused, Signed, now},
     snapshot::Snapshot,
@@ -221,17 +222,14 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                     events(state, signed, page, accepted).await
                 }
                 "/api/v1/fleet" => fleet(&state, accepted).await,
-                _ => {
-                    let query = if path == "/api/v1/scripts" {
-                        Request::Scripts
-                    } else {
-                        Request::Servers
-                    };
-                    match ask(&state, query).await {
-                        Some(body) => json_bytes(StatusCode::OK, body, accepted),
-                        None => refused(Refusal::Busy, accepted),
-                    }
-                }
+                "/api/v1/scripts" => match ask(&state, Request::Scripts).await {
+                    Some(listing) => scripts(listing, request.headers(), accepted),
+                    None => refused(Refusal::Busy, accepted),
+                },
+                _ => match ask(&state, Request::Servers).await {
+                    Some(body) => json_bytes(StatusCode::OK, body, accepted),
+                    None => refused(Refusal::Busy, accepted),
+                },
             }
         }
         (&Method::GET, path) if path.starts_with("/api/v1/scripts/") => {
@@ -367,6 +365,20 @@ fn json_bytes(code: StatusCode, bytes: Bytes, accepted: Accepted) -> Response<Bo
         None => bytes,
     };
     *response.body_mut() = Either::Left(Full::new(body));
+    response
+}
+
+fn scripts(listing: Listing, headers: &HeaderMap, accepted: Accepted) -> Response<Body> {
+    let Listing { json, etag } = listing;
+    let mut response = if text(headers, header::IF_NONE_MATCH) == Some(&etag) {
+        status(StatusCode::NOT_MODIFIED)
+    } else {
+        json_bytes(StatusCode::OK, json, accepted)
+    };
+    response.headers_mut().insert(
+        header::ETAG,
+        HeaderValue::from_str(&etag).expect("a quoted hex digest is a valid header"),
+    );
     response
 }
 

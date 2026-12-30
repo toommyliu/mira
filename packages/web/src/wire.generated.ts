@@ -1,4 +1,4 @@
-export type API = 8;
+export type API = 9;
 export type Values = Readonly<Record<string, unknown>>;
 export type AccountId = string;
 export type SetupId = string;
@@ -175,6 +175,7 @@ export type Head = {
   readonly revision: number;
   readonly accountsRevision: number;
   readonly scriptsRevision: number;
+  readonly recentScript: string | null;
   readonly clock: FleetClock;
 };
 export type Fleet = {
@@ -277,7 +278,6 @@ export type Entry = {
 export type Library = {
   readonly sources: ReadonlyArray<Source>;
   readonly entries: ReadonlyArray<Entry>;
-  readonly recents: ReadonlyArray<string>;
 };
 export type ScriptInputs = {
   readonly fields: ReadonlyArray<InputField>;

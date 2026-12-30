@@ -5,7 +5,7 @@ import { Show, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { AccountView } from "../src/account.tsx";
-import { API, type Entry, type Fleet, library } from "../src/api.ts";
+import { API, type Entry, type Fleet, scripts } from "../src/api.ts";
 import { DAYS } from "../src/facts.ts";
 import { ServerPicker } from "../src/blocker.tsx";
 import { type Order, type Sent, blocked } from "../src/commands.ts";
@@ -23,6 +23,7 @@ import {
   savedAliases,
 } from "../src/redact.ts";
 import { RunDialog } from "../src/run.tsx";
+import { createScriptList } from "../src/scripts.ts";
 import { SetupDialog } from "../src/setup.tsx";
 import { Dashboard } from "../src/shell.tsx";
 import type { Link } from "../src/stream.ts";
@@ -45,7 +46,6 @@ const agent = createAgent();
 
 const LIBRARY = {
   sources: [],
-  recents: ["farm"],
   entries: ["hunt", "farm"].map((id) => ({
     id,
     source: null,
@@ -162,6 +162,7 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
     path: (to) => pathOf(to, null),
     memberKey: keyText,
     signOut() {},
+    scripts: createScriptList(token),
   };
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <RemoteContext value={remote}>{view(list)}</RemoteContext>, root);
@@ -593,7 +594,6 @@ test("scripts outside a folder come first, and the chosen one shows its folder",
     Promise.resolve(
       Response.json({
         sources: [],
-        recents: [],
         entries: [
           script("daily", { folder: "Bosses" }),
           script("tidy", {}),
@@ -615,7 +615,6 @@ test("scripts with the same name and folder show the package they come from", as
   const twin = { name: "Hunt Ultra", folder: "Bosses" };
   serve(() => INPUTS, {
     sources: [{ id: 1, name: "boss-pack", kind: "package" }],
-    recents: [],
     entries: [
       { ...entry("hunt"), ...twin },
       { ...entry("hunt-pack"), ...twin, source: 1 },
@@ -1326,7 +1325,9 @@ test("the setup editor says why its actions are disabled while Mira is disconnec
 });
 
 test("only the run buttons say why they're disabled while Mira is disconnected", async () => {
-  const { orders } = show(fleet({ accounts: [account("ruby")] }), dialog, { kind: "retrying" });
+  const { orders, connect } = show(fleet({ accounts: [account("ruby")] }), dialog);
+  await settle();
+  connect({ kind: "retrying" });
   await settle();
   targetRow("ruby").click();
   await settle();
@@ -1394,9 +1395,9 @@ test("a reply that cuts off counts as losing Mira, and an unreadable one doesn't
       },
     }),
   );
-  expect((await library(token)).kind).toBe("unreachable");
+  expect((await scripts(token, null)).kind).toBe("unreachable");
   reply("<html>");
-  expect((await library(token)).kind).toBe("refused");
+  expect((await scripts(token, null)).kind).toBe("refused");
 });
 
 const BOOST = {
@@ -1457,12 +1458,12 @@ test("scripts installed on the Mac join the open Run dialog without losing the s
 
 test("the first scripts installed on the Mac are picked in an open Run dialog", async () => {
   const accounts = [account("ruby", FREE)];
-  serve(() => INPUTS, { sources: [], recents: [], entries: [] });
+  serve(() => INPUTS, { sources: [], entries: [] });
   const { update } = show(fleet({ accounts }), dialog);
   await settle();
   expect(why()).toContain("Choose a script");
 
-  serve(() => INPUTS, { ...WITH_SKUA, recents: [], entries: [BOOST] });
+  serve(() => INPUTS, { ...WITH_SKUA, entries: [BOOST] });
   update(fleet({ accounts, scriptsRevision: 2 }));
   await vi.waitFor(() => expect(scriptName()).toBe("Daily Boost"));
 });
@@ -1941,6 +1942,201 @@ test("a script refresh leaves the list where the person scrolled it", async () =
   expect(scrolled).toEqual([]);
   await act(["Script library", "setValue", "hunt"]);
   expect(scrolled).toContain("Hunt Ultra");
+});
+
+test("a long library draws only the scripts near the view and the chosen one", async () => {
+  const names = Array.from({ length: 1000 }, (_, i) => `Script ${String(i).padStart(3, "0")}`);
+  serve(() => INPUTS, {
+    sources: [],
+    entries: names.map((name, i) => entry(`s${i}`, { name, folder: i < 500 ? "Bosses" : "Farms" })),
+  });
+  show(fleet({ accounts: FOUR, recentScript: "s700" }), dialog);
+  await settle();
+  expect(scriptName()).toBe("Script 700");
+  const chosen = find(".script", "Script 700");
+  expect([chosen.ariaSelected, chosen.ariaPosInSet, chosen.ariaSetSize]).toEqual([
+    "true",
+    "701",
+    "1000",
+  ]);
+  expect(chosen.style.top).toBe(`${2 * 28 + 700 * 30}px`);
+  expect(described(chosen.parentElement ?? chosen)).toEqual([undefined]);
+  expect(document.querySelectorAll(".script").length).toBeLessThan(40);
+
+  chosen.focus();
+  await keys(chosen, { key: "End" });
+  expect(document.activeElement).toBe(find(".script", "Script 999"));
+  await keys(find(".script", "Script 999"), { key: "Home" });
+  expect(document.activeElement).toBe(find(".script", "Script 000"));
+  expect(scriptName()).toBe("Script 000");
+  expect(document.querySelectorAll(".script").length).toBeLessThan(40);
+
+  await act(["Search scripts", "setValue", "100"]);
+  expect(listedScripts()).toEqual(["Script 100"]);
+});
+
+test.each([
+  {
+    list: "the Run dialog",
+    rowPx: 30,
+    options: ".library-list [role=option]",
+    open: async () => {
+      show(fleet({ accounts: FOUR, recentScript: "s0" }), dialog);
+      await settle();
+    },
+  },
+  {
+    list: "the setup editor",
+    rowPx: 28,
+    options: ".script-list [role=option]",
+    open: async () => {
+      show(daily(), editor(null));
+      await settle();
+      await press("Add script");
+    },
+  },
+])(
+  "scrolling or resizing the scripts in $list draws the ones that come into view",
+  async (view) => {
+    const watching: { target: Element; resized: ResizeObserverCallback; by: ResizeObserver }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        resized: ResizeObserverCallback;
+        constructor(resized: ResizeObserverCallback) {
+          this.resized = resized;
+        }
+        observe(target: Element) {
+          watching.push({ target, resized: this.resized, by: this });
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(300);
+    serve(() => INPUTS, {
+      sources: [],
+      entries: Array.from({ length: 1000 }, (_, i) =>
+        entry(`s${i}`, { name: `${i}`, folder: null }),
+      ),
+    });
+    await view.open();
+    const rows = () => [...document.querySelectorAll<HTMLElement>(view.options)];
+    const scroller = only(rows().slice(0, 1)).closest<HTMLElement>(".scroller-view");
+    if (scroller === null) throw new Error("the scripts don't scroll");
+    const resize = async (px: number) => {
+      height.mockReturnValue(px);
+      for (const { target, resized, by } of watching) if (target === scroller) resized([], by);
+      await settle();
+    };
+    const drawn = () => rows().map(({ textContent }) => Number(textContent));
+
+    expect(drawn()).toEqual(expect.arrayContaining([0, 9]));
+    expect(drawn()).not.toContain(500);
+
+    scroller.scrollTop = 500 * view.rowPx;
+    scroller.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(drawn()).toEqual(expect.arrayContaining([0, 500, 509]));
+    expect(drawn()).not.toContain(9);
+    expect(drawn()).not.toContain(529);
+    expect(rows().find(({ textContent }) => textContent === "500")?.style.top).toBe(
+      `${500 * view.rowPx}px`,
+    );
+
+    await resize(900);
+    expect(drawn()).toEqual(expect.arrayContaining([500, 529]));
+
+    scroller.scrollTop = 0;
+    await resize(300);
+    expect(drawn()).toEqual(expect.arrayContaining([0, 9]));
+    expect(drawn()).not.toContain(500);
+  },
+);
+
+test("pointing at Run loads the scripts, and opening it again shows them while it checks", async () => {
+  const [open, setOpen] = createSignal(false);
+  let loads = 0;
+  let answer = () => Promise.resolve(Response.json(LIBRARY, { headers: { ETag: '"one"' } }));
+  vi.stubGlobal("fetch", (path: string) => {
+    if (path.endsWith("/inputs")) return Promise.resolve(Response.json(INPUTS));
+    loads += 1;
+    return answer();
+  });
+  show(fleet({ accounts: FOUR }), () => (
+    <>
+      <Act onPress={() => setOpen(true)} opensScripts>
+        Run…
+      </Act>
+      <Show when={open()}>{dialog()}</Show>
+    </>
+  ));
+  await settle();
+  expect(loads).toBe(0);
+  const run = find("button", "Run…");
+  run.dispatchEvent(new PointerEvent("pointerenter"));
+  run.focus();
+  await settle();
+  expect(loads).toBe(1);
+
+  let finish = () => {};
+  answer = () =>
+    new Promise((resolve) => {
+      finish = () => resolve(new Response(null, { status: 304 }));
+    });
+  run.click();
+  await settle();
+  expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold"]);
+  expect(loads).toBe(2);
+  finish();
+  await settle();
+  expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold"]);
+});
+
+test("a dialog waits for the current scripts instead of showing an older list", async () => {
+  const [open, setOpen] = createSignal(false);
+  const { update } = show(fleet({ accounts: FOUR }), () => (
+    <>
+      <Act onPress={() => setOpen(true)} opensScripts>
+        Run…
+      </Act>
+      <Show when={open()}>{dialog()}</Show>
+    </>
+  ));
+  const run = find("button", "Run…");
+  run.focus();
+  await settle();
+  let finish = () => {};
+  vi.stubGlobal("fetch", (path: string) =>
+    path.endsWith("/inputs")
+      ? Promise.resolve(Response.json(INPUTS))
+      : new Promise((resolve) => {
+          finish = () => resolve(Response.json(WITH_SKUA));
+        }),
+  );
+  update(fleet({ accounts: FOUR, scriptsRevision: 2, recentScript: "boost" }));
+  await settle();
+  run.click();
+  await settle();
+  expect(listedScripts()).toEqual([]);
+  finish();
+  await vi.waitFor(() => expect(scriptName()).toBe("Daily Boost"));
+});
+
+test("a dialog opened without Mira asks for the scripts once it's back", async () => {
+  let loads = 0;
+  const answer = fetch;
+  vi.stubGlobal("fetch", (path: string) => {
+    if (path === "/api/v1/scripts") loads += 1;
+    return answer(path);
+  });
+  const { connect } = show(fleet({ accounts: FOUR }), dialog, { kind: "retrying" });
+  await settle();
+  expect(loads).toBe(0);
+  expect(find(".library").textContent).toContain("Waiting for Mira to reconnect…");
+  connect(live);
+  await vi.waitFor(() => expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold"]));
+  expect(loads).toBe(1);
 });
 
 test("a script refresh that fails after Mira is already back runs again", async () => {
