@@ -1366,3 +1366,69 @@ fn only_a_saved_tab_offers_a_mode_menu_and_selecting_it_switches_in_place(cx: &m
         ClientMode::Standard
     );
 }
+
+#[gpui::test]
+fn registry_updates_skip_player_redraws_while_updating_open_tools(cx: &mut TestAppContext) {
+    use crate::{
+        automation::quests::Registered,
+        domain::inventory::ItemQuery,
+        windows::{environment::Environment, loader_grabber::LoaderGrabber, single_window::shown},
+    };
+
+    let (_dir, game) = setup(cx);
+    let view = open(game, "main", ClientMode::Lite, cx);
+    cx.update(|cx| {
+        let client = game.entity(cx).unwrap();
+        Tool::Environment.open(client.clone(), ToolTarget::Selected, cx);
+        Tool::LoaderGrabber.open(client, ToolTarget::Selected, cx);
+    });
+    cx.run_until_parked();
+    let environment = cx.update(|cx| shown::<Environment>(cx).unwrap());
+    let grabber = cx.update(|cx| shown::<LoaderGrabber>(cx).unwrap());
+    let grabber_notifications = Rc::new(std::cell::Cell::new(0usize));
+    let _observer = cx.update(|cx| {
+        let grabber_count = grabber_notifications.clone();
+        cx.observe(&grabber.entity(cx).unwrap(), move |_, _| {
+            grabber_count.set(grabber_count.get() + 1)
+        })
+    });
+    let mut env_window = VisualTestContext::from_window(environment.into(), cx);
+    env_window.simulate_accessibility_activation();
+    let before_env = crate::test_support::screen(&mut env_window);
+    assert!(!before_env.contains("Dark Crystal Shard"));
+    assert!(!before_env.contains("4570"));
+    assert!(!before_env.contains("XP Boost"));
+    cx.run_until_parked();
+
+    let before_renders = game.update(cx, |client, _, _| client.renders).unwrap();
+    grabber_notifications.set(0);
+
+    let automation = view.read_with(cx, |view, _| view.automation.clone());
+    automation.update_drops(|state| {
+        state
+            .items
+            .push(ItemQuery::Name("Dark Crystal Shard".into()));
+    });
+    cx.run_until_parked();
+    automation.update_quests(|state| {
+        state.register([Registered {
+            quest_id: 4570,
+            reward_item_id: None,
+        }]);
+    });
+    cx.run_until_parked();
+    automation.update_boosts(|state| {
+        state.items.push(ItemQuery::Name("XP Boost".into()));
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        game.update(cx, |client, _, _| client.renders).unwrap(),
+        before_renders
+    );
+    assert_eq!(grabber_notifications.get(), 2);
+    let shown_env = crate::test_support::screen(&mut env_window);
+    assert!(shown_env.contains("Dark Crystal Shard"), "{shown_env}");
+    assert!(shown_env.contains("4570"), "{shown_env}");
+    assert!(shown_env.contains("XP Boost"), "{shown_env}");
+}
