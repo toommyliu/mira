@@ -53,6 +53,7 @@ fn paired_app() -> (
         },
         streams: Mutex::default(),
         asks: Semaphore::new(MAX_ASKS),
+        bulk_asks: Semaphore::new(MAX_BULK_ASKS),
     };
     (state, device.id, received, snapshots)
 }
@@ -697,6 +698,29 @@ fn slow_unauthenticated_connections_do_not_hold_up_a_viewer() {
 }
 
 #[test]
+fn a_connection_past_the_limit_waits_for_a_place() {
+    let harness = harness();
+    let mut idle: Vec<_> = (0..MAX_CONNECTIONS)
+        .map(|_| {
+            let mut stream = connect(harness.port);
+            stream.write_all(b"GET / HTTP/1.1\r\nHost: ").unwrap();
+            stream
+        })
+        .collect();
+    let mut waiting = connect(harness.port);
+    write!(
+        waiting,
+        "GET /api/v1/health HTTP/1.1\r\nHost: {HOST}\r\n\r\n"
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(100));
+    drop(idle.pop());
+    let mut status = String::new();
+    BufReader::new(waiting).read_line(&mut status).unwrap();
+    assert!(status.starts_with("HTTP/1.1 200"), "{status:?}");
+}
+
+#[test]
 fn only_so_many_event_streams_stay_open_and_a_closed_one_frees_its_place() {
     let harness = harness();
     let bearer = pair(&harness);
@@ -964,7 +988,7 @@ async fn only_accepted_script_starts_can_wait_for_queued_compiles() {
         order["instance"] = json!("abc");
         order["type"] = json!(action);
         let command = serde_json::from_value(order).unwrap();
-        let send = send_command(&state, device.clone(), command);
+        let send = send_command(&state, device.clone(), command, None);
         let slow = async {
             let Request::Command {
                 accepted, reply, ..
@@ -986,7 +1010,11 @@ async fn only_accepted_script_starts_can_wait_for_queued_compiles() {
         "target": {"tabId": 7, "revision": 1}
     }))
     .unwrap();
-    assert!(send_command(&state, device, unclaimed).await.is_none());
+    assert!(
+        send_command(&state, device, unclaimed, None)
+            .await
+            .is_none()
+    );
     let Request::Command {
         accepted, reply, ..
     } = requests.recv().await.unwrap()
@@ -995,6 +1023,85 @@ async fn only_accepted_script_starts_can_wait_for_queued_compiles() {
     };
     assert!(accepted.unwrap().send(()).is_err());
     assert!(reply.is_closed());
+}
+
+fn bulk_of(kind: &str, accounts: usize) -> Bulk {
+    let commands: Vec<_> = (0..accounts)
+        .map(|tab| {
+            let mut command = json!({"type": kind, "target": {"tabId": tab, "revision": 1}});
+            if kind == "run" {
+                command["scriptId"] = json!("hunt");
+            }
+            command
+        })
+        .collect();
+    serde_json::from_value(json!({"instance": "abc", "commands": commands})).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn bulk_requests_answer_in_order_and_together_leave_room_for_other_requests() {
+    let (state, device, requests, _snapshots) = paired_app();
+    let app = async {
+        let mut busiest = 0;
+        for _ in 0..60_usize.div_ceil(MAX_BULK_ASKS) {
+            time::sleep(Duration::from_secs(1)).await;
+            let waiting: Vec<_> = std::iter::from_fn(|| requests.try_recv().ok()).collect();
+            busiest = busiest.max(waiting.len());
+            for request in waiting.into_iter().rev() {
+                let Request::Command { command, reply, .. } = request else {
+                    panic!()
+                };
+                let _ = reply.send(if command.tab().is_multiple_of(2) {
+                    Ok(Value::Null)
+                } else {
+                    Err(Refusal::Gone)
+                });
+            }
+        }
+        busiest
+    };
+    let (first, second, busiest) = tokio::join!(
+        send_bulk(&state, &device, bulk_of("stop", 30)),
+        send_bulk(&state, &device, bulk_of("stop", 30)),
+        app
+    );
+    assert_eq!(busiest, MAX_BULK_ASKS);
+    for answers in [first, second] {
+        let statuses: Vec<_> = answers.iter().map(|answer| answer.status).collect();
+        assert_eq!(statuses, [200, 404].repeat(15));
+        assert_eq!(answers[0].body, Value::Null);
+        assert_eq!(
+            answers[1].body,
+            json!({"error": "This tab closed. Open the account again."})
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bulk_run_reaches_every_account_before_the_first_one_finishes() {
+    const ACCOUNTS: usize = 60;
+    let (state, device, requests, _snapshots) = paired_app();
+    let app = async {
+        let mut replies = Vec::new();
+        while replies.len() < ACCOUNTS {
+            let Request::Command {
+                accepted, reply, ..
+            } = requests.recv().await.unwrap()
+            else {
+                panic!()
+            };
+            accepted.unwrap().send(()).unwrap();
+            replies.push(reply);
+        }
+        for reply in replies {
+            let _ = reply.send(Ok(Value::Null));
+        }
+    };
+    let bulk = send_bulk(&state, &device, bulk_of("run", ACCOUNTS));
+    let (answers, ()) = time::timeout(ASK_DEADLINE, async { tokio::join!(bulk, app) })
+        .await
+        .expect("a run waited for another to finish");
+    assert!(answers.iter().all(|answer| answer.status == 200));
 }
 
 #[test]
@@ -1033,7 +1140,11 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
             json!({"status":200,"body":body})
         );
     }
-    for path in ["/api/v1/commands", "/api/v1/events/follow"] {
+    for path in [
+        "/api/v1/commands",
+        "/api/v1/commands/bulk",
+        "/api/v1/events/follow",
+    ] {
         assert_eq!(
             post(harness.port, path, "Bearer unknown", json!({})).status,
             401
@@ -1051,25 +1162,39 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
         );
         assert_eq!(post(harness.port, path, &bearer, json!({})).status, 400);
     }
-    let reply = post(
-        harness.port,
-        "/api/v1/commands",
-        &bearer,
-        json!({
-            "instance": "abc",
-            "type": "start_setup",
-            "setupId": "00000000-0000-4000-8000-000000000001",
-            "name": "Daily",
-        }),
-    );
-    assert_eq!(reply.status, 409);
-    assert_eq!(
-        reply.contract()["body"],
-        json!({
+    let single = json!({
+        "instance": "abc",
+        "type": "start_setup",
+        "setupId": "00000000-0000-4000-8000-000000000001",
+        "name": "Daily",
+    });
+    let conflict = json!({
+        "status": 409,
+        "body": {
             "error": "Some accounts already have scripts. Skip those accounts, add to their queues, or replace their scripts.",
             "names": ["Main"],
             "confirm": "seen",
-        })
+        },
+    });
+    assert_eq!(
+        post(harness.port, "/api/v1/commands", &bearer, single).contract(),
+        conflict
+    );
+    let run = json!({
+        "type": "run",
+        "target": {"tabId": 1, "revision": 1},
+        "scriptId": "hunt",
+        "inputs": {"kind": "overrides", "values": {"items": "a".repeat(MAX_BODY - 512)}},
+    });
+    assert_eq!(
+        post(
+            harness.port,
+            "/api/v1/commands/bulk",
+            &bearer,
+            json!({"instance": "abc", "commands": vec![run; 100]})
+        )
+        .contract(),
+        json!({"status": 200, "body": vec![conflict; 100]})
     );
     assert_eq!(get(harness.port, "/api/v1/tabs", &[]).status, 404);
 }

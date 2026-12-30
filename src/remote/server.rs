@@ -13,6 +13,7 @@ use std::{
 };
 
 use flate2::{Compression, write::GzEncoder};
+use futures::future::join_all;
 use http_body_util::{BodyExt as _, Either, Full, Limited, channel::Channel};
 use hyper::{
     HeaderMap, Method, Request as HttpRequest, Response, StatusCode,
@@ -23,10 +24,11 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::json;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpListener,
-    sync::{Semaphore, oneshot, watch},
+    sync::{Semaphore, SemaphorePermit, oneshot, watch},
     task::AbortHandle,
     time::{self, Instant, Sleep},
 };
@@ -34,7 +36,7 @@ use tokio::{
 use super::{
     DeviceId, LOOPBACK, Request,
     assets::{self, Accepted},
-    commands::{Command, Refusal},
+    commands::{Bulk, Command, Refusal},
     devices::{self, Devices, Refused, Signed, now},
 };
 use crate::{
@@ -46,7 +48,9 @@ const HOST: &str = "127.0.0.1:47613";
 const MAX_CONNECTIONS: usize = 32;
 const MAX_STREAMS: usize = 8;
 const MAX_ASKS: usize = 32;
+const MAX_BULK_ASKS: usize = MAX_ASKS / 2;
 const MAX_BODY: usize = 8 << 10;
+const MAX_BULK_BODY: usize = 1 << 20;
 const HEADER_DEADLINE: Duration = Duration::from_secs(10);
 #[cfg(not(test))]
 const BODY_DEADLINE: Duration = Duration::from_secs(10);
@@ -84,6 +88,7 @@ struct State {
     shared: Shared,
     streams: Mutex<HashMap<uuid::Uuid, StreamControl>>,
     asks: Semaphore,
+    bulk_asks: Semaphore,
 }
 
 pub(super) struct Handle {
@@ -109,6 +114,7 @@ pub(super) fn spawn(listener: StdListener, shared: Shared) -> io::Result<Handle>
         shared,
         streams: Mutex::default(),
         asks: Semaphore::new(MAX_ASKS),
+        bulk_asks: Semaphore::new(MAX_BULK_ASKS),
     });
     let thread = thread::Builder::new()
         .name("mira-remote".into())
@@ -132,19 +138,20 @@ async fn serve(listener: StdListener, state: Arc<State>, mut stopped: oneshot::R
     };
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
-        let stream = tokio::select! {
+        let next = async {
+            let permit = connections.clone().acquire_owned().await;
+            (permit, listener.accept().await)
+        };
+        let (permit, stream) = tokio::select! {
             _ = &mut stopped => return,
-            accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => stream,
+            (permit, accepted) = next => match accepted {
+                Ok((stream, _)) => (permit, stream),
                 Err(error) => {
                     tracing::warn!(%error, "couldn't accept a remote access connection");
                     time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }
             },
-        };
-        let Ok(permit) = connections.clone().try_acquire_owned() else {
-            continue;
         };
         let state = state.clone();
         tokio::spawn(async move {
@@ -238,13 +245,13 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                 accepted,
             )
         }
-        (&Method::POST, "/api/v1/events/follow" | "/api/v1/commands") => {
+        (&Method::POST, "/api/v1/events/follow" | "/api/v1/commands" | "/api/v1/commands/bulk") => {
             let signed = match control(&state, request.headers(), &origin) {
                 Ok(signed) => signed,
                 Err(code) => return status(code),
             };
             if path.ends_with("/follow") {
-                let follow = match read_json::<Follow>(request).await {
+                let follow = match read_json::<Follow>(request, MAX_BODY).await {
                     Ok(body) => body,
                     Err(code) => return invalid(code, accepted),
                 };
@@ -258,11 +265,24 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                 stream.target.send_replace(follow.tab_id);
                 return status(StatusCode::NO_CONTENT);
             }
-            let command = match read_json::<Command>(request).await {
+            if path.ends_with("/bulk") {
+                return match read_json::<Bulk>(request, MAX_BULK_BODY).await {
+                    Ok(bulk) => json(
+                        StatusCode::OK,
+                        &send_bulk(&state, &signed.device, bulk).await,
+                        accepted,
+                    ),
+                    Err(code) => invalid(code, accepted),
+                };
+            }
+            let command = match read_json::<Command>(request, MAX_BODY).await {
                 Ok(command) => Box::new(command),
                 Err(code) => return invalid(code, accepted),
             };
-            result(send_command(&state, signed.device, command).await, accepted)
+            result(
+                send_command(&state, signed.device, command, None).await,
+                accepted,
+            )
         }
         (_, path) if path == "/api" || path.starts_with("/api/") => status(StatusCode::NOT_FOUND),
         (&Method::GET | &Method::HEAD, path) => asset(path, request.headers(), accepted),
@@ -410,7 +430,7 @@ async fn pair(
     }
     let label = devices::label(text(headers, header::USER_AGENT).unwrap_or_default());
     let previous = bearer(headers).map(str::to_owned);
-    let pairing = match read_json::<Pairing>(request).await {
+    let pairing = match read_json::<Pairing>(request, MAX_BODY).await {
         Ok(pairing) => pairing,
         Err(refused) => return status(refused),
     };
@@ -456,7 +476,10 @@ async fn pair(
     response
 }
 
-async fn read_json<T: DeserializeOwned>(request: HttpRequest<Incoming>) -> Result<T, StatusCode> {
+async fn read_json<T: DeserializeOwned>(
+    request: HttpRequest<Incoming>,
+    limit: usize,
+) -> Result<T, StatusCode> {
     if !text(request.headers(), header::CONTENT_TYPE)
         .is_some_and(|kind| kind.starts_with("application/json"))
     {
@@ -464,7 +487,7 @@ async fn read_json<T: DeserializeOwned>(request: HttpRequest<Incoming>) -> Resul
     }
     let collected = time::timeout(
         BODY_DEADLINE,
-        Limited::new(request.into_body(), MAX_BODY).collect(),
+        Limited::new(request.into_body(), limit).collect(),
     )
     .await;
     let body = match collected {
@@ -483,15 +506,29 @@ struct Follow {
     tab_id: Option<u64>,
 }
 
-fn result(
-    result: Option<Result<serde_json::Value, Refusal>>,
-    accepted: Accepted,
-) -> Response<Body> {
-    match result {
-        Some(Ok(body)) => json(StatusCode::OK, &body, accepted),
-        Some(Err(reason)) => refused(reason, accepted),
-        None => refused(Refusal::Busy, accepted),
-    }
+type Outcome = Option<Result<serde_json::Value, Refusal>>;
+
+fn describe(outcome: Outcome) -> (StatusCode, serde_json::Value) {
+    let reason = match outcome {
+        Some(Ok(body)) => return (StatusCode::OK, body),
+        Some(Err(reason)) => reason,
+        None => Refusal::Busy,
+    };
+    let (code, error) = reason.describe();
+    let body = match &reason {
+        Refusal::Conflicts { names, confirm } => json!(Conflicting {
+            error,
+            names,
+            confirm,
+        }),
+        _ => json!(Problem { error }),
+    };
+    (code, body)
+}
+
+fn result(outcome: Outcome, accepted: Accepted) -> Response<Body> {
+    let (code, body) = describe(outcome);
+    json(code, &body, accepted)
 }
 
 fn invalid(code: StatusCode, accepted: Accepted) -> Response<Body> {
@@ -506,19 +543,7 @@ fn invalid(code: StatusCode, accepted: Accepted) -> Response<Body> {
 }
 
 fn refused(reason: Refusal, accepted: Accepted) -> Response<Body> {
-    let (code, message) = reason.describe();
-    if let Refusal::Conflicts { names, confirm } = &reason {
-        return json(
-            code,
-            &Conflicting {
-                error: message,
-                names,
-                confirm,
-            },
-            accepted,
-        );
-    }
-    json(code, &Problem { error: message }, accepted)
+    result(Some(Err(reason)), accepted)
 }
 
 fn control(state: &State, headers: &HeaderMap, origin: &str) -> Result<Signed, StatusCode> {
@@ -580,7 +605,8 @@ async fn send_command(
     state: &State,
     device: DeviceId,
     command: Box<Command>,
-) -> Option<Result<serde_json::Value, Refusal>> {
+    turn: Option<SemaphorePermit<'_>>,
+) -> Outcome {
     let reads_inputs = command.reads_script_inputs();
     let request = |reply, accepted| Request::Command {
         device,
@@ -595,7 +621,27 @@ async fn send_command(
     // gets its own timeout once it starts. Dropping the reply still cancels.
     let (reply, received) = oneshot::channel();
     ask(state, |ack| request(reply, Some(ack))).await?;
+    drop(turn);
     received.await.ok()
+}
+
+#[derive(Serialize)]
+struct Answered {
+    status: u16,
+    body: serde_json::Value,
+}
+
+async fn send_bulk(state: &State, device: &DeviceId, bulk: Bulk) -> Vec<Answered> {
+    join_all(bulk.into_commands().map(async |command| {
+        let turn = state.bulk_asks.acquire().await.ok();
+        let (code, body) =
+            describe(send_command(state, device.clone(), Box::new(command), turn).await);
+        Answered {
+            status: code.as_u16(),
+            body,
+        }
+    }))
+    .await
 }
 
 async fn ask<T>(state: &State, request: impl FnOnce(oneshot::Sender<T>) -> Request) -> Option<T> {

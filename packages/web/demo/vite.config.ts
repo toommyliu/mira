@@ -65,6 +65,8 @@ function demo(): Plugin {
         return follow(JSON.parse(await text(request)));
       case "/api/v1/commands":
         return mira.send(JSON.parse(await text(request)));
+      case "/api/v1/commands/bulk":
+        return mira.sendAll(JSON.parse(await text(request)));
       default:
         return { status: 404 };
     }

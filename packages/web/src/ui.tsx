@@ -95,6 +95,9 @@ export interface Remote {
   readonly now: Accessor<number>;
   readonly blocked: Accessor<string | null>;
   readonly send: (order: Order, instance?: Instance) => Promise<Sent>;
+  readonly sendAll: <Job extends { order: Order }>(
+    jobs: readonly Job[],
+  ) => Promise<readonly (Job & { sent: Sent })[]>;
   readonly act: (order: Order, instance?: Instance) => Promise<Sent>;
   readonly report: (sent: Sent) => void;
   readonly fail: (problem: string) => void;
@@ -334,13 +337,16 @@ export async function sendBulk(
   change: Change,
   to: readonly Member[],
 ): Promise<Keys> {
-  const sent = await Promise.all(
-    to.map(async (member) => {
+  const sent = await remote.sendAll(
+    to.flatMap((member) => {
       const order = bulkOrder(change, member, remote.fleet());
-      return { member, error: order === null ? null : problem(await remote.send(order)) };
+      return order === null ? [] : [{ member, order }];
     }),
   );
-  const refused = sent.flatMap(({ member, error }) => (error === null ? [] : [{ member, error }]));
+  const refused = sent.flatMap(({ member, sent }) => {
+    const error = problem(sent);
+    return error === null ? [] : [{ member, error }];
+  });
   const named = (member: Member) =>
     find(remote.members(), member.key) ??
     (remote.redacting() ? { ...member, name: "an account" } : member);

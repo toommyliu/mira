@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 
-import { type Order, send } from "../src/commands.ts";
+import { type Order, send, sendAll } from "../src/commands.ts";
 import { tabTarget } from "../src/fleet.ts";
 import type { Link } from "../src/stream.ts";
 import { FARM, account, fleet, live, only, token } from "./fixtures.ts";
@@ -69,6 +69,45 @@ test("reports refusals with the server's words instead of success", async () => 
     names: [],
     confirm: null,
   });
+});
+
+test("sends every order in one request and matches each answer to its order", async () => {
+  const jobs = [{ order: stop }, { order: { type: "restart", ...target } }] satisfies {
+    order: Order;
+  }[];
+  const bodies = recordFetch(() =>
+    Response.json([
+      { status: 200, body: null },
+      { status: 404, body: { error: "This tab closed." } },
+    ]),
+  );
+  const context = { token, link: live, instance: current.instance };
+  const gone = { status: 404, error: "This tab closed.", names: [], confirm: null };
+  assert.deepEqual(await sendAll(context, jobs), [
+    { ...jobs[0], sent: { kind: "ok", setupId: null } },
+    { ...jobs[1], sent: { kind: "refused", ...gone } },
+  ]);
+  assert.deepEqual(bodies, [
+    { instance: "instance", commands: [stop, { type: "restart", ...target }] },
+  ]);
+  assert.deepEqual(await sendAll(context, []), []);
+  assert.equal(bodies.length, 1);
+});
+
+test("reports every order as failed when the whole request fails", async () => {
+  const jobs = [{ order: stop }, { order: stop }];
+  const sent = async (response: Response, link: Link = live) => {
+    recordFetch(() => response);
+    const answered = await sendAll({ token, link, instance: current.instance }, jobs);
+    return answered.map((each) => each.sent.kind);
+  };
+  assert.deepEqual(await sent(Response.json({ error: "Too large." }, { status: 413 })), [
+    "refused",
+    "refused",
+  ]);
+  assert.deepEqual(await sent(new Response("[{", { status: 200 })), ["unreachable", "unreachable"]);
+  assert.deepEqual(await sent(Response.json([{ status: 200, body: null }])), ["ok", "unreachable"]);
+  assert.deepEqual(await sent(new Response(), { kind: "retrying" }), ["offline", "offline"]);
 });
 
 test("hands back the ID of a new setup", async () => {

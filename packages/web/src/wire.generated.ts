@@ -222,6 +222,7 @@ export type Conflicting = {
   readonly names: ReadonlyArray<string>;
   readonly confirm: string;
 };
+export type Answered = { readonly status: number; readonly body: unknown };
 export type Created = { readonly setupId?: SetupId };
 export type PresetSummary = { readonly id: string; readonly name: string };
 export type SourceType = "folder" | "package" | "skua";
@@ -375,3 +376,4 @@ export type Action =
       readonly trigger: ScheduleTrigger;
     });
 export type Command = { readonly instance: string } & Action;
+export type Bulk = { readonly instance: string; readonly commands: ReadonlyArray<Action> };

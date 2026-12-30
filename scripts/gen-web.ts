@@ -42,6 +42,7 @@ export async function generateWeb(read = rust) {
     ["String", "string"],
     ["gpui::SharedString", "string"],
     ["uuid::Uuid", "string"],
+    ["serde_json::Value", "unknown"],
     ["chrono::NaiveTime", "string"],
     ["bool", "boolean"],
   ]);
@@ -218,7 +219,7 @@ export async function generateWeb(read = rust) {
   literals(module("scripting/runtime"), "Level", "lowercase");
   structure(server, "LineJson");
   for (const name of ["Hello", "LogEvent", "Closed"]) structure(server, name, [camel]);
-  for (const name of ["Paired", "Problem", "Conflicting"]) structure(server, name);
+  for (const name of ["Paired", "Problem", "Conflicting", "Answered"]) structure(server, name);
   structure(commands, "Created", [camel]);
   structure(module("fleet/commands"), "PresetSummary");
   literals(catalog, "SourceType", "lowercase");
@@ -239,6 +240,7 @@ export async function generateWeb(read = rust) {
     structure(commands, name, [camel, strict], true);
   variants(commands, "Action", "type", ['rename_all="snake_case"', camelFields, strict], true);
   structure(commands, "Command", [], true);
+  structure(commands, "Bulk", [strict], true);
 
   const { code, errors } = await format(output.pathname, declarations.join("\n"));
   if (errors.length) throw new Error(errors.map((e) => e.message).join("\n"));

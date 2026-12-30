@@ -653,6 +653,11 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
       changed();
       return reply;
     },
+    sendAll({ commands }: { commands: readonly Order[] }): Reply {
+      const answers = commands.map(dispatch);
+      changed();
+      return { status: 200, body: answers.map((each) => ({ body: null, ...each })) };
+    },
     log: (tabId: number) => everyone().find((each) => each.tab?.id === tabId)?.tab?.log ?? null,
     work() {
       for (const { tab } of everyone()) {
