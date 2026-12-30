@@ -68,7 +68,7 @@ struct Walk {
 
 struct LastRun {
     outcome: Outcome,
-    at: ScriptTimestamp,
+    at: Moment,
     inputs: Option<Supplied>,
 }
 
@@ -116,7 +116,7 @@ impl World {
         let mut world = Self {
             jobs: Jobs::default(),
             tab: Tab {
-                now: ScriptTimestamp::now(),
+                now: Moment::now(),
                 online: false,
                 safe: seed.is_multiple_of(2),
             },
@@ -733,8 +733,7 @@ impl World {
     }
 
     fn step(&mut self) {
-        self.tab.now.instant += Duration::from_secs(1);
-        self.tab.now.unix_ms += 1_000;
+        self.tab.now.pass(Duration::from_secs(1), Duration::ZERO);
         (self.ran, self.unlaunched, self.offered) = (None, false, None);
         self.steps += 1;
         if self.steps.is_multiple_of(5) {
@@ -803,9 +802,9 @@ impl World {
             23..=25 => {
                 let run = match &self.jobs.current {
                     Some(JobState::Running { since, .. }) if self.dice.chance(3, 4) => {
-                        since.instant
+                        since.awake()
                     }
-                    _ => self.tab.now.instant,
+                    _ => self.tab.now.awake(),
                 };
                 let action = if self.dice.chance(1, 2) {
                     WatchdogAction::Restart

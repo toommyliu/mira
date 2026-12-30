@@ -11,6 +11,7 @@ mod domain;
 mod fleet;
 mod ids;
 mod lite;
+mod moment;
 mod native_alert;
 mod net;
 mod packages;

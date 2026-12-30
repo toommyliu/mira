@@ -50,6 +50,12 @@ const TIMER_OWNERS = new Set([
   "scripting/skua/worker.rs::listen",
 ]);
 
+const INSTANT_OWNERS = new Set([
+  "remote/server.rs::feed",
+  "remote/tailscale.rs::check",
+  "remote/tailscale.rs::settle",
+]);
+
 function tokenize(source: string): string[] {
   const tokens: string[] = [];
   const lex =
@@ -103,6 +109,7 @@ function parse(source: string, scope: string[]) {
   const packets: PacketImpl[] = [];
   const packetAliases: boolean[] = [];
   const sleeps = new Set<string>();
+  const instants = new Set<string>();
   const timers = new Set(["sleep", "sleep_until"]);
   let i = 0;
 
@@ -250,6 +257,7 @@ function parse(source: string, scope: string[]) {
         test = inherited;
       } else if (take("(")) {
         if (!test && tokens[i - 3] !== "fn" && timers.has(tokens[i - 2]!)) sleeps.add(fn);
+        if (!test && tokens.slice(i - 4, i - 1).join("") === "Instant::now") instants.add(fn);
         scan(scope, test, ")", fn);
       } else if (take("[")) {
         scan(scope, test, "]", fn);
@@ -269,7 +277,7 @@ function parse(source: string, scope: string[]) {
   }
 
   scan(scope, false);
-  return { modules, references, packets, packetAliases, sleeps };
+  return { modules, references, packets, packetAliases, sleeps, instants };
 }
 
 type Graph = Map<string, Set<string>>;
@@ -282,7 +290,7 @@ function analyze(files: Record<string, string>) {
   const owners = new Map<string, string>();
   const parsed = Object.entries(files).map(([file, source]) => {
     const scope = file === "main.rs" ? [] : file.replace(/(\/mod)?\.rs$/, "").split("/");
-    const { modules, references, packets, packetAliases, sleeps } = parse(source, scope);
+    const { modules, references, packets, packetAliases, sleeps, instants } = parse(source, scope);
     for (const { path, test, visible } of modules) {
       if (path.length === 1) {
         production.set(path[0]!, new Set());
@@ -292,11 +300,11 @@ function analyze(files: Record<string, string>) {
       if (visible && path.join("/") === "bridge/generated")
         violations.push(file + " exposes bridge::generated");
     }
-    return { file, scope, references, packets, packetAliases, sleeps };
+    return { file, scope, references, packets, packetAliases, sleeps, instants };
   });
   production.set("main", new Set());
   inclusive.set("main", new Set());
-  for (const { file, scope, references, packets, packetAliases, sleeps } of parsed) {
+  for (const { file, scope, references, packets, packetAliases, sleeps, instants } of parsed) {
     const fileModule = scope[0] ?? "main";
     assert.ok(production.has(fileModule), "Undeclared top-level module for " + file);
     const testFile = scope.some((_, i) => testModules.has(scope.slice(0, i + 1).join("/")));
@@ -306,6 +314,13 @@ function analyze(files: Record<string, string>) {
           const site = file + "::" + fn;
           if (!TIMER_OWNERS.has(site))
             violations.push(site + " should use domain::wait or domain::poll");
+        }
+      }
+      if (["remote", "fleet"].includes(fileModule)) {
+        for (const fn of instants) {
+          const site = file + "::" + fn;
+          if (!INSTANT_OWNERS.has(site))
+            violations.push(site + " should use Moment, since Instant stops while the Mac sleeps");
         }
       }
       for (const test of packetAliases) {
@@ -623,6 +638,23 @@ test("test-only fields, variants, arms and statements leave production siblings 
     const result = analyze({ "main.rs": "mod ruffle;", "ruffle.rs": source });
     assert.deepEqual(result.violations, ["ruffle.rs imports gpui"], source);
   }
+});
+
+test("remote and fleet code cannot read the clock that stops while the Mac sleeps", () => {
+  const source = `
+    fn check() { let at = std::time::Instant::now(); }
+    #[cfg(test)] mod tests { fn check() { let at = Instant::now(); } }
+  `;
+  const result = analyze({
+    "main.rs": "mod remote; mod fleet; mod windows;",
+    "remote/tabs.rs": source,
+    "fleet/servers.rs": source,
+    "windows/glance.rs": source,
+  });
+  assert.deepEqual(result.violations, [
+    "remote/tabs.rs::check should use Moment, since Instant stops while the Mac sleeps",
+    "fleet/servers.rs::check should use Moment, since Instant stops while the Mac sleeps",
+  ]);
 });
 
 test("commas in a test item and its nested types stay test-only", () => {

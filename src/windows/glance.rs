@@ -77,7 +77,7 @@ impl Glance {
                 path: last.as_ref().map(|last| home_relative(&last.shown.entry)),
                 detail: last
                     .as_ref()
-                    .map(|last| format!("{} {}", last.name, ended(&last.shown, now)).into()),
+                    .map(|last| format!("{} {}", last.name, ended(&last.shown)).into()),
                 open: false,
                 ..blank()
             },
@@ -196,24 +196,22 @@ fn behind(waiting: usize, showing_first: bool) -> usize {
     waiting.saturating_sub(usize::from(showing_first))
 }
 
-pub(super) fn ended(last: &ScriptSummary, now: Instant) -> String {
+pub(super) fn ended(last: &ScriptSummary) -> String {
     let verb = match last.phase {
         ScriptPhase::Failed(_) => "failed",
         ScriptPhase::Finished => "finished",
         _ => "stopped",
     };
     match last.time() {
-        Some(ScriptTime::Ended(at)) => {
-            format!("{verb} {}", ago(now.saturating_duration_since(at.instant)))
-        }
+        Some(ScriptTime::Ended(at)) => format!("{verb} {}", ago(at.elapsed())),
         _ => verb.to_owned(),
     }
 }
 
 pub(super) fn script_time(time: ScriptTime, now: Instant) -> String {
     match time {
-        ScriptTime::Running(since) => span(now.saturating_duration_since(since.instant)),
-        ScriptTime::Ended(at) => ago(now.saturating_duration_since(at.instant)),
+        ScriptTime::Running(since) => span(now.saturating_duration_since(since.awake())),
+        ScriptTime::Ended(at) => ago(at.elapsed()),
     }
 }
 
@@ -418,6 +416,7 @@ pub(super) mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::moment::Moment;
     use crate::tabs::{
         jobs::ScriptStatus,
         presence::{
@@ -571,6 +570,16 @@ pub(super) mod tests {
         }
         let never = Glance::of(&Presence::Closed(None), None, now);
         assert_eq!(never.sentence(), "Offline");
+    }
+
+    #[test]
+    fn a_script_that_ended_before_the_mac_slept_counts_the_time_asleep() {
+        let ended_at = Moment::ago(Duration::from_secs(20 * 60));
+        let slept = ended_at.before_sleep(Duration::from_secs(8 * 3600));
+        for (at, shown) in [(ended_at, "finished 20m ago"), (slept, "finished 8h ago")] {
+            let last = ScriptSummary::new("/s/daily.ts", ScriptPhase::Finished, Some(at));
+            assert_eq!(ended(&last), shown);
+        }
     }
 
     #[test]

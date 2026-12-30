@@ -1,11 +1,8 @@
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
 use gpui::{App, AppContext as _, Global, Task};
 
-use crate::{net, worker::AppIoRuntime};
+use crate::{moment::Moment, net, worker::AppIoRuntime};
 
 const SERVERS_FRESH_FOR: Duration = Duration::from_secs(60);
 const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
@@ -14,8 +11,8 @@ const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
 pub(crate) enum ServerCheckStatus {
     Idle,
     Running,
-    Done(Instant),
-    Failed(Instant),
+    Done(Moment),
+    Failed(Moment),
 }
 
 impl ServerCheckStatus {
@@ -40,7 +37,7 @@ type ServerFetch = Box<dyn Fn(&App) -> Task<anyhow::Result<Vec<net::Server>>>>;
 
 pub(crate) struct ServerDirectory {
     list: Vec<net::Server>,
-    fetched_at: Option<Instant>,
+    fetched_at: Option<Moment>,
     status: ServerCheckStatus,
     fetch: ServerFetch,
 }
@@ -66,7 +63,7 @@ impl ServerDirectory {
 
     #[cfg(test)]
     pub(crate) fn sample(list: Vec<net::Server>) -> Self {
-        let now = Instant::now();
+        let now = Moment::now();
         Self {
             list,
             fetched_at: Some(now),
@@ -78,7 +75,7 @@ impl ServerDirectory {
     #[cfg(test)]
     pub(crate) fn sample_after_failure(list: Vec<net::Server>) -> Self {
         Self {
-            status: ServerCheckStatus::Failed(Instant::now() - SERVERS_RECHECK_AFTER),
+            status: ServerCheckStatus::Failed(Moment::ago(SERVERS_RECHECK_AFTER)),
             ..Self::with_fetch(Box::new(move |cx| {
                 let list = list.clone();
                 let executor = cx.background_executor().clone();
@@ -125,14 +122,14 @@ impl ServerDirectory {
                 let directory = cx.global_mut::<Self>();
                 directory.status = match checked {
                     Ok(list) => {
-                        let now = Instant::now();
+                        let now = Moment::now();
                         directory.list = list;
                         directory.fetched_at = Some(now);
                         ServerCheckStatus::Done(now)
                     }
                     Err(error) => {
                         tracing::warn!(error = format!("{error:#}"), "couldn't check the servers");
-                        ServerCheckStatus::Failed(Instant::now())
+                        ServerCheckStatus::Failed(Moment::now())
                     }
                 };
             });
@@ -157,7 +154,7 @@ mod tests {
         cx.update(|cx| {
             let mut directory =
                 ServerDirectory::sample(vec![net::Server::sample("Twig", 42, 100, 20)]);
-            let checked = Instant::now() - SERVERS_RECHECK_AFTER;
+            let checked = Moment::ago(SERVERS_RECHECK_AFTER);
             directory.status = ServerCheckStatus::Done(checked);
             directory.fetched_at = Some(checked);
             cx.set_global(directory);
@@ -167,8 +164,23 @@ mod tests {
                 ServerCheckStatus::Running
             ));
             assert_eq!(ServerDirectory::fresh_servers(cx)[0].name, "Twig");
-            cx.global_mut::<ServerDirectory>().fetched_at =
-                Some(Instant::now() - SERVERS_FRESH_FOR);
+            cx.global_mut::<ServerDirectory>().fetched_at = Some(Moment::ago(SERVERS_FRESH_FOR));
+            assert!(ServerDirectory::fresh_servers(cx).is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_list_from_before_the_mac_slept_needs_checking_again(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut directory =
+                ServerDirectory::sample(vec![net::Server::sample("Twig", 42, 100, 20)]);
+            let checked = Moment::now();
+            assert!(!ServerCheckStatus::Done(checked).stale());
+            let checked = checked.before_sleep(SERVERS_FRESH_FOR);
+            directory.status = ServerCheckStatus::Done(checked);
+            directory.fetched_at = Some(checked);
+            cx.set_global(directory);
+            assert!(ServerDirectory::status(cx).stale());
             assert!(ServerDirectory::fresh_servers(cx).is_empty());
         });
     }

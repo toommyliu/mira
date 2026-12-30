@@ -246,7 +246,7 @@ fn facts(presence: &Presence, switches: bool, now: Instant) -> Vec<Fact> {
         let stopped =
             fact.shown.phase == ScriptPhase::Stopped && presence.standing() == Standing::Idle;
         let time = if closed || stopped {
-            Some(ended(fact.shown, now).into())
+            Some(ended(fact.shown).into())
         } else {
             fact.time.map(|time| script_time(time, now).into())
         };
