@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import * as Schema from "effect/Schema";
 
-import { API, TabId } from "../src/api.ts";
+import { API, type Fleet, TabId } from "../src/api.ts";
+import { members } from "../src/fleet.ts";
+import { NO_ALIASES, learn, redacted } from "../src/redact.ts";
 import {
   ANSWER_MS,
   FOLLOW_TIMEOUT_MS,
@@ -12,7 +14,7 @@ import {
   SILENCE_MS,
   openStream,
 } from "../src/stream.ts";
-import { token } from "./fixtures.ts";
+import { FARM, account, fleet, row, setup, token } from "./fixtures.ts";
 
 const tab = Schema.decodeSync(TabId);
 const encoder = new TextEncoder();
@@ -120,6 +122,7 @@ afterEach(() => {
 function open(page: Page) {
   const links: Link["kind"][] = [];
   const logs: number[] = [];
+  const fleets: Fleet[] = [];
   let current: Link | null = null;
   const stream = openStream({
     token,
@@ -129,7 +132,7 @@ function open(page: Page) {
         links.push(link.kind);
         if (link.kind === "live") current = link;
       },
-      fleet: () => undefined,
+      fleet: (next) => fleets.push(next),
       log: (event) => logs.push(event.tabId),
     },
   });
@@ -137,7 +140,7 @@ function open(page: Page) {
     if (current?.kind !== "live") throw new Error("never went live");
     return current;
   };
-  return { stream, links, logs, live };
+  return { stream, links, logs, fleets, live };
 }
 
 test("follows the chosen tab on the open stream and again after each reconnect", async () => {
@@ -335,6 +338,56 @@ test("gives up on an attempt Mira never answers and tries again", async () => {
   await settle();
   assert.equal(server.connections[1]?.aborted(), false);
   assert.equal(links.at(-1), "live");
+  stream.close();
+});
+
+test("an update replaces the rows it names and keeps every other row as it was", async () => {
+  const { stream, fleets } = open(fakePage().page);
+  const start = fleet({
+    accounts: [account("main"), account("alt")],
+    tabs: [row({ tabId: 9 })],
+    setups: [setup({ id: FARM }), setup()],
+  });
+  const later = {
+    ...start,
+    revision: 8,
+    accounts: [account("main"), { ...account("alt"), name: "Renamed" }],
+  };
+  const { accounts, tabs: _tabs, setups: _setups, ...head } = later;
+  await server.connections[0]?.send("hello", hello("first"));
+  await server.connections[0]?.send("fleet", start);
+  await server.connections[0]?.send("changes", {
+    ...head,
+    accounts: [[1, accounts[1]]],
+    tabs: [],
+    setups: [],
+  });
+  await settle();
+  const [before, after] = fleets;
+  assert.ok(before && after);
+  assert.deepEqual(after, later);
+
+  const aliases = learn(NO_ALIASES, before);
+  const sees = (each: Fleet) => [
+    ...members(each),
+    ...members(redacted(each, aliases)),
+    ...redacted(each, aliases).setups,
+  ];
+  const seen = sees(before);
+  assert.deepEqual(
+    sees(after).map((each, at) => each === seen[at]),
+    [true, false, true, true, false, true, true, true],
+  );
+  stream.close();
+});
+
+test("asks for a reload when Mira names changed rows before sending any", async () => {
+  const { stream, links } = open(fakePage().page);
+  const { accounts: _, ...head } = fleet({});
+  await server.connections[0]?.send("hello", hello("first"));
+  await server.connections[0]?.send("changes", { ...head, accounts: [] });
+  await settle();
+  assert.equal(links.at(-1), "outdated");
   stream.close();
 });
 

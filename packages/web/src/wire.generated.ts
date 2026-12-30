@@ -1,4 +1,4 @@
-export type API = 7;
+export type API = 8;
 export type Values = Readonly<Record<string, unknown>>;
 export type AccountId = string;
 export type SetupId = string;
@@ -169,17 +169,19 @@ export type SetupRow = {
   readonly stoppable: boolean;
   readonly planned: Plan | null;
 };
-export type Fleet = {
+export type Head = {
   readonly api: number;
   readonly instance: string;
   readonly revision: number;
   readonly accountsRevision: number;
   readonly scriptsRevision: number;
   readonly clock: FleetClock;
+};
+export type Fleet = {
   readonly accounts: ReadonlyArray<AccountRow>;
   readonly tabs: ReadonlyArray<Row>;
   readonly setups: ReadonlyArray<SetupRow>;
-};
+} & Head;
 export type ServerState = "idle" | "running" | "done" | "failed";
 export type Server = {
   readonly name: string;

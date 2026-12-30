@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use tokio::sync::watch;
 
-use super::{API, RemoteService, Request, catalog, commands};
+use super::{API, RemoteService, Request, catalog, commands, snapshot::Snapshot};
 use crate::{
     accounts::{AccountId, AccountsStore, setups::SetupId},
     fleet::{
@@ -39,7 +39,7 @@ const FLUSH: Duration = Duration::from_millis(100);
 const BURST: Duration = Duration::from_millis(300);
 
 pub(super) struct Watching {
-    snapshots: watch::Sender<Bytes>,
+    snapshots: watch::Sender<Arc<Snapshot>>,
     revision: u64,
     scripts_revision: Option<u64>,
     viewers: usize,
@@ -48,7 +48,7 @@ pub(super) struct Watching {
 }
 
 impl Watching {
-    pub(super) fn new(snapshots: watch::Sender<Bytes>) -> Self {
+    pub(super) fn new(snapshots: watch::Sender<Arc<Snapshot>>) -> Self {
         Self {
             snapshots,
             revision: 0,
@@ -166,7 +166,7 @@ pub(super) fn handle(request: Request, cx: &mut App) {
 }
 
 #[cfg(test)]
-pub(super) fn published(cx: &App) -> Bytes {
+pub(super) fn published(cx: &App) -> Arc<Snapshot> {
     watching(cx).unwrap().read(cx).snapshots.borrow().clone()
 }
 
@@ -315,11 +315,15 @@ fn flush(cx: &mut App) {
             library: library.as_deref(),
         };
         let fleet = projection.fleet(snapshot, &instance, watching.revision, scripts_revision, cx);
-        let body = serde_json::to_vec(&fleet).expect("fleet serializes");
+        let next = Snapshot::of(&fleet.head)
+            .list("accounts", &fleet.accounts)
+            .list("tabs", &fleet.tabs)
+            .list("setups", &fleet.setups)
+            .after(&watching.snapshots.borrow());
         projector.last = Some(snapshot.clone());
         projector.catalog = library;
         watching.scripts_revision = Some(scripts_revision);
-        watching.snapshots.send_replace(Bytes::from(body));
+        watching.snapshots.send_replace(Arc::new(next));
     });
 }
 
@@ -399,13 +403,20 @@ impl Feed {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Fleet<'a> {
+struct Head<'a> {
     api: u32,
     instance: &'a str,
     revision: u64,
     accounts_revision: u64,
     scripts_revision: u64,
     clock: FleetClock,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Fleet<'a> {
+    #[serde(flatten)]
+    head: Head<'a>,
     accounts: Vec<AccountRow<'a>>,
     tabs: Vec<Row<'a>>,
     setups: Vec<SetupRow<'a>>,
@@ -676,14 +687,16 @@ impl Projection<'_> {
             .map(|view| self.setup(view, cx))
             .collect();
         Fleet {
-            api: API,
-            instance,
-            revision,
-            accounts_revision: snapshot.accounts_revision,
-            scripts_revision,
-            clock: FleetClock {
-                zone: snapshot.zone,
-                refresh: snapshot.refresh.format("%H:%M").to_string(),
+            head: Head {
+                api: API,
+                instance,
+                revision,
+                accounts_revision: snapshot.accounts_revision,
+                scripts_revision,
+                clock: FleetClock {
+                    zone: snapshot.zone,
+                    refresh: snapshot.refresh.format("%H:%M").to_string(),
+                },
             },
             accounts,
             tabs,
@@ -976,7 +989,7 @@ mod tests {
         let mut heard = |cx: &mut gpui::TestAppContext| {
             replied.try_recv().ok()?;
             let snapshot: serde_json::Value =
-                cx.update(|cx| serde_json::from_slice(&published(cx)).unwrap());
+                cx.update(|cx| serde_json::from_slice(published(cx).body()).unwrap());
             Some(snapshot["setups"].clone())
         };
         cx.update(|cx| handle(Request::Attach(reply), cx));

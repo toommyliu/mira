@@ -2,6 +2,7 @@ import {
   API,
   MiraTime,
   decodeBeat,
+  decodeChanges,
   decodeFleet,
   decodeHello,
   decodeLog,
@@ -13,6 +14,7 @@ import {
   type TabId,
   type Token,
 } from "./api.ts";
+import { applyChanges } from "./fleet.ts";
 
 export const PAUSE_AFTER_MS = 10_000;
 export const ANSWER_MS = 15_000;
@@ -72,6 +74,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
   let beat = { time: MiraTime.make(0), at: 0 };
   let heardAt = 0;
   let loss = new AbortController();
+  let fleet: Fleet | null = null;
   let closed = false;
   let finishReconnect = () => {};
 
@@ -188,6 +191,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         failures = 0;
         refollows = 0;
         followed = null;
+        fleet = null;
         heard(hello.value.time);
         set({ kind: "live", streamId: hello.value.streamId, time, lost });
         void sync();
@@ -200,9 +204,17 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         return null;
       }
       case "fleet": {
-        const fleet = decodeFleet(data);
-        if (fleet._tag === "Failure") return "outdated";
-        listener.fleet(fleet.value);
+        const next = decodeFleet(data);
+        if (next._tag === "Failure") return "outdated";
+        fleet = next.value;
+        listener.fleet(fleet);
+        return null;
+      }
+      case "changes": {
+        const changes = decodeChanges(data);
+        if (changes._tag === "Failure" || fleet === null) return "outdated";
+        fleet = applyChanges(fleet, changes.value);
+        listener.fleet(fleet);
         return null;
       }
       case "log": {
