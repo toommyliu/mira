@@ -22,7 +22,8 @@ impl Moment {
     }
 
     pub(crate) fn elapsed(self) -> Duration {
-        Duration::from_millis(Self::now().unix_ms.saturating_sub(self.unix_ms))
+        let wall = Self::now().unix_ms.saturating_sub(self.unix_ms);
+        Duration::from_millis(wall).max(self.awake.elapsed())
     }
 
     pub(crate) fn awake(self) -> Instant {
@@ -58,5 +59,20 @@ impl Moment {
     pub(crate) fn pass(&mut self, awake: Duration, asleep: Duration) {
         self.awake += awake;
         self.unix_ms += (awake + asleep).as_millis() as u64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_counts_sleep_and_survives_the_clock_moving_back() {
+        let minute = Duration::from_secs(60);
+        let earlier = Moment::ago(minute);
+        assert!(earlier.before_sleep(minute).elapsed() >= 2 * minute);
+
+        let clock_moved_back = Moment::of(earlier.awake(), Moment::now().unix_ms() + 3_600_000);
+        assert!(clock_moved_back.elapsed() >= minute);
     }
 }

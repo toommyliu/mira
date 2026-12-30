@@ -51,7 +51,11 @@ const TIMER_OWNERS = new Set([
 ]);
 
 const INSTANT_OWNERS = new Set([
+  "remote/mod.rs::expiry_timer",
+  "remote/mod.rs::invite_on",
+  "remote/mod.rs::waiting",
   "remote/server.rs::feed",
+  "remote/tabs.rs::mark",
   "remote/tailscale.rs::check",
   "remote/tailscale.rs::settle",
 ]);
@@ -257,7 +261,7 @@ function parse(source: string, scope: string[]) {
         test = inherited;
       } else if (take("(")) {
         if (!test && tokens[i - 3] !== "fn" && timers.has(tokens[i - 2]!)) sleeps.add(fn);
-        if (!test && tokens.slice(i - 4, i - 1).join("") === "Instant::now") instants.add(fn);
+        if (!test && tokens[i - 3] === "." && tokens[i - 2] === "now") instants.add(fn);
         scan(scope, test, ")", fn);
       } else if (take("[")) {
         scan(scope, test, "]", fn);
@@ -266,7 +270,9 @@ function parse(source: string, scope: string[]) {
         test = inherited;
         nextBlock = undefined;
       } else if (tokens[i + 1] === "::" && /^\w+$/.test(tokens[i]!)) {
-        reference(scope, path([]), test);
+        const parts = path([]);
+        if (!test && parts.slice(-2).join("::") === "Instant::now") instants.add(fn);
+        reference(scope, parts, test);
       } else {
         i++;
       }
@@ -643,6 +649,9 @@ test("test-only fields, variants, arms and statements leave production siblings 
 test("remote and fleet code cannot read the clock that stops while the Mac sleeps", () => {
   const source = `
     fn check() { let at = std::time::Instant::now(); }
+    fn passed() { let at = seen.unwrap_or_else(Instant::now); }
+    fn executor(cx: &App) { let at = cx.background_executor().now(); }
+    fn allowed() { let at = Moment::now(); }
     #[cfg(test)] mod tests { fn check() { let at = Instant::now(); } }
   `;
   const result = analyze({
@@ -651,10 +660,14 @@ test("remote and fleet code cannot read the clock that stops while the Mac sleep
     "fleet/servers.rs": source,
     "windows/glance.rs": source,
   });
-  assert.deepEqual(result.violations, [
-    "remote/tabs.rs::check should use Moment, since Instant stops while the Mac sleeps",
-    "fleet/servers.rs::check should use Moment, since Instant stops while the Mac sleeps",
-  ]);
+  assert.deepEqual(
+    result.violations,
+    ["remote/tabs.rs", "fleet/servers.rs"].flatMap((file) =>
+      ["check", "passed", "executor"].map(
+        (fn) => `${file}::${fn} should use Moment, since Instant stops while the Mac sleeps`,
+      ),
+    ),
+  );
 });
 
 test("commas in a test item and its nested types stay test-only", () => {
