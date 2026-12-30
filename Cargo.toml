@@ -89,6 +89,7 @@ serde-saphyr = { version = "2.1.1", default-features = false, features = ["deser
 semver = { version = "1", features = ["serde"] }
 serde_json.workspace = true
 sha2 = "0.10"
+socket2.workspace = true
 tempfile = "3.27"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "process", "signal"] }
