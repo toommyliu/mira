@@ -133,7 +133,14 @@ public sealed class Game
         }
     }
 
-    internal T? Send<T>(Request request) => (T?)Json.Convert(Send(request), typeof(T));
+    internal T? Send<T>(Request request)
+    {
+        var reply = Send(request);
+        if (typeof(T) == typeof(bool) && reply is JsonValue value && value.TryGetValue<T>(out var flag)
+            && Newtonsoft.Json.JsonConvert.DefaultSettings is null)
+            return flag;
+        return (T?)Json.Convert(reply, typeof(T));
+    }
 
     internal JsonNode? Send(Request request, CancellationToken? cancel = null)
     {
