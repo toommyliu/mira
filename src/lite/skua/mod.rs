@@ -25,9 +25,33 @@ impl ProtocolBackend<'_> {
 #[cfg(test)]
 mod tests {
     use super::super::testing::Game;
-    use crate::bridge::{AuthBackend, BankBackend, flash, skua};
+    use crate::bridge::{AuthBackend, BankBackend, SkuaBackend, flash, skua};
     use mira_protocol::testing::{BANK, LOGIN};
     use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn item_name_search_matches_substrings_after_lowercasing() {
+        let game = Game::new().await;
+        let _peer = game.ready("[]").await;
+        game.inject(
+            r#""cmd":"loadInventoryBig","items":[
+                {"ItemID":1,"sName":"Iron Key"},
+                {"ItemID":2,"sName":"Émeraude"}]"#,
+        )
+        .await;
+        let find = |name: &str| {
+            let rows = game
+                .backend()
+                .find_items_by_name("world.myAvatar.items".into(), name.into())
+                .unwrap()
+                .unwrap();
+            serde_json::from_str::<Vec<Value>>(&rows).unwrap()
+        };
+        assert_eq!(find("ON ke")[0]["sName"], "Iron Key");
+        assert_eq!(find("éM")[0]["sName"], "Émeraude");
+        assert_eq!(find("").len(), 2);
+        assert!(find("Keys").is_empty());
+    }
 
     #[tokio::test]
     #[expect(

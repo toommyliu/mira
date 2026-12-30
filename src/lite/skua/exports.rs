@@ -623,7 +623,16 @@ impl SkuaBackend for ProtocolBackend<'_> {
 
     fn find_items_by_name(&self, path: String, name: String) -> Result<Option<String>> {
         let wanted = name.to_lowercase();
-        self.matching_items(&path, |i| i.name.to_lowercase().contains(&wanted))
+        self.matching_items(&path, |i| {
+            if !i.name.is_ascii() {
+                return i.name.to_lowercase().contains(&wanted);
+            }
+            wanted.is_empty()
+                || i.name
+                    .as_bytes()
+                    .windows(wanted.len())
+                    .any(|part| part.eq_ignore_ascii_case(wanted.as_bytes()))
+        })
     }
 
     fn find_items_by_id(&self, path: String, id: i32) -> Result<Option<String>> {
