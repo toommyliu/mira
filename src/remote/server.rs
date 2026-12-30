@@ -50,7 +50,7 @@ const MAX_STREAMS: usize = 8;
 const MAX_ASKS: usize = 32;
 const MAX_BULK_ASKS: usize = MAX_ASKS / 2;
 const MAX_BODY: usize = 8 << 10;
-const MAX_BULK_BODY: usize = 256 << 10;
+const MAX_BULK_BODY: usize = 1 << 20;
 const HEADER_DEADLINE: Duration = Duration::from_secs(10);
 #[cfg(not(test))]
 const BODY_DEADLINE: Duration = Duration::from_secs(10);

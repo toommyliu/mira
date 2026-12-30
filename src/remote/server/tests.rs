@@ -1121,13 +1121,12 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
         );
         assert_eq!(post(harness.port, path, &bearer, json!({})).status, 400);
     }
-    let start = json!({
+    let single = json!({
+        "instance": "abc",
         "type": "start_setup",
         "setupId": "00000000-0000-4000-8000-000000000001",
         "name": "Daily",
     });
-    let mut single = start.clone();
-    single["instance"] = json!("abc");
     let conflict = json!({
         "status": 409,
         "body": {
@@ -1140,17 +1139,21 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
         post(harness.port, "/api/v1/commands", &bearer, single).contract(),
         conflict
     );
-    let starts = vec![start; 200];
-    assert!(json!(starts).to_string().len() > MAX_BODY);
+    let run = json!({
+        "type": "run",
+        "target": {"tabId": 1, "revision": 1},
+        "scriptId": "hunt",
+        "inputs": {"kind": "overrides", "values": {"items": "a".repeat(MAX_BODY - 512)}},
+    });
     assert_eq!(
         post(
             harness.port,
             "/api/v1/commands/bulk",
             &bearer,
-            json!({"instance": "abc", "commands": starts})
+            json!({"instance": "abc", "commands": vec![run; 100]})
         )
         .contract(),
-        json!({"status": 200, "body": vec![conflict; 200]})
+        json!({"status": 200, "body": vec![conflict; 100]})
     );
     assert_eq!(get(harness.port, "/api/v1/tabs", &[]).status, 404);
 }
