@@ -20,10 +20,7 @@ pub(super) fn matches(item: &Item, selector: &Value) -> bool {
 }
 
 pub(super) fn bag(w: &World) -> impl Iterator<Item = &Item> {
-    w.inventory
-        .items
-        .iter()
-        .filter(|i| i.pool() != InvCat::House)
+    w.inventory.items.iter().filter(|i| !i.in_house())
 }
 
 pub(super) fn find<'a>(w: &'a World, selector: &Value) -> Option<&'a Item> {

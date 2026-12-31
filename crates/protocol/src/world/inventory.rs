@@ -23,12 +23,21 @@ pub enum InvCat {
 impl InvCat {
     pub const MISC_TYPES: [&str; 4] = ["Item", "Note", "Quest Item", "Resource"];
 
+    fn class_or_house(kind: &str, house: bool) -> Option<Self> {
+        match kind {
+            "Class" => Some(Self::Class),
+            "House" | "Wall Item" | "Floor Item" | "Guild" => Some(Self::House),
+            _ if house => Some(Self::House),
+            _ => None,
+        }
+    }
+
     pub fn classify(kind: &str, meta: &str, house: bool) -> Self {
+        if let Some(pool) = Self::class_or_house(kind, house) {
+            return pool;
+        }
         let meta = meta.trim();
         match kind {
-            "Class" => Self::Class,
-            "House" | "Wall Item" | "Floor Item" | "Guild" => Self::House,
-            _ if house => Self::House,
             "Item" if !meta.is_empty() && meta.bytes().all(|b| b.is_ascii_digit()) => Self::Bag,
             _ if Self::MISC_TYPES.contains(&kind) => Self::Misc,
             _ => Self::Bag,
@@ -154,6 +163,10 @@ impl Item {
 
     pub fn pool(&self) -> InvCat {
         InvCat::classify(&self.kind, &self.meta, self.house)
+    }
+
+    pub fn in_house(&self) -> bool {
+        InvCat::class_or_house(&self.kind, self.house) == Some(InvCat::House)
     }
 
     pub fn bank_item(&self) -> encode::BankItem {
@@ -304,13 +317,8 @@ impl Inventory {
         let carried = data["items"].is_array() || data["items"].is_object();
         let house =
             data["hitems"].is_null() || data["hitems"].is_array() || data["hitems"].is_object();
-        self.items.retain(|item| {
-            if item.pool() == InvCat::House {
-                !house
-            } else {
-                !carried
-            }
-        });
+        self.items
+            .retain(|item| if item.in_house() { !house } else { !carried });
         if data["items"].is_null() {
             out.push(WorldEvent::Malformed("items"));
         }

@@ -17,10 +17,7 @@ use mira_protocol::{
 use std::collections::HashSet;
 
 pub(super) fn house(w: &World) -> impl Iterator<Item = &Item> {
-    w.inventory
-        .items
-        .iter()
-        .filter(|i| i.pool() == InvCat::House)
+    w.inventory.items.iter().filter(|i| i.in_house())
 }
 
 fn temp_row(i: &Item) -> Value {
