@@ -118,7 +118,14 @@ fn stopping(cx: &App) -> impl Future<Output = ()> + Send + use<> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static START_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn read_for_start(script: PathBuf, cx: &App) -> Task<InputRead> {
+    #[cfg(test)]
+    START_READS.set(START_READS.get() + 1);
     if !crate::packages::is_skua_script(&script) {
         return read_static(script, cx);
     }

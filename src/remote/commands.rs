@@ -1113,9 +1113,11 @@ export default function* () {}"#;
     }
 
     #[gpui::test]
-    async fn bulk_runs_validate_inputs_and_the_file_for_each_account(
+    async fn bulk_runs_share_inspection_but_validate_each_accounts_inputs_and_file(
         cx: &mut gpui::TestAppContext,
     ) {
+        use crate::tabs::inspector::START_READS;
+
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hunt.ts");
         std::fs::write(&path, NEEDS_KILLS).unwrap();
@@ -1135,16 +1137,21 @@ export default function* () {}"#;
             })
         };
         let bulk: Bulk = serde_json::from_value(json!({"instance":"a","sentAt":0,
-            "commands":[order("main",json!(4)), order("alt",json!("bad")), order("alt",json!(7))]
+            "commands":[order("main",json!(4)), order("alt",json!(7)),
+                        order("alt",json!("bad")), order("alt",json!(7))]
         }))
         .unwrap();
         let mut actions = bulk.into_commands().map(|command| command.action);
         let mut app = cx.to_async();
         let device = serde_json::from_value(json!("phone")).unwrap();
-        assert!(matches!(
-            actions.next().unwrap().execute(&device, &mut app).await,
-            Ok(Executed::Account(_))
-        ));
+        START_READS.set(0);
+        for action in actions.by_ref().take(2) {
+            assert!(matches!(
+                action.execute(&device, &mut app).await,
+                Ok(Executed::Account(_))
+            ));
+        }
+        assert_eq!(START_READS.get(), 1);
         assert_eq!(
             run(actions.next().unwrap(), &mut app).await,
             Err(Refusal::Inputs)
