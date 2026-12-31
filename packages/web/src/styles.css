@@ -3446,6 +3446,7 @@ span.log-text[data-tone] {
   }
 
   .accounts {
+    display: block;
     margin-top: var(--space-4);
   }
 
