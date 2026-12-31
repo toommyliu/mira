@@ -41,7 +41,6 @@ const BURST: Duration = Duration::from_millis(300);
 
 pub(super) struct Watching {
     snapshots: watch::Sender<Arc<Snapshot>>,
-    revision: u64,
     scripts_revision: Option<u64>,
     viewers: usize,
     projector: Option<Projector>,
@@ -52,7 +51,6 @@ impl Watching {
     pub(super) fn new(snapshots: watch::Sender<Arc<Snapshot>>) -> Self {
         Self {
             snapshots,
-            revision: 0,
             scripts_revision: None,
             viewers: 0,
             projector: None,
@@ -280,7 +278,6 @@ fn scan(cx: &mut App) -> Option<script_catalog::Scan> {
 }
 
 pub(super) fn flush(cx: &mut App) {
-    let instance = cx.global::<RemoteService>().instance.clone();
     with_watching(cx, |watching, cx| {
         let Some(projector) = watching.projector.as_mut() else {
             return;
@@ -311,12 +308,14 @@ pub(super) fn flush(cx: &mut App) {
         {
             return;
         }
-        watching.revision += 1;
+        let remote = cx.global::<RemoteService>();
+        let revision = remote.fleet_revision.get() + 1;
+        remote.fleet_revision.set(revision);
         let projection = Projection {
             library: library.as_deref(),
         };
-        let fleet = projection.fleet(snapshot, &instance, watching.revision, scripts_revision, cx);
-        let next = Snapshot::of(&fleet.head)
+        let fleet = projection.fleet(snapshot, &remote.instance, revision, scripts_revision, cx);
+        let next = Snapshot::of(revision, &fleet.head)
             .list("accounts", &fleet.accounts)
             .list("tabs", &fleet.tabs)
             .list("setups", &fleet.setups)
@@ -1441,8 +1440,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_scripts_revision_keeps_rising_while_remote_access_is_off(cx: &mut gpui::TestAppContext) {
+    fn fleet_and_scripts_revisions_survive_remote_access_restarts(cx: &mut gpui::TestAppContext) {
         let folder = watch_library("remote-scripts-revision-toggle", cx);
+        let devices = cx.read(crate::remote::devices).unwrap();
         let hunt = folder.join("scripts/hunt.ts");
         let turn_off = |cx: &mut gpui::TestAppContext| {
             cx.update(|cx| {
@@ -1452,7 +1452,12 @@ mod tests {
             publish(cx);
         };
         let turn_on = |cx: &mut gpui::TestAppContext| {
-            cx.update(|cx| crate::remote::watch(&folder, cx));
+            cx.update(|cx| {
+                cx.global_mut::<RemoteService>().owner =
+                    crate::remote::Owner::Ready(devices.clone());
+                crate::remote::start_fake(crate::remote::Reach::Checking, cx);
+                crate::remote::attach(cx);
+            });
             publish(cx);
         };
         let create = |name: &'static str, cx: &mut gpui::TestAppContext| {
@@ -1464,12 +1469,13 @@ mod tests {
             publish(cx);
         };
         create("Bones", cx);
-        let (_, first) = revisions(cx);
+        let (before, first) = revisions(cx);
 
         turn_off(cx);
         create("Aura", cx);
         turn_on(cx);
-        let (_, preset) = revisions(cx);
+        let (after, preset) = revisions(cx);
+        assert!(after > before);
         assert!(preset > first);
 
         turn_off(cx);

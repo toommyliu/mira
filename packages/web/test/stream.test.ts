@@ -26,6 +26,7 @@ type Connection = {
   end: () => Promise<void>;
   aborted: () => boolean;
   page: string | null;
+  fleet: string | null;
 };
 
 function fakeServer() {
@@ -55,6 +56,7 @@ function fakeServer() {
       end: () => writer.close(),
       aborted: () => aborted,
       page: new Headers(init?.headers).get("Mira-Page"),
+      fleet: new Headers(init?.headers).get("Mira-Fleet"),
     });
     return new Response(readable, { status: 200 });
   };
@@ -174,6 +176,26 @@ test("follows the chosen tab on the open stream and again after each reconnect",
   await settle();
   assert.deepEqual(server.follows.at(-1), { streamId: "second", tabId: 5 });
   assert.deepEqual(links, ["connecting", "live", "retrying", "live"]);
+  stream.close();
+});
+
+test("a reconnect can start with changes to the last fleet the page received", async () => {
+  const { stream, fleets } = open(fakePage().page);
+  const first = server.connections[0];
+  assert.equal(first?.fleet, null);
+  const start = fleet({ revision: 7, accounts: [account("main"), account("alt")] });
+  await first.send("hello", hello("first"));
+  await first.send("fleet", start);
+  await first.end();
+  await settle();
+  mock.timers.tick(1_000);
+  await settle();
+  const second = server.connections[1];
+  assert.equal(second?.fleet, "instance:7");
+  await second.send("hello", hello("second"));
+  await second.send("changes", { ...start, revision: 8, accounts: [[1, account("new")]] });
+  await settle();
+  assert.deepEqual(fleets[1], fleet({ revision: 8, accounts: [account("main"), account("new")] }));
   stream.close();
 });
 
