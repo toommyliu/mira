@@ -296,6 +296,24 @@ public class EventsTests
     }
 
     [Fact]
+    public void Extension_packets_stay_separate_after_a_large_or_malformed_message()
+    {
+        var bot = Offline.Bot();
+        var received = new List<string>();
+        bot.Events.ExtensionPacketReceived += packet => received.Add((string)packet["params"]["text"]);
+        void Deliver(string packet) => Runner.Deliver(bot, (Flash)bot.Flash, new JsonObject { ["event"] = "extensionResponse", ["packet"] = packet });
+        var text = new string('x', 8192);
+        var large = $$"""{"text":"{{text}}"}""";
+
+        Assert.Throws<Newtonsoft.Json.JsonReaderException>(() => Deliver(large + "{}"));
+        Assert.Throws<Newtonsoft.Json.JsonReaderException>(() => Deliver(large[..^1]));
+        Deliver(large);
+        Deliver("""{"text":"ok"}""");
+
+        Assert.Equal([text, "ok"], received);
+    }
+
+    [Fact]
     public void Raw_packets_reach_listeners_without_the_debug_length()
     {
         var bot = Offline.Bot();
