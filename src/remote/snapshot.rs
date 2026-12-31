@@ -76,7 +76,8 @@ impl Snapshot {
         let mut changes = self.body[self.head.clone()].to_vec();
         for (list, before) in self.lists.iter().zip(&sent.lists) {
             if list.rows.len() != before.rows.len() {
-                return None;
+                self.splice(&mut changes, list, sent, before);
+                continue;
             }
             open(&mut changes, list.name);
             let mut separator = "";
@@ -93,6 +94,31 @@ impl Snapshot {
         }
         changes.push(b'}');
         Some(changes)
+    }
+
+    fn splice(&self, changes: &mut Vec<u8>, list: &List, sent: &Self, before: &List) {
+        let same = |a: usize, b: usize| {
+            self.body[list.rows[a].clone()] == sent.body[before.rows[b].clone()]
+        };
+        let (mut end, mut to) = (list.rows.len(), before.rows.len());
+        let mut from = 0;
+        while from < end.min(to) && same(from, from) {
+            from += 1;
+        }
+        while end > from && to > from && same(end - 1, to - 1) {
+            end -= 1;
+            to -= 1;
+        }
+        write!(
+            changes,
+            r#","{}":{{"from":{from},"to":{to},"rows":["#,
+            list.name
+        )
+        .expect("writing to memory works");
+        if from < end {
+            changes.extend_from_slice(&self.body[list.rows[from].start..list.rows[end - 1].end]);
+        }
+        changes.extend_from_slice(b"]}");
     }
 }
 
@@ -163,14 +189,17 @@ mod tests {
     }
 
     #[test]
-    fn a_list_that_grew_or_shrank_has_no_changes_to_send() {
-        let first = snapshot(1, &[json!("a")], &[]);
-        for next in [
-            snapshot(2, &[], &[]),
-            snapshot(2, &[json!("a"), json!("b")], &[]),
-            snapshot(2, &[json!("a")], &[json!("x")]),
-        ] {
-            assert!(next.changes_since(&first).is_none());
-        }
+    fn a_resize_keeps_both_ends_and_sends_only_the_replacement() {
+        let first = snapshot(1, &[json!("a"), json!("b"), json!("c")], &[json!("x")]);
+        let next = snapshot(2, &[json!("a"), json!("c")], &[json!("x"), json!("y")]);
+        let changes = next.changes_since(&first).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&changes).unwrap(),
+            json!({
+                "revision": 2,
+                "accounts": {"from": 1, "to": 2, "rows": []},
+                "setups": {"from": 1, "to": 1, "rows": ["y"]},
+            })
+        );
     }
 }

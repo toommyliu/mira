@@ -29,7 +29,13 @@ export type Member = {
 
 export type Scope = { kind: "all" } | { kind: "setup"; id: SetupId };
 
-function patched<T>(rows: readonly T[], changes: readonly (readonly [number, T])[]): readonly T[] {
+function patched<T>(
+  rows: readonly T[],
+  changes: readonly (readonly [number, T])[] | { from: number; to: number; rows: readonly T[] },
+): readonly T[] {
+  if ("from" in changes) {
+    return rows.slice(0, changes.from).concat(changes.rows, rows.slice(changes.to));
+  }
   if (changes.length === 0) return rows;
   const next = [...rows];
   for (const [at, row] of changes) next[at] = row;
