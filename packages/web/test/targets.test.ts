@@ -48,6 +48,9 @@ test("quick picks offer accounts by state, then by setup", () => {
     ["Online", ["busy", "free", "held"]],
     ["Daily", ["busy", "closed"]],
   ]);
+  const subset = named("free", "closed");
+  const daily = only(quickPicks(subset, MIRA, { kind: "all" }).setups);
+  assert.deepEqual(daily.members, keysOf(named("closed")));
 });
 
 test("a setup's own dialog offers no setups to pick from", () => {

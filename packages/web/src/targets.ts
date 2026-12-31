@@ -1,6 +1,6 @@
-import type { Fleet, RunEffect as AccountEffect } from "./api.ts";
+import type { AccountId, Fleet, RunEffect as AccountEffect } from "./api.ts";
 import { count, names } from "./facts.ts";
-import { type Member, type Scope, can, inScope, keyText } from "./fleet.ts";
+import { type Member, type Scope, can, keyText } from "./fleet.ts";
 
 export type RunEffect = AccountEffect | "queues";
 
@@ -65,17 +65,26 @@ export function quickPicks(
   scope: Scope,
 ): { states: QuickPick[]; setups: QuickPick[] } {
   const setups = scope.kind === "all" ? fleet.setups : [];
+  const accounts = new Map<AccountId, string>();
+  if (setups.length > 0) {
+    for (const { key } of pool) {
+      if (key.kind === "account") accounts.set(key.id, keyText(key));
+    }
+  }
   return {
     states: [
       { key: "ready", label: "Ready to run", members: keysOf(pool.filter(ready)) },
       { key: "online", label: "Online", members: keysOf(pool.filter(online)) },
     ],
     setups: setups
-      .map(({ id, name }) => ({
-        key: id,
-        label: name,
-        members: keysOf(inScope(pool, fleet, { kind: "setup", id })),
-      }))
+      .map(({ id, name, members }) => {
+        const picked = new Set<string>();
+        for (const member of members) {
+          const key = accounts.get(member);
+          if (key !== undefined) picked.add(key);
+        }
+        return { key: id, label: name, members: picked };
+      })
       .filter(({ members }) => members.size > 0),
   };
 }
