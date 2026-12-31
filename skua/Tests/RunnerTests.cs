@@ -546,12 +546,12 @@ public class RunnerTests
                     object metadata = new AssociatedMetadataTypeTypeDescriptionProvider(typeof(Drop));
                     if (rows is not IBindingList || metadata is not TypeDescriptionProvider)
                         throw new InvalidOperationException("Data views and annotations must share the script's component model.");
-                    IDictionary<string, object> expando = new ExpandoObject();
-                    expando["Zone"] = "Yulgar";
+                    dynamic expando = new ExpandoObject();
+                    expando.Zone = "Yulgar";
                     bot.Flash.CallGameFunction("world.probe",
                         new Drop { Id = 7, Name = "gem", Extra = new() { ["rare"] = true } },
                         new List<Dictionary<DateTime, int[]>> { new() { [new DateTime(2026, 12, 1)] = [1, 2] } },
-                        expando,
+                        (object)expando,
                         Mode.Second);
                     if (new Mira.Skua.Bot.AdvancedSkills(@"{{skills}}").LoadedSkills.Count != 1)
                         throw new InvalidOperationException("The class rotations didn't load.");
