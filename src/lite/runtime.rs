@@ -7,7 +7,7 @@ use tokio::sync::{oneshot, watch};
 
 use super::{Resources, Runtime, Session};
 use crate::{
-    domain::auth::{Credentials, LOGIN_GATE, Logins, Request as AuthRequest},
+    domain::auth::{LOGIN_GATE, Logins, Request as AuthRequest},
     scripting::{self, Calls, ToPlayer},
     session::{self, Command, Executor, Launch, Output, PlayerExit, SessionCalls, Shutdown},
     worker::Worker,
@@ -17,11 +17,7 @@ pub(crate) enum Msg {
     Poll(async_task::Runnable),
     Script(ToPlayer),
     Command(Command),
-    SignIn {
-        credentials: Credentials,
-        server: Option<String>,
-    },
-    Relog,
+    Login(AuthRequest),
     Stop,
     #[cfg(test)]
     Probe(oneshot::Sender<usize>),
@@ -113,15 +109,8 @@ impl Runtime {
         let _ = self.inbox.send(Msg::Command(command));
     }
 
-    pub(crate) fn sign_in(&self, credentials: Credentials, server: Option<String>) {
-        let _ = self.inbox.send(Msg::SignIn {
-            credentials,
-            server,
-        });
-    }
-
-    pub(crate) fn relog(&self) {
-        let _ = self.inbox.send(Msg::Relog);
+    pub(crate) fn login(&self, request: AuthRequest) {
+        let _ = self.inbox.send(Msg::Login(request));
     }
 }
 
@@ -190,14 +179,7 @@ fn run(
                 shared.cooldown.clone(),
                 command,
             )),
-            Ok(Msg::SignIn {
-                credentials,
-                server,
-            }) => shared.logins.request(AuthRequest::SignIn {
-                credentials,
-                server,
-            }),
-            Ok(Msg::Relog) => shared.logins.request(AuthRequest::Relog),
+            Ok(Msg::Login(request)) => shared.logins.request(request),
             Ok(Msg::Stop) => break Ok(Shutdown),
             Err(error) => break Err(error.into()),
             #[cfg(test)]

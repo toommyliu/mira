@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::auth::Request as AuthRequest;
 use futures::FutureExt as _;
 
 #[gpui::test]
@@ -348,7 +349,7 @@ fn player_failure_before_initial_sign_in_keeps_the_account_and_its_queue(
     assert!(
         !player
             .try_iter()
-            .any(|msg| matches!(msg, crate::ruffle::Msg::SignIn { .. }))
+            .any(|msg| matches!(msg, crate::ruffle::Msg::Login(AuthRequest::SignIn { .. })))
     );
     std::fs::remove_dir_all(folder).unwrap();
 }

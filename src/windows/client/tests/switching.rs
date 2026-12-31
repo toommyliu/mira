@@ -8,6 +8,7 @@ use crate::{
     accounts::Draft,
     automation::packets::{self, Captured},
     bridge::{BridgeError, packets::Sender},
+    domain::auth::Request as AuthRequest,
     fleet::{commands, view::FleetView},
     lite,
     ruffle::{self, Msg, view::ViewEvent},
@@ -276,10 +277,10 @@ fn switching_waits_for_the_worker_and_preserves_the_tab_and_logs(cx: &mut TestAp
                             Msg::View(ViewEvent::Focus(_)) => focused = true,
                             Msg::View(ViewEvent::Throttle(_)) => throttled = true,
                             Msg::FullScreen(_) => fullscreen = true,
-                            Msg::SignIn {
+                            Msg::Login(AuthRequest::SignIn {
                                 credentials,
                                 server,
-                            } => {
+                            }) => {
                                 assert!(resized && focused && throttled && fullscreen);
                                 logins.push((credentials.password, server));
                             }
@@ -291,10 +292,10 @@ fn switching_waits_for_the_worker_and_preserves_the_tab_and_logs(cx: &mut TestAp
                     let presentation = *view.automation.watch_presentation().borrow();
                     assert!(!presentation.unfocused_tab && !presentation.occluded_window);
                     for message in rx.try_iter() {
-                        if let lite::Msg::SignIn {
+                        if let lite::Msg::Login(AuthRequest::SignIn {
                             credentials,
                             server,
-                        } = message
+                        }) = message
                         {
                             logins.push((credentials.password, server));
                         }
@@ -1177,10 +1178,10 @@ fn lite_canvas_signs_in_once_for_each_login_and_server_choice(cx: &mut TestAppCo
             let logins: Vec<_> = rx
                 .try_iter()
                 .filter_map(|msg| match msg {
-                    lite::Msg::SignIn {
+                    lite::Msg::Login(AuthRequest::SignIn {
                         credentials,
                         server,
-                    } => Some((credentials.username, credentials.password, server)),
+                    }) => Some((credentials.username, credentials.password, server)),
                     _ => None,
                 })
                 .collect();

@@ -18,7 +18,7 @@ use crate::{
     },
     bridge::packets::Sender,
     domain::{
-        auth::{Credentials, Logins},
+        auth::{Credentials, Logins, Request as AuthRequest},
         inventory::ItemQuery,
         packets::{Delivery, PacketTarget},
         roster::Roster,
@@ -89,13 +89,13 @@ impl Running {
     }
 
     fn sign_in(&self) {
-        self.runtime.sign_in(
-            Credentials {
+        self.runtime.login(AuthRequest::SignIn {
+            credentials: Credentials {
                 username: "Aster".into(),
                 password: "a+b &c".into(),
             },
-            Some("Alpha".into()),
-        );
+            server: Some("Alpha".into()),
+        });
     }
 
     async fn enter(&self, area: &str, items: &str) -> Peer {

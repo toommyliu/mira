@@ -402,6 +402,7 @@ mod tests {
             watchdog::{Fired, WatchdogAction, WatchdogTrigger},
         },
         bridge::BridgeError,
+        domain::auth::Request as AuthRequest,
         domain::player::Identity,
         packages,
         ruffle::Msg,
@@ -1765,7 +1766,7 @@ export default function* () {
             );
         });
         assert!(player.try_iter().any(
-            |message| matches!(message, Msg::SignIn {server: Some(name), ..} if name == "Twig")
+            |message| matches!(message, Msg::Login(AuthRequest::SignIn {server: Some(name), ..}) if name == "Twig")
         ));
         tab.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
         cx.update(|cx| {
@@ -1784,7 +1785,7 @@ export default function* () {
             ));
             commands::select_server(connect(), cx).unwrap();
         });
-        assert!(player.try_iter().any(|message| matches!(message, Msg::SignIn { credentials, server: Some(name) } if credentials.username == "main" && name == "Twig")));
+        assert!(player.try_iter().any(|message| matches!(message, Msg::Login(AuthRequest::SignIn { credentials, server: Some(name) }) if credentials.username == "main" && name == "Twig")));
         for status in [
             ConnectionStatus::Reconnecting(Recovery::Attempt { attempt: 1, of: 4 }),
             ConnectionStatus::Joining { server: None },
@@ -1796,7 +1797,7 @@ export default function* () {
             cx.update(|cx| commands::select_server(connect(), cx))
                 .unwrap();
             assert!(player.try_iter().any(
-                |message| matches!(message, Msg::SignIn {server: Some(name), ..} if name == "Twig")
+                |message| matches!(message, Msg::Login(AuthRequest::SignIn {server: Some(name), ..}) if name == "Twig")
             ));
         }
         AccountsStore::flush(&mut cx.to_async()).await.unwrap();
