@@ -136,6 +136,23 @@ pub(crate) enum RunResult {
     Unavailable,
 }
 
+impl RunResult {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Started => "Started",
+            Self::NoSetup => "Setup not found",
+            Self::AccountsUnreadable => "Accounts unreadable",
+            Self::NoScript => "No script",
+            Self::NoMembers => "No accounts",
+            Self::DotnetUnavailable => ".NET unavailable",
+            Self::ScriptBroken => "Script broken",
+            Self::NeedsInputs => "Needs inputs",
+            Self::InputsUnreadable => "Inputs unreadable",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+}
+
 impl ScheduleTrigger {
     pub(crate) fn every_day(at: NaiveTime) -> Self {
         Self {

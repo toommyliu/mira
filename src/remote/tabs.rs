@@ -424,9 +424,11 @@ struct Fleet<'a> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct FleetClock {
     zone: Option<&'static str>,
     refresh: String,
+    default_start: chrono::NaiveTime,
 }
 
 #[derive(Serialize)]
@@ -623,9 +625,16 @@ struct LaunchOptions {
 }
 
 #[derive(Serialize)]
+struct LastRun {
+    at: chrono::DateTime<chrono::Utc>,
+    label: &'static str,
+    started: bool,
+}
+
+#[derive(Serialize)]
 struct Plan {
     trigger: schedules::ScheduleTrigger,
-    last: Option<schedules::ScheduleOutcome>,
+    last: Option<LastRun>,
     next: Option<Next>,
 }
 
@@ -705,6 +714,7 @@ impl Projection<'_> {
                 clock: FleetClock {
                     zone: snapshot.zone,
                     refresh: snapshot.refresh.format("%H:%M").to_string(),
+                    default_start: schedules::start_after_refresh(snapshot.refresh),
                 },
             },
             accounts,
@@ -815,7 +825,11 @@ impl Projection<'_> {
             .collect();
         let planned = view.planned.map(|plan| Plan {
             trigger: plan.trigger,
-            last: plan.last,
+            last: plan.last.map(|last| LastRun {
+                at: last.at,
+                label: last.result.label(),
+                started: last.result == schedules::RunResult::Started,
+            }),
             next: plan.next.map(|next| match next {
                 NextRun::Paused => Next::Paused,
                 NextRun::Overdue => Next::Overdue,
@@ -1670,7 +1684,7 @@ mod tests {
             let mut fleet = json!(projection.fleet(&snapshot, "abc", 1, 1, cx));
             assert_eq!(
                 fleet["clock"],
-                json!({ "zone": "America/Los_Angeles", "refresh": "21:00" })
+                json!({ "zone": "America/Los_Angeles", "refresh": "21:00", "defaultStart": "21:05:00" })
             );
             let rows = fleet["setups"].take();
             (script, preset, rows)
@@ -1696,7 +1710,7 @@ mod tests {
                         "at": at,
                         "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
                     },
-                    "last": { "at": "2026-12-09T05:01:00Z", "result": "noMembers" },
+                    "last": { "at": "2026-12-09T05:01:00Z", "label": "No accounts", "started": false },
                     "next": { "kind": "at", "at": "2026-12-10T05:02:00Z" },
                 },
             })

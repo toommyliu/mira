@@ -293,7 +293,7 @@ pub(super) enum Refusal {
     Taken,
     Save,
     Schedule,
-    ScheduleConflict(String),
+    ScheduleConflict { message: String, overlap: bool },
     NoAccount,
     Server,
     NotReady,
@@ -382,7 +382,7 @@ impl Refusal {
                 S::INTERNAL_SERVER_ERROR,
                 "Mira couldn't save the schedule. Check disk space and permissions on the Mac.",
             ),
-            Self::ScheduleConflict(message) => (S::CONFLICT, message),
+            Self::ScheduleConflict { message, .. } => (S::CONFLICT, message),
             Self::NoAccount => (
                 S::CONFLICT,
                 "Choose a saved account to connect to a server.",
@@ -438,8 +438,14 @@ impl From<ScheduleError> for Refusal {
             ScheduleError::Unsaved => Self::SetupGone,
             ScheduleError::SetupUnsaved(_) => Self::Save,
             ScheduleError::SetupChanged => Self::AccountsChanged,
-            ScheduleError::Overlap(message) => Self::ScheduleConflict(message),
-            ScheduleError::Unsupported => Self::ScheduleConflict(error.to_string()),
+            ScheduleError::Overlap(message) => Self::ScheduleConflict {
+                message,
+                overlap: true,
+            },
+            ScheduleError::Unsupported => Self::ScheduleConflict {
+                message: error.to_string(),
+                overlap: false,
+            },
             ScheduleError::Unread | ScheduleError::Backup(_) | ScheduleError::Write(_) => {
                 Self::Schedule
             }
@@ -1118,6 +1124,10 @@ export default function* () {}"#;
             .unwrap()["setupId"]
             .clone();
         let overlap = schedule(&boss).await.unwrap_err();
+        assert!(matches!(
+            overlap,
+            Refusal::ScheduleConflict { overlap: true, .. }
+        ));
         let (code, message) = overlap.describe();
         assert_eq!(code, StatusCode::CONFLICT);
         assert_eq!(

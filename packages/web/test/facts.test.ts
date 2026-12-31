@@ -3,7 +3,6 @@ import { test } from "node:test";
 
 import type { Day } from "../src/api.ts";
 import {
-  defaultStart,
   knownZone,
   lastRun,
   nextRun,
@@ -109,7 +108,7 @@ test("a queue count takes the place of no script", () => {
 
 test("says a scheduled run had no accounts to start", () => {
   const trigger = { at: "21:02:00", days: ["Mon"] };
-  const last = { at: "2026-12-21T09:00:00Z", result: "noMembers" };
+  const last = { at: "2026-12-21T09:00:00Z", label: "No accounts", started: false };
   const { planned } = only(
     fleet({ setups: [setup({ planned: { trigger, last, next: null } })] }).setups,
   );
@@ -130,13 +129,6 @@ test("names a schedule's days in a few words", () => {
   assert.equal(words("Tue Wed Thu"), "Tue to Thu at 6:30 PM");
   assert.equal(words("Mon Tue Wed Fri Sat Sun"), "Daily except Thu at 6:30 PM");
   assert.equal(words("Mon Wed Fri"), "Mon, Wed, Fri at 6:30 PM");
-});
-
-test("starts five minutes after the refresh, even across midnight", () => {
-  assert.equal(defaultStart("21:00"), "21:05");
-  assert.equal(defaultStart("00:00"), "00:05");
-  assert.equal(defaultStart("04:59"), "05:04");
-  assert.equal(defaultStart("23:58"), "00:03");
 });
 
 test("names the next run's day on the Mac's calendar, wherever the page is open", () => {

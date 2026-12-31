@@ -2733,7 +2733,9 @@ test("new schedules start five minutes after refresh and save any chosen time as
 test("a change in refresh time updates the hint and leaves the open start time alone", async () => {
   const { commands, update } = await openDashboard(`/setup/${DAILY}`);
   await openSchedule();
-  await update(twoSetups({ clock: { zone: "Europe/London", refresh: "04:00" } }));
+  await update(
+    twoSetups({ clock: { zone: "Europe/London", refresh: "04:00", defaultStart: "04:05:00" } }),
+  );
   expect(find(".refresh").textContent).toContain("4:00 AM");
   expect(startsAt()).toBe("09:05 PM");
   await press("Save");
@@ -2755,7 +2757,9 @@ test("adding a schedule says when dailies refresh, and pressing the time shows t
   expect(find(".hint").textContent).toMatch(/^12:00 AM server time \(E[SD]T\)$/);
   expect(commands).toEqual([]);
 
-  await update(twoSetups({ clock: { zone: "America/New_York", refresh: "00:00" } }));
+  await update(
+    twoSetups({ clock: { zone: "America/New_York", refresh: "00:00", defaultStart: "00:05:00" } }),
+  );
   expect(refresh()?.textContent).toMatch(/^Dailies refresh at 12:00 AM E[SD]T$/);
   expect(refresh()?.querySelector("button")).toBeNull();
 
@@ -4822,24 +4826,32 @@ test("with Redact on, schedule validation 409s stay readable while overlap 409s 
   localStorage.setItem("mira.redact", "on");
   const { commands } = await openDashboard(`/setup/${BOSS}`, exposed());
   await openSchedule();
-  await press("Save");
-  await only(commands).answer(
-    Response.json({ error: "Choose a script for this setup." }, { status: 409 }),
-  );
-  expect(schedule()?.textContent).toContain("Choose a script for this setup.");
+  const refuse = async (body: { error: string; overlap?: boolean }) => {
+    await press("Save");
+    await only(commands).answer(Response.json(body, { status: 409 }));
+    commands.length = 0;
+  };
+  const validation = "Choose a script for this setup.";
+  await refuse({ error: validation });
+  expect(schedule()?.textContent).toContain(validation);
 
-  commands.length = 0;
-  await press("Save");
-  await only(commands).answer(
-    Response.json(
-      { error: "Canary Setup already starts at the same time on Canary Main." },
-      { status: 409 },
-    ),
-  );
+  const unsupported =
+    "Mira can't read this version of schedules.json. Update Mira to change schedules.";
+  await refuse({ error: unsupported, overlap: false });
+  expect(schedule()?.textContent).toContain(unsupported);
+
+  const error =
+    "Canary Main is also in Canary Setup, which is scheduled to start at the same time.";
+  await refuse({ error, overlap: true });
   expect(schedule()?.textContent).toContain(
     "Another setup with one of these accounts is scheduled to start at the same time.",
   );
   expect(leaks()).toBe(false);
+
+  await press("Redact");
+  await openSchedule();
+  await refuse({ error, overlap: true });
+  expect(schedule()?.textContent).toContain(error);
 });
 
 test("a paused tab does not overwrite a newer desktop instance's saved aliases on storage events", async () => {

@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 9;
+export const API = 10;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -208,23 +208,11 @@ export type Day = typeof Day.Type;
 const Trigger = Schema.Struct({ at: Schema.String, days: Schema.Array(Day) });
 export type Trigger = typeof Trigger.Type;
 
-export const RunResult = Schema.Literals([
-  "started",
-  "noSetup",
-  "accountsUnreadable",
-  "noScript",
-  "noMembers",
-  "scriptBroken",
-  "dotnetUnavailable",
-  "needsInputs",
-  "inputsUnreadable",
-  "unavailable",
-]);
-export type RunResult = typeof RunResult.Type;
-
 const Planned = Schema.Struct({
   trigger: Trigger,
-  last: Schema.NullOr(Schema.Struct({ at: Schema.String, result: RunResult })),
+  last: Schema.NullOr(
+    Schema.Struct({ at: Schema.String, label: Schema.String, started: Schema.Boolean }),
+  ),
   next: Schema.NullOr(
     Schema.Union([
       Schema.Struct({ kind: Schema.Literal("at"), at: Schema.String }),
@@ -256,7 +244,7 @@ const head = {
   accountsRevision: Schema.Int,
   scriptsRevision: Schema.Int,
   recentScript: Schema.NullOr(ScriptId),
-  clock: Schema.Struct({ zone: Text, refresh: Schema.String }),
+  clock: Schema.Struct({ zone: Text, refresh: Schema.String, defaultStart: Schema.String }),
 };
 
 export const Fleet = Schema.Struct({
@@ -414,6 +402,7 @@ export type Servers = typeof Servers.Type;
 export type Server = Servers["servers"][number];
 
 export const Problem = Schema.Struct({
+  overlap: Schema.optionalKey(Schema.Boolean),
   error: Schema.String,
   names: Schema.optionalKey(Schema.Array(Schema.String)),
   confirm: Schema.optionalKey(Schema.String),
@@ -491,7 +480,12 @@ export const UNREACHABLE = "Couldn't reach Mira. Check that it's open on your Ma
 const UNREADABLE = "Mira sent something this page can't read. Reload the page.";
 const REFUSED = "Mira refused the request. Reload the page and try again.";
 
-type Refusal = { error: string; names: readonly string[]; confirm: string | null };
+type Refusal = {
+  error: string;
+  overlap?: boolean;
+  names: readonly string[];
+  confirm: string | null;
+};
 
 async function bodyOf(response: Response): Promise<{ body: unknown } | null> {
   try {
@@ -504,8 +498,7 @@ async function bodyOf(response: Response): Promise<{ body: unknown } | null> {
 function refusal(body: unknown): Refusal {
   const decoded = decodeProblem(body);
   if (decoded._tag === "Failure") return { error: REFUSED, names: [], confirm: null };
-  const { error, names = [], confirm = null } = decoded.value;
-  return { error, names, confirm };
+  return { names: [], confirm: null, ...decoded.value };
 }
 
 type Decode<T> = (input: unknown) => { _tag: "Success"; value: T } | { _tag: "Failure" };

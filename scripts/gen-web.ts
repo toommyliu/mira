@@ -199,8 +199,6 @@ export async function generateWeb(read = rust) {
     throw new Error("Unsupported schedule days");
   define(schedule, "Days", 'ReadonlyArray<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun">');
   structure(schedule, "ScheduleTrigger");
-  literals(schedule, "RunResult", "camelCase");
-  structure(schedule, "ScheduleOutcome", [camel]);
   literals(presence, "Standing", "camelCase");
   structure(presence, "Place");
   structure(presence, "Character");
@@ -210,17 +208,18 @@ export async function generateWeb(read = rust) {
   variants(tabs, "Next", "kind", [camel]);
   variants(tabs, "Time", "kind", [camel]);
   structure(tabs, "QueuedJob", [camel]);
-  for (const name of ["Queue", "TabScript", "FleetClock", "Plan"]) structure(tabs, name);
+  for (const name of ["Queue", "TabScript", "LastRun", "Plan"]) structure(tabs, name);
   for (const name of ["Row", "AccountRow", "SetupStep", "LaunchOptions", "SetupRow"])
     structure(tabs, name, [camel]);
-  for (const name of ["Head", "Fleet"]) structure(tabs, name, [camel]);
+  for (const name of ["FleetClock", "Head", "Fleet"]) structure(tabs, name, [camel]);
   literals(tabs, "ServerState", "lowercase");
   structure(tabs, "Server", [camel]);
   structure(tabs, "Servers", [camel]);
   literals(module("scripting/runtime"), "Level", "lowercase");
   structure(server, "LineJson");
   for (const name of ["Hello", "LogEvent", "Closed"]) structure(server, name, [camel]);
-  for (const name of ["Paired", "Problem", "Conflicting", "Answered"]) structure(server, name);
+  for (const name of ["Paired", "Problem", "Conflicting", "ScheduleConflict", "Answered"])
+    structure(server, name);
   structure(commands, "Created", [camel]);
   structure(module("fleet/commands"), "PresetSummary");
   literals(catalog, "SourceType", "lowercase");

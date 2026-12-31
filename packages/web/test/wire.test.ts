@@ -123,8 +123,10 @@ export type WebContract = [
   Expect<Same<Wire.Paired, typeof Paired.Encoded>>,
   Expect<Same<Wire.Created, typeof Created.Encoded>>,
   Expect<Same<Wire.Answered, typeof Answered.Encoded>>,
-  Expect<Same<Wire.Problem & Partial<Wire.Conflicting>, typeof Problem.Encoded>>,
-  Expect<Same<Wire.Conflicting, Required<typeof Problem.Encoded>>>,
+  Expect<
+    Same<Wire.Problem & Partial<Wire.Conflicting & Wire.ScheduleConflict>, typeof Problem.Encoded>
+  >,
+  Expect<Same<Wire.Conflicting & Wire.ScheduleConflict, Required<typeof Problem.Encoded>>>,
   Expect<Same<Actions<Wire.Action>, Actions<Order>>>,
   Expect<Same<Wire.Target, Target>>,
   Expect<Same<Kinds<Wire.Inputs>, Kinds<RunInputs>>>,

@@ -321,6 +321,12 @@ struct Problem<'a> {
 }
 
 #[derive(Serialize)]
+struct ScheduleConflict<'a> {
+    error: &'a str,
+    overlap: bool,
+}
+
+#[derive(Serialize)]
 struct Conflicting<'a> {
     error: &'a str,
     names: &'a [String],
@@ -549,6 +555,10 @@ fn describe(outcome: Outcome) -> (StatusCode, serde_json::Value) {
             error,
             names,
             confirm,
+        }),
+        Refusal::ScheduleConflict { overlap, .. } => json!(ScheduleConflict {
+            error,
+            overlap: *overlap,
         }),
         _ => json!(Problem { error }),
     };
