@@ -643,6 +643,9 @@ pub(crate) async fn run_account(
         let Supplied::Values(values) = inputs else {
             return Err(TabRefusal::Inputs);
         };
+        if script_inputs::revision(&entry, cx) != target.inputs_revision {
+            return Err(TabRefusal::Stale);
+        }
         let plan = RunPlan::of(
             &account,
             presence,

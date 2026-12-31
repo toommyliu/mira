@@ -60,6 +60,7 @@ export type Order =
         tabId: TabId | null;
         revision: number | null;
         launchJob: JobId | null;
+        inputsRevision: number;
         same: Same;
         effect: RunEffect;
       };

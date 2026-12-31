@@ -186,15 +186,25 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
       return current !== null && current.id === settled()
         ? {
             id: current.id,
-            presets: `${current.presetsRevision ?? 0}:${JSON.stringify(current.presets)}`,
+            revision: current.presetsRevision ?? 0,
+            presets: JSON.stringify(current.presets),
           }
         : null;
     },
-    { equals: (a, b) => a?.id === b?.id && a?.presets === b?.presets },
+    {
+      equals: (a, b) => a?.id === b?.id && a?.revision === b?.revision && a?.presets === b?.presets,
+    },
   );
-  const details = createLoad(asked, ({ id }, signal) => inputs(remote.token, id, signal), {
-    keep: (previous, next) => previous.id === next.id,
-  });
+  const details = createLoad(
+    asked,
+    async ({ id, revision }, signal) => {
+      const result = await inputs(remote.token, id, signal);
+      return result.kind === "ok" ? { ...result, value: { ...result.value, revision } } : result;
+    },
+    {
+      keep: (previous, next) => previous.id === next.id,
+    },
+  );
   const form = createMemo(() => {
     const state = asked() === null ? null : details.state();
     return state?.kind === "ok" ? state.value : null;
@@ -381,6 +391,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
         target: {
           accountId: id,
           accountsRevision: remote.fleet().accountsRevision,
+          inputsRevision: form()?.revision ?? entry()?.presetsRevision ?? 0,
           tabId,
           revision,
           launchJob,

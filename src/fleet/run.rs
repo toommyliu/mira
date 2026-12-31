@@ -121,6 +121,7 @@ impl RunEffect {
 pub(crate) struct RunTarget {
     pub(crate) account_id: AccountId,
     pub(crate) accounts_revision: u64,
+    pub(crate) inputs_revision: u64,
     pub(crate) tab_id: Option<u64>,
     pub(crate) revision: Option<u64>,
     pub(crate) launch_job: Option<QueuedJobId>,

@@ -30,6 +30,7 @@ export type Same = "leave" | "restart";
 export type RunTarget = {
   readonly accountId: AccountId;
   readonly accountsRevision: number;
+  readonly inputsRevision: number;
   readonly tabId?: number | null;
   readonly revision?: number | null;
   readonly launchJob?: QueuedJobId | null;

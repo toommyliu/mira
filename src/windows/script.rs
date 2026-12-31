@@ -2040,6 +2040,7 @@ export default function* () {
             tab.read_with(cx, |tab, cx| {
                 let presence = Presence::Open(tab.summary(cx));
                 RunTarget {
+                    inputs_revision: script_inputs::revision(&path, cx),
                     account_id: AccountId::of("main"),
                     accounts_revision: AccountsStore::read(cx).generation(),
                     tab_id: Some(tab.tab_id().number()),
@@ -2064,7 +2065,10 @@ export default function* () {
         let inputs = RunInputs::Current;
         let stale = commands::run_account(idle, script.clone(), inputs.clone(), &mut app).await;
         assert!(matches!(stale, Err(TabRefusal::Stale)));
-        let run = commands::run_account(paused, script, inputs, &mut app)
+        cx.update(|cx| script_inputs::save(&path, kills(2), cx));
+        let stale = commands::run_account(paused, script.clone(), inputs.clone(), &mut app).await;
+        assert!(matches!(stale, Err(TabRefusal::Stale)));
+        let run = commands::run_account(shown(cx), script, inputs, &mut app)
             .await
             .unwrap();
         assert_eq!(run.await, DispatchOutcome::Reached);
@@ -2116,6 +2120,7 @@ export default function* () {
                 let presence = &TabRegistry::presences([id.clone()], cx)[&id];
                 assert_eq!(RunEffect::for_account(presence), RunEffect::Clears);
                 RunTarget {
+                    inputs_revision: script_inputs::revision(&new, cx),
                     account_id: id.clone(),
                     accounts_revision: AccountsStore::read(cx).generation(),
                     tab_id: None,

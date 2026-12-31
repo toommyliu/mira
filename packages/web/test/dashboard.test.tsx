@@ -664,6 +664,52 @@ test("a bulk run leaves identical work alone and checks again when inputs change
   expect(why()).toBe("Running now stops 1 script.");
 });
 
+test("changing saved inputs on the Mac replans an open bulk run around local edits", async () => {
+  const accounts = [account("ruby"), account("jade", FREE)];
+  const saved = (boss: string, kills: number, presetsRevision: number) =>
+    serve(() => ({ ...INPUTS, current: { boss, kills } }), {
+      ...LIBRARY,
+      entries: LIBRARY.entries.map((each) =>
+        each.id === "hunt" ? { ...each, presetsRevision, presets: [] } : each,
+      ),
+    });
+  saved("Binky", 3, 0);
+  const { orders, previews, plans, update } = show(fleet({ accounts }), dialog);
+  await settle();
+  await pickScript("hunt");
+  plans.push({ kind: "ok", setupId: null, effects: ["stays"] });
+  await act(["Accounts", "setValue", ["account:ruby", "account:jade"]]);
+  expect(why()).toContain("already running");
+  saved("Binky", 4, 1);
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(why()).toBe("Running now stops 1 script."));
+  expect(previews.at(-1)?.values.kills).toBe(4);
+  await press("Run on 2 accounts");
+  expect(orders).toMatchObject([
+    {
+      type: "run_account",
+      target: { accountId: "ruby", inputsRevision: 1, effect: "stops" },
+      inputs: { kind: "current" },
+    },
+    {
+      type: "run_account",
+      target: { accountId: "jade", inputsRevision: 1 },
+      inputs: { kind: "current" },
+    },
+  ]);
+  await act(["Kills", "setValue", "7"]);
+  saved("Nulgath", 5, 2);
+  update(fleet({ accounts, scriptsRevision: 3 }));
+  await vi.waitFor(() =>
+    expect(previews.at(-1)?.values).toMatchObject({ boss: "Nulgath", kills: 7 }),
+  );
+  await press("Run on 2 accounts");
+  expect(orders.at(-1)).toMatchObject({
+    target: { inputsRevision: 2 },
+    inputs: { kind: "overrides", values: previews.at(-1)?.values },
+  });
+});
+
 test("a run starts with the accounts that are ready, and can pick all or none", async () => {
   show(fleet({ accounts: FOUR }), dialog);
   await settle();
