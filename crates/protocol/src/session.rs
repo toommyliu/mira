@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::io;
+use std::range::Range;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -88,10 +89,26 @@ impl From<ServerRefusal> for DisconnectReason {
     }
 }
 
+pub struct Packet {
+    pub text: String,
+    /// The decoded command and byte range of the original JSON body in `text`.
+    pub json: Option<(String, Range<usize>)>,
+}
+
+fn json_body(text: &str, message: Message<'_>) -> Option<(String, Range<usize>)> {
+    let Message::Json { cmd, data } = message else {
+        return None;
+    };
+    let range = text
+        .substr_range(data.get())
+        .expect("the body borrows from the packet");
+    Some((cmd.into_owned(), range))
+}
+
 pub enum SessionEvent {
     Phase(Phase),
-    Inbound(String, Option<CellMove>),
-    Injected(String, Option<CellMove>),
+    Inbound(Packet, Option<CellMove>),
+    Injected(Packet, Option<CellMove>),
     Outbound(String),
     World(WorldEvent),
     MapLoaded,
@@ -138,7 +155,7 @@ pub struct SessionHandle {
 
 enum DriverInput {
     Request(Request),
-    Injected(String, Vec<WorldEvent>),
+    Injected(Packet, Vec<WorldEvent>),
 }
 
 struct Request {
@@ -315,10 +332,14 @@ impl SessionHandle {
         let text = text.strip_suffix('\0').unwrap_or(text);
         let message = parse(text)?;
         let permit = self.reserve()?;
-        let text = text.to_owned();
+        let owned = text.to_owned();
         let mut world = self.world.write().unwrap();
         let effects = world.apply(&message, self.clock.now_ms());
-        permit.send(DriverInput::Injected(text, effects));
+        let packet = Packet {
+            text: owned,
+            json: json_body(text, message),
+        };
+        permit.send(DriverInput::Injected(packet, effects));
         Ok(())
     }
 
@@ -942,9 +963,9 @@ impl Driver {
         bank: &mut JoinSet<BankLoad>,
     ) -> Result<(), DisconnectReason> {
         let request = match input {
-            DriverInput::Injected(text, effects) => {
+            DriverInput::Injected(packet, effects) => {
                 self.effects.extend(effects);
-                return self.publish_packet(text, SessionEvent::Injected);
+                return self.publish_packet(packet, SessionEvent::Injected);
             }
             DriverInput::Request(request) => request,
         };
@@ -1051,15 +1072,15 @@ impl Driver {
 
     fn publish_packet(
         &mut self,
-        text: String,
-        packet: fn(String, Option<CellMove>) -> SessionEvent,
+        packet: Packet,
+        event: fn(Packet, Option<CellMove>) -> SessionEvent,
     ) -> Result<(), DisconnectReason> {
         // The client must announce a departure before delivering the packet's response.
         let movement = match self.effects.pop_if(|e| matches!(e, WorldEvent::Moved(_))) {
             Some(WorldEvent::Moved(movement)) => Some(movement),
             _ => None,
         };
-        self.emit(packet(text, movement))?;
+        self.emit(event(packet, movement))?;
         self.publish_effects()
     }
 
@@ -1107,7 +1128,8 @@ impl Driver {
         };
         self.apply(&message);
         let result = self.react(&message, startup);
-        self.publish_packet(text, SessionEvent::Inbound)?;
+        let json = json_body(&text, message);
+        self.publish_packet(Packet { text, json }, SessionEvent::Inbound)?;
         result
     }
 
