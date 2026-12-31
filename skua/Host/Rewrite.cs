@@ -10,6 +10,11 @@ static class Rewrite
 {
     private static readonly string[] Emptied = ["AprilFools", "UserSpecificMessages", "CollectData", "SkuaVersionChecker", "AutoReport"];
 
+    // Error messages and the compatibility report use positions in the rewritten source, so these
+    // names must be no longer than JsonConvert and File.ReadAllText.
+    public const string JsonAlias = "MiraJson";
+    private const string ReadFile = JsonAlias + "." + nameof(Bot.Json.Read);
+
     private static string StubName(MethodDeclarationSyntax method) => method.Identifier.ValueText switch
     {
         "SkuaVersionCheckerAsync" => "SkuaVersionChecker",
@@ -139,7 +144,7 @@ static class Rewrite
             Expression: MemberAccessExpressionSyntax { Name: GenericNameSyntax, Expression: var parser },
             ArgumentList.Arguments: [{ Expression: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax reader, ArgumentList.Arguments.Count: 1 } read }]
         }
-        && !parser.ToString().Contains('\n') && !reader.ToString().Contains('\n')
+        && FitsInPlace(parser, JsonAlias) && FitsInPlace(reader, ReadFile)
         && model.GetSymbolInfo(parse).Symbol is IMethodSymbol { Name: "DeserializeObject" } deserialize
         && deserialize.ContainingType.ToDisplayString() == "Newtonsoft.Json.JsonConvert"
         && model.GetSymbolInfo(read).Symbol is IMethodSymbol { Name: "ReadAllText" } readAll
@@ -149,8 +154,18 @@ static class Rewrite
     {
         var parser = ((MemberAccessExpressionSyntax)parse.Expression).Expression;
         var reader = ((InvocationExpressionSyntax)parse.ArgumentList.Arguments[0].Expression).Expression;
-        return parse.ReplaceNodes(new[] { parser, reader }, (name, _) => SyntaxFactory.ParseExpression(
-            name == parser ? "global::Mira.Skua.Bot.Json" : "global::Mira.Skua.Bot.Json.ReadFile").WithTriviaFrom(name));
+        return parse.ReplaceNodes(new[] { parser, reader }, (name, _) => InPlace(name, name == parser ? JsonAlias : ReadFile));
+    }
+
+    private static bool FitsInPlace(ExpressionSyntax name, string replacement) =>
+        name.Span.Length >= replacement.Length && !name.ToString().Contains('\n');
+
+    private static ExpressionSyntax InPlace(ExpressionSyntax name, string replacement)
+    {
+        var padding = SyntaxFactory.Whitespace(new string(' ', name.Span.Length - replacement.Length));
+        return SyntaxFactory.ParseExpression(replacement)
+            .WithLeadingTrivia(name.GetLeadingTrivia())
+            .WithTrailingTrivia(name.GetTrailingTrivia().Insert(0, padding));
     }
 
     private static bool IsAsyncVoid(ISymbol? symbol) => symbol is IMethodSymbol { IsAsync: true, ReturnsVoid: true };

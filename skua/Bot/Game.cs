@@ -210,7 +210,7 @@ public static class Json
 
     // Scripts load 20 MB files when they start. Several of those on the GC heap at once make the GC
     // grow bookkeeping tables that it never shrinks.
-    public static Stream ReadFile(string path)
+    public static Stream Read(string path)
     {
         using var file = File.OpenRead(path);
         Stream copy = file.CanSeek && file.Length > 0 ? Unmanaged(file.Length) : new MemoryStream();

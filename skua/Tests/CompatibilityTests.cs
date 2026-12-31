@@ -560,6 +560,21 @@ public class CompatibilityTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Parsing_a_whole_file_keeps_surrounding_bindings_in_the_same_columns()
+    {
+        const string parse = """Newtonsoft.Json.JsonConvert.DeserializeObject<string>(File.ReadAllText("item.json"))""";
+        static Compatibility Scan(string item) => new(null, "same inputs", 1, 1, [])
+        {
+            Usage = Inspect($"""bot.Log({item}); bot.Wait.ForDrop("item");"""),
+        };
+
+        var baseline = Scan("null".PadRight(parse.Length));
+        var current = Scan(parse);
+
+        Assert.Empty(current.Compare(baseline).Regressions);
+    }
+
+    [Fact]
     public void Inventory_counts_dynamic_arguments_constructors_and_conditional_indexers_once()
     {
         var usage = Inspect("""
