@@ -1030,7 +1030,11 @@ pub(crate) async fn start_scheduled(due: &schedules::Due, cx: &mut AsyncApp) -> 
     let started = start_setup(
         SetupLaunchRequest {
             setup: SavedSetup::Id(due.setup),
-            conflicts: Conflicts::Replace,
+            conflicts: if due.restart_interrupted {
+                Conflicts::Interrupt
+            } else {
+                Conflicts::Replace
+            },
             attention: Attention::Background,
         },
         |cx| due.wanted(cx),
@@ -1053,7 +1057,7 @@ pub(crate) async fn start_scheduled(due: &schedules::Due, cx: &mut AsyncApp) -> 
         Err(Unstarted::NeedsInputs(_)) => RunResult::NeedsInputs,
         Err(Unstarted::InputsUnreadable(_)) => RunResult::InputsUnreadable,
         Err(Unstarted::Conflicts(_)) => {
-            unreachable!("a start that replaces conflicts never refuses over them")
+            unreachable!("scheduled starts never ask about conflicts")
         }
     })
 }
@@ -2102,6 +2106,34 @@ mod tests {
                 }),
             }
             assert!(!cx.read(|cx| members.iter().any(|name| waits(name, cx))));
+        }
+    }
+
+    #[gpui::test]
+    fn a_due_schedule_uses_its_saved_restart_choice(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = library(dir.path(), cx);
+        let path = dir.path().join("schedules.json");
+        for (restart, mode) in [(false, BatchMode::Replace), (true, BatchMode::Interrupt)] {
+            let trigger = ScheduleTrigger {
+                restart_interrupted: restart,
+                ..midnight()
+            };
+            let data = serde_json::json!({"setups": {
+                (serde_json::to_value(id).unwrap().as_str().unwrap()): {
+                    "trigger": trigger,
+                    "through": "2026-12-07T00:00:00Z"
+                }
+            }});
+            crate::data_file::write_json(&path, &data).unwrap();
+            cx.update(|cx| {
+                ScheduleDriver::open(path.clone(), || "2026-12-09T09:00:00Z".parse().unwrap())
+                    .start(start_scheduled, cx);
+            });
+            cx.run_until_parked();
+            let dispatch = cx.update(|cx| cx.global_mut::<Client>().setup.take().unwrap());
+            assert_eq!(dispatch.mode, mode);
+            assert_eq!(dispatch.attention, Attention::Background);
         }
     }
 

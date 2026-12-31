@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 10;
+export const API = 11;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -205,7 +205,11 @@ export type SetupStep = typeof SetupStep.Type;
 export const Day = Schema.Literals(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
 export type Day = typeof Day.Type;
 
-const Trigger = Schema.Struct({ at: Schema.String, days: Schema.Array(Day) });
+const Trigger = Schema.Struct({
+  at: Schema.String,
+  days: Schema.Array(Day),
+  restartInterrupted: Schema.optionalKey(Schema.Literal(true)),
+});
 export type Trigger = typeof Trigger.Type;
 
 const Planned = Schema.Struct({

@@ -1020,7 +1020,10 @@ fn snapshot_the_setup_editor_answering() {
 fn snapshot_a_schedule_popover() {
     let daily_at_three = |cx: &mut gpui::App| {
         supply_catalog(cx);
-        let trigger = ScheduleTrigger::every_day("03:00:00".parse().unwrap());
+        let trigger = ScheduleTrigger {
+            restart_interrupted: true,
+            ..ScheduleTrigger::every_day("03:00:00".parse().unwrap())
+        };
         crate::schedules::save(id_of("Daily", cx), trigger, cx).unwrap();
     };
     for (suffix, size) in [("", opening()), ("-min", smallest())] {
@@ -1060,6 +1063,30 @@ fn snapshot_a_schedule_popover() {
             },
         );
     }
+}
+
+#[test]
+fn snapshot_schedule_refresh_info() {
+    let new_schedule = |manager: &mut Manager, _: &mut Window, cx: &mut Context<Manager>| {
+        supply_catalog(cx);
+        manager.edit_schedule(id_of("Daily", cx), cx);
+    };
+    shoot_with(
+        "manager-schedule-refresh",
+        smallest(),
+        Scene::MidRun,
+        Some("Daily"),
+        hover_at(289.0, 233.0),
+        new_schedule,
+    );
+    shoot_with(
+        "manager-schedule-refresh-pinned",
+        smallest(),
+        Scene::MidRun,
+        Some("Daily"),
+        click_at(289.0, 233.0),
+        new_schedule,
+    );
 }
 
 #[test]

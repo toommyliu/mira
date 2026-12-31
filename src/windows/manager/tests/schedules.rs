@@ -693,6 +693,7 @@ fn a_new_schedule_starts_five_minutes_after_refresh_and_saves_what_was_entered(
             .contains(&format!("Dailies refresh at {}", hours.time(refresh)))
     );
     schedule_form(&manager, cx, |form, cx| {
+        assert!(!form.restart_interrupted);
         assert_eq!(form.days, chrono::WeekdaySet::ALL);
         assert_eq!(
             form.time.read(cx).text(),
@@ -703,13 +704,15 @@ fn a_new_schedule_starts_five_minutes_after_refresh_and_saves_what_was_entered(
             .into_iter()
             .collect();
     });
+    tab_to("Restart interrupted scripts afterward", cx);
+    keystroke("space", cx);
     manager.update(cx, |manager, cx| manager.save_schedule(cx));
     cx.run_until_parked();
     let saved: serde_json::Value = serde_json::from_str(&schedules_file(&dir).unwrap()).unwrap();
     assert_eq!(
         saved["setups"][schedule_key(daily)],
         serde_json::json!({
-            "trigger": { "at": "18:30:00", "days": ["Mon", "Fri"] },
+            "trigger": { "at": "18:30:00", "days": ["Mon", "Fri"], "restartInterrupted": true },
             "through": NOW,
         })
     );
@@ -723,6 +726,7 @@ fn editing_only_days_in_manager_keeps_saved_seconds_until_time_changes(
 ) {
     let (manager, cx, dir) = open_manager("schedule-edit-seconds", None, cx);
     let with_seconds = ScheduleTrigger {
+        restart_interrupted: false,
         at: chrono::NaiveTime::from_hms_opt(18, 30, 45).unwrap(),
         days: crate::schedules::Days::of([chrono::Weekday::Mon].into_iter().collect()).unwrap(),
     };
@@ -756,12 +760,13 @@ fn editing_only_days_in_manager_keeps_saved_seconds_until_time_changes(
 }
 
 #[gpui::test]
-fn editing_an_existing_schedule_fills_its_saved_days_and_time_without_the_refresh_hint(
+fn editing_a_schedule_shows_the_saved_settings_and_daily_refresh_time(
     cx: &mut gpui::TestAppContext,
 ) {
     let (manager, cx, dir) = open_manager("schedule-existing", Some("Daily"), cx);
     cx.simulate_accessibility_activation();
     let saturday = ScheduleTrigger {
+        restart_interrupted: true,
         at: chrono::NaiveTime::from_hms_opt(21, 0, 0).unwrap(),
         days: crate::schedules::Days::of([chrono::Weekday::Sat].into_iter().collect()).unwrap(),
     };
@@ -773,17 +778,25 @@ fn editing_an_existing_schedule_fills_its_saved_days_and_time_without_the_refres
     });
     cx.run_until_parked();
     schedule_form(&manager, cx, |form, cx| {
+        assert!(form.restart_interrupted);
         assert_eq!(form.days, saturday.days.set());
         assert_eq!(
             form.time.read(cx).text(),
             Hours::of_this_mac().time(saturday.at)
         );
     });
+    assert!(accessibility_tree(cx).to_string().contains(&format!(
+        "Dailies refresh at {}",
+        Hours::of_this_mac().time(cx.read(crate::schedules::refresh_time))
+    )));
+    press("Daily refresh time", cx);
     assert!(
-        !accessibility_tree(cx)
+        accessibility_tree(cx)
             .to_string()
-            .contains("Dailies refresh")
+            .contains("Dailies refresh at")
     );
+    keystroke("escape", cx);
+    assert_eq!(focused(cx), "Daily refresh time");
     let (when, next) = cx.read(|cx| {
         let planned = crate::schedules::planned(daily, cx).unwrap();
         (
@@ -1317,6 +1330,7 @@ fn saving_refuses_a_start_another_setup_with_a_shared_account_makes_at_the_same_
         "Warlord farm",
         |_, cx| {
             let mondays = ScheduleTrigger {
+                restart_interrupted: false,
                 at: crate::schedules::default_start(cx),
                 days: crate::schedules::Days::of([chrono::Weekday::Mon].into_iter().collect())
                     .unwrap(),
@@ -1621,7 +1635,11 @@ fn a_schedule_names_its_days_and_runs_in_words() {
         (&[Tue, Wed, Thu, Fri, Sat, Sun], "Tue to Sun"),
     ] {
         let days = Days::of(days.iter().copied().collect()).unwrap();
-        let trigger = ScheduleTrigger { at, days };
+        let trigger = ScheduleTrigger {
+            at,
+            days,
+            restart_interrupted: false,
+        };
         let shown = schedule_text(trigger, Hours::Twelve);
         assert_eq!(shown, format!("{words} at 3:00 AM"));
     }

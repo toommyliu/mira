@@ -2822,13 +2822,44 @@ test("new schedules start five minutes after refresh and save any chosen time as
   }
 });
 
+test("a schedule can restart interrupted scripts and switch back to replacing them", async () => {
+  const { commands, update } = await openDashboard(`/setup/${BOSS}`);
+  await openSchedule();
+  const checkbox = () => find(".schedule [role=checkbox]");
+  expect(checkbox().getAttribute("aria-checked")).toBe("false");
+  await act(["Restart interrupted scripts afterward", "setChecked", true]);
+  await press("Save");
+  const saved = { ...evening.trigger, restartInterrupted: true };
+  expect(only(commands).body).toMatchObject({ trigger: saved });
+  await only(commands).answer(accepted());
+  await update(
+    twoSetups({
+      setups: [
+        setup({
+          id: BOSS,
+          name: "Boss",
+          members: ["ruby"],
+          planned: { ...evening, trigger: saved },
+        }),
+      ],
+    }),
+  );
+  await openSchedule();
+  expect(checkbox().getAttribute("aria-checked")).toBe("true");
+  checkbox().click();
+  await settle();
+  expect(checkbox().getAttribute("aria-checked")).toBe("false");
+  await press("Save");
+  expect(commands.at(-1)?.body).toHaveProperty("trigger", evening.trigger);
+});
+
 test("a change in refresh time updates the hint and leaves the open start time alone", async () => {
   const { commands, update } = await openDashboard(`/setup/${DAILY}`);
   await openSchedule();
   await update(
     twoSetups({ clock: { zone: "Europe/London", refresh: "04:00", defaultStart: "04:05:00" } }),
   );
-  expect(find(".refresh").textContent).toContain("4:00 AM");
+  expect(find(".start [role=tooltip]").textContent).toContain("4:00 AM");
   expect(startsAt()).toBe("09:05 PM");
   await press("Save");
   const { body, answer } = only(commands);
@@ -2838,26 +2869,25 @@ test("a change in refresh time updates the hint and leaves the open start time a
   expect(startsAt()).toBe("04:05 AM");
 });
 
-test("adding a schedule says when dailies refresh, and pressing the time shows the server's", async () => {
+test("the refresh info button shows local and server times on new and saved schedules", async () => {
   const { commands, update } = await openDashboard(`/setup/${DAILY}`);
+  const hint = () => find(".start [role=tooltip][data-open]");
   await openSchedule();
-  const refresh = () => schedule()?.querySelector(".refresh");
-  expect(refresh()?.textContent).toMatch(/^Dailies refresh at 9:00 PM P[SD]T$/);
-
-  refresh()?.querySelector("button")?.click();
-  await settle();
-  expect(find(".hint").textContent).toMatch(/^12:00 AM server time \(E[SD]T\)$/);
+  expect(schedule()?.querySelector("[role=tooltip][data-open]")).toBeNull();
+  await act(["Daily refresh time", "press"]);
+  expect(hint().textContent).toMatch(/^Dailies refresh at 9:00 PM P[SD]T/);
+  expect(hint().textContent).toMatch(/12:00 AM server time \(E[SD]T\)$/);
   expect(commands).toEqual([]);
 
   await update(
     twoSetups({ clock: { zone: "America/New_York", refresh: "00:00", defaultStart: "00:05:00" } }),
   );
-  expect(refresh()?.textContent).toMatch(/^Dailies refresh at 12:00 AM E[SD]T$/);
-  expect(refresh()?.querySelector("button")).toBeNull();
+  expect(hint().textContent).toMatch(/^Dailies refresh at 12:00 AM E[SD]T$/);
 
   await goTo("Boss");
   await openSchedule();
-  expect(refresh()).toBeNull();
+  await act(["Daily refresh time", "press"]);
+  expect(hint().textContent).toMatch(/^Dailies refresh at 12:00 AM E[SD]T$/);
 });
 
 test("clearing the days turns Save off until one is chosen", async () => {
@@ -4927,6 +4957,8 @@ test("with Redact on, schedule validation 409s stay readable while overlap 409s 
   await refuse({ error: validation });
   expect(schedule()?.textContent).toContain(validation);
 
+  expect(find(".start-time").getAttribute("aria-invalid")).toBe("false");
+
   const unsupported =
     "Mira can't read this version of schedules.json. Update Mira to change schedules.";
   await refuse({ error: unsupported, overlap: false });
@@ -4938,6 +4970,7 @@ test("with Redact on, schedule validation 409s stay readable while overlap 409s 
   expect(schedule()?.textContent).toContain(
     "Another setup with one of these accounts is scheduled to start at the same time.",
   );
+  expect(find(".start-time").getAttribute("aria-invalid")).toBe("true");
   expect(leaks()).toBe(false);
 
   await press("Redact");

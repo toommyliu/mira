@@ -105,6 +105,7 @@ fn a_written_file_loads_and_saves_back_unchanged() {
     assert_eq!(
         store.schedules[&id(3)].trigger,
         ScheduleTrigger {
+            restart_interrupted: false,
             at: "21:05:00".parse().unwrap(),
             days: Days::try_from(vec![chrono::Weekday::Sat, chrono::Weekday::Sun]).unwrap()
         }
@@ -663,6 +664,7 @@ fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
         super::save(
             id(2),
             ScheduleTrigger {
+                restart_interrupted: false,
                 at: "21:05:00".parse().unwrap(),
                 days: Days::try_from(vec![chrono::Weekday::Sat, chrono::Weekday::Sun]).unwrap(),
             },
