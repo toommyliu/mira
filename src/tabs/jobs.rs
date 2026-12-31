@@ -175,30 +175,46 @@ pub(crate) enum BatchMode {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct AfterSchedule {
-    playing: bool,
-    interrupted: Option<Job>,
+struct Schedule {
+    steps: Vec<Job>,
+    resume_queue: bool,
+    resume: Option<Job>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Queue {
     ended: Vec<QueuedJob>,
     waiting: Vec<Job>,
-    after_schedule: Option<Box<AfterSchedule>>,
+    schedule: Option<Box<Schedule>>,
     playing: bool,
 }
 
 impl Queue {
+    fn scheduled(&self) -> &[Job] {
+        self.schedule.as_ref().map_or(&[], |s| &s.steps)
+    }
+
+    fn pending(&self) -> impl Iterator<Item = &Job> {
+        self.scheduled().iter().chain(&self.waiting)
+    }
+
+    fn groups_mut(&mut self) -> impl Iterator<Item = &mut Vec<Job>> {
+        self.schedule
+            .iter_mut()
+            .map(|s| &mut s.steps)
+            .chain(std::iter::once(&mut self.waiting))
+    }
+
     pub(super) fn has_account_request(&self) -> bool {
-        self.playing && self.waiting.iter().any(Job::follows_account)
+        self.playing && self.pending().any(Job::follows_account)
     }
 
     pub(crate) fn next(&self) -> Option<&Path> {
-        self.waiting.first().map(|job| job.script.as_path())
+        self.pending().next().map(|job| job.script.as_path())
     }
 
     pub(super) fn jobs(&self) -> impl Iterator<Item = (QueuedJobId, &Path)> {
-        self.waiting.iter().map(|job| (job.id, &*job.script))
+        self.pending().map(|job| (job.id, &*job.script))
     }
 
     pub(crate) fn requested(request: JobRequest) -> Self {
@@ -214,17 +230,16 @@ impl Queue {
     }
 
     pub(super) fn capture(&self) -> CapturedWork {
-        let paused = self
-            .after_schedule
-            .as_ref()
-            .is_some_and(|after| !after.playing);
+        let count = match &self.schedule {
+            Some(schedule) if !schedule.resume_queue => schedule.steps.len(),
+            _ => self.waiting_len(),
+        };
         CapturedWork {
             current: CapturedJob::None,
             playing: self.playing,
             waiting: self
-                .waiting
-                .iter()
-                .take_while(|job| !paused || job.origin == Origin::Schedule)
+                .pending()
+                .take(count)
                 .map(|job| SavedQueuedJob {
                     script: job.script.clone(),
                     values: job.values().map(|values| (**values).clone()),
@@ -234,7 +249,7 @@ impl Queue {
     }
 
     pub(super) fn waiting_len(&self) -> usize {
-        self.waiting.len()
+        self.scheduled().len() + self.waiting.len()
     }
 
     pub(super) fn is_playing(&self) -> bool {
@@ -247,7 +262,7 @@ impl Queue {
 
     fn enqueue(&mut self, job: Job) {
         if job.ahead {
-            self.after_schedule = None;
+            self.cancel_schedule();
         }
         let at = if job.ahead { 0 } else { self.waiting.len() };
         self.waiting.insert(at, job);
@@ -255,33 +270,30 @@ impl Queue {
     }
 
     fn schedule(&mut self, jobs: impl Iterator<Item = Job>) {
-        self.after_schedule.get_or_insert_with(|| {
-            Box::new(AfterSchedule {
-                playing: self.playing,
-                interrupted: None,
+        let schedule = self.schedule.get_or_insert_with(|| {
+            Box::new(Schedule {
+                steps: Vec::new(),
+                resume_queue: self.playing,
+                resume: None,
             })
         });
-        let at = self
-            .waiting
-            .iter()
-            .take_while(|job| job.origin == Origin::Schedule)
-            .count();
-        self.waiting.splice(at..at, jobs);
+        schedule.steps.extend(jobs);
         self.playing = true;
+    }
+
+    fn cancel_schedule(&mut self) {
+        if let Some(schedule) = self.schedule.take() {
+            self.waiting.splice(..0, schedule.steps);
+        }
     }
 
     pub(super) fn batch(&mut self, mode: BatchMode, steps: &[ResolvedStep]) {
         let jobs = steps.iter().map(Job::from);
         match mode {
-            BatchMode::Interrupt => {
-                self.schedule(jobs.map(|job| Job {
-                    origin: Origin::Schedule,
-                    ..job
-                }));
-            }
+            BatchMode::Interrupt => self.schedule(jobs),
             BatchMode::Replace | BatchMode::Enqueue => {
                 if mode == BatchMode::Replace {
-                    self.after_schedule = None;
+                    self.schedule = None;
                     self.waiting.clear();
                 }
                 self.waiting.extend(jobs);
@@ -291,14 +303,10 @@ impl Queue {
     }
 
     pub(super) fn take(&mut self, pending_jobs: Queue) {
-        if let Some(after) = pending_jobs.after_schedule {
-            let (scheduled, later) = pending_jobs
-                .waiting
-                .into_iter()
-                .partition::<Vec<_>, _>(|job| job.origin == Origin::Schedule);
-            self.playing |= after.playing;
-            self.schedule(scheduled.into_iter());
-            self.waiting.extend(later);
+        if let Some(schedule) = pending_jobs.schedule {
+            self.playing |= schedule.resume_queue;
+            self.schedule(schedule.steps.into_iter());
+            self.waiting.extend(pending_jobs.waiting);
             return;
         }
         if self.waiting.is_empty() {
@@ -314,7 +322,7 @@ impl Queue {
     }
 
     fn release(&mut self) -> Queue {
-        self.after_schedule = None;
+        self.cancel_schedule();
         let (account_jobs, own) = mem::take(&mut self.waiting)
             .into_iter()
             .partition(Job::follows_account);
@@ -338,10 +346,10 @@ impl Queue {
     }
 
     pub(super) fn resume(&mut self, active: bool) {
-        if let Some(after) = &mut self.after_schedule {
-            after.playing = true;
+        if let Some(schedule) = &mut self.schedule {
+            schedule.resume_queue = true;
         }
-        self.playing = active || !self.waiting.is_empty();
+        self.playing = active || self.waiting_len() != 0;
     }
 
     pub(crate) fn pause(&mut self) {
@@ -349,12 +357,12 @@ impl Queue {
     }
 
     fn halt(&mut self) {
-        self.after_schedule = None;
+        self.cancel_schedule();
         self.pause();
     }
 
     pub(crate) fn set_values(&mut self, id: QueuedJobId, values: Option<Values>) {
-        if let Some(job) = self.waiting.iter_mut().find(|job| job.id == id) {
+        if let Some(job) = self.groups_mut().flatten().find(|job| job.id == id) {
             let inputs = JobInputs::Listed(values.map(Arc::new));
             if job.inputs != inputs {
                 job.inputs = inputs;
@@ -364,20 +372,25 @@ impl Queue {
     }
 
     pub(crate) fn move_entry(&mut self, id: QueuedJobId, to: QueuedJobId) {
-        let place = |id| self.waiting.iter().position(|job| job.id == id);
-        if let (Some(from), Some(to)) = (place(id), place(to)) {
-            let job = self.waiting.remove(from);
-            self.waiting.insert(to, job);
+        for group in self.groups_mut() {
+            let place = |id| group.iter().position(|job| job.id == id);
+            if let (Some(from), Some(to)) = (place(id), place(to)) {
+                let job = group.remove(from);
+                group.insert(to, job);
+                return;
+            }
         }
     }
 
     pub(crate) fn remove(&mut self, id: QueuedJobId) {
-        self.waiting.retain(|job| job.id != id);
+        for group in self.groups_mut() {
+            group.retain(|job| job.id != id);
+        }
         self.ended.retain(|entry| entry.id != id);
     }
 
     pub(crate) fn clear(&mut self) {
-        self.after_schedule = None;
+        self.schedule = None;
         self.waiting.clear();
         self.ended.clear();
     }
@@ -396,13 +409,17 @@ impl Queue {
     }
 
     fn take_next(&mut self) -> Option<Job> {
-        if let Some(after) = self.after_schedule.take_if(|_| {
-            self.waiting
-                .first()
-                .is_none_or(|job| job.origin != Origin::Schedule)
-        }) {
+        if let Some(schedule) = &mut self.schedule
+            && let Some(first) = schedule.steps.first()
+        {
+            return (self.playing && !first.missing_inputs()).then(|| Job {
+                origin: Origin::Schedule,
+                ..schedule.steps.remove(0)
+            });
+        }
+        if let Some(schedule) = self.schedule.take() {
             if !self.playing {
-                if let Some(mut job) = after.interrupted {
+                if let Some(mut job) = schedule.resume {
                     if let JobInputs::Given(values) = job.inputs {
                         job.inputs = JobInputs::Listed(Some(values));
                     }
@@ -410,9 +427,9 @@ impl Queue {
                 }
                 return None;
             }
-            self.playing = after.playing;
-            if after.interrupted.is_some() {
-                return after.interrupted;
+            self.playing = schedule.resume_queue;
+            if schedule.resume.is_some() {
+                return schedule.resume;
             }
         }
         if !self.playing {
@@ -1036,7 +1053,7 @@ impl<R> Jobs<R> {
     }
 
     pub(crate) fn take(&mut self, pending_jobs: Queue, tab: &Tab) -> Vec<Effect> {
-        if pending_jobs.waiting.is_empty() {
+        if pending_jobs.waiting_len() == 0 {
             return Vec::new();
         }
         self.edit(|queue| queue.take(pending_jobs), tab)
@@ -1110,20 +1127,30 @@ impl<R> Jobs<R> {
         }
         let walking = self.retreat();
         let mut effects = Vec::new();
-        let interrupt = mode == BatchMode::Interrupt && self.queue.after_schedule.is_none();
+        let interrupt = mode == BatchMode::Interrupt && self.queue.schedule.is_none();
         self.queue.batch(mode, steps);
         if mode == BatchMode::Replace {
             if let Some(JobState::Stopping { why, .. }) = &mut self.current {
                 *why = StopReason::Skipped;
             }
             self.stop(StopReason::Skipped, tab, &mut effects);
-        } else if interrupt
-            && !matches!(
-                self.current,
-                Some(JobState::Held { .. } | JobState::Stopping { .. })
-            )
-        {
-            self.stop(StopReason::Schedule, tab, &mut effects);
+        } else if interrupt && let Some(schedule) = &mut self.queue.schedule {
+            match &mut self.current {
+                Some(JobState::Stopping { why, .. }) => {
+                    match mem::replace(why, StopReason::Skipped) {
+                        StopReason::Replaced { by, start } => {
+                            schedule.resume = match start {
+                                OnLoad::Idle => None,
+                                OnLoad::Check => Some(Job::new(by, JobInputs::Saved)),
+                                OnLoad::Run(inputs) => Some(Job::new(by, inputs.into())),
+                            };
+                        }
+                        other => *why = other,
+                    }
+                }
+                Some(JobState::Held { .. }) => {}
+                _ => self.stop(StopReason::Schedule, tab, &mut effects),
+            }
         }
         self.advance(None, tab, &mut effects);
         self.recall(walking, &mut effects);
@@ -1214,7 +1241,7 @@ impl<R> Jobs<R> {
         tab: &Tab,
     ) -> Vec<Effect> {
         let disabled = matches!(self.current, Some(JobState::Disabled { .. }));
-        if self.closing || disabled || self.busy() || !self.queue.waiting.is_empty() {
+        if self.closing || disabled || self.busy() || self.queue.waiting_len() != 0 {
             return Vec::new();
         }
         let walking = self.retreat();
@@ -1262,7 +1289,7 @@ impl<R> Jobs<R> {
         let walking = self.retreat();
         let mut effects = Vec::new();
         self.queue.waiting.retain(|job| !ids.contains(&job.id));
-        if self.queue.waiting.is_empty() && (running || self.listed().is_none()) {
+        if self.queue.waiting_len() == 0 && (running || self.listed().is_none()) {
             self.queue.halt();
         }
         if running {
@@ -1299,7 +1326,7 @@ impl<R> Jobs<R> {
                 return ScriptStatus {
                     shown: last.clone(),
                     left: last.clone(),
-                    waiting: self.queue.waiting.len(),
+                    waiting: self.queue.waiting_len(),
                     can_run: false,
                     ..ScriptStatus::default()
                 };
@@ -1360,7 +1387,7 @@ impl<R> Jobs<R> {
         let busy = self.busy();
         let held = matches!(self.current, Some(JobState::Held { .. }));
         let halted = matches!(&self.current, Some(JobState::Stopping { why, .. }) if why.halts());
-        let next = self.queue.waiting.first().filter(|_| self.queue.playing);
+        let next = self.queue.pending().next().filter(|_| self.queue.playing);
         let queued = next.filter(|_| !busy);
         let shown = queued.map(|job| {
             let phase = if job.missing_inputs() {
@@ -1402,7 +1429,7 @@ impl<R> Jobs<R> {
             },
             left,
             watched,
-            waiting: self.queue.waiting.len(),
+            waiting: self.queue.waiting_len(),
             playing: self.queue.playing,
             running: busy && !held,
             engaged: matches!(
@@ -1557,7 +1584,7 @@ impl<R> Jobs<R> {
         };
         let place = job.listed().then(|| {
             let at = self.queue.ended.len() + 1;
-            (at, at + self.queue.waiting.len())
+            (at, at + self.queue.waiting_len())
         });
         effects.push(Effect::Log(job.script.clone(), RunEvent::Started { place }));
         self.leaving = None;
@@ -1754,10 +1781,10 @@ impl<R> Jobs<R> {
             (Some(StopReason::Schedule), owner)
                 if stopped
                     && owner == self.owner
-                    && let Some(after) = &mut self.queue.after_schedule =>
+                    && let Some(schedule) = &mut self.queue.schedule =>
             {
                 effects.push(Effect::Log(job.script.clone(), RunEvent::Scheduled));
-                after.interrupted = Some(job);
+                schedule.resume = Some(job);
             }
             (Some(StopReason::Watchdog(action)), Some(character)) if stopped => {
                 let until = match action {
@@ -1805,9 +1832,9 @@ impl<R> Jobs<R> {
                 ..
             }) if matches!(why, StopReason::Schedule)
                 && character == self.owner
-                && let Some(after) = &mut self.queue.after_schedule =>
+                && let Some(schedule) = &mut self.queue.schedule =>
             {
-                after.interrupted = Some(job);
+                schedule.resume = Some(job);
             }
             Some(JobState::Running {
                 job,
@@ -2009,8 +2036,7 @@ impl<R> Jobs<R> {
 
     fn advance(&mut self, ran: Option<&PathBuf>, tab: &Tab, effects: &mut Vec<Effect>) {
         let Some(who) = self.online_as(tab) else {
-            if !self.busy() && self.queue.waiting.is_empty() && self.queue.after_schedule.is_none()
-            {
+            if !self.busy() && self.queue.waiting_len() == 0 && self.queue.schedule.is_none() {
                 self.queue.halt();
             }
             return;
@@ -2023,16 +2049,16 @@ impl<R> Jobs<R> {
         {
             if character != who {
                 effects.push(Effect::Log(job.script.clone(), RunEvent::NotRestarted));
-                if let Some(after) = &mut self.queue.after_schedule {
-                    after.playing = false;
+                if let Some(schedule) = &mut self.queue.schedule {
+                    schedule.resume_queue = false;
                 } else {
                     self.queue.halt();
                 }
                 self.end(job, Outcome::Stopped, None, tab, effects);
             } else if job.origin != Origin::Schedule
-                && let Some(after) = &mut self.queue.after_schedule
+                && let Some(schedule) = &mut self.queue.schedule
             {
-                after.interrupted = Some(job);
+                schedule.resume = Some(job);
             } else {
                 self.start(job, Some(character), None, tab, effects);
             }
@@ -2134,28 +2160,32 @@ impl<R> Jobs<R> {
             .listed()
             .zip(self.status.shown.as_ref())
             .map(|(job, shown)| (job, Some(&shown.phase)));
-        let waiting = self.queue.waiting.iter().map(|job| (job, None));
+        let waiting = self.queue.pending().map(|job| (job, None));
         underway.into_iter().chain(waiting)
     }
 
     pub(crate) fn movable_target(&self, id: QueuedJobId, index: usize) -> Option<QueuedJobId> {
-        let waiting = &self.queue.waiting;
-        if !waiting.iter().any(|job| job.id == id) {
-            return None;
-        }
         let pinned = self.queue.ended.len() + usize::from(self.listed().is_some());
-        Some(waiting.get(index.checked_sub(pinned)?)?.id)
+        let scheduled = self.queue.scheduled();
+        let index = index.checked_sub(pinned)?;
+        let (group, at) = if index < scheduled.len() {
+            (scheduled, index)
+        } else {
+            (self.queue.waiting.as_slice(), index - scheduled.len())
+        };
+        let target = group.get(at)?;
+        group.iter().any(|job| job.id == id).then_some(target.id)
     }
 
     pub(crate) fn removable(&self, id: QueuedJobId) -> bool {
-        self.queue.waiting.iter().any(|job| job.id == id)
+        self.queue.pending().any(|job| job.id == id)
             || self.queue.ended.iter().any(|job| job.id == id)
     }
 
     pub(crate) fn ids(&self) -> impl Iterator<Item = QueuedJobId> {
         let ended = self.queue.ended.iter().map(|entry| entry.id);
         let running = self.listed().map(|job| job.id);
-        let waiting = self.queue.waiting.iter().map(|job| job.id);
+        let waiting = self.queue.pending().map(|job| job.id);
         ended.chain(running).chain(waiting)
     }
 
@@ -2165,7 +2195,7 @@ impl<R> Jobs<R> {
 
     pub(super) fn has_any(&self, ids: &HashSet<QueuedJobId>) -> bool {
         let current = self.current.as_ref().and_then(JobState::job);
-        let mut jobs = current.into_iter().chain(&self.queue.waiting);
+        let mut jobs = current.into_iter().chain(self.queue.pending());
         jobs.any(|job| ids.contains(&job.id))
     }
 

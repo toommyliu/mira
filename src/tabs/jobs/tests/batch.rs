@@ -510,3 +510,55 @@ fn a_schedule_waits_for_a_watchdog_relogin_before_running() {
     tab.end(Outcome::Completed);
     assert_eq!(tab.shows(), Some(("farm.ts", ScriptPhase::Running)));
 }
+
+#[test]
+fn moving_a_waiting_script_cannot_split_a_schedule() {
+    let mut tab = Scene::online("main");
+    tab.queue(&["farm.ts", "later.ts"]);
+    tab.daily(&[("first.ts", 1), ("second.ts", 2)]);
+    tab.end(Outcome::Stopped);
+    let [_, second, later] = tab.jobs.entries().try_into().unwrap();
+    assert_eq!(tab.jobs.movable_target(later.id, 1), None);
+    assert_eq!(tab.jobs.movable_target(second.id, 2), None);
+    tab.edit(|queue| queue.move_entry(later.id, second.id));
+    tab.end(Outcome::Completed);
+    assert_eq!(tab.shows(), Some(("second.ts", ScriptPhase::Running)));
+    tab.end(Outcome::Completed);
+    assert_eq!(tab.shows(), Some(("farm.ts", ScriptPhase::Running)));
+    tab.end(Outcome::Completed);
+    assert_eq!(tab.shows(), Some(("later.ts", ScriptPhase::Running)));
+}
+
+#[test]
+fn a_pending_replacement_runs_after_the_schedule_instead_of_the_old_script() {
+    let mut tab = Scene::online("main");
+    tab.run("old.ts");
+    tab.send(JobEvent::Replace(Launch {
+        entry: "next.ts".into(),
+        inputs: given_kills(42),
+    }));
+    tab.daily(&[("daily.ts", 1)]);
+    tab.end(Outcome::Stopped);
+    tab.end(Outcome::Completed);
+    assert_eq!(
+        tab.ran(),
+        [
+            ("old.ts", given()),
+            ("daily.ts", given_kills(1)),
+            ("next.ts", given_kills(42))
+        ]
+    );
+}
+
+#[test]
+fn a_pending_load_checks_saved_inputs_only_after_the_schedule() {
+    let mut tab = Scene::online("main");
+    tab.run("old.ts");
+    tab.send(load("next.ts", true));
+    tab.daily(&[("daily.ts", 1)]);
+    tab.end(Outcome::Stopped);
+    assert_eq!(tab.shows(), Some(("daily.ts", ScriptPhase::Running)));
+    tab.end(Outcome::Completed);
+    tab.answer_check(Some(given_kills(7)));
+    assert_eq!(tab.ran().last(), Some(&("next.ts", given_kills(7))));
+}
