@@ -10,6 +10,11 @@ static class Rewrite
 {
     private static readonly string[] Emptied = ["AprilFools", "UserSpecificMessages", "CollectData", "SkuaVersionChecker", "AutoReport"];
 
+    // Error messages and the compatibility report use positions in the rewritten source, so these
+    // names must be no longer than JsonConvert and File.ReadAllText.
+    public const string JsonAlias = "MiraJson";
+    private const string ReadFile = JsonAlias + "." + nameof(Bot.Json.Read);
+
     private static string StubName(MethodDeclarationSyntax method) => method.Identifier.ValueText switch
     {
         "SkuaVersionCheckerAsync" => "SkuaVersionChecker",
@@ -56,7 +61,7 @@ static class Rewrite
             if (tree != original)
                 compilation = compilation.ReplaceSyntaxTree(original, tree);
             var text = tree.GetText().ToString();
-            if (!text.Contains("Start") && !text.Contains("async") && !text.Contains("Thread"))
+            if (!text.Contains("Start") && !text.Contains("async") && !text.Contains("Thread") && !text.Contains("ReadAllText"))
                 continue;
             var model = compilation.GetSemanticModel(tree);
             var changes = new Dictionary<SyntaxNode, Func<SyntaxNode, SyntaxNode>>();
@@ -108,6 +113,8 @@ static class Rewrite
                     ? SyntaxFactory.ParseExpression("((global::System.Diagnostics.Process)null)")
                     : SyntaxFactory.LiteralExpression(SyntaxKind.FalseLiteralExpression);
                 return current => SyntaxFactory.ParenthesizedExpression(nothing).WithTriviaFrom(current);
+            case InvocationExpressionSyntax parse when ParsesWholeFile(parse, model):
+                return current => ParseFile((InvocationExpressionSyntax)current);
             case ArgumentSyntax argument when ThreadStart(argument, model) is { } start:
                 return current => Guard((ArgumentSyntax)current, start);
             case MethodDeclarationSyntax declaration when declaration.Modifiers.Any(SyntaxKind.AsyncKeyword)
@@ -130,6 +137,36 @@ static class Rewrite
             or IdentifierNameSyntax { Identifier.ValueText: "Start" }
         && model.GetSymbolInfo(launch).Symbol is IMethodSymbol method
         && method.ContainingType.ToDisplayString() == "System.Diagnostics.Process" ? method : null;
+
+    private static bool ParsesWholeFile(InvocationExpressionSyntax parse, SemanticModel model) =>
+        parse is
+        {
+            Expression: MemberAccessExpressionSyntax { Name: GenericNameSyntax, Expression: var parser },
+            ArgumentList.Arguments: [{ Expression: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax reader, ArgumentList.Arguments.Count: 1 } read }]
+        }
+        && FitsInPlace(parser, JsonAlias) && FitsInPlace(reader, ReadFile)
+        && model.GetSymbolInfo(parse).Symbol is IMethodSymbol { Name: "DeserializeObject" } deserialize
+        && deserialize.ContainingType.ToDisplayString() == "Newtonsoft.Json.JsonConvert"
+        && model.GetSymbolInfo(read).Symbol is IMethodSymbol { Name: "ReadAllText" } readAll
+        && readAll.ContainingType.ToDisplayString() == "System.IO.File";
+
+    private static InvocationExpressionSyntax ParseFile(InvocationExpressionSyntax parse)
+    {
+        var parser = ((MemberAccessExpressionSyntax)parse.Expression).Expression;
+        var reader = ((InvocationExpressionSyntax)parse.ArgumentList.Arguments[0].Expression).Expression;
+        return parse.ReplaceNodes(new[] { parser, reader }, (name, _) => InPlace(name, name == parser ? JsonAlias : ReadFile));
+    }
+
+    private static bool FitsInPlace(ExpressionSyntax name, string replacement) =>
+        name.Span.Length >= replacement.Length && !name.ToString().Contains('\n');
+
+    private static ExpressionSyntax InPlace(ExpressionSyntax name, string replacement)
+    {
+        var padding = SyntaxFactory.Whitespace(new string(' ', name.Span.Length - replacement.Length));
+        return SyntaxFactory.ParseExpression(replacement)
+            .WithLeadingTrivia(name.GetLeadingTrivia())
+            .WithTrailingTrivia(name.GetTrailingTrivia().Insert(0, padding));
+    }
 
     private static bool IsAsyncVoid(ISymbol? symbol) => symbol is IMethodSymbol { IsAsync: true, ReturnsVoid: true };
 

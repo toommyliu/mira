@@ -541,9 +541,10 @@ public class CompatibilityTests(ITestOutputHelper output)
             new Thread(Run).Start();
             Action open = () => Process.Start(string.Empty);
             new Process()?.Start();
+            JsonConvert.DeserializeObject<int[]>(File.ReadAllText("levels.json"));
             """);
 
-        Assert.DoesNotContain(usage.Members.Keys, key => key.Contains("Mira.Skua.Bot.Faults") || key.Contains("ProcessLaunch"));
+        Assert.DoesNotContain(usage.Members.Keys, key => key.Contains("Mira.Skua.Bot.") || key.Contains("ProcessLaunch"));
         Assert.Contains(usage.Members.Keys, key => key.Contains("IScriptWait.ForDrop("));
     }
 
@@ -556,6 +557,22 @@ public class CompatibilityTests(ITestOutputHelper output)
         var current = Scan("""Process.Start(string.Empty); bot.Wait.ForDrop("item");""");
 
         Assert.Empty(current.Compare(baseline).Regressions);
+    }
+
+    [Fact]
+    public void Parsing_a_whole_file_keeps_its_binding_and_the_columns_around_it()
+    {
+        const string parse = """Newtonsoft.Json.JsonConvert.DeserializeObject<string>(File.ReadAllText("item.json"))""";
+        static Compatibility Scan(string item) => new(null, "same inputs", 1, 1, [])
+        {
+            Usage = Inspect($"""bot.Log({item}); bot.Wait.ForDrop("item");"""),
+        };
+
+        var baseline = Scan("null".PadRight(parse.Length));
+        var current = Scan(parse);
+
+        Assert.Empty(current.Compare(baseline).Regressions);
+        Assert.Contains("Newtonsoft.Json.JsonConvert.DeserializeObject<string>(string)", current.Usage.Members.Keys);
     }
 
     [Fact]
