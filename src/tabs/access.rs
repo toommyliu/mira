@@ -74,7 +74,8 @@ impl PendingWork {
     }
 }
 
-type ObserveTabs = fn(fn(&mut App), fn(&mut App), &mut App) -> TabObserver;
+type OnActivity = fn(TabId, Option<SharedString>, &mut App);
+type ObserveTabs = fn(fn(&mut App), OnActivity, &mut App) -> TabObserver;
 type PresenceSource = Box<dyn Fn(&mut HashMap<AccountId, Presence>, &App)>;
 
 pub(super) struct TabAccess {
@@ -615,7 +616,7 @@ impl TabRegistry {
 
     pub(crate) fn observe(
         mark: fn(&mut App),
-        activity: fn(&mut App),
+        activity: OnActivity,
         cx: &mut App,
     ) -> Option<TabObserver> {
         Some((Self::access(cx)?.observe)(mark, activity, cx))
@@ -918,14 +919,14 @@ impl TabHandle {
 
 pub(crate) struct TabObserver {
     mark: fn(&mut App),
-    activity: fn(&mut App),
+    activity: OnActivity,
     clients: HashMap<EntityId, [Subscription; 2]>,
     views: HashMap<EntityId, [Subscription; 3]>,
     _new_clients: Subscription,
 }
 
 impl TabObserver {
-    fn new<W: TabWindow>(mark: fn(&mut App), activity: fn(&mut App), cx: &mut App) -> Self {
+    fn new<W: TabWindow>(mark: fn(&mut App), activity: OnActivity, cx: &mut App) -> Self {
         Self {
             mark,
             activity,
@@ -998,8 +999,11 @@ impl TabObserver {
                         ),
                         cx.subscribe(
                             &view,
-                            move |_, change: &TabSummaryChanged, cx| match change {
-                                TabSummaryChanged::Activity => activity(cx),
+                            move |v, change: &TabSummaryChanged, cx| match change {
+                                TabSummaryChanged::Activity => {
+                                    let player = v.read(cx);
+                                    activity(player.tab_id(), player.script_activity(), cx);
+                                }
                                 TabSummaryChanged::State => mark(cx),
                             },
                         ),
@@ -1035,6 +1039,31 @@ impl TabRegistry {
             collect: |_, _, _| unreachable!(),
             observe: |_, _, _| unreachable!(),
         });
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn tab_for(username: &str, presence: &Presence) -> TabSummary {
+    let Presence::Open(status) = presence else {
+        panic!("{username} has no tab");
+    };
+    TabSummary {
+        account: Some(AccountId::of(username)),
+        active_dialog: None,
+        input_job: status.asking().then(QueuedJobId::next),
+        waiting_jobs: Arc::from([]),
+        queue_paused: false,
+        id: TabId::next(),
+        setup: None,
+        title: username.to_owned().into(),
+        status: status.clone(),
+        controls: TabControls {
+            revision: 0,
+            run: true,
+            replace: true,
+            stop: true,
+            login: false,
+        },
     }
 }
 
