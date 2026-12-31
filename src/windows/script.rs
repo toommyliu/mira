@@ -1576,7 +1576,7 @@ export default function* () {
             assert!(offers_stop(&readers.dashboard));
             tab.signed_in(ConnectionStatus::Joining { server: None }, cx);
             let joining = crate::remote::sent(tab, cx);
-            assert_eq!(joining["step"], "Logging in");
+            assert_eq!(joining["statusLabel"], "Starting");
             assert!(joining["blocker"].is_null());
         });
     }
@@ -3353,7 +3353,7 @@ export default function* () {
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             tab.watchdog_fired(fired(tab, WatchdogAction::Restart), cx);
             let restarting = readers(tab, cx);
-            assert!(restarting.manager.ends_with(" · Stopping"));
+            assert_eq!(restarting.dashboard["script"]["phase"], "stopping");
             assert!(restarting.stops);
             assert_eq!(stoppable(tab, cx), Some("hunt.ts".into()));
             tab.stop_script(cx);
@@ -3498,7 +3498,7 @@ export default function* () {
     }
 
     #[gpui::test]
-    fn every_reader_shows_a_run_as_stopping_until_it_ends(cx: &mut gpui::TestAppContext) {
+    fn the_script_controls_show_a_run_as_stopping_until_it_ends(cx: &mut gpui::TestAppContext) {
         let (tab, folder, cx) = running_tab(cx);
         let forever = folder.join("forever.ts");
         std::fs::write(&forever, FOREVER).unwrap();
@@ -3510,8 +3510,8 @@ export default function* () {
             assert_eq!(readers(tab, cx).queue, [Some("Running".to_owned())]);
             tab.stop_script(cx);
             let readers = readers(tab, cx);
-            assert_eq!(readers.sidebar, "Running <1m · forever.ts · Stopping");
-            assert_eq!(readers.manager, "Running <1m · forever.ts · Stopping");
+            assert_eq!(readers.sidebar, "Running <1m · forever.ts");
+            assert_eq!(readers.manager, "Running <1m · forever.ts");
             assert!(!readers.stops);
             assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
             assert_eq!(readers.bar, "Stopping forever.ts");
@@ -3542,8 +3542,8 @@ export default function* () {
         let can_run = tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
             assert!(!walk.is_closed(), "the player has arrived");
-            assert_eq!(readers.sidebar, "Running <1m · forever.ts · Stopping");
-            assert_eq!(readers.manager, "Running <1m · forever.ts · Stopping");
+            assert_eq!(readers.sidebar, "Running <1m · forever.ts");
+            assert_eq!(readers.manager, "Running <1m · forever.ts");
             assert!(!readers.stops);
             assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
             assert_eq!(readers.dashboard["script"]["phase"], "stopping");

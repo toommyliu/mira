@@ -446,8 +446,6 @@ struct Row<'a> {
     presence: PresenceName,
     status: Standing,
     status_label: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    step: Option<SharedString>,
     login: LoginState,
     percent: Option<u8>,
     attempt: Option<[u32; 2]>,
@@ -774,7 +772,6 @@ impl Projection<'_> {
             presence: presence_name,
             status: standing,
             status_label: standing.label(),
-            step: presence.step(),
             login,
             percent,
             attempt,
@@ -1547,11 +1544,10 @@ mod tests {
             Some(last),
         ))));
         assert_eq!(waiting["script"], Value::Null);
-        assert_eq!(waiting["step"], Value::Null);
     }
 
     #[test]
-    fn a_row_shows_login_progress_in_place_of_an_interrupted_scripts_clock() {
+    fn a_row_drops_an_interrupted_scripts_clock_while_logging_in() {
         let projection = Projection { library: None };
         let run = ScriptState::test("/s/hunt.ts", ScriptPhase::Running, Some(Instant::now()));
         let presence = Presence::Open(Summary {
@@ -1562,7 +1558,8 @@ mod tests {
         assert_eq!(row["script"]["name"], "hunt.ts");
         assert_eq!(row["script"]["time"], Value::Null);
         assert_eq!(row["script"]["activity"], Value::Null);
-        assert_eq!(row["step"], "Logging in, attempt 2 of 3");
+        assert_eq!(row["statusLabel"], "Starting");
+        assert_eq!(row["attempt"], json!([2, 3]));
     }
 
     #[test]

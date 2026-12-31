@@ -3471,7 +3471,6 @@ test("the account title shows one status while logging in", () => {
   const ruby = account("ruby", {
     status: "starting",
     statusLabel: "Starting",
-    step: "Logging in",
     login: "loggingIn",
     attempt: [1, 3],
     script: null,

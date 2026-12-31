@@ -66,12 +66,11 @@ export function sidebarLine(
   }
   const name = row.script?.name ?? null;
   if (row.status === "needsYou") return { script: name, detail: blockerText(row) };
-  if (stopped(row)) return { script: name, detail: withTime("Stopped", scriptTime(row, now)) };
   const queued = row.queue.waiting.length;
   if (name === null && queued > 0) {
     return { script: `${queued} queued${row.queue.paused ? " · paused" : ""}`, detail: null };
   }
-  const detail = row.step ?? row.script?.activity ?? null;
+  const detail = row.script?.activity ?? null;
   return { script: name ?? (detail === null ? "No script" : null), detail };
 }
 

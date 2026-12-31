@@ -257,7 +257,6 @@ fn find_account(
         Some(name.as_ref()),
         username,
         Some(glance.standing.label()),
-        glance.step.as_deref(),
         glance.problem,
         glance.relogin,
         glance.script.as_deref(),
