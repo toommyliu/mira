@@ -1,17 +1,18 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use chrono::NaiveTime;
-use gpui::{App, AppContext as _, Entity, Global, SharedString, Subscription, WeakEntity};
+use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Subscription, WeakEntity};
 
 use crate::{
     accounts::{
         AccountId, AccountsStore,
         setups::{Setup, SetupId},
     },
+    ids::TabId,
     schedules::{self, Planned, ScheduleDriver},
     tabs::{
         access::{PendingRuns, TabObserver, TabState, TabSummary},
-        presence::Presence,
+        presence::{Presence, Waits},
         registry::TabRegistry,
         script_catalog::{self, ScriptCatalog},
         setup,
@@ -68,7 +69,7 @@ fn summary(setup: &Setup, cx: &App) -> Option<SharedString> {
     })
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct FleetSnapshot {
     pub(crate) accounts_revision: u64,
     pub(crate) accounts: HashMap<AccountId, Presence>,
@@ -129,6 +130,7 @@ pub(crate) struct FleetView {
     snapshot: Arc<FleetSnapshot>,
     pending: bool,
     activity_only: bool,
+    activities: HashMap<TabId, Option<SharedString>>,
     scan: Box<dyn FnMut(&mut App) -> TabState>,
     _subscriptions: [Subscription; 5],
 }
@@ -138,7 +140,11 @@ pub(crate) type FleetViewLease = Entity<FleetView>;
 impl FleetView {
     pub(crate) fn lease(cx: &mut App) -> FleetViewLease {
         Self::acquire(cx, |cx| {
-            let mut tabs = TabRegistry::observe(Self::mark, |cx| Self::changed(true, cx), cx);
+            let mut tabs = TabRegistry::observe(
+                Self::mark,
+                |id, text, cx| Self::changed(Some((id, text)), cx),
+                cx,
+            );
             move |cx: &mut App| TabObserver::scan(tabs.as_mut(), cx)
         })
     }
@@ -168,6 +174,7 @@ impl FleetView {
             snapshot,
             pending: false,
             activity_only: false,
+            activities: HashMap::new(),
             scan: Box::new(scan),
             _subscriptions: subscriptions,
         });
@@ -176,39 +183,78 @@ impl FleetView {
     }
 
     fn mark(cx: &mut App) {
-        Self::changed(false, cx);
+        Self::changed(None, cx);
     }
 
     pub(crate) fn activity_only(&self) -> bool {
         self.activity_only
     }
 
-    fn changed(activity: bool, cx: &mut App) {
+    fn changed(activity: Option<(TabId, Option<SharedString>)>, cx: &mut App) {
         let Some(weak) = cx.global::<Fleet>().active.clone() else {
             return;
         };
         let Some(view) = weak.upgrade() else { return };
         if view.update(cx, |view, _| {
+            let activity_only = activity.is_some();
+            if let Some((id, text)) = activity {
+                view.activities.insert(id, text);
+            }
             if view.pending {
-                view.activity_only &= activity;
+                view.activity_only &= activity_only;
                 return true;
             }
-            view.activity_only = activity;
+            view.activity_only = activity_only;
             view.pending = true;
             false
         }) {
             return;
         }
         cx.defer(move |cx| {
-            let _ = weak.update(cx, |view, cx| {
-                view.pending = false;
-                let snapshot = FleetSnapshot::build((view.scan)(cx), cx);
-                if *view.snapshot != snapshot {
-                    view.snapshot = Arc::new(snapshot);
-                    cx.notify();
-                }
-            });
+            let _ = weak.update(cx, Self::refresh);
         });
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.pending = false;
+        let mut changed = false;
+        if self.activity_only {
+            for index in 0..self.snapshot.tabs.len() {
+                if self.activities.is_empty() {
+                    break;
+                }
+                let tab = &self.snapshot.tabs[index];
+                let Some(text) = self.activities.remove(&tab.id) else {
+                    continue;
+                };
+                if tab.status.activity == text {
+                    continue;
+                }
+                let snapshot = Arc::make_mut(&mut self.snapshot);
+                let tab = &mut snapshot.tabs[index];
+                tab.status.activity = text.clone();
+                if let Some(id) = &tab.account
+                    && let Some(
+                        Presence::Open(summary) | Presence::Waiting(Waits::ToLogIn(summary)),
+                    ) = snapshot.accounts.get_mut(id)
+                {
+                    summary.activity = text;
+                }
+                changed = true;
+            }
+            self.activity_only = self.activities.is_empty();
+        }
+        if !self.activity_only {
+            self.activities.clear();
+            let snapshot = FleetSnapshot::build((self.scan)(cx), cx);
+            if *self.snapshot != snapshot {
+                self.snapshot = Arc::new(snapshot);
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     pub(crate) fn refresh_clock(cx: &mut App) {
@@ -229,13 +275,8 @@ impl FleetView {
             if view.snapshot.zone == zone && view.snapshot.refresh == refresh {
                 return;
             }
-            view.pending = false;
             view.activity_only = false;
-            let snapshot = FleetSnapshot::build((view.scan)(cx), cx);
-            if *view.snapshot != snapshot {
-                view.snapshot = Arc::new(snapshot);
-                cx.notify();
-            }
+            view.refresh(cx);
         });
     }
 
@@ -373,6 +414,49 @@ mod tests {
         let setup = Setup::new("Daily".into(), members, queue).with_id(id);
         accounts::write_setups(folder, vec![setup]);
         id
+    }
+
+    #[gpui::test]
+    fn activity_follows_the_tab_and_its_account_until_a_state_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let account = AccountId::of("main");
+        let presence = online("daily.ts", ScriptPhase::Running);
+        let tab = crate::tabs::access::tab_for("main", &presence);
+        let id = tab.id;
+        let view = cx.update(|cx| {
+            accounts::install_from(dir.path(), cx);
+            settings::init(dir.path().join("settings.json"), cx);
+            let presences = HashMap::from([(account.clone(), presence)]);
+            FleetView::acquire(cx, |_| {
+                move |_| TabState {
+                    tabs: vec![tab.clone()],
+                    presences: presences.clone(),
+                    loaded: vec![],
+                }
+            })
+        });
+        let read =
+            |cx: &gpui::TestAppContext| view.read_with(cx, |view, _| view.snapshot().clone());
+        let before = read(cx);
+        let activity = |step: &'static str, cx: &mut App| {
+            FleetView::changed(Some((id, Some(step.into()))), cx);
+        };
+        cx.update(|cx| {
+            activity("First", cx);
+            activity("Second", cx);
+        });
+        let current = read(cx);
+        let status = &current.tabs[0].status;
+        assert_eq!(status.activity.as_deref(), Some("Second"));
+        assert_eq!(current.accounts[&account].live(), Some(status));
+        assert!(before.tabs[0].status.activity.is_none());
+        cx.update(|cx| {
+            FleetView::mark(cx);
+            activity("Stale", cx);
+        });
+        assert!(*read(cx) == *before);
     }
 
     #[gpui::test]

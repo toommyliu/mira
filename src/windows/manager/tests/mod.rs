@@ -32,10 +32,9 @@ use crate::{
     },
     automation::auto_relogin::Relogin,
     data_file::block_replacement,
-    ids::TabId,
     scripting::{DialogId, DialogRequest},
     tabs::{
-        access::{PendingRuns, TabCommand, TabControls, TabHandle, TabSummary},
+        access::{PendingRuns, TabCommand, TabControls, TabHandle, TabSummary, tab_for},
         dialogs::ActiveDialog,
         jobs::{ResolvedStep, ScriptPhase},
         launches::Attention,
@@ -652,30 +651,6 @@ fn supply_catalog(cx: &mut gpui::App) {
         ],
         cx,
     );
-}
-
-fn tab_for(username: &str, presence: &Presence) -> TabSummary {
-    let Presence::Open(status) = presence else {
-        panic!("{username} has no tab");
-    };
-    TabSummary {
-        account: Some(id(username)),
-        active_dialog: None,
-        input_job: status.asking().then(QueuedJobId::next),
-        waiting_jobs: Arc::from([]),
-        queue_paused: false,
-        id: TabId::next(),
-        setup: None,
-        title: username.to_owned().into(),
-        status: status.clone(),
-        controls: TabControls {
-            revision: 0,
-            run: true,
-            replace: true,
-            stop: true,
-            login: false,
-        },
-    }
 }
 
 fn asking(username: &str, request: DialogRequest) -> (Presence, TabSummary) {
