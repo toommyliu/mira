@@ -2731,7 +2731,9 @@ test("new schedules start five minutes after refresh and save any chosen time as
 test("a change in refresh time updates the hint and leaves the open start time alone", async () => {
   const { commands, update } = await openDashboard(`/setup/${DAILY}`);
   await openSchedule();
-  await update(twoSetups({ clock: { zone: "Europe/London", refresh: "04:00" } }));
+  await update(
+    twoSetups({ clock: { zone: "Europe/London", refresh: "04:00", defaultStart: "04:05:00" } }),
+  );
   expect(find(".refresh").textContent).toContain("4:00 AM");
   expect(startsAt()).toBe("09:05 PM");
   await press("Save");
@@ -2753,7 +2755,9 @@ test("adding a schedule says when dailies refresh, and pressing the time shows t
   expect(find(".hint").textContent).toMatch(/^12:00 AM server time \(E[SD]T\)$/);
   expect(commands).toEqual([]);
 
-  await update(twoSetups({ clock: { zone: "America/New_York", refresh: "00:00" } }));
+  await update(
+    twoSetups({ clock: { zone: "America/New_York", refresh: "00:00", defaultStart: "00:05:00" } }),
+  );
   expect(refresh()?.textContent).toMatch(/^Dailies refresh at 12:00 AM E[SD]T$/);
   expect(refresh()?.querySelector("button")).toBeNull();
 

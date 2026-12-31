@@ -597,7 +597,7 @@ pub(crate) fn until_next_refresh(cx: &App) -> Option<Duration> {
     )
 }
 
-fn start_after_refresh(refresh: NaiveTime) -> NaiveTime {
+pub(crate) fn start_after_refresh(refresh: NaiveTime) -> NaiveTime {
     refresh + TimeDelta::minutes(5)
 }
 

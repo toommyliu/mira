@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 9;
+export const API = 10;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -208,23 +208,11 @@ export type Day = typeof Day.Type;
 const Trigger = Schema.Struct({ at: Schema.String, days: Schema.Array(Day) });
 export type Trigger = typeof Trigger.Type;
 
-export const RunResult = Schema.Literals([
-  "started",
-  "noSetup",
-  "accountsUnreadable",
-  "noScript",
-  "noMembers",
-  "scriptBroken",
-  "dotnetUnavailable",
-  "needsInputs",
-  "inputsUnreadable",
-  "unavailable",
-]);
-export type RunResult = typeof RunResult.Type;
-
 const Planned = Schema.Struct({
   trigger: Trigger,
-  last: Schema.NullOr(Schema.Struct({ at: Schema.String, result: RunResult })),
+  last: Schema.NullOr(
+    Schema.Struct({ at: Schema.String, label: Schema.String, started: Schema.Boolean }),
+  ),
   next: Schema.NullOr(
     Schema.Union([
       Schema.Struct({ kind: Schema.Literal("at"), at: Schema.String }),
@@ -256,7 +244,7 @@ const head = {
   accountsRevision: Schema.Int,
   scriptsRevision: Schema.Int,
   recentScript: Schema.NullOr(ScriptId),
-  clock: Schema.Struct({ zone: Text, refresh: Schema.String }),
+  clock: Schema.Struct({ zone: Text, refresh: Schema.String, defaultStart: Schema.String }),
 };
 
 export const Fleet = Schema.Struct({

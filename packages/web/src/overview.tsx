@@ -14,7 +14,6 @@ import {
   DAYS,
   HOUR_CYCLE,
   count,
-  defaultStart,
   knownZone,
   lastRun,
   names,
@@ -558,7 +557,7 @@ function Schedule(props: { setup: Setup }) {
     const trigger = planned()?.trigger;
     setForm(
       trigger === undefined
-        ? { days: DAYS, at: `${defaultStart(refresh())}:00` }
+        ? { days: DAYS, at: remote.fleet().clock.defaultStart }
         : { days: trigger.days, at: trigger.at },
     );
     setError(null);
