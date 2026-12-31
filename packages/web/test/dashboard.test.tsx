@@ -664,6 +664,22 @@ test("a bulk run leaves identical work alone and checks again when inputs change
   expect(why()).toBe("Running now stops 1 script.");
 });
 
+test("a stale bulk run keeps matching accounts selected for the new input preview", async () => {
+  const { orders, plans, replies } = show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  await pickScript("hunt");
+  await choosePreset("Engineer");
+  plans.push({ kind: "ok", setupId: null, effects: ["stays"] });
+  await act(["Accounts", "setValue", ["account:ruby", "account:jade", "account:opal"]]);
+  replies.push({ ...REFUSED, status: 412, error: "The inputs changed." });
+  await press("Run on 3 accounts");
+  expect(orders).toMatchObject([
+    { target: { accountId: "jade" } },
+    { target: { accountId: "opal" } },
+  ]);
+  expect(pickedNames()).toEqual(["ruby", "jade"]);
+});
+
 test("changing saved inputs on the Mac replans an open bulk run around local edits", async () => {
   const accounts = [account("ruby"), account("jade", FREE)];
   const saved = (boss: string, kills: number, presetsRevision: number) =>

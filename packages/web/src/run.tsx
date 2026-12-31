@@ -349,8 +349,12 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     sending = true;
     const chosenInputs = runInputs();
     const unable: Member[] = [];
+    const skipped: Member[] = [];
     const jobs = targets().flatMap((member) => {
-      if (action === "run" && effectOf(member) === "stays") return [];
+      if (action === "run" && effectOf(member) === "stays") {
+        skipped.push(member);
+        return [];
+      }
       const order = build(member, current.id, chosenInputs);
       if (order !== null) return [{ member, order }];
       unable.push(member);
@@ -370,7 +374,11 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
       props.onClose();
       return;
     }
-    setPicked(keysOf(failed.map(({ member }) => member)));
+    const retry = failed.map(({ member }) => member);
+    // A stale preview can also change which accounts already match.
+    if (answered.some(({ sent }) => sent.kind === "refused" && sent.status === 412))
+      retry.push(...skipped);
+    setPicked(keysOf(retry));
     setFailure({
       action,
       errors: new Map(failed.map(({ member, error }) => [keyText(member.key), error])),
