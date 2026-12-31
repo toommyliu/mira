@@ -45,6 +45,28 @@ fn the_sidebar_clock_redraws_only_when_a_time_label_changes(cx: &mut gpui::TestA
     assert!(renders(cx) > initial);
 }
 
+#[gpui::test]
+fn the_sidebar_clock_runs_only_while_a_row_shows_a_time(cx: &mut gpui::TestAppContext) {
+    let (client, cx) = with_sidebar(cx);
+    let tab = opened_by_hand(&client, cx);
+    let now = cx.executor().now();
+    for (phase, runs) in [
+        (ScriptPhase::Running, true),
+        (ScriptPhase::Stopped, false),
+        (ScriptPhase::Finished, true),
+    ] {
+        tab.update(cx, |tab, cx| {
+            tab.script
+                .jobs
+                .publish_as(ScriptStatus::showing("hunt.ts", phase.clone(), Some(now)));
+            tab.changed(cx);
+        });
+        cx.run_until_parked();
+        let clock = client.read_with(cx, |client, _| client.clock.is_some());
+        assert_eq!(clock, runs, "{phase:?}");
+    }
+}
+
 fn shown(client: &Entity<Client>, cx: &mut gpui::VisualTestContext) -> f32 {
     let width = cx.update(|window, cx| client.read(cx).sidebar.shown_width(window, cx.theme()));
     let edge = cx.debug_bounds("sidebar-edge");

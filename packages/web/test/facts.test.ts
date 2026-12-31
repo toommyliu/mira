@@ -36,24 +36,17 @@ function shown(over: Record<string, unknown>) {
   return [sidebarLabel(row, NOW), script, detail];
 }
 
-test("a sidebar row says its status, how long for, its script and what it's doing", () => {
+test("a sidebar row says its status, how long for, its script and what the script reports", () => {
   const running = { ...ended("running", "running").script, activity: "18/50 Bone Dust" };
   assert.deepEqual(shown({ script: running }), ["Running 1h 15m", "Hunt", "18/50 Bone Dust"]);
-  assert.deepEqual(shown({ ...ended("stopping", "running"), step: "Stopping" }), [
-    "Running 1h 15m",
-    "Hunt",
-    "Stopping",
-  ]);
   assert.deepEqual(shown({ status: "done", statusLabel: "Done", ...ended("finished") }), [
     "Done 1h ago",
     "Hunt",
     null,
   ]);
-  assert.deepEqual(shown({ status: "idle", statusLabel: "Idle", script: null }), [
-    "Idle",
-    "No script",
-    null,
-  ]);
+  const idle = { status: "idle", statusLabel: "Idle" };
+  assert.deepEqual(shown({ ...idle, ...ended("stopped") }), ["Idle", "Hunt", null]);
+  assert.deepEqual(shown({ ...idle, script: null }), ["Idle", "No script", null]);
 });
 
 test("a row that needs you gives the reason instead of a time", () => {
@@ -101,25 +94,15 @@ test("a closed row says how its last script ended", () => {
   assert.deepEqual(line({ script: null }), ["Offline", null, null]);
 });
 
-test("a logged-out row keeps both the result and the login step", () => {
-  const done = { status: "done", statusLabel: "Done", login: "loggedOut", step: "Not logged in" };
-  assert.deepEqual(shown({ ...done, ...ended("finished") }), [
-    "Done 1h ago",
-    "Hunt",
-    "Not logged in",
-  ]);
-});
-
-test("an idle account puts the stop time beside the script", () => {
+test("the account page says when a stopped script ended", () => {
   const idle = { status: "idle", statusLabel: "Idle", ...ended("stopped") };
-  assert.deepEqual(shown(idle), ["Idle", "Hunt", "Stopped 1h ago"]);
   const row = only(fleet({ accounts: [account("ana", idle)] }).accounts);
   assert.equal(scriptNote(row, NOW), "stopped 1h ago");
 });
 
-test("a queue count takes the place of the login step when there's no script", () => {
-  const starting = { status: "starting", statusLabel: "Starting", step: "Loading", script: null };
-  assert.deepEqual(shown(starting), ["Starting", null, "Loading"]);
+test("a queue count takes the place of no script", () => {
+  const starting = { status: "starting", statusLabel: "Starting", script: null };
+  assert.deepEqual(shown(starting), ["Starting", "No script", null]);
   const queue = { paused: true, waiting: [{ id: 1, index: 0, scriptId: null, name: "Hunt" }] };
   assert.deepEqual(shown({ ...starting, queue }), ["Starting", "1 queued · paused", null]);
 });

@@ -150,53 +150,29 @@ fn needs_you() -> Vec<Look> {
 }
 
 fn working() -> Vec<Look> {
-    use ScriptPhase::{Held, Queued, Running, Stopping};
-    let first = Login::LoggingIn { attempt: 1, of: 4 };
-    let retry = Login::LoggingIn { attempt: 2, of: 4 };
+    use ScriptPhase::{Queued, Running};
     let waiting = |look: Look| Look {
         waits_to_log_in: true,
         ..look
     };
     vec![
-        Look::new("loading", "Nythera", at_login(Login::Loading(None), None)),
-        Look::new(
-            "loading-script",
-            "Nythera",
-            at_login(Login::Loading(None), Some(Queued)),
-        ),
         waiting(Look::new(
             "waiting-to-log-in",
             "Celestia",
             at_login(Login::LoggedOut, None),
         )),
-        Look::new("logging-in", "Twilly", at_login(first.clone(), None)),
-        Look::new("logging-in-script", "Twilly", at_login(first, Some(Queued))),
-        Look::new("retrying", "Zorbak", at_login(retry.clone(), None)),
-        Look::new("retrying-script", "Zorbak", at_login(retry, Some(Queued))),
-        Look::new(
-            "reconnecting",
-            "Kimberly",
-            at_login(Login::Reconnecting, None),
-        ),
-        Look::new(
-            "reconnecting-script",
-            "Kimberly",
-            at_login(Login::Reconnecting, Some(Held)),
-        ),
         Look::new("queued", "Memet", in_game(Queued, RAN)),
-        Look::new("restarting", "Aranx", in_game(Held, RAN)),
         Look::new("running", "Artix", in_game(Running, RAN)),
         Look::new(
             "running-activity",
             "Zhoom",
             doing(ACTIVITY, in_game(Running, RAN)),
         ),
-        Look::new("stopping", "Lynaria", in_game(Stopping, RAN)),
     ]
 }
 
 fn idle() -> Vec<Look> {
-    use ScriptPhase::{Finished, Loaded, Stopped};
+    use ScriptPhase::{Finished, Loaded};
     let unseen = |look: Look| Look {
         unseen: true,
         ..look
@@ -204,17 +180,6 @@ fn idle() -> Vec<Look> {
     vec![
         unseen(Look::new("done-unseen", "Galanoth", in_game(Finished, RAN))),
         Look::new("done", "Valencia", in_game(Finished, RAN)),
-        unseen(Look::new(
-            "logged-out-done-unseen",
-            "Safiria",
-            at_login(Login::LoggedOut, Some(Finished)),
-        )),
-        Look::new(
-            "logged-out-done",
-            "Safiria",
-            at_login(Login::LoggedOut, Some(Finished)),
-        ),
-        Look::new("stopped", "Cysero", in_game(Stopped, RAN)),
         Look::new("online", "Warlic", in_game(Loaded, RAN)),
         Look::new("online-no-script", "reens", at_login(Login::Online, None)),
         Look::new(

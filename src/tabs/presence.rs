@@ -239,13 +239,6 @@ impl Presence {
         })
     }
 
-    pub(crate) fn step(&self) -> Option<SharedString> {
-        match self {
-            Self::Open(summary) => summary.step(),
-            Self::Waiting(_) | Self::Unopened(_) | Self::Closed(_) => None,
-        }
-    }
-
     pub(crate) fn live(&self) -> Option<&Summary> {
         match self {
             Presence::Open(summary) | Presence::Waiting(Waits::ToLogIn(summary)) => Some(summary),
@@ -353,8 +346,6 @@ impl Presence {
     }
 }
 
-pub(crate) const NOT_LOGGED_IN: &str = "Not logged in";
-
 impl Summary {
     pub(crate) fn into_presence(self, queued_for_login: bool) -> Presence {
         if queued_for_login && !self.asking() {
@@ -375,28 +366,6 @@ impl Summary {
                 .as_ref()
                 .filter(|_| leading.is_some_and(|script| script.phase == ScriptPhase::Running)),
         })
-    }
-
-    pub(crate) fn step(&self) -> Option<SharedString> {
-        if let Some(script) = self.leading_script() {
-            return match script.phase {
-                ScriptPhase::Held => Some("Waiting to restart".into()),
-                ScriptPhase::Stopping => Some("Stopping".into()),
-                ScriptPhase::Finished if self.login == Login::LoggedOut => {
-                    Some(NOT_LOGGED_IN.into())
-                }
-                _ => None,
-            };
-        }
-        match self.login {
-            Login::Loading(_) => Some("Loading".into()),
-            Login::LoggingIn { attempt, of } if attempt > 1 => {
-                Some(format!("Logging in, attempt {attempt} of {of}").into())
-            }
-            Login::LoggingIn { .. } | Login::Joining => Some("Logging in".into()),
-            Login::Reconnecting => Some("Lost connection, logging back in".into()),
-            _ => None,
-        }
     }
 
     pub(crate) fn asking(&self) -> bool {
