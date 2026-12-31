@@ -560,7 +560,7 @@ public class CompatibilityTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void Parsing_a_whole_file_keeps_surrounding_bindings_in_the_same_columns()
+    public void Parsing_a_whole_file_keeps_its_binding_and_the_columns_around_it()
     {
         const string parse = """Newtonsoft.Json.JsonConvert.DeserializeObject<string>(File.ReadAllText("item.json"))""";
         static Compatibility Scan(string item) => new(null, "same inputs", 1, 1, [])
@@ -572,6 +572,7 @@ public class CompatibilityTests(ITestOutputHelper output)
         var current = Scan(parse);
 
         Assert.Empty(current.Compare(baseline).Regressions);
+        Assert.Contains("Newtonsoft.Json.JsonConvert.DeserializeObject<string>(string)", current.Usage.Members.Keys);
     }
 
     [Fact]

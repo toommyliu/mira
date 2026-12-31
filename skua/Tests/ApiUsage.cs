@@ -45,7 +45,7 @@ sealed class ApiUsage
                 if (node is SimpleNameSyntax name)
                 {
                     if (model.GetSymbolInfo(name).Symbol is { } symbol)
-                        Record(symbol, name);
+                        Record(AsWritten(symbol, compilation), name);
                     else if (name.Parent is MemberAccessExpressionSyntax or MemberBindingExpressionSyntax
                         && model.GetOperation(name.Parent) is IDynamicMemberReferenceOperation member
                         && (member.Parent is not IDynamicInvocationOperation parent || parent.Operation != member))
@@ -79,7 +79,7 @@ sealed class ApiUsage
                             Record(add.TargetMethod, add.Syntax, add.Arguments);
                         break;
                     case IInvocationOperation call:
-                        Record(call.TargetMethod, node, call.Arguments);
+                        Record(AsWritten(call.TargetMethod, compilation), node, call.Arguments);
                         break;
                     case IObjectCreationOperation { Constructor: { } constructor } creation:
                         Record(constructor, node, creation.Arguments);
@@ -100,6 +100,17 @@ sealed class ApiUsage
                 }
             }
         }
+    }
+
+    // The runner rewrites JsonConvert calls that parse a whole file.
+    private static ISymbol AsWritten(ISymbol symbol, CSharpCompilation compilation)
+    {
+        if (symbol is not IMethodSymbol { Name: "DeserializeObject", IsGenericMethod: true } helper
+            || helper.ContainingType.ToDisplayString() != "Mira.Skua.Bot.Json")
+            return symbol;
+        return compilation.GetTypeByMetadataName("Newtonsoft.Json.JsonConvert")!.GetMembers(helper.Name).OfType<IMethodSymbol>()
+            .Single(method => method.IsGenericMethod && method.Parameters.Length == 1)
+            .Construct(helper.TypeArguments, helper.TypeArgumentNullableAnnotations);
     }
 
     private static IOperation? ImplicitConstructorBody(SemanticModel model, TypeDeclarationSyntax type)
