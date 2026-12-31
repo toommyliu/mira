@@ -100,14 +100,13 @@ impl Targets {
         };
         let mut ids: Vec<AccountId> = store.accounts().iter().map(Account::id).collect();
         if let Scope::Setup(id) = picks.scope {
-            let setup = store.setup(id);
-            ids.retain(|id| setup.is_some_and(|setup| setup.members.contains(id)));
-        }
-        let within = ids.len();
-        for id in &picks.given {
-            if !ids[..within].contains(id) {
-                ids.push(id.clone());
-            }
+            let Some(setup) = store.setup(id) else {
+                return picks.given.clone();
+            };
+            let members: HashSet<_> = setup.members.iter().collect();
+            ids.retain(|id| members.contains(id));
+            let outside = picks.given.iter().filter(|id| !members.contains(id));
+            ids.extend(outside.cloned());
         }
         ids
     }
