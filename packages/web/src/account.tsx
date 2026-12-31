@@ -309,13 +309,16 @@ function Queue(props: { member: Member }) {
   const confirmSkip = () => {
     const target = tab();
     const next = waiting()[0];
-    if (target === null || next === undefined) return;
+    if (target === null) return;
     const name = row().script?.name;
     setConfirming({
       instance: remote.fleet().instance,
       orders: [{ type: "skip_current", ...target }],
       title: `Skip ${name ?? "the current script"} on ${props.member.name}?`,
-      body: `${name ?? "The current script"} stops and ${next.name} starts.`,
+      body:
+        next === undefined
+          ? "The script stops. Nothing else is queued."
+          : `${name ?? "The current script"} stops and ${next.name} starts.`,
       confirm: "Skip script",
     });
   };
@@ -355,10 +358,10 @@ function Queue(props: { member: Member }) {
     return left[at] ?? left[left.length - 1];
   };
   return (
-    <Show when={waiting().length > 0}>
+    <Show when={waiting().length > 0 || can(row(), "skip_current") || can(row(), toggle())}>
       <section class="queue" aria-labelledby="queue-title">
         <div class="panel-head">
-          <h2 id="queue-title">Up next</h2>
+          <h2 id="queue-title">{waiting().length > 0 ? "Up next" : "Queue"}</h2>
           <Show when={row().queue.paused}>
             <span class="status muted">Paused</span>
           </Show>
@@ -381,18 +384,20 @@ function Queue(props: { member: Member }) {
             >
               <Icon name={row().queue.paused ? "play" : "pause"} />
             </Act>
-            <Act
-              variant="ghost"
-              class="icon"
-              label="Clear"
-              disabled={!can(row(), "clear_queue")}
-              onPress={confirmClear}
-            >
-              <Icon name="clear" />
-            </Act>
+            <Show when={waiting().length > 0}>
+              <Act
+                variant="ghost"
+                class="icon"
+                label="Clear"
+                disabled={!can(row(), "clear_queue")}
+                onPress={confirmClear}
+              >
+                <Icon name="clear" />
+              </Act>
+            </Show>
           </div>
         </div>
-        <ol class="queue-list">
+        <ol class="queue-list" hidden={waiting().length === 0}>
           <For each={waiting()} keyed={(job: QueuedJob) => job.id}>
             {(job, at) => (
               <li

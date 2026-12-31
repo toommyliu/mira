@@ -925,7 +925,10 @@ impl Manager {
                 ..
             } => (
                 format!("Skip {script} on {}?", redacted::account(account, cx)),
-                capitalized(&format!("{script} stops and {next} starts.")),
+                match next {
+                    Some(next) => capitalized(&format!("{script} stops and {next} starts.")),
+                    None => "The script stops. Nothing else is queued.".into(),
+                },
                 vec![
                     cancel(),
                     confirmed("confirm-skip", "Skip script", Variant::Danger),

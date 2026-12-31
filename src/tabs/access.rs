@@ -671,6 +671,11 @@ pub(crate) struct TabSummary {
 }
 
 impl TabSummary {
+    pub(crate) fn can_pause_queue(&self) -> bool {
+        let script = &self.status.script;
+        !self.queue_paused && (script.waiting > 0 || script.can_stop_queue)
+    }
+
     pub(crate) fn read(tab: &impl TabPlayer, setup: Option<SharedString>, cx: &App) -> Self {
         let jobs = tab.queue_jobs();
         let status = jobs.status();

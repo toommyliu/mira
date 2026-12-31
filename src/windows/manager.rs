@@ -360,7 +360,7 @@ enum Ask {
         revision: u64,
         account: Account,
         script: String,
-        next: String,
+        next: Option<String>,
     },
     Clear {
         tab: u64,

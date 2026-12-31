@@ -780,6 +780,35 @@ test("a queued script's button is named after the script, and its tooltip after 
   await vi.waitFor(() => expect(find('[role="tooltip"][data-open]').textContent).toBe("Remove"));
 });
 
+test("the last listed script can pause, resume and skip without a successor", async () => {
+  const last = (paused: boolean) =>
+    fleet({
+      accounts: [
+        account("ruby", {
+          queue: { paused, waiting: [] },
+          actions: paused ? ["resume_queue"] : ["skip_current", "pause_queue"],
+        }),
+      ],
+    });
+  const { orders, update } = show(last(false), page);
+  await settle();
+  expect(document.querySelector('.queue-actions [aria-label="Clear"]')).toBeNull();
+  await act(["Pause", "press"]);
+  update(last(true));
+  await settle();
+  await act(["Resume", "press"]);
+  update(last(false));
+  await settle();
+  await act(["Skip", "press"]);
+  expect(find('[role="alertdialog"]').textContent).toContain("Nothing else is queued.");
+  await press("Skip script");
+  expect(orders.map((order) => order.type)).toEqual([
+    "pause_queue",
+    "resume_queue",
+    "skip_current",
+  ]);
+});
+
 test("skipping asks first", async () => {
   const { orders } = show(queued("#1"), page);
   await settle();

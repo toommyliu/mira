@@ -944,10 +944,7 @@ fn actions(presence: &Presence, tab: Option<&TabSummary>) -> Vec<TabAction> {
         ),
         (script.can_skip, TabAction::SkipCurrent),
         (tab.queue_paused, TabAction::ResumeQueue),
-        (
-            !tab.queue_paused && (script.waiting > 0 || script.can_stop_queue),
-            TabAction::PauseQueue,
-        ),
+        (tab.can_pause_queue(), TabAction::PauseQueue),
         (script.waiting > 1, TabAction::MoveQueued),
         (script.waiting > 0, TabAction::RemoveQueued),
         (script.waiting > 0, TabAction::ClearQueue),
