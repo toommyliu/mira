@@ -119,11 +119,6 @@ impl Detail {
     }
 }
 
-fn waiting(tab: &TabSummary) -> &[QueuedJobSummary] {
-    let first = tab.queue.len().saturating_sub(tab.status.script.waiting);
-    &tab.queue[first..]
-}
-
 fn can_switch(tab: &TabSummary) -> bool {
     matches!(tab.status.login, Login::ChooseServer | Login::Online)
 }
@@ -507,12 +502,9 @@ impl Manager {
 
     fn move_job(&mut self, job: QueuedJobId, by: isize, cx: &mut Context<Self>) {
         self.with_queue(cx, |tab, cx| {
-            let first = tab.queue.len() - waiting(tab).len();
-            let at = tab.queue.iter().position(|queued| queued.id == job)?;
-            let to = at.checked_add_signed(by)?;
-            if !(first..tab.queue.len()).contains(&to) {
-                return None;
-            }
+            let jobs = &tab.waiting_jobs;
+            let at = jobs.iter().position(|queued| queued.id == job)?;
+            let to = jobs.get(at.checked_add_signed(by)?)?.index;
             let (number, revision) = (tab.id.number(), tab.controls.revision);
             let checked = commands::check_tab(number, revision, cx);
             Some(checked.and_then(|_| commands::move_queued(number, job, to, cx)))
@@ -522,7 +514,7 @@ impl Manager {
     fn remove_job(&mut self, job: QueuedJobId, window: &mut Window, cx: &mut Context<Self>) {
         let mut next = None;
         self.with_queue(cx, |tab, cx| {
-            let jobs = waiting(tab);
+            let jobs = &tab.waiting_jobs;
             let at = jobs.iter().position(|queued| queued.id == job)?;
             let beside = jobs.get(at + 1).or_else(|| jobs[..at].last());
             next = beside.map(|beside| beside.id);
@@ -577,7 +569,7 @@ impl Manager {
             return;
         }
         let fleet = self.fleet.read(cx).snapshot().clone();
-        let Some(jobs) = tab_of(&fleet, &detail.account).map(waiting) else {
+        let Some(jobs) = tab_of(&fleet, &detail.account).map(|tab| &tab.waiting_jobs) else {
             return;
         };
         let last = jobs.len().saturating_sub(1);
@@ -1007,7 +999,7 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let detail = self.detail.as_ref()?;
-        let jobs = waiting(tab);
+        let jobs = &tab.waiting_jobs;
         let editable = !matches!(tab.status.login, Login::Broken(_));
         let can_toggle = editable && (tab.queue_paused || tab.can_pause_queue());
         let can_skip = editable && tab.status.script.can_skip;

@@ -769,16 +769,12 @@ impl Projection<'_> {
             Some(Login::Broken(_)) => (LoginState::Broken, None, None),
             None => (LoginState::Offline, None, None),
         };
-        // The desktop queue indexes include finished rows and the current job.
         let waiting = tab
             .into_iter()
-            .flat_map(|tab| {
-                let first = tab.queue.len().saturating_sub(tab.status.script.waiting);
-                tab.queue.iter().enumerate().skip(first)
-            })
-            .map(|(index, job)| QueuedJob {
+            .flat_map(|tab| tab.waiting_jobs.iter())
+            .map(|job| QueuedJob {
                 id: job.id,
-                index,
+                index: job.index,
                 script_id: self.id(&job.script),
                 name: &job.script_name,
             })

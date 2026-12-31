@@ -105,7 +105,7 @@ impl Cast {
         let choosing = Presence::Open(self.summary(Login::ChooseServer, None));
         let stuck = Presence::Open(self.summary(Login::Online, Some(failed())));
         let mut first = tab_for(&self.username(1), &playing);
-        first.queue = Arc::from([waiting_job("hunt.ts")]);
+        first.waiting_jobs = Arc::from([waiting_job(0, "hunt.ts")]);
         Arc::make_mut(&mut first.status.script).waiting = 1;
         let tabs = vec![
             first,

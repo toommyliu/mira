@@ -27,7 +27,7 @@ fn with_jobs(tab: &mut TabSummary, jobs: Vec<QueuedJobSummary>) {
     script.waiting = jobs.len();
     script.can_skip = true;
     tab.status.script = Arc::new(script);
-    tab.queue = jobs.into();
+    tab.waiting_jobs = jobs.into();
 }
 
 fn write_log(lines: usize, cx: &mut gpui::App) {
@@ -92,16 +92,16 @@ fn show_running(manager: &mut Manager, paused: bool, cx: &mut Context<Manager>) 
     summary.script = Arc::new(script);
     let presence = Presence::Open(summary);
     let mut tab = tab_for("main", &presence);
-    let job = |file: &str, name: &'static str| QueuedJobSummary {
+    let job = |index, file: &str, name: &'static str| QueuedJobSummary {
         script_name: name.into(),
-        ..waiting_job(file)
+        ..waiting_job(index, file)
     };
     with_jobs(
         &mut tab,
         vec![
-            job("gold.ts", "Farm gold"),
-            job("rep.ts", "Farm every faction reputation to rank 10"),
-            job("bank.ts", "Tidy the bank"),
+            job(1, "gold.ts", "Farm gold"),
+            job(2, "rep.ts", "Farm every faction reputation to rank 10"),
+            job(3, "bank.ts", "Tidy the bank"),
         ],
     );
     tab.queue_paused = paused;
@@ -404,7 +404,7 @@ fn snapshot_long_names() {
             &mut tab,
             vec![QueuedJobSummary {
                 script_name: long.into(),
-                ..waiting_job("long.ts")
+                ..waiting_job(0, "long.ts")
             }],
         );
         let presence = Presence::Open(tab.status.clone());
@@ -737,16 +737,12 @@ fn show_queue(
     paused: bool,
     cx: &mut VisualTestContext,
 ) -> [QueuedJobId; 2] {
-    let jobs = ["done.ts", "gold.ts", "bank.ts"].map(waiting_job);
-    let [_, gold, bank] = &jobs;
-    let waiting = [gold.id, bank.id];
+    let jobs = [waiting_job(1, "gold.ts"), waiting_job(2, "bank.ts")];
+    let waiting = jobs.each_ref().map(|job| job.id);
     manager.update(cx, |manager, cx| {
         let presence = online("main", "battleon", "Enter", Some(running(5)));
         let mut tab = tab_for("main", &presence);
         with_jobs(&mut tab, jobs.into());
-        let mut script = (*tab.status.script).clone();
-        script.waiting = waiting.len();
-        tab.status.script = Arc::new(script);
         tab.queue_paused = paused;
         supply_tab("main", presence, tab, cx);
         show(manager, "main", cx);
@@ -808,7 +804,7 @@ fn a_failed_player_keeps_its_waiting_scripts_visible(cx: &mut gpui::TestAppConte
     manager.update(cx, |manager, cx| {
         let presence = signing_in(Login::Broken("the renderer stopped".into()));
         let mut tab = tab_for("main", &presence);
-        with_jobs(&mut tab, vec![waiting_job("gold.ts")]);
+        with_jobs(&mut tab, vec![waiting_job(0, "gold.ts")]);
         tab.queue_paused = true;
         supply_tab("main", presence, tab, cx);
         show(manager, "main", cx);
@@ -823,7 +819,6 @@ fn a_failed_player_keeps_its_waiting_scripts_visible(cx: &mut gpui::TestAppConte
 fn the_queue_controls_change_the_scripts_that_wait(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_page("account-queue", cx);
     let [gold, bank] = show_queue(&manager, false, cx);
-    assert!(!shows("done.ts", cx));
 
     press("Pause", cx);
     assert!(matches!(only(sent(cx)), TabCommand::PauseQueue));
