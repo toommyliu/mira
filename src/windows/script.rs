@@ -2071,12 +2071,14 @@ export default function* () {
         let mut app = cx.to_async();
         let script = ScriptRef::Path(path.clone());
         let inputs = RunInputs::Current;
-        let stale = commands::run_account(idle, script.clone(), inputs.clone(), &mut app).await;
+        let stale =
+            commands::run_account(idle, script.clone(), inputs.clone(), None, &mut app).await;
         assert!(matches!(stale, Err(TabRefusal::Stale)));
         cx.update(|cx| script_inputs::save(&path, kills(2), cx));
-        let stale = commands::run_account(paused, script.clone(), inputs.clone(), &mut app).await;
+        let stale =
+            commands::run_account(paused, script.clone(), inputs.clone(), None, &mut app).await;
         assert!(matches!(stale, Err(TabRefusal::Stale)));
-        let run = commands::run_account(shown(cx), script, inputs, &mut app)
+        let run = commands::run_account(shown(cx), script, inputs, None, &mut app)
             .await
             .unwrap();
         assert_eq!(run.await, DispatchOutcome::Reached);
@@ -2145,7 +2147,9 @@ export default function* () {
         let run = |target, cx: &gpui::TestAppContext| {
             let mut app = cx.to_async();
             let script = ScriptRef::Path(new.clone());
-            async move { commands::run_account(target, script, RunInputs::Current, &mut app).await }
+            async move {
+                commands::run_account(target, script, RunInputs::Current, None, &mut app).await
+            }
         };
         assert!(matches!(run(old, cx).await, Err(TabRefusal::Stale)));
         assert_eq!(
