@@ -1016,7 +1016,14 @@ async fn check_and_start(
 }
 
 pub(crate) fn stop_setup(setup: &Setup, cx: &mut App) {
-    stop_accounts(&setup.members, cx);
+    let accounts = TabRegistry::presences(setup.members.iter().cloned(), cx);
+    let targets: Vec<_> = setup
+        .members
+        .iter()
+        .filter(|id| setup::can_stop(id, &accounts[*id], cx))
+        .cloned()
+        .collect();
+    stop_accounts(&targets, cx);
 }
 
 pub(crate) async fn start_scheduled(due: &schedules::Due, cx: &mut AsyncApp) -> Option<RunResult> {
@@ -1754,6 +1761,27 @@ mod tests {
         accounts::write_setups(dir, vec![setup]);
         cx.update(AccountsStore::reload);
         id
+    }
+
+    #[gpui::test]
+    fn stopping_a_setup_leaves_a_login_without_a_script_alone(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let key = squad(dir.path(), cx);
+        cx.update(|cx| {
+            TabRegistry::supply_presences(
+                |id| {
+                    let waiting = if *id == AccountId::of("main") {
+                        Waits::to_open(ScriptState::test("daily.ts", ScriptPhase::Queued, None))
+                    } else {
+                        Waits::ToOpen(None)
+                    };
+                    Presence::Waiting(waiting)
+                },
+                cx,
+            );
+            stop_setup(&setup(key, cx).clone(), cx);
+            assert_eq!(cx.global::<Client>().stopped, [AccountId::of("main")]);
+        });
     }
 
     fn sent_to(cx: &mut TestAppContext) -> Option<Vec<String>> {

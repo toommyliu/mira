@@ -44,7 +44,7 @@ use crate::{
         queue::QueuedJobId,
         registry::TabRegistry,
         script::QueuedJobSummary,
-        setup::stoppable,
+        setup::can_stop,
     },
     windows::{
         capitalized,
@@ -138,10 +138,11 @@ pub(super) enum Action {
     Restart,
     Server,
     Close,
+    CancelLaunch,
 }
 
 impl Action {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Launch,
         Self::Show,
         Self::LogIn,
@@ -150,6 +151,7 @@ impl Action {
         Self::Restart,
         Self::Server,
         Self::Close,
+        Self::CancelLaunch,
     ];
 
     pub(super) fn in_menu(id: &AccountId, fleet: &FleetSnapshot, cx: &App) -> Vec<Self> {
@@ -171,6 +173,7 @@ impl Action {
             Self::Restart => "Restart",
             Self::Server => "Server…",
             Self::Close => "Close tab",
+            Self::CancelLaunch => "Cancel launch",
         }
     }
 
@@ -182,7 +185,7 @@ impl Action {
             Self::Stop => Icon::Square,
             Self::Restart => Icon::RotateCcw,
             Self::Server => Icon::Server,
-            Self::Close => Icon::X,
+            Self::Close | Self::CancelLaunch => Icon::X,
         }
     }
 
@@ -195,10 +198,11 @@ impl Action {
     ) -> bool {
         match self {
             Self::Launch => can_launch(Some(presence)),
-            Self::Show | Self::Close => presence.opened(),
+            Self::Show | Self::Close => presence.live().is_some(),
+            Self::CancelLaunch => presence.waiting_to_open(),
             Self::LogIn => tab.is_some_and(|tab| tab.controls.login),
             Self::Run => !presence.broken(),
-            Self::Stop => !stoppable([(id.clone(), presence)], cx).is_empty(),
+            Self::Stop => !presence.waiting_to_open() && can_stop(id, presence, cx),
             Self::Restart => tab.is_some_and(|tab| tab.status.script.can_retry),
             Self::Server => tab.is_some_and(can_switch),
         }
@@ -229,6 +233,15 @@ impl Action {
             Self::Restart => manager.restart(vec![account], HashSet::new(), cx),
             Self::Server => manager.move_servers(vec![account.id()], HashSet::new(), cx),
             Self::Close => manager.close(vec![account], HashSet::new(), cx),
+            Self::CancelLaunch => {
+                if manager
+                    .presences(cx)
+                    .get(&account.id())
+                    .is_some_and(Presence::waiting_to_open)
+                {
+                    manager.close(vec![account], HashSet::new(), cx);
+                }
+            }
         }
     }
 }
@@ -995,7 +1008,12 @@ impl Manager {
     ) -> Option<AnyElement> {
         let detail = self.detail.as_ref()?;
         let jobs = waiting(tab);
-        let next = jobs.first()?;
+        let editable = !matches!(tab.status.login, Login::Broken(_));
+        let can_toggle = editable && (tab.queue_paused || tab.can_pause_queue());
+        let can_skip = editable && tab.status.script.can_skip;
+        if jobs.is_empty() && !can_toggle && !can_skip {
+            return None;
+        }
         let (number, revision) = (tab.id.number(), tab.controls.revision);
         let paused = tab.queue_paused;
         let tool = |id: &'static str, icon: Icon, label: &'static str| {
@@ -1010,7 +1028,7 @@ impl Manager {
                 .name
                 .as_ref()
                 .map_or_else(|| "the current script".into(), ToString::to_string),
-            next: next.script_name.to_string(),
+            next: jobs.first().map(|next| next.script_name.to_string()),
         };
         let clear = Ask::Clear {
             tab: number,
@@ -1023,57 +1041,69 @@ impl Manager {
         } else {
             (Icon::Pause, "Pause")
         };
-        let head =
-            panel_head(theme, "Up next")
-                .when(paused, |head| {
-                    head.child(
-                        div()
-                            .text_size(small(theme))
-                            .text_color(theme.muted_foreground)
-                            .child("Paused"),
+        let title = if jobs.is_empty() { "Queue" } else { "Up next" };
+        let head = panel_head(theme, title)
+            .when(paused, |head| {
+                head.child(
+                    div()
+                        .text_size(small(theme))
+                        .text_color(theme.muted_foreground)
+                        .child("Paused"),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .debug_selector(|| "queue-tools".into())
+                    .gap(theme.space(1.0))
+                    .child(
+                        tool("queue-skip", Icon::SkipForward, "Skip")
+                            .disabled(!can_skip)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.ask(skip.clone(), cx)),
+                            ),
                     )
-                })
-                .child(div().flex_1())
-                .child(
-                    h_flex()
-                        .debug_selector(|| "queue-tools".into())
-                        .gap(theme.space(1.0))
-                        .child(
-                            tool("queue-skip", Icon::SkipForward, "Skip")
-                                .disabled(!tab.status.script.can_skip)
+                    .child(
+                        tool("queue-toggle", glyph, label)
+                            .disabled(!can_toggle)
+                            .when(paused, |toggle| toggle.variant(Variant::Secondary))
+                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                if event.click_count() == 1 {
+                                    this.toggle_queue(paused, cx)
+                                }
+                            })),
+                    )
+                    .when(!jobs.is_empty(), |tools| {
+                        tools.child(
+                            tool("queue-clear", Icon::ListX, "Clear")
+                                .disabled(!editable)
                                 .on_click(
-                                    cx.listener(move |this, _, _, cx| this.ask(skip.clone(), cx)),
+                                    cx.listener(move |this, _, _, cx| this.ask(clear.clone(), cx)),
                                 ),
                         )
-                        .child(
-                            tool("queue-toggle", glyph, label)
-                                .when(paused, |toggle| toggle.variant(Variant::Secondary))
-                                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                    if event.click_count() == 1 {
-                                        this.toggle_queue(paused, cx)
-                                    }
-                                })),
-                        )
-                        .child(tool("queue-clear", Icon::ListX, "Clear").on_click(
-                            cx.listener(move |this, _, _, cx| this.ask(clear.clone(), cx)),
-                        )),
-                );
+                    }),
+            );
+        if jobs.is_empty() {
+            return Some(head.into_any_element());
+        }
         let keyed = detail.queue.is_focused(window) && nav::keyboard_input(window, cx);
         let last = jobs.len() - 1;
         let rows = jobs.iter().enumerate().map(|(at, job)| {
             let ringed = keyed && detail.cursor == Some(job.id);
-            self.queue_row(theme, job, at, last, ringed, cx)
+            Self::queue_row(theme, job, at, last, ringed, editable, cx)
         });
         let rows: Vec<_> = rows.collect();
         let list = v_flex()
             .id("queue-list")
             .role(Role::List)
             .aria_label("Up next")
-            .track_focus(&detail.queue.clone().tab_stop(true))
             .px(theme.space(1.5))
-            .on_key_down(
-                cx.listener(|this, event, window, cx| this.queue_key(event, None, window, cx)),
-            )
+            .when(editable, |list| {
+                list.track_focus(&detail.queue.clone().tab_stop(true))
+                    .on_key_down(cx.listener(|this, event, window, cx| {
+                        this.queue_key(event, None, window, cx)
+                    }))
+            })
             .children(rows);
         Some(
             v_flex()
@@ -1085,12 +1115,12 @@ impl Manager {
     }
 
     fn queue_row(
-        &self,
         theme: &Theme,
         job: &QueuedJobSummary,
         at: usize,
         last: usize,
         ringed: bool,
+        editable: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = job.id;
@@ -1102,7 +1132,7 @@ impl Manager {
                 .size(Size::Small)
         };
         let selector = name.clone();
-        h_flex()
+        let row = h_flex()
             .id(group.clone())
             .debug_selector(move || format!("queued-{selector}"))
             .role(Role::ListItem)
@@ -1115,10 +1145,6 @@ impl Manager {
             .pl(theme.space(2.5))
             .pr(theme.space(1.0))
             .rounded(theme.radius.small)
-            .hover(|row| row.bg(theme.ghost_hover()))
-            .on_key_down(cx.listener(move |this, event, window, cx| {
-                this.queue_key(event, Some(id), window, cx)
-            }))
             .child(
                 div()
                     .flex_none()
@@ -1128,7 +1154,14 @@ impl Manager {
                     .text_color(theme.muted_foreground)
                     .child((at + 1).to_string()),
             )
-            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .child(div().flex_1().min_w_0().truncate().child(name.clone()));
+        if !editable {
+            return row;
+        }
+        row.hover(|row| row.bg(theme.ghost_hover()))
+            .on_key_down(cx.listener(move |this, event, window, cx| {
+                this.queue_key(event, Some(id), window, cx)
+            }))
             .child(
                 h_flex()
                     .flex_none()

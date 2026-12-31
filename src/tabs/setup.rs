@@ -401,6 +401,10 @@ pub(crate) fn waits(account: &AccountId, presence: &Presence, cx: &App) -> bool 
     presence.queued().is_some() || PendingRuns::pending_script(account, cx).is_some()
 }
 
+pub(crate) fn can_stop(account: &AccountId, presence: &Presence, cx: &App) -> bool {
+    presence.running_or_queued().is_some() || PendingRuns::pending_script(account, cx).is_some()
+}
+
 pub(crate) fn stoppable<'a>(
     presences: impl IntoIterator<Item = (AccountId, &'a Presence)>,
     cx: &App,

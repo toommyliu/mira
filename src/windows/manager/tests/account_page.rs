@@ -756,6 +756,70 @@ fn show_queue(
 }
 
 #[gpui::test]
+fn a_launch_cancellation_cannot_close_a_tab_that_has_since_opened(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-cancel", cx);
+    manager.update(cx, |manager, cx| {
+        set_presence(id("main"), Presence::Waiting(Waits::ToOpen(None)), cx);
+        show(manager, "main", cx);
+    });
+    cx.run_until_parked();
+    assert!(!shows("Stop", cx) && !shows("Close tab", cx) && !shows("Show tab", cx));
+    press("Cancel launch", cx);
+    cx.update(|_, cx| set_presence(id("main"), online("main", "battleon", "Enter", None), cx));
+    manager.update(cx, |manager, cx| manager.confirm(cx));
+    assert!(notice(&manager, cx).is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_last_job_keeps_its_queue_controls(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-last-job", cx);
+    let show_last = |paused: bool, cx: &mut VisualTestContext| {
+        manager.update(cx, |manager, cx| {
+            let presence = online("main", "battleon", "Enter", Some(running(5)));
+            let mut tab = tab_for("main", &presence);
+            let script = Arc::make_mut(&mut tab.status.script);
+            script.can_stop_queue = true;
+            script.can_skip = !paused;
+            script.playing = !paused;
+            tab.queue_paused = paused;
+            supply_tab("main", presence, tab, cx);
+            show(manager, "main", cx);
+        });
+        cx.run_until_parked();
+    };
+    show_last(false, cx);
+    assert!(!shows("Clear", cx) && !shows("Up next", cx));
+    press("Pause", cx);
+    assert!(matches!(only(sent(cx)), TabCommand::PauseQueue));
+    show_last(true, cx);
+    press("Resume", cx);
+    assert!(matches!(only(sent(cx)), TabCommand::ResumeQueue));
+    show_last(false, cx);
+    press("Skip", cx);
+    press("Skip script", cx);
+    assert!(matches!(only(sent(cx)), TabCommand::SkipCurrent));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_failed_player_keeps_its_waiting_scripts_visible(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-failed-queue", cx);
+    manager.update(cx, |manager, cx| {
+        let presence = signing_in(Login::Broken("the renderer stopped".into()));
+        let mut tab = tab_for("main", &presence);
+        with_jobs(&mut tab, vec![waiting_job("gold.ts")]);
+        tab.queue_paused = true;
+        supply_tab("main", presence, tab, cx);
+        show(manager, "main", cx);
+    });
+    cx.run_until_parked();
+    assert!(shows("gold.ts", cx));
+    assert!(!shows("Remove gold.ts from the queue", cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn the_queue_controls_change_the_scripts_that_wait(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_page("account-queue", cx);
     let [gold, bank] = show_queue(&manager, false, cx);

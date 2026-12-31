@@ -1315,10 +1315,7 @@ fn stopping_a_setup_reaches_every_member_whose_window_is_still_opening(
     assert_eq!(farm_waiting(&manager, cx), 2);
     let (targets, description) = asked_to_stop(&manager, cx).unwrap();
     assert_eq!(targets, [id("main"), id("alt2")]);
-    assert_eq!(
-        description,
-        "This stops running and queued scripts on this setup's accounts."
-    );
+    assert_eq!(description, super::super::STOPS_SETUP);
     manager.update(cx, |manager, cx| manager.confirm(cx));
     cx.run_until_parked();
     assert_eq!(asked_to_stop(&manager, cx), None);
@@ -1348,10 +1345,7 @@ fn stopping_a_setup_counts_running_members_and_those_whose_window_is_still_openi
     });
     let (targets, description) = asked_to_stop(&manager, cx).unwrap();
     assert_eq!(targets, [id("main"), id("alt2")]);
-    assert_eq!(
-        description,
-        "This stops running and queued scripts on this setup's accounts. The accounts stay logged in."
-    );
+    assert_eq!(description, super::super::STOPS_SETUP);
     manager.update(cx, |manager, cx| manager.confirm(cx));
     cx.run_until_parked();
     assert!(!cx.read(|cx| dispatched("main", cx) || dispatched("alt2", cx)));

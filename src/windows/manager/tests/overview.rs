@@ -476,14 +476,19 @@ fn a_question_about_a_run_that_changed_does_nothing(cx: &mut gpui::TestAppContex
     for (asked, answered) in [
         (running("hunt.ts"), running("hunt.ts")),
         (waiting("hunt.ts"), running("hunt.ts")),
-        (
-            running("hunt.ts"),
-            online("main", "battleon", "Enter", None),
-        ),
     ] {
         assert_eq!(
             answer("Stop", asked, answered, cx),
             (vec![("stop", id("main"))], None, 0)
+        );
+    }
+    for ended in [
+        online("main", "battleon", "Enter", None),
+        Presence::Waiting(Waits::ToOpen(None)),
+    ] {
+        assert_eq!(
+            answer("Stop", running("hunt.ts"), ended, cx),
+            (vec![], None, 0)
         );
     }
     let _coming = cx.update(|_, cx| PendingRuns::edit(cx).track_script(&id("main")));

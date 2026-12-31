@@ -33,6 +33,7 @@ import {
   type Fix,
   type Member,
   type Repair,
+  can,
   currentServerKey,
   fixOf,
   runOrder,
@@ -72,7 +73,7 @@ function useReply(tabId: () => TabId, dialogId: () => DialogId) {
 
 export const closeQuestion = ({ name, row }: Member) => ({
   title: `Close ${name}?`,
-  body: row.script === null ? "The game closes." : "The game closes and its script stops.",
+  body: can(row, "stop") ? "The game closes and its script stops." : "The game closes.",
   confirm: "Close tab",
 });
 
