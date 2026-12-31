@@ -174,8 +174,10 @@ fn empty_queue_values_distinguish_skua_defaults_from_scripts_with_no_inputs(
             queue.add(path, Values::new());
             queue.add(plain, Values::new());
         });
+        scripts.set_page(Page::Queue, cx);
         scripts.queue(cx)
     });
+    cx.run_until_parked();
     let (page, cx) = cx.add_window_view(|_, _| QueuePage {
         scripts: scripts.clone(),
         entries,
@@ -286,15 +288,23 @@ fn switching_tabs_while_inputs_load_keeps_the_queued_values(cx: &mut gpui::TestA
         client.update(cx, |client, cx| client.hold(second.clone(), window, cx));
         (first, second.entity_id())
     });
-    let key = scripts.update(cx, |scripts, cx| {
+    let entries = scripts.update(cx, |scripts, cx| {
         scripts.edit_queue(cx, |queue| {
-            queue.add(path, [("count".into(), 23.into())].into_iter().collect());
+            for count in [23, 7] {
+                queue.add(
+                    path.clone(),
+                    [("count".into(), count.into())].into_iter().collect(),
+                );
+            }
         });
         scripts.set_page(Page::Queue, cx);
-        let entry = scripts.queue(cx).remove(0);
-        scripts.load_form(Load::Queued(&entry), cx);
+        let entries = scripts.queue(cx);
+        for entry in &entries {
+            scripts.load_form(Load::Queued(entry), cx);
+        }
+        assert_eq!(scripts.loading.len(), 1);
         scripts.retarget(ToolTarget::Pinned(second), cx);
-        FormKey::Entry(entry.id)
+        entries
     });
     cx.run_until_parked();
     scripts.update(cx, |scripts, cx| {
@@ -302,8 +312,13 @@ fn switching_tabs_while_inputs_load_keeps_the_queued_values(cx: &mut gpui::TestA
     });
     cx.run_until_parked();
     scripts.read_with(cx, |scripts, cx| {
-        let form = scripts.inputs_form(&key).unwrap().read(cx);
-        assert_eq!(form.current_values(cx).unwrap()["count"], 23);
+        for entry in entries {
+            let form = scripts
+                .inputs_form(&FormKey::Entry(entry.id))
+                .unwrap()
+                .read(cx);
+            assert_eq!(form.current_values(cx).as_ref(), entry.values.as_deref());
+        }
     });
 }
 
