@@ -372,12 +372,14 @@ const InputField = Schema.Union([
 export type InputField = typeof InputField.Type;
 
 const Values = Schema.Record(Schema.String, Schema.Unknown);
+const Replaced = Schema.optionalKey(Schema.Array(Schema.String));
 
 export const ScriptInputs = Schema.Struct({
   fields: Schema.Array(InputField),
   unread: Schema.Boolean,
-  presets: Schema.Array(Schema.Struct({ ...Preset.fields, values: Values })),
+  presets: Schema.Array(Schema.Struct({ ...Preset.fields, values: Values, replaced: Replaced })),
   current: Values,
+  replaced: Replaced,
   defaults: Values,
 });
 export type ScriptInputs = typeof ScriptInputs.Type;

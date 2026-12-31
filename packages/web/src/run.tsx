@@ -240,11 +240,8 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     const loaded = form();
     const id = preset();
     if (loaded !== null) {
-      const kept = { ...start(), ...stored() };
-      const replaced = loaded.fields.some(
-        ({ key }) => JSON.stringify(start()[key]) !== JSON.stringify(kept[key]),
-      );
-      if (edited() || replaced || missing())
+      const replaced = (base() ?? loaded).replaced;
+      if (edited() || replaced?.length || missing())
         return { kind: "overrides", values: cleanValues(loaded.fields, values()) };
     }
     return id === null ? { kind: "current" } : { kind: "preset", id };

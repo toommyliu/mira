@@ -227,7 +227,8 @@ export async function generateWeb(read = rust) {
   variants(inputs, "InputKind", "kind", [camel]);
   structure(inputs, "InputField");
   structure(module("script_inputs/mod"), "Preset");
-  for (const name of ["Source", "Entry", "Library", "ScriptInputs"]) structure(catalog, name);
+  for (const name of ["Source", "Entry", "Library", "RunPreset", "ScriptInputs"])
+    structure(catalog, name);
 
   structure(server, "Pairing", [], true);
   structure(server, "Follow", [camel, strict], true);
