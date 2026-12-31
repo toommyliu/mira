@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 13;
+export const API = 14;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -264,17 +264,17 @@ export const Fleet = Schema.Struct({
 });
 export type Fleet = typeof Fleet.Type;
 
-const changedRows = <S extends Schema.Top>(row: S) =>
+const changedRows = <S extends Schema.Top, Change extends Schema.Top>(row: S, change: Change) =>
   Schema.Union([
-    Schema.Array(Schema.Tuple([Schema.Int, row])),
+    Schema.Array(Schema.Tuple([Schema.Int, change])),
     Schema.Struct({ from: Schema.Int, to: Schema.Int, rows: Schema.Array(row) }),
   ]);
 
 export const Changes = Schema.Struct({
   ...head,
-  accounts: changedRows(Account),
-  tabs: changedRows(Row),
-  setups: changedRows(Setup),
+  accounts: changedRows(Account, Schema.Union([Text, Account])),
+  tabs: changedRows(Row, Schema.Union([Text, Row])),
+  setups: changedRows(Setup, Setup),
 });
 export type Changes = typeof Changes.Type;
 

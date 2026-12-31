@@ -83,9 +83,14 @@ impl Snapshot {
             let mut separator = "";
             for (at, (row, was)) in list.rows.iter().zip(&before.rows).enumerate() {
                 let row = &self.body[row.clone()];
-                if row != &sent.body[was.clone()] {
+                let old = &sent.body[was.clone()];
+                if row != old {
                     write!(changes, "{separator}[{at},").expect("writing to memory works");
-                    changes.extend_from_slice(row);
+                    let update = match list.name {
+                        "accounts" | "tabs" => changed_activity(row, old).unwrap_or(row),
+                        _ => row,
+                    };
+                    changes.extend_from_slice(update);
                     changes.push(b']');
                     separator = ",";
                 }
@@ -120,6 +125,21 @@ impl Snapshot {
         }
         changes.extend_from_slice(b"]}");
     }
+}
+
+fn changed_activity<'a>(row: &'a [u8], old: &[u8]) -> Option<&'a [u8]> {
+    fn parts(row: &[u8]) -> Option<(&str, &str, &str)> {
+        // Only script.activity uses this key. Quotes inside strings are escaped.
+        let (prefix, rest) = str::from_utf8(row).ok()?.split_once(r#""activity":"#)?;
+        let mut values =
+            serde_json::Deserializer::from_str(rest).into_iter::<serde::de::IgnoredAny>();
+        values.next()?.ok()?;
+        let (activity, suffix) = rest.split_at(values.byte_offset());
+        Some((prefix, activity, suffix))
+    }
+    let (prefix, value, suffix) = parts(row)?;
+    let (start, _, end) = parts(old)?;
+    (prefix == start && suffix == end).then_some(value.as_bytes())
 }
 
 fn open(body: &mut Vec<u8>, list: &str) {
@@ -165,6 +185,20 @@ mod tests {
             let changes = next.changes_since(&first).unwrap();
             assert_eq!(serde_json::from_slice::<Value>(&changes).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn activity_alone_can_replace_the_text_or_clear_it() {
+        let row = |activity: Option<&str>, revision: u64| json!({"script":{"activity": activity}, "revision":revision});
+        let text = "Found \"activity\":\n水";
+        let first = snapshot(1, &[row(None, 1), row(Some(text), 1), row(None, 1)], &[]);
+        let changed = row(Some(text), 2);
+        let next = snapshot(2, &[row(Some(text), 1), row(None, 1), changed.clone()], &[]);
+        let changes = next.changes_since(&first).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&changes).unwrap()["accounts"],
+            json!([[0, text], [1, null], [2, changed]])
+        );
     }
 
     #[test]
