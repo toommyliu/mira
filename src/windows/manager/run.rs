@@ -27,7 +27,6 @@ use super::{
     picker::{About, Picker, tag},
     plural,
     presets::{self, PresetMenu},
-    refusal,
     schedule::loading,
     targets::{Candidate, Effect, Picks, Roster, Targets, all_stay, effects_line},
     view::list_fade,
@@ -819,7 +818,7 @@ impl Manager {
                 .any(|(_, refused)| matches!(refused, TabRefusal::Inputs));
             let failed: HashMap<_, _> = failures
                 .iter()
-                .map(|(account, refused)| (account.id(), refusal(refused)))
+                .map(|(account, refused)| (account.id(), refused.message()))
                 .collect();
             self.keep_failed(failed.keys().cloned().collect(), cx);
             if let Some(run) = &mut self.run {
@@ -832,7 +831,7 @@ impl Manager {
         }
         let accounts = failures
             .into_iter()
-            .map(|(account, refused)| (account, refusal(&refused)))
+            .map(|(account, refused)| (account, refused.message()))
             .collect();
         self.notice = Some(Notice {
             topic: Topic::Actions,
