@@ -28,7 +28,7 @@ sets:
 
 ## Start the army
 
-Run the script on each account (individually or as a setup in **Manager**), passing the config filename without `.yaml`:
+Run the script on each account (individually or as a [setup](/docs/app/manager/#setups) in **Manager**), passing the config filename without `.yaml`:
 
 ```ts
 import { Army } from "mira";

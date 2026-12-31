@@ -17,11 +17,11 @@ After that, Mira updates itself automatically. Scripts, armies, and other data l
 
 Each account runs in its own tab, and tool windows follow whichever tab is selected.
 
-| Window              | What it does                                                                 |
-| ------------------- | ---------------------------------------------------------------------------- |
-| **Scripts**         | [Run scripts](/docs/scripting/writing-scripts/basics/) and install packages. |
-| **Manager**         | Save accounts and launch setups.                                             |
-| **Combat profiles** | Edit [skill rotations](/docs/app/combat-profiles/).                          |
-| **Environment**     | Manage automatic drops, quest turn-ins, and boosts.                          |
-| **Packets**         | Inspect and send game packets.                                               |
-| **Loader/grabber**  | Load shops and quests, and inspect game data.                                |
+| Window              | What it does                                                                                                                     |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| **Scripts**         | [Run scripts](/docs/scripting/writing-scripts/basics/) and install packages.                                                     |
+| **Manager**         | [Save accounts](/docs/app/manager/), run [setups](/docs/app/manager/#setups), and [schedule](/docs/app/manager/#schedules) runs. |
+| **Combat profiles** | Edit [skill rotations](/docs/app/combat-profiles/).                                                                              |
+| **Environment**     | Manage automatic drops, quest turn-ins, and boosts.                                                                              |
+| **Packets**         | Inspect and send game packets.                                                                                                   |
+| **Loader/grabber**  | Load shops and quests, and inspect game data.                                                                                    |
