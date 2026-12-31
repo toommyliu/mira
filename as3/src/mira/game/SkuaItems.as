@@ -207,9 +207,14 @@ package mira.game {
     [BridgeExport]
     public static function findItemsByName(path:String, name:String):String {
       var wanted:String = name.toLowerCase();
-      return JSON.stringify(findItems(path, function(item:Object):Boolean {
-        return String(item.sName).toLowerCase().indexOf(wanted) >= 0;
-      }));
+      var found:Array = [];
+      for each (var item:Object in itemsAt(path)) {
+        var label:String = String(item.sName);
+        if (label.length >= wanted.length && label.toLowerCase().indexOf(wanted) >= 0) {
+          found.push(item);
+        }
+      }
+      return JSON.stringify(found);
     }
 
     [BridgeExport]
@@ -231,19 +236,17 @@ package mira.game {
     }
 
     private static function itemsById(path:String, itemId:int):Array {
-      return findItems(path, function(item:Object):Boolean {
-        return int(item.ItemID) == itemId;
-      });
-    }
-
-    private static function findItems(path:String, matches:Function):Array {
       var found:Array = [];
-      for each (var item:Object in Main.resolvePath(Main.Game, path.split("."), true) as Array) {
-        if (matches(item)) {
+      for each (var item:Object in itemsAt(path)) {
+        if (int(item.ItemID) == itemId) {
           found.push(item);
         }
       }
       return found;
+    }
+
+    private static function itemsAt(path:String):Array {
+      return Main.resolvePath(Main.Game, path.split("."), true) as Array;
     }
   }
 }
