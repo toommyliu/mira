@@ -204,13 +204,18 @@ impl ScriptHost for PlayerView {
         cx: &mut Context<Self>,
     ) {
         if let Some(inputs) = &self.script_ui.inputs {
-            let view = inputs.view.clone();
-            let shown = view.read_with(cx, |view, _| view.open() && *view.script() == entry);
-            if shown {
-                if purpose == Purpose::Start {
-                    view.update(cx, |view, cx| view.ask_to_start(cx));
+            let dialog = inputs.view.read(cx);
+            if dialog.open() && *dialog.script() == entry {
+                match (purpose, dialog.job()) {
+                    (Purpose::Start(job), Some(current)) if job != current => {}
+                    (Purpose::Start(job), None) => {
+                        inputs
+                            .view
+                            .update(cx, |view, cx| view.ask_to_start(job, cx));
+                        return;
+                    }
+                    _ => return,
                 }
-                return;
             }
         }
         let view = cx.new(|cx| {
@@ -219,15 +224,18 @@ impl ScriptHost for PlayerView {
             dialog
         });
         let events = cx.subscribe(&view, |this, view, event: &InputsEvent, cx| {
-            let entry = view.read(cx).script().clone();
-            match event {
-                InputsEvent::Start(values) if this.script.entry() == Some(&entry) => {
+            let dialog = view.read(cx);
+            match (event, dialog.job()) {
+                (InputsEvent::Start(values), Some(job)) => {
+                    let entry = dialog.script().clone();
                     let inputs = Supplied::Values(values.clone());
-                    this.start_script(Launch { entry, inputs }, cx);
+                    this.answer_inputs(job, Launch { entry, inputs }, cx);
                 }
-                InputsEvent::Start(_) => {}
-                InputsEvent::Closed => {
-                    this.script_event(JobEvent::Unasked(entry), cx);
+                (InputsEvent::Start(_), None) => {}
+                (InputsEvent::Closed, job) => {
+                    if job.is_some() && job == this.script.jobs.input_job() {
+                        this.script_event(JobEvent::Unasked(dialog.script().clone()), cx);
+                    }
                     this.changed(cx);
                 }
             }
@@ -2949,10 +2957,16 @@ export default function* () {
         let ask = |cx: &mut gpui::TestAppContext| {
             tab.update(cx, |tab, cx| tab.load_script(hunt.clone(), true, cx));
             cx.run_until_parked();
-            tab.read_with(cx, |tab, _| tab.script.jobs.input_job().unwrap())
+            tab.read_with(cx, |tab, cx| {
+                let job = tab.script.jobs.input_job().unwrap();
+                assert_eq!(crate::remote::sent(tab, cx)["blocker"]["jobId"], json!(job));
+                assert_eq!(tab.script_ui.inputs().unwrap().read(cx).job(), Some(job));
+                job
+            })
         };
         let previous = ask(cx);
         let current = ask(cx);
+        assert_ne!(previous, current);
         let request = SetupLaunchRequest {
             setup: SavedSetup::Id(setup),
             conflicts: Conflicts::Replace,
@@ -3664,11 +3678,11 @@ export default function* () {
                 let dashboard = readers(tab, cx).dashboard;
                 assert_eq!(dashboard["script"]["phase"], "needsInput", "{label}");
                 assert_eq!(dashboard["status"], "needsYou", "{label}");
-                assert_eq!(
-                    dashboard["blocker"],
-                    json!({"kind": kind, "label": label}),
-                    "{label}"
-                );
+                let mut blocker = json!({"kind": kind, "label": label});
+                if kind == "missingInput" {
+                    blocker["jobId"] = json!(tab.script.jobs.input_job().unwrap());
+                }
+                assert_eq!(dashboard["blocker"], blocker, "{label}");
                 assert_eq!(offers(&dashboard, "login"), login, "{label}");
             });
         }

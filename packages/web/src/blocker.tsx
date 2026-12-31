@@ -223,7 +223,10 @@ export function BlockerCard(props: { member: Member }) {
       const current = fix();
       return current.kind === "inputs" ? current : null;
     },
-    { equals: (a, b) => a?.scriptId === b?.scriptId && a?.jobId === b?.jobId },
+    {
+      equals: (a, b) =>
+        a?.tabId === b?.tabId && a?.scriptId === b?.scriptId && a?.jobId === b?.jobId,
+    },
   );
   const runRetry = useRetry(() => props.member);
   const heading = (current: Blocker) =>
@@ -357,7 +360,7 @@ function PromptReply(props: {
 
 function MissingInputs(props: { member: Member; request: Extract<Fix, { kind: "inputs" }> }) {
   const remote = useRemote();
-  const { scriptId, jobId } = props.request;
+  const { tabId, scriptId, jobId } = props.request;
   const load = createLoad(
     () => scriptId,
     (id, signal) => inputs(remote.token, id, signal),
@@ -377,18 +380,15 @@ function MissingInputs(props: { member: Member; request: Extract<Fix, { kind: "i
   };
   const run = () => {
     const current = form();
-    if (current === null) return undefined;
-    const edited = cleanValues(current.fields, values());
-    if (jobId !== undefined) {
-      const tab = tabTarget(props.member.row);
-      if (tab === null) return undefined;
-      return remote.act({ type: "answer_inputs", ...tab, jobId, scriptId, values: edited });
-    }
-    const order = runOrder(props.member, remote.fleet(), scriptId, {
-      kind: "overrides",
-      values: edited,
+    const tab = tabTarget(props.member.row);
+    if (current === null || tab?.tabId !== tabId) return undefined;
+    return remote.act({
+      type: "answer_inputs",
+      ...tab,
+      jobId,
+      scriptId,
+      values: cleanValues(current.fields, values()),
     });
-    return order === null ? undefined : remote.act(order);
   };
   return (
     <div class="blocker-inputs" ref={recoverFocus()}>

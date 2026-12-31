@@ -54,7 +54,7 @@ pub(crate) enum TabRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Purpose {
     Fill,
-    Start,
+    Start(QueuedJobId),
     Edit,
 }
 
@@ -417,6 +417,28 @@ pub(crate) trait ScriptHost:
         self.begin(JobEvent::Run(launch), cx);
     }
 
+    fn answer_inputs(&mut self, job: QueuedJobId, launch: Launch, cx: &mut Context<Self>) -> bool
+    where
+        Self: TabPlayer,
+    {
+        let jobs = self.queue_jobs();
+        if jobs.input_job() != Some(job)
+            || jobs.status().shown.as_ref().map(|s| &s.entry) != Some(&launch.entry)
+        {
+            return false;
+        }
+        if jobs.status().queued == Some(job) {
+            let script_inputs::Supplied::Values(values) = launch.inputs else {
+                return false;
+            };
+            self.edit_queue(cx, |queue| queue.set_values(job, Some(values)));
+        } else {
+            self.start_script(launch, cx);
+            self.close_inputs(cx);
+        }
+        true
+    }
+
     fn begin(&mut self, event: JobEvent<Run>, cx: &mut Context<Self>)
     where
         Self: TabPlayer,
@@ -450,7 +472,7 @@ pub(crate) trait ScriptHost:
                 };
                 this.script_event(JobEvent::Checked { id, inputs }, cx);
                 if this.script().jobs.input_job() == Some(id) {
-                    this.ask_inputs(entry, read, Purpose::Start, cx);
+                    this.ask_inputs(entry, read, Purpose::Start(id), cx);
                 }
                 this.changed(cx);
             },

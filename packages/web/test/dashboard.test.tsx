@@ -859,7 +859,7 @@ test("the queue's buttons and focus stay put when it pauses and shrinks", async 
   expect(orders).toMatchObject([{ type: "pause_queue" }, { type: "resume_queue" }]);
 });
 
-test("a queued script gets only the inputs entered for its own turn", async () => {
+test.each(["direct", "queued"])("a %s start gets only its own inputs", async (start) => {
   serve(() => ({ ...INPUTS, fields: INPUTS.fields.slice(0, 1) }));
   const waiting = (jobId: number, revision: number) =>
     fleet({
@@ -872,9 +872,10 @@ test("a queued script gets only the inputs entered for its own turn", async () =
           blocker: { kind: "missingInput", label: "Missing input", jobId },
           queue: {
             paused: false,
-            waiting: [{ id: jobId, index: 0, scriptId: "hunt", name: "Hunt" }],
+            waiting:
+              start === "queued" ? [{ id: jobId, index: 0, scriptId: "hunt", name: "Hunt" }] : [],
           },
-          actions: ["run", "stop", "remove_queued"],
+          actions: start === "queued" ? ["run", "stop", "remove_queued"] : ["replace", "stop"],
         }),
       ],
     });
@@ -887,12 +888,15 @@ test("a queued script gets only the inputs entered for its own turn", async () =
   expect(boss().value).toBe("Binky");
   update(waiting(1, 3));
   await vi.waitFor(() => expect(boss().value).toBe(""));
-  await act(["Boss", "setValue", "Nulgath"], ["Run with these inputs", "press"]);
+  await act(["Boss", "setValue", "Nulgath"]);
+  update(waiting(1, 4));
+  await settle();
+  await press("Run with these inputs");
   expect(orders).toEqual([
     {
       type: "answer_inputs",
       tabId: 1,
-      revision: 3,
+      revision: 4,
       jobId: 1,
       scriptId: "hunt",
       values: { boss: "Nulgath" },

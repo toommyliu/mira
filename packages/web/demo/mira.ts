@@ -20,7 +20,7 @@ type Setup = Wire["setups"][number];
 type LogSent = typeof LogEvent.Encoded;
 
 type Job = { id: number; script: string };
-type Run = { script: string; phase: Phase; since: number };
+type Run = Job & { phase: Phase; since: number };
 type Tab = {
   id: number;
   login: typeof Login.Type;
@@ -175,7 +175,7 @@ function blockerOf(tab: Tab | null): Row["blocker"] {
   }
   switch (tab.run?.phase) {
     case "needsInput":
-      return { kind: "missingInput", label: "Missing input" };
+      return { kind: "missingInput", label: "Missing input", jobId: tab.run.id };
     case "failed":
       return { kind: "scriptError", label: "Script error" };
     default:
@@ -249,6 +249,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
     };
   }
   const run = (script: string, phase: Phase, minutes: number) => ({
+    id: nextId(),
     script,
     phase,
     since: ago(minutes),
@@ -381,7 +382,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
   }
 
   function start(on: Tab, script: string) {
-    on.run = { script, phase: "running", since: Date.now() };
+    on.run = run(script, "running", 0);
     on.dialog = null;
     write(on, `Starting ${scriptName(script)}`);
   }
@@ -563,8 +564,15 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
         advance(on);
         return OK;
       case "answer_inputs":
-        if (on.queue[0]?.id !== order.jobId) return refused("The queue changed.");
-        advance(on);
+        if (
+          on.run?.phase !== "needsInput" ||
+          on.dialog !== null ||
+          on.run.id !== order.jobId ||
+          on.run.script !== order.scriptId
+        )
+          return refused("The script changed.");
+        on.run.phase = "running";
+        on.run.since = Date.now();
         return OK;
       case "clear_queue":
         on.queue = [];

@@ -62,10 +62,9 @@ test("each blocker offers the fix the server allows", () => {
     fix({ blocker: { kind: "chooseServer", label: "Choose server" }, actions: ["select_server"] }),
     "server",
   );
-  assert.equal(
-    fix({ blocker: { kind: "missingInput", label: "Missing input" }, actions: ["run"] }),
-    "inputs",
-  );
+  const missing = { kind: "missingInput", label: "Missing input" };
+  assert.equal(fix({ blocker: missing, actions: ["replace"] }), "none");
+  assert.equal(fix({ blocker: { ...missing, jobId: 0 }, actions: ["run"] }), "inputs");
   const fixed = (over: Record<string, unknown>) =>
     fixOf(only(fleet({ accounts: [account("ana", over)] }).accounts));
   const loginFailed = { kind: "loginFailed", label: "Login failed" };

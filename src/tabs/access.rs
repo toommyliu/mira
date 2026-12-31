@@ -25,7 +25,7 @@ use super::{
 use crate::{
     accounts::{Account, AccountId, AccountsStore, setups::SetupId},
     ids::TabId,
-    script_inputs::{Supplied, Values},
+    script_inputs::Values,
     scripting::{DialogId, Launch, SkuaDiscovery},
     session::PlayerExit,
 };
@@ -805,25 +805,7 @@ impl TabHandle {
                         return queue.update(cx, |queue, cx| queue.reply(reply_id, reply, cx));
                     }
                     TabCommand::AnswerInputs { job, launch } => {
-                        let jobs = player.queue_jobs();
-                        if jobs.input_job() != Some(job)
-                            || jobs.status().shown.as_ref().map(|s| &s.entry) != Some(&launch.entry)
-                        {
-                            return false;
-                        }
-                        if jobs.status().queued == Some(job) {
-                            let Supplied::Values(values) = launch.inputs else {
-                                return false;
-                            };
-                            view.update(cx, |view, cx| {
-                                view.edit_queue(cx, |queue| queue.set_values(job, Some(values)))
-                            });
-                        } else {
-                            view.update(cx, |view, cx| {
-                                view.start_script(launch, cx);
-                                view.close_inputs(cx);
-                            });
-                        }
+                        return view.update(cx, |view, cx| view.answer_inputs(job, launch, cx));
                     }
                     TabCommand::Enqueue(entry, values) => {
                         view.update(cx, |view, cx| {
