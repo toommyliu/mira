@@ -871,7 +871,7 @@ fn resetting_a_damaged_package_finishes_the_interrupted_move(cx: &mut gpui::Test
 }
 
 #[gpui::test]
-fn the_presets_generation_moves_only_when_listed_presets_can_change(cx: &mut gpui::TestAppContext) {
+fn the_listing_tracks_saved_values_and_preset_changes(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("inputs");
     let root = canonical(dir.path()).join("packages/dailies");
@@ -890,7 +890,7 @@ fn the_presets_generation_moves_only_when_listed_presets_can_change(cx: &mut gpu
 
     cx.update(|cx| init(folder.clone(), cx));
     assert!(!moved(cx, &uninstall));
-    assert!(!moved(cx, &|cx| save(
+    assert!(moved(cx, &|cx| save(
         &script,
         values(json!({"count":1})),
         cx
@@ -914,7 +914,7 @@ fn the_presets_generation_moves_only_when_listed_presets_can_change(cx: &mut gpu
     data_file::write_json(&path, &other).unwrap();
     cx.update(|cx| save(&loose, values(json!({"count":3})), cx));
     cx.run_until_parked();
-    assert!(!moved(cx, &|cx| reload(&loose, cx)));
+    assert!(moved(cx, &|cx| reload(&loose, cx)));
     fs::remove_file(&path).unwrap();
     cx.update(|cx| save(&loose, values(json!({"count":4})), cx));
     cx.run_until_parked();
@@ -973,9 +973,7 @@ fn lookup(script: &Path, cx: &gpui::TestAppContext) -> (u64, Vec<String>) {
 }
 
 #[gpui::test]
-fn changing_a_presets_values_moves_only_its_own_scripts_presets_revision(
-    cx: &mut gpui::TestAppContext,
-) {
+fn saved_values_and_presets_change_only_their_own_scripts_revision(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let hunt = dir.path().join("hunt.ts");
     let farm = dir.path().join("farm.ts");
@@ -996,7 +994,13 @@ fn changing_a_presets_values_moves_only_its_own_scripts_presets_revision(
     assert_eq!(after.1, before.0.1);
     assert_eq!(lookup(&farm, cx), before.1);
     cx.update(|cx| save(&hunt, values(json!({"count":3})), cx));
-    assert_eq!(lookup(&hunt, cx), after);
+    assert!(lookup(&hunt, cx).0 > after.0);
+    assert_eq!(lookup(&farm, cx), before.1);
+    let plain = dir.path().join("plain.ts");
+    cx.update(|cx| save(&plain, values(json!({"count":3})), cx));
+    let (revision, presets) = lookup(&plain, cx);
+    assert!(revision > 0 && presets.is_empty());
+    assert_eq!(revision, cx.read(|cx| super::revision(&plain, cx)));
 }
 
 #[gpui::test]
@@ -1028,7 +1032,7 @@ fn reinstalling_a_package_moves_the_revision_of_its_saved_presets(cx: &mut gpui:
         install(cx);
         let (revision, names) = lookup(&hunt, cx);
         assert_eq!(names, ["Daily"]);
-        assert_eq!(revision, removed + 1);
+        assert_eq!(revision, removed + 1 + u64::from(adopts));
         assert_eq!(cx.read(ScriptInputStore::presets_generation), revision);
         assert_eq!(lookup(&loose, cx), farm);
     }

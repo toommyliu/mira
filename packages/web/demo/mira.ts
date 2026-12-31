@@ -1,5 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
+
 import {
   API,
+  type RunEffect,
   type Action,
   type DialogRequest,
   type Fleet,
@@ -9,9 +12,18 @@ import {
   type Phase,
   type Trigger,
 } from "../src/api.ts";
-import type { AccountTarget, Order, SetupDraft, TabTarget } from "../src/commands.ts";
+import type {
+  AccountTarget,
+  Order,
+  RunInputs,
+  Same,
+  SetupDraft,
+  TabTarget,
+  Values,
+} from "../src/commands.ts";
 import { DAYS } from "../src/facts.ts";
-import { library } from "./library.ts";
+import { initialValues } from "../src/values.ts";
+import { inputs, library } from "./library.ts";
 
 type Wire = typeof Fleet.Encoded;
 type Row = Wire["tabs"][number];
@@ -19,7 +31,7 @@ type Status = Row["status"];
 type Setup = Wire["setups"][number];
 type LogSent = typeof LogEvent.Encoded;
 
-type Job = { id: number; script: string };
+type Job = { id: number; script: string; values: Values };
 type Run = Job & { phase: Phase; since: number };
 type Tab = {
   id: number;
@@ -130,6 +142,56 @@ function statusOf(tab: Tab | null): Status {
   return PHASE_STATUS[tab.run?.phase ?? "loaded"];
 }
 
+const signedOut = (tab: Tab) => ["disconnected", "loggedOut", "failed"].includes(tab.login);
+
+function effective(
+  script: string,
+  preset?: string | null,
+  supplied?: Readonly<Record<string, unknown>>,
+): Values {
+  const form = inputs(script);
+  if (!form) return {};
+  const saved = supplied ?? form.presets.find((each) => each.id === preset)?.values ?? form.current;
+  const values = { ...initialValues(form.fields, saved, form.defaults) };
+  for (const field of form.fields) {
+    const chosen = values[field.key];
+    if (field.kind === "multiSelect" && Array.isArray(chosen)) {
+      values[field.key] = field.options.filter((option) => chosen.includes(option));
+    }
+  }
+  return values;
+}
+
+function requested(script: string, source: RunInputs): Values {
+  return source.kind === "overrides"
+    ? effective(script, null, source.values)
+    : effective(script, source.kind === "preset" ? source.id : null);
+}
+
+function effect(
+  tab: Tab | null,
+  script?: string,
+  values?: Readonly<Record<string, unknown>>,
+  same?: Same,
+): RunEffect {
+  if (tab === null) return "opens";
+  if (active(tab)) {
+    const run = tab.run;
+    if (
+      run &&
+      run.script === script &&
+      (run.phase !== "needsInput" || tab.dialog) &&
+      isDeepStrictEqual(run.values, values)
+    ) {
+      if (signedOut(tab) && (same === "leave" || run.phase === "queued")) return "logsIn";
+      if (same === "leave") return "stays";
+    }
+    return "stops";
+  }
+  if (tab.queue.length) return "clears";
+  return signedOut(tab) ? "logsIn" : "starts";
+}
+
 function actionsOf(tab: Tab | null, owned: boolean): Action[] {
   if (tab === null) return ["launch", "run", "enqueue"];
   if (tab.login === "broken") return ["close"];
@@ -140,7 +202,7 @@ function actionsOf(tab: Tab | null, owned: boolean): Action[] {
     [!busy, "run"],
     [busy, "replace"],
     [busy, "stop"],
-    [["disconnected", "loggedOut", "failed"].includes(tab.login), "login"],
+    [signedOut(tab), "login"],
     [tab.run !== null && !busy, "restart"],
     [true, "enqueue"],
     [tab.dialog !== null, "reply_dialog"],
@@ -248,13 +310,16 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
       ...over,
     };
   }
-  const run = (script: string, phase: Phase, minutes: number) => ({
+  const job = (script: string, values = effective(script)): Job => ({
     id: nextId(),
     script,
+    values,
+  });
+  const run = (script: string, phase: Phase, minutes: number, values?: Values): Run => ({
+    ...job(script, values),
     phase,
     since: ago(minutes),
   });
-  const job = (script: string): Job => ({ id: nextId(), script });
   const asks = (request: DialogRequest): Partial<Tab> => ({
     run: run("hunt", "needsInput", 3),
     dialog: { id: nextId(), request },
@@ -316,7 +381,10 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
     ),
     account("Pearl", tab({ login: "chooseServer" })),
     account("Coral", tab({ login: "loggingIn" })),
-    account("Amber", tab({ login: "disconnected" })),
+    account(
+      "Amber",
+      tab({ login: "disconnected", run: run("hunt", "queued", 2), queue: [job("bank")] }),
+    ),
     account("Jasper", tab({ login: "loggedOut" })),
     account("Garnet", tab({ login: "failed" })),
     account("Agate", tab({ run: run("dailies", "failed", 12) })),
@@ -381,8 +449,8 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
     listener.log({ tabId: to.id, lines: [line] });
   }
 
-  function start(on: Tab, script: string) {
-    on.run = run(script, "running", 0);
+  function start(on: Tab, script: string, values = effective(script)) {
+    on.run = run(script, "running", 0, values);
     on.dialog = null;
     write(on, `Starting ${scriptName(script)}`);
   }
@@ -391,12 +459,12 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
     on.login = login;
     later(1_500, () => {
       on.login = "online";
-      if (on.run?.phase === "queued") start(on, on.run.script);
+      if (on.run?.phase === "queued") start(on, on.run.script, on.run.values);
     });
   }
 
-  function open(owner: Account, script: string | null) {
-    const opened = tab({ run: script === null ? null : run(script, "queued", 0) });
+  function open(owner: Account, script: string | null, values?: Values) {
+    const opened = tab({ run: script === null ? null : run(script, "queued", 0, values) });
     owner.tab = opened;
     signIn(opened, "loading");
     return opened;
@@ -415,7 +483,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
   function advance(on: Tab) {
     const next = on.queue.shift();
     if (next === undefined) on.run = null;
-    else start(on, next.script);
+    else start(on, next.script, next.values);
   }
 
   function close(owner: Account) {
@@ -470,11 +538,14 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
       const queued = isBusy(member) && order.conflicts === "enqueue";
       const on = member.tab ?? open(member, first.scriptId);
       if (queued) {
-        on.queue.push(...setup.steps.map((step) => job(step.scriptId)));
+        on.queue.push(
+          ...setup.steps.map((step) => job(step.scriptId, effective(step.scriptId, step.presetId))),
+        );
       } else {
-        if (on.login === "online") start(on, first.scriptId);
-        else on.run = run(first.scriptId, "queued", 0);
-        on.queue = rest.map((step) => job(step.scriptId));
+        const values = effective(first.scriptId, first.presetId);
+        if (on.login === "online") start(on, first.scriptId, values);
+        else on.run = run(first.scriptId, "queued", 0, values);
+        on.queue = rest.map((step) => job(step.scriptId, effective(step.scriptId, step.presetId)));
       }
       on.setup = setup.name;
     }
@@ -508,25 +579,46 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
     }
   }
 
-  function onTab(order: Exclude<Order, { setupId: string } | { type: "create_setup" }>): Reply {
+  function onTab(
+    order: Exclude<Order, { setupId: string } | { type: "create_setup" | "plan_run" }>,
+  ): Reply {
     const target = "target" in order ? order.target : order;
-    const owner = ownerOf(target);
+    const owner = ownerOf("accountId" in target ? { accountId: target.accountId } : target);
     if (owner === undefined) return refused("This tab closed. Open the account again.");
     const on = owner.tab;
     switch (order.type) {
       case "launch":
         if (on === null) open(owner, null);
         return OK;
+      case "run_account": {
+        const values = requested(order.scriptId, order.inputs);
+        const plan = effect(on, order.scriptId, values, order.target.same);
+        if (plan !== order.target.effect)
+          return refused("The run changed. Check the latest status and try again.");
+        if (plan === "stays") return OK;
+        if (on === null) open(owner, order.scriptId, values);
+        else {
+          if (plan !== "logsIn" || !active(on)) {
+            on.queue = [];
+            on.paused = false;
+            on.dialog = null;
+            if (on.login === "online") start(on, order.scriptId, values);
+            else on.run = run(order.scriptId, "queued", 0, values);
+          }
+          if (signedOut(on)) signIn(on, "loggingIn");
+        }
+        return OK;
+      }
       case "run":
       case "replace":
-        if (on === null) open(owner, order.scriptId);
-        else start(on, order.scriptId);
+      case "enqueue": {
+        const values = requested(order.scriptId, order.inputs);
+        if (on === null) open(owner, order.scriptId, values);
+        else if (order.type === "enqueue" && (active(on) || on.paused))
+          on.queue.push(job(order.scriptId, values));
+        else start(on, order.scriptId, values);
         return OK;
-      case "enqueue":
-        if (on === null) open(owner, order.scriptId);
-        else if (active(on) || on.paused) on.queue.push(job(order.scriptId));
-        else start(on, order.scriptId);
-        return OK;
+      }
       case "close":
         close(owner);
         return OK;
@@ -539,7 +631,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
         stop(on);
         return OK;
       case "restart":
-        if (on.run !== null) start(on, on.run.script);
+        if (on.run !== null) start(on, on.run.script, on.run.values);
         return OK;
       case "login":
         signIn(on, "loggingIn");
@@ -571,6 +663,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
           on.run.script !== order.scriptId
         )
           return refused("The script changed.");
+        on.run.values = effective(order.scriptId, null, order.values);
         on.run.phase = "running";
         on.run.since = Date.now();
         return OK;
@@ -591,6 +684,17 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
   }
 
   function dispatch(order: Order): Reply {
+    if (order.type === "plan_run") {
+      const values = effective(order.scriptId, null, order.values);
+      return {
+        status: 200,
+        body: {
+          effects: order.accounts.map((accountId) =>
+            effect(ownerOf({ accountId })?.tab ?? null, order.scriptId, values, order.same),
+          ),
+        },
+      };
+    }
     if (order.type === "create_setup") {
       const id = crypto.randomUUID();
       setups.push(saved(id, order.setup, null));
@@ -649,13 +753,15 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
         name: each.name,
         username: each.id,
         preferredServer: null,
+        launchJob: null,
+        runEffect: effect(each.tab),
       })),
       tabs: manual.map((each) => rowOf(each, false)),
       setups: setups.map(wireSetup),
     }),
     send(order: Order): Reply {
       const reply = dispatch(order);
-      changed();
+      if (order.type !== "plan_run") changed();
       return reply;
     },
     sendAll({ commands }: { commands: readonly Order[] }): Reply {

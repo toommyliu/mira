@@ -26,7 +26,7 @@ const MIRA = fleet({
       statusLabel: "Starting",
     }),
     account("closed", { ...closed, status: "offline", statusLabel: "Offline" }),
-    account("held", { ...free, actions: ["enqueue"] }),
+    account("held", { ...free, actions: ["enqueue"], runEffect: "clears" }),
   ],
   setups: [
     setup({ name: "Daily", members: ["busy", "closed"] }),
@@ -64,7 +64,7 @@ test("a row says what an account is doing, then what running would do to it", ()
     ["free", null, null],
     ["joining", "Starting", "Starting"],
     ["closed", "Offline", "Opens first"],
-    ["held", "Idle", "Can only queue"],
+    ["held", "Idle", "Clears its queue"],
   ]);
 });
 

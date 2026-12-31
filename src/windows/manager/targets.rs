@@ -22,7 +22,7 @@ use mira_ui::{
 };
 
 use super::{
-    Manager, RunPlan, Same, Scope,
+    Manager, Same, Scope,
     drag::{Over, Rows},
     join_names,
     picker::ROW,
@@ -33,6 +33,7 @@ use super::{
 };
 use crate::{
     accounts::{Account, AccountId, AccountsStore, setups::Setup},
+    fleet::run::RunEffect as Effect,
     tabs::presence::{Login, Presence, Standing},
     windows::redacted,
 };
@@ -218,29 +219,6 @@ impl Candidate<'_> {
 struct Note {
     text: SharedString,
     change: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Effect {
-    Starts,
-    Opens,
-    LogsIn,
-    Stops,
-    Clears,
-    Stays,
-}
-
-impl Effect {
-    pub(super) fn of(plan: &RunPlan, presence: &Presence) -> Self {
-        match plan {
-            RunPlan::Leave => Self::Stays,
-            RunPlan::Start(Some(_)) if presence.busy_with().is_some() => Self::Stops,
-            RunPlan::Start(Some(_)) => Self::Clears,
-            RunPlan::Start(None) | RunPlan::LogIn if !presence.opened() => Self::Opens,
-            RunPlan::Start(None) | RunPlan::LogIn if presence.signed_out() => Self::LogsIn,
-            RunPlan::Start(None) | RunPlan::LogIn => Self::Starts,
-        }
-    }
 }
 
 pub(super) fn all_stay(effects: &[Effect]) -> bool {

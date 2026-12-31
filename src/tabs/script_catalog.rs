@@ -15,6 +15,7 @@ use gpui::{App, Global, SharedString, Task};
 
 use crate::{
     packages::{self, COLLECTIONS},
+    script_inputs::{Definition, Values},
     scripting::catalog::{CatalogEntry, ScriptSource, SourceKind, file_name, read_name, scan_all},
     settings,
 };
@@ -221,6 +222,7 @@ pub(crate) struct ScriptCatalog {
     names: RefCell<HashMap<PathBuf, CachedName>>,
     names_generation: Cell<u64>,
     listing_generation: Cell<u64>,
+    inspected: RefCell<HashMap<String, Option<Definition>>>,
 }
 
 impl Global for ScriptCatalog {}
@@ -267,6 +269,22 @@ impl ScriptCatalog {
         Some((entry.path.clone(), entry.remote.as_ref()?.identity))
     }
 
+    pub(crate) fn remember_inputs(id: &str, definition: Option<Definition>, cx: &App) {
+        cx.global::<Self>()
+            .inspected
+            .borrow_mut()
+            .insert(id.to_owned(), definition);
+    }
+
+    // A preview can run on every edit. Only inspect the script when loading the form or starting it.
+    pub(crate) fn preview_values(id: &str, values: Values, cx: &App) -> Option<Values> {
+        let inspected = cx.global::<Self>().inspected.borrow();
+        match inspected.get(id)? {
+            Some(definition) => definition.resolve(&values).ok(),
+            None => Some(values),
+        }
+    }
+
     pub(crate) fn invalidate(cx: &App) {
         let invalidation = &cx.global::<Self>().invalidation;
         invalidation.set(invalidation.get() + 1);
@@ -304,6 +322,10 @@ impl ScriptCatalog {
                         if !reused {
                             catalog.latest.replace(Some(snapshot.clone()));
                             if changed {
+                                catalog
+                                    .inspected
+                                    .borrow_mut()
+                                    .retain(|id, _| snapshot.by_id.contains_key(id));
                                 catalog
                                     .listing_generation
                                     .set(catalog.listing_generation.get() + 1);
