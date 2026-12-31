@@ -274,11 +274,55 @@ fn a_game_frame_redraws_only_its_tile(cx: &mut gpui::TestAppContext) {
     let after = counts(cx);
     assert_eq!(std::array::from_fn(|i| after[i] - before[i]), [10, 0, 0, 0]);
 
+    let automation = tabs[0].0.read_with(cx, |view, _| view.automation.clone());
+    automation.update_auto_relogin(|s| s.enabled = true);
+    cx.run_until_parked();
+    let toggled = counts(cx);
+    assert_eq!(std::array::from_fn(|i| toggled[i] - after[i]), [0, 0, 1, 0]);
+
     // The selected player is a shared dependency of three sibling views.
     tabs[0].0.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     let changed = counts(cx);
-    assert_eq!(std::array::from_fn(|i| changed[i] - after[i]), [1, 0, 1, 1]);
+    assert_eq!(
+        std::array::from_fn(|i| changed[i] - toggled[i]),
+        [1, 0, 1, 1]
+    );
+}
+
+#[gpui::test]
+fn cached_toolbar_tracks_servers_only_during_an_open_relogin_menu(cx: &mut gpui::TestAppContext) {
+    use crate::windows::game_bar::ToggleOptionsMenu;
+    let (client, cx) = client_window(cx);
+    let [(tab, _messages)] = mounted_grid(&client, 0, cx);
+    let servers = tab.update(cx, |view, cx| {
+        view.login_captured = true;
+        cx.notify();
+        view.servers.clone()
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.focus(&tab.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    let counts = |cx: &gpui::VisualTestContext| {
+        tab.read_with(cx, |view, cx| {
+            (view.game.read(cx).renders, view.toolbar.read(cx).renders)
+        })
+    };
+    let (game, bar) = counts(cx);
+    servers.write(cx, vec!["Twig".into()]);
+    cx.run_until_parked();
+    assert_eq!(counts(cx), (game, bar + 1));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let closed = counts(cx);
+    servers.write(cx, vec!["Artix".into()]);
+    cx.run_until_parked();
+    assert_eq!(counts(cx), closed);
 }
 
 #[gpui::test]
@@ -1567,6 +1611,16 @@ fn location_updates_redraw_only_for_live_transitions_or_open_popovers(
         .unwrap();
     cx.run_until_parked();
 
+    let before_guild = client.read_with(cx, |client, _| client.renders);
+    first_out
+        .try_send(arrival("shadowattack", "Enter", false, Some("Guild")))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        before_guild
+    );
+
     first_out
         .try_send(arrival("shadowattack", "r2", false, None))
         .unwrap();
@@ -1601,8 +1655,17 @@ fn location_updates_redraw_only_for_live_transitions_or_open_popovers(
     cx.run_until_parked();
     let before_guild = crate::test_support::screen(cx);
     assert!(!before_guild.contains("Shadow Guild"), "{before_guild}");
+    let before_move = client.read_with(cx, |client, _| client.renders);
     first_out
-        .try_send(arrival("battleon", "r3", false, Some("Shadow Guild")))
+        .try_send(arrival("battleon", "r4", false, None))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        before_move
+    );
+    first_out
+        .try_send(arrival("battleon", "r4", false, Some("Shadow Guild")))
         .unwrap();
     let after_guild = crate::test_support::screen(cx);
     assert!(after_guild.contains("Shadow Guild"), "{after_guild}");
@@ -1692,8 +1755,8 @@ fn auto_relogin_reports_and_grid_popover_redraw_only_when_needed(cx: &mut gpui::
         .unwrap();
     cx.run_until_parked();
     assert_eq!(client.read_with(cx, |client, _| client.renders), before_bg);
-    assert!(second.read_with(cx, |view, _| view.login_captured
-        && view.servers == ["Artix"]));
+    assert!(second.read_with(cx, |view, cx| view.login_captured
+        && *view.servers.read(cx) == ["Artix"]));
 
     let before_capture = client.read_with(cx, |client, _| client.renders);
     first_out
@@ -1718,7 +1781,7 @@ fn auto_relogin_reports_and_grid_popover_redraw_only_when_needed(cx: &mut gpui::
         .unwrap();
     cx.run_until_parked();
     let after_servers = client.read_with(cx, |client, _| client.renders);
-    assert!(after_servers > before_servers);
+    assert_eq!(after_servers, before_servers);
 
     first_out
         .try_send(Output::AutoRelogin(Report::Servers(vec!["Artix".into()])).into())
@@ -1765,6 +1828,19 @@ fn auto_relogin_reports_and_grid_popover_redraw_only_when_needed(cx: &mut gpui::
     cx.simulate_keystrokes("right");
     let grid_open = crate::test_support::screen(cx);
     assert!(!grid_open.contains("Gravelyn"), "{grid_open}");
+    assert!(grid_open.contains("Server: Last server"), "{grid_open}");
+    second_out
+        .try_send(Output::AutoRelogin(Report::Servers(vec!["Twig".into()])).into())
+        .unwrap();
+    cx.run_until_parked();
+    crate::test_support::press(cx, "tab space");
+    let choices = crate::test_support::screen(cx);
+    assert!(
+        choices.contains("Twig") && !choices.contains("Artix"),
+        "{choices}"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     fg.update_auto_relogin(|s| s.server = Some("Gravelyn".into()));
     let grid_updated = crate::test_support::screen(cx);
     assert!(grid_updated.contains("Gravelyn"), "{grid_updated}");

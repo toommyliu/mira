@@ -219,7 +219,7 @@ pub struct PlayerView {
     script_options: ScriptOptions,
     extras: Rc<ExtrasStore>,
     login_captured: bool,
-    servers: Vec<String>,
+    servers: Entity<Vec<String>>,
     bar: game_bar::BarState,
     bar_layout: client::BarLayout,
     script: Script,
@@ -384,16 +384,6 @@ impl PlayerView {
             outputs,
         } = Self::mount(mode, account, resources, &automation, &seat, window, cx)?;
         Ok(cx.new(|cx| {
-            on_change(
-                automation.watch_auto_relogin(),
-                cx,
-                |this: &mut Self, cx| {
-                    if this.selected && this.bar.relogin_shown != this.relogin_enabled() {
-                        cx.notify();
-                    }
-                },
-            )
-            .detach();
             Self::watch_script_options(&automation, cx);
             let packets =
                 cx.new(|cx| packet_log::PacketLog::new(captured, session.exit().clone(), cx));
@@ -407,10 +397,7 @@ impl PlayerView {
             let observers = session
                 .standard()
                 .map(|_| Self::watch_window(&focus, window, cx));
-            let profiles = cx.observe_global::<CombatProfileStore>(|this: &mut Self, cx| {
-                this.follow_moved_profile(cx);
-                cx.notify();
-            });
+            let profiles = cx.observe_global::<CombatProfileStore>(Self::follow_moved_profile);
             Self {
                 game: Region::new(cx, Self::game),
                 toolbar: Region::new(cx, game_bar::bar),
@@ -442,7 +429,7 @@ impl PlayerView {
                 script_options: ScriptOptions::default(),
                 extras: resources.extras.clone(),
                 login_captured: false,
-                servers: Vec::new(),
+                servers: cx.new(|_| Vec::new()),
                 bar: game_bar::BarState::new(window, cx),
                 bar_layout: client::BarLayout::default(),
                 script: Script::default(),
@@ -691,21 +678,20 @@ impl PlayerView {
                 objc2_app_kit::NSBeep();
                 Ok(())
             }
-            session::Output::AutoRelogin(report) => this.update(cx, |this: &mut Self, cx| {
-                let notify = match report {
+            session::Output::AutoRelogin(report) => {
+                this.update(cx, |this: &mut Self, cx| match report {
                     auto_relogin::Report::Servers(servers) => {
-                        let changed = this.servers != servers;
-                        this.servers = servers;
-                        changed && (this.selected || this.tiled)
+                        if this.servers.read(cx) != &servers {
+                            this.servers.write(cx, servers);
+                        }
                     }
                     auto_relogin::Report::LoginCaptured => {
-                        !std::mem::replace(&mut this.login_captured, true) && this.selected
+                        if !std::mem::replace(&mut this.login_captured, true) {
+                            App::notify(cx, this.toolbar.entity_id());
+                        }
                     }
-                };
-                if notify {
-                    cx.notify();
-                }
-            }),
+                })
+            }
             session::Output::Loading(_) | session::Output::Loaded => {
                 this.update(cx, |this: &mut Self, cx| {
                     this.loading = match output {
@@ -716,16 +702,12 @@ impl PlayerView {
                 })
             }
             session::Output::Location(arrival) => this.update(cx, |this: &mut Self, cx| {
-                let was_live = this.in_game();
                 let identity = this.bar.located(arrival);
                 cx.emit(PresenceChanged);
                 if this.identified(identity, cx) {
                     this.changed(cx);
                 } else {
                     this.publish_status(cx);
-                    if was_live != this.in_game() && this.selected {
-                        cx.notify();
-                    }
                 }
             }),
             session::Output::Connection(status) => {
@@ -877,7 +859,7 @@ impl PlayerView {
             script_options: ScriptOptions::default(),
             extras: Rc::new(ExtrasStore::new(Default::default())),
             login_captured: false,
-            servers: Vec::new(),
+            servers: cx.new(|_| Vec::new()),
             bar: game_bar::BarState::new(window, cx),
             bar_layout: client::BarLayout::default(),
             script: Script::default(),
@@ -1006,7 +988,6 @@ impl PlayerView {
             },
             cx,
         );
-        cx.notify();
     }
 
     fn send_view_event(&self, event: ViewEvent) {
@@ -1037,7 +1018,6 @@ impl PlayerView {
         if attack.profile != previous {
             self.save_options(|options| options.auto_attack_profile = attack.profile, cx);
         }
-        cx.notify();
     }
 
     fn follow_moved_profile(&mut self, cx: &mut Context<Self>) {
@@ -1055,7 +1035,11 @@ impl PlayerView {
         change: impl FnOnce(&mut game_settings::Settings) + Clone + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        let minimal = self.automation.minimal_rendering();
         self.automation.update_game_settings(change.clone());
+        if self.session.standard().is_some() && minimal != self.automation.minimal_rendering() {
+            App::notify(cx, self.game.entity_id());
+        }
         self.save_options(
             |options| {
                 change(&mut options.game);
@@ -1063,14 +1047,12 @@ impl PlayerView {
             },
             cx,
         );
-        cx.notify();
     }
 
     fn change_frame_rate(&mut self, fps: u32, cx: &mut Context<Self>) {
         if let Some(fps) = self.automation.set_frame_rate(fps) {
             self.save_options(move |options| options.frame_rate = Some(fps), cx);
         }
-        cx.notify();
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1289,6 +1271,7 @@ impl PanelAction {
                 };
                 view.read(cx)
                     .servers
+                    .read(cx)
                     .iter()
                     .map(|server| {
                         let view = view.downgrade();

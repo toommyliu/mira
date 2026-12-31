@@ -103,7 +103,7 @@ impl PlayerView {
         self.modifiers = Default::default();
         self.covering_minimal = false;
         self.login_captured = false;
-        self.servers.clear();
+        self.servers.write(cx, Vec::new());
 
         let worker = self.worker.clone();
         let resources = resources.clone();
