@@ -15,7 +15,7 @@ use std::{
     fmt, io,
 };
 
-use gpui::App;
+use gpui::{App, SharedString};
 use serde::{Deserialize, Serialize};
 
 use self::setups::{Setup, Setups};
@@ -29,7 +29,7 @@ fn supported(version: u32) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String")]
-pub(crate) struct AccountId(String);
+pub(crate) struct AccountId(SharedString);
 
 impl From<String> for AccountId {
     fn from(username: String) -> Self {
@@ -50,7 +50,13 @@ pub(crate) struct Account {
 
 impl AccountId {
     pub(crate) fn of(username: &str) -> Self {
-        Self(username.to_lowercase())
+        if username
+            .bytes()
+            .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+        {
+            return Self(username.into());
+        }
+        Self(username.to_lowercase().into())
     }
 
     pub(crate) fn as_str(&self) -> &str {
