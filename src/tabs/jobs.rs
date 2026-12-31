@@ -11,8 +11,8 @@ use uuid::Uuid;
 use super::{
     queue::{QueueState, QueuedJob, QueuedJobId},
     resume::{
-        AfterRun, CapturedJob, CapturedWork, RestoredWork, SavedCurrentJob, SavedQueuedJob,
-        Terminal,
+        AfterRun, CapturedJob, CapturedSchedule, CapturedWork, RestoredWork, SavedCurrentJob,
+        SavedQueuedJob, Terminal,
     },
 };
 use crate::{
@@ -223,28 +223,29 @@ impl Queue {
         queue
     }
 
-    pub(crate) fn of_steps(steps: &[ResolvedStep]) -> Self {
+    pub(crate) fn of_steps(mode: BatchMode, steps: &[ResolvedStep]) -> Self {
         let mut queue = Self::default();
-        queue.batch(BatchMode::Enqueue, steps);
+        queue.batch(mode, steps);
         queue
     }
 
     pub(super) fn capture(&self) -> CapturedWork {
-        let count = match &self.schedule {
-            Some(schedule) if !schedule.resume_queue => schedule.steps.len(),
-            _ => self.waiting_len(),
+        let save = |job: &Job| SavedQueuedJob {
+            script: job.script.clone(),
+            values: job.values().map(|values| (**values).clone()),
         };
         CapturedWork {
             current: CapturedJob::None,
-            playing: self.playing,
-            waiting: self
-                .pending()
-                .take(count)
-                .map(|job| SavedQueuedJob {
-                    script: job.script.clone(),
-                    values: job.values().map(|values| (**values).clone()),
-                })
-                .collect(),
+            current_is_step: false,
+            schedule: self.schedule.as_ref().map(|schedule| CapturedSchedule {
+                playing: self.playing,
+                steps: schedule.steps.iter().map(save).collect(),
+            }),
+            playing: self
+                .schedule
+                .as_ref()
+                .map_or(self.playing, |s| s.resume_queue),
+            waiting: self.waiting.iter().map(save).collect(),
         }
     }
 
@@ -1230,6 +1231,11 @@ impl<R> Jobs<R> {
         };
         Some(CapturedWork {
             current,
+            current_is_step: self
+                .current
+                .as_ref()
+                .and_then(JobState::job)
+                .is_some_and(|job| job.origin == Origin::Schedule),
             ..self.queue.capture()
         })
     }

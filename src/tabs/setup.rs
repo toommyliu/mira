@@ -369,7 +369,7 @@ pub(crate) fn dispatch(
                 BatchMode::Replace => runs.start_accepted(&id, accepted),
                 BatchMode::Enqueue | BatchMode::Interrupt => runs.append_accepted(&id, accepted),
             };
-            Target::running(account, run, Queue::of_steps(&steps))
+            Target::running(account, run, Queue::of_steps(mode, &steps))
         })
         .collect();
     let dispatch = Dispatch {

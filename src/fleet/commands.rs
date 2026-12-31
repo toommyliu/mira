@@ -701,7 +701,7 @@ pub(crate) fn run_accounts(
         targets.push(Target::running(
             account,
             pending.start_accepted(&id, accepted),
-            Queue::of_steps(std::slice::from_ref(&step)),
+            Queue::of_steps(mode, std::slice::from_ref(&step)),
         ));
         modes.insert(id, mode);
     }

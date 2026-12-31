@@ -224,6 +224,67 @@ fn a_job_waiting_to_reconnect_restarts() {
 }
 
 #[test]
+fn quitting_before_reconnect_keeps_the_schedule_ahead_of_the_old_queue() {
+    let mut tab = Scene::online("main");
+    tab.list(&[("farm.ts", 20), ("later.ts", 50)], true);
+    tab.lose_connection();
+    tab.daily(&[("daily.ts", 1)]);
+    let expected = Some(plan(
+        None,
+        true,
+        vec![row("daily.ts", 1), row("later.ts", 50)],
+    ));
+    assert_eq!(tab.quit(ended(Outcome::Stopped, false)), expected);
+    tab.end(Outcome::Stopped);
+    assert_eq!(tab.quit(Terminal::default()), expected);
+}
+
+#[test]
+fn quitting_before_reconnect_keeps_an_interrupted_scheduled_step() {
+    let mut tab = Scene::online("main");
+    tab.run("farm.ts");
+    tab.daily(&[("daily.ts", 1), ("boss.ts", 2)]);
+    tab.end(Outcome::Stopped);
+    tab.lose_connection();
+    tab.end(Outcome::Stopped);
+    assert_eq!(
+        tab.quit(Terminal::default()),
+        Some(plan(
+            Some(job("daily.ts", 1, true)),
+            true,
+            vec![row("boss.ts", 2)]
+        ))
+    );
+}
+
+#[test]
+fn quitting_during_sign_in_keeps_pending_schedules_ahead_of_restored_work() {
+    let restored = RestoredWork::from(plan(
+        Some(job("farm.ts", 20, true)),
+        true,
+        vec![row("later.ts", 50)],
+    ));
+    let scheduled = |script: &str| {
+        let step = ResolvedStep {
+            script: script.into(),
+            values: kills(1).into(),
+            preset: None,
+        };
+        Queue::of_steps(BatchMode::Interrupt, &[step]).capture()
+    };
+    let captured = restored
+        .capture()
+        .followed_by(scheduled("daily.ts"))
+        .followed_by(scheduled("boss.ts"));
+    let mut relaunched = Scene::online("main");
+    relaunched.restore(captured.settle(main()).unwrap());
+    assert_eq!(
+        relaunched.rows(),
+        ["daily.ts running", "boss.ts waiting", "later.ts waiting"]
+    );
+}
+
+#[test]
 fn a_job_the_watchdog_is_restarting_restarts() {
     let mut tab = Scene::online("main");
     tab.send(run_kills("hunt.ts", 3));

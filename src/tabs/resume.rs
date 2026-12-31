@@ -200,6 +200,8 @@ impl RestoredWork {
 
     pub(super) fn capture(&self) -> CapturedWork {
         CapturedWork {
+            schedule: None,
+            current_is_step: false,
             current: self.current.as_ref().map_or(CapturedJob::None, |job| {
                 CapturedJob::Restarts(SavedCurrentJob {
                     script: job.script.clone(),
@@ -238,8 +240,16 @@ pub(crate) enum AfterRun {
 }
 
 #[cfg_attr(test, derive(Debug))]
+pub(super) struct CapturedSchedule {
+    pub playing: bool,
+    pub steps: Vec<SavedQueuedJob>,
+}
+
+#[cfg_attr(test, derive(Debug))]
 pub(crate) struct CapturedWork {
     pub(crate) current: CapturedJob,
+    pub(super) current_is_step: bool,
+    pub(super) schedule: Option<CapturedSchedule>,
     pub(crate) playing: bool,
     pub(crate) waiting: Vec<SavedQueuedJob>,
 }
@@ -248,6 +258,13 @@ impl CapturedWork {
     pub(super) fn followed_by(mut self, later: Self) -> Self {
         if matches!(self.current, CapturedJob::None) {
             self.current = later.current;
+            self.current_is_step = later.current_is_step;
+        }
+        if let Some(schedule) = later.schedule {
+            match &mut self.schedule {
+                Some(first) => first.steps.extend(schedule.steps),
+                None => self.schedule = Some(schedule),
+            }
         }
         self.playing |= later.playing;
         self.waiting.extend(later.waiting);
@@ -272,12 +289,24 @@ impl CapturedWork {
                 }
             }
         };
-        let plan = SavedPlan {
+        // A schedule can reach an account before its tab opens. Keep its steps
+        // separate until all work for the account has been collected.
+        let mut plan = SavedPlan {
             account,
             current,
             playing: self.playing,
             waiting: self.waiting,
         };
+        if let Some(mut schedule) = self.schedule {
+            if !self.current_is_step {
+                plan.current = None;
+            }
+            if plan.playing {
+                schedule.steps.extend(plan.waiting);
+            }
+            plan.playing = schedule.playing;
+            plan.waiting = schedule.steps;
+        }
         plan.restarts().then_some(plan)
     }
 }
