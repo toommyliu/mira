@@ -28,6 +28,7 @@ import { type Member, type Scope, blocked, can, inScope, keyText, setupOf } from
 import { keepFocusInOrder, recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
 import type { RunRequest } from "./run.tsx";
+import { Scroller } from "./scroller.tsx";
 import { SchedulesPaused } from "./setups.tsx";
 import { TabRowLink } from "./tab-row.tsx";
 import { type Keys, eligible, firstPicks, keysOf, mark, tick } from "./targets.ts";
@@ -618,7 +619,7 @@ function Schedule(props: { setup: Setup }) {
         aria-label="Schedule"
       >
         <form novalidate onSubmit={(event) => event.preventDefault()}>
-          <div class="popover-body">
+          <Scroller class="popover-body">
             <div class="field">
               <span class="field-label">Days</span>
               <div class="days">
@@ -700,7 +701,7 @@ function Schedule(props: { setup: Setup }) {
                 </p>
               )}
             </Show>
-          </div>
+          </Scroller>
           <div class="popover-foot">
             <span class="grow" />
             <Button class="btn" data-variant="ghost" onClick={() => setTarget(null)}>
