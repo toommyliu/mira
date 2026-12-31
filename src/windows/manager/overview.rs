@@ -24,7 +24,6 @@ use super::{
     blocker::{Blocker, Quick},
     drag::{Over, Rows},
     run::RunRequest,
-    tab_of,
     view::{Items, back_link, list_fade, targets_item, title},
 };
 use crate::{
@@ -117,21 +116,33 @@ impl Manager {
 
     fn rows(&self, fleet: &FleetSnapshot, cx: &App) -> Vec<Row> {
         let now = Instant::now();
+        let fixes = self.filter == Some(Standing::NeedsYou);
+        let mut linked = None;
         self.ordered(fleet, cx)
             .into_iter()
             .map(|(id, account, presence)| {
-                let tab = presence
-                    .standing()
-                    .needs_you()
-                    .then(|| tab_of(fleet, &id))
-                    .flatten();
+                let tab = match presence {
+                    Presence::Open(summary)
+                        if summary.asking() || (fixes && summary.standing().needs_you()) =>
+                    {
+                        linked
+                            .get_or_insert_with(|| fleet.linked_tabs())
+                            .get(&id)
+                            .copied()
+                    }
+                    _ => None,
+                };
                 let question = tab
                     .and_then(|tab| tab.active_dialog.as_ref())
                     .map(|dialog| dialog.request.message());
                 Row {
                     id,
                     glance: Glance::of(presence, question, now),
-                    blocker: Blocker::of(presence, tab),
+                    blocker: if fixes {
+                        Blocker::of(presence, tab)
+                    } else {
+                        None
+                    },
                     account: account.clone(),
                 }
             })
@@ -549,17 +560,15 @@ impl Manager {
         let bleed = theme.space(2.0);
         let box_gap = theme.space(2.5);
         let has_line = glance.has_line();
-        let fixes = blocker
-            .filter(|_| self.filter == Some(Standing::NeedsYou))
-            .map(|blocker| {
-                h_flex()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .flex_wrap()
-                    .gap(theme.space(1.5))
-                    .pl(theme.layout.check + box_gap)
-                    .pb(theme.space(2.5))
-                    .children(self.quick_fix(&account, &blocker, cx))
-            });
+        let fixes = blocker.map(|blocker| {
+            h_flex()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .flex_wrap()
+                .gap(theme.space(1.5))
+                .pl(theme.layout.check + box_gap)
+                .pb(theme.space(2.5))
+                .children(self.quick_fix(&account, &blocker, cx))
+        });
         let items = account_menu(cx.weak_entity(), account, picking);
         let state = if checked {
             CheckedState::Checked
