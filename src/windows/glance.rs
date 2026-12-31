@@ -11,7 +11,7 @@ use crate::{
     automation::auto_relogin::Relogin,
     tabs::{
         jobs::{ScriptPhase, ScriptSummary, ScriptTime},
-        presence::{Login, Presence, Standing, Summary, Waits},
+        presence::{Login, Presence, Standing, Summary, Waits, labels},
     },
 };
 
@@ -68,7 +68,7 @@ impl Glance {
             }
             Presence::Unopened(error) => Self {
                 detail: Some(capitalized(error).into()),
-                problem: Some(OPEN_FAILED),
+                problem: Some(labels::OPEN_FAILED),
                 ..blank()
             },
             Presence::Closed(last) => Self {
@@ -94,22 +94,22 @@ impl Glance {
             (Some(question), _) => Some(question.to_owned().into()),
             (None, Some(ScriptPhase::Failed(message))) => Some(capitalized(message).into()),
             (None, Some(ScriptPhase::NeedsInput)) => Some(match summary.login {
-                Login::LoggedOut => "Not logged in".into(),
-                _ => "Missing input".into(),
+                Login::LoggedOut => labels::LOGGED_OUT.into(),
+                _ => labels::MISSING_INPUT.into(),
             }),
             (None, Some(_)) => script.and_then(|s| s.activity.cloned()),
             (None, None) => match &summary.login {
-                Login::ChooseServer => Some("Choose server".into()),
-                Login::Disconnected(_) => Some("Disconnected".into()),
+                Login::ChooseServer => Some(labels::CHOOSE_SERVER.into()),
+                Login::Disconnected(_) => Some(labels::DISCONNECTED.into()),
                 Login::Failed(error) | Login::Broken(error) => Some(capitalized(error).into()),
                 _ => None,
             },
         };
         let problem = match (leading, &summary.login) {
             _ if question.is_some() => None,
-            (Some(ScriptPhase::Failed(_)), _) => Some(SCRIPT_FAILED),
-            (None, Login::Failed(_)) => Some(LOGIN_FAILED),
-            (None, Login::Broken(_)) => Some(GAME_FAILED),
+            (Some(ScriptPhase::Failed(_)), _) => Some(labels::SCRIPT_FAILED),
+            (None, Login::Failed(_)) => Some(labels::LOGIN_FAILED),
+            (None, Login::Broken(_)) => Some(labels::GAME_FAILED),
             _ => None,
         };
         let relogin = match &summary.login {
@@ -215,11 +215,6 @@ pub(super) fn script_time(time: ScriptTime, now: Instant) -> String {
         ScriptTime::Ended(at) => ago(at.elapsed().max(now.saturating_duration_since(at.awake()))),
     }
 }
-
-pub(super) const SCRIPT_FAILED: &str = "Script error";
-pub(super) const LOGIN_FAILED: &str = "Login failed";
-pub(super) const GAME_FAILED: &str = "Couldn't start";
-pub(super) const OPEN_FAILED: &str = "Couldn't open";
 
 pub(super) const DOT: Pixels = px(6.0);
 const SCRIPT_FLOOR: Pixels = px(36.0);

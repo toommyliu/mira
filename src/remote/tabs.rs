@@ -26,7 +26,7 @@ use crate::{
     tabs::{
         access::TabSummary,
         jobs::{ScriptPhase, ScriptTime},
-        presence::{Character, Login, Place, Presence, Standing, Waits},
+        presence::{Character, Login, Place, Presence, Standing, Waits, labels},
         queue::QueuedJobId,
         registry::TabRegistry,
         script_catalog::{self, LibrarySnapshot, ScriptCatalog},
@@ -871,23 +871,23 @@ fn blocker<'a>(presence: &Presence, tab: Option<&'a TabSummary>) -> Option<Block
     }
     Some(match presence {
         Presence::Unopened(_) => Blocker::OpenFailed {
-            label: "Couldn't open",
+            label: labels::OPEN_FAILED,
         },
         Presence::Open(summary) => match summary.login {
             Login::ChooseServer => Blocker::ChooseServer {
-                label: "Choose server",
+                label: labels::CHOOSE_SERVER,
             },
             Login::Failed(_) => Blocker::LoginFailed {
-                label: "Login failed",
+                label: labels::LOGIN_FAILED,
             },
             Login::Disconnected(_) => Blocker::Disconnected {
-                label: "Disconnected",
+                label: labels::DISCONNECTED,
             },
             Login::LoggedOut if summary.asking() => Blocker::Disconnected {
-                label: "Not logged in",
+                label: labels::LOGGED_OUT,
             },
             Login::Broken(_) => Blocker::GameFailed {
-                label: "Couldn't start",
+                label: labels::GAME_FAILED,
             },
             Login::Switching
             | Login::Loading(_)
@@ -897,11 +897,11 @@ fn blocker<'a>(presence: &Presence, tab: Option<&'a TabSummary>) -> Option<Block
             | Login::Reconnecting
             | Login::LoggedOut => match summary.leading_script().map(|script| &script.phase) {
                 Some(ScriptPhase::NeedsInput) => Blocker::MissingInput {
-                    label: "Missing input",
+                    label: labels::MISSING_INPUT,
                     job_id: summary.script.queued,
                 },
                 Some(ScriptPhase::Failed(_)) => Blocker::ScriptError {
-                    label: "Script error",
+                    label: labels::SCRIPT_FAILED,
                 },
                 _ => return None,
             },
