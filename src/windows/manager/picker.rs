@@ -48,9 +48,7 @@ pub(super) struct About {
 impl About {
     pub(super) fn of(script: &Path, listing: &Listing, cx: &App) -> Option<Self> {
         let library = listing.library.as_ref();
-        let entry =
-            library.and_then(|library| library.entries.iter().find(|entry| entry.path == script));
-        match entry {
+        match library.and_then(|library| library.entry(script)) {
             Some(entry) => Some(Self {
                 name: entry.name.clone(),
                 place: place(entry.folder.as_ref(), listing.twins.source(script)),
