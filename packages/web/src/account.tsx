@@ -11,6 +11,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 
 import type { LogLine, QueuedJob } from "./api.ts";
 import { BlockerCard, REPAIR_LABEL, ServerPicker } from "./blocker.tsx";
+import { bulkQuestion } from "./bulk.ts";
 import { clock, count, scriptNote } from "./facts.ts";
 import {
   type Member,
@@ -220,26 +221,16 @@ function Actions(props: { member: Member; onRun: () => void }) {
     const fleet = remote.fleet();
     const order = simpleOrder(props.member, fleet, kind);
     if (order === null) return;
-    const { name } = props.member;
-    const script = row().script;
-    const { paused, waiting } = row().queue;
-    const holdsQueue = !paused && waiting.length > 0;
     setConfirming({
       instance: fleet.instance,
       orders: [order],
-      ...(kind === "stop"
+      ...(kind === "close" && row().tabId !== null
         ? {
-            title: `Stop ${script?.name ?? "the script"}?`,
-            body: holdsQueue
-              ? `${name} stays logged in and its queue pauses.`
-              : `${name} stays logged in.`,
-            confirm: "Stop script",
-          }
-        : {
-            title: `Close ${name}?`,
-            body: script === null ? "The game closes." : "The game closes and its script stops.",
+            title: `Close ${props.member.name}?`,
+            body: can(row(), "stop") ? "The game closes and its script stops." : "The game closes.",
             confirm: "Close tab",
-          }),
+          }
+        : bulkQuestion(kind, [props.member])),
     });
   };
   return (
@@ -262,7 +253,7 @@ function Actions(props: { member: Member; onRun: () => void }) {
           Run…
         </Act>
       </Show>
-      <Show when={shows("stop")}>
+      <Show when={shows("stop") && row().tabId !== null}>
         <Act variant="outline" onPress={() => confirm("stop")}>
           <Icon name="stop" />
           Stop
@@ -277,7 +268,7 @@ function Actions(props: { member: Member; onRun: () => void }) {
       <Show when={shows("close")}>
         <Act variant="outline" onPress={() => confirm("close")}>
           <Icon name="close" />
-          Close
+          {row().tabId === null ? "Cancel launch" : "Close"}
         </Act>
       </Show>
       <ConfirmOrders confirmation={confirming()} onClose={() => setConfirming(null)} />

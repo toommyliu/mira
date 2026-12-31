@@ -756,6 +756,22 @@ fn show_queue(
 }
 
 #[gpui::test]
+fn a_launch_cancellation_cannot_close_a_tab_that_has_since_opened(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-cancel", cx);
+    manager.update(cx, |manager, cx| {
+        set_presence(id("main"), Presence::Waiting(Waits::ToOpen(None)), cx);
+        show(manager, "main", cx);
+    });
+    cx.run_until_parked();
+    assert!(!shows("Stop", cx) && !shows("Close tab", cx) && !shows("Show tab", cx));
+    press("Cancel launch", cx);
+    cx.update(|_, cx| set_presence(id("main"), online("main", "battleon", "Enter", None), cx));
+    manager.update(cx, |manager, cx| manager.confirm(cx));
+    assert!(notice(&manager, cx).is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn the_last_job_keeps_its_queue_controls(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_page("account-last-job", cx);
     let show_last = |paused: bool, cx: &mut VisualTestContext| {

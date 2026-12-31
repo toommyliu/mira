@@ -873,26 +873,58 @@ impl Manager {
                 ],
             ),
             Ask::Close {
-                targets, running, ..
-            } => (
-                match targets.as_slice() {
-                    [one] => format!("Close {}?", redacted::account(&one.account, cx)),
-                    many => format!("Close {} tabs?", many.len()),
-                },
-                games_close(targets.len(), *running).into(),
-                vec![
-                    cancel(),
-                    confirmed(
-                        "confirm-close",
-                        if targets.len() == 1 {
-                            "Close tab"
-                        } else {
-                            "Close tabs"
-                        },
-                        Variant::Danger,
-                    ),
-                ],
-            ),
+                targets,
+                running,
+                launches,
+                ..
+            } => {
+                let one = targets.len() == 1;
+                let (title, description, button) = if *launches == targets.len() {
+                    if one {
+                        let name = redacted::account(&targets[0].account, cx);
+                        (
+                            format!("Cancel launch for {name}?"),
+                            format!("{name} won't open."),
+                            "Cancel launch",
+                        )
+                    } else {
+                        (
+                            format!("Cancel {launches} launches?"),
+                            format!("{launches} accounts won't open."),
+                            "Cancel launches",
+                        )
+                    }
+                } else if *launches > 0 {
+                    let stops = match *running {
+                        0 => String::new(),
+                        1 => "1 script stops. ".to_owned(),
+                        count => format!("{count} scripts stop. "),
+                    };
+                    (
+                        format!("Close {} accounts?", targets.len()),
+                        format!("{stops}{} won't open.", plural(*launches, "account")),
+                        "Close accounts",
+                    )
+                } else {
+                    let title = match targets.as_slice() {
+                        [one] => format!("Close {}?", redacted::account(&one.account, cx)),
+                        many => format!("Close {} tabs?", many.len()),
+                    };
+                    (
+                        title,
+                        games_close(targets.len(), *running).into(),
+                        if one { "Close tab" } else { "Close tabs" },
+                    )
+                };
+                (
+                    title,
+                    description,
+                    vec![
+                        cancel(),
+                        confirmed("confirm-close", button, Variant::Danger),
+                    ],
+                )
+            }
             Ask::Remove { account } => {
                 let id = account.id();
                 let name = shown(&id, account.display_name());

@@ -298,6 +298,10 @@ impl Presence {
         })
     }
 
+    pub(crate) fn waiting_to_open(&self) -> bool {
+        matches!(self, Self::Waiting(Waits::ToOpen(_)))
+    }
+
     pub(crate) fn opened(&self) -> bool {
         matches!(self, Presence::Open(_) | Presence::Waiting(_))
     }

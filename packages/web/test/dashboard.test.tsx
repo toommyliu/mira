@@ -780,6 +780,31 @@ test("a queued script's button is named after the script, and its tooltip after 
   await vi.waitFor(() => expect(find('[role="tooltip"][data-open]').textContent).toBe("Remove"));
 });
 
+test("a launch without a script can be canceled without offering Stop", async () => {
+  const current = fleet({
+    accounts: [
+      account("ruby", {
+        presence: "waitingToOpen",
+        tabId: null,
+        revision: null,
+        login: "offline",
+        script: null,
+        actions: ["close", "enqueue", "replace"],
+      }),
+    ],
+  });
+  const { orders } = show(current, page);
+  await settle();
+  expect(find(".account-actions").textContent).not.toMatch(/Stop|Close/);
+  await act(["Cancel launch", "press"]);
+  expect(find('[role="alertdialog"]').textContent).toContain("ruby won't open.");
+  expect(orders).toEqual([]);
+  await pressIn('[role="alertdialog"]', "Cancel launch");
+  expect(orders).toEqual([
+    { type: "close", target: { accountId: "ruby", accountsRevision: current.accountsRevision } },
+  ]);
+});
+
 test("the last listed script can pause, resume and skip without a successor", async () => {
   const last = (paused: boolean) =>
     fleet({

@@ -44,7 +44,7 @@ use crate::{
         queue::QueuedJobId,
         registry::TabRegistry,
         script::QueuedJobSummary,
-        setup::stoppable,
+        setup::can_stop,
     },
     windows::{
         capitalized,
@@ -138,10 +138,11 @@ pub(super) enum Action {
     Restart,
     Server,
     Close,
+    CancelLaunch,
 }
 
 impl Action {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Launch,
         Self::Show,
         Self::LogIn,
@@ -150,6 +151,7 @@ impl Action {
         Self::Restart,
         Self::Server,
         Self::Close,
+        Self::CancelLaunch,
     ];
 
     pub(super) fn in_menu(id: &AccountId, fleet: &FleetSnapshot, cx: &App) -> Vec<Self> {
@@ -171,6 +173,7 @@ impl Action {
             Self::Restart => "Restart",
             Self::Server => "Server…",
             Self::Close => "Close tab",
+            Self::CancelLaunch => "Cancel launch",
         }
     }
 
@@ -182,7 +185,7 @@ impl Action {
             Self::Stop => Icon::Square,
             Self::Restart => Icon::RotateCcw,
             Self::Server => Icon::Server,
-            Self::Close => Icon::X,
+            Self::Close | Self::CancelLaunch => Icon::X,
         }
     }
 
@@ -195,10 +198,11 @@ impl Action {
     ) -> bool {
         match self {
             Self::Launch => can_launch(Some(presence)),
-            Self::Show | Self::Close => presence.opened(),
+            Self::Show | Self::Close => presence.live().is_some(),
+            Self::CancelLaunch => presence.waiting_to_open(),
             Self::LogIn => tab.is_some_and(|tab| tab.controls.login),
             Self::Run => !presence.broken(),
-            Self::Stop => !stoppable([(id.clone(), presence)], cx).is_empty(),
+            Self::Stop => !presence.waiting_to_open() && can_stop(id, presence, cx),
             Self::Restart => tab.is_some_and(|tab| tab.status.script.can_retry),
             Self::Server => tab.is_some_and(can_switch),
         }
@@ -229,6 +233,15 @@ impl Action {
             Self::Restart => manager.restart(vec![account], HashSet::new(), cx),
             Self::Server => manager.move_servers(vec![account.id()], HashSet::new(), cx),
             Self::Close => manager.close(vec![account], HashSet::new(), cx),
+            Self::CancelLaunch => {
+                if manager
+                    .presences(cx)
+                    .get(&account.id())
+                    .is_some_and(Presence::waiting_to_open)
+                {
+                    manager.close(vec![account], HashSet::new(), cx);
+                }
+            }
         }
     }
 }

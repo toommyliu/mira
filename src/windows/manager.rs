@@ -65,7 +65,7 @@ use crate::{
         inspector::{self, InputError},
         jobs::ResolvedStep,
         launches::Attention,
-        presence::{Presence, Standing},
+        presence::{Login, Presence, Standing, Waits},
         registry::{TabRegistry, TabWindow},
         script_catalog::{self, ScriptCatalog},
         setup::{
@@ -91,7 +91,8 @@ const INPUTS_UNREADABLE: &str =
 const NO_SCRIPT: &str = "Add a script to this setup first.";
 const NO_MEMBERS: &str = "Add at least one account to this setup first.";
 const SETUP_GONE: &str = "This setup was deleted.";
-const STOPS_SETUP: &str = "This stops running and queued scripts on this setup's accounts.";
+const STOPS_SETUP: &str =
+    "Running scripts stop and queues pause. Pending logins for those scripts are canceled.";
 
 pub(crate) fn bind_keys(cx: &mut App) {
     blocker::bind_keys(cx);
@@ -346,6 +347,7 @@ enum Ask {
         targets: Vec<Seen>,
         picks: HashSet<AccountId>,
         running: usize,
+        launches: usize,
     },
     Remove {
         account: Account,
@@ -377,7 +379,9 @@ struct StopPrompt {
     script: Option<SharedString>,
     count: usize,
     stays: Vec<Account>,
-    queue_pauses: bool,
+    queues: usize,
+    online: bool,
+    cancels_login: bool,
 }
 
 impl StopPrompt {
@@ -394,30 +398,43 @@ impl StopPrompt {
     }
 
     fn description(&self, cx: &App) -> String {
-        let setup = self.setup.is_some();
-        let stops = setup.then(|| STOPS_SETUP.to_owned());
+        if self.setup.is_some() {
+            return STOPS_SETUP.to_owned();
+        }
         let names: Vec<String> = self
             .stays
             .iter()
             .map(|account| redacted::account(account, cx).to_string())
             .collect();
-        let named = names.len() <= NAMED && (!setup || self.one.is_some());
+        let named = names.len() <= NAMED;
         let who = if named {
             join_names(&names)
         } else {
             "The accounts".to_owned()
         };
-        let stays =
-            (!names.is_empty()).then(|| match (named && names.len() == 1, self.queue_pauses) {
-                (true, true) => format!("{who} stays logged in and its queue pauses."),
-                (true, false) => format!("{who} stays logged in."),
-                (false, true) => format!("{who} stay logged in and their queues pause."),
-                (false, false) => format!("{who} stay logged in."),
-            });
+        let stays = (!names.is_empty()).then(|| {
+            let state = if self.online { "logged in" } else { "open" };
+            let verb = if named && names.len() == 1 {
+                "stays"
+            } else {
+                "stay"
+            };
+            match self.queues {
+                0 => format!("{who} {verb} {state}."),
+                1 if named && names.len() == 1 => {
+                    format!("{who} stays {state} and its queue pauses.")
+                }
+                1 => format!("{who} {verb} {state}. 1 queue pauses."),
+                n => format!("{who} {verb} {state}. {n} queues pause."),
+            }
+        });
+        let login = self
+            .cancels_login
+            .then(|| "Pending logins are canceled.".to_owned());
         let unopened = self.count - self.stays.len();
-        let cancels = (!setup && unopened > 0)
-            .then(|| format!("{} won't open.", plural(unopened, "account")));
-        let sentences: Vec<String> = stops.into_iter().chain(stays).chain(cancels).collect();
+        let cancels =
+            (unopened > 0).then(|| format!("{} won't open.", plural(unopened, "account")));
+        let sentences: Vec<String> = [stays, login, cancels].into_iter().flatten().collect();
         sentences.join(" ")
     }
 
@@ -1135,10 +1152,21 @@ impl Manager {
                 .filter(|account| live(account).is_some())
                 .cloned()
                 .collect(),
-            queue_pauses: named
+            queues: named
                 .iter()
                 .filter_map(live)
-                .any(|summary| summary.script.waiting > 0 && summary.script.playing),
+                .filter(|summary| summary.script.waiting > 0 && summary.script.playing)
+                .count(),
+            online: named
+                .iter()
+                .filter_map(live)
+                .all(|summary| summary.login == Login::Online),
+            cancels_login: targets.iter().any(|id| {
+                matches!(
+                    presences.get(id),
+                    Some(Presence::Waiting(Waits::ToLogIn(_)))
+                )
+            }),
         };
         let targets = named
             .into_iter()
@@ -1161,13 +1189,22 @@ impl Manager {
         whole_setup: bool,
         cx: &mut Context<Self>,
     ) {
+        let current = self.presences(cx);
         let (targets, refused) = if whole_setup {
             let everyone = targets.into_iter().map(|seen| seen.account);
             (everyone.collect(), Vec::new())
         } else {
-            Seen::split_changed(targets, &self.presences(cx))
+            Seen::split_changed(targets, &current)
         };
-        let ids: Vec<AccountId> = targets.iter().map(Account::id).collect();
+        let ids: Vec<_> = targets
+            .iter()
+            .map(Account::id)
+            .filter(|id| {
+                current
+                    .get(id)
+                    .is_some_and(|presence| crate::tabs::setup::can_stop(id, presence, cx))
+            })
+            .collect();
         commands::stop_accounts(&ids, cx);
         self.answered("stop the script on", picks, refused, cx);
     }
@@ -1178,11 +1215,18 @@ impl Manager {
             .iter()
             .filter(|account| presences.get(&account.id()).is_some_and(Presence::mid_run))
             .count();
-        let targets = targets
+        let targets: Vec<_> = targets
             .into_iter()
-            .map(|account| Seen::now(account, &presences, cx))
+            .map(|account| {
+                let mut seen = Seen::now(account, &presences, cx);
+                seen.cancel_launch = presences
+                    .get(&seen.account.id())
+                    .is_some_and(Presence::waiting_to_open);
+                seen
+            })
             .collect();
-        if running == 0 || !crate::settings::confirm_close(cx) {
+        let launches = targets.iter().filter(|seen| seen.cancel_launch).count();
+        if launches == 0 && (running == 0 || !crate::settings::confirm_close(cx)) {
             self.close_seen(targets, picks, cx);
         } else {
             self.ask(
@@ -1190,6 +1234,7 @@ impl Manager {
                     targets,
                     picks,
                     running,
+                    launches,
                 },
                 cx,
             );

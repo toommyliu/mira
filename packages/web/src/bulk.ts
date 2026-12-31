@@ -54,19 +54,37 @@ export function bulkQuestion(
   action: "stop" | "close",
   list: readonly Member[],
 ): { title: string; body: string | null; confirm: string } {
-  const one = list.length === 1;
+  const one = list.length === 1 ? list[0] : undefined;
   const open = list.filter(({ row }) => row.tabId !== null);
   const unopened = list.length - open.length;
   const waiting = unopened === 0 ? null : `${count(unopened, "account", "accounts")} won't open.`;
   if (action === "stop") {
+    const pauses = open.filter(
+      ({ row }) => !row.queue.paused && row.queue.waiting.length > 0,
+    ).length;
     const verb = open.length === 1 ? "stays" : "stay";
+    const state = open.every(({ row }) => row.login === "online") ? "logged in" : "open";
+    const pause = pauses === 1 && open.length === 1 ? " and its queue pauses" : "";
     return {
-      title: `Stop ${count(list.length, "script", "scripts")}?`,
+      title: one?.row.script?.name
+        ? `Stop ${one.row.script.name} on ${one.name}?`
+        : `Stop ${count(list.length, "script", "scripts")}?`,
       body: sentences(
-        open.length === 0 ? null : `${who(open, "The accounts")} ${verb} logged in.`,
+        open.length === 0 ? null : `${who(open, "The accounts")} ${verb} ${state}${pause}.`,
+        pauses > 0 && open.length > 1 ? `${count(pauses, "queue pauses", "queues pause")}.` : null,
+        open.some(({ row }) => row.presence === "waitingToLogIn")
+          ? "Pending logins are canceled."
+          : null,
         waiting,
       ),
       confirm: one ? "Stop script" : "Stop scripts",
+    };
+  }
+  if (open.length === 0) {
+    return {
+      title: one ? `Cancel launch for ${one.name}?` : `Cancel ${unopened} launches?`,
+      body: one ? `${one.name} won't open.` : waiting,
+      confirm: one ? "Cancel launch" : "Cancel launches",
     };
   }
   const running = open.filter(({ row }) => can(row, "stop")).length;
