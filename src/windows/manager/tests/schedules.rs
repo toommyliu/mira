@@ -785,16 +785,15 @@ fn editing_a_schedule_shows_the_saved_settings_and_daily_refresh_time(
             Hours::of_this_mac().time(saturday.at)
         );
     });
-    assert!(accessibility_tree(cx).to_string().contains(&format!(
+    let refresh = format!(
         "Dailies refresh at {}",
         Hours::of_this_mac().time(cx.read(crate::schedules::refresh_time))
-    )));
-    press("Daily refresh time", cx);
-    assert!(
-        accessibility_tree(cx)
-            .to_string()
-            .contains("Dailies refresh at")
     );
+    assert!(accessibility_tree(cx).to_string().contains(&refresh));
+    press("Daily refresh time", cx);
+    let tree = accessibility_tree(cx);
+    let mut nodes = tree["nodes"].as_object().unwrap().values();
+    assert!(nodes.any(|node| node["aria"]["label"] == refresh));
     keystroke("escape", cx);
     assert_eq!(focused(cx), "Daily refresh time");
     let (when, next) = cx.read(|cx| {

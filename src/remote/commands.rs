@@ -1045,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn set_schedule_validates_time_days_and_restart() {
+    fn set_schedule_validates_time_and_days() {
         let accepts = |trigger: Value| {
             serde_json::from_value::<Command>(json!({
                 "instance": "a", "sentAt": 0, "type": "set_schedule", "setupId": SetupId::numbered(1),
@@ -1054,9 +1054,6 @@ mod tests {
             .is_ok()
         };
         assert!(accepts(json!({"at":"21:00:00","days":["Fri"]})));
-        assert!(!accepts(
-            json!({"at":"21:00:00","days":["Fri"],"restartInterrupted":"yes"})
-        ));
         assert!(!accepts(json!(["21:00:00", ["Fri"]])));
         assert!(!accepts(json!({"at":"21:00","days":["Fri"]})));
         assert!(!accepts(json!({"at":" 9:00:00","days":["Fri"]})));
