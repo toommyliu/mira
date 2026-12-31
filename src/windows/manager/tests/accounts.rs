@@ -625,3 +625,33 @@ fn the_account_form_saves_its_mode_with_a_new_username(cx: &mut gpui::TestAppCon
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn opening_an_account_from_the_menu_preserves_the_selection(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("selection-account", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let picked = ["main", "alt2"].map(id);
+    manager.update(cx, |manager, cx| {
+        manager.set_filter(Some(Standing::Running), cx);
+        manager.pick(id("main"), false, cx);
+        manager.pick(id("alt2"), false, cx);
+    });
+    cx.run_until_parked();
+    let at = cx.debug_bounds("account-alt2").unwrap().center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(crate::test_support::screen(cx).contains("View account"));
+    cx.simulate_keystrokes("v i e w enter");
+    cx.run_until_parked();
+    manager.read_with(cx, |m, _| assert_eq!(m.page.account(), Some(&id("alt2"))));
+    keystroke("escape", cx);
+    manager.read_with(cx, |m, _| {
+        assert!(m.page.account().is_none());
+        assert_eq!(m.checked, HashSet::from(picked));
+        assert_eq!(m.filter, Some(Standing::Running));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

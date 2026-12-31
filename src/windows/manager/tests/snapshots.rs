@@ -45,19 +45,27 @@ pub(super) fn click_at(
     x: f32,
     y: f32,
 ) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
+    click_button_at(x, y, gpui::MouseButton::Left)
+}
+
+fn click_button_at(
+    x: f32,
+    y: f32,
+    button: gpui::MouseButton,
+) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
     move |cx, owner| {
         let position = gpui::point(px(x), px(y));
         cx.update_window(owner, |_, window, cx| {
             for event in [
                 gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
                     position,
-                    button: gpui::MouseButton::Left,
+                    button,
                     click_count: 1,
                     ..Default::default()
                 }),
                 gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
                     position,
-                    button: gpui::MouseButton::Left,
+                    button,
                     click_count: 1,
                     ..Default::default()
                 }),
@@ -332,6 +340,34 @@ fn snapshot_manager_display_name() {
             manager.rename_account(window, cx);
         },
     );
+    for (name, scene, y, picking) in [
+        (
+            "manager-account-menu-offline",
+            Scene::NotStarted,
+            73.0,
+            false,
+        ),
+        ("manager-account-menu", Scene::MidRun, 166.0, false),
+        (
+            "manager-account-menu-selection",
+            Scene::NotStarted,
+            73.0,
+            true,
+        ),
+    ] {
+        shoot_with(
+            name,
+            opening(),
+            scene,
+            None,
+            click_button_at(300.0, y, gpui::MouseButton::Right),
+            move |manager, _, _| {
+                if picking {
+                    manager.checked.extend(["main", "alt2"].map(id));
+                }
+            },
+        );
+    }
     for (name, window, custom_name, rename) in [
         ("manager-account-rename", opening(), None, true),
         (
