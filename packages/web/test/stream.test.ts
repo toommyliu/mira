@@ -381,6 +381,33 @@ test("an update replaces the rows it names and keeps every other row as it was",
   stream.close();
 });
 
+test("a resize can append, shift and trim rows without replacing the rest of the fleet", async () => {
+  const { stream, fleets } = open(fakePage().page);
+  const start = fleet({
+    accounts: [account("main"), account("alt"), account("third")],
+    tabs: [row({ tabId: 9 })],
+    setups: [setup()],
+  });
+  const next = fleet({
+    revision: 2,
+    accounts: [account("main"), account("third")],
+    setups: [setup(), setup({ id: FARM })],
+  });
+  await server.connections[0]?.send("hello", hello("first"));
+  await server.connections[0]?.send("fleet", start);
+  await server.connections[0]?.send("changes", {
+    ...next,
+    accounts: { from: 1, to: 2, rows: [] },
+    tabs: { from: 0, to: 1, rows: [] },
+    setups: { from: 1, to: 1, rows: [next.setups[1]] },
+  });
+  await settle();
+  assert.deepEqual(fleets[1], next);
+  assert.equal(fleets[1]?.accounts[1], fleets[0]?.accounts[2]);
+  assert.equal(fleets[1]?.setups[0], fleets[0]?.setups[0]);
+  stream.close();
+});
+
 test("asks for a reload when Mira names changed rows before sending any", async () => {
   const { stream, links } = open(fakePage().page);
   const { accounts: _, ...head } = fleet({});

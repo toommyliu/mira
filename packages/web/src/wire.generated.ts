@@ -1,4 +1,4 @@
-export type API = 12;
+export type API = 13;
 export type Values = Readonly<Record<string, unknown>>;
 export type AccountId = string;
 export type SetupId = string;

@@ -575,7 +575,7 @@ fn an_event_stream_sends_only_changed_rows_and_ends_when_its_device_is_revoked()
     );
     sends(
         snapshot(2, &[json!("Artix"), json!("Cysero")]),
-        "event: fleet\ndata: {\"api\":8,\"revision\":2,\"tabs\":[\"Artix\",\"Cysero\"]}\n\n",
+        "event: changes\ndata: {\"api\":8,\"revision\":2,\"tabs\":{\"from\":0,\"to\":0,\"rows\":[\"Artix\",\"Cysero\"]}}\n\n",
     );
     sends(
         snapshot(3, &[json!("Artix"), json!("Twilly")]),
@@ -587,7 +587,7 @@ fn an_event_stream_sends_only_changed_rows_and_ends_when_its_device_is_revoked()
     );
     sends(
         snapshot(5, &[json!("Artix")]),
-        "event: fleet\ndata: {\"api\":8,\"revision\":5,\"tabs\":[\"Artix\"]}\n\n",
+        "event: changes\ndata: {\"api\":8,\"revision\":5,\"tabs\":{\"from\":1,\"to\":2,\"rows\":[]}}\n\n",
     );
 
     let device = harness.devices.list(now()).remove(0).id;
