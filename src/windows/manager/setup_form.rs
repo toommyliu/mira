@@ -616,6 +616,7 @@ impl Manager {
                 .aria_label("Scripts")
                 .flex_initial()
                 .min_h_0()
+                .gap(theme.space(1.0))
                 .pt(theme.space(1.0))
                 .px(theme.space(2.0))
                 .pb(theme.space(3.0)),
@@ -633,7 +634,7 @@ impl Manager {
         )
         .scrolls(&form.scroll)
         .pin_first(usize::from(form.steps.len() == 1))
-        .after(add);
+        .after(add.debug_selector(|| ADD.into()));
         let unread = ScriptCatalog::latest(cx).is_none();
         v_flex()
             .flex_1()
