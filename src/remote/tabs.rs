@@ -27,7 +27,7 @@ use crate::{
     tabs::{
         access::TabSummary,
         jobs::{ScriptPhase, ScriptTime},
-        presence::{Character, Login, Place, Presence, Standing, Waits, labels},
+        presence::{Character, Login, Place, Presence, Problem, Standing, Waits},
         queue::QueuedJobId,
         registry::TabRegistry,
         script_catalog::{self, LibrarySnapshot, ScriptCatalog},
@@ -880,44 +880,19 @@ fn blocker<'a>(presence: &Presence, tab: Option<&'a TabSummary>) -> Option<Block
             request: &dialog.request,
         });
     }
-    Some(match presence {
-        Presence::Unopened(_) => Blocker::OpenFailed {
-            label: labels::OPEN_FAILED,
+    let problem = presence.problem()?;
+    let label = problem.label();
+    Some(match problem {
+        Problem::OpenFailed(_) => Blocker::OpenFailed { label },
+        Problem::ChooseServer => Blocker::ChooseServer { label },
+        Problem::LoginFailed(_) => Blocker::LoginFailed { label },
+        Problem::Disconnected(_) | Problem::LoggedOut => Blocker::Disconnected { label },
+        Problem::GameFailed(_) => Blocker::GameFailed { label },
+        Problem::MissingInput => Blocker::MissingInput {
+            label,
+            job_id: tab.and_then(|tab| tab.input_job),
         },
-        Presence::Open(summary) => match summary.login {
-            Login::ChooseServer => Blocker::ChooseServer {
-                label: labels::CHOOSE_SERVER,
-            },
-            Login::Failed(_) => Blocker::LoginFailed {
-                label: labels::LOGIN_FAILED,
-            },
-            Login::Disconnected(_) => Blocker::Disconnected {
-                label: labels::DISCONNECTED,
-            },
-            Login::LoggedOut if summary.asking() => Blocker::Disconnected {
-                label: labels::LOGGED_OUT,
-            },
-            Login::Broken(_) => Blocker::GameFailed {
-                label: labels::GAME_FAILED,
-            },
-            Login::Switching
-            | Login::Loading(_)
-            | Login::LoggingIn { .. }
-            | Login::Joining
-            | Login::Online
-            | Login::Reconnecting
-            | Login::LoggedOut => match summary.leading_script().map(|script| &script.phase) {
-                Some(ScriptPhase::NeedsInput) => Blocker::MissingInput {
-                    label: labels::MISSING_INPUT,
-                    job_id: tab.and_then(|tab| tab.input_job),
-                },
-                Some(ScriptPhase::Failed(_)) => Blocker::ScriptError {
-                    label: labels::SCRIPT_FAILED,
-                },
-                _ => return None,
-            },
-        },
-        Presence::Waiting(_) | Presence::Closed(_) => return None,
+        Problem::ScriptError { .. } => Blocker::ScriptError { label },
     })
 }
 
@@ -1534,6 +1509,19 @@ mod tests {
             serde_json::from_str(include_str!("../../packages/web/test/fixtures/row.json"))
                 .unwrap();
         assert_eq!(json!(projection.row(&presence, None)), row);
+    }
+
+    #[test]
+    fn a_login_failure_takes_priority_over_missing_inputs_and_keeps_the_error_local() {
+        let script = ScriptState::test("/s/daily.ts", ScriptPhase::NeedsInput, None);
+        let login = Login::Failed("private account details".into());
+        let presence = Presence::Open(Summary::test(login, Some(script)));
+        let row = json!(Projection { library: None }.row(&presence, None));
+        assert_eq!(
+            row["blocker"],
+            json!({"kind":"loginFailed","label":"Login failed"})
+        );
+        assert!(!row.to_string().contains("private account details"));
     }
 
     fn timed_script(phase: ScriptPhase, instant: Instant, ms: u64) -> ScriptState {

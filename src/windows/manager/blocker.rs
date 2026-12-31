@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::PathBuf, rc::Rc, sync::Arc};
+use std::{collections::HashSet, path::PathBuf, rc::Rc};
 
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable as _,
@@ -40,8 +40,7 @@ use crate::{
     tabs::{
         access::TabSummary,
         dialogs::{ActiveDialog, DialogReply},
-        jobs::ScriptPhase,
-        presence::{Login, Presence, labels},
+        presence::{Presence, Problem},
         queue::QueuedJobId,
     },
     windows::{
@@ -51,26 +50,9 @@ use crate::{
     },
 };
 
-#[derive(Clone, PartialEq)]
-pub(super) enum Blocker {
-    Dialog {
-        tab: u64,
-        dialog: Arc<ActiveDialog>,
-    },
-    MissingInput,
-    ChooseServer {
-        tab: u64,
-    },
-    LoginFailed(SharedString),
-    Disconnected(Relogin),
-    LoggedOut,
-    GameFailed(SharedString),
-    OpenFailed(SharedString),
-    ScriptError {
-        error: SharedString,
-        script: PathBuf,
-        restarts: bool,
-    },
+pub(super) enum Blocker<'a> {
+    Dialog { tab: u64, dialog: &'a ActiveDialog },
+    Account(Problem<'a>),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -119,43 +101,22 @@ pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("enter", NoAction, Some(&input))]);
 }
 
-impl Blocker {
-    pub(super) fn of(presence: &Presence, tab: Option<&TabSummary>) -> Option<Self> {
-        let summary = match presence {
-            Presence::Unopened(error) => return Some(Self::OpenFailed(error.clone())),
-            Presence::Open(summary) if summary.standing().needs_you() => summary,
-            _ => return None,
-        };
-        if let Some(tab) = tab
+impl<'a> Blocker<'a> {
+    pub(super) fn of(presence: &'a Presence, tab: Option<&'a TabSummary>) -> Option<Self> {
+        let problem = presence.problem()?;
+        if matches!(presence, Presence::Open(_))
+            && let Some(tab) = tab
             && let Some(dialog) = &tab.active_dialog
         {
             return Some(Self::Dialog {
                 tab: tab.id.number(),
-                dialog: dialog.clone(),
+                dialog,
             });
         }
-        match &summary.login {
-            Login::ChooseServer => {
-                return Some(Self::ChooseServer {
-                    tab: tab?.id.number(),
-                });
-            }
-            Login::Disconnected(relogin) => return Some(Self::Disconnected(relogin.clone())),
-            Login::Failed(error) => return Some(Self::LoginFailed(error.clone())),
-            Login::Broken(error) => return Some(Self::GameFailed(error.clone())),
-            Login::LoggedOut if summary.asking() => return Some(Self::LoggedOut),
-            _ => {}
+        if tab.is_none() && matches!(problem, Problem::ChooseServer | Problem::MissingInput) {
+            return None;
         }
-        let script = summary.leading_script()?;
-        match &script.phase {
-            ScriptPhase::NeedsInput => tab.map(|_| Self::MissingInput),
-            ScriptPhase::Failed(error) => Some(Self::ScriptError {
-                error: error.clone().into(),
-                script: script.entry.clone(),
-                restarts: summary.script.can_retry,
-            }),
-            _ => None,
-        }
+        Some(Self::Account(problem))
     }
 
     pub(super) fn heading(&self, script: Option<&SharedString>) -> SharedString {
@@ -164,30 +125,25 @@ impl Blocker {
                 Some(script) => format!("{script} is waiting for you").into(),
                 None => "The script is waiting for you".into(),
             },
-            Self::MissingInput => labels::MISSING_INPUT.into(),
-            Self::ChooseServer { .. } => labels::CHOOSE_SERVER.into(),
-            Self::LoginFailed(_) => labels::LOGIN_FAILED.into(),
-            Self::Disconnected(_) => labels::DISCONNECTED.into(),
-            Self::LoggedOut => labels::LOGGED_OUT.into(),
-            Self::GameFailed(_) => labels::GAME_FAILED.into(),
-            Self::OpenFailed(_) => labels::OPEN_FAILED.into(),
-            Self::ScriptError { .. } => labels::SCRIPT_FAILED.into(),
+            Self::Account(problem) => problem.label().into(),
         }
     }
 
     pub(super) fn message(&self) -> Option<SharedString> {
-        match self {
-            Self::LoginFailed(error)
-            | Self::GameFailed(error)
-            | Self::OpenFailed(error)
-            | Self::ScriptError { error, .. } => Some(capitalized(error).into()),
-            Self::Disconnected(Relogin::GaveUp(_)) => Some("Auto relogin gave up".into()),
-            Self::Disconnected(Relogin::Off) => Some("Auto relogin is off".into()),
-            Self::Dialog { .. }
-            | Self::MissingInput
-            | Self::ChooseServer { .. }
-            | Self::Disconnected(Relogin::On)
-            | Self::LoggedOut => None,
+        let Self::Account(problem) = self else {
+            return None;
+        };
+        match problem {
+            Problem::LoginFailed(error)
+            | Problem::GameFailed(error)
+            | Problem::OpenFailed(error)
+            | Problem::ScriptError { error, .. } => Some(capitalized(error).into()),
+            Problem::Disconnected(Relogin::GaveUp(_)) => Some("Auto relogin gave up".into()),
+            Problem::Disconnected(Relogin::Off) => Some("Auto relogin is off".into()),
+            Problem::MissingInput
+            | Problem::ChooseServer
+            | Problem::Disconnected(Relogin::On)
+            | Problem::LoggedOut => None,
         }
     }
 
@@ -215,14 +171,16 @@ impl Blocker {
                     Quick::Open("Answer…")
                 }
             },
-            Self::MissingInput => Quick::Open("Set inputs…"),
-            Self::ChooseServer { .. } => Quick::Open("Choose…"),
-            Self::LoginFailed(_) => Quick::LogIn { edit: true },
-            Self::Disconnected(_) | Self::LoggedOut => Quick::LogIn { edit: false },
-            Self::GameFailed(_) => Quick::Close,
-            Self::OpenFailed(_) => Quick::Launch,
-            Self::ScriptError { restarts: true, .. } => Quick::Restart,
-            Self::ScriptError { script, .. } => Quick::RunAgain(script.clone()),
+            Self::Account(problem) => match problem {
+                Problem::MissingInput => Quick::Open("Set inputs…"),
+                Problem::ChooseServer => Quick::Open("Choose…"),
+                Problem::LoginFailed(_) => Quick::LogIn { edit: true },
+                Problem::Disconnected(_) | Problem::LoggedOut => Quick::LogIn { edit: false },
+                Problem::GameFailed(_) => Quick::Close,
+                Problem::OpenFailed(_) => Quick::Launch,
+                Problem::ScriptError { restarts: true, .. } => Quick::Restart,
+                Problem::ScriptError { script, .. } => Quick::RunAgain(script.to_path_buf()),
+            },
         }
     }
 }
@@ -305,7 +263,7 @@ impl MissingInputs {
         if let Some(shown) = shown.filter(|shown| shown.asking == asking) {
             return Some(shown);
         }
-        if !matches!(blocker, Some(Blocker::MissingInput)) {
+        if !matches!(blocker, Some(Blocker::Account(Problem::MissingInput))) {
             return None;
         }
         Some(Self {
@@ -619,12 +577,15 @@ impl Manager {
         };
         let body = match blocker {
             Blocker::Dialog { tab, dialog } => self.dialog_reply(theme, *tab, dialog, cx),
-            Blocker::MissingInput => self.missing_inputs(theme, cx),
-            Blocker::ChooseServer { .. } => div().mt(theme.space(1.5)).children(tab.map(|tab| {
-                let number = tab.id.number();
-                let connect = with(cx, move |this, server, cx| this.connect(number, server, cx));
-                ServerList::new("server", vec![server_of(tab)], connect)
-            })),
+            Blocker::Account(Problem::MissingInput) => self.missing_inputs(theme, cx),
+            Blocker::Account(Problem::ChooseServer) => {
+                div().mt(theme.space(1.5)).children(tab.map(|tab| {
+                    let number = tab.id.number();
+                    let connect =
+                        with(cx, move |this, server, cx| this.connect(number, server, cx));
+                    ServerList::new("server", vec![server_of(tab)], connect)
+                }))
+            }
             _ => {
                 let mut fixes = self.quick_fix(account, blocker, cx).into_iter();
                 actions()
@@ -973,8 +934,9 @@ mod tests {
 
     use super::*;
     use crate::{
+        tabs::jobs::ScriptPhase,
         tabs::presence::{
-            ScriptState, Summary, Waits,
+            Login, ScriptState, Summary, Waits,
             fixtures::{online, signing_in},
         },
         windows::glance::Glance,
