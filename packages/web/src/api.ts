@@ -402,6 +402,7 @@ export type Servers = typeof Servers.Type;
 export type Server = Servers["servers"][number];
 
 export const Problem = Schema.Struct({
+  overlap: Schema.optionalKey(Schema.Boolean),
   error: Schema.String,
   names: Schema.optionalKey(Schema.Array(Schema.String)),
   confirm: Schema.optionalKey(Schema.String),
@@ -479,7 +480,12 @@ export const UNREACHABLE = "Couldn't reach Mira. Check that it's open on your Ma
 const UNREADABLE = "Mira sent something this page can't read. Reload the page.";
 const REFUSED = "Mira refused the request. Reload the page and try again.";
 
-type Refusal = { error: string; names: readonly string[]; confirm: string | null };
+type Refusal = {
+  error: string;
+  overlap?: boolean;
+  names: readonly string[];
+  confirm: string | null;
+};
 
 async function bodyOf(response: Response): Promise<{ body: unknown } | null> {
   try {
@@ -492,8 +498,7 @@ async function bodyOf(response: Response): Promise<{ body: unknown } | null> {
 function refusal(body: unknown): Refusal {
   const decoded = decodeProblem(body);
   if (decoded._tag === "Failure") return { error: REFUSED, names: [], confirm: null };
-  const { error, names = [], confirm = null } = decoded.value;
-  return { error, names, confirm };
+  return { names: [], confirm: null, ...decoded.value };
 }
 
 type Decode<T> = (input: unknown) => { _tag: "Success"; value: T } | { _tag: "Failure" };

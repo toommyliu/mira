@@ -13,6 +13,21 @@ use serde_json::{Value, json};
 
 use super::*;
 
+#[test]
+fn only_overlapping_schedules_need_names_redacted() {
+    use crate::schedules::ScheduleError;
+
+    for (reason, overlap) in [
+        (ScheduleError::Overlap("Main is also in Farm.".into()), true),
+        (ScheduleError::Unsupported, false),
+    ] {
+        let message = reason.to_string();
+        let (status, body) = describe(Some(Err(reason.into())));
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body, json!({ "error": message, "overlap": overlap }));
+    }
+}
+
 fn snapshot(revision: u64, tabs: &[Value]) -> Arc<Snapshot> {
     Arc::new(Snapshot::of(&json!({"api": 8, "revision": revision})).list("tabs", tabs))
 }

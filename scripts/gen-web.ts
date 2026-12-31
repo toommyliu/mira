@@ -218,7 +218,8 @@ export async function generateWeb(read = rust) {
   literals(module("scripting/runtime"), "Level", "lowercase");
   structure(server, "LineJson");
   for (const name of ["Hello", "LogEvent", "Closed"]) structure(server, name, [camel]);
-  for (const name of ["Paired", "Problem", "Conflicting", "Answered"]) structure(server, name);
+  for (const name of ["Paired", "Problem", "Conflicting", "ScheduleConflict", "Answered"])
+    structure(server, name);
   structure(commands, "Created", [camel]);
   structure(module("fleet/commands"), "PresetSummary");
   literals(catalog, "SourceType", "lowercase");

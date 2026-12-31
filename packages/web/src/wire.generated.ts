@@ -222,6 +222,7 @@ export type Conflicting = {
   readonly names: ReadonlyArray<string>;
   readonly confirm: string;
 };
+export type ScheduleConflict = { readonly error: string; readonly overlap: boolean };
 export type Answered = { readonly status: number; readonly body: unknown };
 export type Created = { readonly setupId?: SetupId };
 export type PresetSummary = { readonly id: string; readonly name: string };

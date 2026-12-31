@@ -8,7 +8,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import type { Day, Instance, Row, Setup, SetupId, Status, Trigger } from "./api.ts";
 import { QuickFix } from "./blocker.tsx";
 import { type Ask, BulkAsk, BulkBar, PickTools } from "./bulk-bar.tsx";
-import type { StartConflicts } from "./commands.ts";
+import type { Sent, StartConflicts } from "./commands.ts";
 import { createDragPick } from "./drag-pick.ts";
 import {
   DAYS,
@@ -507,11 +507,6 @@ type ScheduleTarget = {
   accountsRevision: number;
 };
 
-const STATIC_SCHEDULE_REFUSALS = new Set([
-  "Choose a script for this setup.",
-  "Add at least one account to this setup.",
-]);
-
 function Schedule(props: { setup: Setup }) {
   const remote = useRemote();
   const setupId = createMemo(() => props.setup.id);
@@ -524,14 +519,14 @@ function Schedule(props: { setup: Setup }) {
     return null;
   });
   const [form, setForm] = createSignal<Form>({ days: DAYS, at: null });
-  const [error, setError] = createSignal<{ text: string; overlap: boolean } | null>(null);
+  const [error, setError] = createSignal<Sent | null>(null);
   const shownError = () => {
     const current = error();
     if (current === null) return null;
-    if (current.overlap && remote.redacting()) {
+    if (current.kind === "refused" && current.overlap && remote.redacting()) {
       return "Another setup with one of these accounts is scheduled to start at the same time.";
     }
-    return current.text;
+    return problem(current);
   };
   const planned = () => props.setup.planned;
   const next = () => {
@@ -575,16 +570,7 @@ function Schedule(props: { setup: Setup }) {
     const { setupId, instance, accountsRevision } = opened;
     const sent = await remote.send({ ...order, setupId, accountsRevision }, instance);
     if (target() !== opened) return;
-    const text = problem(sent);
-    setError(
-      text === null
-        ? null
-        : {
-            text,
-            overlap:
-              sent.kind === "refused" && sent.status === 409 && !STATIC_SCHEDULE_REFUSALS.has(text),
-          },
-    );
+    setError(sent);
     if (sent.kind === "ok") setTarget(null);
   };
   const save = () => {
