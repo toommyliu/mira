@@ -37,6 +37,7 @@ sealed partial class Compiler(
         "Skua.Core.Models.Players", "Skua.Core.Models.Quests", "Skua.Core.Models.Servers", "Skua.Core.Models.Shops",
         "Skua.Core.Models.Skills", "Skua.Core.Models.Auras", "Skua.Core.Models.Factions", "Skua.Core.Options",
         "Skua.Core.Utils", "CommunityToolkit.Mvvm.DependencyInjection", "Newtonsoft.Json", "Newtonsoft.Json.Linq",
+        $"{Rewrite.JsonAlias} = global::Mira.Skua.Bot.Json",
     ];
 
     private static readonly CSharpParseOptions Parsing = new(LanguageVersion.Latest);

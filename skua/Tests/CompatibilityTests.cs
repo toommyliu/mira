@@ -541,9 +541,10 @@ public class CompatibilityTests(ITestOutputHelper output)
             new Thread(Run).Start();
             Action open = () => Process.Start(string.Empty);
             new Process()?.Start();
+            JsonConvert.DeserializeObject<int[]>(File.ReadAllText("levels.json"));
             """);
 
-        Assert.DoesNotContain(usage.Members.Keys, key => key.Contains("Mira.Skua.Bot.Faults") || key.Contains("ProcessLaunch"));
+        Assert.DoesNotContain(usage.Members.Keys, key => key.Contains("Mira.Skua.Bot.") || key.Contains("ProcessLaunch"));
         Assert.Contains(usage.Members.Keys, key => key.Contains("IScriptWait.ForDrop("));
     }
 
@@ -556,6 +557,19 @@ public class CompatibilityTests(ITestOutputHelper output)
         var current = Scan("""Process.Start(string.Empty); bot.Wait.ForDrop("item");""");
 
         Assert.Empty(current.Compare(baseline).Regressions);
+    }
+
+    [Fact]
+    public void Parsing_a_whole_file_keeps_its_binding_and_the_columns_around_it()
+    {
+        const string body = """
+            bot.Log(Newtonsoft.Json.JsonConvert.DeserializeObject<string>(File.ReadAllText("item.json"))); bot.Wait.ForDrop("item");
+            """;
+        var baseline = new Compatibility(null, "same inputs", 1, 1, []);
+        var current = baseline with { Usage = Inspect(body, baseline.Usage) };
+
+        Assert.Empty(current.Compare(baseline).Regressions);
+        Assert.Contains("Newtonsoft.Json.JsonConvert.DeserializeObject<string>(string)", current.Usage.Members.Keys);
     }
 
     [Fact]
@@ -589,7 +603,7 @@ public class CompatibilityTests(ITestOutputHelper output)
         Assert.Equal(2, Assert.Single(swap.Value.Bindings).Value.Count);
     }
 
-    private static ApiUsage Inspect(string body)
+    private static ApiUsage Inspect(string body, ApiUsage? original = null)
     {
         using var home = new ScriptHome();
         var usage = new ApiUsage();
@@ -605,7 +619,16 @@ public class CompatibilityTests(ITestOutputHelper output)
                 }
                 """,
         };
-        new Compiler(home.Scripts, home.Cache, snapshot, usage.Inspect).CompileOnly("Probe.cs");
+        new Compiler(home.Scripts, home.Cache, snapshot, compilation =>
+        {
+            if (original is not null)
+            {
+                var tree = compilation.SyntaxTrees.Single(t => t.FilePath == "Probe.cs");
+                var source = CSharpSyntaxTree.ParseText(snapshot[tree.FilePath], (CSharpParseOptions)tree.Options, tree.FilePath);
+                original.Inspect(compilation.ReplaceSyntaxTree(tree, source));
+            }
+            usage.Inspect(compilation);
+        }).CompileOnly("Probe.cs");
         return usage;
     }
 

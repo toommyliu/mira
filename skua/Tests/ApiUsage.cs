@@ -27,8 +27,9 @@ sealed class ApiUsage
     public SortedSet<string> Sources { get; init; } = new(StringComparer.Ordinal);
 
     private static bool IsRunnerHelper(string signature) =>
-        signature is "Mira.Skua.Bot.Faults" or "Skua.Core.Utils.ProcessLaunch"
+        signature is "Mira.Skua.Bot.Faults" or "Mira.Skua.Bot.Json" or "Skua.Core.Utils.ProcessLaunch"
         || signature.StartsWith("Mira.Skua.Bot.Faults.", StringComparison.Ordinal)
+        || signature.StartsWith("Mira.Skua.Bot.Json.", StringComparison.Ordinal)
         || signature.StartsWith("Skua.Core.Utils.ProcessLaunch.", StringComparison.Ordinal);
 
     public void Inspect(CSharpCompilation compilation)
@@ -78,7 +79,7 @@ sealed class ApiUsage
                             Record(add.TargetMethod, add.Syntax, add.Arguments);
                         break;
                     case IInvocationOperation call:
-                        Record(call.TargetMethod, node, call.Arguments);
+                        RecordInvocation(call, node, compilation);
                         break;
                     case IObjectCreationOperation { Constructor: { } constructor } creation:
                         Record(constructor, node, creation.Arguments);
@@ -99,6 +100,22 @@ sealed class ApiUsage
                 }
             }
         }
+    }
+
+    private void RecordInvocation(IInvocationOperation call, SyntaxNode node, CSharpCompilation compilation)
+    {
+        var method = call.TargetMethod;
+        if (method is { Name: "DeserializeObject", IsGenericMethod: true }
+            && method.ContainingType.ToDisplayString() == "Mira.Skua.Bot.Json")
+        {
+            // A whole-file read replaces both the JsonConvert type and its method.
+            var type = compilation.GetTypeByMetadataName("Newtonsoft.Json.JsonConvert")!;
+            Record(type, node);
+            method = type.GetMembers(method.Name).OfType<IMethodSymbol>()
+                .Single(m => m.IsGenericMethod && m.Parameters.Length == 1)
+                .Construct(method.TypeArguments, method.TypeArgumentNullableAnnotations);
+        }
+        Record(method, node, call.Arguments);
     }
 
     private static IOperation? ImplicitConstructorBody(SemanticModel model, TypeDeclarationSyntax type)

@@ -33,6 +33,88 @@ public class CompilerTests : IDisposable
         Assert.True(options["fields"]![0]!["default"]!.GetValue<bool>());
     }
 
+    [Theory]
+    [InlineData("""[{"Name":"Moon"},{"Name":"Sun"}]""", "", "Moon,Sun")]
+    [InlineData("\uFEFF[{\"Name\":\"Étoile\"}]", "", "Étoile")]
+    [InlineData("", "", "null")]
+    [InlineData("""[{"Name":"Moon"}""", "", "JsonSerializationException")]
+    [InlineData("""[{"Name":"Moon"}] extra""", "", "JsonReaderException")]
+    [InlineData(null, "", "FileNotFoundException")]
+    [InlineData("""[{"Name":"Moon","Level":3}]""",
+        "JsonConvert.DefaultSettings = () => new() { MissingMemberHandling = MissingMemberHandling.Error };", "JsonSerializationException")]
+    public void Parsing_a_whole_file_gives_scripts_the_same_result(string? json, string setup, string expected)
+    {
+        var path = Path.Combine(home.Root.FullName, "quests.json");
+        if (json is not null)
+            File.WriteAllText(path, json);
+        home.Write("Reader.cs", $$"""
+            public class Entry { public string Name { get; set; } }
+            public class Reader
+            {
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    {{setup}}
+                    bot.Log(Read(() => JsonConvert.DeserializeObject<List<Entry>?>(value: File.ReadAllText(path: @"{{path}}"))));
+                    bot.Log(Read(() => { var text = File.ReadAllText(@"{{path}}"); return JsonConvert.DeserializeObject<List<Entry>?>(text); }));
+                }
+                private static string Read(Func<List<Entry>?> load)
+                {
+                    try { return load() is { } entries ? string.Join(',', entries.Select(entry => entry.Name)) : "null"; }
+                    catch (Exception error) { return error.GetType().Name; }
+                }
+            }
+            """);
+        var game = new Offline();
+
+        Assert.Equal("completed", ScriptHome.Run(home.Start("Reader.cs"), game).Kind);
+
+        Assert.Equal([expected, expected], game.Logs.Select(log => log.Text));
+    }
+
+    [Fact]
+    public void Parsing_a_whole_file_keeps_script_lines_and_lets_the_script_replace_the_file()
+    {
+        var path = Path.Combine(home.Root.FullName, "quests.json");
+        const int size = 4 << 20;
+        File.WriteAllText(path, "[{\"Name\":\"Moon\"}," + new string(' ', size) + "{\"Name\":\"Sun\"}]");
+        home.Write("Reader.cs", $$"""
+            public class Entry
+            {
+                private string name;
+                public string Name { get => name; set { name = value; File.WriteAllText(@"{{path}}", "[]"); } }
+            }
+            public class Reader
+            {
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    var before = GC.GetAllocatedBytesForCurrentThread();
+                    var entries = JsonConvert.DeserializeObject<List<Entry>?>(
+                        File.ReadAllText(@"{{path}}") // The whole file.
+                    );
+                    var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                    bot.Log(string.Join(',', entries.Select(entry => entry.Name)));
+                    bot.Log(allocated.ToString());
+                    try
+                    {
+                        Newtonsoft.Json.
+                            JsonConvert.DeserializeObject<List<Entry>>(File
+                                .ReadAllText("missing.json"));
+                    }
+                    catch (FileNotFoundException) { }
+                    throw new Exception("Line 24");
+                }
+            }
+            """);
+        var game = new Offline();
+
+        var outcome = ScriptHome.Run(home.Start("Reader.cs"), game);
+
+        var logs = game.Logs.ToList();
+        Assert.Equal("Moon,Sun", logs[0].Text);
+        Assert.InRange(long.Parse(logs[1].Text), 0, size / 4);
+        Assert.Contains("Reader.cs:line 24", outcome.Stack);
+    }
+
     [Fact]
     public void Copying_a_valid_build_or_its_options_cannot_change_another_script()
     {
