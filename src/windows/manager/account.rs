@@ -74,6 +74,7 @@ pub(super) struct Detail {
     account: AccountId,
     rename_button: FocusHandle,
     rename: Option<Rename>,
+    last_submitted_name: Option<gpui::EntityId>,
     log: Entity<LogPage>,
     scroll: ScrollHandle,
     answering: Option<Answering>,
@@ -97,6 +98,7 @@ impl Detail {
             account,
             rename_button: cx.focus_handle(),
             rename: None,
+            last_submitted_name: None,
             log,
             scroll: ScrollHandle::new(),
             answering: None,
@@ -720,13 +722,13 @@ impl Manager {
             return;
         }
         let name = name.to_owned();
-        let trigger = detail.rename_button.clone();
+        detail.last_submitted_name = Some(rename.name.entity_id());
         let manager = cx.weak_entity();
         let restore = move |this: &mut Self, cx: &mut Context<Self>| {
             if !redacted::on(cx)
                 && !this.dialog_open()
                 && let Some(detail) = &mut this.detail
-                && detail.rename_button == trigger
+                && detail.last_submitted_name == Some(rename.name.entity_id())
                 && detail.rename.is_none()
             {
                 rename.failed = true;

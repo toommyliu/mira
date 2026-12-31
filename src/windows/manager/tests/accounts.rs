@@ -642,7 +642,7 @@ fn editing_the_title_saves_on_leaving_the_field_but_not_the_window(cx: &mut gpui
 }
 
 #[gpui::test]
-fn a_failed_display_name_save_keeps_the_name_for_retry(cx: &mut gpui::TestAppContext) {
+fn a_failed_display_name_save_keeps_the_latest_name_for_retry(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("retry-display-name", None, cx);
     cx.simulate_resize(snapshots::opening());
     cx.simulate_accessibility_activation();
@@ -653,9 +653,16 @@ fn a_failed_display_name_save_keeps_the_name_for_retry(cx: &mut gpui::TestAppCon
     cx.run_until_parked();
     press("Change display name", cx);
     cx.simulate_input("Daily quests");
-    keystroke("enter", cx);
+    // Submit and reopen the editor without letting the first write finish.
+    cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.rename_account(window, cx)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("w e e k e n d enter");
     assert!(notice(&manager, cx).is_some());
-    assert!(crate::test_support::screen(cx).contains("Daily quests"));
+    assert!(crate::test_support::screen(cx).contains("weekend"));
     cx.update(|_, cx| assert_eq!(accounts(cx, &["alt8"])[0].display_name(), "alt8"));
     drop(blocked);
     cx.simulate_click(gpui::point(px(430.0), px(200.0)), gpui::Modifiers::none());
@@ -664,10 +671,7 @@ fn a_failed_display_name_save_keeps_the_name_for_retry(cx: &mut gpui::TestAppCon
     tab_to("Display name", cx);
     keystroke("enter", cx);
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
-    assert_eq!(
-        saved.get(&id("alt8")).unwrap().display_name(),
-        "Daily quests"
-    );
+    assert_eq!(saved.get(&id("alt8")).unwrap().display_name(), "weekend");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
