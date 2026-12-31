@@ -29,9 +29,16 @@ fn readable<'de, D: Deserializer<'de>>(saved: D) -> Result<Option<ScheduleOutcom
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ScheduleTrigger {
     pub(crate) at: NaiveTime,
     pub(crate) days: Days,
+    #[serde(skip_serializing_if = "is_false")]
+    pub(crate) restart_interrupted: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn parse_clock_seconds(text: &str) -> Option<NaiveTime> {
@@ -58,17 +65,26 @@ impl<'de> Deserialize<'de> for ScheduleTrigger {
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
+                #[serde(deny_unknown_fields, rename_all = "camelCase")]
                 struct Fields {
                     at: String,
                     days: Days,
+                    #[serde(default)]
+                    restart_interrupted: bool,
                 }
 
-                let Fields { at, days } =
-                    Fields::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                let Fields {
+                    at,
+                    days,
+                    restart_interrupted,
+                } = Fields::deserialize(de::value::MapAccessDeserializer::new(map))?;
                 let at = parse_clock_seconds(&at)
                     .ok_or_else(|| de::Error::custom("a schedule time must be HH:MM:SS"))?;
-                Ok(ScheduleTrigger { at, days })
+                Ok(ScheduleTrigger {
+                    at,
+                    days,
+                    restart_interrupted,
+                })
             }
         }
 
@@ -158,6 +174,7 @@ impl ScheduleTrigger {
         Self {
             at,
             days: Days::default(),
+            restart_interrupted: false,
         }
     }
 
@@ -223,6 +240,7 @@ pub(super) fn first_shared(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Due {
     pub(crate) setup: SetupId,
+    pub(crate) restart_interrupted: bool,
     pub(super) at: DateTime<Utc>,
 }
 
@@ -251,7 +269,11 @@ pub(super) fn step(
         {
             schedule.through = at;
             step.changed = true;
-            step.due.push(Due { setup: *setup, at });
+            step.due.push(Due {
+                setup: *setup,
+                at,
+                restart_interrupted: trigger.restart_interrupted,
+            });
         }
         step.wake = step
             .wake
@@ -307,6 +329,7 @@ mod tests {
         ScheduleTrigger {
             at: NaiveTime::parse_from_str(time, "%H:%M").unwrap(),
             days: days(on),
+            restart_interrupted: false,
         }
     }
 
@@ -377,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn triggers_only_accept_a_time_and_nonempty_days() {
+    fn triggers_require_a_time_and_nonempty_days() {
         let trigger = daily_at("03:00", &[Mon, Fri]);
         let json = serde_json::json!({"at":"03:00:00","days":["Mon","Fri"]});
         assert_eq!(serde_json::to_value(trigger).unwrap(), json);

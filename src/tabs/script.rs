@@ -778,10 +778,7 @@ pub(crate) trait ScriptHost:
     }
 
     fn run_batch(&mut self, mode: BatchMode, steps: &[ResolvedStep], cx: &mut Context<Self>) {
-        self.change_jobs(cx, |jobs, tab| match mode {
-            BatchMode::Replace => jobs.replace_batch(steps, tab),
-            BatchMode::Enqueue => jobs.enqueue_batch(steps, tab),
-        });
+        self.change_jobs(cx, |jobs, tab| jobs.batch(mode, steps, tab));
     }
 
     fn signing_in(&mut self, account: AccountId, pending_jobs: Queue, cx: &mut Context<Self>) {

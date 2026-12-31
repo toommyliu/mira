@@ -199,7 +199,7 @@ export async function generateWeb(read = rust) {
   if (days.join() !== "WeekdaySet" || schedule.resolve("Weekday") !== "chrono::Weekday")
     throw new Error("Unsupported schedule days");
   define(schedule, "Days", 'ReadonlyArray<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun">');
-  structure(schedule, "ScheduleTrigger");
+  structure(schedule, "ScheduleTrigger", [camel]);
   literals(module("fleet/run"), "RunEffect", "camelCase");
   literals(module("fleet/run"), "Same", "camelCase");
   structure(module("fleet/run"), "RunTarget", [camel, strict], true);

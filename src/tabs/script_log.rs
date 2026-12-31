@@ -212,6 +212,7 @@ impl RunEvent {
                 "stopped because the player failed".into(),
                 Some(error.clone()),
             ),
+            RunEvent::Scheduled => info("stopped for a scheduled setup"),
             RunEvent::Interrupted => warn("lost the connection and restarts after reconnecting"),
             RunEvent::NotRestarted => warn("didn't restart because a different account signed in"),
             RunEvent::CharacterChanged => {

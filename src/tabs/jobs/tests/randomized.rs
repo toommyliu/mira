@@ -619,9 +619,9 @@ impl World {
                 self.reach("a batch replaced a script");
             }
             self.removed.extend(&before);
-            self.jobs.replace_batch(&steps, &self.tab)
+            self.jobs.batch(BatchMode::Replace, &steps, &self.tab)
         } else {
-            self.jobs.enqueue_batch(&steps, &self.tab)
+            self.jobs.batch(BatchMode::Enqueue, &steps, &self.tab)
         };
         self.published();
         let current = self.jobs.current.as_ref().and_then(JobState::job);
@@ -971,6 +971,7 @@ impl World {
             Some(JobState::Stopping { why, .. }) => match why {
                 StopReason::User => "stopping for the person",
                 StopReason::Skipped => "stopping to skip",
+                StopReason::Schedule => "stopping for a schedule",
                 StopReason::Replaced { .. } => "stopping for another file",
                 StopReason::Watchdog(_) => "stopping for the watchdog",
                 StopReason::ConnectionLost => "stopping for a lost connection",

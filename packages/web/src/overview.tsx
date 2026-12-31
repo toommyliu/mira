@@ -1,8 +1,9 @@
 import { Button } from "@ui-sdk/solid/button";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/solid/checkbox";
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { TimeInput } from "@ui-sdk/solid/time-input";
 import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/solid/tooltip";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import type { Day, Instance, Row, Setup, SetupId, Status, Trigger } from "./api.ts";
@@ -27,6 +28,7 @@ import { type Member, type Scope, blocked, can, inScope, keyText, setupOf } from
 import { keepFocusInOrder, recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
 import type { RunRequest } from "./run.tsx";
+import { Scroller } from "./scroller.tsx";
 import { SchedulesPaused } from "./setups.tsx";
 import { TabRowLink } from "./tab-row.tsx";
 import { type Keys, eligible, firstPicks, keysOf, mark, tick } from "./targets.ts";
@@ -39,6 +41,7 @@ import {
   PaneTop,
   Question,
   Toned,
+  flag,
   lastShown,
   problem,
   useRemote,
@@ -499,7 +502,7 @@ function ConflictDialog(props: {
   );
 }
 
-type Form = { days: readonly Day[]; at: string | null };
+type Form = { days: readonly Day[]; at: string | null; restartInterrupted: boolean };
 
 type ScheduleTarget = {
   setupId: SetupId;
@@ -518,12 +521,16 @@ function Schedule(props: { setup: Setup }) {
     instance();
     return null;
   });
-  const [form, setForm] = createSignal<Form>({ days: DAYS, at: null });
+  const [form, setForm] = createSignal<Form>({ days: DAYS, at: null, restartInterrupted: false });
   const [error, setError] = createSignal<Sent | null>(null);
+  const overlap = () => {
+    const current = error();
+    return current?.kind === "refused" && current.overlap === true;
+  };
   const shownError = () => {
     const current = error();
     if (current === null) return null;
-    if (current.kind === "refused" && current.overlap && remote.redacting()) {
+    if (overlap() && remote.redacting()) {
       return "Another setup with one of these accounts is scheduled to start at the same time.";
     }
     return problem(current);
@@ -537,7 +544,6 @@ function Schedule(props: { setup: Setup }) {
     const current = planned();
     return current === null ? null : lastRun(current, remote.now(), zone());
   };
-  const refreshLabel = () => refreshTime(refresh(), remote.now(), zone());
   const removing = () => form().days.length === 0 && planned() !== null;
   const reason = () => {
     if (removing()) return null;
@@ -550,11 +556,11 @@ function Schedule(props: { setup: Setup }) {
   };
   const open = () => {
     const trigger = planned()?.trigger;
-    setForm(
-      trigger === undefined
-        ? { days: DAYS, at: remote.fleet().clock.defaultStart }
-        : { days: trigger.days, at: trigger.at },
-    );
+    setForm({
+      days: trigger?.days ?? DAYS,
+      at: trigger?.at ?? remote.fleet().clock.defaultStart,
+      restartInterrupted: trigger?.restartInterrupted ?? false,
+    });
     setError(null);
     setTarget({
       setupId: setupId(),
@@ -574,8 +580,12 @@ function Schedule(props: { setup: Setup }) {
     if (sent.kind === "ok") setTarget(null);
   };
   const save = () => {
-    const { days, at } = form();
-    return at === null ? undefined : change({ type: "set_schedule", trigger: { at, days } });
+    const { days, at, restartInterrupted } = form();
+    if (at === null) return;
+    return change({
+      type: "set_schedule",
+      trigger: restartInterrupted ? { at, days, restartInterrupted } : { at, days },
+    });
   };
   const clear = () => change({ type: "clear_schedule" });
   return (
@@ -609,7 +619,7 @@ function Schedule(props: { setup: Setup }) {
         aria-label="Schedule"
       >
         <form novalidate onSubmit={(event) => event.preventDefault()}>
-          <div class="popover-body">
+          <Scroller class="popover-body">
             <div class="field">
               <span class="field-label">Days</span>
               <div class="days">
@@ -639,42 +649,44 @@ function Schedule(props: { setup: Setup }) {
               </div>
             </div>
             <div class="start">
-              <div>
-                <span class="field-label">Starts at</span>
-                <Show when={planned() === null}>
-                  <p class="refresh">
-                    Dailies refresh at{" "}
-                    <Show when={refresh() !== "00:00"} fallback={refreshLabel()}>
-                      <Popover>
-                        <PopoverTrigger class="reveal">{refreshLabel()}</PopoverTrigger>
-                        <PopoverContent
-                          class="popover hint"
-                          side="bottom"
-                          align="end"
-                          sideOffset={4}
-                        >
-                          <PopoverTitle>{serverMidnight(remote.now())}</PopoverTitle>
-                        </PopoverContent>
-                      </Popover>
-                    </Show>
-                  </p>
-                </Show>
-              </div>
+              <span class="field-label">Starts at</span>
+              <Tooltip toggleable>
+                <TooltipTrigger
+                  class="btn icon refresh-info"
+                  data-variant="ghost"
+                  aria-label="Daily refresh time"
+                >
+                  <Icon name="info" />
+                </TooltipTrigger>
+                <TooltipContent class="tip" side="top" align="start">
+                  Dailies refresh at {refreshTime(refresh(), remote.now(), zone())}
+                  <Show when={refresh() !== "00:00"}>
+                    <div class="muted">{serverMidnight(remote.now())}</div>
+                  </Show>
+                </TooltipContent>
+              </Tooltip>
               <TimeInput
                 class="input start-time"
                 aria-label="Starts at"
+                aria-invalid={flag(overlap())}
                 hourCycle={HOUR_CYCLE}
                 value={form().at?.slice(0, 5) ?? null}
                 onValueChange={(start) => edit({ at: start === null ? null : `${start}:00` })}
               />
             </div>
-            <Show when={last()}>
-              {(line) => (
-                <Toned tone={line().tone} class="note">
-                  {line().text}
-                </Toned>
-              )}
-            </Show>
+            <label class="check">
+              <Checkbox
+                class="checkbox"
+                checked={form().restartInterrupted}
+                onCheckedChange={(on) => edit({ restartInterrupted: on === true })}
+              >
+                <CheckboxIndicator class="checkbox-mark">
+                  <Icon name="check" />
+                </CheckboxIndicator>
+              </Checkbox>
+              <span>Restart interrupted scripts afterward</span>
+            </label>
+            <Show when={last()}>{(line) => <Toned tone={line().tone}>{line().text}</Toned>}</Show>
             <Show when={reason()}>
               {(text) => (
                 <p class="error" id="schedule-reason" role="status">
@@ -689,7 +701,7 @@ function Schedule(props: { setup: Setup }) {
                 </p>
               )}
             </Show>
-          </div>
+          </Scroller>
           <div class="popover-foot">
             <span class="grow" />
             <Button class="btn" data-variant="ghost" onClick={() => setTarget(null)}>

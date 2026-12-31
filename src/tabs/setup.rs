@@ -276,6 +276,7 @@ pub(crate) enum Conflicts {
     Ask,
     Confirmed(BusyMembers),
     Replace,
+    Interrupt,
     Enqueue,
     Skip,
 }
@@ -342,6 +343,7 @@ pub(crate) fn dispatch(
         }
         Conflicts::Enqueue => BatchMode::Enqueue,
         Conflicts::Replace => BatchMode::Replace,
+        Conflicts::Interrupt => BatchMode::Interrupt,
     };
     let runs = PendingRuns::edit(cx);
     if mode == BatchMode::Replace {
@@ -365,9 +367,9 @@ pub(crate) fn dispatch(
             let id = account.id();
             let run = match mode {
                 BatchMode::Replace => runs.start_accepted(&id, accepted),
-                BatchMode::Enqueue => runs.append_accepted(&id, accepted),
+                BatchMode::Enqueue | BatchMode::Interrupt => runs.append_accepted(&id, accepted),
             };
-            Target::running(account, run, Queue::of_steps(&steps))
+            Target::running(account, run, Queue::of_steps(mode, &steps))
         })
         .collect();
     let dispatch = Dispatch {

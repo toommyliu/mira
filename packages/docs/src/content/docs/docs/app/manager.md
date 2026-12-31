@@ -19,9 +19,10 @@ A setup can open its tabs in a dedicated window and in grid view. Starting a set
 
 ## Schedules
 
-A schedule runs a setup at a fixed local time on chosen days of the week, configurable in **Manager** or the [web dashboard](/docs/app/remote-access/). A setup needs at least one script and one account before you can schedule it.
+Open a saved setup with at least one account and one script. Choose **Add schedule**, then pick days and a local time.
 
-- Scheduled runs replace any running script and waiting queue on the setup's accounts.
-- Schedules run while Mira is open. Missed runs while Mira is closed or your Mac is asleep catch up once on open or wake.
-- A schedule due at launch takes priority over **Restart scripts at launch** on shared accounts.
-- Two setups that share an account cannot start at the same time.
+By default, schedules replace running scripts and clear queues. **Restart interrupted scripts afterward** keeps the queue and restarts each interrupted script with its original inputs.
+
+- Missed runs catch up once on launch or wake.
+- Schedules take priority over **Restart scripts at launch**.
+- Setups that share an account can't start at the same time.

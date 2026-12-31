@@ -224,6 +224,67 @@ fn a_job_waiting_to_reconnect_restarts() {
 }
 
 #[test]
+fn quitting_before_reconnect_keeps_the_schedule_ahead_of_the_old_queue() {
+    let mut tab = Scene::online("main");
+    tab.list(&[("farm.ts", 20), ("later.ts", 50)], true);
+    tab.lose_connection();
+    tab.daily(&[("daily.ts", 1)]);
+    let expected = Some(plan(
+        None,
+        true,
+        vec![row("daily.ts", 1), row("later.ts", 50)],
+    ));
+    assert_eq!(tab.quit(ended(Outcome::Stopped, false)), expected);
+    tab.end(Outcome::Stopped);
+    assert_eq!(tab.quit(Terminal::default()), expected);
+}
+
+#[test]
+fn quitting_before_reconnect_keeps_an_interrupted_scheduled_step() {
+    let mut tab = Scene::online("main");
+    tab.run("farm.ts");
+    tab.daily(&[("daily.ts", 1), ("boss.ts", 2)]);
+    tab.end(Outcome::Stopped);
+    tab.lose_connection();
+    tab.end(Outcome::Stopped);
+    assert_eq!(
+        tab.quit(Terminal::default()),
+        Some(plan(
+            Some(job("daily.ts", 1, true)),
+            true,
+            vec![row("boss.ts", 2)]
+        ))
+    );
+}
+
+#[test]
+fn quitting_during_sign_in_keeps_pending_schedules_ahead_of_restored_work() {
+    let restored = RestoredWork::from(plan(
+        Some(job("farm.ts", 20, true)),
+        true,
+        vec![row("later.ts", 50)],
+    ));
+    let scheduled = |script: &str| {
+        let step = ResolvedStep {
+            script: script.into(),
+            values: kills(1).into(),
+            preset: None,
+        };
+        Queue::of_steps(BatchMode::Interrupt, &[step]).capture()
+    };
+    let captured = restored
+        .capture()
+        .followed_by(scheduled("daily.ts"))
+        .followed_by(scheduled("boss.ts"));
+    let mut relaunched = Scene::online("main");
+    relaunched.restore(captured.settle(main()).unwrap());
+    assert_eq!(
+        relaunched.rows(),
+        ["daily.ts running", "boss.ts waiting", "later.ts waiting"]
+    );
+}
+
+#[test]
 fn a_job_the_watchdog_is_restarting_restarts() {
     let mut tab = Scene::online("main");
     tab.send(run_kills("hunt.ts", 3));
@@ -444,4 +505,66 @@ fn stopping_restored_work_leaves_newer_work_alone() {
     replaced.stop_restored(&ids);
     assert_eq!(replaced.shows(), Some(("boss.ts", ScriptPhase::Running)));
     assert_eq!(replaced.rows(), ["farm.ts ended"]);
+}
+
+#[test]
+fn stopping_restored_work_during_a_schedule_cancels_only_its_restart() {
+    for stopping in [true, false] {
+        let mut tab = Scene::online("main");
+        let ids = tab.restore(plan(Some(job("farm.ts", 20, false)), false, vec![]));
+        tab.daily(&[("daily.ts", 1)]);
+        if !stopping {
+            tab.end(Outcome::Stopped);
+        }
+        assert!(tab.jobs.has_any(&ids.iter().copied().collect()));
+        tab.stop_restored(&ids);
+        if stopping {
+            tab.end(Outcome::Stopped);
+        }
+        assert_eq!(tab.shows(), Some(("daily.ts", ScriptPhase::Running)));
+        tab.end(Outcome::Completed);
+        assert_eq!(tab.ran().len(), 2);
+    }
+}
+
+#[test]
+fn quitting_with_a_paused_schedule_keeps_a_manually_started_script() {
+    let mut tab = Scene::online("main");
+    tab.run("farm.ts");
+    tab.daily(&[("daily.ts", 1), ("boss.ts", 2)]);
+    tab.end(Outcome::Stopped);
+    tab.edit(Queue::pause);
+    tab.end(Outcome::Completed);
+    tab.send(run_kills("solo.ts", 5));
+    let expected = Some(plan(
+        Some(job("solo.ts", 5, false)),
+        false,
+        vec![row("boss.ts", 2)],
+    ));
+    assert_eq!(tab.quit(shut_down()), expected);
+    tab.lose_connection();
+    tab.end(Outcome::Stopped);
+    assert_eq!(tab.quit(Terminal::default()), expected);
+    tab.come_online("main");
+    assert_eq!(tab.shows(), Some(("solo.ts", ScriptPhase::Running)));
+    tab.end(Outcome::Completed);
+    tab.edit(Queue::play);
+    assert_eq!(tab.shows(), Some(("boss.ts", ScriptPhase::Running)));
+    tab.end(Outcome::Completed);
+    assert_eq!(tab.shows(), Some(("farm.ts", ScriptPhase::Running)));
+}
+
+#[test]
+fn quitting_during_a_schedule_does_not_start_the_paused_queue_on_relaunch() {
+    let mut tab = Scene::online("main");
+    tab.list(&[("later.ts", 50)], false);
+    tab.daily(&[("daily.ts", 1), ("boss.ts", 2)]);
+    assert_eq!(
+        tab.quit(shut_down()),
+        Some(plan(
+            Some(job("daily.ts", 1, true)),
+            true,
+            vec![row("boss.ts", 2)]
+        ))
+    );
 }

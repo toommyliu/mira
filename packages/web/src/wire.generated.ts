@@ -1,4 +1,4 @@
-export type API = 11;
+export type API = 12;
 export type Values = Readonly<Record<string, unknown>>;
 export type AccountId = string;
 export type SetupId = string;
@@ -24,7 +24,11 @@ export type Request =
       readonly choices: ReadonlyArray<string>;
     });
 export type Days = ReadonlyArray<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun">;
-export type ScheduleTrigger = { readonly at: string; readonly days: Days };
+export type ScheduleTrigger = {
+  readonly at: string;
+  readonly days: Days;
+  readonly restartInterrupted?: true;
+};
 export type RunEffect = "starts" | "opens" | "logsIn" | "stops" | "clears" | "stays";
 export type Same = "leave" | "restart";
 export type RunTarget = {

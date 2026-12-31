@@ -1045,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn set_schedule_takes_only_a_fixed_time_and_days() {
+    fn set_schedule_validates_time_and_days() {
         let accepts = |trigger: Value| {
             serde_json::from_value::<Command>(json!({
                 "instance": "a", "sentAt": 0, "type": "set_schedule", "setupId": SetupId::numbered(1),
@@ -1219,7 +1219,7 @@ export default function* () {}"#;
         assert!(saved().launch.grid && !saved().launch.new_window);
 
         assert_eq!(edit(create).await, Err(Refusal::AccountsChanged));
-        let trigger = json!({"at":"12:30:00","days":["Mon","Fri"]});
+        let trigger = json!({"at":"12:30:00","days":["Mon","Fri"],"restartInterrupted":true});
         for mut body in [
             json!({"type":"update_setup","setup":daily}),
             json!({"type":"duplicate_setup"}),

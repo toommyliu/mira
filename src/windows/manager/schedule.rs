@@ -7,8 +7,8 @@ use gpui::{
 use mira_ui::{
     ActiveTheme as _, StyledExt as _, Theme, h_flex,
     primitives::{
-        Align, Button, Icon, Input, InputEvent, Placement, Popover, Side, Spinner, ToggleGroup,
-        ToggleItem,
+        Align, Button, Checkbox, CheckedState, Icon, Input, InputEvent, Placement, Popover, Side,
+        Spinner, ToggleGroup, ToggleItem,
         button::{Size, Variant},
         icon,
     },
@@ -80,6 +80,7 @@ pub(super) struct ScheduleForm {
     existing: bool,
     saved_time: Option<(NaiveTime, String)>,
     pub(super) days: WeekdaySet,
+    pub(super) restart_interrupted: bool,
     pub(super) time: Entity<Input>,
     error: Option<(Part, Refusal)>,
     checking: Option<Task<()>>,
@@ -243,6 +244,7 @@ impl Manager {
             existing,
             saved_time,
             days: trigger.days.set(),
+            restart_interrupted: trigger.restart_interrupted,
             time,
             error: None,
             checking: None,
@@ -306,7 +308,11 @@ impl Manager {
         if setup.queue.is_empty() {
             return self.refuse_schedule(Part::Setup, Refusal::Says(NO_SCRIPT.into()), cx);
         }
-        let trigger = ScheduleTrigger { at, days };
+        let trigger = ScheduleTrigger {
+            at,
+            days,
+            restart_interrupted: form.restart_interrupted,
+        };
         if let Some(overlap) = commands::schedule_overlap(setup, trigger, cx) {
             return self.refuse_schedule(Part::Time, Refusal::Overlap(overlap), cx);
         }
@@ -379,7 +385,15 @@ impl Manager {
             let days = Days::of(form.days)?;
             let at = form.starts_at(cx)?;
             let setup = AccountsStore::read(cx).setup(form.setup.id())?;
-            commands::schedule_overlap(setup, ScheduleTrigger { at, days }, cx)
+            commands::schedule_overlap(
+                setup,
+                ScheduleTrigger {
+                    at,
+                    days,
+                    restart_interrupted: form.restart_interrupted,
+                },
+                cx,
+            )
         });
         found.map_or_else(|| Refusal::Says(SAME_START.into()), Refusal::Overlap)
     }
@@ -440,6 +454,22 @@ impl Manager {
             let text = last_text(last, schedules::now(cx), hours);
             note(theme, "last-run", text).when(failed, |note| note.text_color(theme.destructive))
         });
+        let restart = Checkbox::new(
+            "schedule-restart",
+            "Restart interrupted scripts afterward",
+            if form.restart_interrupted {
+                CheckedState::Checked
+            } else {
+                CheckedState::Unchecked
+            },
+        )
+        .on_toggle(with(cx, |this, on, cx| {
+            if let Some(form) = &mut this.schedule {
+                form.restart_interrupted = on;
+                form.set_error(None, cx);
+                cx.notify();
+            }
+        }));
         let wrong = match form.error(cx) {
             Some((_, message)) => Some(message),
             None if form.days.is_empty() && !form.existing => Some(DAYS.into()),
@@ -454,6 +484,7 @@ impl Manager {
                         .gap(theme.space(2.5))
                         .child(self.schedule_days(theme, form.days, cx))
                         .child(starts_at(theme, form, hours, cx))
+                        .child(restart)
                         .children(last)
                         .children(wrong.map(|wrong| problem(theme, "schedule-problem", wrong))),
                 )
@@ -621,22 +652,26 @@ pub(super) fn problem(
 }
 
 fn starts_at(theme: &Theme, form: &ScheduleForm, hours: Hours, cx: &App) -> Div {
-    let refresh = (!form.existing).then(|| {
-        let refresh = hours.time(schedules::refresh_time(cx));
-        note(
-            theme,
-            "dailies-refresh",
-            format!("Dailies refresh at {refresh}"),
+    let refresh = hours.time(schedules::refresh_time(cx));
+    let hint = SharedString::from(format!("Dailies refresh at {refresh}"));
+    let info = Popover::new("daily-refresh")
+        .trigger(
+            Button::icon("refresh-info", Icon::Info, "Daily refresh time")
+                .variant(Variant::Inset)
+                .size(Size::Small)
+                .tooltip(hint.clone()),
         )
-    });
+        .placement(Placement::new(Side::Top, Align::Start))
+        .width(px(172.0))
+        .inset(theme.space(2.0))
+        .content(move |_, _, cx| {
+            note(cx.theme(), "dailies-refresh", hint.clone())
+                .text_color(cx.theme().foreground)
+                .text_center()
+                .into_any_element()
+        });
     h_flex()
-        .justify_between()
-        .gap(theme.space(2.0))
-        .child(
-            v_flex()
-                .min_w_0()
-                .child(field_label(theme, "Starts at"))
-                .children(refresh),
-        )
-        .child(div().flex_none().w(px(96.0)).child(form.time.clone()))
+        .child(field_label(theme, "Starts at"))
+        .child(info)
+        .child(div().ml_auto().w(px(96.0)).child(form.time.clone()))
 }

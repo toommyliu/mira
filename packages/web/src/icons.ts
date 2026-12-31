@@ -13,6 +13,7 @@ import redacted from "lucide-static/icons/eye-off.svg?raw";
 import visible from "lucide-static/icons/eye.svg?raw";
 import grip from "lucide-static/icons/grip-vertical.svg?raw";
 import overview from "lucide-static/icons/house.svg?raw";
+import info from "lucide-static/icons/info.svg?raw";
 import clear from "lucide-static/icons/list-x.svg?raw";
 import login from "lucide-static/icons/log-in.svg?raw";
 import system from "lucide-static/icons/monitor.svg?raw";
@@ -53,6 +54,7 @@ export const ICONS = {
   edit,
   failed,
   grip,
+  info,
   launch,
   light,
   login,
