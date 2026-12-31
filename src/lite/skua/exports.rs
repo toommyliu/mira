@@ -18,7 +18,7 @@ use super::super::{
 use super::rows;
 use crate::{
     bridge::{AuthBackend, CombatBackend, PacketsBackend, PlayerBackend, SkuaBackend, Value},
-    domain::{Readiness, same_name},
+    domain::{Readiness, name_key, same_name},
 };
 
 const NO_MONSTER: &str = "Error: Couldn't get Monster Object Tree";
@@ -485,13 +485,13 @@ impl SkuaBackend for ProtocolBackend<'_> {
     fn reject_except(&self, whitelist: String) -> Result<Option<String>> {
         let keep = whitelist
             .split(',')
-            .map(|s| s.trim().to_lowercase())
+            .map(name_key)
             .collect::<std::collections::HashSet<_>>();
         let reject = self.read(|w| {
             w.inventory
                 .drops
                 .iter()
-                .filter(|i| !keep.contains(&i.name.to_lowercase()))
+                .filter(|i| !keep.contains(&name_key(&i.name)))
                 .map(|i| i.id)
                 .collect::<Vec<_>>()
         });
@@ -1052,12 +1052,12 @@ mod tests {
         assert_eq!(decode(skua::active_quests(b))[0]["status"], "p");
         assert_eq!(decode(skua::completed_quests(b)), json!([]));
         game.inject(
-            r#""cmd":"dropItem","items":[{"ItemID":55,"sName":"Gem"},{"ItemID":56,"sName":"Ore"}]"#,
+            r#""cmd":"dropItem","items":[{"ItemID":55,"sName":"Gem "},{"ItemID":56,"sName":"Ore"}]"#,
         )
         .await;
         assert!(skua::drop_ready(b, "*".into(), true).unwrap());
         assert!(skua::drop_ready(b, 56.into(), true).unwrap());
-        assert_eq!(decode(skua::reject_except(b, "gem")), true);
+        assert_eq!(decode(skua::reject_except(b, " gem")), true);
         assert!(skua::drop_ready(b, "Gem".into(), true).unwrap());
         assert!(skua::drop_ready(b, 56.into(), false).unwrap());
         assert!(skua::drop_ready(b, Value::Null, false).unwrap());
