@@ -20,7 +20,7 @@ use crate::{
         inspector::{self, InputRead, StartBlocker, ready_to_run},
         jobs::{
             BatchMode, Effect, JobEvent, JobRequest, Jobs, Queue, ResolvedStep, RetreatId,
-            RunEvent, ScriptPhase, ScriptStatus, Tab,
+            RunEvent, ScriptStatus, Tab,
         },
         presence::TabSummaryChanged,
         queue::{QueuedJob, QueuedJobId},
@@ -75,8 +75,7 @@ pub(crate) struct QueuedJobSummary {
     pub(crate) id: QueuedJobId,
     pub(crate) script: PathBuf,
     pub(crate) script_name: SharedString,
-    pub(crate) phase: ScriptPhase,
-    pub(crate) took: Option<Duration>,
+    pub(crate) index: usize,
 }
 
 struct QueueSummary {
@@ -132,13 +131,12 @@ impl Script {
             return summary.rows.clone();
         }
         let rows: Arc<[_]> = jobs
-            .summaries()
-            .map(|(id, script, phase, took)| QueuedJobSummary {
+            .waiting_rows()
+            .map(|(index, id, script)| QueuedJobSummary {
                 id,
-                script_name: script_catalog::name(&script, cx),
-                script,
-                phase,
-                took,
+                index,
+                script_name: script_catalog::name(script, cx),
+                script: script.to_owned(),
             })
             .collect();
         *cache = Some(QueueSummary {

@@ -569,25 +569,25 @@ async fn fleet_can_edit_the_waiting_queue_while_the_player_reopens(cx: &mut Test
     let paused = read(cx);
     assert!(paused.queue_paused);
     assert_eq!(paused.status.script.waiting, 2);
-    assert_eq!(paused.queue[0].id, restored);
-    let second = paused.queue[1].id;
+    assert_eq!(paused.waiting_jobs[0].id, restored);
+    let second = paused.waiting_jobs[1].id;
     cx.update(|cx| commands::move_queued(number, second, 0, cx).unwrap());
-    assert_eq!(read(cx).queue[0].id, second);
+    assert_eq!(read(cx).waiting_jobs[0].id, second);
     cx.update(|cx| TabRegistry::stop_restored(&[restored].into(), cx));
     let remaining = read(cx);
-    assert_eq!(remaining.queue.len(), 1);
-    assert_eq!(remaining.queue[0].id, second);
+    assert_eq!(remaining.waiting_jobs.len(), 1);
+    assert_eq!(remaining.waiting_jobs[0].id, second);
     cx.update(|cx| commands::resume_queue(number, cx).unwrap());
     assert!(!read(cx).queue_paused);
     cx.update(|cx| commands::remove_queued(number, second, cx).unwrap());
-    assert!(read(cx).queue.is_empty());
+    assert!(read(cx).waiting_jobs.is_empty());
     cx.update(|cx| assert!(dispatch(TabCommand::Enqueue("third.ts".into(), kills(1)), cx).is_ok()));
-    assert_eq!(read(cx).queue.len(), 1);
+    assert_eq!(read(cx).waiting_jobs.len(), 1);
     cx.update(|cx| commands::clear_queue(number, cx).unwrap());
-    assert!(read(cx).queue.is_empty());
+    assert!(read(cx).waiting_jobs.is_empty());
     resume.send(()).unwrap();
     assert_reopened(&view, ClientMode::Lite, cx);
-    assert!(read(cx).queue.is_empty());
+    assert!(read(cx).waiting_jobs.is_empty());
 }
 
 #[gpui::test]

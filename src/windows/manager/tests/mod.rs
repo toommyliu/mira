@@ -662,7 +662,7 @@ fn tab_for(username: &str, presence: &Presence) -> TabSummary {
         account: Some(id(username)),
         active_dialog: None,
         input_job: status.asking().then(QueuedJobId::next),
-        queue: Arc::from([]),
+        waiting_jobs: Arc::from([]),
         queue_paused: false,
         id: TabId::next(),
         setup: None,
@@ -694,13 +694,12 @@ fn asking(username: &str, request: DialogRequest) -> (Presence, TabSummary) {
     (presence, tab)
 }
 
-fn waiting_job(name: &str) -> QueuedJobSummary {
+fn waiting_job(index: usize, name: &str) -> QueuedJobSummary {
     QueuedJobSummary {
         id: QueuedJobId::next(),
         script: script(name),
         script_name: name.to_owned().into(),
-        phase: ScriptPhase::Queued,
-        took: None,
+        index,
     }
 }
 

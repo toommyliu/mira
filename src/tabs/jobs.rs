@@ -2135,53 +2135,33 @@ impl<R> Jobs<R> {
     }
 
     pub(crate) fn entries(&self) -> Vec<QueuedJob> {
-        let live = self.live_jobs().map(|(job, phase)| {
-            job.row(
-                phase
-                    .cloned()
-                    .map_or(QueueState::Waiting, QueueState::Underway),
-            )
-        });
-        self.queue.ended.iter().cloned().chain(live).collect()
-    }
-
-    pub(super) fn summaries(
-        &self,
-    ) -> impl Iterator<Item = (QueuedJobId, PathBuf, ScriptPhase, Option<Duration>)> {
-        let ended = self.queue.ended.iter().map(|job| {
-            let QueueState::Ended { outcome, took } = &job.state else {
-                unreachable!()
-            };
-            (
-                job.id,
-                job.script.clone(),
-                ScriptPhase::ended(outcome),
-                Some(*took),
-            )
-        });
-        ended.chain(self.live_jobs().map(|(job, phase)| {
-            (
-                job.id,
-                job.script.clone(),
-                phase.cloned().unwrap_or(ScriptPhase::Queued),
-                None,
-            )
-        }))
-    }
-
-    fn live_jobs(&self) -> impl Iterator<Item = (&Job, Option<&ScriptPhase>)> {
         let underway = self
             .listed()
             .zip(self.status.shown.as_ref())
-            .map(|(job, shown)| (job, Some(&shown.phase)));
-        let waiting = self.queue.pending().map(|job| (job, None));
-        underway.into_iter().chain(waiting)
+            .map(|(job, shown)| job.row(QueueState::Underway(shown.phase.clone())));
+        let waiting = self.queue.pending().map(|job| job.row(QueueState::Waiting));
+        self.queue
+            .ended
+            .iter()
+            .cloned()
+            .chain(underway)
+            .chain(waiting)
+            .collect()
+    }
+
+    fn first_waiting(&self) -> usize {
+        self.queue.ended.len() + usize::from(self.has_active_row())
+    }
+
+    pub(super) fn waiting_rows(&self) -> impl Iterator<Item = (usize, QueuedJobId, &Path)> {
+        (self.first_waiting()..)
+            .zip(self.queue.jobs())
+            .map(|(index, (id, script))| (index, id, script))
     }
 
     pub(crate) fn movable_target(&self, id: QueuedJobId, index: usize) -> Option<QueuedJobId> {
-        let pinned = self.queue.ended.len() + usize::from(self.listed().is_some());
         let scheduled = self.queue.scheduled();
-        let index = index.checked_sub(pinned)?;
+        let index = index.checked_sub(self.first_waiting())?;
         let (group, at) = if index < scheduled.len() {
             (scheduled, index)
         } else {

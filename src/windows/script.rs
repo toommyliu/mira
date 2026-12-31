@@ -2300,12 +2300,19 @@ export default function* () {
         tab.update(cx, |tab, cx| tab.changed(cx));
         let refreshed = read(cx);
         assert_ne!(paused.controls.revision, refreshed.controls.revision);
-        assert!(std::sync::Arc::ptr_eq(&paused.queue, &refreshed.queue));
+        assert!(std::sync::Arc::ptr_eq(
+            &paused.waiting_jobs,
+            &refreshed.waiting_jobs
+        ));
         assert!(read(cx).queue_paused);
         cx.update(|cx| commands::resume_queue(number, cx).unwrap());
         let running = read(cx);
         assert!(!running.queue_paused);
-        let [a, b, c] = &*running.queue else { panic!() };
+        let entries = |cx: &gpui::TestAppContext| tab.read_with(cx, |tab, _| tab.script.entries());
+        let [a, b, c] = &*paused.waiting_jobs else {
+            panic!()
+        };
+        assert_eq!(running.waiting_jobs.len(), 2);
         let web = tab.read_with(cx, crate::remote::sent);
         let waiting = web["queue"]["waiting"].as_array().unwrap();
         assert_eq!(waiting.len(), 2);
@@ -2314,6 +2321,7 @@ export default function* () {
             json!({ "id": b.id, "index": 1, "scriptId": null, "name": "b.ts" })
         );
         assert_eq!(waiting[1]["id"], json!(c.id));
+        assert_eq!(waiting[1]["index"], 2);
         assert!(!web.to_string().contains(folder.to_str().unwrap()));
         cx.update(|cx| commands::pause_queue(number, cx).unwrap());
         add("d.ts", account(), cx).await;
@@ -2321,23 +2329,25 @@ export default function* () {
             assert!(commands::move_queued(number, b.id, 0, cx).is_err());
             commands::move_queued(number, b.id, 2, cx).unwrap();
         });
-        assert_eq!(read(cx).queue[1].id, c.id);
+        assert_eq!(read(cx).waiting_jobs[0].id, c.id);
         cx.update(|cx| {
             commands::remove_queued(number, c.id, cx).unwrap();
         });
         let paused = read(cx);
         assert!(paused.queue_paused);
-        assert_eq!(paused.queue[0].id, a.id);
-        assert_eq!(paused.queue[1].id, b.id);
-        assert_eq!(paused.queue[2].script, folder.join("d.ts"));
+        assert_eq!(entries(cx)[0].id, a.id);
+        assert_eq!(paused.waiting_jobs[0].id, b.id);
+        assert_eq!(paused.waiting_jobs[1].script, folder.join("d.ts"));
         cx.update(|cx| {
             commands::resume_queue(number, cx).unwrap();
             commands::skip_current(number, cx).unwrap();
             commands::clear_queue(number, cx).unwrap();
         });
         let after = read(cx);
-        assert_eq!(after.queue.len(), 1);
-        assert_eq!(after.queue[0].id, b.id);
+        assert!(after.waiting_jobs.is_empty());
+        let remaining = entries(cx);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, b.id);
         cx.update(|cx| commands::pause_queue(number, cx).unwrap());
         assert!(read(cx).queue_paused);
         cx.update(|cx| commands::resume_queue(number, cx).unwrap());

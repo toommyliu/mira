@@ -195,7 +195,7 @@ impl World {
     }
 
     fn planned(&self) -> impl PartialEq + use<> {
-        let rows: Vec<_> = self.jobs.summaries().collect();
+        let rows = self.jobs.entries();
         (rows, self.jobs.upcoming().cloned())
     }
 
@@ -1088,6 +1088,16 @@ impl World {
                 );
                 self.fail(fault);
             }
+        }
+
+        let entries = self.jobs.entries();
+        let waiting = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, job)| job.waiting())
+            .map(|(index, job)| (index, job.id, job.script.as_path()));
+        if !self.jobs.waiting_rows().eq(waiting) {
+            self.fail("waiting jobs disagree with their positions in the queue");
         }
 
         let waiting: Vec<QueuedJobId> = self.jobs.queue.waiting.iter().map(|job| job.id).collect();
