@@ -12,6 +12,7 @@ export function valueOf(field: InputField, raw: unknown): InputValue {
     case "text":
       return typeof raw === "string" ? raw : field.default;
     case "multiText":
+    case "multiSelect":
       return strings(raw) ?? field.default;
     case "number":
       if (raw === null) return null;
@@ -20,8 +21,6 @@ export function valueOf(field: InputField, raw: unknown): InputValue {
       return typeof raw === "boolean" ? raw : field.default;
     case "select":
       return typeof raw === "string" && field.options.includes(raw) ? raw : field.default;
-    case "multiSelect":
-      return (strings(raw) ?? field.default).filter((option) => field.options.includes(option));
   }
 }
 

@@ -370,6 +370,40 @@ test("a preset fills in the fields, and edits to it go with the run", async () =
   ]);
 });
 
+test("Run overrides only the saved inputs or presets with recovered fields", async () => {
+  serve(() => ({
+    ...INPUTS,
+    current: { boss: "Binky", kills: 5, drops: ["Gems"] },
+    replaced: ["kills"],
+    presets: [
+      { ...ENGINEER, values: { ...ENGINEER.values, drops: ["Gold"] }, replaced: ["drops"] },
+      { ...ENGINEER, id: "daily", name: "Daily" },
+    ],
+  }));
+  const { orders } = show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
+  await settle();
+  await pickScript("hunt");
+  expect(fieldValue("Kills")).toBe("5");
+  await act(["Run on 1 account", "press"]);
+  await choosePreset("Daily");
+  await act(["Run on 1 account", "press"]);
+  await choosePreset("Engineer");
+  await act(["Run on 1 account", "press"]);
+  await act(["Kills", "setValue", "101"]);
+  expect(why()).toBe("Kills needs 100 or less");
+  await act(["Kills", "setValue", "7"], ["Run on 1 account", "press"]);
+  expect(orders).toMatchObject([
+    { inputs: { kind: "overrides", values: { boss: "Binky", kills: 5, drops: ["Gems"] } } },
+    { inputs: { kind: "preset", id: "daily" } },
+    {
+      inputs: { kind: "overrides", values: { boss: "Ultra Engineer", kills: 9, drops: ["Gold"] } },
+    },
+    {
+      inputs: { kind: "overrides", values: { boss: "Ultra Engineer", kills: 7, drops: ["Gold"] } },
+    },
+  ]);
+});
+
 test("a preset deleted on the Mac has to be chosen again", async () => {
   const { replies, orders } = show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
   await settle();

@@ -278,11 +278,13 @@ export type Library = {
   readonly sources: ReadonlyArray<Source>;
   readonly entries: ReadonlyArray<Entry>;
 };
+export type RunPreset = { readonly replaced?: ReadonlyArray<string> } & Preset;
 export type ScriptInputs = {
   readonly fields: ReadonlyArray<InputField>;
   readonly unread: boolean;
-  readonly presets: ReadonlyArray<Preset>;
+  readonly presets: ReadonlyArray<RunPreset>;
   readonly current: Values;
+  readonly replaced?: ReadonlyArray<string>;
   readonly defaults: Values;
 };
 export type Pairing = { readonly grant: string };

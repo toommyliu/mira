@@ -162,13 +162,11 @@ pub(super) fn fitting(definition: &Definition, sources: &[&Values]) -> Values {
 }
 
 impl Start {
-    fn of(definition: &Definition, values: Values) -> Self {
+    fn of(definition: &Definition, mut values: Values) -> Self {
+        let replaced = definition.recover_for_run(&mut values);
         Self {
-            drafts: script_form::drafts(definition, &fitting(definition, &[&values])),
-            replaced: definition.fields().iter().any(|field| {
-                let value = values.get(&field.key);
-                value.is_some_and(|value| field.check(value).is_err())
-            }),
+            drafts: script_form::drafts(definition, &values),
+            replaced: !replaced.is_empty(),
             values,
         }
     }
@@ -191,7 +189,8 @@ impl Fields {
             typed = fitting(&definition, &[&form.touched_values()]);
         }
         let start = Start::of(&definition, stored);
-        let values = fitting(&definition, &[&typed, &start.values]);
+        let mut values = start.values.clone();
+        values.extend(typed.clone());
         let file = ScriptFile::new(script, None);
         let read = Ok(Declared {
             meta: Meta::default(),
