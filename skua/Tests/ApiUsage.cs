@@ -45,7 +45,7 @@ sealed class ApiUsage
                 if (node is SimpleNameSyntax name)
                 {
                     if (model.GetSymbolInfo(name).Symbol is { } symbol)
-                        Record(AsWritten(symbol, compilation), name);
+                        Record(symbol, name);
                     else if (name.Parent is MemberAccessExpressionSyntax or MemberBindingExpressionSyntax
                         && model.GetOperation(name.Parent) is IDynamicMemberReferenceOperation member
                         && (member.Parent is not IDynamicInvocationOperation parent || parent.Operation != member))
@@ -79,7 +79,7 @@ sealed class ApiUsage
                             Record(add.TargetMethod, add.Syntax, add.Arguments);
                         break;
                     case IInvocationOperation call:
-                        Record(AsWritten(call.TargetMethod, compilation), node, call.Arguments);
+                        RecordInvocation(call, node, compilation);
                         break;
                     case IObjectCreationOperation { Constructor: { } constructor } creation:
                         Record(constructor, node, creation.Arguments);
@@ -102,15 +102,20 @@ sealed class ApiUsage
         }
     }
 
-    // The runner rewrites JsonConvert calls that parse a whole file.
-    private static ISymbol AsWritten(ISymbol symbol, CSharpCompilation compilation)
+    private void RecordInvocation(IInvocationOperation call, SyntaxNode node, CSharpCompilation compilation)
     {
-        if (symbol is not IMethodSymbol { Name: "DeserializeObject", IsGenericMethod: true } helper
-            || helper.ContainingType.ToDisplayString() != "Mira.Skua.Bot.Json")
-            return symbol;
-        return compilation.GetTypeByMetadataName("Newtonsoft.Json.JsonConvert")!.GetMembers(helper.Name).OfType<IMethodSymbol>()
-            .Single(method => method.IsGenericMethod && method.Parameters.Length == 1)
-            .Construct(helper.TypeArguments, helper.TypeArgumentNullableAnnotations);
+        var method = call.TargetMethod;
+        if (method is { Name: "DeserializeObject", IsGenericMethod: true }
+            && method.ContainingType.ToDisplayString() == "Mira.Skua.Bot.Json")
+        {
+            // A whole-file read replaces both the JsonConvert type and its method.
+            var type = compilation.GetTypeByMetadataName("Newtonsoft.Json.JsonConvert")!;
+            Record(type, node);
+            method = type.GetMembers(method.Name).OfType<IMethodSymbol>()
+                .Single(m => m.IsGenericMethod && m.Parameters.Length == 1)
+                .Construct(method.TypeArguments, method.TypeArgumentNullableAnnotations);
+        }
+        Record(method, node, call.Arguments);
     }
 
     private static IOperation? ImplicitConstructorBody(SemanticModel model, TypeDeclarationSyntax type)
