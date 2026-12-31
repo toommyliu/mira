@@ -964,9 +964,7 @@ pub(super) fn change_server(tab: u64, server: String, cx: &mut App) -> Result<()
 }
 
 fn label(label: Option<&str>, fallback: &'static str) -> SharedString {
-    label
-        .filter(|label| !label.trim().is_empty())
-        .map_or_else(|| fallback.into(), |label| label.to_owned().into())
+    label.map_or_else(|| fallback.into(), |label| label.to_owned().into())
 }
 
 #[cfg(test)]
