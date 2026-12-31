@@ -744,6 +744,8 @@ impl Manager {
             .min_w_0()
             .h_full()
             .p_0()
+            .ml(-theme.space(1.0))
+            .pl(theme.space(1.0))
             .rounded(theme.radius.small)
             .child(
                 h_flex()
