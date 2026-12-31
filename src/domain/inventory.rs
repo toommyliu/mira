@@ -307,6 +307,13 @@ impl Row {
         }
     }
 
+    fn take_text(&mut self, key: &str) -> String {
+        match self.0.get_mut(key) {
+            Some(Value::String(text)) => std::mem::take(text),
+            _ => String::new(),
+        }
+    }
+
     pub(super) fn flag(&self, key: &str) -> bool {
         matches!(self.0.get(key), Some(Value::Bool(true)))
     }
@@ -355,22 +362,22 @@ pub(super) fn item_from(value: Value) -> Option<Item> {
     Some(Item {
         item_id: row.item_id()?,
         char_item_id: row.positive("charItemId"),
-        name: row.text("name"),
-        description: row.text("description"),
+        name: row.take_text("name"),
+        description: row.take_text("description"),
         quantity: row.integer("quantity").unwrap_or(0),
         max_stack: row.integer("maxStack").unwrap_or(1),
-        category: row.text("category"),
-        slot: row.text("slot"),
-        link: row.text("link"),
-        meta: row.text("meta"),
+        category: row.take_text("category"),
+        slot: row.take_text("slot"),
+        link: row.take_text("link"),
+        meta: row.take_text("meta"),
         boosts,
-        file: row.text("file"),
+        file: row.take_text("file"),
         equipped: row.flag("equipped"),
         wearable: row.flag("wearable"),
         worn: row.flag("worn"),
         member: row.flag("member"),
         coins: row.flag("coins"),
-        pool: match row.text("pool").as_str() {
+        pool: match row.take_text("pool").as_str() {
             "misc" => ItemPool::Misc,
             "class" => ItemPool::Class,
             "house" => ItemPool::House,
