@@ -13,5 +13,6 @@
     <ProjectReference Include="../Bot/Mira.Skua.Bot.csproj" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
     <InternalsVisibleTo Include="Mira.Skua.Tests" />
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
   </ItemGroup>
 </Project>
