@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::Arc, time::Instant};
+use std::{borrow::Borrow, collections::HashSet, sync::Arc, time::Instant};
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, Focusable as _, FontWeight,
@@ -112,8 +112,8 @@ impl Search {
     }
 
     fn sections(&self, fleet: &FleetSnapshot, cx: &App) -> [Section; 4] {
-        let query = self.query.read(cx).text();
-        let blank = query.trim().is_empty();
+        let query = &self.query.read(cx).text().trim().to_lowercase();
+        let blank = query.is_empty();
         let now = Instant::now();
         let accounts = AccountsStore::read(cx).accounts();
         let (urgent, rest): (Vec<_>, Vec<_>) = accounts
@@ -160,7 +160,7 @@ impl Search {
                             Choice::LaunchAll => closed(accounts, fleet).next().is_some(),
                             _ => true,
                         };
-                        works && has_words([Some(*name)], query)
+                        works && has_words([*name], query)
                     })
                     .map(|(choice, name)| Found {
                         choice,
@@ -250,6 +250,7 @@ fn find_account(
     let character = live.and_then(|live| live.character.as_ref());
     let level = character
         .and_then(|character| character.level)
+        .filter(|_| !query.is_empty())
         .map(|level| format!("level {level}"));
     let name = redacted::account(account, cx);
     let username = (!redacted::on(cx)).then_some(account.username.as_str());
@@ -268,7 +269,7 @@ fn find_account(
         character.and_then(|character| character.class.as_deref()),
         level.as_deref(),
     ];
-    has_words(texts, query).then(|| {
+    has_words(texts.into_iter().flatten(), query).then(|| {
         let (note, status) = if urgent && needs_you {
             (glance.first_detail_line(), None)
         } else {
@@ -285,31 +286,29 @@ fn find_account(
 
 fn find_setup(view: &SetupView, query: &str, cx: &App) -> Option<Found> {
     let setup = &view.setup;
-    let steps: Vec<SharedString> = setup
+    let name: SharedString = setup.name.clone().into();
+    let steps = setup
         .queue
         .iter()
-        .map(|step| script_catalog::name(&step.script, cx))
-        .collect();
-    let texts = std::iter::once(setup.name.as_str()).chain(steps.iter().map(|step| step.as_ref()));
-    has_words(texts.map(Some), query).then(|| Found {
+        .map(|step| script_catalog::name(&step.script, cx));
+    has_words(std::iter::once(name.clone()).chain(steps), query).then(|| Found {
         choice: Choice::Setup(setup.id()),
-        name: setup.name.clone().into(),
+        name,
         note: Some(view.summary.clone().unwrap_or_else(|| "No script".into())),
         status: None,
     })
 }
 
-fn has_words<'a>(texts: impl IntoIterator<Item = Option<&'a str>>, query: &str) -> bool {
+fn has_words(texts: impl IntoIterator<Item = impl Borrow<str>>, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
     let text = texts
         .into_iter()
-        .flatten()
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase();
-    query
-        .to_lowercase()
-        .split_whitespace()
-        .all(|word| text.contains(word))
+    query.split_whitespace().all(|word| text.contains(word))
 }
 
 impl Manager {

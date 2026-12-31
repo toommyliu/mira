@@ -184,8 +184,16 @@ fn actions_that_cannot_run_are_left_out(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn choosing_a_kind_narrows_the_results_and_typing_carries_on(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_search("search-kinds", None, cx);
+    cx.update(|_, cx| {
+        change_setup(id_of("Warlord farm", cx), cx, |setup| {
+            setup.queue.push(Step::of(dir.join("hunt.ts")));
+        });
+    });
+    cx.run_until_parked();
     cx.simulate_input("war");
     click("Setups", cx);
+    assert_eq!(options(cx), ["[Warlord farm]"]);
+    cx.simulate_input(" hun");
     assert_eq!(options(cx), ["[Warlord farm]"]);
     cx.simulate_input("p");
     assert_eq!(options(cx), Vec::<String>::new());
