@@ -2472,9 +2472,8 @@ impl ScriptsWindow {
         let meta = self.inputs_form(key).map(|form| &form.read(cx).meta);
         let listed = self
             .library
-            .iter()
-            .flat_map(|library| &library.entries)
-            .find(|entry| entry.path == path);
+            .as_ref()
+            .and_then(|library| library.entry(path));
         About {
             name: meta
                 .and_then(|meta| meta.name.clone())
