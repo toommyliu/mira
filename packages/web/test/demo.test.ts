@@ -112,3 +112,50 @@ test("a demo schedule next runs on a chosen day at the time it starts", () => {
   assert.deepEqual(next({ at: "21:05:00", days: ["Fri"] }), [5, 21, 5]);
   assert.deepEqual(next({ at: "06:30:00", days: ["Mon"] }), [1, 6, 30]);
 });
+
+test("bulk previews follow demo run inputs and sign matching accounts back in", () => {
+  const { row, send } = demo();
+  const ruby = row("Ruby");
+  const amber = row("Amber");
+  const scriptId = ruby.script?.id;
+  assert(scriptId);
+  const values = {
+    boss: "Ultra Engineer",
+    kills: 3,
+    items: ["Aura", "Insignia"],
+    rarity: ["Rare"],
+    bank: true,
+    room: "Private",
+  };
+  const preview = (kills: number) =>
+    send({
+      type: "plan_run",
+      accounts: [ruby.id, amber.id],
+      scriptId,
+      values: { ...values, kills },
+      same: "leave",
+    }).body;
+  const run = (account: typeof ruby, effect: "stops" | "logsIn", kills: number) =>
+    send({
+      type: "run_account",
+      target: {
+        accountId: account.id,
+        accountsRevision: 1,
+        tabId: account.tabId,
+        revision: account.revision,
+        inputsRevision: 0,
+        launchJob: null,
+        same: "leave",
+        effect,
+      },
+      scriptId,
+      inputs: { kind: "overrides", values: { ...values, kills } },
+    });
+  assert.deepEqual(preview(3), { effects: ["stays", "logsIn"] });
+  assert.deepEqual(preview(8), { effects: ["stops", "stops"] });
+  assert.equal(run(ruby, "stops", 8).status, 204);
+  assert.deepEqual(preview(8), { effects: ["stays", "stops"] });
+  assert.equal(run(amber, "logsIn", 3).status, 204);
+  assert.equal(row("Amber").login, "loggingIn");
+  assert.deepEqual(row("Amber").queue, amber.queue);
+});
