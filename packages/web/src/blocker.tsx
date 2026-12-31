@@ -33,9 +33,10 @@ import {
   type Fix,
   type Member,
   type Repair,
+  currentServerKey,
   fixOf,
   runOrder,
-  serverOf,
+  serverKey,
   simpleOrder,
   tabTarget,
 } from "./fleet.ts";
@@ -420,16 +421,24 @@ export function ServerPicker(props: {
     }, SERVER_POLL_MS);
     return () => clearTimeout(timer);
   });
-  const on = (server: string) =>
-    props.members.filter((member) => serverOf(member) === server).length;
-  const current = () => {
-    const [first, ...rest] = new Set(props.members.map(serverOf));
-    return rest.length === 0 ? (first ?? null) : null;
-  };
+  const counts = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const member of props.members) {
+      const key = currentServerKey(member);
+      if (key !== null) counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  });
+  const on = (server: string) => counts().get(serverKey(server)) ?? 0;
   const list = () => {
     const state = load.state();
     return state?.kind === "ok" ? state.value : null;
   };
+  const current = createMemo(() =>
+    props.members.length === 0
+      ? null
+      : (list()?.servers.find(({ name }) => on(name) === props.members.length)?.name ?? null),
+  );
   const [rechecking, setRechecking] = createSignal(false);
   let recheck: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(recheck));

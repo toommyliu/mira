@@ -107,7 +107,12 @@ export const blocked = (row: Row) => row.status === "needsYou";
 
 export const can = (row: Row, action: Action) => row.actions.includes(action);
 
-export const serverOf = ({ row }: Member) => row.place?.server ?? null;
+export const serverKey = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
+export const currentServerKey = ({ row }: Member) => {
+  const name = row.place?.server;
+  return name == null ? null : serverKey(name);
+};
 
 export function target(member: Member, fleet: Fleet): Target | null {
   const { tabId, revision } = member.row;

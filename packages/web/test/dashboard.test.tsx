@@ -2182,9 +2182,10 @@ test("only the current server and offline servers can't be picked", async () => 
       }),
     ),
   );
-  const { orders } = show(fleet({ accounts: [account("ruby")] }), (list) => (
-    <ServerPicker members={list()} />
-  ));
+  const current = fleet({
+    accounts: [account("ruby", { place: { server: "artix", area: null, cell: null } })],
+  });
+  const { orders } = show(current, (list) => <ServerPicker members={list()} />);
   await settle();
   const rows = [...document.querySelectorAll<HTMLElement>(".server")];
   expect(rows.map((row) => [row.textContent, row.ariaDisabled])).toEqual([
@@ -2194,6 +2195,7 @@ test("only the current server and offline servers can't be picked", async () => 
     ["Yokai5", null],
     ["YorumiOffline", "true"],
   ]);
+  expect(rows[0]?.ariaSelected).toBe("true");
   const bars = [...document.querySelectorAll<HTMLElement>(".signal")];
   expect(bars.map((bar) => bar.dataset["level"])).toEqual(["3", "2", "1", "0", "0"]);
 
@@ -5157,7 +5159,7 @@ test("changing server moves only the ticked accounts that are somewhere else", a
     fleet({
       accounts: [
         account("ruby", on("Artix", 1)),
-        account("opal", on("Yorumi", 2)),
+        account("opal", on("yorumi", 2)),
         account("pearl", on(null, 3)),
         account("onyx", on("Artix", 4)),
       ],

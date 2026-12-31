@@ -1,7 +1,7 @@
 import type { Fleet, Row } from "./api.ts";
 import type { Order } from "./commands.ts";
 import { count, names } from "./facts.ts";
-import { type Member, can, serverOf, simpleOrder, tabTarget } from "./fleet.ts";
+import { type Member, can, currentServerKey, serverKey, simpleOrder, tabTarget } from "./fleet.ts";
 import type { IconName } from "./icons.ts";
 
 export type BulkAction = "login" | "stop" | "restart" | "select_server" | "close";
@@ -36,7 +36,7 @@ export function bulkOrder(change: Change, member: Member, fleet: Fleet): Order |
     return action === undefined ? null : simpleOrder(member, fleet, action);
   }
   const tab = tabTarget(member.row);
-  return tab === null || serverOf(member) === change.server
+  return tab === null || currentServerKey(member) === serverKey(change.server)
     ? null
     : { type: "select_server", server: change.server, ...tab };
 }
