@@ -2144,14 +2144,16 @@ impl ScriptsWindow {
                 let values = values.clone();
                 this.edit_queue(cx, |queue| queue.set_values(id, values));
             }));
-            if queued.is_some_and(|entry| {
-                entry.waiting()
-                    && entry.values.is_some()
-                    && !packages::is_skua_script(&entry.script)
-            }) && inputs.read(cx).definition().is_some()
+            if let Some(entry) = queued
+                && entry.waiting()
+                && let Some(saved) = entry.values.as_deref()
+                && !packages::is_skua_script(&entry.script)
+                && inputs.read(cx).definition().is_some()
             {
                 let values = inputs.read(cx).edited();
-                self.edit_queue(cx, |queue| queue.set_values(id, values));
+                if values.as_ref() != Some(saved) {
+                    self.edit_queue(cx, |queue| queue.set_values(id, values));
+                }
             }
         }
         self.forms.insert(
