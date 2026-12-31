@@ -462,7 +462,7 @@ export default function* () {
 
     fn account(username: &str) -> Account {
         Account {
-            name: username.into(),
+            custom_name: None,
             username: username.into(),
             password: "hunter2".into(),
             server: None,
@@ -2860,7 +2860,7 @@ export default function* () {
 
         assert_eq!(
             start_setup(setup, Conflicts::Ask, cx).await,
-            Err(vec![account("main").name])
+            Err(vec!["main".to_owned()])
         );
         start_setup(setup, Conflicts::Skip, cx).await.unwrap();
         assert_eq!(queued_scripts(&tab, cx), std::slice::from_ref(&manual));

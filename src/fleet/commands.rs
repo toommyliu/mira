@@ -809,7 +809,7 @@ pub(crate) fn schedule_overlap(
                 .find_map(|member| store.account(member))?;
             Some(ScheduleOverlap {
                 account: account.id(),
-                account_name: account.name.clone(),
+                account_name: account.display_name().to_owned(),
                 setup: other.id(),
                 setup_name: other.name.clone(),
             })
@@ -1746,7 +1746,11 @@ mod tests {
         cx.update(|cx| {
             let sent = cx.global_mut::<Client>().setup.take()?;
             let targets = sent.targets.iter().filter(|target| target.wanted(cx));
-            Some(targets.map(|target| target.account.name.clone()).collect())
+            Some(
+                targets
+                    .map(|target| target.account.display_name().to_owned())
+                    .collect(),
+            )
         })
     }
 

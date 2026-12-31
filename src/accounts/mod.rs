@@ -21,7 +21,11 @@ use serde::{Deserialize, Serialize};
 use self::setups::{Setup, Setups};
 use crate::domain::auth::Credentials;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+
+fn supported(version: u32) -> bool {
+    matches!(version, 2 | VERSION)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String")]
@@ -36,7 +40,8 @@ impl From<String> for AccountId {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Account {
-    pub(crate) name: String,
+    #[serde(rename = "name", skip_serializing_if = "Option::is_none")]
+    pub(crate) custom_name: Option<String>,
     pub(crate) username: String,
     pub(crate) password: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,6 +59,18 @@ impl AccountId {
 }
 
 impl Account {
+    pub(crate) fn display_name(&self) -> &str {
+        self.custom_name.as_deref().unwrap_or(&self.username)
+    }
+
+    fn normalize_name(&mut self) {
+        if let Some(name) = &self.custom_name
+            && (name.trim().is_empty() || name == &self.username)
+        {
+            self.custom_name = None;
+        }
+    }
+
     pub(crate) fn id(&self) -> AccountId {
         AccountId::of(&self.username)
     }
@@ -72,7 +89,6 @@ impl Account {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Draft {
-    pub(crate) name: String,
     pub(crate) username: String,
     pub(crate) password: String,
     pub(crate) server: Option<String>,
@@ -82,7 +98,7 @@ pub(crate) struct Draft {
 impl fmt::Debug for Account {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Account")
-            .field("name", &self.name)
+            .field("custom_name", &self.custom_name)
             .field("username", &self.username)
             .field("server", &self.server)
             .finish_non_exhaustive()
@@ -92,7 +108,6 @@ impl fmt::Debug for Account {
 impl Draft {
     pub(crate) fn of(account: &Account) -> Self {
         Self {
-            name: account.name.clone(),
             username: account.username.clone(),
             password: account.password.clone(),
             server: account.server.clone(),
@@ -103,6 +118,8 @@ impl Draft {
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Invalid {
+    #[error("This account no longer exists.")]
+    Missing,
     #[error("Enter a username.")]
     NoUsername,
     #[error("Enter a password.")]
@@ -166,22 +183,25 @@ impl Accounts {
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, Unparsed> {
-        let saved: Saved = serde_json::from_slice(bytes).map_err(|error| {
+        let mut saved: Saved = serde_json::from_slice(bytes).map_err(|error| {
             #[derive(Deserialize)]
             struct Header {
                 version: Option<u32>,
             }
             if error.is_data()
                 && serde_json::from_slice::<Header>(bytes)
-                    .is_ok_and(|header| header.version != Some(VERSION))
+                    .is_ok_and(|header| !header.version.is_some_and(supported))
             {
                 Unparsed::Unsupported(error.to_string())
             } else {
                 Unparsed::Damaged(error.to_string())
             }
         })?;
-        if saved.version != VERSION {
+        if !supported(saved.version) {
             return Err(Unparsed::Unsupported(format!("version {}", saved.version)));
+        }
+        for account in &mut saved.accounts {
+            account.normalize_name();
         }
         let setups = Setups::parse(saved.setups).map_err(Unparsed::Damaged)?;
         Ok(Self::new(saved.accounts, setups))
@@ -232,18 +252,17 @@ impl Accounts {
         self.check(editing, &draft)?;
         let username = draft.username.trim().to_owned();
         let id = AccountId::of(&username);
-        let name = draft.name.trim();
-        let account = Account {
-            name: if name.is_empty() {
-                username.clone()
-            } else {
-                name.to_owned()
-            },
+        let previous = editing
+            .map(|old| self.by_id.get(old).copied().ok_or(Invalid::Missing))
+            .transpose()?;
+        let mut account = Account {
+            custom_name: previous.and_then(|index| self.list[index].custom_name.take()),
             username,
             password: draft.password,
             server: server_name(draft.server),
         };
-        match editing.and_then(|editing| self.by_id.get(editing).copied()) {
+        account.normalize_name();
+        match previous {
             Some(index) => self.list[index] = account,
             None => self.list.push(account),
         }
@@ -252,6 +271,14 @@ impl Accounts {
             self.setups.rename_member(old, &id);
         }
         Ok(id)
+    }
+
+    fn set_display_name(&mut self, id: &AccountId, name: &str) -> Result<(), Invalid> {
+        let index = self.by_id.get(id).ok_or(Invalid::Missing)?;
+        let account = &mut self.list[*index];
+        account.custom_name = Some(name.trim().to_owned());
+        account.normalize_name();
+        Ok(())
     }
 
     fn set_server(&mut self, ids: &HashSet<AccountId>, server: Option<String>) {
@@ -321,6 +348,14 @@ impl AccountsStore {
         Ok(id)
     }
 
+    pub(crate) fn set_display_name(
+        id: &AccountId,
+        name: &str,
+        cx: &mut App,
+    ) -> Result<(), SaveError> {
+        Self::edit(cx, |accounts| Ok(accounts.set_display_name(id, name)?))
+    }
+
     pub(crate) fn remove_account(id: &AccountId, cx: &mut App) -> Result<(), SaveError> {
         Self::edit(cx, |accounts| {
             accounts.remove(id);
@@ -356,7 +391,7 @@ pub(crate) fn install_from(folder: &Path, cx: &mut App) {
 pub(crate) fn write_accounts(folder: &Path, usernames: &[&str]) {
     let accounts: Vec<_> = usernames
         .iter()
-        .map(|name| serde_json::json!({ "name": name, "username": name, "password": "hunter2" }))
+        .map(|name| serde_json::json!({ "username": name, "password": "hunter2" }))
         .collect();
     let saved = serde_json::json!({ "version": VERSION, "accounts": accounts, "setups": [] });
     std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();

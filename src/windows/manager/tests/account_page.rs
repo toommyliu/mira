@@ -383,10 +383,12 @@ fn snapshot_long_names() {
     let long = "a script with a name long enough to run past the edge of a narrow window";
     at_both_sizes("manager-account-long", move |manager, _, cx| {
         let username = "accountwithalongname";
-        let who = AccountsStore::read(cx).account(&id(username)).unwrap();
-        let mut draft = crate::accounts::Draft::of(who);
-        draft.name = "The account whose display name nobody ever thought to shorten".into();
-        AccountsStore::save_account(Some(&id(username)), draft, cx).unwrap();
+        AccountsStore::set_display_name(
+            &id(username),
+            "The account whose display name nobody ever thought to shorten",
+            cx,
+        )
+        .unwrap();
         let choose = DialogRequest::Choose {
             message: "Which of these rewards should this account take when the quest hands them out?".into(),
             title: Some("Choose a reward for the long quest".into()),
@@ -691,7 +693,8 @@ fn escape_closes_what_is_open_on_the_page_before_it_leaves_the_page(cx: &mut gpu
     };
     assert!(!shows("More", cx));
     for (action, dialog) in [
-        ("Edit account", "Save"),
+        ("Change display name", "Display name"),
+        ("Edit login", "Save"),
         ("Remove account…", "Remove alt4?"),
     ] {
         press(action, cx);
@@ -1182,7 +1185,7 @@ fn a_failed_script_restarts_and_a_failed_login_tries_again(cx: &mut gpui::TestAp
     });
     cx.run_until_parked();
     assert!(shows("Log in", cx));
-    press("Edit account", cx);
+    press("Edit login", cx);
     assert!(manager.read_with(cx, |manager, _| {
         manager
             .form

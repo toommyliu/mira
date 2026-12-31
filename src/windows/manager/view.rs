@@ -184,12 +184,12 @@ pub(super) fn back_link(
         .child(link)
 }
 
-pub(super) fn title(theme: &Theme, text: impl Into<SharedString>) -> Div {
+pub(super) fn title(theme: &Theme, text: impl IntoElement) -> Div {
     div()
         .text_size(theme.typography.body + px(2.0))
         .line_height(theme.layout.control)
         .font_weight(FontWeight::SEMIBOLD)
-        .child(text.into())
+        .child(text)
 }
 
 pub(super) fn list_fade(color: Hsla, scrolled: Pixels) -> Div {
@@ -687,7 +687,6 @@ impl Manager {
                             ),
                         ),
                 )
-                .child(Field::new("Display name · optional", form.name.clone()))
                 .child(
                     Field::new("Login server", server).end_slot(
                         h_flex()
@@ -705,7 +704,7 @@ impl Manager {
                 .children(mode)
                 .children(other.map(|error| problem(theme, "account-problem", error)));
         let (title, save) = match form.editing {
-            Some(_) => ("Edit account", "Save"),
+            Some(_) => ("Edit login", "Save"),
             None => ("Add account", "Add account"),
         };
         let hidden = redacted::on(cx);
@@ -877,7 +876,7 @@ impl Manager {
             ),
             Ask::Remove { account } => {
                 let id = account.id();
-                let name = shown(&id, &account.name);
+                let name = shown(&id, account.display_name());
                 let setups = AccountsStore::read(cx)
                     .setups()
                     .iter()

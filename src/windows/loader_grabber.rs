@@ -2125,7 +2125,7 @@ mod tests {
         let (send, outputs) = async_channel::unbounded();
         let (_stats_tx, stats) = tokio::sync::watch::channel(None);
         let main = Account {
-            name: "main".into(),
+            custom_name: None,
             username: "main".into(),
             password: "hunter2".into(),
             server: None,
@@ -2210,7 +2210,7 @@ mod tests {
         let (second_send, second_outputs) = async_channel::unbounded();
         let (_second_stats_tx, second_stats) = tokio::sync::watch::channel(None);
         let alt = Account {
-            name: "alt".into(),
+            custom_name: None,
             username: "alt".into(),
             password: "hunter2".into(),
             server: None,

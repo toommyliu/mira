@@ -87,7 +87,7 @@ pub(crate) fn account_name(
 }
 
 pub(crate) fn account(account: &Account, cx: &App) -> SharedString {
-    account_name(&account.id(), account.name.clone(), cx)
+    account_name(&account.id(), account.display_name().to_owned(), cx)
 }
 
 pub(crate) fn tab(tab: &impl TabPlayer, cx: &App) -> SharedString {

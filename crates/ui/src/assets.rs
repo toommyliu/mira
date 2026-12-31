@@ -24,6 +24,7 @@ impl AssetSource for Assets {
             "icons/flask-conical.svg" => include_str!("../assets/icons/lucide/flask-conical.svg"),
             "icons/grip-vertical.svg" => include_str!("../assets/icons/lucide/grip-vertical.svg"),
             "icons/log-in.svg" => include_str!("../assets/icons/lucide/log-in.svg"),
+            "icons/login-key.svg" => include_str!("../assets/icons/login-key.svg"),
             "icons/server.svg" => include_str!("../assets/icons/lucide/server.svg"),
             "icons/chevron-down.svg" => include_str!("../assets/icons/lucide/chevron-down.svg"),
             "icons/chevron-right.svg" => include_str!("../assets/icons/lucide/chevron-right.svg"),

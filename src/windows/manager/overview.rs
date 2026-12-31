@@ -720,7 +720,7 @@ impl Manager {
                 if edit && self.page.account().is_none() {
                     fixes.push(act(
                         1,
-                        "Edit account",
+                        "Edit login",
                         |this, account, cx| this.edit(Some(&account), cx),
                         cx,
                     ));
@@ -865,7 +865,7 @@ fn account_menu(this: WeakEntity<Manager>, account: Account) -> Items {
 
 fn edit_item(this: &WeakEntity<Manager>, account: &Account) -> MenuItem {
     let edited = account.clone();
-    targets_item(this, &[], "Edit account", move |manager, _, _, cx| {
+    targets_item(this, &[], "Edit login", move |manager, _, _, cx| {
         manager.edit(Some(&edited), cx)
     })
 }

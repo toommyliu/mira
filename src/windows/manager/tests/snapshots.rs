@@ -318,6 +318,61 @@ fn snapshot_a_selection_at_opening_and_minimum_size() {
 }
 
 #[test]
+fn snapshot_manager_display_name() {
+    shoot_with(
+        "manager-account-name-focus",
+        opening(),
+        Scene::MidRun,
+        None,
+        |cx, owner| mira_ui::press_keys(cx, owner, &["escape"]),
+        |manager, window, cx| {
+            let account = id("alt8");
+            AccountsStore::set_display_name(&account, "Daily quests", cx).unwrap();
+            manager.open_page(account, cx);
+            manager.rename_account(window, cx);
+        },
+    );
+    for (name, window, custom_name, rename) in [
+        ("manager-account-rename", opening(), None, true),
+        (
+            "manager-account-rename-min",
+            size(px(720.0), px(420.0)),
+            Some("Daily quests"),
+            true,
+        ),
+        (
+            "manager-account-rename-long-min",
+            size(px(720.0), px(420.0)),
+            Some("The account whose display name nobody ever thought to shorten"),
+            true,
+        ),
+        (
+            "manager-account-named",
+            opening(),
+            Some("Daily quests"),
+            false,
+        ),
+    ] {
+        shoot(
+            name,
+            window,
+            Scene::MidRun,
+            None,
+            move |manager, window, cx| {
+                let account = id("alt8");
+                if let Some(name) = custom_name {
+                    AccountsStore::set_display_name(&account, name, cx).unwrap();
+                }
+                manager.open_page(account, cx);
+                if rename {
+                    manager.rename_account(window, cx);
+                }
+            },
+        );
+    }
+}
+
+#[test]
 fn snapshot_every_confirmation() {
     shoot(
         "manager-dialog-stop",

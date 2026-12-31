@@ -14,7 +14,7 @@ pub(super) fn sections(cx: &App) -> Vec<Section> {
                     LABEL,
                     Some(
                         "Lite connects directly to the server without running Ruffle. \
-                         Edit a saved account or right-click its tab to choose Tab mode.",
+                         To set Tab mode, choose Edit login on the account page or right-click the tab.",
                     ),
                     Switch::new("lite-tabs", LABEL, settings::lite_tabs(cx))
                         .hide_label()

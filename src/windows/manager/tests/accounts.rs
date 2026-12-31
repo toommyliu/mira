@@ -195,7 +195,7 @@ fn computer_use_reaches_setup_and_account_actions_without_hover(cx: &mut gpui::T
     );
     keystroke("escape", cx);
     manager.update(cx, |manager, cx| manager.open_page(id("main"), cx));
-    activate("Edit account", cx);
+    activate("Edit login", cx);
     manager.read_with(cx, |manager, _| {
         let form = manager.form.as_ref().filter(|form| form.open).unwrap();
         assert_eq!(form.editing, Some(id("main")));
@@ -478,6 +478,114 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
 }
 
 #[gpui::test]
+fn clearing_a_display_name_restores_the_username(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("account-display-name", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let saved_name = || {
+        let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+        saved.get(&id("player")).unwrap().display_name().to_owned()
+    };
+
+    manager.update(cx, |manager, cx| manager.edit(None, cx));
+    assert_eq!(focused(cx), "Username");
+    cx.simulate_input("Player");
+    tab_to("Password", cx);
+    cx.simulate_input("secret");
+    assert!(!crate::test_support::screen(cx).contains("Display name"));
+    keystroke("enter", cx);
+    assert_eq!(saved_name(), "Player");
+
+    manager.update(cx, |manager, cx| manager.open_page(id("player"), cx));
+    cx.run_until_parked();
+    press("Change display name", cx);
+    assert_eq!(focused(cx), "Display name");
+    cx.simulate_input("Daily quests");
+    keystroke("enter", cx);
+    assert_eq!(saved_name(), "Daily quests");
+    assert_eq!(focused(cx), "Change display name");
+
+    press("Edit login", cx);
+    assert!(!crate::test_support::screen(cx).contains("Display name"));
+    press("Save", cx);
+    assert_eq!(saved_name(), "Daily quests");
+
+    press("Change display name", cx);
+    keystroke("backspace", cx);
+    keystroke("enter", cx);
+    assert_eq!(saved_name(), "Player");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn editing_the_title_saves_on_leaving_the_field_but_not_the_window(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("title-focus", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    manager.update(cx, |manager, cx| manager.open_page(id("alt8"), cx));
+    cx.run_until_parked();
+    let saved_name = || {
+        let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+        saved.get(&id("alt8")).unwrap().display_name().to_owned()
+    };
+
+    click("account-name", cx);
+    assert_eq!(focused(cx), "Display name");
+    cx.simulate_input("Unfinished");
+    cx.deactivate_window();
+    cx.run_until_parked();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(focused(cx), "Display name");
+    assert_eq!(saved_name(), "alt8");
+    keystroke("escape", cx);
+    assert_eq!(focused(cx), "Change display name");
+    assert_eq!(saved_name(), "alt8");
+
+    click("account-name", cx);
+    cx.simulate_input("Daily quests");
+    keystroke("tab", cx);
+    assert_eq!(saved_name(), "Daily quests");
+    click("account-name", cx);
+    cx.simulate_input("Weekend");
+    click("back-link", cx);
+    assert_eq!(saved_name(), "Weekend");
+    assert!(manager.read_with(cx, |manager, _| manager.page.account().is_none()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_failed_display_name_save_keeps_the_name_for_retry(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("retry-display-name", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let blocked = block_replacement(dir.join("accounts.json"));
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| manager.open_page(id("alt8"), cx));
+    cx.run_until_parked();
+    press("Change display name", cx);
+    cx.simulate_input("Daily quests");
+    keystroke("enter", cx);
+    assert!(notice(&manager, cx).is_some());
+    assert!(crate::test_support::screen(cx).contains("Daily quests"));
+    cx.update(|_, cx| assert_eq!(accounts(cx, &["alt8"])[0].display_name(), "alt8"));
+    drop(blocked);
+    cx.simulate_click(gpui::point(px(430.0), px(200.0)), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("account-name-editor").is_some());
+    tab_to("Display name", cx);
+    keystroke("enter", cx);
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    assert_eq!(
+        saved.get(&id("alt8")).unwrap().display_name(),
+        "Daily quests"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn the_account_form_saves_its_mode_with_a_new_username(cx: &mut gpui::TestAppContext) {
     use account_settings::ClientMode;
 
@@ -507,7 +615,9 @@ fn the_account_form_saves_its_mode_with_a_new_username(cx: &mut gpui::TestAppCon
         let saved = account_settings::get(&id("renamed"), cx);
         assert_eq!(saved.client_mode, ClientMode::Lite);
         assert!(saved.options.game.anti_afk);
-        manager.edit(Some(&accounts(cx, &["renamed"])[0]), cx);
+        let renamed = &accounts(cx, &["renamed"])[0];
+        assert_eq!(renamed.display_name(), "renamed");
+        manager.edit(Some(renamed), cx);
         assert_eq!(
             manager.form.as_ref().unwrap().client_mode(),
             ClientMode::Lite

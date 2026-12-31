@@ -72,7 +72,7 @@ fn session(view: Entity<PlayerView>) -> GameTab<PlayerView> {
 
 fn account(name: &str) -> Account {
     Account {
-        name: name.into(),
+        custom_name: None,
         username: name.into(),
         password: "hunter2".into(),
         server: None,

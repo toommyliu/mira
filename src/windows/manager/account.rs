@@ -10,7 +10,7 @@ use gpui::{
 use mira_ui::{
     Theme, h_flex, nav,
     primitives::{
-        Align, Button, Icon, Input, Popover, Scrollbar,
+        Align, Button, Icon, Input, InputEvent, Popover, Scrollbar,
         button::{Size, Variant},
         icon, small_icon,
     },
@@ -19,8 +19,9 @@ use mira_ui::{
 };
 
 use super::{
-    Ask, Manager, Scope,
+    Ask, Manager, Scope, Topic,
     blocker::{Answering, Blocker, MissingInputs, Quick, SERVER_ROW, ServerList, server_of},
+    input,
     overview::{can_launch, small},
     run::RunRequest,
     tab_of,
@@ -63,8 +64,16 @@ pub(super) const PICKER_WIDTH: Pixels = px(380.0);
 const PATH_WIDTHS: [Pixels; 2] = [px(200.0), px(420.0)];
 const EXPORT_FAILED: &str = "Couldn't save the log. Try again in a different folder.";
 
+struct Rename {
+    name: Entity<Input>,
+    failed: bool,
+    _events: [Subscription; 2],
+}
+
 pub(super) struct Detail {
     account: AccountId,
+    rename_button: FocusHandle,
+    rename: Option<Rename>,
     log: Entity<LogPage>,
     scroll: ScrollHandle,
     answering: Option<Answering>,
@@ -86,6 +95,8 @@ impl Detail {
         });
         Self {
             account,
+            rename_button: cx.focus_handle(),
+            rename: None,
             log,
             scroll: ScrollHandle::new(),
             answering: None,
@@ -359,6 +370,9 @@ impl Manager {
             .take()
             .filter(|detail| detail.account == id)
             .unwrap_or_else(|| Detail::new(id.clone(), cx));
+        if redacted::on(cx) {
+            detail.rename = None;
+        }
         let fleet = self.fleet.read(cx).snapshot().clone();
         let tab = tab_of(&fleet, &id);
         let blocker = fleet
@@ -588,8 +602,7 @@ impl Manager {
                     .start_slot(icon(glyph, theme.muted_foreground).size(Size::Small.icon_size()))
             };
             let edited = account.clone();
-            let edit = tool("edit-account", Icon::SquarePen, "Edit account")
-                .child("Edit")
+            let edit = tool("edit-account", Icon::LoginKey, "Edit login")
                 .on_click(cx.listener(move |this, _, _, cx| this.edit(Some(&edited), cx)));
             let ask = Ask::Remove {
                 account: account.clone(),
@@ -618,6 +631,174 @@ impl Manager {
         } else {
             self.search_line(theme, crumb, tools, window, cx)
         }
+    }
+
+    pub(super) fn rename_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(detail) = &mut self.detail else {
+            return;
+        };
+        let Some(account) = AccountsStore::read(cx).account(&detail.account) else {
+            return;
+        };
+        if redacted::on(cx) {
+            return;
+        }
+        let username = account.username.clone();
+        let name = input(
+            account.display_name().to_owned(),
+            |cx| Input::new("Display name", cx).title().placeholder(username),
+            cx,
+        );
+        name.update(cx, |name, cx| {
+            name.set_description(Some("Leave blank to show your username.".into()), cx);
+            name.select_all(cx);
+        });
+        let focus = name.focus_handle(cx);
+        let events = [
+            cx.subscribe_in(&name, window, |this, _, event, window, cx| {
+                if let InputEvent::Submitted = event {
+                    this.save_name(cx);
+                    if let Some(detail) = &this.detail {
+                        window.focus(&detail.rename_button, cx);
+                    }
+                }
+            }),
+            cx.on_blur(&focus, window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.finish_rename(cx);
+                }
+            }),
+        ];
+        detail.rename = Some(Rename {
+            name,
+            failed: false,
+            _events: events,
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(detail) = &mut self.detail
+            && detail.rename.take().is_some()
+        {
+            window.focus(&detail.rename_button, cx);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn finish_rename(&mut self, cx: &mut Context<Self>) {
+        // A failed write needs an explicit retry. Clicking elsewhere must not repeat it.
+        if let Some(rename) = self
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.rename.as_ref())
+            && !rename.failed
+        {
+            self.save_name(cx);
+        }
+    }
+
+    fn save_name(&mut self, cx: &mut Context<Self>) {
+        let Some(detail) = &mut self.detail else {
+            return;
+        };
+        let Some(mut rename) = detail.rename.take() else {
+            return;
+        };
+        cx.notify();
+        let Some(account) = AccountsStore::read(cx).account(&detail.account) else {
+            return;
+        };
+        let name = rename.name.read(cx).text().trim();
+        if redacted::on(cx)
+            || name == account.display_name()
+            || (name.is_empty() && account.custom_name.is_none())
+        {
+            return;
+        }
+        let name = name.to_owned();
+        let trigger = detail.rename_button.clone();
+        let manager = cx.weak_entity();
+        let restore = move |this: &mut Self, cx: &mut Context<Self>| {
+            if !redacted::on(cx)
+                && !this.dialog_open()
+                && let Some(detail) = &mut this.detail
+                && detail.rename_button == trigger
+                && detail.rename.is_none()
+            {
+                rename.failed = true;
+                rename
+                    .name
+                    .update(cx, |field, cx| field.set_invalid(true, cx));
+                detail.rename = Some(rename);
+                cx.notify();
+            }
+        };
+        match AccountsStore::set_display_name(&detail.account, &name, cx) {
+            Ok(()) => {
+                AccountsStore::on_failure(cx, move |_, cx| {
+                    let _ = manager.update(cx, restore);
+                });
+                self.settle(Topic::Edits);
+            }
+            Err(error) => {
+                self.warn(Topic::Edits, error.to_string());
+                restore(self, cx);
+            }
+        }
+    }
+
+    fn account_title(&self, theme: &Theme, account: &Account, cx: &Context<Self>) -> AnyElement {
+        let name = redacted::account(account, cx);
+        let label = title(theme, name.clone())
+            .debug_selector(|| "account-name".into())
+            .min_w_0()
+            .truncate();
+        let Some(detail) = self.detail.as_ref().filter(|_| !redacted::on(cx)) else {
+            return label.into_any_element();
+        };
+        let inset = theme.space(1.5);
+        if let Some(rename) = &detail.rename {
+            let color = if rename.failed {
+                theme.invalid_border()
+            } else {
+                theme.ring
+            };
+            return title(theme, rename.name.clone())
+                .id("account-name-editor")
+                .debug_selector(|| "account-name-editor".into())
+                .relative()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .h(theme.layout.control_sm)
+                .line_height(theme.typography.body_line)
+                .ml(-inset)
+                .px(inset)
+                .mr(theme.space(4.0))
+                .rounded(theme.radius.small)
+                .bg(theme.input_fill())
+                .child(theme.outline(color, theme.radius.small, px(0.0), px(1.0)))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.finish_rename(cx)))
+                .into_any_element();
+        }
+        Button::new("rename-account-button", "Change display name")
+            .description(name)
+            .tooltip("Change display name")
+            .focus(detail.rename_button.clone())
+            .variant(Variant::Ghost)
+            .size(Size::Small)
+            .ml(-inset)
+            .px(inset)
+            .flex_initial()
+            .min_w_0()
+            .child(label)
+            .end_slot(icon(Icon::Pencil, theme.muted_foreground))
+            .on_click(cx.listener(|this, _, window, cx| this.rename_account(window, cx)))
+            .into_any_element()
     }
 
     fn account_head(
@@ -676,12 +857,9 @@ impl Manager {
             .child(
                 h_flex()
                     .min_w_0()
+                    .min_h(theme.layout.control)
                     .gap(theme.space(2.5))
-                    .child(
-                        title(theme, redacted::account(account, cx))
-                            .min_w_0()
-                            .truncate(),
-                    )
+                    .child(self.account_title(theme, account, cx))
                     .child(state(theme, standing).flex_none()),
             )
             .child(
