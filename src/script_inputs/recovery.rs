@@ -206,7 +206,7 @@ impl Recovery {
                                 store.reset.insert(name.clone());
                             }
                         }
-                        store.note_presets(&name, &[]);
+                        store.presets_changed([name.clone()]);
                     }
                     Err(error) => {
                         tracing::error!(%error, "couldn't recover saved inputs");

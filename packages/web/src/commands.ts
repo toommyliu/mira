@@ -7,6 +7,7 @@ import {
   type JobId,
   type Posted,
   type PresetId,
+  type RunEffect,
   type ScriptId,
   type SetupId,
   type TabId,
@@ -43,7 +44,29 @@ export type StartConflicts =
   | { conflicts?: "enqueue" | "skip" }
   | { conflicts: "replace"; confirm: string };
 
+export type Same = "leave" | "restart";
+
 export type Order =
+  | {
+      type: "plan_run";
+      accounts: readonly AccountId[];
+      scriptId: ScriptId;
+      values: Readonly<Record<string, unknown>>;
+      same: Same;
+    }
+  | {
+      type: "run_account";
+      target: AccountTarget & {
+        tabId: TabId | null;
+        revision: number | null;
+        launchJob: JobId | null;
+        inputsRevision: number;
+        same: Same;
+        effect: RunEffect;
+      };
+      scriptId: ScriptId;
+      inputs: RunInputs;
+    }
   | ({ type: "launch" } & AccountTarget)
   | { type: "close" | "stop"; target: Target }
   | ({ type: "login" | "restart" } & TabTarget)

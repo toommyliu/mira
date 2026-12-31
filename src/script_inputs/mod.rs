@@ -352,6 +352,7 @@ pub(crate) struct ScriptInputStore {
     retry: RetryState,
     reset: HashSet<PathBuf>,
     writes: RefCell<HashMap<PathBuf, Write>>,
+    // The dashboard uses the preset revision to refresh both presets and current values.
     presets_generation: u64,
     preset_revisions: HashMap<PathBuf, u64>,
 }
@@ -399,12 +400,6 @@ impl ScriptInputStore {
         self.files
             .get(name)
             .map_or(&[], |file| &file.inputs.presets)
-    }
-
-    fn note_presets(&mut self, name: &Path, before: &[Preset]) {
-        if self.presets(name) != before {
-            self.presets_changed([name.to_owned()]);
-        }
     }
 
     fn presets_changed(&mut self, names: impl IntoIterator<Item = PathBuf>) {
@@ -655,11 +650,14 @@ pub(crate) fn preset_lookup(
     {
         packages = store.packages.clone();
         for (name, file) in &store.files {
-            if !file.inputs.presets.is_empty() && !store.damaged.contains_key(name) {
+            let revision = store.preset_revisions.get(name).copied().unwrap_or(0);
+            if (revision != 0 || !file.inputs.presets.is_empty())
+                && !store.damaged.contains_key(name)
+            {
                 presets.insert(
                     file.script.clone(),
                     (
-                        store.preset_revisions.get(name).copied().unwrap_or(0),
+                        revision,
                         file.inputs
                             .presets
                             .iter()
@@ -883,6 +881,15 @@ pub(crate) fn for_launch<'a>(script: &Path, cx: &'a App) -> Option<&'a ScriptInp
     cx.global::<ScriptInputStore>().for_launch(script)
 }
 
+pub(crate) fn revision(script: &Path, cx: &App) -> u64 {
+    let store = cx.global::<ScriptInputStore>();
+    store
+        .key(script)
+        .filter(|key| store.files.contains_key(&key.filename))
+        .and_then(|key| store.preset_revisions.get(&key.filename).copied())
+        .unwrap_or(0)
+}
+
 pub(crate) fn saved(script: &Path, cx: &App) -> Supplied {
     cx.global::<ScriptInputStore>().saved(script)
 }
@@ -956,7 +963,6 @@ pub(crate) fn reload(script: &Path, cx: &mut App) {
             {
                 return;
             }
-            let before = &local.inputs.presets;
             match result {
                 Ok(Some(file)) => {
                     store.files.insert(name.clone(), Arc::new(file));
@@ -970,7 +976,13 @@ pub(crate) fn reload(script: &Path, cx: &mut App) {
                     return;
                 }
             }
-            store.note_presets(&name, before);
+            if store
+                .files
+                .get(&name)
+                .is_none_or(|file| file.inputs != local.inputs)
+            {
+                store.presets_changed([name.clone()]);
+            }
             store.failed.remove(&name);
         });
     })
@@ -985,10 +997,13 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut ScriptI
     };
     let mut inputs = old.clone();
     change(&mut inputs);
-    if &inputs == old && !store.failed.contains_key(&key.filename) {
+    let changed = inputs.current != old.current || inputs.presets != old.presets;
+    if !changed
+        && inputs.selected_preset_id == old.selected_preset_id
+        && !store.failed.contains_key(&key.filename)
+    {
         return;
     }
-    let presets_changed = inputs.presets != old.presets;
     let file = Arc::new(File {
         version: 1,
         script: key.script.clone(),
@@ -999,7 +1014,7 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut ScriptI
         Some(SaveFailure::Reload(_)) => {
             let store = cx.global_mut::<ScriptInputStore>();
             store.files.insert(key.clone(), file);
-            store.presets_changed(presets_changed.then_some(key));
+            store.presets_changed(changed.then_some(key));
             return;
         }
         Some(SaveFailure::Retry(expected)) => expected.clone(),
@@ -1029,7 +1044,7 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut ScriptI
         .shared();
     let store = cx.global_mut::<ScriptInputStore>();
     store.files.insert(key.clone(), file.clone());
-    store.presets_changed(presets_changed.then(|| key.clone()));
+    store.presets_changed(changed.then(|| key.clone()));
     store.writes.get_mut().insert(key.clone(), write.clone());
     cx.spawn(async move |cx| {
         let written = write.await;

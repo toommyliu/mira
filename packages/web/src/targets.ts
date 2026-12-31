@@ -1,10 +1,11 @@
-import type { Fleet } from "./api.ts";
-import { count } from "./facts.ts";
+import type { Fleet, RunEffect as AccountEffect } from "./api.ts";
+import { count, names } from "./facts.ts";
 import { type Member, type Scope, can, inScope, keyText } from "./fleet.ts";
 
-export type RunEffect = "starts" | "opens" | "stops" | "queues";
+export type RunEffect = AccountEffect | "queues";
 
-export function runEffect({ row }: Member): RunEffect {
+export function runEffect({ row, account }: Member): RunEffect {
+  if (account !== null) return account.runEffect;
   if (can(row, "run")) return row.tabId === null ? "opens" : "starts";
   return can(row, "replace") ? "stops" : "queues";
 }
@@ -18,10 +19,27 @@ export const ready = (member: Member) => online(member) && runEffect(member) ===
 
 export type RowNote = { text: string; change: boolean };
 
-export function rowNote(member: Member, picked: boolean): RowNote | null {
+export function rowNote(
+  member: Member,
+  picked: boolean,
+  effect = runEffect(member),
+): RowNote | null {
   const script = member.row.script?.name ?? null;
   const current = { text: member.row.statusLabel, change: false };
-  switch (runEffect(member)) {
+  switch (effect) {
+    case "stays":
+      return { text: "Already running", change: false };
+    case "logsIn":
+      return picked ? { text: "Logs in first", change: true } : current;
+    case "clears":
+      if (picked) return { text: "Clears its queue", change: true };
+      return {
+        text:
+          member.row.queue.waiting.length > 0
+            ? `${member.row.queue.waiting.length} queued`
+            : (script ?? current.text),
+        change: false,
+      };
     case "starts":
       return ready(member) ? null : current;
     case "opens":
@@ -85,14 +103,34 @@ export function tick(
   return mark(before, reached, on);
 }
 
-export function runSummary(targets: readonly Member[]): string {
-  const having = (effect: RunEffect) =>
-    targets.filter((member) => runEffect(member) === effect).length;
+export function runSummary(targets: readonly Member[], effectOf = runEffect): string {
+  const effects = targets.map(effectOf);
+  const having = (effect: RunEffect) => effects.filter((each) => each === effect).length;
   const only = targets.length === 1;
-  const stops = having("stops");
-  const opens = having("opens");
-  const stopped = only ? "the current script" : count(stops, "script", "scripts");
-  const opened = `${only ? "the account" : count(opens, "account", "accounts")} first`;
-  if (stops === 0) return opens === 0 ? "" : `Opens ${opened}.`;
-  return `Running now stops ${stopped}${opens === 0 ? "" : ` and opens ${opened}`}.`;
+  const clause = (effect: RunEffect, verb: string, one: string, unit: string) => {
+    const n = having(effect);
+    return n === 0 ? [] : [only ? one : `${verb} ${count(n, unit, unit + "s")}`];
+  };
+  const now = [
+    ...clause("stops", "stops", "stops the current script", "script"),
+    ...clause("clears", "clears", "clears its queue", "queue"),
+  ];
+  const before = [
+    ...clause("opens", "opens", "opens the account", "account"),
+    ...clause("logsIn", "logs in", "logs the account in", "account"),
+  ];
+  const actions = names([...now, ...before]);
+  const lines = [];
+  if (actions) {
+    const subject = now.length
+      ? `Running now ${actions}`
+      : actions[0]?.toUpperCase() + actions.slice(1);
+    lines.push(`${subject}${before.length ? " first" : ""}.`);
+  }
+  const stays = having("stays");
+  if (stays > 0) {
+    const subject = only ? targets[0]?.name : count(stays, "account", "accounts");
+    lines.push(`${subject} ${stays === 1 ? "is" : "are"} already running this script.`);
+  }
+  return lines.join(" ");
 }

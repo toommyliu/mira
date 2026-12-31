@@ -53,6 +53,7 @@ use crate::{
     },
     fleet::{
         commands::{self, SavedSetup, SetupLaunchRequest, SetupUpdateError, TabRefusal},
+        run::{RunConflict, RunPlan, Same},
         servers::{ServerCheckStatus, ServerDirectory},
         view::{FleetSnapshot, FleetView, FleetViewLease},
     },
@@ -435,20 +436,6 @@ impl StopPrompt {
     }
 }
 
-#[derive(Clone)]
-struct RunConflict {
-    account: AccountId,
-    name: String,
-    work: Work,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Same {
-    #[default]
-    Leave,
-    Restart,
-}
-
 #[derive(Clone, Default)]
 struct Agreed {
     same: Same,
@@ -476,59 +463,6 @@ impl Agreed {
             .find(|seen| seen.account == *account)?;
         let work = Work::of(account, presence, accepted, cx)?;
         (!presence.broken() && seen.work.same(&work)).then_some(seen)
-    }
-}
-
-impl RunConflict {
-    fn same(&self, other: &Self) -> bool {
-        self.account == other.account && self.work.same(&other.work)
-    }
-}
-
-enum RunPlan {
-    Leave,
-    LogIn,
-    Start(Option<Box<RunConflict>>),
-}
-
-impl RunPlan {
-    fn of(
-        account: &Account,
-        presence: &Presence,
-        script: &Path,
-        values: Option<&Values>,
-        same: Same,
-        accepted: Accepted,
-        cx: &App,
-    ) -> Self {
-        if presence.broken() {
-            return Self::Leave;
-        }
-        let id = account.id();
-        let live = presence.live();
-        let unstarted = live.is_some_and(|live| live.asking() && !live.script.live);
-        let kept = !unstarted && presence.busy_with() == Some(script);
-        let other_inputs = live
-            .and_then(|live| live.script.effective_inputs.as_deref())
-            .zip(values)
-            .is_some_and(|(live, requested)| live != requested);
-        if kept && !other_inputs {
-            let starts_over = same == Same::Restart && presence.mid_run();
-            if presence.signed_out() && !starts_over {
-                return Self::LogIn;
-            }
-            if same == Same::Leave {
-                return Self::Leave;
-            }
-        }
-        let Some(work) = Work::of(&id, presence, accepted, cx) else {
-            return Self::Start(None);
-        };
-        Self::Start(Some(Box::new(RunConflict {
-            account: id,
-            name: account.display_name().to_owned(),
-            work,
-        })))
     }
 }
 
@@ -1053,7 +987,15 @@ impl Manager {
             preset: None,
         };
         self.report(
-            commands::run_accounts(runs, logins, &presences, accepted, step, cx),
+            commands::run_accounts(
+                runs,
+                logins,
+                &presences,
+                accepted,
+                step,
+                Attention::Front,
+                cx,
+            ),
             cx,
         );
     }

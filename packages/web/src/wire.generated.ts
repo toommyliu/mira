@@ -1,4 +1,4 @@
-export type API = 11;
+export type API = 12;
 export type Values = Readonly<Record<string, unknown>>;
 export type AccountId = string;
 export type SetupId = string;
@@ -28,6 +28,18 @@ export type ScheduleTrigger = {
   readonly at: string;
   readonly days: Days;
   readonly restartInterrupted?: true;
+};
+export type RunEffect = "starts" | "opens" | "logsIn" | "stops" | "clears" | "stays";
+export type Same = "leave" | "restart";
+export type RunTarget = {
+  readonly accountId: AccountId;
+  readonly accountsRevision: number;
+  readonly inputsRevision: number;
+  readonly tabId?: number | null;
+  readonly revision?: number | null;
+  readonly launchJob?: QueuedJobId | null;
+  readonly same: Same;
+  readonly effect: RunEffect;
 };
 export type Standing = "needsYou" | "starting" | "running" | "done" | "idle" | "offline";
 export type Place = {
@@ -139,6 +151,8 @@ export type AccountRow = {
   readonly name: string;
   readonly username: string;
   readonly preferredServer: string | null;
+  readonly runEffect: RunEffect;
+  readonly launchJob: QueuedJobId | null;
 } & Row;
 export type SetupStep = {
   readonly scriptId: string | null;
@@ -228,7 +242,7 @@ export type Conflicting = {
 };
 export type ScheduleConflict = { readonly error: string; readonly overlap: boolean };
 export type Answered = { readonly status: number; readonly body: unknown };
-export type Created = { readonly setupId?: SetupId };
+export type Created = { readonly effects?: ReadonlyArray<RunEffect>; readonly setupId?: SetupId };
 export type PresetSummary = { readonly id: string; readonly name: string };
 export type SourceType = "folder" | "package" | "skua";
 export type ScriptKind = "typescript" | "skua";
@@ -327,6 +341,17 @@ export type Action =
         | "skip_current"
         | "clear_queue";
     } & { readonly tabId: number; readonly revision: number })
+  | ({ readonly type: "plan_run" } & {
+      readonly accounts: ReadonlyArray<AccountId>;
+      readonly scriptId: string;
+      readonly values: Values;
+      readonly same: Same;
+    })
+  | ({ readonly type: "run_account" } & {
+      readonly target: RunTarget;
+      readonly scriptId: string;
+      readonly inputs: Inputs;
+    })
   | ({ readonly type: "run" | "replace" | "enqueue" } & Script)
   | ({ readonly type: "answer_inputs" } & {
       readonly tabId: number;

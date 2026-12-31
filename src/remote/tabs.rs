@@ -17,6 +17,7 @@ use super::{API, RemoteService, Request, catalog, commands, snapshot::Snapshot};
 use crate::{
     accounts::{AccountId, AccountsStore, setups::SetupId},
     fleet::{
+        run::RunEffect,
         servers::{ServerCheckStatus, ServerDirectory},
         view::{FleetSnapshot, FleetView, FleetViewLease, SetupView},
     },
@@ -440,6 +441,8 @@ struct AccountRow<'a> {
     name: &'a str,
     username: &'a str,
     preferred_server: Option<&'a str>,
+    run_effect: RunEffect,
+    launch_job: Option<QueuedJobId>,
 }
 
 #[derive(Serialize)]
@@ -689,6 +692,8 @@ impl Projection<'_> {
                     name: account.display_name(),
                     username: &account.username,
                     preferred_server: account.server.as_deref(),
+                    run_effect: RunEffect::for_account(presence),
+                    launch_job: presence.launch_job(),
                 })
             })
             .collect();
@@ -1268,7 +1273,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn saving_a_scripts_inputs_sends_viewers_nothing_until_its_presets_change(
+    fn saving_new_current_values_or_presets_refreshes_the_script_listing(
         cx: &mut gpui::TestAppContext,
     ) {
         let folder = watch_library("remote-scripts-revision-save", cx);
@@ -1277,7 +1282,11 @@ mod tests {
         let before = revisions(cx);
         cx.update(|cx| script_inputs::save(&hunt, values(5), cx));
         publish(cx);
-        assert_eq!(revisions(cx), before);
+        let saved = revisions(cx);
+        assert_eq!(saved.1, before.1 + 1);
+        cx.update(|cx| script_inputs::save(&hunt, values(5), cx));
+        publish(cx);
+        assert_eq!(revisions(cx), saved);
 
         let mut edit = |change: fn(&mut script_inputs::ScriptInputs)| {
             cx.update(|cx| script_inputs::edit(&hunt, cx, change));
@@ -1289,7 +1298,7 @@ mod tests {
         let deleted = edit(|inputs| inputs.delete(inputs.presets[0].id));
         assert_eq!(
             [created, renamed, deleted],
-            [before.1 + 1, before.1 + 2, before.1 + 3]
+            [saved.1 + 1, saved.1 + 2, saved.1 + 3]
         );
         std::fs::remove_dir_all(folder).unwrap();
     }

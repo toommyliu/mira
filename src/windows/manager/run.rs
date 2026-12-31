@@ -28,7 +28,7 @@ use super::{
     plural,
     presets::{self, PresetMenu},
     schedule::loading,
-    targets::{Candidate, Effect, Picks, Roster, Targets, all_stay, effects_line},
+    targets::{Candidate, Picks, Roster, Targets, all_stay, effects_line},
     view::list_fade,
     with,
 };
@@ -38,6 +38,7 @@ use crate::{
         commands::{
             self, RunInputs, RunMode, ScriptInputsSnapshot, ScriptRef, ScriptTarget, TabRefusal,
         },
+        run::RunEffect as Effect,
         view::FleetSnapshot,
     },
     packages,
@@ -394,7 +395,7 @@ impl RunDialog {
                 accepted,
                 cx,
             );
-            Effect::of(&plan, presence)
+            plan.effect(presence)
         };
         let effects: Vec<Effect> = self
             .chosen()

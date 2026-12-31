@@ -219,7 +219,7 @@ impl PendingRuns {
             .is_some_and(|marks| marks.cancelled > accepted)
     }
 
-    pub(super) fn superseded_replace(&self, account: &AccountId, accepted: Accepted) -> bool {
+    pub(crate) fn superseded_replace(&self, account: &AccountId, accepted: Accepted) -> bool {
         self.watermarks
             .get(account)
             .is_some_and(|marks| marks.latest_script > accepted)

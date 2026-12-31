@@ -126,7 +126,8 @@ export async function generateWeb(read = rust) {
 
   function literals(owner: RustModule, name: string, casing: Casing) {
     const variants = owner.members("enum", name, [`rename_all="${casing}"`]);
-    const values = variants.map((variant) => {
+    const values = variants.map((member) => {
+      const variant = member.replace(/^#\[default\]/, "");
       if (!/^[A-Z]\w*$/.test(variant)) throw new Error(`Unsupported ${name}::${variant}`);
       return JSON.stringify(rename(variant, casing));
     });
@@ -199,6 +200,9 @@ export async function generateWeb(read = rust) {
     throw new Error("Unsupported schedule days");
   define(schedule, "Days", 'ReadonlyArray<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun">');
   structure(schedule, "ScheduleTrigger", [camel]);
+  literals(module("fleet/run"), "RunEffect", "camelCase");
+  literals(module("fleet/run"), "Same", "camelCase");
+  structure(module("fleet/run"), "RunTarget", [camel, strict], true);
   literals(presence, "Standing", "camelCase");
   structure(presence, "Place");
   structure(presence, "Character");

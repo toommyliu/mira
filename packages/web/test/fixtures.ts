@@ -49,7 +49,18 @@ export function row(over: Record<string, unknown> = {}) {
 }
 
 export function account(id: string, over: Record<string, unknown> = {}) {
-  return { ...row(over), id, name: id, username: id, preferredServer: null };
+  const state = row(over);
+  const runEffect =
+    state.tabId === null ? "opens" : state.actions.includes("run") ? "starts" : "stops";
+  return {
+    runEffect,
+    launchJob: null,
+    ...state,
+    id,
+    name: id,
+    username: id,
+    preferredServer: null,
+  };
 }
 
 export const FARM = "6f9619ff-8b86-4d01-b42d-00cf4fc964ff";
