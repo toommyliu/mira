@@ -296,20 +296,22 @@ public class EventsTests
     }
 
     [Fact]
-    public void A_sent_packet_reaches_scripts_without_the_debug_length()
+    public void Raw_packets_reach_listeners_without_the_debug_length()
     {
         var bot = Offline.Bot();
         var cells = new List<(string Cell, string Pad)>();
         var packets = new List<string>();
         bot.Events.CellChanged += (_, cell, pad) => cells.Add((cell, pad));
-        bot.Flash.FlashCall += (function, args) => { if (function == "packet") packets.Add((string)args[0]); };
-        void Send(string line) => Runner.Deliver(bot, (Flash)bot.Flash, new JsonObject { ["event"] = "smartFoxDebug", ["line"] = line });
+        void Deliver(string line) => Runner.Deliver(bot, (Flash)bot.Flash, new JsonObject { ["event"] = "smartFoxDebug", ["line"] = line });
 
-        Send("[Sending - STR]: %xt%zm%moveToCell%1%Enter%Spawn%, (len: 33)");
-        Send("[Sending - STR]: %xt%zm%moveToCell%1%Enter%, (len: 27)");
+        Deliver("[Sending - STR]: %xt%zm%moveToCell%1%Start%Left%");
+        bot.Flash.FlashCall += (function, args) => packets.Add($"{function} {args[0]}");
+        Deliver("[Sending - STR]: %xt%zm%moveToCell%1%Enter%Spawn%, (len: 33)");
+        Deliver("[Sending - STR]: %xt%zm%moveToCell%1%Enter%, (len: 27)");
+        Deliver("[ RECEIVED ]: %xt%pong%, (len: 9)");
 
-        Assert.Equal([("Enter", "Spawn")], cells);
-        Assert.Equal(["%xt%zm%moveToCell%1%Enter%Spawn%", "%xt%zm%moveToCell%1%Enter%"], packets);
+        Assert.Equal([("Start", "Left"), ("Enter", "Spawn")], cells);
+        Assert.Equal(["packet %xt%zm%moveToCell%1%Enter%Spawn%", "packet %xt%zm%moveToCell%1%Enter%", "packetFromServer %xt%pong%"], packets);
     }
 
     [Fact]

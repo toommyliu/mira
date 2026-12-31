@@ -166,10 +166,11 @@ public sealed class Runner : IRunner
                 if (line.StartsWith(sending + "%xt%zm%", StringComparison.Ordinal))
                 {
                     var sent = WithoutLength(line[sending.Length..].Trim());
-                    flash.Raise("packet", sent);
+                    if (flash.HasCallHandlers)
+                        flash.Raise("packet", sent);
                     bot.EventSource.Sent(sent);
                 }
-                else
+                else if (flash.HasCallHandlers)
                     flash.Raise("packetFromServer", Received(line));
                 break;
         }
