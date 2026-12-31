@@ -277,14 +277,13 @@ fn dotnet_refusal(failure: RuntimeFailure) -> SharedString {
 struct Form {
     open: bool,
     editing: Option<AccountId>,
-    name: Entity<Input>,
     username: Entity<Input>,
     password: Entity<Input>,
     server: Option<String>,
     saved_mode: ClientMode,
     mode: Option<ClientMode>,
     error: Option<Problem>,
-    _inputs: [Subscription; 3],
+    _inputs: [Subscription; 2],
 }
 
 #[derive(Clone)]
@@ -312,7 +311,6 @@ impl Form {
     fn draft(&self, cx: &App) -> Draft {
         let text = |input: &Entity<Input>| input.read(cx).text().to_owned();
         Draft {
-            name: text(&self.name),
             username: text(&self.username),
             password: text(&self.password),
             server: self.server.clone(),
@@ -523,7 +521,7 @@ impl RunPlan {
         };
         Self::Start(Some(Box::new(RunConflict {
             account: id,
-            name: account.name.clone(),
+            name: account.display_name().to_owned(),
             work,
         })))
     }
@@ -738,6 +736,9 @@ impl Manager {
     fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page == page {
             return;
+        }
+        if self.page.account() != page.account() {
+            self.finish_rename(cx);
         }
         if self.page.scope() != page.scope() {
             self.filter = None;
@@ -1319,7 +1320,9 @@ impl Manager {
             return;
         }
         if event.keystroke.key == "escape" && !event.is_held && !modifiers.modified() {
-            self.dismiss_key(cx);
+            if !self.cancel_rename(window, cx) {
+                self.dismiss_key(cx);
+            }
             return cx.stop_propagation();
         }
         if !self.focus.is_focused(window) || self.page.account().is_some() {
@@ -1539,20 +1542,13 @@ impl Manager {
 
     fn edit(&mut self, account: Option<&Account>, cx: &mut Context<Self>) {
         let draft = account.map(Draft::of).unwrap_or_default();
-        let placeholder = draft.username.trim().to_owned();
-        let name = input(
-            draft.name,
-            |cx| Input::new("Display name", cx).placeholder(placeholder),
-            cx,
-        );
         let username = input(draft.username, |cx| Input::new("Username", cx), cx);
         let password = input(
             draft.password,
             |cx| Input::new("Password", cx).password(),
             cx,
         );
-        let inputs =
-            [&name, &username, &password].map(|input| cx.subscribe(input, Self::input_event));
+        let inputs = [&username, &password].map(|input| cx.subscribe(input, Self::input_event));
         let editing = account.map(Account::id);
         let saved_mode = editing.as_ref().map_or(ClientMode::default(), |id| {
             account_settings::client_mode(id, cx)
@@ -1560,7 +1556,6 @@ impl Manager {
         self.form = Some(Form {
             open: true,
             editing,
-            name,
             username,
             password,
             server: draft.server,
@@ -1573,19 +1568,13 @@ impl Manager {
         cx.notify();
     }
 
-    fn input_event(&mut self, input: Entity<Input>, event: &InputEvent, cx: &mut Context<Self>) {
+    fn input_event(&mut self, _: Entity<Input>, event: &InputEvent, cx: &mut Context<Self>) {
         match event {
             InputEvent::Submitted => self.save(cx),
             InputEvent::Changed => {
-                let Some(form) = &mut self.form else {
-                    return;
-                };
-                if input == form.username {
-                    let username = form.username.read(cx).text().trim().to_owned();
-                    form.name
-                        .update(cx, |name, cx| name.set_placeholder(username, cx));
-                }
-                if form.error.take().is_some() {
+                if let Some(form) = &mut self.form
+                    && form.error.take().is_some()
+                {
                     cx.notify();
                 }
             }
@@ -1659,7 +1648,9 @@ impl Manager {
                         Problem::Username(message)
                     }
                     SaveError::Invalid(Invalid::NoPassword) => Problem::Password(message),
-                    SaveError::Io(_) => Problem::Other(message),
+                    SaveError::Invalid(Invalid::Missing) | SaveError::Io(_) => {
+                        Problem::Other(message)
+                    }
                 });
             }
         }

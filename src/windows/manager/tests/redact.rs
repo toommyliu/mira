@@ -244,6 +244,10 @@ const SCENES: &[(&str, Act)] = &[
         let account = cast.account(1, cx);
         manager.edit(Some(&account), cx)
     }),
+    ("rename-account", |cast, manager, window, cx| {
+        manager.open_page(cast.id(1), cx);
+        manager.rename_account(window, cx)
+    }),
     ("queue-refused", |cast, manager, _, cx| {
         manager.notice = Some(Notice {
             topic: Topic::Actions,

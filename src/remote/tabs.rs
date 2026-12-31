@@ -677,7 +677,7 @@ impl Projection<'_> {
                 Some(AccountRow {
                     row: self.row(presence, linked.get(&id).copied()),
                     id,
-                    name: &account.name,
+                    name: account.display_name(),
                     username: &account.username,
                     preferred_server: account.server.as_deref(),
                 })
@@ -986,8 +986,11 @@ mod tests {
         });
         std::fs::write(
             folder.join("accounts.json"),
-            json!({ "version": 2, "setups": [], "accounts": [{ "name": "Main", "username": "main", "password": "saved" }] })
-                .to_string(),
+            json!({ "version": 2, "setups": [], "accounts": [
+                { "name": "Main", "username": "main", "password": "saved" },
+                { "name": "Alt", "username": "Alt", "password": "saved" }
+            ] })
+            .to_string(),
         )
         .unwrap();
         let id = SetupId::numbered(1);
@@ -1016,6 +1019,9 @@ mod tests {
         cx.executor().advance_clock(FLUSH);
         let snapshot = cx.read(crate::remote::published);
         assert_eq!(snapshot["setups"][0]["name"], "Farm");
+        assert_eq!(snapshot["accounts"][0]["name"], "Main");
+        assert_eq!(snapshot["accounts"][0]["username"], "main");
+        assert_eq!(snapshot["accounts"][1]["name"], "Alt");
         assert!(!snapshot.to_string().contains("saved"));
         std::fs::remove_dir_all(folder).unwrap();
     }

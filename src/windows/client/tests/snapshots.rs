@@ -1625,7 +1625,7 @@ fn snapshot_redacted_tabs() {
                 for (name, username) in [("Canary Main", "canarymain"), ("Canary Alt", "canaryalt")]
                 {
                     let account = Account {
-                        name: name.into(),
+                        custom_name: Some(name.into()),
                         username: username.into(),
                         password: "canary".into(),
                         server: Some("Artix".into()),

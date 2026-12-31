@@ -19,7 +19,7 @@ use mira_ui::{
 };
 
 use super::{
-    Ask, Manager, Scope,
+    Manager, Scope,
     account::Action,
     blocker::{Blocker, Quick},
     drag::{Over, Rows},
@@ -537,7 +537,7 @@ impl Manager {
                     .pb(theme.space(2.5))
                     .children(self.quick_fix(&account, &blocker, cx))
             });
-        let items = account_menu(cx.weak_entity(), account.clone());
+        let items = account_menu(cx.weak_entity(), account.clone(), picking);
         let state = if checked {
             CheckedState::Checked
         } else {
@@ -720,7 +720,7 @@ impl Manager {
                 if edit && self.page.account().is_none() {
                     fixes.push(act(
                         1,
-                        "Edit account",
+                        "Edit login",
                         |this, account, cx| this.edit(Some(&account), cx),
                         cx,
                     ));
@@ -832,7 +832,7 @@ fn busy(id: &AccountId, presence: &Presence, cx: &App) -> bool {
     !stoppable([(id.clone(), presence)], cx).is_empty()
 }
 
-fn account_menu(this: WeakEntity<Manager>, account: Account) -> Items {
+fn account_menu(this: WeakEntity<Manager>, account: Account, picking: bool) -> Items {
     Rc::new(move |_, cx| {
         let Some(manager) = this.upgrade() else {
             return Vec::new();
@@ -840,7 +840,6 @@ fn account_menu(this: WeakEntity<Manager>, account: Account) -> Items {
         let id = account.id();
         let manager = manager.read(cx);
         let fleet = manager.fleet.read(cx).snapshot().clone();
-        let checked = manager.checked.contains(&id);
         let mut items: Vec<MenuItem> = Action::in_menu(&id, &fleet, cx)
             .into_iter()
             .map(|action| {
@@ -850,38 +849,16 @@ fn account_menu(this: WeakEntity<Manager>, account: Account) -> Items {
                 })
             })
             .collect();
-        let select = if checked { "Deselect" } else { "Select" };
-        items.extend([
-            MenuItem::separator(),
-            targets_item(&this, &[], select, move |manager, _, _, cx| {
-                manager.pick(id.clone(), false, cx)
-            }),
-            edit_item(&this, &account),
-            remove_item(&this, &account, cx),
-        ]);
+        if picking {
+            items.extend([
+                MenuItem::separator(),
+                targets_item(&this, &[], "View account", move |manager, _, _, cx| {
+                    manager.open_page(id.clone(), cx)
+                }),
+            ]);
+        }
         items
     })
-}
-
-fn edit_item(this: &WeakEntity<Manager>, account: &Account) -> MenuItem {
-    let edited = account.clone();
-    targets_item(this, &[], "Edit account", move |manager, _, _, cx| {
-        manager.edit(Some(&edited), cx)
-    })
-}
-
-fn remove_item(this: &WeakEntity<Manager>, account: &Account, cx: &App) -> MenuItem {
-    let ask = Ask::Remove {
-        account: account.clone(),
-    };
-    let remove = targets_item(this, &[], "Remove account…", move |manager, _, _, cx| {
-        manager.ask(ask.clone(), cx)
-    })
-    .danger();
-    match super::busy(&account.id(), cx) {
-        Some(blocked) => remove.disabled(true).description(blocked),
-        None => remove,
-    }
 }
 
 #[cfg(test)]

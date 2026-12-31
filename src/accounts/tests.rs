@@ -19,7 +19,7 @@ fn draft(username: &str) -> Draft {
 #[test]
 fn debug_output_hides_the_password() {
     let account = Account {
-        name: "Artix".into(),
+        custom_name: None,
         username: "Artix".into(),
         password: "secret".into(),
         server: None,
@@ -37,10 +37,9 @@ fn saved_accounts_come_back_after_a_restart_in_a_file_only_the_owner_can_read(
     let path = dir.path().join("accounts.json");
     cx.update(|cx| {
         install(&path, cx);
-        AccountsStore::save_account(
+        let id = AccountsStore::save_account(
             None,
             Draft {
-                name: " Farmer ".into(),
                 username: " player1 ".into(),
                 password: " pass word ".into(),
                 server: Some(" Twilly ".into()),
@@ -49,6 +48,7 @@ fn saved_accounts_come_back_after_a_restart_in_a_file_only_the_owner_can_read(
             cx,
         )
         .unwrap();
+        AccountsStore::set_display_name(&id, " Farmer ", cx).unwrap();
         AccountsStore::save_account(None, draft("player2"), cx).unwrap();
     });
     cx.run_until_parked();
@@ -57,13 +57,13 @@ fn saved_accounts_come_back_after_a_restart_in_a_file_only_the_owner_can_read(
         reopened.list(),
         [
             Account {
-                name: "Farmer".into(),
+                custom_name: Some("Farmer".into()),
                 username: "player1".into(),
                 password: " pass word ".into(),
                 server: Some("Twilly".into()),
             },
             Account {
-                name: "player2".into(),
+                custom_name: None,
                 username: "player2".into(),
                 password: "secret".into(),
                 server: None,
@@ -74,6 +74,51 @@ fn saved_accounts_come_back_after_a_restart_in_a_file_only_the_owner_can_read(
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o600
     );
+}
+
+#[test]
+fn only_custom_display_names_survive_a_username_change() {
+    let file = br#"{
+        "version": 2,
+        "accounts": [
+            {"username": "player", "name": "player", "password": "p"},
+            {"username": "alt", "name": "Alt", "password": "q"}
+        ],
+        "setups": []
+    }"#;
+    let mut accounts = Accounts::parse(file).unwrap();
+    for (old, new) in [("player", "new-player"), ("alt", "new-alt")] {
+        let id = AccountId::of(old);
+        let mut draft = Draft::of(accounts.get(&id).unwrap());
+        draft.username = new.into();
+        accounts.save(Some(&id), draft).unwrap();
+    }
+    let encoded = accounts.encode().unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(
+        saved["accounts"],
+        serde_json::json!([
+            {"username": "new-player", "password": "p"},
+            {"username": "new-alt", "name": "Alt", "password": "q"}
+        ])
+    );
+    let reopened = Accounts::parse(&encoded).unwrap();
+    assert_eq!(reopened.list()[0].display_name(), "new-player");
+    assert_eq!(reopened.list()[1].display_name(), "Alt");
+}
+
+#[test]
+fn blank_and_matching_names_are_omitted_on_save() {
+    let mut accounts = Accounts::default();
+    for (username, name) in [("one", "  "), ("two", " two ")] {
+        let id = accounts.save(None, draft(username)).unwrap();
+        accounts.set_display_name(&id, "Alias").unwrap();
+        accounts.set_display_name(&id, name).unwrap();
+    }
+    let saved: serde_json::Value = serde_json::from_slice(&accounts.encode().unwrap()).unwrap();
+    for account in saved["accounts"].as_array().unwrap() {
+        assert!(account.get("name").is_none());
+    }
 }
 
 #[test]
@@ -183,9 +228,9 @@ fn quitting_right_after_a_rename_still_saves_it_in_the_setups(cx: &mut gpui::Tes
 }
 
 #[test]
-fn accounts_and_setups_are_saved_as_version_2_and_read_back() {
+fn accounts_and_setups_are_saved_as_version_3_and_read_back() {
     let main = Account {
-        name: "Main".into(),
+        custom_name: Some("Main".into()),
         username: "main".into(),
         password: "secret".into(),
         server: None,
@@ -205,7 +250,7 @@ fn accounts_and_setups_are_saved_as_version_2_and_read_back() {
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&encoded).unwrap(),
         serde_json::json!({
-            "version": 2,
+            "version": 3,
             "accounts": [{ "name": "Main", "username": "main", "password": "secret" }],
             "setups": [{
                 "id": "00000000-0000-4000-8000-000000000001",
@@ -226,7 +271,7 @@ fn accounts_and_setups_are_saved_as_version_2_and_read_back() {
         serde_json::from_slice(&Accounts::default().encode().unwrap()).unwrap();
     assert_eq!(
         empty,
-        serde_json::json!({ "version": 2, "accounts": [], "setups": [] })
+        serde_json::json!({ "version": 3, "accounts": [], "setups": [] })
     );
 }
 
@@ -259,7 +304,7 @@ fn a_file_is_read_only_in_a_format_this_mira_knows() {
         );
     }
     for refused in [
-        serde_json::json!({ "version": 3, "people": [] }),
+        serde_json::json!({ "version": 4, "people": [] }),
         serde_json::json!({ "version": 1, "accounts": [], "setups": [] }),
         serde_json::json!({ "accounts": [] }),
         serde_json::json!({ "accounts": [], "setups": [] }),
@@ -333,7 +378,7 @@ fn a_file_that_cant_be_read_is_reported_and_left_alone() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
     for file in [
         r#"{ "accounts": [], "setups": [{ "id": 1, "name": "Daily", "members": [] }] }"#,
-        r#"{ "version": 3, "accounts": [] }"#,
+        r#"{ "version": 4, "accounts": [] }"#,
     ] {
         fs::write(&path, file).unwrap();
         assert_eq!(

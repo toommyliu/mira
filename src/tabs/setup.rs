@@ -324,7 +324,7 @@ pub(crate) fn dispatch(
                 .filter_map(|account| {
                     Some(BusyMember {
                         account: account.id(),
-                        name: account.name.clone(),
+                        name: account.display_name().to_owned(),
                         work: work(account)?,
                     })
                 })

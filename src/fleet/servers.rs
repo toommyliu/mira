@@ -63,11 +63,15 @@ impl ServerDirectory {
 
     #[cfg(test)]
     pub(crate) fn sample(list: Vec<net::Server>) -> Self {
-        let now = Moment::now();
+        Self::sample_at(list, Moment::now())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sample_at(list: Vec<net::Server>, checked: Moment) -> Self {
         Self {
             list,
-            fetched_at: Some(now),
-            status: ServerCheckStatus::Done(now),
+            fetched_at: Some(checked),
+            status: ServerCheckStatus::Done(checked),
             fetch: Box::new(|_| Task::ready(Ok(vec![]))),
         }
     }

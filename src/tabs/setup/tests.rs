@@ -211,7 +211,9 @@ fn sent(cx: &mut App) -> (BatchMode, Vec<String>) {
     let dispatch = cx.global_mut::<Sent>().0.pop().unwrap();
     assert_eq!(dispatch.steps.len(), 2);
     let targets = dispatch.targets.iter();
-    let names = targets.map(|target| target.account.name.clone()).collect();
+    let names = targets
+        .map(|target| target.account.display_name().to_owned())
+        .collect();
     (dispatch.mode, names)
 }
 
