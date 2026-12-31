@@ -127,7 +127,7 @@ export function tabTarget(row: Row): { tabId: TabId; revision: number } | null {
     : { tabId: row.tabId, revision: row.revision };
 }
 
-export type Repair = "launch" | "login" | "restart";
+export type Repair = "launch" | "login" | "restart" | "close";
 
 export type Fix =
   | { kind: "reply"; tabId: TabId; dialogId: DialogId; request: DialogRequest }
@@ -145,7 +145,7 @@ const REPAIRS: Readonly<
 > = {
   loginFailed: ["login"],
   disconnected: ["login"],
-  gameFailed: ["launch", "login"],
+  gameFailed: ["close"],
   openFailed: ["launch", "login"],
 };
 
@@ -180,7 +180,7 @@ export function fixOf(row: Row): Fix {
   }
 }
 
-export type Simple = Repair | "close" | "stop";
+export type Simple = Repair | "stop";
 
 export function simpleOrder(member: Member, fleet: Fleet, action: Simple): Order | null {
   switch (action) {

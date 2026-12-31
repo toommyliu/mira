@@ -3386,6 +3386,30 @@ test("a count under the title shows only its accounts until it's pressed again",
 const fixes = () =>
   [...document.querySelectorAll(".accounts .btn")].map((button) => button.textContent);
 
+test("a game that couldn't start offers to close its tab from both views", async () => {
+  const ruby = account("ruby", {
+    ...failedLogin,
+    login: "broken",
+    blocker: { kind: "gameFailed", label: "Couldn't start" },
+    actions: ["close"],
+  });
+  const { commands } = await openDashboard("/", fleet({ accounts: [ruby] }));
+  await press("1 needs you");
+  const close = only(
+    agent.snapshot().filter((item) => item.component === "button" && item.label === "Close tab"),
+  );
+  await act([close.ref, "press"]);
+  expect(asking()?.textContent).toContain("Close ruby?");
+  await press("Cancel");
+  expect(commands).toHaveLength(0);
+
+  await follow(find(".accounts [href='/account/ruby']"), "ruby");
+  expect(find(".account-actions").textContent).toBe("");
+  await pressIn(".blocker", "Close tab");
+  await pressIn('[role="alertdialog"]', "Close tab");
+  expect(only(commands).body).toMatchObject({ type: "close", target: { tabId: 1, revision: 7 } });
+});
+
 test("showing the accounts that need you adds their fixes, and lasts until none are left", async () => {
   const fixed = account("bo");
   const { update } = await openDashboard(
