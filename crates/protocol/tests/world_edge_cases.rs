@@ -980,6 +980,8 @@ fn pools_have_independent_caps_and_keep_the_zero_quantity_resource_slot() {
     let inv = &w.inventory;
     assert_eq!(inv.items[1].pool(), InvCat::Bag);
     assert_eq!(inv.items[2].pool(), InvCat::House);
+    assert!(inv.items[2].in_house());
+    assert!(!inv.drops[0].in_house());
     assert_eq!(inv.drops[4].pool(), InvCat::Misc);
     assert!(inv.has_space(&inv.drops[0], None));
     assert!(inv.has_space(&inv.items[0], None));
