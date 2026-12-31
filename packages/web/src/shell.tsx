@@ -345,16 +345,15 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     return current.kind === "member" ? current.key : null;
   });
   const elsewhere = createMemo(() => {
-    const known = presented()?.shown ?? null;
     const here = scope();
+    if (here?.kind === "all") return 0;
     const key = opened();
-    const listed = known === null || here === null ? [] : inScope(all(), known, here);
-    return all().filter(
-      (member) =>
-        memberBlocked(member.row) &&
-        !listed.includes(member) &&
-        (key === null || !sameKey(member.key, key)),
-    ).length;
+    const waiting = all().filter(
+      (member) => memberBlocked(member.row) && (key === null || !sameKey(member.key, key)),
+    );
+    const known = presented()?.shown;
+    if (here === null || known === undefined || waiting.length === 0) return waiting.length;
+    return waiting.length - inScope(waiting, known, here).length;
   });
   const running = () => {
     const current = dialog();
