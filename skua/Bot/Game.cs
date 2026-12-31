@@ -214,7 +214,15 @@ public static class Json
     {
         using var file = File.OpenRead(path);
         Stream copy = file.CanSeek && file.Length > 0 ? Unmanaged(file.Length) : new MemoryStream();
-        file.CopyTo(copy);
+        try
+        {
+            file.CopyTo(copy);
+        }
+        catch
+        {
+            copy.Dispose();
+            throw;
+        }
         copy.Position = 0;
         return copy;
     }
