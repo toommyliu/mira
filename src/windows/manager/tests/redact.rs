@@ -213,7 +213,7 @@ const SCENES: &[(&str, Act)] = &[
             revision: 0,
             account: cast.account(1, cx),
             script: "Daily".into(),
-            next: "Hunt".into(),
+            next: Some("Hunt".into()),
         };
         manager.ask(ask, cx)
     }),

@@ -653,6 +653,10 @@ impl Action {
                     }
                     account => {
                         if let ScriptTarget::Account(id, _) = account.resolve(cx)? {
+                            let current = TabRegistry::presences([id.clone()], cx);
+                            if !crate::tabs::setup::can_stop(&id, &current[&id], cx) {
+                                return Err(Refusal::NotNow);
+                            }
                             fleet::stop_accounts(&[id], cx);
                         }
                     }

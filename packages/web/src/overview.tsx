@@ -418,7 +418,7 @@ function SetupActions(props: { setup: Setup; onEdit: () => void }) {
       instance: remote.fleet().instance,
       orders: [{ type: "stop_setup", setupId: id, name: savedName(props.setup) }],
       title: `Stop ${name}?`,
-      body: "This stops running and queued scripts on this setup's accounts. The accounts stay logged in.",
+      body: "Running scripts stop and queues pause. Pending logins for those scripts are canceled.",
       confirm: "Stop setup",
     });
   };

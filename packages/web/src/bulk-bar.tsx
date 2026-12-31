@@ -83,7 +83,10 @@ function Bar(props: BarProps) {
         {(action) => (
           <Act variant="ghost" onPress={() => press(action)}>
             <Icon name={BULK[action].icon} />
-            {BULK[action].label}
+            {action === "close" &&
+            !props.picked.some(({ row }) => row.tabId !== null && canBulk(row, "close"))
+              ? "Cancel launch"
+              : BULK[action].label}
           </Act>
         )}
       </For>

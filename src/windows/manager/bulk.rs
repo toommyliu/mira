@@ -39,7 +39,7 @@ use crate::{
         access::{PendingRuns, TabSummary},
         launches::Attention,
         presence::Presence,
-        setup::DispatchOutcome,
+        setup::{DispatchOutcome, can_stop},
     },
     windows::redacted,
 };
@@ -63,6 +63,7 @@ pub(super) struct Seen {
     pub(super) account: Account,
     script: Option<PathBuf>,
     run_coming: bool,
+    pub(super) cancel_launch: bool,
 }
 
 impl Seen {
@@ -76,13 +77,15 @@ impl Seen {
         Self {
             account,
             script: script.map(Path::to_path_buf),
+            cancel_launch: false,
             run_coming: PendingRuns::pending_script(&id, cx).is_some(),
         }
     }
 
     fn changed(&self, presence: &Presence) -> bool {
         let now = presence.running_or_queued();
-        now.is_some() && now != self.script.as_deref() && !self.run_coming
+        (self.cancel_launch && !presence.waiting_to_open())
+            || (now.is_some() && now != self.script.as_deref() && !self.run_coming)
     }
 
     pub(super) fn split_changed(
@@ -130,7 +133,12 @@ impl<'a> Picked<'a> {
 
     fn takes(&self, action: Action, cx: &App) -> bool {
         let applies = |action: Action| action.applies(&self.id, self.presence, self.tab, cx);
-        applies(action) || (action == Action::LogIn && applies(Action::Launch))
+        match action {
+            Action::LogIn => applies(action) || applies(Action::Launch),
+            Action::Close => applies(action) || applies(Action::CancelLaunch),
+            Action::Stop => can_stop(&self.id, self.presence, cx),
+            _ => applies(action),
+        }
     }
 }
 
@@ -161,7 +169,7 @@ impl Manager {
                 let accounts = able.iter().map(Account::id).collect();
                 self.move_servers(accounts, picks, cx)
             }
-            Action::Close => self.close(able, picks, cx),
+            Action::Close | Action::CancelLaunch => self.close(able, picks, cx),
             Action::Show => {}
         }
     }
@@ -279,6 +287,11 @@ impl Manager {
             .filter(|action| states.iter().any(|picked| picked.takes(*action, cx)))
             .map(|action| {
                 let label = match action {
+                    Action::Close
+                        if !states.iter().any(|picked| picked.presence.live().is_some()) =>
+                    {
+                        "Cancel launch"
+                    }
                     Action::Close => "Close",
                     action => action.label(),
                 };

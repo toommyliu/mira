@@ -917,7 +917,7 @@ fn blocker<'a>(presence: &Presence, tab: Option<&'a TabSummary>) -> Option<Block
             | Login::LoggedOut => match summary.leading_script().map(|script| &script.phase) {
                 Some(ScriptPhase::NeedsInput) => Blocker::MissingInput {
                     label: labels::MISSING_INPUT,
-                    job_id: summary.script.queued,
+                    job_id: tab.and_then(|tab| tab.input_job),
                 },
                 Some(ScriptPhase::Failed(_)) => Blocker::ScriptError {
                     label: labels::SCRIPT_FAILED,
@@ -932,12 +932,12 @@ fn blocker<'a>(presence: &Presence, tab: Option<&'a TabSummary>) -> Option<Block
 fn actions(presence: &Presence, tab: Option<&TabSummary>) -> Vec<TabAction> {
     let Some(tab) = tab else {
         return if presence.opened() {
-            vec![
-                TabAction::Close,
-                TabAction::Stop,
-                TabAction::Enqueue,
-                TabAction::Replace,
-            ]
+            let mut actions = vec![TabAction::Close];
+            if presence.running_or_queued().is_some() {
+                actions.push(TabAction::Stop);
+            }
+            actions.extend([TabAction::Enqueue, TabAction::Replace]);
+            actions
         } else {
             vec![TabAction::Launch, TabAction::Run, TabAction::Enqueue]
         };
@@ -963,10 +963,7 @@ fn actions(presence: &Presence, tab: Option<&TabSummary>) -> Vec<TabAction> {
         ),
         (script.can_skip, TabAction::SkipCurrent),
         (tab.queue_paused, TabAction::ResumeQueue),
-        (
-            !tab.queue_paused && (script.waiting > 0 || script.can_stop_queue),
-            TabAction::PauseQueue,
-        ),
+        (tab.can_pause_queue(), TabAction::PauseQueue),
         (script.waiting > 1, TabAction::MoveQueued),
         (script.waiting > 0, TabAction::RemoveQueued),
         (script.waiting > 0, TabAction::ClearQueue),
@@ -1520,6 +1517,21 @@ mod tests {
         publish(cx);
         assert!(revisions(cx).1 > installed);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_a_launch_with_a_script_offers_stop() {
+        let login = Presence::Waiting(Waits::ToOpen(None));
+        let script = ScriptState::test("/s/hunt.ts", ScriptPhase::Queued, None);
+        let run = Presence::Waiting(Waits::to_open(script));
+        assert_eq!(
+            json!(actions(&login, None)),
+            json!(["close", "enqueue", "replace"])
+        );
+        assert_eq!(
+            json!(actions(&run, None)),
+            json!(["close", "stop", "enqueue", "replace"])
+        );
     }
 
     #[test]

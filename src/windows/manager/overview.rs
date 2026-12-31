@@ -34,7 +34,7 @@ use crate::{
     tabs::{
         dialogs::DialogReply,
         presence::{Presence, Standing},
-        setup::{Conflicts, stoppable},
+        setup::{Conflicts, can_stop},
     },
     windows::{
         glance::{Glance, Ink, dot},
@@ -444,7 +444,7 @@ impl Manager {
             let id = account.id();
             fleet
                 .presence(&id)
-                .is_some_and(|presence| busy(&id, presence, cx))
+                .is_some_and(|presence| can_stop(&id, presence, cx))
         });
         let stop = (!working.is_empty()).then(|| {
             Button::new("stop-all", "Stop all").on_click(
@@ -826,10 +826,6 @@ fn empty_setup(theme: &Theme, view: &SetupView, cx: &mut Context<Manager>) -> Di
 
 pub(super) fn small(theme: &Theme) -> Pixels {
     theme.typography.body - px(1.0)
-}
-
-fn busy(id: &AccountId, presence: &Presence, cx: &App) -> bool {
-    !stoppable([(id.clone(), presence)], cx).is_empty()
 }
 
 fn account_menu(this: WeakEntity<Manager>, account: Account, picking: bool) -> Items {

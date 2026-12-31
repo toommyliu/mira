@@ -949,6 +949,60 @@ test("a queued script's button is named after the script, and its tooltip after 
   await vi.waitFor(() => expect(find('[role="tooltip"][data-open]').textContent).toBe("Remove"));
 });
 
+test("a launch without a script can be canceled without offering Stop", async () => {
+  const current = fleet({
+    accounts: [
+      account("ruby", {
+        presence: "waitingToOpen",
+        tabId: null,
+        revision: null,
+        login: "offline",
+        script: null,
+        actions: ["close", "enqueue", "replace"],
+      }),
+    ],
+  });
+  const { orders } = show(current, page);
+  await settle();
+  expect(find(".account-actions").textContent).not.toMatch(/Stop|Close/);
+  await act(["Cancel launch", "press"]);
+  expect(find('[role="alertdialog"]').textContent).toContain("ruby won't open.");
+  expect(orders).toEqual([]);
+  await pressIn('[role="alertdialog"]', "Cancel launch");
+  expect(orders).toEqual([
+    { type: "close", target: { accountId: "ruby", accountsRevision: current.accountsRevision } },
+  ]);
+});
+
+test("the last listed script can pause, resume and skip without a successor", async () => {
+  const last = (paused: boolean) =>
+    fleet({
+      accounts: [
+        account("ruby", {
+          queue: { paused, waiting: [] },
+          actions: paused ? ["resume_queue"] : ["skip_current", "pause_queue"],
+        }),
+      ],
+    });
+  const { orders, update } = show(last(false), page);
+  await settle();
+  expect(document.querySelector('.queue-actions [aria-label="Clear"]')).toBeNull();
+  await act(["Pause", "press"]);
+  update(last(true));
+  await settle();
+  await act(["Resume", "press"]);
+  update(last(false));
+  await settle();
+  await act(["Skip", "press"]);
+  expect(find('[role="alertdialog"]').textContent).toContain("Nothing else is queued.");
+  await press("Skip script");
+  expect(orders.map((order) => order.type)).toEqual([
+    "pause_queue",
+    "resume_queue",
+    "skip_current",
+  ]);
+});
+
 test("skipping asks first", async () => {
   const { orders } = show(queued("#1"), page);
   await settle();
@@ -994,7 +1048,7 @@ test("the queue's buttons and focus stay put when it pauses and shrinks", async 
   expect(orders).toMatchObject([{ type: "pause_queue" }, { type: "resume_queue" }]);
 });
 
-test("a queued script gets only the inputs entered for its own turn", async () => {
+test.each(["direct", "queued"])("a %s start gets only its own inputs", async (start) => {
   serve(() => ({ ...INPUTS, fields: INPUTS.fields.slice(0, 1) }));
   const waiting = (jobId: number, revision: number) =>
     fleet({
@@ -1007,9 +1061,10 @@ test("a queued script gets only the inputs entered for its own turn", async () =
           blocker: { kind: "missingInput", label: "Missing input", jobId },
           queue: {
             paused: false,
-            waiting: [{ id: jobId, index: 0, scriptId: "hunt", name: "Hunt" }],
+            waiting:
+              start === "queued" ? [{ id: jobId, index: 0, scriptId: "hunt", name: "Hunt" }] : [],
           },
-          actions: ["run", "stop", "remove_queued"],
+          actions: start === "queued" ? ["run", "stop", "remove_queued"] : ["replace", "stop"],
         }),
       ],
     });
@@ -1022,12 +1077,15 @@ test("a queued script gets only the inputs entered for its own turn", async () =
   expect(boss().value).toBe("Binky");
   update(waiting(1, 3));
   await vi.waitFor(() => expect(boss().value).toBe(""));
-  await act(["Boss", "setValue", "Nulgath"], ["Run with these inputs", "press"]);
+  await act(["Boss", "setValue", "Nulgath"]);
+  update(waiting(1, 4));
+  await settle();
+  await press("Run with these inputs");
   expect(orders).toEqual([
     {
       type: "answer_inputs",
       tabId: 1,
-      revision: 3,
+      revision: 4,
       jobId: 1,
       scriptId: "hunt",
       values: { boss: "Nulgath" },

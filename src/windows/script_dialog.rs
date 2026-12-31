@@ -73,7 +73,6 @@ impl Content {
         let label = |label: &Option<String>, fallback: &'static str| -> SharedString {
             label
                 .as_deref()
-                .filter(|label| !label.trim().is_empty())
                 .map_or_else(|| fallback.into(), |label| shorten(label, MAX_LABEL))
         };
         let answer = |cancel: Option<SharedString>, accept: SharedString| Responses::Answer {
@@ -930,15 +929,19 @@ mod tests {
 
     #[test]
     fn blank_titles_and_labels_fall_back_to_the_defaults() {
-        let content = Content::of(
-            &DialogRequest::Confirm {
+        let (dialog, _) = Asked::test(
+            1,
+            DialogRequest::Confirm {
                 message: String::new(),
                 title: Some("  ".into()),
                 confirm: Some(String::new()),
                 cancel: Some(" ".into()),
             },
-            &"hunt.ts".into(),
         );
+        let request = json!(dialog.request);
+        assert_eq!(request["confirm"], Json::Null);
+        assert_eq!(request["cancel"], Json::Null);
+        let content = Content::of(&dialog.request, &"hunt.ts".into());
         assert_eq!(
             content,
             Content {

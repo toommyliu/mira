@@ -16,6 +16,7 @@ use crate::{
     script_inputs::{self, Values},
     tabs::{
         inspector,
+        queue::QueuedJobId,
         script::{Purpose, Script},
         script_catalog,
     },
@@ -92,8 +93,15 @@ impl InputsDialog {
         self.open
     }
 
-    pub(super) fn ask_to_start(&mut self, cx: &mut Context<Self>) {
-        self.purpose = Purpose::Start;
+    pub(super) fn job(&self) -> Option<QueuedJobId> {
+        match self.purpose {
+            Purpose::Start(job) => Some(job),
+            Purpose::Fill | Purpose::Edit => None,
+        }
+    }
+
+    pub(super) fn ask_to_start(&mut self, job: QueuedJobId, cx: &mut Context<Self>) {
+        self.purpose = Purpose::Start(job);
         self.running_preset = None;
         cx.notify();
     }
@@ -131,8 +139,8 @@ impl InputsDialog {
             return;
         }
         match self.purpose {
-            Purpose::Start if script_inputs::unreadable(&self.script, cx) => {}
-            Purpose::Start => {
+            Purpose::Start(_) if script_inputs::unreadable(&self.script, cx) => {}
+            Purpose::Start(_) => {
                 let form = self.form.read(cx);
                 if !form.current() {
                     self.path_changed = true;
@@ -188,7 +196,7 @@ impl InputsDialog {
         }
         match self.purpose {
             Purpose::Fill => Some("Fill in its inputs before it runs."),
-            Purpose::Start => Some("Fill in its inputs to run it."),
+            Purpose::Start(_) => Some("Fill in its inputs to run it."),
             Purpose::Edit if self.running => {
                 Some("Edits change the saved inputs for the next run. Presets stay the same.")
             }
@@ -226,7 +234,7 @@ impl Render for InputsDialog {
         });
         let errors = self.form.read(cx).errored(cx).len();
         let title: SharedString = script_catalog::name(&self.script, cx);
-        let start = self.purpose == Purpose::Start;
+        let start = self.job().is_some();
         let blocked = start && script_inputs::unreadable(&self.script, cx);
         let steps = (errors > 0).then(|| {
             let step = cx.listener(|this, by: &isize, _, cx| {
@@ -422,7 +430,7 @@ mod tests {
             cx,
             &folder,
             include_str!("../../examples/inputs.ts"),
-            Purpose::Start,
+            Purpose::Start(QueuedJobId::next()),
         );
         let offset = text(&host, 4, cx);
         assert!(
@@ -486,7 +494,7 @@ mod tests {
             pad: { type: "string", label: "Pad", required: true },
             monster: { type: "string", label: "Monster", required: true },
         };"#;
-        let (cx, host, _) = host(cx, &folder, source, Purpose::Start);
+        let (cx, host, _) = host(cx, &folder, source, Purpose::Start(QueuedJobId::next()));
         cx.simulate_input("battleon");
         press(cx, "enter");
         assert!(focused(&text(&host, 1, cx), cx));
@@ -732,7 +740,7 @@ mod tests {
             cx,
             &folder,
             r#"export const inputs = { maps: { type: "string", label: "Maps", multiple: true, required: true } };"#,
-            Purpose::Start,
+            Purpose::Start(QueuedJobId::next()),
         );
         let maps = text(&host, 0, cx);
         assert!(focused(&maps, cx));
@@ -760,7 +768,7 @@ mod tests {
         let entry = folder.join("hunt.ts");
         let other = folder.join("other.ts");
         symlink(folder.join("original.ts"), &entry).unwrap();
-        let (cx, host, _) = host(cx, &folder, HUNT, Purpose::Start);
+        let (cx, host, _) = host(cx, &folder, HUNT, Purpose::Start(QueuedJobId::next()));
         cx.simulate_accessibility_activation();
         fs::write(&other, HUNT).unwrap();
         fs::remove_file(&entry).unwrap();
@@ -808,7 +816,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let folder = scratch("unwritable");
-        let (cx, host, script) = host(cx, &folder, HUNT, Purpose::Start);
+        let (cx, host, script) = host(cx, &folder, HUNT, Purpose::Start(QueuedJobId::next()));
         fs::set_permissions(folder.join("inputs"), fs::Permissions::from_mode(0o555)).unwrap();
         text(&host, 1, cx).update(cx, |input, cx| input.set_text("Frogzard", cx));
         cx.run_until_parked();
@@ -840,7 +848,7 @@ mod tests {
             cx,
             &folder,
             r#"export const inputs = { kills: { type: "number", label: "Kills", default: 5 } };"#,
-            Purpose::Start,
+            Purpose::Start(QueuedJobId::next()),
         );
         let kills = text(&host, 0, cx);
         assert!(focused(&kills, cx));
@@ -949,7 +957,7 @@ mod tests {
                         shown(
                             (read(&script), None),
                             script,
-                            Purpose::Start,
+                            Purpose::Start(QueuedJobId::next()),
                             false,
                             window,
                             cx,
@@ -1106,7 +1114,7 @@ mod tests {
             566.0,
             example,
             None,
-            Purpose::Start,
+            Purpose::Start(QueuedJobId::next()),
             false,
         );
         snapshot(
@@ -1115,7 +1123,7 @@ mod tests {
             588.0,
             HUNT,
             Some("{ \"oops\": "),
-            Purpose::Start,
+            Purpose::Start(QueuedJobId::next()),
             false,
         );
         snapshot(
