@@ -291,6 +291,57 @@ fn a_game_frame_redraws_only_its_tile(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn unchanged_toolbar_buttons_remain_accessible_across_game_frames(cx: &mut gpui::TestAppContext) {
+    use crate::{ruffle::Surface, test_support::accessibility_tree};
+    use gpui::accesskit::{Action, ActionRequest, NodeId, TreeId};
+
+    let (client, cx) = client_window(cx);
+    let [(_, messages)] = players(&client, Layout::Grid, 0, cx);
+    let (slot, frames) = next_frame_request(&messages);
+    frames.try_send(Surface::new(slot)).unwrap();
+    cx.run_until_parked();
+    cx.simulate_accessibility_activation();
+
+    let buttons = |cx: &mut gpui::VisualTestContext| {
+        let tree = accessibility_tree(cx);
+        let nodes = tree["nodes"].as_object().unwrap();
+        ["Windows", "Options"].map(|label| {
+            let button = nodes
+                .values()
+                .find(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == label)
+                .unwrap_or_else(|| panic!("missing {label} button"));
+            NodeId(button["accesskit_id"].as_str().unwrap().parse().unwrap())
+        })
+    };
+    let [windows, options] = buttons(cx);
+
+    let next = Surface::new(slot);
+    frames.try_send(next.clone()).unwrap();
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        let surfaces = &window.rendered_scene().surfaces;
+        assert_eq!(surfaces.len(), 1);
+        assert!(std::ptr::eq(&*surfaces[0].image_buffer, &*next.image));
+    });
+    assert_eq!(buttons(cx), [windows, options]);
+
+    assert!(cx.debug_bounds("options-form").is_none());
+    cx.update(|window, cx| {
+        window.simulate_a11y_action(
+            ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: options,
+                data: None,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("options-form").is_some());
+}
+
+#[gpui::test]
 fn cached_toolbar_tracks_servers_only_during_an_open_relogin_menu(cx: &mut gpui::TestAppContext) {
     use crate::windows::game_bar::ToggleOptionsMenu;
     let (client, cx) = client_window(cx);
