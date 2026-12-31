@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+contents="$1/Mira.Skua.app/Contents"
+[ -x "$contents/MacOS/Mira.Skua" ] &&
+    [ -f "$contents/Resources/Mira.Skua.dll" ] &&
+    [ -s "$contents/Resources/Mira.Skua.dll" ] &&
+    cmp -s "${0%/*}/../skua/runtime.json" "$1/runtime.json" &&
+    grep -Fqs "\"Mira.Skua/$2\"" "$contents/Resources/Mira.Skua.deps.json"

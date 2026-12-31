@@ -15,12 +15,8 @@ ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$resources/script-packages
     if [ ../../../.. -ef "$target" ]; then
         target=../../../..
     fi
-    contents=Mira.Skua.app/Contents
     compatible_runner() {
-        [ -x "$1/$contents/MacOS/Mira.Skua" ] &&
-            [ -s "$1/$contents/Resources/Mira.Skua.dll" ] &&
-            cmp -s "$scripts/../skua/runtime.json" "$1/runtime.json" &&
-            grep -Fqs "\"Mira.Skua/$CARGO_PKG_VERSION\"" "$1/$contents/Resources/Mira.Skua.deps.json"
+        "$scripts/compatible-skua" "$1" "$CARGO_PKG_VERSION"
     }
     local_runner="$target/Resources/skua"
     runner=
