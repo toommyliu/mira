@@ -557,12 +557,8 @@ mod tests {
                 added.join("linked.ts"),
                 packages.join("linked/scripts/far.ts"),
             ] {
-                let local = library
-                    .entries
-                    .iter()
-                    .find(|entry| entry.path == path)
-                    .unwrap();
-                assert!(local.remote.is_none());
+                assert!(library.entry(&path).is_some());
+                assert!(library.id_for(&path).is_none());
             }
             crate::tabs::script_catalog::refresh_name(&boost, cx);
         });
