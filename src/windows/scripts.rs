@@ -141,6 +141,12 @@ enum Row {
     Script(Entry),
 }
 
+struct Listing {
+    scope: Scope,
+    query: String,
+    rows: Rc<[Row]>,
+}
+
 fn script_paths(rows: &[Row]) -> impl Iterator<Item = &Path> {
     rows.iter().filter_map(|row| match row {
         Row::Script(entry) => Some(entry.path.as_path()),
@@ -386,6 +392,7 @@ pub(super) struct ScriptsWindow {
     skua: PathBuf,
     types: PathBuf,
     library: Option<Arc<LibrarySnapshot>>,
+    listing: Cell<Option<Listing>>,
     scanning: Option<Task<()>>,
     search: Entity<Input>,
     room: Entity<Input>,
@@ -715,6 +722,7 @@ impl ScriptsWindow {
             folder,
             types,
             library: None,
+            listing: Cell::new(None),
             scanning: None,
             search,
             room,
@@ -1044,6 +1052,7 @@ impl ScriptsWindow {
         if checked.is_none_or(|library| !Arc::ptr_eq(library, &scanned)) {
             self.refresh_forms(None, cx);
         }
+        self.listing.take();
         self.library = Some(scanned);
     }
 
@@ -1080,7 +1089,18 @@ impl ScriptsWindow {
             return Rc::new([]);
         };
         let query = self.search.read(cx).text().trim().to_lowercase();
-        library_rows(&library.entries, &library.sources, &query, scope).into()
+        let listing = self
+            .listing
+            .take()
+            .filter(|listing| listing.scope == scope && listing.query == query)
+            .unwrap_or_else(|| Listing {
+                rows: library_rows(&library.entries, &library.sources, &query, scope).into(),
+                scope,
+                query,
+            });
+        let rows = listing.rows.clone();
+        self.listing.set(Some(listing));
+        rows
     }
 
     fn searching(&self, cx: &App) -> bool {
@@ -1111,6 +1131,7 @@ impl ScriptsWindow {
         if searching {
             self.search.update(cx, |search, cx| search.set_text("", cx));
         }
+        self.listing.take();
         self.page = page;
         if self.page == Page::CoreBots {
             self.show_core_bots(cx);
