@@ -155,32 +155,47 @@ enum Scope {
     Source(usize),
 }
 
+impl Scope {
+    fn entries(self, entries: &[LibraryEntry]) -> &[LibraryEntry] {
+        let source = match self {
+            Self::All => return entries,
+            Self::BuiltIn => None,
+            Self::Source(index) => Some(index),
+        };
+        // The catalog appends each source in order after the built-in scripts.
+        let start = entries.partition_point(|entry| entry.source < source);
+        let end = entries.partition_point(|entry| entry.source <= source);
+        &entries[start..end]
+    }
+}
+
 fn library_rows(
     entries: &[LibraryEntry],
     sources: &[ScriptSource],
     query: &str,
     scope: Scope,
 ) -> Vec<Row> {
-    let scripts = |source: Option<usize>, query: &str| -> Vec<Row> {
-        entries
-            .iter()
-            .filter(|entry| entry.source == source && entry.matches(query))
-            .map(Entry::from)
-            .map(Row::Script)
-            .collect()
-    };
-    match scope {
-        Scope::BuiltIn => return scripts(None, query),
-        Scope::Source(index) => return scripts(Some(index), query),
-        Scope::All => {}
+    let entries = scope.entries(entries);
+    let mut rows = Vec::new();
+    if query.is_empty() {
+        let headers = if scope == Scope::All {
+            sources.len().min(entries.len())
+        } else {
+            0
+        };
+        rows.reserve(entries.len() + headers);
     }
-    let mut rows = scripts(None, query);
-    for (index, source) in sources.iter().enumerate() {
-        let named = source.name.to_lowercase().contains(query);
-        let listed = scripts(Some(index), if named { "" } else { query });
-        if !listed.is_empty() {
-            rows.push(Row::Source(index));
-            rows.extend(listed);
+    for group in entries.chunk_by(|a, b| a.source == b.source) {
+        let header = group[0].source.filter(|_| scope == Scope::All);
+        let all = query.is_empty()
+            || header.is_some_and(|i| sources[i].name.to_lowercase().contains(query));
+        let mut listed = group
+            .iter()
+            .filter(|entry| all || entry.matches(query))
+            .peekable();
+        if listed.peek().is_some() {
+            rows.extend(header.map(Row::Source));
+            rows.extend(listed.map(Entry::from).map(Row::Script));
         }
     }
     rows
