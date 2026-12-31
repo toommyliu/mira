@@ -790,27 +790,16 @@ async fn merge_bundles_charge_the_price_per_unit() {
 
 #[tokio::test]
 async fn default_purchase_buys_one_bundle_and_checks_limits_in_units() {
-    use crate::bridge::shops;
+    use crate::bridge::shop_tests;
 
     let game = Game::new().await;
-    let mut peer = game.ready("[]").await;
-    game.inject(
-        r#""cmd":"loadShop","shopinfo":{"ShopID":45,"bLimited":1,"items":[
-        {"ShopItemID":1,"ItemID":7,"iQty":5,"iStk":12,"iQtyRemain":9},
-        {"ShopItemID":2,"ItemID":8,"iQty":5,"iStk":12,"iQtyRemain":4},
-        {"ShopItemID":3,"ItemID":9,"iQty":5,"iStk":4}
-    ]}"#,
-    )
+    let mut peer = game.ready(r#"[{"ItemID":20,"iQty":302500}]"#).await;
+    game.inject(&format!(
+        r#""cmd":"loadShop","shopinfo":{}"#,
+        shop_tests::SHOP
+    ))
     .await;
-    let b = &game.bridge;
-    let item = |id: i32| object([field("shopItemId", id)]);
-    assert_eq!(shops::get_max_buy_quantity(b, item(1)), Ok(12));
-    assert_eq!(shops::can_buy_item(b, item(1), None), Ok(true));
-    assert_eq!(shops::can_buy_item(b, item(1), Some(6)), Ok(false));
-    assert_eq!(shops::can_buy_item(b, item(1), Some(10)), Ok(false));
-    assert_eq!(shops::can_buy_item(b, item(2), None), Ok(false));
-    assert_eq!(shops::can_buy_item(b, item(3), None), Ok(false));
-    assert_eq!(shops::buy(b, item(1), None), Ok(true));
+    shop_tests::check_purchases(&game.bridge);
     peer.expect("%xt%zm%buyItem%42%7%45%1%5%").await;
 }
 

@@ -154,10 +154,11 @@ package {
       var me:Object = world.myAvatar;
       me.objData = {intLevel: 20, intGold: 5000, iBagSlots: 20};
       me.isItemInInventory = me.isItemInBank = function(id:int):Boolean { return false; };
+      me.getCPByID = function(id:int):int { return id == 20 ? 302500 : -1; };
       world.shopinfo = {ShopID: 5, sField: "", items: [blade]};
       world.curRoom = 1;
       world.coolDown = function(action:String):Boolean { return true; };
-      world.maximumShopBuys = function(item:Object):int { return 1; };
+      world.maximumShopBuys = function(item:Object):int { return int(item.iStk) || 1; };
       sfc.sendXtMessage = record("xt");
     }
 

@@ -122,16 +122,13 @@ fn maximum(w: &World, l: &Listing) -> u32 {
 }
 
 fn class_unlocked(w: &World, l: &Listing) -> bool {
-    let enough = |id, points| {
-        w.inventory
-            .item(ItemId(id))
-            .is_some_and(|i| i.qty >= points)
-    };
+    let enough = |id, points| avatar_item(w, ItemId(id)).is_some_and(|i| i.qty >= points);
     let pair = match l.item.id.0 {
+        // Only the last group determines the result of Game.validateArmor.
         319 | 2083 => {
-            return [[16, 15654, 407], [20, 15651, 409]]
-                .iter()
-                .all(|group| group.iter().any(|&id| enough(id, MAX_RANK_POINTS)));
+            return [20, 15651, 409]
+                .into_iter()
+                .any(|id| enough(id, MAX_RANK_POINTS));
         }
         409 => [20, 15651],
         408 => [17, 15653],

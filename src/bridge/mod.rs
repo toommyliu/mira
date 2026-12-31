@@ -11,6 +11,8 @@ mod generated;
 mod loader_tests;
 mod moves;
 pub(crate) mod packets;
+#[cfg(test)]
+pub(crate) mod shop_tests;
 
 use std::{
     cell::{Cell, RefCell},
