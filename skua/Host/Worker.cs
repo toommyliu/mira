@@ -12,7 +12,8 @@ static partial class Worker
 {
     public const int ProtocolVersion = 1;
     private const int MaxFrame = 16 << 20;
-    private const int MaxRetained = 128 << 10;
+    // Inventory replies can exceed 150 KiB. All scripts share this receive buffer.
+    private const int MaxRetained = 256 << 10;
     private const int Channel = 3;
     private const int Interrupted = 4;
 
