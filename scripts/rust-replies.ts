@@ -1,4 +1,4 @@
-import { RustModule, split, tokens } from "./rust-wire.ts";
+import { RustModule, rustField, split, tokens } from "./rust-wire.ts";
 
 type Group = { open: string; body: string[] };
 type Token = string | Group;
@@ -169,13 +169,9 @@ function object(fields: string[], camel: boolean, resolve: Resolve, context: str
     keys.add(key);
   }
   for (const field of fields) {
-    const attribute = field.match(/^#\[serde\(([^)]*)\)\]/);
-    const rule = attribute?.[1];
-    if (rule === "skip" || rule === "skip_serializing") continue;
-    const raw = field.slice(attribute?.[0].length ?? 0).replace(visibility, "");
-    const match = raw.match(/^([a-z][a-z0-9]*(?:_[a-z0-9]+)*):(.+)$/);
-    if (!match?.[1] || !match[2]) throw new Error(`Unsupported reply field ${context}.${field}`);
-    const [, name, type] = match;
+    if (field.startsWith("#[serde(skip)]") || field.startsWith("#[serde(skip_serializing)]"))
+      continue;
+    const { key, type, rule } = rustField(field, context, camel);
     const value = resolve(type);
     if (rule === "flatten") {
       if (value.type === "null") continue;
@@ -184,11 +180,8 @@ function object(fields: string[], camel: boolean, resolve: Resolve, context: str
       flattened.push(`(${value.type})`);
       continue;
     }
-    const rename = rule?.match(/^rename="([A-Za-z_]\w*)"$/)?.[1];
-    if (rule && !rename && rule !== "default")
+    if (rule && rule !== "default")
       throw new Error(`Unsupported reply serde rule in ${context}.${field}`);
-    const key =
-      rename ?? (camel ? name.replace(/_(\w)/g, (_, c: string) => c.toUpperCase()) : name);
     add(key);
     parts.push(`readonly ${key}: ${value.type}`);
   }

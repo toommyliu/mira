@@ -65,13 +65,13 @@ export function split(input: string[], context: string): string[] {
 
 export function rustField(field: string, context: string, camel: boolean) {
   const match = field.match(
-    /^(?:#\[serde\(([^)]*)\)\])?(?:pub |pub\((?:crate|super)\))?([a-z][a-z0-9]*(?:_[a-z0-9]+)*):(.+)$/,
+    /^(?:#\[serde\(([^)]*)\)\])?(pub |pub\((?:crate|super)\))?([a-z][a-z0-9]*(?:_[a-z0-9]+)*):(.+)$/,
   );
-  if (!match?.[2] || !match[3]) throw new Error(`Unsupported field in ${context}: ${field}`);
-  const [, rule, name, type] = match;
+  if (!match?.[3] || !match[4]) throw new Error(`Unsupported field in ${context}: ${field}`);
+  const [, rule, visibility, name, type] = match;
   const rename = rule?.match(/^rename="([A-Za-z_]\w*)"$/)?.[1];
   const key = rename ?? (camel ? name.replace(/_(\w)/g, (_, c: string) => c.toUpperCase()) : name);
-  return { key, type, rule: rename ? undefined : rule };
+  return { name, key, type, visibility, rule: rename ? undefined : rule };
 }
 
 const builtin = /^(?:String|bool|Option|Vec|Box|[iu](?:8|16|32|64|128|size)|f32|f64)$/;
