@@ -134,12 +134,7 @@ fn unmet(w: &World, row: &Listing, quantity: i32) -> Vec<String> {
     }
     let mut missing = Vec::new();
     let item = &row.item;
-    if item.quest_slot >= 0
-        && w.progress
-            .value(item.quest_slot as u32)
-            .map_or(-1, i64::from)
-            < i64::from(item.quest_value)
-    {
+    if item.quest_slot >= 0 && w.progress.game_value(item.quest_slot) < item.quest_value {
         missing.push("Quest requirement not met.".into());
     }
     for (id, count) in row.requirements(quantity.max(1) as u32) {

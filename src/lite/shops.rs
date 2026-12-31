@@ -114,8 +114,7 @@ fn eligible(w: &World, shop: &Shop, l: &Listing) -> bool {
                 .any(|f| f.id == id && f.rep >= l.required_rep)
         })
         && class_unlocked(w, l)
-        && (i.quest_slot < 0
-            || w.progress.value(i.quest_slot as u32).unwrap_or(0) >= i.quest_value.max(0) as u32)
+        && (i.quest_slot < 0 || w.progress.game_value(i.quest_slot) >= i.quest_value)
         && !w
             .inventory
             .items
