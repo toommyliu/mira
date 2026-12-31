@@ -9,6 +9,7 @@ use serde::Serialize;
 
 #[derive(Default)]
 pub(super) struct Snapshot {
+    pub(super) revision: u64,
     body: Vec<u8>,
     head: Range<usize>,
     lists: Vec<List>,
@@ -22,9 +23,10 @@ struct List {
 }
 
 impl Snapshot {
-    pub(super) fn of(head: &impl Serialize) -> Self {
+    pub(super) fn of(revision: u64, head: &impl Serialize) -> Self {
         let body = serde_json::to_vec(head).expect("snapshots serialize");
         Self {
+            revision,
             head: 0..body.len() - 1,
             body,
             ..Self::default()
@@ -133,7 +135,7 @@ mod tests {
     use super::*;
 
     fn snapshot(revision: u64, accounts: &[Value], setups: &[Value]) -> Arc<Snapshot> {
-        let snapshot = Snapshot::of(&json!({"revision": revision}))
+        let snapshot = Snapshot::of(revision, &json!({"revision": revision}))
             .list("accounts", accounts)
             .list("setups", setups);
         Arc::new(snapshot)
@@ -171,7 +173,7 @@ mod tests {
     fn a_viewer_that_missed_an_update_gets_everything_since_the_last_one_it_saw() {
         let publish = |revision: u64, accounts: [&str; 2], last: &Arc<Snapshot>| {
             Arc::new(
-                Snapshot::of(&json!({"revision": revision}))
+                Snapshot::of(revision, &json!({"revision": revision}))
                     .list("accounts", &accounts)
                     .after(last),
             )

@@ -148,7 +148,11 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
     expect(ANSWER_MS);
     try {
       const response = await fetch("/api/v1/events", {
-        headers: { Authorization: `Bearer ${token}`, "Mira-Page": pageId },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Mira-Page": pageId,
+          ...(fleet === null ? {} : { "Mira-Fleet": `${fleet.instance}:${fleet.revision}` }),
+        },
         cache: "no-store",
         signal: controller.signal,
       });
@@ -191,7 +195,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         failures = 0;
         refollows = 0;
         followed = null;
-        fleet = null;
+        if (fleet?.instance !== hello.value.instance) fleet = null;
         heard(hello.value.time);
         set({ kind: "live", streamId: hello.value.streamId, time, lost });
         void sync();

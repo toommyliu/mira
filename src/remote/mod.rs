@@ -9,6 +9,7 @@ mod tabs;
 mod tailscale;
 
 use std::{
+    cell::Cell,
     fs::OpenOptions,
     future::Future,
     io,
@@ -117,6 +118,8 @@ pub(crate) struct RemoteService {
     owner: Owner,
     data: PathBuf,
     instance: Arc<str>,
+    // Keep revisions unique across restarts without notifying Settings on every publish.
+    fleet_revision: Cell<u64>,
     running: Option<Running>,
     confirmations: setups::Confirmations,
     failure: Option<SharedString>,
@@ -136,6 +139,7 @@ impl RemoteService {
             owner: Owner::Idle,
             data,
             instance: hex::encode(random).into(),
+            fleet_revision: Cell::new(0),
             running: None,
             confirmations: Default::default(),
             failure: None,
@@ -636,10 +640,11 @@ pub(crate) fn fake(
     }
     cx.set_global(RemoteService {
         io: Arc::default(),
-        wanted: reach.is_some(),
-        owner: Owner::Ready(devices.clone()),
+        wanted: false,
+        owner: Owner::Ready(devices),
         data: folder.to_owned(),
         instance: "test".into(),
+        fleet_revision: Cell::new(0),
         running: None,
         confirmations: Default::default(),
         failure: None,
@@ -647,12 +652,19 @@ pub(crate) fn fake(
         unsaved: unsaved.map(|problem| problem.to_owned().into()),
     });
     if let Some(reach) = reach {
-        start(devices, cx);
-        let running = cx.global_mut::<RemoteService>().running.as_mut().unwrap();
-        running.reach = reach;
-        // Cancel the receiver before server shutdown can wake it from outside the GPUI test thread.
-        running._requests = Task::ready(());
+        start_fake(reach, cx);
     }
+}
+
+#[cfg(test)]
+fn start_fake(reach: Reach, cx: &mut App) {
+    start(devices(cx).unwrap(), cx);
+    let remote = cx.global_mut::<RemoteService>();
+    remote.wanted = true;
+    let running = remote.running.as_mut().unwrap();
+    running.reach = reach;
+    // Cancel the receiver before server shutdown can wake it from outside the GPUI test thread.
+    running._requests = Task::ready(());
 }
 
 #[cfg(test)]

@@ -29,7 +29,7 @@ fn only_overlapping_schedules_need_names_redacted() {
 }
 
 fn snapshot(revision: u64, tabs: &[Value]) -> Arc<Snapshot> {
-    Arc::new(Snapshot::of(&json!({"api": 8, "revision": revision})).list("tabs", tabs))
+    Arc::new(Snapshot::of(revision, &json!({"api": 8, "revision": revision})).list("tabs", tabs))
 }
 
 struct Harness {
@@ -560,6 +560,25 @@ impl Stream {
 }
 
 #[test]
+fn a_reconnecting_page_needs_the_current_instance_and_revision_to_resume() {
+    let harness = harness();
+    let bearer = pair(&harness);
+    harness
+        .snapshots
+        .send_replace(snapshot(7, &[json!("Cysero")]));
+    for (tag, expected) in [
+        ("abc:7", "event: changes"),
+        ("abc:6", "event: fleet"),
+        ("other:7", "event: fleet"),
+    ] {
+        let (_, mut stream) =
+            Stream::open_with(harness.port, &bearer, &format!("Mira-Fleet: {tag}\r\n"));
+        stream.until("\"revision\":7");
+        assert!(stream.text().contains(expected), "{tag}");
+    }
+}
+
+#[test]
 fn an_event_stream_sends_only_changed_rows_and_ends_when_its_device_is_revoked() {
     let harness = harness();
     let bearer = pair(&harness);
@@ -643,7 +662,7 @@ async fn a_quiet_stream_beats_every_five_seconds() {
         let response = events(
             state.clone(),
             signed,
-            uuid::Uuid::nil(),
+            &HeaderMap::new(),
             Accepted::parse(None),
         )
         .await;
@@ -998,6 +1017,7 @@ async fn a_log_timeout_ends_a_beating_stream_without_claiming_the_tab_closed() {
     for read in [false, true] {
         let (sender, body) = Channel::new(4);
         let mut writer = Writer {
+            sent: None,
             devices: state.shared.devices.clone(),
             device: device.clone(),
             sender,

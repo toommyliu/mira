@@ -63,6 +63,7 @@ const ASK_DEADLINE: Duration = Duration::from_secs(5);
 const BEAT: Duration = Duration::from_secs(5);
 const MAX_COMMAND_AGE: u64 = 30;
 const GZIP_AT: usize = 512;
+const FLEET: HeaderName = HeaderName::from_static("mira-fleet");
 const PAGE: HeaderName = HeaderName::from_static("mira-page");
 const SHELL_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -215,12 +216,7 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                 Err(code) => return status(code),
             };
             match path.as_str() {
-                "/api/v1/events" => {
-                    let page = text(request.headers(), PAGE)
-                        .and_then(|id| id.parse().ok())
-                        .unwrap_or_else(uuid::Uuid::new_v4);
-                    events(state, signed, page, accepted).await
-                }
+                "/api/v1/events" => events(state, signed, request.headers(), accepted).await,
                 "/api/v1/fleet" => fleet(&state, accepted).await,
                 "/api/v1/scripts" => match ask(&state, Request::Scripts).await {
                     Some(listing) => scripts(listing, request.headers(), accepted),
@@ -760,9 +756,12 @@ impl Drop for Slot {
 async fn events(
     state: Arc<State>,
     signed: Signed,
-    page: uuid::Uuid,
+    headers: &HeaderMap,
     accepted: Accepted,
 ) -> Response<Body> {
+    let page = text(headers, PAGE)
+        .and_then(|id| id.parse().ok())
+        .unwrap_or_else(uuid::Uuid::new_v4);
     let id = uuid::Uuid::new_v4();
     let (target, log) = watch::channel(None);
     {
@@ -781,11 +780,21 @@ async fn events(
         );
     }
     let slot = Slot(state.clone(), id);
+    // Attaching the first viewer can publish a newer snapshot.
+    let sent = text(headers, FLEET).and_then(|tag| {
+        let (instance, revision) = tag.split_once(':')?;
+        let current = state.shared.snapshots.borrow();
+        (instance == state.shared.instance.as_ref()
+            && current.revision != 0
+            && current.revision == revision.parse::<u64>().ok()?)
+        .then(|| current.clone())
+    });
     let Some(attached) = attach(&state).await else {
         return refused(Refusal::Busy, accepted);
     };
     let (sender, body) = Channel::new(4);
     let writer = Writer {
+        sent,
         devices: state.shared.devices.clone(),
         device: signed.device.clone(),
         sender,
@@ -861,8 +870,8 @@ async fn feed(
         )
         .await?;
     let mut snapshots = state.shared.snapshots.clone();
-    let mut sent = snapshots.borrow_and_update().clone();
-    writer.event("fleet", sent.body()).await?;
+    let initial = snapshots.borrow_and_update().clone();
+    writer.fleet(initial).await?;
     let mut following: Option<Following> = None;
     loop {
         tokio::select! {
@@ -879,11 +888,7 @@ async fn feed(
             changed = snapshots.changed() => {
                 changed.ok()?;
                 let latest = snapshots.borrow_and_update().clone();
-                match latest.changes_since(&sent) {
-                    Some(changes) => writer.event("changes", &changes).await?,
-                    None => writer.event("fleet", latest.body()).await?,
-                }
-                sent = latest;
+                writer.fleet(latest).await?;
             }
             _ = writer.beats.tick() => writer.beat().await?,
             ticked = async { following.as_mut()?.tick.changed().await.ok() }, if following.as_ref().is_some_and(|follow| !follow.pending) => {
@@ -916,6 +921,7 @@ async fn feed(
 }
 
 struct Writer {
+    sent: Option<Arc<Snapshot>>,
     devices: Arc<Devices>,
     device: DeviceId,
     sender: http_body_util::channel::Sender<Bytes>,
@@ -924,6 +930,19 @@ struct Writer {
 }
 
 impl Writer {
+    async fn fleet(&mut self, latest: Arc<Snapshot>) -> Option<()> {
+        match self
+            .sent
+            .as_ref()
+            .and_then(|sent| latest.changes_since(sent))
+        {
+            Some(changes) => self.event("changes", &changes).await?,
+            None => self.event("fleet", latest.body()).await?,
+        }
+        self.sent = Some(latest);
+        Some(())
+    }
+
     async fn meanwhile<T>(&mut self, work: impl Future<Output = T>) -> Option<T> {
         let mut work = pin!(work);
         loop {
