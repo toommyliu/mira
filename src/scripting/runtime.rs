@@ -14,8 +14,8 @@ use std::{
 
 use encoding_rs::UTF_8;
 use rquickjs::{
-    Array, CatchResultExt, CaughtError, Coerced, Context, Ctx, Exception, Function, Module, Object,
-    Persistent, Promise, Runtime, TypedArray, Value as JsValue,
+    Array, CString, CatchResultExt, CaughtError, Coerced, Context, Ctx, Exception, Function,
+    Module, Object, Persistent, Promise, Runtime, TypedArray, Utf8, Value as JsValue,
     function::{MutFn, Opt},
     object::Property,
     promise::PromiseState,
@@ -706,7 +706,7 @@ fn setup<'js>(
             ctx.clone(),
             move |ctx: Ctx<'js>,
                   id: u64,
-                  request: String,
+                  request: CString<'js, Utf8>,
                   text: Opt<rquickjs::String<'js>>|
                   -> rquickjs::Result<()> {
                 let mut request: ScriptRequest =
@@ -757,8 +757,9 @@ fn setup<'js>(
         "ask",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, id: u64, request: String| -> rquickjs::Result<()> {
-                let request: dialog::Request = serde_json::from_str(&request).map_err(|error| {
+            move |ctx: Ctx<'js>, id: u64, request: CString<'js, Utf8>| -> rquickjs::Result<()> {
+                let request = request.as_str();
+                let request: dialog::Request = serde_json::from_str(request).map_err(|error| {
                     Exception::throw_type(&ctx, &format!("Mira can't show {request}: {error}"))
                 })?;
                 let id = CallId(id);
