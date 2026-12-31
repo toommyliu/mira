@@ -19,6 +19,8 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
         public volatile ISkillProvider Provider = provider;
         public Task Loop = null!;
         public Task? Shutdown;
+        public readonly Request RequireTarget = Request.CallbackSkillTurn(false).Prepare();
+        public readonly Request AllowNoTarget = Request.CallbackSkillTurn(true).Prepare();
         public int? Rank;
         public SkillInfo[] Slots = [];
 
@@ -336,7 +338,7 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
         if (checkReset && provider.OnTargetReset())
             return TargetChanged;
 
-        var state = game.Send(Request.CallbackSkillTurn(ignoreTarget))!;
+        var state = game.Send(ignoreTarget ? current.AllowNoTarget : current.RequireTarget)!;
         if (!checkReset && !state["alive"]!.GetValue<bool>())
             provider.OnPlayerDeath();
         if (!state["ready"]!.GetValue<bool>())
