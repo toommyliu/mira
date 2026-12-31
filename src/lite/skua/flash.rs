@@ -190,13 +190,6 @@ fn flag(value: &Value) -> bool {
     }
 }
 
-fn quest_value(w: &World, slot: i64) -> i64 {
-    u32::try_from(slot)
-        .ok()
-        .and_then(|s| w.progress.value(s))
-        .map_or(-1, i64::from)
-}
-
 fn maximum_turn_ins(w: &World, id: QuestId) -> i32 {
     let Some(quest) = w.quests.get(&id) else {
         return 0;
@@ -274,7 +267,7 @@ impl<'a> Selection<'a> {
     fn purchase(&self, w: &World, qty: u32) -> Option<String> {
         let slot = self.row.get("iQSindex").and_then(integer);
         let required = self.row.get("iQSvalue").and_then(integer).unwrap_or(0);
-        if slot.is_some_and(|slot| slot >= 0 && quest_value(w, slot) < required) {
+        if slot.is_some_and(|slot| slot >= 0 && i64::from(w.progress.game_value(slot)) < required) {
             return None;
         }
         if let Some((id, cost)) = self.token {
@@ -545,7 +538,7 @@ impl FlashBackend for ProtocolBackend<'_> {
             }
             ("world.getQuestValue", [slot]) => {
                 let slot = number(slot)?;
-                return self.json(self.read(|w| w.me().map(|_| quest_value(w, slot))));
+                return self.json(self.read(|w| w.me().map(|_| w.progress.game_value(slot))));
             }
             ("world.getAchievement", [Value::String(field), index]) => {
                 let index = number(index)?;

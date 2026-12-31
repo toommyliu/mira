@@ -50,7 +50,7 @@ fn waiting(w: &World, q: &Quest) -> bool {
 
 fn eligible(w: &World, q: &Quest) -> bool {
     let Some(me) = w.me() else { return false };
-    let stage = reached(w, q).unwrap_or_default() as i32;
+    let stage = w.progress.game_value(q.slot);
     !(q.once && (q.slot < 0 || stage >= q.value)
         || q.slot >= 0 && stage < q.value.saturating_sub(1)
         || waiting(w, q)

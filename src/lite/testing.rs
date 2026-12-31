@@ -665,7 +665,7 @@ async fn quest_batches_preserve_order_requirements_and_reward_choices() {
         ["Ring", "Ore"]
     );
     assert!(matches!(
-        &quests::eligibility(b, &[99, 12, 11, 14]).unwrap()[..],
+        &quests::eligibility(b, &[99, 12, 11, 14, 15]).unwrap()[..],
         [(99, QuestAction::Load), (11, QuestAction::Accept)]
     ));
     assert!(bridge::quests::accept(b, 11).unwrap());
@@ -691,6 +691,8 @@ async fn quest_batches_preserve_order_requirements_and_reward_choices() {
         .await;
     assert!(bridge::quests::abandon(b, 11).unwrap());
     assert!(quests::accepted(b).unwrap().is_empty());
+    game.inject(r#""cmd":"updateQuest","iIndex":1,"iValue":0"#)
+        .await;
     for id in [13, 15, 16] {
         game.clock.advance(5000);
         assert!(bridge::quests::accept(b, id).unwrap());
@@ -728,13 +730,17 @@ async fn shop_limits_follow_funds_materials_membership_and_stack_space() {
     game.inject(r#""cmd":"loadShop","shopinfo":{"ShopID":45,"sName":"Forge","items":[
         {"ShopItemID":1,"ItemID":3,"sName":"Bar","iCost":10,"iStk":10,"turnin":[{"ItemID":2,"sName":"Ore","iQty":3}]},
         {"ShopItemID":2,"ItemID":4,"sName":"Blade","bUpg":1},
-        {"ShopItemID":3,"ItemID":5,"sName":"Cap","iCost":130,"iStk":99},
+        {"ShopItemID":3,"ItemID":5,"sName":"Cap","iCost":130,"iStk":99,"iQSindex":7,"iQSvalue":0},
         {"ShopItemID":4,"ItemID":6,"sName":"Staff","bStaff":1}
     ]}"#).await;
     let b = &game.bridge;
     let shop = serde_json::to_value(shops::current(b).unwrap().unwrap()).unwrap();
     assert_eq!(shop["merge"], true);
     assert_eq!(shop["items"][0]["requirements"][0]["name"], "Ore");
+    let cap = ShopItemQuery::ShopItemId { shop_item_id: 3 };
+    assert_eq!(shops::can_buy(b, &cap, 3), Ok(false));
+    game.inject(r#""cmd":"updateQuest","iIndex":7,"iValue":0"#)
+        .await;
     for (shop_item_id, qty, can) in [
         (1, 2, true),
         (1, 3, false),
