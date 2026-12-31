@@ -1,6 +1,6 @@
 use mira_ui::StyledExt as _;
 use std::{
-    cell::Cell,
+    cell::{Cell, LazyCell},
     collections::{HashMap, HashSet},
     fs,
     hash::BuildHasher as _,
@@ -2989,13 +2989,14 @@ impl Render for ScriptsWindow {
         let open_file = self.chosen_file(cx).is_some();
         let queue = self.queue(cx);
         let (can_skip, can_stop_queue) = self.offers(cx);
-        let queued: HashSet<QueuedJobId> = self
-            .client
-            .read(cx)
-            .views()
-            .iter()
-            .flat_map(|view| view.read(cx).script.entry_ids())
-            .collect();
+        let queued = LazyCell::new(|| {
+            self.client
+                .read(cx)
+                .views()
+                .iter()
+                .flat_map(|view| view.read(cx).script.entry_ids())
+                .collect::<HashSet<_>>()
+        });
         let kept = |key: &FormKey| match key {
             FormKey::Script(_) => true,
             FormKey::Entry(id) => queued.contains(id),
