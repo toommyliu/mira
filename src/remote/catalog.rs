@@ -215,7 +215,7 @@ struct ScriptInputs<'a> {
     defaults: script_inputs::Values,
 }
 
-async fn inspect(id: &str, cx: &mut gpui::AsyncApp) -> Result<Value, Refusal> {
+pub(super) async fn inspect(id: &str, cx: &mut gpui::AsyncApp) -> Result<Value, Refusal> {
     let (path, identity) = cx
         .update(|cx| ScriptCatalog::resolve_id(id, cx))
         .ok_or(Refusal::Script)?;
@@ -229,15 +229,22 @@ async fn inspect(id: &str, cx: &mut gpui::AsyncApp) -> Result<Value, Refusal> {
     }
     let inputs = commands::inspect_script_inputs(path.clone(), cx).await;
     let result = executor.spawn(async move { run_inputs(inputs) }).await;
-    if !unchanged().await
-        || !cx.update(|cx| ScriptCatalog::resolve_id(id, cx) == Some((path, identity)))
-    {
+    if !unchanged().await {
         return Err(Refusal::Script);
     }
-    result
+    cx.update(|cx| {
+        if ScriptCatalog::resolve_id(id, cx) != Some((path, identity)) {
+            return Err(Refusal::Script);
+        }
+        let (form, definition) = result?;
+        ScriptCatalog::remember_inputs(id, definition, cx);
+        Ok(form)
+    })
 }
 
-fn run_inputs(inputs: ScriptInputsSnapshot) -> Result<Value, Refusal> {
+fn run_inputs(
+    inputs: ScriptInputsSnapshot,
+) -> Result<(Value, Option<script_inputs::Definition>), Refusal> {
     match inputs {
         ScriptInputsSnapshot::Read {
             definition,
@@ -249,23 +256,24 @@ fn run_inputs(inputs: ScriptInputsSnapshot) -> Result<Value, Refusal> {
             if let Some(reason) = &unread {
                 tracing::warn!(%reason, "couldn't read the script's options");
             }
-            let definition =
-                definition.unwrap_or_else(|| script_inputs::Definition::new(Vec::new()));
+            let empty = script_inputs::Definition::new(Vec::new());
+            let declared = definition.as_ref().unwrap_or(&empty);
             let presets = presets
                 .into_iter()
                 .map(|mut preset| RunPreset {
-                    replaced: definition.recover_for_run(&mut preset.values),
+                    replaced: declared.recover_for_run(&mut preset.values),
                     preset,
                 })
                 .collect();
-            Ok(json!(ScriptInputs {
-                fields: definition.fields(),
+            let form = json!(ScriptInputs {
+                fields: declared.fields(),
                 unread: unread.is_some(),
                 presets,
-                replaced: definition.recover_for_run(&mut current),
+                replaced: declared.recover_for_run(&mut current),
                 current,
                 defaults,
-            }))
+            });
+            Ok((form, definition))
         }
         ScriptInputsSnapshot::Broken(detail) => {
             tracing::warn!(%detail,"couldn't inspect the script");

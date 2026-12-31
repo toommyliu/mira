@@ -165,12 +165,18 @@ test("a bulk preview compares the inputs supplied to a waiting demo run", () => 
   const { id, tabId, revision, blocker, script } = row("Lapis");
   assert(tabId !== null && revision !== null && script?.id);
   assert(blocker?.kind === "missingInput" && blocker.jobId !== undefined);
-  const values = { boss: "Binky", kills: 8 };
+  const values = { boss: "Binky", kills: 8, rarity: ["Rare", "Legendary"] };
   const scriptId = script.id;
   const answer = { tabId, revision, jobId: blocker.jobId, scriptId, values };
   assert.equal(send({ type: "answer_inputs", ...answer }).status, 204);
   assert.deepEqual(
-    send({ type: "plan_run", accounts: [id], scriptId, values, same: "leave" }).body,
+    send({
+      type: "plan_run",
+      accounts: [id],
+      scriptId,
+      values: { ...values, rarity: ["Legendary", "Rare"] },
+      same: "leave",
+    }).body,
     {
       effects: ["stays"],
     },

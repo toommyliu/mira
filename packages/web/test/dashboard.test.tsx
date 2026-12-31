@@ -664,6 +664,29 @@ test("a bulk run leaves identical work alone and checks again when inputs change
   expect(why()).toBe("Running now stops 1 script.");
 });
 
+test("the preview keeps saved and preset lines intact and cleans only overrides", async () => {
+  const current = { boss: "Binky", names: ["  Aura  "] };
+  const preset = { ...ENGINEER.values, names: [" Gem "] };
+  serve(() => ({ ...INPUTS, current, presets: [{ ...ENGINEER, values: preset }] }));
+  const { orders, previews } = show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  await pickScript("hunt");
+  await act(["Accounts", "setValue", ["account:ruby"]]);
+  expect(previews.at(-1)?.values.names).toEqual(current.names);
+  await press("Run on 1 account");
+  expect(orders.at(-1)).toMatchObject({ inputs: { kind: "current" } });
+  await choosePreset("Engineer");
+  expect(previews.at(-1)?.values.names).toEqual(preset.names);
+  await press("Run on 1 account");
+  expect(orders.at(-1)).toMatchObject({ inputs: { kind: "preset", id: "engineer" } });
+  await act(["Item names", "setValue", " Bone "]);
+  expect(previews.at(-1)?.values.names).toEqual(["Bone"]);
+  await press("Run on 1 account");
+  expect(orders.at(-1)).toMatchObject({
+    inputs: { kind: "overrides", values: previews.at(-1)?.values },
+  });
+});
+
 test("a stale bulk run keeps matching accounts selected for the new input preview", async () => {
   const { orders, plans, replies } = show(fleet({ accounts: FOUR }), dialog);
   await settle();

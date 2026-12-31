@@ -298,12 +298,13 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     const scriptId = chosen();
     const list = matching();
     if (list.length === 0 || scriptId === null || form() === null || reason() !== null) return null;
+    const inputs = runInputs();
     return {
       type: "plan_run" as const,
       accounts: list.map(({ id }) => id),
       scriptId,
       same: same(),
-      values: fields().length === 0 ? stored() : cleanValues(fields(), values()),
+      values: inputs.kind === "overrides" ? inputs.values : stored(),
     };
   });
   const plan = createLoad(

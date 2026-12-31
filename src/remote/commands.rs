@@ -672,6 +672,8 @@ impl Action {
                 return cx.update(|cx| {
                     let (entry, _) =
                         ScriptCatalog::resolve_id(&script_id, cx).ok_or(Refusal::Script)?;
+                    let values = ScriptCatalog::preview_values(&script_id, values, cx)
+                        .ok_or(Refusal::Inputs)?;
                     let presences = TabRegistry::presences(accounts.iter().cloned(), cx);
                     let store = AccountsStore::read(cx);
                     let effects = accounts
@@ -1104,7 +1106,10 @@ export default function* () {}"#;
         };
         let dir = tempfile::tempdir().unwrap();
         let hunt = dir.path().join("hunt.ts");
-        std::fs::write(&hunt, NEEDS_KILLS).unwrap();
+        std::fs::write(&hunt, r#"export const inputs = {
+            kills: { type: "number", label: "Kills", default: 7 },
+            drops: { type: "select", label: "Drops", multiple: true, options: ["Gold", "Gems", "Bones"] }
+        };"#).unwrap();
         let script = cx.update(|cx| {
             install_library(dir.path(), cx);
             TabRegistry::bind_commands(
@@ -1122,7 +1127,10 @@ export default function* () {}"#;
                         Login::LoggedOut
                     };
                     let mut summary = Summary::test(login, Some(live.clone()));
-                    let values = json!({"kills":7}).as_object().unwrap().clone();
+                    let values = json!({"kills":7,"drops":["Gold","Gems"]})
+                        .as_object()
+                        .unwrap()
+                        .clone();
                     std::sync::Arc::make_mut(&mut summary.script).effective_inputs =
                         Some(values.into());
                     Presence::Open(summary)
@@ -1131,15 +1139,43 @@ export default function* () {}"#;
             );
             ScriptCatalog::list_only(&hunt, cx)
         });
-        for (same, kills, expected) in [
-            ("leave", 7, ["stays", "logsIn"]),
-            ("leave", 8, ["stops", "stops"]),
-            ("restart", 7, ["stops", "stops"]),
+        let mut app = cx.to_async();
+        crate::remote::catalog::inspect(&script, &mut app)
+            .await
+            .unwrap();
+        let plan = |same, values| {
+            let order = json!({"type":"plan_run","accounts":["main","alt"],"scriptId":script,"values":values,"same":same});
+            serde_json::from_value(order).unwrap()
+        };
+        for (same, values, expected) in [
+            (
+                "leave",
+                json!({"kills":7,"drops":["Gems","Gold"]}),
+                ["stays", "logsIn"],
+            ),
+            (
+                "leave",
+                json!({"drops":["Gold","Bones"]}),
+                ["stops", "stops"],
+            ),
+            (
+                "leave",
+                json!({"kills":8,"drops":["Gold","Gems"]}),
+                ["stops", "stops"],
+            ),
+            (
+                "restart",
+                json!({"kills":7,"drops":["Gold","Gems"]}),
+                ["stops", "stops"],
+            ),
         ] {
-            let order = json!({"type":"plan_run","accounts":["main","alt"],"scriptId":script,"values":{"kills":kills},"same":same});
-            let answer = run(serde_json::from_value(order).unwrap(), &mut cx.to_async()).await;
-            assert_eq!(answer, Ok(json!({"effects":expected})));
+            assert_eq!(
+                run(plan(same, values), &mut app).await,
+                Ok(json!({"effects":expected}))
+            );
         }
+        let duplicate = plan("leave", json!({"drops":["Gold","Gold"]}));
+        assert_eq!(run(duplicate, &mut app).await, Err(Refusal::Inputs));
     }
 
     #[gpui::test]

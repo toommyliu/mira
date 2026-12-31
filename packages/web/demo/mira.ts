@@ -22,7 +22,7 @@ import type {
   Values,
 } from "../src/commands.ts";
 import { DAYS } from "../src/facts.ts";
-import { cleanValues, initialValues } from "../src/values.ts";
+import { initialValues } from "../src/values.ts";
 import { inputs, library } from "./library.ts";
 
 type Wire = typeof Fleet.Encoded;
@@ -144,16 +144,27 @@ function statusOf(tab: Tab | null): Status {
 
 const signedOut = (tab: Tab) => ["disconnected", "loggedOut", "failed"].includes(tab.login);
 
-function effective(script: string, preset?: string | null): Values {
+function effective(
+  script: string,
+  preset?: string | null,
+  supplied?: Readonly<Record<string, unknown>>,
+): Values {
   const form = inputs(script);
   if (!form) return {};
-  const saved = form.presets.find((each) => each.id === preset)?.values ?? form.current;
-  return cleanValues(form.fields, initialValues(form.fields, saved, form.defaults));
+  const saved = supplied ?? form.presets.find((each) => each.id === preset)?.values ?? form.current;
+  const values = { ...initialValues(form.fields, saved, form.defaults) };
+  for (const field of form.fields) {
+    const chosen = values[field.key];
+    if (field.kind === "multiSelect" && Array.isArray(chosen)) {
+      values[field.key] = field.options.filter((option) => chosen.includes(option));
+    }
+  }
+  return values;
 }
 
 function requested(script: string, source: RunInputs): Values {
   return source.kind === "overrides"
-    ? source.values
+    ? effective(script, null, source.values)
     : effective(script, source.kind === "preset" ? source.id : null);
 }
 
@@ -652,7 +663,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
           on.run.script !== order.scriptId
         )
           return refused("The script changed.");
-        on.run.values = order.values;
+        on.run.values = effective(order.scriptId, null, order.values);
         on.run.phase = "running";
         on.run.since = Date.now();
         return OK;
@@ -674,11 +685,12 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
 
   function dispatch(order: Order): Reply {
     if (order.type === "plan_run") {
+      const values = effective(order.scriptId, null, order.values);
       return {
         status: 200,
         body: {
           effects: order.accounts.map((accountId) =>
-            effect(ownerOf({ accountId })?.tab ?? null, order.scriptId, order.values, order.same),
+            effect(ownerOf({ accountId })?.tab ?? null, order.scriptId, values, order.same),
           ),
         },
       };
