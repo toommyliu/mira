@@ -153,7 +153,9 @@ impl Glance {
     }
 
     pub(super) fn line_detail(&self) -> Option<SharedString> {
-        self.first_detail_line()
+        self.problem
+            .map(Into::into)
+            .or_else(|| self.first_detail_line())
     }
 
     pub(super) fn full_detail(&self) -> Option<SharedString> {
@@ -836,6 +838,35 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_row_names_the_problem_and_leaves_the_message_to_the_card() {
+        let now = Instant::now();
+        let failed = ScriptPhase::Failed("bank is full".into());
+        let script = ScriptState::test("/s/daily.ts", failed, None);
+        let cases = [
+            (
+                Summary::test(Login::Online, Some(script)),
+                "Script error",
+                "Script error · Bank is full",
+            ),
+            (
+                Summary::test(Login::Failed("wrong password".into()), None),
+                "Login failed",
+                "Login failed · Wrong password",
+            ),
+            (
+                Summary::test(Login::Broken("no player".into()), None),
+                "Couldn't start",
+                "Couldn't start · No player",
+            ),
+        ];
+        for (summary, row, card) in cases {
+            let glance = Glance::open(&summary, None, now);
+            assert_eq!(glance.line_detail().as_deref(), Some(row));
+            assert_eq!(glance.full_detail().as_deref(), Some(card));
+        }
+    }
+
+    #[test]
     fn an_account_waiting_to_log_in_names_only_a_script_that_will_run() {
         let now = Instant::now();
         for (phase, script) in [
@@ -866,7 +897,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_row_shows_only_the_first_line_of_an_error() {
+    fn a_panel_shows_only_the_first_line_of_an_error() {
         let failed = ScriptPhase::Failed("bank is full\n  at farm (daily.ts:3)".into());
         let script = ScriptState::test("/s/daily.ts", failed, None);
         let glance = Glance::open(
