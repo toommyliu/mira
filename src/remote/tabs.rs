@@ -675,11 +675,7 @@ impl Projection<'_> {
         scripts_revision: u64,
         cx: &'a App,
     ) -> Fleet<'a> {
-        let linked: HashMap<_, _> = snapshot
-            .tabs
-            .iter()
-            .filter_map(|tab| Some((tab.account.as_ref()?, tab)))
-            .collect();
+        let linked = snapshot.linked_tabs();
         let accounts = AccountsStore::read(cx)
             .accounts()
             .iter()

@@ -114,6 +114,16 @@ impl FleetSnapshot {
         self.setups.iter().find(|view| view.setup.id() == id)
     }
 
+    pub(crate) fn linked_tabs(&self) -> HashMap<&AccountId, &TabSummary> {
+        let mut linked = HashMap::with_capacity(self.tabs.len().min(self.accounts.len()));
+        for tab in &self.tabs {
+            if let Some(id) = &tab.account {
+                linked.insert(id, tab);
+            }
+        }
+        linked
+    }
+
     pub(crate) fn presence(&self, id: &AccountId) -> Option<&Presence> {
         self.accounts.get(id)
     }
