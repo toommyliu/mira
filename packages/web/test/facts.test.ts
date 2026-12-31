@@ -3,6 +3,8 @@ import { test } from "node:test";
 
 import type { Day } from "../src/api.ts";
 import {
+  clock,
+  exactClock,
   knownZone,
   lastRun,
   nextRun,
@@ -17,6 +19,17 @@ import { account, fleet, only, setup } from "./fixtures.ts";
 
 const START = 1_000_000;
 const NOW = START + 75 * 60_000;
+
+for (const [name, format] of Object.entries({ clock, exactClock })) {
+  test(`${name} shares a formatter across log lines until the next batch`, async (t) => {
+    const formatter = t.mock.method(Intl, "DateTimeFormat");
+    assert.notEqual(format(0), format(1_000));
+    assert.equal(formatter.mock.callCount(), 1);
+    await Promise.resolve();
+    format(2_000);
+    assert.equal(formatter.mock.callCount(), 2);
+  });
+}
 
 const ended = (phase: string, kind = "ended") => ({
   script: {
