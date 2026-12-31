@@ -401,7 +401,8 @@ pub(super) struct ScriptsWindow {
     chosen: Option<(Option<PathBuf>, PathBuf)>,
     forms: HashMap<FormKey, Form>,
     generation: u64,
-    loading: HashMap<FormKey, Task<()>>,
+    loading: HashMap<PathBuf, Task<()>>,
+    declarations: HashMap<PathBuf, InputRead>,
     skua_options: HashMap<PathBuf, Arc<SkuaOptions>>,
     unfinished: HashMap<FormKey, inputs_form::Unfinished>,
     retry_button: Option<(FormKey, FocusHandle)>,
@@ -730,6 +731,7 @@ impl ScriptsWindow {
             forms: HashMap::new(),
             generation: 0,
             loading: HashMap::new(),
+            declarations: HashMap::new(),
             skua_options: HashMap::new(),
             unfinished: HashMap::new(),
             retry_button: None,
@@ -752,8 +754,6 @@ impl ScriptsWindow {
     }
 
     fn switched(&mut self, cx: &mut Context<Self>) {
-        self.loading
-            .retain(|key, _| matches!(key, FormKey::Script(_)));
         if let Some(load) = &self.inspecting
             && load.entry.is_some()
         {
@@ -952,6 +952,8 @@ impl ScriptsWindow {
             let _ = this.update(cx, |this, cx| {
                 this.scanning = None;
                 this.generation += 1;
+                this.loading.clear();
+                this.declarations.clear();
                 crate::script_inputs::refresh_paths(retargeted, cx);
                 if !changed.is_empty() {
                     for previous in changed {
@@ -1900,7 +1902,7 @@ impl ScriptsWindow {
                 *generation == self.generation && !self.skua_options.contains_key(path)
             }
         });
-        if current || self.loading.contains_key(&key) {
+        if current || self.loading.contains_key(path) {
             return;
         }
         if packages::is_skua_script(path) {
@@ -1927,28 +1929,29 @@ impl ScriptsWindow {
             }
             return;
         }
+        let declared = match queued {
+            Some(_) => self.declarations.get(path).cloned(),
+            None => self.declarations.remove(path),
+        };
+        if let Some(read) = declared {
+            self.loaded(
+                key,
+                FormSource::Static(self.generation),
+                read,
+                None,
+                queued,
+                cx,
+            );
+            return;
+        }
         let read = inspector::read_static(path.to_owned(), cx);
-        let generation = self.generation;
         let task = cx.spawn({
-            let key = key.clone();
+            let path = path.to_owned();
             async move |this, cx| {
                 let read = read.await;
                 let _ = this.update(cx, |this, cx| {
-                    this.loading.remove(&key);
-                    let entry = match key {
-                        FormKey::Entry(id) => {
-                            this.queue(cx).into_iter().find(|entry| entry.id == id)
-                        }
-                        FormKey::Script(_) => None,
-                    };
-                    this.loaded(
-                        key,
-                        FormSource::Static(generation),
-                        read,
-                        None,
-                        entry.as_ref(),
-                        cx,
-                    );
+                    this.loading.remove(&path);
+                    this.declarations.insert(path, read);
                     cx.notify();
                 });
             }
@@ -1962,7 +1965,7 @@ impl ScriptsWindow {
             });
             self.waiting = Some((path.to_owned(), Instant::now(), wake));
         }
-        self.loading.insert(key, task);
+        self.loading.insert(path.to_owned(), task);
     }
 
     fn load_options(&mut self, key: FormKey, script: PathBuf, cx: &mut Context<Self>) {
@@ -2994,6 +2997,8 @@ impl Render for ScriptsWindow {
             self.preload(&rows, cx);
             self.evict(&rows, target.as_deref(), cx);
         }
+        // Discard completed reads only after every visible form has had a chance to use them.
+        self.declarations.clear();
         let selected = self.shown.as_ref().and_then(|shown| {
             let navigation = self.queues.entry(shown.id).or_default();
             let index = navigation.index(&queue);

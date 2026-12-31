@@ -12,7 +12,7 @@ use crate::{
     scripting::{self, catalog::file_name},
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum InputError {
     Script(&'static str, String),
     DotnetUnavailable(scripting::RuntimeFailure),
