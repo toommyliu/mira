@@ -253,17 +253,19 @@ impl Manager {
         fleet: &FleetSnapshot,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let accounts = AccountsStore::read(cx).named(&moving.accounts);
-        let here = accounts
+        let store = AccountsStore::read(cx);
+        let here: Vec<_> = moving
+            .accounts
             .iter()
-            .map(|account| tab_of(fleet, &account.id()).and_then(server_of))
+            .filter(|id| store.account(id).is_some())
+            .map(|id| tab_of(fleet, id).and_then(server_of))
             .collect();
         let choose = with(cx, Self::move_to);
         let close = with(cx, |this, (), cx| this.stop_moving(cx));
         Dialog::new(
             "server-mover",
             moving.open,
-            format!("Change server on {}", plural(accounts.len(), "account")),
+            format!("Change server on {}", plural(here.len(), "account")),
         )
         .width(PICKER_WIDTH)
         .body(ServerList::new("move", here, choose))
