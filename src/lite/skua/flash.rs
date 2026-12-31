@@ -142,12 +142,13 @@ fn array<'a, T, U: Serialize>(
 
 fn quests<'a>(w: &World, mut parts: impl Iterator<Item = &'a str>) -> serde_json::Result<String> {
     let Some(key) = parts.next() else {
-        let tree = w
-            .quests
-            .values()
-            .map(|q| (q.id.0, rows::quest(q, rows::status(w, q))))
-            .collect::<BTreeMap<_, _>>();
-        return serde_json::to_string(&tree);
+        let mut json = serde_json::Serializer::new(Vec::with_capacity(128));
+        json.collect_map(
+            w.quests
+                .values()
+                .map(|q| (q.id.0, rows::quest(q, rows::status(w, q)))),
+        )?;
+        return String::from_utf8(json.into_inner()).map_err(serde::ser::Error::custom);
     };
     let Some(q) = key.parse().ok().and_then(|id| w.quests.get(&QuestId(id))) else {
         return Ok("null".into());
