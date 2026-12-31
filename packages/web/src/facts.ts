@@ -18,16 +18,27 @@ export function ago(ms: number): string {
   return `${Math.floor(minutes / 60)}h ago`;
 }
 
-export const clock = (at: number) =>
-  new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+function logClock(options: Intl.DateTimeFormatOptions) {
+  let formatter: Intl.DateTimeFormat | undefined;
+  return (at: number) => {
+    if (formatter === undefined) {
+      // A formatter keeps the system time zone it was created with.
+      formatter = new Intl.DateTimeFormat([], options);
+      queueMicrotask(() => {
+        formatter = undefined;
+      });
+    }
+    return formatter.format(at);
+  };
+}
 
-export const exactClock = (at: number) =>
-  new Date(at).toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "numeric",
-    second: "numeric",
-    fractionalSecondDigits: 3,
-  });
+export const clock = logClock({ hour: "2-digit", minute: "2-digit", second: "2-digit" });
+export const exactClock = logClock({
+  hour: "numeric",
+  minute: "numeric",
+  second: "numeric",
+  fractionalSecondDigits: 3,
+});
 
 function scriptTime({ script }: Row, now: number): string | null {
   const time = script?.time;
