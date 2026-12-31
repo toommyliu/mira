@@ -82,20 +82,43 @@ fn columns(pane: Pixels, theme: &Theme) -> usize {
     ((inner + gap) / (ROW_MIN + gap)).floor().clamp(1.0, 6.0) as usize
 }
 
-pub(super) struct Row {
-    pub(super) account: Account,
+struct Row {
+    account: Account,
     glance: Glance,
     blocker: Option<Blocker>,
 }
 
 impl Manager {
-    pub(super) fn rows(&self, fleet: &FleetSnapshot, now: Instant, cx: &App) -> Vec<Row> {
-        let mut rows: Vec<Row> = self
+    fn ordered<'a>(
+        &self,
+        fleet: &'a FleetSnapshot,
+        cx: &'a App,
+    ) -> Vec<(AccountId, &'a Account, &'a Presence)> {
+        let mut accounts: Vec<_> = self
             .scope_accounts(cx)
-            .into_iter()
             .map(|account| {
                 let id = account.id();
                 let presence = fleet.presence(&id).unwrap_or(&Presence::Closed(None));
+                (id, account, presence)
+            })
+            .collect();
+        accounts.sort_by_key(|(_, _, presence)| !presence.standing().needs_you());
+        accounts
+    }
+
+    pub(super) fn shown(&self, cx: &App) -> Vec<AccountId> {
+        self.ordered(self.fleet.read(cx).snapshot(), cx)
+            .into_iter()
+            .filter(|(_, _, presence)| self.shows(presence.standing()))
+            .map(|(id, _, _)| id)
+            .collect()
+    }
+
+    fn rows(&self, fleet: &FleetSnapshot, cx: &App) -> Vec<Row> {
+        let now = Instant::now();
+        self.ordered(fleet, cx)
+            .into_iter()
+            .map(|(id, account, presence)| {
                 let tab = presence
                     .standing()
                     .needs_you()
@@ -107,17 +130,14 @@ impl Manager {
                 Row {
                     glance: Glance::of(presence, question, now),
                     blocker: Blocker::of(presence, tab),
-                    account,
+                    account: account.clone(),
                 }
             })
-            .collect();
-        rows.sort_by_key(|row| !row.glance.standing.needs_you());
-        rows
+            .collect()
     }
 
-    pub(super) fn shows(&self, row: &Row) -> bool {
-        self.filter
-            .is_none_or(|filter| row.glance.standing == filter)
+    fn shows(&self, standing: Standing) -> bool {
+        self.filter.is_none_or(|filter| standing == filter)
     }
 
     pub(super) fn overview(
@@ -130,7 +150,7 @@ impl Manager {
         let pane = window.viewport_size().width - self.sidebar_width(theme, cx);
         self.columns = columns(pane, theme);
         nav::set_scroll_root(&self.grid_scroll, window, cx);
-        let rows = self.rows(fleet, Instant::now(), cx);
+        let rows = self.rows(fleet, cx);
         if self
             .filter
             .is_some_and(|filter| !rows.iter().any(|row| row.glance.standing == filter))
@@ -144,7 +164,7 @@ impl Manager {
         let empty = rows.is_empty();
         let order: Vec<Account> = rows
             .iter()
-            .filter(|row| self.shows(row))
+            .filter(|row| self.shows(row.glance.standing))
             .map(|row| row.account.clone())
             .collect();
         let mut picked = order.clone();
@@ -170,7 +190,10 @@ impl Manager {
                 .pb(theme.space(2.0))
                 .child(self.schedule_control(theme, view, window, cx))
         });
-        let shown: Vec<Row> = rows.into_iter().filter(|row| self.shows(row)).collect();
+        let shown: Vec<Row> = rows
+            .into_iter()
+            .filter(|row| self.shows(row.glance.standing))
+            .collect();
         let dragged = self.dragging_grid().then(|| {
             let rows = Rows {
                 scroll: self.grid_scroll.clone(),
@@ -216,7 +239,7 @@ impl Manager {
                                 let scroll = this.grid_scroll.clone();
                                 let rows = Rows {
                                     scroll: scroll.clone(),
-                                    ids: this.shown(cx).iter().map(Account::id).collect(),
+                                    ids: this.shown(cx),
                                     first: 0,
                                 };
                                 let from = rows.at(event.position);

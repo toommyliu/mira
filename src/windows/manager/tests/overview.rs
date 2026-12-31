@@ -681,10 +681,7 @@ fn closing_the_selection_leaves_out_accounts_that_are_closed_or_filtered_out(
     cx.update(|_, cx| set_presence(id("main"), online("main", "battleon", "Enter", None), cx));
     cx.run_until_parked();
     let picked = manager.read_with(cx, |manager, cx| manager.picked(cx));
-    assert_eq!(
-        picked.iter().map(Account::id).collect::<Vec<_>>(),
-        [id("alt2")]
-    );
+    assert_eq!(picked, [id("alt2")]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -713,9 +710,7 @@ fn shift_click_reaches_from_the_last_account_still_listed(cx: &mut gpui::TestApp
         manager.set_filter(Some(Standing::NeedsYou), cx);
     });
     cx.run_until_parked();
-    let blocked: Vec<AccountId> = manager.read_with(cx, |manager, cx| {
-        manager.shown(cx).iter().map(Account::id).collect()
-    });
+    let blocked = manager.read_with(cx, |manager, cx| manager.shown(cx));
     let [first, _, .., last] = blocked.as_slice() else {
         panic!("too few accounts need you");
     };
@@ -832,15 +827,8 @@ fn the_status_line_counts_accounts_starting_apart_from_those_running(
     );
 
     press("1 starting", cx);
-    let shown = |cx: &mut gpui::VisualTestContext| {
-        manager.read_with(cx, |manager, cx| {
-            manager
-                .shown(cx)
-                .iter()
-                .map(Account::id)
-                .collect::<Vec<_>>()
-        })
-    };
+    let shown =
+        |cx: &mut gpui::VisualTestContext| manager.read_with(cx, |manager, cx| manager.shown(cx));
     assert_eq!(shown(cx), [id("alt1")]);
 
     supply_with(ScriptPhase::Running, cx);

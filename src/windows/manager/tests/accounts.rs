@@ -139,7 +139,8 @@ fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpu
     });
     assert!(run_focusable(cx));
     manager.update(cx, |manager, cx| {
-        manager.run(manager.picked(cx), dir.join("hunt.ts"), cx);
+        let picked = AccountsStore::read(cx).named(&manager.picked(cx));
+        manager.run(picked, dir.join("hunt.ts"), cx);
     });
     cx.run_until_parked();
     manager.read_with(cx, |manager, _| {
