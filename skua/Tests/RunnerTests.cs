@@ -625,6 +625,44 @@ public class RunnerTests
             game.Calls.Where(call => call["function"]?.ToString() == "flash.callGameFunction").Select(call => call["args"]!.ToJsonString()));
     }
 
+    [Fact]
+    public void A_finished_run_releases_scripts_that_used_dynamic_values()
+    {
+        using var home = new ScriptHome();
+        home.Write("Shopper.cs", """
+            using System.Dynamic;
+
+            public class Shopper
+            {
+                public void ScriptMain(IScriptInterface bot)
+                {
+                    dynamic parsed = JObject.Parse("{\"sQuest\":\"Moon\"}");
+                    dynamic expando = new ExpandoObject();
+                    expando.Quantity = 3;
+                    dynamic item = new Item { Name = "Pin" };
+                    bot.Log($"{parsed.sQuest} {expando.Quantity} {item.Name}");
+                }
+            }
+
+            public class Item
+            {
+                public string Name { get; set; } = "";
+            }
+            """);
+        var game = new Offline();
+
+        var outcome = ScriptHome.Run(home.Start("Shopper.cs"), game, out var released);
+        for (var i = 0; released.IsAlive && i < 20; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.Equal(Outcome.Completed, outcome);
+        Assert.Contains(("info", "Moon 3 Pin"), game.Logs);
+        Assert.False(released.IsAlive);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
