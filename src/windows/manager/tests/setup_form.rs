@@ -951,6 +951,18 @@ fn snapshot_the_setup_editor_answering() {
         edit(|_| {}),
     );
     shoot_with(
+        "manager-setup-script-focus",
+        opening(),
+        Scene::MidRun,
+        daily,
+        |cx, owner| {
+            click_at(200.0, 430.0)(cx, owner);
+            mira_ui::press_keys(cx, owner, &["escape"]);
+            hover_at(700.0, 500.0)(cx, owner);
+        },
+        edit(repeat_steps::<6>),
+    );
+    shoot_with(
         "manager-setup-step-hover",
         opening(),
         Scene::MidRun,
