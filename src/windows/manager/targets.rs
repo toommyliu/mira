@@ -1,6 +1,7 @@
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
+    rc::Rc,
 };
 
 use gpui::{
@@ -32,7 +33,7 @@ use super::{
     with,
 };
 use crate::{
-    accounts::{Account, AccountId, AccountsStore, setups::Setup},
+    accounts::{Account, AccountId, AccountsStore},
     fleet::run::RunEffect as Effect,
     tabs::presence::{Login, Presence, Standing},
     windows::redacted,
@@ -331,74 +332,80 @@ impl Roster {
             })
             .collect();
         Self {
-            quick: Some(QuickPicks::of(candidates, picks.scope, cx)),
+            quick: Some(QuickPicks::of(candidates, picks.scope)),
             members,
             empty: "No accounts here can run scripts.",
         }
     }
 }
 
-struct Quick {
-    label: SharedString,
-    accounts: HashSet<AccountId>,
-}
-
 struct QuickPicks {
-    states: [Quick; 2],
-    setups: Vec<Quick>,
+    scope: Scope,
+    ready: HashSet<AccountId>,
+    online: HashSet<AccountId>,
 }
 
 impl QuickPicks {
-    fn of(candidates: &[Candidate], scope: Scope, cx: &App) -> Self {
-        let quick = |label: SharedString, takes: &dyn Fn(&Candidate) -> bool| Quick {
-            label,
-            accounts: candidates
+    fn of(candidates: &[Candidate], scope: Scope) -> Self {
+        let ids = |takes: fn(&Candidate) -> bool| {
+            candidates
                 .iter()
                 .filter(|candidate| takes(candidate))
                 .map(|candidate| candidate.id.clone())
-                .collect(),
-        };
-        let setups: &[Setup] = match scope {
-            Scope::All => AccountsStore::read(cx).setups(),
-            Scope::Setup(_) => &[],
+                .collect()
         };
         Self {
-            states: [
-                quick("Ready to run".into(), &|candidate| candidate.ready()),
-                quick("Online".into(), &|candidate| candidate.online()),
-            ],
-            setups: setups
-                .iter()
-                .map(|setup| {
-                    quick(
-                        redacted::setup(setup.id(), setup.name.clone(), cx),
-                        &|candidate| setup.members.contains(&candidate.id),
-                    )
-                })
-                .filter(|setup| !setup.accounts.is_empty())
-                .collect(),
+            scope,
+            ready: ids(|candidate| candidate.ready()),
+            online: ids(|candidate| candidate.online()),
         }
     }
 
-    fn items(&self, manager: &WeakEntity<Manager>, theme: &Theme) -> Vec<MenuItem> {
-        let item = |quick: &Quick| {
-            let (manager, accounts) = (manager.clone(), quick.accounts.clone());
-            MenuItem::action(quick.label.clone(), move |_, cx| {
+    fn items(
+        &self,
+        manager: &WeakEntity<Manager>,
+        all: &HashSet<AccountId>,
+        theme: &Theme,
+        cx: &App,
+    ) -> Vec<MenuItem> {
+        let item = |label: SharedString, accounts: HashSet<AccountId>| {
+            let manager = manager.clone();
+            let count = accounts.len();
+            MenuItem::action(label, move |_, cx| {
                 let _ =
                     manager.update(cx, |manager, cx| manager.pick_targets(accounts.clone(), cx));
             })
-            .disabled(quick.accounts.is_empty())
+            .disabled(count == 0)
             .end_slot(
                 div()
                     .text_color(theme.muted_foreground)
                     .font_features(tabular())
-                    .child(quick.accounts.len().to_string()),
+                    .child(count.to_string()),
             )
         };
-        let mut items: Vec<MenuItem> = self.states.iter().map(item).collect();
-        if !self.setups.is_empty() {
-            items.extend([MenuItem::separator(), MenuItem::header("Setups")]);
-            items.extend(self.setups.iter().map(item));
+        let mut items = vec![
+            item("Ready to run".into(), self.ready.clone()),
+            item("Online".into(), self.online.clone()),
+        ];
+        if self.scope == Scope::All {
+            let mut show_header = true;
+            let setups = AccountsStore::read(cx).setups();
+            for setup in setups {
+                let mut accounts = HashSet::with_capacity(setup.members.len().min(all.len()));
+                accounts.extend(setup.members.iter().filter(|id| all.contains(id)).cloned());
+                if accounts.is_empty() {
+                    continue;
+                }
+                if show_header {
+                    show_header = false;
+                    items.reserve(setups.len() + 2);
+                    items.extend([MenuItem::separator(), MenuItem::header("Setups")]);
+                }
+                items.push(item(
+                    redacted::setup(setup.id(), setup.name.clone(), cx),
+                    accounts,
+                ));
+            }
         }
         items
     }
@@ -687,7 +694,9 @@ fn targets_head(
     cx: &mut Context<Manager>,
 ) -> Div {
     let picked = members.iter().filter(|member| member.picked).count();
-    let all: HashSet<AccountId> = members.iter().map(|member| member.id.clone()).collect();
+    let ids = members.iter().map(|member| member.id.clone());
+    let all: Rc<HashSet<_>> = Rc::new(ids.collect());
+    let select = Rc::clone(&all);
     let state = match picked {
         0 => CheckedState::Unchecked,
         picked if picked == all.len() => CheckedState::Checked,
@@ -706,7 +715,11 @@ fn targets_head(
                     .small()
                     .disabled(none)
                     .on_toggle(with(cx, move |this, on, cx| {
-                        let picked = if on { all.clone() } else { HashSet::new() };
+                        let picked = if on {
+                            (*select).clone()
+                        } else {
+                            HashSet::new()
+                        };
                         this.pick_targets(picked, cx);
                     })),
             ),
@@ -724,7 +737,7 @@ fn targets_head(
                         .disabled(none)
                         .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)),
                 )
-                .items(move |_, _| quick.items(&manager, &menu_theme))
+                .items(move |_, cx| quick.items(&manager, &all, &menu_theme, cx))
         }))
         .child(
             Button::new("clear-accounts", "Clear")
