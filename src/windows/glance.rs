@@ -18,7 +18,7 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Glance {
     pub(super) standing: Standing,
-    pub(super) time: Option<SharedString>,
+    pub(super) time: Option<(ScriptTime, SharedString)>,
     pub(super) script: Option<SharedString>,
     pub(super) path: Option<SharedString>,
     pub(super) detail: Option<SharedString>,
@@ -88,7 +88,7 @@ impl Glance {
         let time = script
             .and_then(|s| s.time)
             .filter(|_| leading != Some(&ScriptPhase::Stopped))
-            .map(|time| script_time(time, now));
+            .map(|time| (time, SharedString::from(script_time(time, now))));
         let question = question.filter(|_| summary.asking());
         let detail = match (question, leading) {
             (Some(question), _) => Some(question.to_owned().into()),
@@ -123,7 +123,7 @@ impl Glance {
             problem,
             relogin,
             open: true,
-            time: time.map(Into::into),
+            time,
             script: script.map(|s| s.name.clone()),
             path: script.map(|s| home_relative(&s.shown.entry)),
             detail,
@@ -136,9 +136,19 @@ impl Glance {
         }
     }
 
+    pub(super) fn time_changed(&self, now: Instant) -> bool {
+        self.time
+            .as_ref()
+            .is_some_and(|(time, label)| script_time(*time, now) != label.as_str())
+    }
+
+    fn time_label(&self) -> Option<&str> {
+        self.time.as_ref().map(|(_, label)| label.as_str())
+    }
+
     pub(super) fn label(&self) -> SharedString {
         let shows_time = matches!(self.standing, Standing::Running | Standing::Done);
-        let time = self.time.as_deref().filter(|_| shows_time);
+        let time = self.time_label().filter(|_| shows_time);
         timed(self.standing.label(), time)
     }
 
@@ -161,7 +171,7 @@ impl Glance {
     pub(super) fn full_detail(&self) -> Option<SharedString> {
         let problem = self
             .problem
-            .map(|problem| timed(problem, self.time.as_deref()));
+            .map(|problem| timed(problem, self.time_label()));
         joined([problem, self.detail.clone(), self.relogin.map(Into::into)])
     }
 
@@ -202,7 +212,7 @@ pub(super) fn ended(last: &ScriptSummary) -> String {
 pub(super) fn script_time(time: ScriptTime, now: Instant) -> String {
     match time {
         ScriptTime::Running(since) => span(now.saturating_duration_since(since.awake())),
-        ScriptTime::Ended(at) => ago(at.elapsed()),
+        ScriptTime::Ended(at) => ago(at.elapsed().max(now.saturating_duration_since(at.awake()))),
     }
 }
 

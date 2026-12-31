@@ -548,7 +548,7 @@ impl PlayerView {
 
     fn toggle_panel(&mut self, trigger: &'static str, cx: &mut Context<Self>) {
         self.bar.toggle_panel = Some(trigger);
-        cx.notify();
+        App::notify(cx, self.toolbar.entity_id());
     }
 
     fn toggle_option(&mut self, option: GameOption, cx: &mut Context<Self>) -> Option<bool> {
@@ -984,8 +984,17 @@ pub(super) fn min_width(window: &Window, theme: &Theme) -> Pixels {
     px(204.0) + super::text_width(labels, size, FontWeight::MEDIUM, window, theme).ceil()
 }
 
-pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl IntoElement {
+pub(super) fn bar(
+    view: &mut PlayerView,
+    window: &mut Window,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
     let script = script_control(view, cx);
+    if !matches!(script, ScriptControl::Start(None)) {
+        window.use_keyed_state("script-name", cx, |_, cx| {
+            cx.observe_global::<script_catalog::ScriptCatalog>(|_, cx| cx.notify())
+        });
+    }
     let available = view.player_running();
     let relogin = view.relogin_enabled();
     view.bar.relogin_shown = relogin;
@@ -1010,7 +1019,7 @@ pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl I
         loading_options: view.script.loading_options.is_some(),
         toggle_panel: view.bar.toggle_panel.take(),
     };
-    menubar(bar, cx.weak_entity(), cx)
+    menubar(bar, cx.weak_entity(), cx).into_any_element()
 }
 
 fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
