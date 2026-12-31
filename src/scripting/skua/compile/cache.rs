@@ -54,8 +54,15 @@ fn verified_file(path: &Path, expected: &str) -> Result<fs::Metadata, Halt> {
 }
 
 pub(in crate::scripting::skua) fn compiler_id(bundle: &Path) -> Result<String, Halt> {
+    let host = bundle
+        .join(dotnet::HOST)
+        .symlink_metadata()
+        .map_err(|_| Halt::unavailable())?;
+    if !host.is_file() || host.len() == 0 {
+        return Err(Halt::unavailable());
+    }
     let mut inputs = BTreeMap::new();
-    for entry in fs::read_dir(bundle).map_err(|_| Halt::unavailable())? {
+    for entry in fs::read_dir(bundle.join("Resources")).map_err(|_| Halt::unavailable())? {
         let entry = entry.map_err(|_| Halt::unavailable())?;
         let name = entry.file_name();
         if !matches!(
@@ -79,6 +86,7 @@ pub(in crate::scripting::skua) fn compiler_id(bundle: &Path) -> Result<String, H
     }
     let mut hash = Sha256::new();
     hash.update(&dotnet::PIN.sha512);
+    Stamp::from(host).update(&mut hash);
     for (name, stamp) in inputs {
         hash.update(name.as_encoded_bytes());
         hash.update([0]);

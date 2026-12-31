@@ -41,7 +41,7 @@ use crate::script_inputs::{self, Supplied, Values};
 
 const STOP_GRACE: Duration = Duration::from_secs(10);
 const REQUIRED: &[&str] = &[
-    HOST,
+    "Mira.Skua.dll",
     "Mira.Skua.Api.dll",
     "Microsoft.CodeAnalysis.CSharp.dll",
     "Mira.Skua.deps.json",
@@ -146,16 +146,19 @@ fn setup() -> Result<&'static Setup, Halt> {
 #[derive(Clone, PartialEq, Eq)]
 struct Runner {
     bundle: &'static Path,
-    dotnet: &'static Path,
+    dotnet_root: &'static Path,
     home: &'static Path,
     identity: String,
 }
 
 impl Runner {
     fn command(&self) -> Process {
-        let mut process = Process::new(self.dotnet);
-        process.arg(self.bundle.join(HOST));
-        process.env("MIRA_SKUA_DIR", self.home).stdin(Stdio::null());
+        let mut process = Process::new(self.bundle.join(HOST));
+        process
+            .env("DOTNET_ROOT", self.dotnet_root)
+            .env("DOTNET_ROOT_ARM64", self.dotnet_root)
+            .env("MIRA_SKUA_DIR", self.home)
+            .stdin(Stdio::null());
         process
     }
 }

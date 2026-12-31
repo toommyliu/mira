@@ -61,7 +61,10 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
         );
         assert_eq!(notice(&manager, &mut window), None);
     }
-    let host = dir.join("Resources/skua/Mira.Skua.dll");
+    let host = dir
+        .join("Resources")
+        .join(crate::packages::dotnet::RUNNER_DIR)
+        .join(crate::packages::dotnet::HOST);
     fs::rename(&host, dir.join("host")).unwrap();
     for key in ["f6", "tab", "enter"] {
         window.simulate_keystrokes(key);

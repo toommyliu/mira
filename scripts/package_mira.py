@@ -119,14 +119,18 @@ def runtime_archive(root=Path(".")):
     return archive
 
 
+SKUA_CONTENTS = Path("Mira.Skua.app/Contents")
+
+
 def build_runner(work, version):
     runner = work / "runner"
+    published = runner / SKUA_CONTENTS / "Resources"
     # Killed SDK processes cannot remove their diagnostic sockets and pipes.
     env = {**os.environ, "DOTNET_EnableDiagnostics": "0", "TMPDIR": str(work.resolve())}
     run([
         "dotnet", "publish", "skua/Host/Mira.Skua.csproj", "-c", "Release",
         "--self-contained", "false", "--disable-build-servers",
-        "--artifacts-path", work / "build", "-o", runner,
+        "--artifacts-path", work / "build", "-o", published,
         "-p:DebugType=None", f"-p:MiraVersion={version}", "-nologo", "-v", "q",
     ], env=env)
 
@@ -134,7 +138,7 @@ def build_runner(work, version):
     notices = runner / "notices"
     notices.mkdir(exist_ok=True)
     assets = json.loads((work / "build/obj/Mira.Skua/project.assets.json").read_text())
-    libraries = json.loads((runner / "Mira.Skua.deps.json").read_text())["libraries"]
+    libraries = json.loads((published / "Mira.Skua.deps.json").read_text())["libraries"]
     licenses = {
         "CommunityToolkit.Mvvm": ["License.md", "ThirdPartyNotices.txt"],
         "Microsoft.CodeAnalysis.Common": ["ThirdPartyNotices.rtf"],
@@ -157,6 +161,7 @@ def build_runner(work, version):
     shutil.copyfile("LICENSE", notices / "Mira.txt")
     shutil.copyfile("skua/runner-notice.txt", notices / "README.txt")
 
+    run(["scripts/bundle-app", "--skua", published / "Mira.Skua", runner / "Mira.Skua.app", version])
     return runner
 
 
@@ -180,11 +185,12 @@ def build_app(work, *, release):
     if release:
         build_runner(work, version).rename(resources / "skua")
     elif (
-        (local / "Mira.Skua.dll").is_file()
+        os.access(local / SKUA_CONTENTS / "MacOS/Mira.Skua", os.X_OK)
+        and (local / SKUA_CONTENTS / "Resources/Mira.Skua.dll").is_file()
         and (local / "runtime.json").is_file()
         and (local / "runtime.json").read_bytes() == Path("skua/runtime.json").read_bytes()
     ):
-        run(["cp", "-cR", local, resources / "skua"])
+        run(["cp", "-cRH", local, resources / "skua"])
     return version
 
 
@@ -198,7 +204,9 @@ if __name__ == "__main__":
     version, destination, *options = sys.argv[1:]
     output = Path(destination)
     if output.is_symlink() or (
-        output.is_dir() and any(output.iterdir()) and not (output / "Mira.Skua.dll").is_file()
+        output.is_dir() and any(output.iterdir())
+        and not (output / SKUA_CONTENTS / "Resources/Mira.Skua.dll").is_file()
+        and not (output / "Mira.Skua.dll").is_file()
     ):
         sys.exit(f"Refusing to replace {output}. Choose an empty directory or an existing runner.")
     with workspace(output.parent) as work:

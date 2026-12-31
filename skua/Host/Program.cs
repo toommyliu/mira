@@ -3,6 +3,13 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Mira.Skua;
 
+// A directly spawned helper needs to check in with the Process Manager for Activity Monitor to show its icon.
+if (OperatingSystem.IsMacOS() && args is ["compile" or "worker", ..])
+    GetCurrentProcess(out _);
+
+[DllImport("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")]
+static extern short GetCurrentProcess(out ulong serialNumber);
+
 return args switch
 {
     ["compile", .. var rest] when Named(rest) is { } named

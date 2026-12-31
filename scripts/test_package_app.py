@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import plistlib
 import select
 import shutil
 import signal
@@ -12,6 +13,7 @@ from zipfile import ZipFile
 
 
 SCRIPTS = Path(__file__).resolve().parent
+ASSEMBLY = "Mira.Skua.app/Contents/Resources/Mira.Skua.dll"
 
 
 class PackageAppTest(unittest.TestCase):
@@ -55,7 +57,12 @@ class PackageAppTest(unittest.TestCase):
             touch "$1/Mira.app/Contents/MacOS/BinaryDelta"
             chmod +x "$1/Mira.app/Contents/MacOS/BinaryDelta"
         ''')
-        self.command("bin/codesign", 'test -f "${5:-$4}/Contents/Resources/skua/Mira.Skua.dll"')
+        self.command("bin/codesign", '''
+            case "${5:-$4}" in
+                */Mira.Skua.app) test -x "$4/Contents/MacOS/Mira.Skua" ;;
+                *) test -f "${5:-$4}/Contents/Resources/skua/Mira.Skua.app/Contents/Resources/Mira.Skua.dll" ;;
+            esac
+        ''')
         self.command("bin/uvx", '''
             while [ "$1" != Mira ]; do
                 case $1 in app=*) app=${1#app=} ;; esac
@@ -75,13 +82,15 @@ class PackageAppTest(unittest.TestCase):
                 esac
                 shift
             done
-            mkdir -p "$runner/notices" "$build/obj/Mira.Skua"
+            mkdir -p "$runner" "$build/obj/Mira.Skua"
+            echo helper > "$runner/Mira.Skua"
+            chmod +x "$runner/Mira.Skua"
             echo "${LABEL:-local}" > "$runner/Mira.Skua.dll"
             echo '{}' > "$build/obj/Mira.Skua/project.assets.json"
             printf '{"libraries":{"Mira.Skua/%s":{"type":"project"}}}' "$CARGO_PKG_VERSION" > "$runner/Mira.Skua.deps.json"
         ''')
         self.command("scripts/smoke-skua", r'''
-            test -f "$1/Mira.Skua.dll"
+            test -f "$1/Mira.Skua.app/Contents/Resources/Mira.Skua.dll"
             test "$(cat "$2")" = "private runtime"
             printf '{"name":"Mira.Skua","build":"%s+%040d","rid":"osx-arm64","protocol":1,"runtime":"10.0.16"}' \
                 "${VERSION:-$CARGO_PKG_VERSION}" 1
@@ -113,14 +122,14 @@ class PackageAppTest(unittest.TestCase):
         subprocess.run(["scripts/build-skua"], env=self.env, check=True)
         subprocess.run(dev, env=self.env, check=True)
         subprocess.run(["scripts/build-app"], env=self.env, check=True)
-        self.assertTrue(link.samefile(local))
-        self.assertEqual((bundle / "Mira.Skua.dll").read_text(), "local\n")
+        self.assertEqual((link / ASSEMBLY).read_text(), "local\n")
+        self.assertEqual((bundle / ASSEMBLY).read_text(), "local\n")
         self.assertEqual(len(Path("dotnet.log").read_text().splitlines()), 1)
 
     def test_dev_prefers_the_local_runner_then_the_built_app_then_installed_mira(self):
         self.install_skua()
         dev = ["scripts/run-dev", "target/debug/mira", "arg"]
-        host = Path("target/debug/Mira (Dev).app/Contents/Resources/skua/Mira.Skua.dll")
+        host = Path("target/debug/Mira (Dev).app/Contents/Resources/skua") / ASSEMBLY
         Path("Applications").mkdir()
         subprocess.run(["scripts/build-app", "--release"], env=dict(self.env, LABEL="installed"), check=True)
         Path("target/Mira.app").rename("Applications/Mira.app")
@@ -130,6 +139,10 @@ class PackageAppTest(unittest.TestCase):
         subprocess.run(["scripts/build-app", "--release"], env=dict(self.env, LABEL="built"), check=True)
         subprocess.run(dev, env=self.env, check=True)
         self.assertEqual(host.read_text(), "built\n")
+
+        Path("target/Mira.app/Contents/Resources/skua/Mira.Skua.app/Contents/MacOS/Mira.Skua").unlink()
+        subprocess.run(dev, env=self.env, check=True)
+        self.assertEqual(host.read_text(), "installed\n")
 
         subprocess.run(["scripts/build-skua"], env=self.env, check=True)
         subprocess.run(dev, env=self.env, check=True)
@@ -148,7 +161,7 @@ class PackageAppTest(unittest.TestCase):
         Path("target").symlink_to("cached target")
 
         dev = ["scripts/run-dev", "target/debug/mira", "arg"]
-        host = Path("target/debug/Mira (Dev).app/Contents/Resources/skua/Mira.Skua.dll")
+        host = Path("target/debug/Mira (Dev).app/Contents/Resources/skua") / ASSEMBLY
         subprocess.run(dev, env=self.env, check=True)
         self.assertEqual(host.read_text(), "local\n")
         subprocess.run(dev, env=self.env, check=True)
@@ -160,7 +173,7 @@ class PackageAppTest(unittest.TestCase):
     def test_dev_still_starts_if_the_skua_build_fails_and_retries_next_launch(self):
         self.install_skua()
         dev = ["scripts/run-dev", "target/debug/mira", "arg"]
-        host = Path("target/debug/Mira (Dev).app/Contents/Resources/skua/Mira.Skua.dll")
+        host = Path("target/debug/Mira (Dev).app/Contents/Resources/skua") / ASSEMBLY
         local = Path("target/Resources/skua")
         local.mkdir(parents=True)
         (local / "Mira.Skua.dll").write_text("stale")
@@ -220,7 +233,7 @@ class PackageAppTest(unittest.TestCase):
         self.assertFalse(link.exists())
         shutil.copyfile(manifest, bundle / "runtime.json")
         subprocess.run(dev, env=self.env, check=True)
-        self.assertTrue(link.samefile(bundle))
+        self.assertEqual((link / ASSEMBLY).read_text(), (bundle / ASSEMBLY).read_text())
         subprocess.run(["scripts/build-app"], env=self.env, check=True)
         self.assertFalse(bundle.exists())
 
@@ -272,11 +285,17 @@ class PackageAppTest(unittest.TestCase):
                     self.assertIn(b"cached" if "nightly" in version else b"generated", notices)
                     self.assertEqual(notices.count(b"Sparkle license"), 1)
                     folder = "Mira.app/Contents/Resources/skua/"
-                    self.assertEqual(bundle.read(folder + "Mira.Skua.dll").decode().strip(), version)
-                    self.assertNotIn(folder + "Mira.Skua", bundle.namelist())
+                    self.assertEqual(bundle.read(folder + ASSEMBLY).decode().strip(), version)
+                    helper = folder + "Mira.Skua.app/Contents/"
+                    info = plistlib.loads(bundle.read(helper + "Info.plist"))
+                    main = plistlib.loads(bundle.read("Mira.app/Contents/Info.plist"))
+                    self.assertTrue(info["LSBackgroundOnly"])
+                    self.assertEqual(info["CFBundleIconName"], main["CFBundleIconName"])
+                    self.assertNotEqual(info["CFBundleIdentifier"], main["CFBundleIdentifier"])
+                    self.assertTrue(bundle.getinfo(helper + "MacOS/" + info["CFBundleExecutable"]).external_attr >> 16 & 0o111)
                     self.assertFalse(any(name.endswith(self.runtime) for name in bundle.namelist()))
                     self.assertEqual(bundle.read(folder + "notices/README.txt"), b"Skua fixture")
-        self.assertEqual(Path("target/Resources/skua/Mira.Skua.dll").read_text(), "local\n")
+        self.assertEqual((Path("target/Resources/skua") / ASSEMBLY).read_text(), "local\n")
 
     def test_build_stops_when_git_cannot_archive_the_bundled_scripts(self):
         self.command("bin/git", "exit 1")
