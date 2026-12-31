@@ -463,7 +463,7 @@ fn remember_neighbor<'a>(
     navigation: &mut LibraryNavigation,
     previous: impl Iterator<Item = &'a Path>,
     picks: &HashMap<PathBuf, u64>,
-    present: &HashSet<&Path>,
+    present: impl Fn(&Path) -> bool,
 ) {
     let previous: Vec<_> = previous.collect();
     let Some((index, order)) = previous
@@ -474,11 +474,11 @@ fn remember_neighbor<'a>(
     else {
         return;
     };
-    if !present.contains(previous[index]) {
+    if !present(previous[index]) {
         navigation.fallback = previous[index + 1..]
             .iter()
             .chain(previous[..index].iter().rev())
-            .find(|path| present.contains(*path))
+            .find(|path| present(path))
             .map(|path| (path.to_path_buf(), order.unwrap_or(0)));
     }
 }
@@ -995,32 +995,28 @@ impl ScriptsWindow {
         {
             return;
         }
+        let present = |path: &Path| scanned.entry(path).is_some();
         if let Some(old) = &self.library {
-            let present: HashSet<_> = scanned
-                .entries
-                .iter()
-                .map(|entry| entry.path.as_path())
-                .collect();
             for (source, navigation) in &mut self.library_views {
                 let Some(scope) = scope(old, source.as_deref(), &self.folder) else {
                     continue;
                 };
                 let previous = library_rows(&old.entries, &old.sources, "", scope);
-                remember_neighbor(navigation, script_paths(&previous), &self.picks, &present);
+                remember_neighbor(navigation, script_paths(&previous), &self.picks, present);
             }
             if self.searching(cx) {
                 let previous = self.rows(cx);
                 let query = self.search.read(cx).text().trim().to_lowercase();
                 let current = library_rows(&scanned.entries, &scanned.sources, &query, Scope::All);
+                let matches: HashSet<_> = script_paths(&current).collect();
                 remember_neighbor(
                     &mut self.search_view,
                     script_paths(&previous),
                     &self.picks,
-                    &script_paths(&current).collect(),
+                    |path| matches.contains(path),
                 );
             }
-            self.picks
-                .retain(|path, _| present.contains(path.as_path()));
+            self.picks.retain(|path, _| present(path));
         }
         let missing = match &self.page {
             Page::Library(root) => scope(&scanned, root.as_deref(), &self.folder).is_none(),
@@ -1037,7 +1033,7 @@ impl ScriptsWindow {
             && let Some(path) = self
                 .view()
                 .and_then(|view| view.read(cx).script.entry().cloned())
-                .filter(|path| scanned.entries.iter().any(|entry| &entry.path == path))
+                .filter(|path| present(path))
         {
             self.picks.insert(path, 0);
         }
