@@ -447,6 +447,26 @@ fn stopping_restored_work_leaves_newer_work_alone() {
 }
 
 #[test]
+fn stopping_restored_work_during_a_schedule_cancels_only_its_restart() {
+    for stopping in [true, false] {
+        let mut tab = Scene::online("main");
+        let ids = tab.restore(plan(Some(job("farm.ts", 20, false)), false, vec![]));
+        tab.daily(&[("daily.ts", 1)]);
+        if !stopping {
+            tab.end(Outcome::Stopped);
+        }
+        assert!(tab.jobs.has_any(&ids.iter().copied().collect()));
+        tab.stop_restored(&ids);
+        if stopping {
+            tab.end(Outcome::Stopped);
+        }
+        assert_eq!(tab.shows(), Some(("daily.ts", ScriptPhase::Running)));
+        tab.end(Outcome::Completed);
+        assert_eq!(tab.ran().len(), 2);
+    }
+}
+
+#[test]
 fn quitting_during_a_schedule_does_not_start_the_paused_queue_on_relaunch() {
     let mut tab = Scene::online("main");
     tab.list(&[("later.ts", 50)], false);

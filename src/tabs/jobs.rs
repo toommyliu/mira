@@ -1273,17 +1273,28 @@ impl<R> Jobs<R> {
     }
 
     pub(super) fn stop_restored(&mut self, ids: &HashSet<QueuedJobId>, tab: &Tab) -> Vec<Effect> {
+        if self.closing {
+            return Vec::new();
+        }
+        if let Some(schedule) = &mut self.queue.schedule {
+            schedule.resume.take_if(|job| ids.contains(&job.id));
+        }
         let running = match &self.current {
             Some(
                 JobState::Starting { job, .. }
                 | JobState::Running { job, .. }
+                | JobState::Stopping {
+                    job,
+                    why: StopReason::Schedule,
+                    ..
+                }
                 | JobState::Held { job, .. },
             ) => ids.contains(&job.id),
             Some(JobState::Stopping { job, why, .. }) => why.restarts() && ids.contains(&job.id),
             _ => false,
         };
         let waiting = self.queue.waiting.iter().any(|job| ids.contains(&job.id));
-        if self.closing || !(running || waiting) {
+        if !(running || waiting) {
             return Vec::new();
         }
         let walking = self.retreat();
@@ -2195,7 +2206,11 @@ impl<R> Jobs<R> {
 
     pub(super) fn has_any(&self, ids: &HashSet<QueuedJobId>) -> bool {
         let current = self.current.as_ref().and_then(JobState::job);
-        let mut jobs = current.into_iter().chain(self.queue.pending());
+        let resume = self.queue.schedule.as_ref().and_then(|s| s.resume.as_ref());
+        let mut jobs = current
+            .into_iter()
+            .chain(resume)
+            .chain(self.queue.pending());
         jobs.any(|job| ids.contains(&job.id))
     }
 
