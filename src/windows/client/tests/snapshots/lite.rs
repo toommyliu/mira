@@ -14,9 +14,12 @@ fn player(
         view.session = tabs::Runtime::Lite(Runtime::observed().0);
         view.native = None;
         view.adopt(&account(name), Queue::default(), cx);
-        view.servers = ["Artix", "Twilly", "Twig", "Yorumi"]
-            .map(String::from)
-            .into();
+        view.servers.write(
+            cx,
+            ["Artix", "Twilly", "Twig", "Yorumi"]
+                .map(String::from)
+                .into(),
+        );
         if matches!(status, ConnectionStatus::Online { .. }) {
             view.login_captured = true;
             view.bar.located(Some(crate::domain::world::Arrival {

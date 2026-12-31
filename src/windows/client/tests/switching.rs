@@ -1159,7 +1159,8 @@ fn lite_canvas_signs_in_once_for_each_login_and_server_choice(cx: &mut TestAppCo
         (ConnectionStatus::ChooseServer, Some("Yorumi")),
     ] {
         view.update(cx, |view, cx| {
-            view.servers = vec!["Artix".into(), "Yorumi".into()];
+            view.servers
+                .write(cx, vec!["Artix".into(), "Yorumi".into()]);
             view.signed_in(status, cx);
         });
         cx.run_until_parked();
@@ -1465,6 +1466,16 @@ fn game_settings_redraw_lite_tab_only_while_options_open(cx: &mut TestAppContext
     let before_renders = game
         .update(&mut window, |client, _, _| client.renders)
         .unwrap();
+
+    view.update(&mut window, |view, cx| {
+        view.change_game_settings(|s| s.walk_speed = 14, cx);
+    });
+    window.run_until_parked();
+    assert_eq!(
+        game.update(&mut window, |client, _, _| client.renders)
+            .unwrap(),
+        before_renders
+    );
 
     automation.update_game_settings(|s| {
         s.provoke_cell = true;

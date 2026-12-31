@@ -19,6 +19,28 @@ fn with_sidebar(cx: &mut gpui::TestAppContext) -> (Entity<Client>, &mut gpui::Vi
 }
 
 #[gpui::test]
+fn the_sidebar_redraws_when_a_finished_script_ages(cx: &mut gpui::TestAppContext) {
+    let (client, cx) = with_sidebar(cx);
+    cx.simulate_accessibility_activation();
+    let now = cx.executor().now();
+    opened_by_hand(&client, cx).update(cx, |tab, cx| {
+        tab.script.jobs.publish_as(ScriptStatus::showing(
+            "hunt.ts",
+            ScriptPhase::Finished,
+            Some(now),
+        ));
+        tab.changed(cx);
+    });
+    let initial = crate::test_support::screen(cx);
+    assert!(initial.contains("just now"), "{initial}");
+    let before = client.read_with(cx, |client, _| client.renders);
+    cx.executor().advance_clock(Duration::from_secs(60));
+    let later = crate::test_support::screen(cx);
+    assert_eq!(client.read_with(cx, |client, _| client.renders), before + 1);
+    assert!(later.contains("1m ago"), "{later}");
+}
+
+#[gpui::test]
 fn the_sidebar_clock_redraws_only_when_a_time_label_changes(cx: &mut gpui::TestAppContext) {
     let (client, cx) = with_sidebar(cx);
     let now = cx.executor().now();
@@ -34,15 +56,25 @@ fn the_sidebar_clock_redraws_only_when_a_time_label_changes(cx: &mut gpui::TestA
         });
     }
     cx.run_until_parked();
-    let renders =
-        |cx: &mut gpui::VisualTestContext| client.read_with(cx, |client, _| client.renders);
+    let renders = |cx: &gpui::VisualTestContext| {
+        client.read_with(cx, |client, cx| {
+            let player = client.sessions[client.active].view.read(cx);
+            [
+                client.renders,
+                client.sidebar_view.read(cx).renders,
+                player.game.read(cx).renders,
+                player.toolbar.read(cx).renders,
+            ]
+        })
+    };
     let initial = renders(cx);
     cx.executor().advance_clock(clock::TICK);
     cx.run_until_parked();
     assert_eq!(renders(cx), initial);
     cx.executor().advance_clock(clock::TICK);
     cx.run_until_parked();
-    assert!(renders(cx) > initial);
+    let [root, sidebar, game, bar] = initial;
+    assert_eq!(renders(cx), [root + 1, sidebar + 1, game, bar]);
 }
 
 #[gpui::test]

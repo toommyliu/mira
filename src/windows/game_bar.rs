@@ -23,7 +23,10 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{OpenTool, PlayerView, Tool, redacted, shortcuts, shown_tab::watch_changes};
+use super::{
+    OpenTool, PlayerView, Tool, redacted, shortcuts,
+    shown_tab::{on_change, watch_changes},
+};
 use crate::{
     accounts::{account_settings::ClientMode, combat_profiles},
     automation::{
@@ -376,7 +379,6 @@ pub(super) struct BarState {
     location: Option<Location>,
     map_revision: u64,
     identity: Option<Identity>,
-    pub(super) relogin_shown: bool,
     toggle_panel: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
@@ -390,7 +392,6 @@ impl BarState {
             location: None,
             map_revision: 0,
             identity: None,
-            relogin_shown: false,
             toggle_panel: None,
             _subscriptions: subscriptions,
         }
@@ -517,12 +518,8 @@ pub(super) fn on_actions<E: gpui::InteractiveElement>(
 }
 
 impl PlayerView {
-    pub(super) fn in_game(&self) -> bool {
+    fn in_game(&self) -> bool {
         self.bar.location.is_some() && self.player_running()
-    }
-
-    pub(super) fn relogin_enabled(&self) -> bool {
-        self.player_running() && self.automation.auto_relogin().enabled
     }
 
     pub(super) fn toggle_script(&mut self, cx: &mut Context<Self>) {
@@ -548,7 +545,7 @@ impl PlayerView {
 
     fn toggle_panel(&mut self, trigger: &'static str, cx: &mut Context<Self>) {
         self.bar.toggle_panel = Some(trigger);
-        cx.notify();
+        App::notify(cx, self.toolbar.entity_id());
     }
 
     fn toggle_option(&mut self, option: GameOption, cx: &mut Context<Self>) -> Option<bool> {
@@ -615,7 +612,7 @@ impl PlayerView {
         }
     }
 
-    fn options(&self, cx: &App) -> Options {
+    fn identity_labels(&self, cx: &App) -> (SharedString, SharedString) {
         let redact = redacted::on(cx);
         let identity = self.bar.identity.as_ref().filter(|_| !redact);
         let name = match identity {
@@ -624,22 +621,30 @@ impl PlayerView {
             None => self.username().map(str::to_owned),
         };
         let guild = identity.and_then(|identity| identity.guild.clone());
+        (
+            name.unwrap_or_default().into(),
+            guild.unwrap_or_default().into(),
+        )
+    }
+
+    fn options(&self, cx: &App) -> Options {
+        let (name, guild) = self.identity_labels(cx);
         Options {
             client_mode: self.session.mode(),
             automation: self.automation.clone(),
             live: self.in_game(),
-            name: name.unwrap_or_default().into(),
-            guild: guild.unwrap_or_default().into(),
+            name,
+            guild,
             inputs: self.bar.inputs.clone(),
-            redacted: redact,
+            redacted: redacted::on(cx),
         }
     }
 
-    fn relogin(&self) -> Relogin {
+    fn relogin(&self, cx: &App) -> Relogin {
         Relogin {
             automation: self.automation.clone(),
             status: self.login_status().ok().flatten().and_then(status),
-            servers: self.servers.clone(),
+            servers: self.servers.read(cx).clone(),
             inputs: self.bar.inputs.clone(),
         }
     }
@@ -984,11 +989,97 @@ pub(super) fn min_width(window: &Window, theme: &Theme) -> Pixels {
     px(204.0) + super::text_width(labels, size, FontWeight::MEDIUM, window, theme).ceil()
 }
 
-pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl IntoElement {
+struct ToggleWatch<T> {
+    source: tokio::sync::watch::Receiver<T>,
+    shown: bool,
+    _changes: gpui::Task<()>,
+}
+
+fn watch_enabled<T: Send + Sync + 'static>(
+    key: &'static str,
+    subscribe: impl FnOnce() -> tokio::sync::watch::Receiver<T>,
+    enabled: fn(&T) -> bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let watch = window.use_keyed_state(key, cx, |_, cx| {
+        let source = subscribe();
+        let changes = on_change(source.clone(), cx, move |watch: &mut ToggleWatch<T>, cx| {
+            if watch.shown != enabled(&watch.source.borrow()) {
+                cx.notify();
+            }
+        });
+        ToggleWatch {
+            source,
+            shown: false,
+            _changes: changes,
+        }
+    });
+    watch.update(cx, |watch, _| {
+        watch.shown = enabled(&watch.source.borrow());
+        watch.shown
+    })
+}
+
+fn watch_presence<T: PartialEq + 'static>(
+    key: &'static str,
+    view: &Entity<PlayerView>,
+    shown: T,
+    select: fn(&PlayerView, &App) -> T,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let watch = window.use_keyed_state(key, cx, |_, cx| {
+        let changes = cx.subscribe(
+            view,
+            move |state: &mut (Option<T>, Subscription), view, _: &PresenceChanged, cx| {
+                if state.0.as_ref() != Some(&select(view.read(cx), cx)) {
+                    cx.notify();
+                }
+            },
+        );
+        (None, changes)
+    });
+    watch.update(cx, |state, _| state.0 = Some(shown));
+}
+
+pub(super) fn bar(
+    view: &mut PlayerView,
+    window: &mut Window,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
     let script = script_control(view, cx);
+    if !matches!(script, ScriptControl::Start(None)) {
+        window.use_keyed_state("script-name", cx, |_, cx| {
+            cx.observe_global::<script_catalog::ScriptCatalog>(|_, cx| cx.notify())
+        });
+    }
     let available = view.player_running();
-    let relogin = view.relogin_enabled();
-    view.bar.relogin_shown = relogin;
+    let live = view.in_game();
+    watch_presence(
+        "live",
+        &cx.entity(),
+        live,
+        |view, _| view.in_game(),
+        window,
+        cx,
+    );
+    let relogin = available
+        && watch_enabled(
+            "relogin",
+            || view.automation.watch_auto_relogin(),
+            |s| s.enabled,
+            window,
+            cx,
+        );
+    let attack = available
+        && watch_enabled(
+            "attack",
+            || view.automation.watch_auto_attack(),
+            |s| s.enabled,
+            window,
+            cx,
+        );
     let bar = Bar {
         mode: view.session.mode(),
         inset: view.bar_layout.inset,
@@ -998,11 +1089,11 @@ pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl I
             None
         },
         available,
-        live: view.in_game(),
+        live,
         relogin,
         login_captured: view.login_captured,
         relogin_detail: relogin_value(view, relogin),
-        attack: available && view.automation.auto_attack().enabled,
+        attack,
         script,
         asking_inputs: view.asking_inputs(cx),
         can_load: view.can_load(cx),
@@ -1010,7 +1101,7 @@ pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl I
         loading_options: view.script.loading_options.is_some(),
         toggle_panel: view.bar.toggle_panel.take(),
     };
-    menubar(bar, cx.weak_entity(), cx)
+    menubar(bar, cx.weak_entity(), cx).into_any_element()
 }
 
 fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
@@ -1045,7 +1136,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
             .disabled(!bar.relogin && !bar.login_captured),
             {
                 let this = this.clone();
-                move |_, window, cx| match this.read_with(cx, |view, _| view.relogin()) {
+                move |_, window, cx| match this.read_with(cx, PlayerView::relogin) {
                     Ok(relogin) => relogin_panel(relogin, &this, window, cx),
                     Err(_) => div().into_any_element(),
                 }
@@ -1055,11 +1146,26 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
             trigger("auto-attack", "Auto attack", None, Some(bar.attack), cx).disabled(!bar.live),
             {
                 let this = this.clone();
-                move |close, _, cx| match this.read_with(cx, |view, _| {
-                    (view.automation.auto_attack(), view.in_game())
-                }) {
-                    Ok((attack, live)) => attack_panel(attack, live, &this, close, cx),
-                    Err(_) => div().into_any_element(),
+                move |close, window, cx| {
+                    let Some(view) = this.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    window.use_keyed_state("attack-watch", cx, |_, cx| {
+                        (
+                            watch_changes(view.read(cx).automation.watch_auto_attack(), cx),
+                            cx.observe_global::<combat_profiles::CombatProfileStore>(|_, cx| {
+                                cx.notify()
+                            }),
+                        )
+                    });
+                    let view = view.read(cx);
+                    attack_panel(
+                        view.automation.auto_attack(),
+                        view.in_game(),
+                        &this,
+                        close,
+                        cx,
+                    )
                 }
             },
         )
@@ -1106,14 +1212,21 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
                     let Some(view) = this.upgrade() else {
                         return div().into_any_element();
                     };
-                    window.use_keyed_state("jump-watch", cx, |_, cx| {
-                        cx.subscribe(&view, |_, _, _: &PresenceChanged, cx| cx.notify())
-                    });
-                    let bar = &view.read(cx).bar;
-                    let Some(here) = bar.location.clone() else {
+                    let location = |view: &PlayerView, _: &App| {
+                        (view.bar.map_revision, view.bar.location.clone())
+                    };
+                    let (map, here) = location(view.read(cx), cx);
+                    watch_presence(
+                        "jump-watch",
+                        &view,
+                        (map, here.clone()),
+                        location,
+                        window,
+                        cx,
+                    );
+                    let Some(here) = here else {
                         return note("Log in to travel", cx);
                     };
-                    let map = bar.map_revision;
                     let menu =
                         window.use_keyed_state(("jump-menu", map), cx, |_, _| JumpMenu::default());
                     if menu.read(cx).cell.as_ref() != Some(&here.cell) {
@@ -1390,14 +1503,24 @@ fn options_panel(
         inputs,
         redacted: redact,
     } = options;
+    if !redact
+        && Setting::CustomName.supported(client_mode)
+        && let Some(view) = this.upgrade()
+    {
+        watch_presence(
+            "identity",
+            &view,
+            (name.clone(), guild.clone()),
+            PlayerView::identity_labels,
+            window,
+            cx,
+        );
+    }
     window.use_keyed_state("options-watch", cx, |_, cx| {
-        let presence = this
-            .upgrade()
-            .map(|view| cx.subscribe(&view, |_, _, _: &PresenceChanged, cx| cx.notify()));
         (
             watch_changes(automation.watch_game_settings(), cx),
-            watch_changes(automation.watch_frame_rate(), cx),
-            presence,
+            (client_mode == ClientMode::Standard)
+                .then(|| watch_changes(automation.watch_frame_rate(), cx)),
         )
     });
     let mut settings = automation.game_settings();

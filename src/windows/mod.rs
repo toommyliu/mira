@@ -134,6 +134,41 @@ use tools::{OpenTool, Tool};
 const UNFOCUSED_FRAME: std::time::Duration =
     std::time::Duration::from_millis(1000 / game_settings::BACKGROUND_FPS as u64);
 
+/// A separately invalidated part of a view that shares its owner's state and actions.
+struct Region<T: 'static> {
+    #[cfg(test)]
+    renders: usize,
+    owner: gpui::WeakEntity<T>,
+    draw: fn(&mut T, &mut Window, &mut Context<T>) -> gpui::AnyElement,
+}
+
+impl<T: 'static> Region<T> {
+    fn new(
+        cx: &mut Context<T>,
+        draw: fn(&mut T, &mut Window, &mut Context<T>) -> gpui::AnyElement,
+    ) -> Entity<Self> {
+        let owner = cx.weak_entity();
+        cx.new(|_| Self {
+            owner,
+            draw,
+            #[cfg(test)]
+            renders: 0,
+        })
+    }
+}
+
+impl<T: 'static> Render for Region<T> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
+        self.owner
+            .update(cx, |owner, cx| (self.draw)(owner, window, cx))
+            .unwrap_or_else(|_| gpui::Empty.into_any_element())
+    }
+}
+
 impl gpui::EventEmitter<TabRequest> for PlayerView {}
 
 // A reply can already be buffered when its player fails. Treat it as a
@@ -154,6 +189,8 @@ impl<T> PlayerReply<T> {
 }
 
 pub struct PlayerView {
+    game: Entity<Region<Self>>,
+    toolbar: Entity<Region<Self>>,
     session: Runtime,
     worker: Shared<gpui::Task<()>>,
     switch: Option<switch::Switch>,
@@ -182,7 +219,7 @@ pub struct PlayerView {
     script_options: ScriptOptions,
     extras: Rc<ExtrasStore>,
     login_captured: bool,
-    servers: Vec<String>,
+    servers: Entity<Vec<String>>,
     bar: game_bar::BarState,
     bar_layout: client::BarLayout,
     script: Script,
@@ -347,16 +384,6 @@ impl PlayerView {
             outputs,
         } = Self::mount(mode, account, resources, &automation, &seat, window, cx)?;
         Ok(cx.new(|cx| {
-            on_change(
-                automation.watch_auto_relogin(),
-                cx,
-                |this: &mut Self, cx| {
-                    if this.selected && this.bar.relogin_shown != this.relogin_enabled() {
-                        cx.notify();
-                    }
-                },
-            )
-            .detach();
             Self::watch_script_options(&automation, cx);
             let packets =
                 cx.new(|cx| packet_log::PacketLog::new(captured, session.exit().clone(), cx));
@@ -370,11 +397,10 @@ impl PlayerView {
             let observers = session
                 .standard()
                 .map(|_| Self::watch_window(&focus, window, cx));
-            let profiles = cx.observe_global::<CombatProfileStore>(|this: &mut Self, cx| {
-                this.follow_moved_profile(cx);
-                cx.notify();
-            });
+            let profiles = cx.observe_global::<CombatProfileStore>(Self::follow_moved_profile);
             Self {
+                game: Region::new(cx, Self::game),
+                toolbar: Region::new(cx, game_bar::bar),
                 session,
                 worker,
                 switch: None,
@@ -403,7 +429,7 @@ impl PlayerView {
                 script_options: ScriptOptions::default(),
                 extras: resources.extras.clone(),
                 login_captured: false,
-                servers: Vec::new(),
+                servers: cx.new(|_| Vec::new()),
                 bar: game_bar::BarState::new(window, cx),
                 bar_layout: client::BarLayout::default(),
                 script: Script::default(),
@@ -546,7 +572,7 @@ impl PlayerView {
                 let covered = this.covering_minimal && this.display.is_hidden();
                 if minimal != covered && (minimal || this.selected || this.tiled) {
                     this.sync_minimal_state();
-                    cx.notify();
+                    App::notify(cx, this.game.entity_id());
                 }
             },
         );
@@ -560,9 +586,7 @@ impl PlayerView {
                 if this
                     .update(cx, |this: &mut Self, cx| {
                         this.stats = report;
-                        if this.selected || this.tiled {
-                            cx.notify();
-                        }
+                        App::notify(cx, this.game.entity_id());
                     })
                     .is_err()
                 {
@@ -592,12 +616,14 @@ impl PlayerView {
                         }
                     }),
                     Output::Cursor(cursor) => this.update(cx, |this: &mut Self, cx| {
-                        this.cursor = cursor;
-                        cx.notify();
+                        if this.cursor != cursor {
+                            this.cursor = cursor;
+                            App::notify(cx, this.game.entity_id());
+                        }
                     }),
                     Output::TextFieldFocused(focused) => this.update(cx, |this, cx| {
                         this.text_field_focused = focused;
-                        cx.notify();
+                        App::notify(cx, this.game.entity_id());
                     }),
                     Output::FullScreen(full) => {
                         let window = this.read_with(cx, |this, _| this.window)?;
@@ -652,21 +678,20 @@ impl PlayerView {
                 objc2_app_kit::NSBeep();
                 Ok(())
             }
-            session::Output::AutoRelogin(report) => this.update(cx, |this: &mut Self, cx| {
-                let notify = match report {
+            session::Output::AutoRelogin(report) => {
+                this.update(cx, |this: &mut Self, cx| match report {
                     auto_relogin::Report::Servers(servers) => {
-                        let changed = this.servers != servers;
-                        this.servers = servers;
-                        changed && (this.selected || this.tiled)
+                        if this.servers.read(cx) != &servers {
+                            this.servers.write(cx, servers);
+                        }
                     }
                     auto_relogin::Report::LoginCaptured => {
-                        !std::mem::replace(&mut this.login_captured, true) && this.selected
+                        if !std::mem::replace(&mut this.login_captured, true) {
+                            App::notify(cx, this.toolbar.entity_id());
+                        }
                     }
-                };
-                if notify {
-                    cx.notify();
-                }
-            }),
+                })
+            }
             session::Output::Loading(_) | session::Output::Loaded => {
                 this.update(cx, |this: &mut Self, cx| {
                     this.loading = match output {
@@ -677,16 +702,12 @@ impl PlayerView {
                 })
             }
             session::Output::Location(arrival) => this.update(cx, |this: &mut Self, cx| {
-                let was_live = this.in_game();
                 let identity = this.bar.located(arrival);
                 cx.emit(PresenceChanged);
                 if this.identified(identity, cx) {
                     this.changed(cx);
                 } else {
                     this.publish_status(cx);
-                    if was_live != this.in_game() && this.selected {
-                        cx.notify();
-                    }
                 }
             }),
             session::Output::Connection(status) => {
@@ -808,6 +829,8 @@ impl PlayerView {
         let session = Runtime::from(ruffle::Runtime::detached());
         let packets = cx.new(|cx| packet_log::PacketLog::new(captured, session.exit().clone(), cx));
         Self {
+            game: Region::new(cx, Self::game),
+            toolbar: Region::new(cx, game_bar::bar),
             session,
             worker: gpui::Task::ready(()).shared(),
             switch: None,
@@ -836,7 +859,7 @@ impl PlayerView {
             script_options: ScriptOptions::default(),
             extras: Rc::new(ExtrasStore::new(Default::default())),
             login_captured: false,
-            servers: Vec::new(),
+            servers: cx.new(|_| Vec::new()),
             bar: game_bar::BarState::new(window, cx),
             bar_layout: client::BarLayout::default(),
             script: Script::default(),
@@ -892,8 +915,13 @@ impl PlayerView {
         self.automation.report_spammer(Default::default());
     }
 
-    pub(super) fn bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        game_bar::bar(self, cx).into_any_element()
+    fn toolbar(&self, cx: &App) -> impl IntoElement + use<> {
+        self.toolbar.clone().cached(
+            gpui::StyleRefinement::default()
+                .flex_none()
+                .w_full()
+                .h(cx.theme().layout.chrome),
+        )
     }
 
     fn watch_script_options(automation: &Automation, cx: &mut Context<Self>) {
@@ -960,7 +988,6 @@ impl PlayerView {
             },
             cx,
         );
-        cx.notify();
     }
 
     fn send_view_event(&self, event: ViewEvent) {
@@ -991,7 +1018,6 @@ impl PlayerView {
         if attack.profile != previous {
             self.save_options(|options| options.auto_attack_profile = attack.profile, cx);
         }
-        cx.notify();
     }
 
     fn follow_moved_profile(&mut self, cx: &mut Context<Self>) {
@@ -1009,7 +1035,11 @@ impl PlayerView {
         change: impl FnOnce(&mut game_settings::Settings) + Clone + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        let minimal = self.automation.minimal_rendering();
         self.automation.update_game_settings(change.clone());
+        if self.session.standard().is_some() && minimal != self.automation.minimal_rendering() {
+            App::notify(cx, self.game.entity_id());
+        }
         self.save_options(
             |options| {
                 change(&mut options.game);
@@ -1017,14 +1047,12 @@ impl PlayerView {
             },
             cx,
         );
-        cx.notify();
     }
 
     fn change_frame_rate(&mut self, fps: u32, cx: &mut Context<Self>) {
         if let Some(fps) = self.automation.set_frame_rate(fps) {
             self.save_options(move |options| options.frame_rate = Some(fps), cx);
         }
-        cx.notify();
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1243,6 +1271,7 @@ impl PanelAction {
                 };
                 view.read(cx)
                     .servers
+                    .read(cx)
                     .iter()
                     .map(|server| {
                         let view = view.downgrade();
@@ -1568,11 +1597,26 @@ impl PlayerView {
 }
 
 impl Render for PlayerView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .when(!self.tiled, |root| root.child(self.toolbar(cx)))
+            .child(
+                self.game
+                    .clone()
+                    .cached(gpui::StyleRefinement::default().flex_1().w_full().min_h_0()),
+            )
+    }
+}
+
+impl PlayerView {
     #[expect(
         clippy::disallowed_methods,
         reason = "Flash letterboxes the stage in black"
     )]
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn game(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.sync_minimal_state();
         let lite = self.session.mode() == ClientMode::Lite;
         let show_panel = lite
@@ -1582,15 +1626,14 @@ impl Render for PlayerView {
                 && matches!(self.loading, Loading::Done)
                 && self.status.is_ok());
         let inactive_tile = self.tiled && !self.selected;
-        let player = div()
+        div()
             .id("game")
             .role(Role::Application)
             .aria_label("Game")
             .bg(gpui::black())
             .overflow_hidden()
             .relative()
-            .flex_1()
-            .w_full()
+            .size_full()
             .track_focus(&self.focus)
             .when(!lite && !self.switching(), |game| {
                 self.game_canvas(game, window, cx)
@@ -1633,13 +1676,8 @@ impl Render for PlayerView {
                     })
                     .ok();
                 }))
-            });
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .when(!self.tiled, |root| root.child(self.bar(cx)))
-            .child(player)
+            })
+            .into_any_element()
     }
 }
 

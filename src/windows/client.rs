@@ -33,10 +33,10 @@ use self::{
     tab_row::{TabRow, Tally},
 };
 use super::{
-    PlayerView, TabRequest, Tool, ToolTarget, clock,
+    PlayerView, Region, TabRequest, Tool, ToolTarget, clock,
     display::FrameRequest,
     file_panel::{self, Pick},
-    glance::{Glance, script_time},
+    glance::Glance,
     script::DialogArea,
     shortcuts::keys_for,
 };
@@ -154,7 +154,9 @@ pub struct Client {
     status: Option<Status>,
     closing: Option<Closing>,
     clock: Option<Task<()>>,
-    sidebar_rendered_at: Instant,
+    sidebar_view: Entity<Region<Self>>,
+    tab_controls: Entity<Region<Self>>,
+    timed_rows: Option<Rc<[TabRow]>>,
     #[cfg(test)]
     renders: usize,
     _activation: Subscription,
@@ -695,7 +697,9 @@ impl Client {
                 status: None,
                 closing: None,
                 clock: None,
-                sidebar_rendered_at: cx.background_executor().now(),
+                sidebar_view: Region::new(cx, Self::render_sidebar),
+                tab_controls: Region::new(cx, Self::render_tab_controls),
+                timed_rows: None,
                 #[cfg(test)]
                 renders: 0,
                 _visibility: Self::watch_visibility(window, cx),
@@ -806,7 +810,9 @@ impl Client {
                 status: None,
                 closing: None,
                 clock: None,
-                sidebar_rendered_at: cx.background_executor().now(),
+                sidebar_view: Region::new(cx, Self::render_sidebar),
+                tab_controls: Region::new(cx, Self::render_tab_controls),
+                timed_rows: None,
                 #[cfg(test)]
                 renders: 0,
                 _activation: Subscription::new(|| {}),
@@ -1702,19 +1708,19 @@ impl Client {
 
     fn tick_sidebar(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let changed = self.sessions.iter().any(|session| {
-            let status = session.view.read(cx).script.status();
-            status
-                .shown
-                .as_ref()
-                .and_then(|script| script.time())
-                .is_some_and(|time| {
-                    script_time(time, self.sidebar_rendered_at) != script_time(time, now)
-                })
-        });
-        if changed {
-            cx.notify();
+        if let Some(rows) = &self.timed_rows
+            && rows.iter().any(|row| row.glance.time_changed(now))
+        {
+            App::notify(cx, self.sidebar_view.entity_id());
         }
+    }
+
+    fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.rows_at(cx.background_executor().now(), cx);
+        let ticking = window.is_visible() && rows.iter().any(|row| row.glance.time.is_some());
+        self.timed_rows = ticking.then(|| rows.clone());
+        clock::keep(&mut self.clock, ticking, Self::tick_sidebar, cx);
+        self.sidebar(rows, window, cx).into_any_element()
     }
 
     fn row(&self, index: usize, now: Instant, cx: &App) -> TabRow {
@@ -1877,6 +1883,22 @@ impl Client {
             )
     }
 
+    fn render_tab_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let tally = if self.sidebar.open || self.peek.is_some() {
+            None
+        } else {
+            Tally::of(
+                self.sessions
+                    .iter()
+                    .map(|session| (self.standing(session, cx), session.unseen)),
+            )
+        };
+        div()
+            .size_full()
+            .child(self.bar_start(tally, window, cx))
+            .into_any_element()
+    }
+
     fn bar_start(
         &mut self,
         tally: Option<Tally>,
@@ -1989,7 +2011,14 @@ impl Client {
                         .border_r(border.right)
                         .border_t(border.top)
                         .border_b(border.bottom)
-                        .child(session.view.clone()),
+                        .child(
+                            session
+                                .view
+                                .read(cx)
+                                .game
+                                .clone()
+                                .cached(gpui::StyleRefinement::default().size_full()),
+                        ),
                 )
                 .when(index == self.active, |cell| cell.children(status.take()))
             }))
@@ -2287,10 +2316,13 @@ impl Render for Client {
             self.prepare_players(window, cx);
         }
         let bar = bar_layout(window, self.sidebar, cx.theme());
-        for session in &self.sessions {
-            if session.view.read(cx).bar_layout != bar {
-                session.view.update(cx, |view, _| view.bar_layout = bar);
-            }
+        if let Some(active) = self.sessions.get(self.active)
+            && active.view.read(cx).bar_layout != bar
+        {
+            active.view.update(cx, |view, cx| {
+                view.bar_layout = bar;
+                App::notify(cx, view.toolbar.entity_id());
+            });
         }
         let tiled = self.layout == Layout::Grid && !self.sessions.is_empty();
         let status_top = if tiled {
@@ -2304,9 +2336,7 @@ impl Render for Client {
         let body = if self.sessions.is_empty() {
             self.empty(cx).into_any_element()
         } else if tiled {
-            let bar = self.sessions[self.active]
-                .view
-                .update(cx, |view, cx| view.bar(cx));
+            let bar = self.sessions[self.active].view.read(cx).toolbar(cx);
             div()
                 .flex()
                 .flex_col()
@@ -2344,26 +2374,20 @@ impl Client {
             cx.stop_active_drag(window);
             self.put_down(cx);
         }
-        let rows = shown.then(|| {
-            self.sidebar_rendered_at = cx.background_executor().now();
-            self.rows_at(self.sidebar_rendered_at, cx)
-        });
-        let ticking = window.is_visible()
-            && rows
-                .as_ref()
-                .is_some_and(|rows| rows.iter().any(|row| row.glance.time.is_some()));
-        clock::keep(&mut self.clock, ticking, Self::tick_sidebar, cx);
-        let tally = if shown {
-            None
-        } else {
-            Tally::of(
-                self.sessions
-                    .iter()
-                    .map(|session| (self.standing(session, cx), session.unseen)),
-            )
-        };
+        if !shown {
+            self.clock = None;
+            self.timed_rows = None;
+        }
         let edge = self.sidebar.open.then(|| self.sidebar_edge(window, cx));
-        let sidebar = rows.map(|rows| self.sidebar(rows, window, cx).into_any_element());
+        let sidebar = shown.then(|| {
+            let width = self.sidebar.full_width(window, cx.theme());
+            self.sidebar_view.clone().cached(
+                gpui::StyleRefinement::default()
+                    .flex_none()
+                    .w(width)
+                    .h_full(),
+            )
+        });
         let (beside, over) = match peeked {
             Some(shown) => (None, sidebar.map(|sidebar| (sidebar, shown))),
             None => (sidebar, None),
@@ -2469,7 +2493,16 @@ impl Client {
             .child(stage)
             .children(edge)
             .children(over)
-            .child(self.bar_start(tally, window, cx))
+            .child(
+                self.tab_controls.clone().cached(
+                    gpui::StyleRefinement::default()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(theme.layout.chrome),
+                ),
+            )
             .children(self.sidebar_drag(cx))
             .children(self.notices.layer(window, cx))
             .children(dialogs)

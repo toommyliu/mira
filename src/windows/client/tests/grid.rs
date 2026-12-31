@@ -217,6 +217,190 @@ pub(super) fn mounted_grid<const N: usize>(
 }
 
 #[gpui::test]
+fn a_game_frame_redraws_only_its_tile(cx: &mut gpui::TestAppContext) {
+    use crate::ruffle::Surface;
+
+    let (client, cx) = client_window(cx);
+    client.update(cx, |client, _| client.sidebar.open = true);
+    cx.simulate_resize(size(px(1280.), px(720.)));
+    let tabs = players::<7>(&client, Layout::Grid, 0, cx);
+    let frames: Vec<_> = tabs
+        .iter()
+        .map(|(_, messages)| next_frame_request(messages))
+        .collect();
+    let mut pictures: Vec<_> = frames
+        .iter()
+        .map(|(slot, send)| {
+            let picture = Surface::new(*slot);
+            send.try_send(picture.clone()).unwrap();
+            picture
+        })
+        .collect();
+    cx.run_until_parked();
+    let counts = |cx: &gpui::VisualTestContext| {
+        client.read_with(cx, |client, cx| {
+            assert!(client.sidebar.open);
+            let active = tabs[0].0.read(cx);
+            [
+                active.game.read(cx).renders,
+                tabs[1..]
+                    .iter()
+                    .map(|(view, _)| view.read(cx).game.read(cx).renders)
+                    .sum(),
+                active.toolbar.read(cx).renders,
+                client.sidebar_view.read(cx).renders,
+            ]
+        })
+    };
+    let before = counts(cx);
+    assert!(before.iter().all(|n| *n > 0));
+    let (slot, send) = &frames[0];
+    for _ in 0..10 {
+        pictures[0] = Surface::new(*slot);
+        send.try_send(pictures[0].clone()).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let surfaces = &window.rendered_scene().surfaces;
+            assert_eq!(surfaces.len(), tabs.len());
+            for picture in &pictures {
+                assert!(
+                    surfaces
+                        .iter()
+                        .any(|surface| std::ptr::eq(&*surface.image_buffer, &*picture.image))
+                );
+            }
+        });
+    }
+    let after = counts(cx);
+    assert_eq!(std::array::from_fn(|i| after[i] - before[i]), [10, 0, 0, 0]);
+
+    let automation = tabs[0].0.read_with(cx, |view, _| view.automation.clone());
+    automation.update_auto_relogin(|s| s.enabled = true);
+    cx.run_until_parked();
+    let toggled = counts(cx);
+    assert_eq!(std::array::from_fn(|i| toggled[i] - after[i]), [0, 0, 1, 0]);
+
+    // The selected player is a shared dependency of three sibling views.
+    tabs[0].0.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let changed = counts(cx);
+    assert_eq!(
+        std::array::from_fn(|i| changed[i] - toggled[i]),
+        [1, 0, 1, 1]
+    );
+}
+
+#[gpui::test]
+fn unchanged_toolbar_buttons_remain_accessible_across_game_frames(cx: &mut gpui::TestAppContext) {
+    use crate::{ruffle::Surface, test_support::accessibility_tree};
+    use gpui::accesskit::{Action, ActionRequest, NodeId, TreeId};
+
+    let (client, cx) = client_window(cx);
+    let [(_, messages)] = players(&client, Layout::Grid, 0, cx);
+    let (slot, frames) = next_frame_request(&messages);
+    frames.try_send(Surface::new(slot)).unwrap();
+    cx.run_until_parked();
+    cx.simulate_accessibility_activation();
+
+    let buttons = |cx: &mut gpui::VisualTestContext| {
+        let tree = accessibility_tree(cx);
+        let nodes = tree["nodes"].as_object().unwrap();
+        ["Windows", "Options"].map(|label| {
+            let button = nodes
+                .values()
+                .find(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == label)
+                .unwrap_or_else(|| panic!("missing {label} button"));
+            NodeId(button["accesskit_id"].as_str().unwrap().parse().unwrap())
+        })
+    };
+    let [windows, options] = buttons(cx);
+
+    let next = Surface::new(slot);
+    frames.try_send(next.clone()).unwrap();
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        let surfaces = &window.rendered_scene().surfaces;
+        assert_eq!(surfaces.len(), 1);
+        assert!(std::ptr::eq(&*surfaces[0].image_buffer, &*next.image));
+    });
+    assert_eq!(buttons(cx), [windows, options]);
+
+    assert!(cx.debug_bounds("options-form").is_none());
+    cx.update(|window, cx| {
+        window.simulate_a11y_action(
+            ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node: options,
+                data: None,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("options-form").is_some());
+}
+
+#[gpui::test]
+fn cached_toolbar_tracks_servers_only_during_an_open_relogin_menu(cx: &mut gpui::TestAppContext) {
+    use crate::windows::game_bar::ToggleOptionsMenu;
+    let (client, cx) = client_window(cx);
+    let [(tab, _messages)] = mounted_grid(&client, 0, cx);
+    let servers = tab.update(cx, |view, cx| {
+        view.login_captured = true;
+        cx.notify();
+        view.servers.clone()
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.focus(&tab.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(ToggleOptionsMenu), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    let counts = |cx: &gpui::VisualTestContext| {
+        tab.read_with(cx, |view, cx| {
+            (view.game.read(cx).renders, view.toolbar.read(cx).renders)
+        })
+    };
+    let (game, bar) = counts(cx);
+    servers.write(cx, vec!["Twig".into()]);
+    cx.run_until_parked();
+    assert_eq!(counts(cx), (game, bar + 1));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let closed = counts(cx);
+    servers.write(cx, vec!["Artix".into()]);
+    cx.run_until_parked();
+    assert_eq!(counts(cx), closed);
+}
+
+#[gpui::test]
+fn collapsed_tab_menu_follows_background_tabs_but_ignores_game_frames(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ruffle::Surface;
+    let (client, cx) = client_window(cx);
+    client.update(cx, |client, _| client.sidebar.open = false);
+    let [(_, messages), (background, _)] = players(&client, Layout::Single, 0, cx);
+    let (slot, frames) = next_frame_request(&messages);
+    let renders = |cx: &gpui::VisualTestContext| {
+        client.read_with(cx, |client, cx| client.tab_controls.read(cx).renders)
+    };
+    let before = renders(cx);
+    assert!(before > 0);
+    for _ in 0..10 {
+        frames.try_send(Surface::new(slot)).unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(renders(cx), before);
+    background.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(renders(cx), before + 1);
+}
+
+#[gpui::test]
 fn repeated_grid_toggles_do_not_wait_for_a_busy_game(cx: &mut gpui::TestAppContext) {
     use crate::ruffle::{Msg, Surface};
     let (client, cx) = client_window(cx);
@@ -781,13 +965,11 @@ fn a_native_draw_can_use_a_completed_frame_before_the_foreground_task_runs(
     let frame = Surface::render_stage(viewport, Some(movie_stage()), ruffle_core::Color::GREEN);
     cx.update(|window, cx| {
         reply.try_send(frame.clone()).unwrap();
-        window.refresh();
         window.draw(cx).clear(cx);
-        assert!(
-            tab.read(cx)
-                .picture()
-                .is_some_and(|picture| { std::ptr::eq(&*picture.image, &*frame.image) })
-        );
+        assert!(tab.read(cx).pointer_ready());
+        let surfaces = &window.rendered_scene().surfaces;
+        assert_eq!(surfaces.len(), 1);
+        assert!(std::ptr::eq(&*surfaces[0].image_buffer, &*frame.image));
     });
 }
 
@@ -1480,6 +1662,16 @@ fn location_updates_redraw_only_for_live_transitions_or_open_popovers(
         .unwrap();
     cx.run_until_parked();
 
+    let before_guild = client.read_with(cx, |client, _| client.renders);
+    first_out
+        .try_send(arrival("shadowattack", "Enter", false, Some("Guild")))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        before_guild
+    );
+
     first_out
         .try_send(arrival("shadowattack", "r2", false, None))
         .unwrap();
@@ -1514,8 +1706,17 @@ fn location_updates_redraw_only_for_live_transitions_or_open_popovers(
     cx.run_until_parked();
     let before_guild = crate::test_support::screen(cx);
     assert!(!before_guild.contains("Shadow Guild"), "{before_guild}");
+    let before_move = client.read_with(cx, |client, _| client.renders);
     first_out
-        .try_send(arrival("battleon", "r3", false, Some("Shadow Guild")))
+        .try_send(arrival("battleon", "r4", false, None))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        client.read_with(cx, |client, _| client.renders),
+        before_move
+    );
+    first_out
+        .try_send(arrival("battleon", "r4", false, Some("Shadow Guild")))
         .unwrap();
     let after_guild = crate::test_support::screen(cx);
     assert!(after_guild.contains("Shadow Guild"), "{after_guild}");
@@ -1605,8 +1806,8 @@ fn auto_relogin_reports_and_grid_popover_redraw_only_when_needed(cx: &mut gpui::
         .unwrap();
     cx.run_until_parked();
     assert_eq!(client.read_with(cx, |client, _| client.renders), before_bg);
-    assert!(second.read_with(cx, |view, _| view.login_captured
-        && view.servers == ["Artix"]));
+    assert!(second.read_with(cx, |view, cx| view.login_captured
+        && *view.servers.read(cx) == ["Artix"]));
 
     let before_capture = client.read_with(cx, |client, _| client.renders);
     first_out
@@ -1631,7 +1832,7 @@ fn auto_relogin_reports_and_grid_popover_redraw_only_when_needed(cx: &mut gpui::
         .unwrap();
     cx.run_until_parked();
     let after_servers = client.read_with(cx, |client, _| client.renders);
-    assert!(after_servers > before_servers);
+    assert_eq!(after_servers, before_servers);
 
     first_out
         .try_send(Output::AutoRelogin(Report::Servers(vec!["Artix".into()])).into())
@@ -1678,6 +1879,19 @@ fn auto_relogin_reports_and_grid_popover_redraw_only_when_needed(cx: &mut gpui::
     cx.simulate_keystrokes("right");
     let grid_open = crate::test_support::screen(cx);
     assert!(!grid_open.contains("Gravelyn"), "{grid_open}");
+    assert!(grid_open.contains("Server: Last server"), "{grid_open}");
+    second_out
+        .try_send(Output::AutoRelogin(Report::Servers(vec!["Twig".into()])).into())
+        .unwrap();
+    cx.run_until_parked();
+    crate::test_support::press(cx, "tab space");
+    let choices = crate::test_support::screen(cx);
+    assert!(
+        choices.contains("Twig") && !choices.contains("Artix"),
+        "{choices}"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
     fg.update_auto_relogin(|s| s.server = Some("Gravelyn".into()));
     let grid_updated = crate::test_support::screen(cx);
     assert!(grid_updated.contains("Gravelyn"), "{grid_updated}");
