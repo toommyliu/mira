@@ -2,6 +2,7 @@ use super::{
     ProtocolBackend, Result, field,
     inventory::{find, matches},
     list, object, optional,
+    quests::held,
 };
 use crate::bridge::{BridgeError, GameAction, ShopsBackend, Value};
 use crate::domain::player::MAX_RANK_POINTS;
@@ -56,42 +57,78 @@ fn row(l: &Listing) -> Value {
     ])
 }
 
-fn budget(w: &World, i: &Item) -> u64 {
-    if i.coins { w.coins } else { w.gold }
+fn budget(w: &World, coins: bool) -> u64 {
+    if coins { w.coins } else { w.gold }
+}
+
+// Avatar.getItemByID also searches temporary items and the loaded bank.
+// Shop tokens use invTree instead, which excludes the bank.
+fn avatar_item(w: &World, id: ItemId) -> Option<&Item> {
+    w.inventory
+        .items
+        .iter()
+        .chain(&w.inventory.temp)
+        .chain(&w.inventory.bank)
+        .find(|i| i.id == id)
+}
+
+pub(super) struct BuyLimit {
+    pub item: ItemId,
+    pub is_class: bool,
+    pub stack: u64,
+    pub cost: u64,
+    pub coins: bool,
+    pub bundle: u32,
+    pub token: Option<(ItemId, u32)>,
+}
+
+impl BuyLimit {
+    pub fn units(self, w: &World, turn_in: impl Iterator<Item = Option<(ItemId, u32)>>) -> u32 {
+        if self.is_class {
+            return 1;
+        }
+        let owned = avatar_item(w, self.item).map_or(0, |i| u64::from(i.qty));
+        let space = self.stack.saturating_sub(owned);
+        let funds = budget(w, self.coins)
+            .checked_div(self.cost)
+            .unwrap_or(space);
+        let mut units = space.min(funds).min(100_000) as u32;
+        for material in turn_in {
+            let Some((id, qty)) = material else { return 0 };
+            let have = avatar_item(w, id).map_or(0, |i| i.qty);
+            let bundles = have.checked_div(qty).unwrap_or(0);
+            units = units.min(bundles.saturating_mul(self.bundle));
+        }
+        if let Some((id, qty)) = self.token {
+            let have = held(w, id).map_or(0, |i| i.qty);
+            units = units.min((have / qty).saturating_mul(self.bundle));
+        }
+        units
+    }
 }
 
 fn maximum(w: &World, l: &Listing) -> u32 {
     let i = &l.item;
-    if i.slot == "ar" {
-        return 1;
+    BuyLimit {
+        item: i.id,
+        is_class: i.slot == "ar",
+        stack: i.max_stack.into(),
+        cost: i.cost,
+        coins: i.coins,
+        bundle: i.qty.max(1),
+        token: l.token.as_ref().map(|t| (t.id, t.qty)),
     }
-    let space = i
-        .max_stack
-        .saturating_sub(w.inventory.item(i.id).map_or(0, |i| i.qty));
-    let bundle = i.qty.max(1);
-    let mut units = space.min(100_000);
-    if let Some(amount) = budget(w, i).checked_div(i.cost) {
-        units = u64::from(units).min(amount) as u32;
-    }
-    for need in l.turn_in.iter().chain(&l.token) {
-        let count = w.inventory.item(need.id).map_or(0, |i| i.qty);
-        let bundles = count.checked_div(need.qty).unwrap_or(0);
-        units = units.min(bundles.saturating_mul(bundle));
-    }
-    units
+    .units(w, l.turn_in.iter().map(|m| Some((m.id, m.qty))))
 }
 
 fn class_unlocked(w: &World, l: &Listing) -> bool {
-    let enough = |id, points| {
-        w.inventory
-            .item(ItemId(id))
-            .is_some_and(|i| i.qty >= points)
-    };
+    let enough = |id, points| avatar_item(w, ItemId(id)).is_some_and(|i| i.qty >= points);
     let pair = match l.item.id.0 {
+        // Only the last group determines the result of Game.validateArmor.
         319 | 2083 => {
-            return [[16, 15654, 407], [20, 15651, 409]]
-                .iter()
-                .all(|group| group.iter().any(|&id| enough(id, MAX_RANK_POINTS)));
+            return [20, 15651, 409]
+                .into_iter()
+                .any(|id| enough(id, MAX_RANK_POINTS));
         }
         409 => [20, 15651],
         408 => [17, 15653],
@@ -114,15 +151,14 @@ fn eligible(w: &World, shop: &Shop, l: &Listing) -> bool {
                 .any(|f| f.id == id && f.rep >= l.required_rep)
         })
         && class_unlocked(w, l)
-        && (i.quest_slot < 0
-            || w.progress.value(i.quest_slot as u32).unwrap_or(0) >= i.quest_value.max(0) as u32)
+        && (i.quest_slot < 0 || w.progress.game_value(i.quest_slot) >= i.quest_value)
         && !w
             .inventory
             .items
             .iter()
             .chain(&w.inventory.bank)
             .any(|held| held.id == i.id && held.qty >= held.max_stack)
-        && budget(w, i) >= i.cost
+        && budget(w, i.coins) >= i.cost
 }
 
 fn purchase(w: &World, selector: &Value, qty: i32) -> Option<(ShopItemId, u32)> {
@@ -130,9 +166,16 @@ fn purchase(w: &World, selector: &Value, qty: i32) -> Option<(ShopItemId, u32)> 
     let l = listing(shop, selector)?;
     let qty = u32::try_from(qty).ok()?;
     let units = l.purchase(shop.id).units(qty).ok()?;
-    (maximum(w, l) >= units
+    // maximumShopBuys always returns one for classes, even without the required token.
+    if l.item.slot == "ar"
+        && let Some(token) = &l.token
+        && held(w, token.id).is_none_or(|i| i.qty < token.qty)
+    {
+        return None;
+    }
+    ((!shop.limited || l.remaining < 0 || l.remaining as u32 >= units)
+        && maximum(w, l) >= units
         && eligible(w, shop, l)
-        && (!shop.limited || l.remaining < 0 || l.remaining as u32 >= units)
         && w.inventory.has_space_for_purchase(l, units))
     .then_some((l.id, units))
 }

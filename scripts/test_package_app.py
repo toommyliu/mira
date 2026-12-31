@@ -39,7 +39,7 @@ class PackageAppTest(unittest.TestCase):
         (Path("target") / self.runtime).write_bytes(archive)
         Path("skua/runner-notice.txt").write_text("Skua fixture")
         Path("scripts").mkdir()
-        for script in ["build-app", "bundle-app", "run-dev", "build-skua", "package-app", "package_mira.py"]:
+        for script in ["build-app", "bundle-app", "run-dev", "build-skua", "compatible-skua", "package-app", "package_mira.py"]:
             shutil.copy(SCRIPTS / script, "scripts")
         for profile in ["debug", "release"]:
             directory = Path("target") / profile
@@ -130,6 +130,12 @@ class PackageAppTest(unittest.TestCase):
         subprocess.run(["scripts/build-app"], env=self.env, check=True)
         self.assertEqual((link / ASSEMBLY).read_text(), "local\n")
         self.assertEqual((bundle / ASSEMBLY).read_text(), "local\n")
+
+        bumped = dict(self.env, CARGO_PKG_VERSION="0.7.0")
+        subprocess.run(dev, env=bumped, check=True)
+        subprocess.run(["scripts/build-app"], env=bumped, check=True)
+        self.assertFalse(link.exists())
+        self.assertFalse(bundle.exists())
         self.assertEqual(len(Path("dotnet.log").read_text().splitlines()), 1)
 
     def test_dev_prefers_the_local_runner_then_the_built_app_then_installed_mira(self):

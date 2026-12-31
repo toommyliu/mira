@@ -26,7 +26,7 @@ use crate::{
     tabs::{
         access::TabSummary,
         jobs::{ScriptPhase, ScriptTime},
-        presence::{Character, Login, Place, Presence, Standing, Waits},
+        presence::{Character, Login, Place, Presence, Standing, Waits, labels},
         queue::QueuedJobId,
         registry::TabRegistry,
         script_catalog::{self, LibrarySnapshot, ScriptCatalog},
@@ -424,9 +424,11 @@ struct Fleet<'a> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct FleetClock {
     zone: Option<&'static str>,
     refresh: String,
+    default_start: chrono::NaiveTime,
 }
 
 #[derive(Serialize)]
@@ -623,9 +625,16 @@ struct LaunchOptions {
 }
 
 #[derive(Serialize)]
+struct LastRun {
+    at: chrono::DateTime<chrono::Utc>,
+    label: &'static str,
+    started: bool,
+}
+
+#[derive(Serialize)]
 struct Plan {
     trigger: schedules::ScheduleTrigger,
-    last: Option<schedules::ScheduleOutcome>,
+    last: Option<LastRun>,
     next: Option<Next>,
 }
 
@@ -705,6 +714,7 @@ impl Projection<'_> {
                 clock: FleetClock {
                     zone: snapshot.zone,
                     refresh: snapshot.refresh.format("%H:%M").to_string(),
+                    default_start: schedules::start_after_refresh(snapshot.refresh),
                 },
             },
             accounts,
@@ -815,7 +825,11 @@ impl Projection<'_> {
             .collect();
         let planned = view.planned.map(|plan| Plan {
             trigger: plan.trigger,
-            last: plan.last,
+            last: plan.last.map(|last| LastRun {
+                at: last.at,
+                label: last.result.label(),
+                started: last.result == schedules::RunResult::Started,
+            }),
             next: plan.next.map(|next| match next {
                 NextRun::Paused => Next::Paused,
                 NextRun::Overdue => Next::Overdue,
@@ -871,23 +885,23 @@ fn blocker<'a>(presence: &Presence, tab: Option<&'a TabSummary>) -> Option<Block
     }
     Some(match presence {
         Presence::Unopened(_) => Blocker::OpenFailed {
-            label: "Couldn't open",
+            label: labels::OPEN_FAILED,
         },
         Presence::Open(summary) => match summary.login {
             Login::ChooseServer => Blocker::ChooseServer {
-                label: "Choose server",
+                label: labels::CHOOSE_SERVER,
             },
             Login::Failed(_) => Blocker::LoginFailed {
-                label: "Login failed",
+                label: labels::LOGIN_FAILED,
             },
             Login::Disconnected(_) => Blocker::Disconnected {
-                label: "Disconnected",
+                label: labels::DISCONNECTED,
             },
             Login::LoggedOut if summary.asking() => Blocker::Disconnected {
-                label: "Not logged in",
+                label: labels::LOGGED_OUT,
             },
             Login::Broken(_) => Blocker::GameFailed {
-                label: "Couldn't start",
+                label: labels::GAME_FAILED,
             },
             Login::Switching
             | Login::Loading(_)
@@ -897,11 +911,11 @@ fn blocker<'a>(presence: &Presence, tab: Option<&'a TabSummary>) -> Option<Block
             | Login::Reconnecting
             | Login::LoggedOut => match summary.leading_script().map(|script| &script.phase) {
                 Some(ScriptPhase::NeedsInput) => Blocker::MissingInput {
-                    label: "Missing input",
+                    label: labels::MISSING_INPUT,
                     job_id: summary.script.queued,
                 },
                 Some(ScriptPhase::Failed(_)) => Blocker::ScriptError {
-                    label: "Script error",
+                    label: labels::SCRIPT_FAILED,
                 },
                 _ => return None,
             },
@@ -1682,7 +1696,7 @@ mod tests {
             let mut fleet = json!(projection.fleet(&snapshot, "abc", 1, 1, cx));
             assert_eq!(
                 fleet["clock"],
-                json!({ "zone": "America/Los_Angeles", "refresh": "21:00" })
+                json!({ "zone": "America/Los_Angeles", "refresh": "21:00", "defaultStart": "21:05:00" })
             );
             let rows = fleet["setups"].take();
             (script, preset, rows)
@@ -1708,7 +1722,7 @@ mod tests {
                         "at": at,
                         "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
                     },
-                    "last": { "at": "2026-12-09T05:01:00Z", "result": "noMembers" },
+                    "last": { "at": "2026-12-09T05:01:00Z", "label": "No accounts", "started": false },
                     "next": { "kind": "at", "at": "2026-12-10T05:02:00Z" },
                 },
             })

@@ -1,4 +1,4 @@
-import { RustModule, split, tokens } from "./rust-wire.ts";
+import { RustModule, rustField, split, tokens } from "./rust-wire.ts";
 
 export function eventFields(read: (module: string) => string) {
   const events = new RustModule("domain::events", read("../domain/events"));
@@ -30,10 +30,10 @@ export function eventFields(read: (module: string) => string) {
     const keys: Record<string, string | string[]> = {};
     schema[variant.charAt(0).toLowerCase() + variant.slice(1)] = keys;
     for (const field of members ? split(tokens(members), variant) : []) {
-      const [, rename, member, type] =
-        /^(?:#\[serde\(rename="(\w+)"\)\])?([a-z_]\w*):(\w+|Option<\w+>)$/.exec(field) ?? [];
-      if (!member || !type) throw new Error(`Unsupported field in GameEvent::${variant}: ${field}`);
-      const key = rename ?? member.replace(/_(\w)/g, (_, c: string) => c.toUpperCase());
+      const context = `GameEvent::${variant}`;
+      const { name: member, key, type, rule, visibility } = rustField(field, context, true);
+      if (visibility || rule !== undefined || !/^(?:\w+|Option<\w+>)$/.test(type))
+        throw new Error(`Unsupported field in ${context}: ${field}`);
       const inner = type.match(/^Option<(\w+)>$/)?.[1];
       const base = types.get(events.resolve(inner ?? type));
       if (

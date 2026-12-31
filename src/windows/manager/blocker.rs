@@ -19,7 +19,6 @@ use mira_ui::{
 use super::{
     INPUTS_UNREADABLE, Manager, dotnet_refusal,
     overview::small,
-    refusal,
     run::fitting,
     schedule::loading,
     view::{members_only, server_load, server_players},
@@ -42,11 +41,11 @@ use crate::{
         access::TabSummary,
         dialogs::{ActiveDialog, DialogReply},
         jobs::ScriptPhase,
-        presence::{Login, Presence},
+        presence::{Login, Presence, labels},
         queue::QueuedJobId,
     },
     windows::{
-        capitalized, glance,
+        capitalized,
         inputs_form::{self, FormState, InputsForm, ScriptFile, Submitted},
         script_form,
     },
@@ -165,14 +164,14 @@ impl Blocker {
                 Some(script) => format!("{script} is waiting for you").into(),
                 None => "The script is waiting for you".into(),
             },
-            Self::MissingInput => "Missing input".into(),
-            Self::ChooseServer { .. } => "Choose server".into(),
-            Self::LoginFailed(_) => glance::LOGIN_FAILED.into(),
-            Self::Disconnected(_) => "Disconnected".into(),
-            Self::LoggedOut => "Not logged in".into(),
-            Self::GameFailed(_) => glance::GAME_FAILED.into(),
-            Self::OpenFailed(_) => glance::OPEN_FAILED.into(),
-            Self::ScriptError { .. } => glance::SCRIPT_FAILED.into(),
+            Self::MissingInput => labels::MISSING_INPUT.into(),
+            Self::ChooseServer { .. } => labels::CHOOSE_SERVER.into(),
+            Self::LoginFailed(_) => labels::LOGIN_FAILED.into(),
+            Self::Disconnected(_) => labels::DISCONNECTED.into(),
+            Self::LoggedOut => labels::LOGGED_OUT.into(),
+            Self::GameFailed(_) => labels::GAME_FAILED.into(),
+            Self::OpenFailed(_) => labels::OPEN_FAILED.into(),
+            Self::ScriptError { .. } => labels::SCRIPT_FAILED.into(),
         }
     }
 
@@ -878,7 +877,7 @@ impl Manager {
                 }
             }
             ScriptInputsSnapshot::Broken(_) => {
-                MissingState::Unread(refusal(&TabRefusal::Broken).into())
+                MissingState::Unread(TabRefusal::Broken.message().into())
             }
             ScriptInputsSnapshot::DotnetUnavailable(failure) => {
                 MissingState::Unread(dotnet_refusal(failure))
@@ -955,12 +954,12 @@ pub(super) fn server_of(tab: &TabSummary) -> Option<SharedString> {
 pub(super) fn change_server(tab: u64, server: String, cx: &mut App) -> Result<(), &'static str> {
     let selection = ServerSelection::Connect { tab, server };
     commands::select_server(selection, cx).map_err(|error| match error {
-        ServerSelectionError::Gone => refusal(&TabRefusal::Gone),
+        ServerSelectionError::Gone => TabRefusal::Gone.message(),
         ServerSelectionError::UnknownServer => {
             ServerDirectory::refresh(cx);
             "Choose a server from the latest list."
         }
-        _ => refusal(&TabRefusal::NotNow),
+        _ => TabRefusal::NotNow.message(),
     })
 }
 

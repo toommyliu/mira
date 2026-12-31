@@ -256,21 +256,9 @@ fn server_note(status: ServerCheckStatus) -> SharedString {
     }
 }
 
-fn refusal(refused: &TabRefusal) -> &'static str {
-    match refused {
-        TabRefusal::Gone => "This tab closed. Open the account again.",
-        TabRefusal::NotNow => "The tab can't do that now. Check the current script and queue.",
-        TabRefusal::Stale => "The run changed. Check the latest status and try again.",
-        TabRefusal::Script => "The script changed or moved. Choose it again from the library.",
-        TabRefusal::Broken => "Mira couldn't read the script. Check it in Scripts.",
-        TabRefusal::DotnetUnavailable => ".NET isn't ready yet. Try again in a moment.",
-        TabRefusal::Inputs => "Check the script inputs or choose another preset.",
-    }
-}
-
 fn dotnet_refusal(failure: RuntimeFailure) -> SharedString {
     match failure {
-        RuntimeFailure::Setup(_) => refusal(&TabRefusal::DotnetUnavailable).into(),
+        RuntimeFailure::Setup(_) => TabRefusal::DotnetUnavailable.message().into(),
         RuntimeFailure::Runner(message) => message.into(),
     }
 }
@@ -844,7 +832,7 @@ impl Manager {
     fn command(&mut self, done: Result<(), TabRefusal>, cx: &mut Context<Self>) {
         match done {
             Ok(()) => self.settle(Topic::Actions),
-            Err(refused) => self.warn(Topic::Actions, refusal(&refused)),
+            Err(refused) => self.warn(Topic::Actions, refused.message()),
         }
         cx.notify();
     }
@@ -951,7 +939,7 @@ impl Manager {
                         let values = Some(Arc::new(values));
                         this.run_now(targets, script, values, &agreed, accepted, cx);
                     }
-                    Err(refused) => this.refuse(refusal(&refused), cx),
+                    Err(refused) => this.refuse(refused.message(), cx),
                 }
             });
         })
@@ -1271,7 +1259,7 @@ impl Manager {
             .filter_map(|account| {
                 let target = commands::ScriptTarget::Account(account.id(), Attention::Background);
                 let refused = commands::restart_script(target, cx).err()?;
-                Some((account, refusal(&refused)))
+                Some((account, refused.message()))
             })
             .collect();
         self.answered("restart the script on", picks, refused, cx);

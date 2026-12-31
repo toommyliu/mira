@@ -1069,6 +1069,20 @@ pub(crate) enum TabRefusal {
     Inputs,
 }
 
+impl TabRefusal {
+    pub(crate) fn message(&self) -> &'static str {
+        match self {
+            Self::Gone => "This tab closed. Open the account again.",
+            Self::NotNow => "The tab can't do that now. Check the current script and queue.",
+            Self::Stale => "The run changed. Check the latest status and try again.",
+            Self::Script => "The script changed or moved. Choose it again from the library.",
+            Self::Broken => "Mira couldn't read the script. Check it in Scripts.",
+            Self::DotnetUnavailable => ".NET isn't ready yet. Try again in a moment.",
+            Self::Inputs => "Check the script inputs or choose another preset.",
+        }
+    }
+}
+
 impl From<StartBlocker> for TabRefusal {
     fn from(blocker: StartBlocker) -> Self {
         match blocker {

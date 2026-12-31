@@ -141,6 +141,14 @@ impl QuestProgress {
             .to_digit(36)
     }
 
+    /// The game's getQuestValue returns -1 when progress is unknown.
+    pub fn game_value(&self, slot: impl TryInto<u32>) -> i32 {
+        slot.try_into()
+            .ok()
+            .and_then(|slot| self.value(slot))
+            .map_or(-1, |value| value as i32)
+    }
+
     pub fn achievement(&self, field: &str, index: u32) -> bool {
         index < 32
             && self

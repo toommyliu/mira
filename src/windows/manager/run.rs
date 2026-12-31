@@ -27,7 +27,6 @@ use super::{
     picker::{About, Picker, tag},
     plural,
     presets::{self, PresetMenu},
-    refusal,
     schedule::loading,
     targets::{Candidate, Effect, Picks, Roster, Targets, all_stay, effects_line},
     view::list_fade,
@@ -162,13 +161,11 @@ pub(super) fn fitting(definition: &Definition, sources: &[&Values]) -> Values {
 }
 
 impl Start {
-    fn of(definition: &Definition, values: Values) -> Self {
+    fn of(definition: &Definition, mut values: Values) -> Self {
+        let replaced = definition.recover_for_run(&mut values);
         Self {
-            drafts: script_form::drafts(definition, &fitting(definition, &[&values])),
-            replaced: definition.fields().iter().any(|field| {
-                let value = values.get(&field.key);
-                value.is_some_and(|value| field.check(value).is_err())
-            }),
+            drafts: script_form::drafts(definition, &values),
+            replaced: !replaced.is_empty(),
             values,
         }
     }
@@ -191,7 +188,8 @@ impl Fields {
             typed = fitting(&definition, &[&form.touched_values()]);
         }
         let start = Start::of(&definition, stored);
-        let values = fitting(&definition, &[&typed, &start.values]);
+        let mut values = start.values.clone();
+        values.extend(typed.clone());
         let file = ScriptFile::new(script, None);
         let read = Ok(Declared {
             meta: Meta::default(),
@@ -819,7 +817,7 @@ impl Manager {
                 .any(|(_, refused)| matches!(refused, TabRefusal::Inputs));
             let failed: HashMap<_, _> = failures
                 .iter()
-                .map(|(account, refused)| (account.id(), refusal(refused)))
+                .map(|(account, refused)| (account.id(), refused.message()))
                 .collect();
             self.keep_failed(failed.keys().cloned().collect(), cx);
             if let Some(run) = &mut self.run {
@@ -832,7 +830,7 @@ impl Manager {
         }
         let accounts = failures
             .into_iter()
-            .map(|(account, refused)| (account, refusal(&refused)))
+            .map(|(account, refused)| (account, refused.message()))
             .collect();
         self.notice = Some(Notice {
             topic: Topic::Actions,

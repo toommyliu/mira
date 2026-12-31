@@ -293,7 +293,7 @@ pub(super) enum Refusal {
     Taken,
     Save,
     Schedule,
-    ScheduleConflict(String),
+    ScheduleConflict { message: String, overlap: bool },
     NoAccount,
     Server,
     NotReady,
@@ -322,27 +322,18 @@ impl Refusal {
                 S::UNAUTHORIZED,
                 "This device lost access. Pair it again on the Mac.",
             ),
-            Self::Gone => (S::NOT_FOUND, "This tab closed. Open the account again."),
+            Self::Gone => (S::NOT_FOUND, TabRefusal::Gone.message()),
             Self::SetupGone => (
                 S::NOT_FOUND,
                 "This setup was renamed or deleted. Choose a setup again.",
             ),
-            Self::NotNow => (
-                S::CONFLICT,
-                "The tab can't do that now. Check the current script and queue.",
-            ),
-            Self::Stale => (
-                S::PRECONDITION_FAILED,
-                "The run changed. Check the latest status and try again.",
-            ),
+            Self::NotNow => (S::CONFLICT, TabRefusal::NotNow.message()),
+            Self::Stale => (S::PRECONDITION_FAILED, TabRefusal::Stale.message()),
             Self::AccountsChanged => (
                 S::PRECONDITION_FAILED,
                 "Accounts or setups changed. Reload the page before trying again.",
             ),
-            Self::Script => (
-                S::UNPROCESSABLE_ENTITY,
-                "The script changed or moved. Choose it again from the library.",
-            ),
+            Self::Script => (S::UNPROCESSABLE_ENTITY, TabRefusal::Script.message()),
             Self::Broken => (
                 S::UNPROCESSABLE_ENTITY,
                 "Mira couldn't read the script. Check it in Scripts on the Mac.",
@@ -351,10 +342,7 @@ impl Refusal {
                 S::UNPROCESSABLE_ENTITY,
                 "Skua needs .NET. Check the installation on the Mac.",
             ),
-            Self::Inputs => (
-                S::UNPROCESSABLE_ENTITY,
-                "Check the script inputs or choose another preset.",
-            ),
+            Self::Inputs => (S::UNPROCESSABLE_ENTITY, TabRefusal::Inputs.message()),
             Self::InputsUnreadable => (
                 S::UNPROCESSABLE_ENTITY,
                 "Mira couldn't read saved inputs. Open Scripts on the Mac to recover them.",
@@ -394,7 +382,7 @@ impl Refusal {
                 S::INTERNAL_SERVER_ERROR,
                 "Mira couldn't save the schedule. Check disk space and permissions on the Mac.",
             ),
-            Self::ScheduleConflict(message) => (S::CONFLICT, message),
+            Self::ScheduleConflict { message, .. } => (S::CONFLICT, message),
             Self::NoAccount => (
                 S::CONFLICT,
                 "Choose a saved account to connect to a server.",
@@ -450,8 +438,14 @@ impl From<ScheduleError> for Refusal {
             ScheduleError::Unsaved => Self::SetupGone,
             ScheduleError::SetupUnsaved(_) => Self::Save,
             ScheduleError::SetupChanged => Self::AccountsChanged,
-            ScheduleError::Overlap(message) => Self::ScheduleConflict(message),
-            ScheduleError::Unsupported => Self::ScheduleConflict(error.to_string()),
+            ScheduleError::Overlap(message) => Self::ScheduleConflict {
+                message,
+                overlap: true,
+            },
+            ScheduleError::Unsupported => Self::ScheduleConflict {
+                message: error.to_string(),
+                overlap: false,
+            },
             ScheduleError::Unread | ScheduleError::Backup(_) | ScheduleError::Write(_) => {
                 Self::Schedule
             }
@@ -1134,6 +1128,10 @@ export default function* () {}"#;
             .unwrap()["setupId"]
             .clone();
         let overlap = schedule(&boss).await.unwrap_err();
+        assert!(matches!(
+            overlap,
+            Refusal::ScheduleConflict { overlap: true, .. }
+        ));
         let (code, message) = overlap.describe();
         assert_eq!(code, StatusCode::CONFLICT);
         assert_eq!(

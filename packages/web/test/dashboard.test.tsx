@@ -370,6 +370,40 @@ test("a preset fills in the fields, and edits to it go with the run", async () =
   ]);
 });
 
+test("Run overrides only the saved inputs or presets with recovered fields", async () => {
+  serve(() => ({
+    ...INPUTS,
+    current: { boss: "Binky", kills: 5, drops: ["Gems"] },
+    replaced: ["kills"],
+    presets: [
+      { ...ENGINEER, values: { ...ENGINEER.values, drops: ["Gold"] }, replaced: ["drops"] },
+      { ...ENGINEER, id: "daily", name: "Daily" },
+    ],
+  }));
+  const { orders } = show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
+  await settle();
+  await pickScript("hunt");
+  expect(fieldValue("Kills")).toBe("5");
+  await act(["Run on 1 account", "press"]);
+  await choosePreset("Daily");
+  await act(["Run on 1 account", "press"]);
+  await choosePreset("Engineer");
+  await act(["Run on 1 account", "press"]);
+  await act(["Kills", "setValue", "101"]);
+  expect(why()).toBe("Kills needs 100 or less");
+  await act(["Kills", "setValue", "7"], ["Run on 1 account", "press"]);
+  expect(orders).toMatchObject([
+    { inputs: { kind: "overrides", values: { boss: "Binky", kills: 5, drops: ["Gems"] } } },
+    { inputs: { kind: "preset", id: "daily" } },
+    {
+      inputs: { kind: "overrides", values: { boss: "Ultra Engineer", kills: 9, drops: ["Gold"] } },
+    },
+    {
+      inputs: { kind: "overrides", values: { boss: "Ultra Engineer", kills: 7, drops: ["Gold"] } },
+    },
+  ]);
+});
+
 test("a preset deleted on the Mac has to be chosen again", async () => {
   const { replies, orders } = show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
   await settle();
@@ -2236,9 +2270,10 @@ test("only the current server and offline servers can't be picked", async () => 
       }),
     ),
   );
-  const { orders } = show(fleet({ accounts: [account("ruby")] }), (list) => (
-    <ServerPicker members={list()} />
-  ));
+  const current = fleet({
+    accounts: [account("ruby", { place: { server: "artix", area: null, cell: null } })],
+  });
+  const { orders } = show(current, (list) => <ServerPicker members={list()} />);
   await settle();
   const rows = [...document.querySelectorAll<HTMLElement>(".server")];
   expect(rows.map((row) => [row.textContent, row.ariaDisabled])).toEqual([
@@ -2248,6 +2283,7 @@ test("only the current server and offline servers can't be picked", async () => 
     ["Yokai5", null],
     ["YorumiOffline", "true"],
   ]);
+  expect(rows[0]?.ariaSelected).toBe("true");
   const bars = [...document.querySelectorAll<HTMLElement>(".signal")];
   expect(bars.map((bar) => bar.dataset["level"])).toEqual(["3", "2", "1", "0", "0"]);
 
@@ -2785,7 +2821,9 @@ test("new schedules start five minutes after refresh and save any chosen time as
 test("a change in refresh time updates the hint and leaves the open start time alone", async () => {
   const { commands, update } = await openDashboard(`/setup/${DAILY}`);
   await openSchedule();
-  await update(twoSetups({ clock: { zone: "Europe/London", refresh: "04:00" } }));
+  await update(
+    twoSetups({ clock: { zone: "Europe/London", refresh: "04:00", defaultStart: "04:05:00" } }),
+  );
   expect(find(".refresh").textContent).toContain("4:00 AM");
   expect(startsAt()).toBe("09:05 PM");
   await press("Save");
@@ -2807,7 +2845,9 @@ test("adding a schedule says when dailies refresh, and pressing the time shows t
   expect(find(".hint").textContent).toMatch(/^12:00 AM server time \(E[SD]T\)$/);
   expect(commands).toEqual([]);
 
-  await update(twoSetups({ clock: { zone: "America/New_York", refresh: "00:00" } }));
+  await update(
+    twoSetups({ clock: { zone: "America/New_York", refresh: "00:00", defaultStart: "00:05:00" } }),
+  );
   expect(refresh()?.textContent).toMatch(/^Dailies refresh at 12:00 AM E[SD]T$/);
   expect(refresh()?.querySelector("button")).toBeNull();
 
@@ -3437,6 +3477,30 @@ test("a count under the title shows only its accounts until it's pressed again",
 
 const fixes = () =>
   [...document.querySelectorAll(".accounts .btn")].map((button) => button.textContent);
+
+test("a game that couldn't start offers to close its tab from both views", async () => {
+  const ruby = account("ruby", {
+    ...failedLogin,
+    login: "broken",
+    blocker: { kind: "gameFailed", label: "Couldn't start" },
+    actions: ["close"],
+  });
+  const { commands } = await openDashboard("/", fleet({ accounts: [ruby] }));
+  await press("1 needs you");
+  const close = only(
+    agent.snapshot().filter((item) => item.component === "button" && item.label === "Close tab"),
+  );
+  await act([close.ref, "press"]);
+  expect(asking()?.textContent).toContain("Close ruby?");
+  await press("Cancel");
+  expect(commands).toHaveLength(0);
+
+  await follow(find(".accounts [href='/account/ruby']"), "ruby");
+  expect(find(".account-actions").textContent).toBe("");
+  await pressIn(".blocker", "Close tab");
+  await pressIn('[role="alertdialog"]', "Close tab");
+  expect(only(commands).body).toMatchObject({ type: "close", target: { tabId: 1, revision: 7 } });
+});
 
 test("showing the accounts that need you adds their fixes, and lasts until none are left", async () => {
   const fixed = account("bo");
@@ -4850,24 +4914,32 @@ test("with Redact on, schedule validation 409s stay readable while overlap 409s 
   localStorage.setItem("mira.redact", "on");
   const { commands } = await openDashboard(`/setup/${BOSS}`, exposed());
   await openSchedule();
-  await press("Save");
-  await only(commands).answer(
-    Response.json({ error: "Choose a script for this setup." }, { status: 409 }),
-  );
-  expect(schedule()?.textContent).toContain("Choose a script for this setup.");
+  const refuse = async (body: { error: string; overlap?: boolean }) => {
+    await press("Save");
+    await only(commands).answer(Response.json(body, { status: 409 }));
+    commands.length = 0;
+  };
+  const validation = "Choose a script for this setup.";
+  await refuse({ error: validation });
+  expect(schedule()?.textContent).toContain(validation);
 
-  commands.length = 0;
-  await press("Save");
-  await only(commands).answer(
-    Response.json(
-      { error: "Canary Setup already starts at the same time on Canary Main." },
-      { status: 409 },
-    ),
-  );
+  const unsupported =
+    "Mira can't read this version of schedules.json. Update Mira to change schedules.";
+  await refuse({ error: unsupported, overlap: false });
+  expect(schedule()?.textContent).toContain(unsupported);
+
+  const error =
+    "Canary Main is also in Canary Setup, which is scheduled to start at the same time.";
+  await refuse({ error, overlap: true });
   expect(schedule()?.textContent).toContain(
     "Another setup with one of these accounts is scheduled to start at the same time.",
   );
   expect(leaks()).toBe(false);
+
+  await press("Redact");
+  await openSchedule();
+  await refuse({ error, overlap: true });
+  expect(schedule()?.textContent).toContain(error);
 });
 
 test("a paused tab does not overwrite a newer desktop instance's saved aliases on storage events", async () => {
@@ -5211,7 +5283,7 @@ test("changing server moves only the ticked accounts that are somewhere else", a
     fleet({
       accounts: [
         account("ruby", on("Artix", 1)),
-        account("opal", on("Yorumi", 2)),
+        account("opal", on("yorumi", 2)),
         account("pearl", on(null, 3)),
         account("onyx", on("Artix", 4)),
       ],

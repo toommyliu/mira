@@ -197,11 +197,21 @@ pub(super) fn inputs(id: String, mut reply: Reply, cx: &mut App) {
 }
 
 #[derive(Serialize)]
+struct RunPreset {
+    #[serde(flatten)]
+    preset: script_inputs::Preset,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    replaced: Vec<String>,
+}
+
+#[derive(Serialize)]
 struct ScriptInputs<'a> {
     fields: &'a [script_inputs::InputField],
     unread: bool,
-    presets: Vec<script_inputs::Preset>,
+    presets: Vec<RunPreset>,
     current: script_inputs::Values,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    replaced: Vec<String>,
     defaults: script_inputs::Values,
 }
 
@@ -218,26 +228,41 @@ async fn inspect(id: &str, cx: &mut gpui::AsyncApp) -> Result<Value, Refusal> {
         return Err(Refusal::Script);
     }
     let inputs = commands::inspect_script_inputs(path.clone(), cx).await;
+    let result = executor.spawn(async move { run_inputs(inputs) }).await;
     if !unchanged().await
         || !cx.update(|cx| ScriptCatalog::resolve_id(id, cx) == Some((path, identity)))
     {
         return Err(Refusal::Script);
     }
+    result
+}
+
+fn run_inputs(inputs: ScriptInputsSnapshot) -> Result<Value, Refusal> {
     match inputs {
         ScriptInputsSnapshot::Read {
             definition,
             unread,
             presets,
-            current,
+            mut current,
             defaults,
         } => {
             if let Some(reason) = &unread {
                 tracing::warn!(%reason, "couldn't read the script's options");
             }
+            let definition =
+                definition.unwrap_or_else(|| script_inputs::Definition::new(Vec::new()));
+            let presets = presets
+                .into_iter()
+                .map(|mut preset| RunPreset {
+                    replaced: definition.recover_for_run(&mut preset.values),
+                    preset,
+                })
+                .collect();
             Ok(json!(ScriptInputs {
-                fields: definition.as_ref().map_or(&[], |d| d.fields()),
+                fields: definition.fields(),
                 unread: unread.is_some(),
                 presets,
+                replaced: definition.recover_for_run(&mut current),
                 current,
                 defaults,
             }))
@@ -588,6 +613,45 @@ export default function* () {}"#,
         assert!(!inputs.to_string().contains(scripts.to_str().unwrap()));
         fs::write(&path, "export default function* () {}").unwrap();
         assert_eq!(inspect(id, &mut cx.to_async()).await, Err(Refusal::Script));
+    }
+
+    #[gpui::test]
+    async fn run_inputs_recover_whole_fields_without_changing_saved_values(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let scripts = setup(cx, "remote-stale-inputs");
+        let path = scripts.join("hunt.ts");
+        fs::write(&path, r#"export const inputs = {
+            kills: { type: "number", label: "Kills", integer: true, max: 10, default: 5 },
+            drops: { type: "select", label: "Drops", multiple: true, options: ["A", "B"], default: ["B"] },
+            boss: { type: "string", label: "Boss", required: true }
+        };"#).unwrap();
+        let preset = json!({"kills": 99, "drops": ["gone", "A"], "boss": "Binky"});
+        let current = json!({"kills": 2.5, "drops": ["A"], "boss": " "});
+        cx.update(|cx| {
+            script_inputs::init(scripts.with_file_name("inputs"), cx);
+            script_inputs::edit(&path, cx, |inputs| {
+                inputs.create("Daily", preset.as_object().unwrap().clone());
+                inputs.current = current.as_object().unwrap().clone();
+            });
+        });
+        let listing = listed(&request(cx));
+        let inputs = inspect(listing[0]["id"].as_str().unwrap(), &mut cx.to_async())
+            .await
+            .unwrap();
+        assert_eq!(inputs["current"], json!({"kills": 5, "drops": ["A"]}));
+        assert_eq!(inputs["replaced"], json!(["kills", "boss"]));
+        let daily = &inputs["presets"][0];
+        assert_eq!(
+            daily["values"],
+            json!({"kills": 5, "drops": ["B"], "boss": "Binky"})
+        );
+        assert_eq!(daily["replaced"], json!(["kills", "drops"]));
+        cx.update(|cx| {
+            let saved = script_inputs::for_launch(&path, cx).unwrap();
+            assert_eq!(&saved.current, current.as_object().unwrap());
+            assert_eq!(&saved.presets[0].values, preset.as_object().unwrap());
+        });
     }
 
     #[gpui::test]

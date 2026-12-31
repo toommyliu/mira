@@ -200,18 +200,7 @@ pub(super) fn next_text(next: NextRun, now: DateTime<Utc>) -> String {
 }
 
 pub(super) fn last_text(last: ScheduleOutcome, now: DateTime<Utc>, hours: Hours) -> String {
-    let result = match last.result {
-        RunResult::Started => "Started",
-        RunResult::NoSetup => "Setup not found",
-        RunResult::AccountsUnreadable => "Accounts unreadable",
-        RunResult::NoScript => "No script",
-        RunResult::NoMembers => "No accounts",
-        RunResult::DotnetUnavailable => ".NET unavailable",
-        RunResult::ScriptBroken => "Script broken",
-        RunResult::NeedsInputs => "Needs inputs",
-        RunResult::InputsUnreadable => "Inputs unreadable",
-        RunResult::Unavailable => "Unavailable",
-    };
+    let result = last.result.label();
     let at = schedules::local(last.at);
     let day = if at.date() == schedules::local(now).date() {
         "today".to_owned()

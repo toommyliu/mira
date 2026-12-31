@@ -665,7 +665,7 @@ async fn quest_batches_preserve_order_requirements_and_reward_choices() {
         ["Ring", "Ore"]
     );
     assert!(matches!(
-        &quests::eligibility(b, &[99, 12, 11, 14]).unwrap()[..],
+        &quests::eligibility(b, &[99, 12, 11, 14, 15]).unwrap()[..],
         [(99, QuestAction::Load), (11, QuestAction::Accept)]
     ));
     assert!(bridge::quests::accept(b, 11).unwrap());
@@ -691,6 +691,8 @@ async fn quest_batches_preserve_order_requirements_and_reward_choices() {
         .await;
     assert!(bridge::quests::abandon(b, 11).unwrap());
     assert!(quests::accepted(b).unwrap().is_empty());
+    game.inject(r#""cmd":"updateQuest","iIndex":1,"iValue":0"#)
+        .await;
     for id in [13, 15, 16] {
         game.clock.advance(5000);
         assert!(bridge::quests::accept(b, id).unwrap());
@@ -728,13 +730,17 @@ async fn shop_limits_follow_funds_materials_membership_and_stack_space() {
     game.inject(r#""cmd":"loadShop","shopinfo":{"ShopID":45,"sName":"Forge","items":[
         {"ShopItemID":1,"ItemID":3,"sName":"Bar","iCost":10,"iStk":10,"turnin":[{"ItemID":2,"sName":"Ore","iQty":3}]},
         {"ShopItemID":2,"ItemID":4,"sName":"Blade","bUpg":1},
-        {"ShopItemID":3,"ItemID":5,"sName":"Cap","iCost":130,"iStk":99},
+        {"ShopItemID":3,"ItemID":5,"sName":"Cap","iCost":130,"iStk":99,"iQSindex":7,"iQSvalue":0},
         {"ShopItemID":4,"ItemID":6,"sName":"Staff","bStaff":1}
     ]}"#).await;
     let b = &game.bridge;
     let shop = serde_json::to_value(shops::current(b).unwrap().unwrap()).unwrap();
     assert_eq!(shop["merge"], true);
     assert_eq!(shop["items"][0]["requirements"][0]["name"], "Ore");
+    let cap = ShopItemQuery::ShopItemId { shop_item_id: 3 };
+    assert_eq!(shops::can_buy(b, &cap, 3), Ok(false));
+    game.inject(r#""cmd":"updateQuest","iIndex":7,"iValue":0"#)
+        .await;
     for (shop_item_id, qty, can) in [
         (1, 2, true),
         (1, 3, false),
@@ -790,27 +796,16 @@ async fn merge_bundles_charge_the_price_per_unit() {
 
 #[tokio::test]
 async fn default_purchase_buys_one_bundle_and_checks_limits_in_units() {
-    use crate::bridge::shops;
+    use crate::bridge::shop_tests;
 
     let game = Game::new().await;
-    let mut peer = game.ready("[]").await;
-    game.inject(
-        r#""cmd":"loadShop","shopinfo":{"ShopID":45,"bLimited":1,"items":[
-        {"ShopItemID":1,"ItemID":7,"iQty":5,"iStk":12,"iQtyRemain":9},
-        {"ShopItemID":2,"ItemID":8,"iQty":5,"iStk":12,"iQtyRemain":4},
-        {"ShopItemID":3,"ItemID":9,"iQty":5,"iStk":4}
-    ]}"#,
-    )
+    let mut peer = game.ready(r#"[{"ItemID":20,"iQty":302500}]"#).await;
+    game.inject(&format!(
+        r#""cmd":"loadShop","shopinfo":{}"#,
+        shop_tests::SHOP
+    ))
     .await;
-    let b = &game.bridge;
-    let item = |id: i32| object([field("shopItemId", id)]);
-    assert_eq!(shops::get_max_buy_quantity(b, item(1)), Ok(12));
-    assert_eq!(shops::can_buy_item(b, item(1), None), Ok(true));
-    assert_eq!(shops::can_buy_item(b, item(1), Some(6)), Ok(false));
-    assert_eq!(shops::can_buy_item(b, item(1), Some(10)), Ok(false));
-    assert_eq!(shops::can_buy_item(b, item(2), None), Ok(false));
-    assert_eq!(shops::can_buy_item(b, item(3), None), Ok(false));
-    assert_eq!(shops::buy(b, item(1), None), Ok(true));
+    shop_tests::check_purchases(&game.bridge);
     peer.expect("%xt%zm%buyItem%42%7%45%1%5%").await;
 }
 

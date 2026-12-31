@@ -1,4 +1,4 @@
-export type API = 9;
+export type API = 10;
 export type Values = Readonly<Record<string, unknown>>;
 export type AccountId = string;
 export type SetupId = string;
@@ -25,18 +25,6 @@ export type Request =
     });
 export type Days = ReadonlyArray<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun">;
 export type ScheduleTrigger = { readonly at: string; readonly days: Days };
-export type RunResult =
-  | "started"
-  | "noSetup"
-  | "accountsUnreadable"
-  | "noScript"
-  | "noMembers"
-  | "scriptBroken"
-  | "dotnetUnavailable"
-  | "needsInputs"
-  | "inputsUnreadable"
-  | "unavailable";
-export type ScheduleOutcome = { readonly at: string; readonly result: RunResult };
 export type Standing = "needsYou" | "starting" | "running" | "done" | "idle" | "offline";
 export type Place = {
   readonly server: string | null;
@@ -118,10 +106,10 @@ export type TabScript = {
   readonly activity: string | null;
   readonly time: Time | null;
 };
-export type FleetClock = { readonly zone: string | null; readonly refresh: string };
+export type LastRun = { readonly at: string; readonly label: string; readonly started: boolean };
 export type Plan = {
   readonly trigger: ScheduleTrigger;
-  readonly last: ScheduleOutcome | null;
+  readonly last: LastRun | null;
   readonly next: Next | null;
 };
 export type Row = {
@@ -167,6 +155,11 @@ export type SetupRow = {
   readonly needsYou: number;
   readonly stoppable: boolean;
   readonly planned: Plan | null;
+};
+export type FleetClock = {
+  readonly zone: string | null;
+  readonly refresh: string;
+  readonly defaultStart: string;
 };
 export type Head = {
   readonly api: number;
@@ -229,6 +222,7 @@ export type Conflicting = {
   readonly names: ReadonlyArray<string>;
   readonly confirm: string;
 };
+export type ScheduleConflict = { readonly error: string; readonly overlap: boolean };
 export type Answered = { readonly status: number; readonly body: unknown };
 export type Created = { readonly setupId?: SetupId };
 export type PresetSummary = { readonly id: string; readonly name: string };
@@ -278,11 +272,13 @@ export type Library = {
   readonly sources: ReadonlyArray<Source>;
   readonly entries: ReadonlyArray<Entry>;
 };
+export type RunPreset = { readonly replaced?: ReadonlyArray<string> } & Preset;
 export type ScriptInputs = {
   readonly fields: ReadonlyArray<InputField>;
   readonly unread: boolean;
-  readonly presets: ReadonlyArray<Preset>;
+  readonly presets: ReadonlyArray<RunPreset>;
   readonly current: Values;
+  readonly replaced?: ReadonlyArray<string>;
   readonly defaults: Values;
 };
 export type Pairing = { readonly grant: string };

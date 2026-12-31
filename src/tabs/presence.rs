@@ -46,6 +46,17 @@ pub(crate) struct PresenceChanged;
 
 pub(crate) struct PlayerIdentified(pub(crate) String);
 
+pub(crate) mod labels {
+    pub(crate) const MISSING_INPUT: &str = "Missing input";
+    pub(crate) const CHOOSE_SERVER: &str = "Choose server";
+    pub(crate) const LOGIN_FAILED: &str = "Login failed";
+    pub(crate) const DISCONNECTED: &str = "Disconnected";
+    pub(crate) const LOGGED_OUT: &str = "Not logged in";
+    pub(crate) const GAME_FAILED: &str = "Couldn't start";
+    pub(crate) const OPEN_FAILED: &str = "Couldn't open";
+    pub(crate) const SCRIPT_FAILED: &str = "Script error";
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Login {
     Switching,

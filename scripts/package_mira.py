@@ -224,12 +224,7 @@ def build_app(work, *, release):
     local = Path("target/Resources/skua")
     if release:
         build_runner(work, version).rename(resources / "skua")
-    elif (
-        os.access(local / SKUA_CONTENTS / "MacOS/Mira.Skua", os.X_OK)
-        and (local / SKUA_CONTENTS / "Resources/Mira.Skua.dll").is_file()
-        and (local / "runtime.json").is_file()
-        and (local / "runtime.json").read_bytes() == Path("skua/runtime.json").read_bytes()
-    ):
+    elif run(["scripts/compatible-skua", local, version], check=False).returncode == 0:
         run(["cp", "-cRH", local, resources / "skua"])
     return version
 

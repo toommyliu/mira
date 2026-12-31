@@ -341,7 +341,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
       launch: { grid: true, newWindow: false },
       planned: scheduled(
         { at: "03:00:00", days: DAYS },
-        { at: new Date(ago(600)).toISOString(), result: "started" },
+        { at: new Date(ago(600)).toISOString(), label: "Started", started: true },
       ),
     },
     {
@@ -630,7 +630,11 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
       accountsRevision: 1,
       scriptsRevision: 1,
       recentScript: "hunt",
-      clock: { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, refresh: "21:00" },
+      clock: {
+        zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        refresh: "21:00",
+        defaultStart: "21:05:00",
+      },
       accounts: accounts.map((each) => ({
         ...rowOf(each, true),
         id: each.id,

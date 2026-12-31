@@ -1,4 +1,4 @@
-import type { Day, Planned, Row, RunResult, Trigger } from "./api.ts";
+import type { Day, Planned, Row, Trigger } from "./api.ts";
 
 export type Tone = "default" | "muted" | "attention" | "danger";
 
@@ -146,13 +146,6 @@ function timeOfDay(at: string): string {
 export const scheduleText = (trigger: Trigger) =>
   `${daysText(trigger.days)} at ${timeOfDay(trigger.at)}`;
 
-export function defaultStart(refresh: string): string {
-  const [hours = 0, minutes = 0] = refresh.split(":").map(Number);
-  const start = hours * 60 + minutes + 5;
-  const digits = (value: number) => String(value).padStart(2, "0");
-  return `${digits(Math.floor(start / 60) % 24)}:${digits(start % 60)}`;
-}
-
 export function knownZone(name: string | null): string | undefined {
   if (name === null) return undefined;
   try {
@@ -208,19 +201,6 @@ export function nextRun(
   }
 }
 
-const RESULT: Record<RunResult, string> = {
-  started: "Started",
-  noSetup: "Setup not found",
-  accountsUnreadable: "Accounts unreadable",
-  noScript: "No script",
-  noMembers: "No accounts",
-  scriptBroken: "Script broken",
-  dotnetUnavailable: ".NET unavailable",
-  needsInputs: "Needs inputs",
-  inputsUnreadable: "Inputs unreadable",
-  unavailable: "Unavailable",
-};
-
 function runMoment(iso: string, now: number, timeZone: string | undefined): string {
   const at = new Date(iso);
   const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone });
@@ -244,7 +224,7 @@ export function lastRun(
   const last = planned.last;
   if (last === null) return null;
   return {
-    text: `Last run: ${RESULT[last.result]} ${runMoment(last.at, now, timeZone)}`,
-    tone: last.result === "started" ? "muted" : "danger",
+    text: `Last run: ${last.label} ${runMoment(last.at, now, timeZone)}`,
+    tone: last.started ? "muted" : "danger",
   };
 }

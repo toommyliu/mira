@@ -22,7 +22,7 @@ use super::{
     account::{Action, PICKER_WIDTH},
     blocker::{ServerList, change_server, server_of},
     overview::small,
-    plural, refusal,
+    plural,
     run::RunRequest,
     shared, tab_of,
     view::{Items, server_items, targets_item},
@@ -96,7 +96,7 @@ impl Seen {
             let presence = presences.get(&seen.account.id());
             presence.is_some_and(|presence| seen.changed(presence))
         });
-        let refused = |seen: Self| (seen.account, refusal(&TabRefusal::Stale));
+        let refused = |seen: Self| (seen.account, TabRefusal::Stale.message());
         (
             same.into_iter().map(|seen| seen.account).collect(),
             changed.into_iter().map(refused).collect(),
@@ -232,7 +232,7 @@ impl Manager {
                 let done = match tab_of(&fleet, &account.id()) {
                     Some(tab) if server_of(tab).is_some_and(on) => Ok(()),
                     Some(tab) => change_server(tab.id.number(), server.clone(), cx),
-                    None => Err(refusal(&TabRefusal::Gone)),
+                    None => Err(TabRefusal::Gone.message()),
                 };
                 done.err().map(|why| (account, why))
             })
