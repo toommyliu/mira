@@ -273,7 +273,7 @@ fn a_setup_lists_its_accounts_in_account_order_however_they_were_picked(
     let listed = |cx: &mut gpui::VisualTestContext| {
         manager.read_with(cx, |manager, cx| {
             let accounts = manager.scope_accounts(cx);
-            accounts.iter().map(Account::id).collect::<Vec<_>>()
+            accounts.map(Account::id).collect::<Vec<_>>()
         })
     };
     let before = listed(cx);

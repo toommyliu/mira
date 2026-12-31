@@ -20,7 +20,6 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::Instant,
 };
 
 use gpui::{
@@ -668,7 +667,7 @@ impl Manager {
             _ => Page::Overview(scope),
         };
         self.set_page(page, cx);
-        let listed: HashSet<AccountId> = self.scope_accounts(cx).iter().map(Account::id).collect();
+        let listed: HashSet<AccountId> = self.scope_accounts(cx).map(Account::id).collect();
         self.checked.retain(|id| listed.contains(id));
     }
 
@@ -725,16 +724,18 @@ impl Manager {
         AccountsStore::read(cx).setup(id)
     }
 
-    fn scope_accounts(&self, cx: &App) -> Vec<Account> {
-        let accounts = AccountsStore::read(cx).accounts();
-        match self.setup(cx) {
-            Some(setup) => {
-                let members: HashSet<_> = setup.members.iter().collect();
-                let included = |account: &&Account| members.contains(&account.id());
-                accounts.iter().filter(included).cloned().collect()
-            }
-            None => accounts.to_vec(),
-        }
+    fn scope_accounts<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a Account> + use<'a> {
+        let members = self
+            .setup(cx)
+            .map(|setup| setup.members.iter().collect::<HashSet<_>>());
+        AccountsStore::read(cx)
+            .accounts()
+            .iter()
+            .filter(move |account| {
+                members
+                    .as_ref()
+                    .is_none_or(|members| members.contains(&account.id()))
+            })
     }
 
     fn presences(&self, cx: &App) -> HashMap<AccountId, Presence> {
@@ -1216,17 +1217,9 @@ impl Manager {
         cx.notify();
     }
 
-    fn shown(&self, cx: &App) -> Vec<Account> {
-        self.rows(self.fleet.read(cx).snapshot(), Instant::now(), cx)
-            .into_iter()
-            .filter(|row| self.shows(row))
-            .map(|row| row.account)
-            .collect()
-    }
-
-    fn picked(&self, cx: &App) -> Vec<Account> {
+    fn picked(&self, cx: &App) -> Vec<AccountId> {
         let mut shown = self.shown(cx);
-        shown.retain(|account| self.checked.contains(&account.id()));
+        shown.retain(|id| self.checked.contains(id));
         shown
     }
 
@@ -1234,13 +1227,13 @@ impl Manager {
         if self.page.account().is_some() {
             return;
         }
-        self.checked = self.shown(cx).iter().map(Account::id).collect();
+        self.checked = self.shown(cx).into_iter().collect();
         self.check_stale_servers(cx);
         cx.notify();
     }
 
     fn pick(&mut self, id: AccountId, reach: bool, cx: &mut Context<Self>) {
-        let shown: Vec<AccountId> = self.shown(cx).iter().map(Account::id).collect();
+        let shown = self.shown(cx);
         let at = |wanted: &AccountId| shown.iter().position(|id| id == wanted);
         let Some(to) = at(&id) else {
             return;
@@ -1313,7 +1306,7 @@ impl Manager {
         let at = self
             .cursor
             .as_ref()
-            .and_then(|cursor| shown.iter().position(|account| &account.id() == cursor));
+            .and_then(|cursor| shown.iter().position(|id| id == cursor));
         let columns = self.columns.max(1);
         let last = shown.len() - 1;
         let moved = match (event.keystroke.key.as_str(), at) {
@@ -1323,12 +1316,12 @@ impl Manager {
             ("up", Some(at)) => Some(at.saturating_sub(columns)),
             ("down", Some(at)) => Some((at + columns).min(last)),
             ("space", Some(at)) => {
-                self.pick(shown[at].id(), false, cx);
+                self.pick(shown[at].clone(), false, cx);
                 cx.stop_propagation();
                 return;
             }
             ("enter", Some(at)) => {
-                self.open_page(shown[at].id(), cx);
+                self.open_page(shown[at].clone(), cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1336,7 +1329,7 @@ impl Manager {
         };
         if let Some(index) = moved {
             self.grid_scroll.scroll_to_item(index);
-            let id = shown[index].id();
+            let id = shown[index].clone();
             if modifiers.shift {
                 self.checked.insert(id.clone());
             }
