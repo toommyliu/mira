@@ -2261,6 +2261,19 @@ impl ScriptsWindow {
         });
     }
 
+    fn queue_ready(&self, queue: &[QueuedJob], cx: &App) -> bool {
+        let mut waiting = queue.iter().filter(|entry| entry.waiting()).peekable();
+        waiting.peek().is_some()
+            && waiting.all(|entry| {
+                self.ready(
+                    &FormKey::Entry(entry.id),
+                    &entry.script,
+                    entry.values.is_some(),
+                    cx,
+                )
+            })
+    }
+
     fn start_queue(&mut self, cx: &mut Context<Self>) {
         for entry in self.queue(cx).iter().filter(|entry| entry.waiting()) {
             if entry.values.is_none()
@@ -3038,17 +3051,6 @@ impl Render for ScriptsWindow {
             .iter()
             .filter(|entry| !matches!(entry.state, QueueState::Ended { .. }))
             .count();
-        let waiting = queue.iter().find(|entry| entry.waiting());
-        let startable = queue.iter().filter(|entry| entry.waiting()).all(|entry| {
-            self.ready(
-                &FormKey::Entry(entry.id),
-                &entry.script,
-                entry.values.is_some(),
-                cx,
-            )
-        });
-        let finished = queue.len() > unfinished;
-        let underway = queue.iter().any(QueuedJob::underway);
         let tab_id = self.shown.as_ref().map_or(0, |shown| shown.id.as_u64());
         let status = self.run_status(cx);
         let private = matches!(
@@ -3261,7 +3263,7 @@ impl Render for ScriptsWindow {
                     .child(
                         Button::new("queue-clear-finished", "Clear finished")
                             .variant(Variant::Ghost)
-                            .disabled(!available || !finished)
+                            .disabled(!available || queue.len() == unfinished)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.remove_queue_entries(cx, Queue::clear_finished);
                             })),
@@ -3269,7 +3271,7 @@ impl Render for ScriptsWindow {
                     .child(
                         Button::new("queue-clear", "Clear queue")
                             .variant(Variant::Ghost)
-                            .disabled(!available || queue.len() == usize::from(underway))
+                            .disabled(!available || queue.iter().all(QueuedJob::underway))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.remove_queue_entries(cx, Queue::clear);
                             })),
@@ -3291,7 +3293,7 @@ impl Render for ScriptsWindow {
                             } else {
                                 Button::new("queue-start", "Start queue")
                                     .variant(Variant::Primary)
-                                    .disabled(!available || waiting.is_none() || !startable)
+                                    .disabled(!available || !self.queue_ready(&queue, cx))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.start_queue(cx);
                                     }))
