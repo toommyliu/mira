@@ -14,6 +14,7 @@ fn main() {
     fs::copy(quickjs.join("quickjs.c"), out.join("quickjs.c")).unwrap();
     upstream::apply_patch(&out, "interrupt.patch");
     upstream::apply_patch(&out, "memory.patch");
+    upstream::apply_patch(&out, "stack.patch");
 
     cc::Build::new()
         .include(&quickjs)
