@@ -72,24 +72,28 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
         Raise(nameof(ExtensionPacketReceived), packet);
     }
 
-    internal void Sent(string packet)
+    internal void Sent(ReadOnlySpan<char> packet)
     {
-        var parts = packet.Split('%');
-        if (parts.Length < 4)
+        // The final range absorbs any extra fields after the last one we read.
+        Span<Range> parts = stackalloc Range[9];
+        var count = packet.Split(parts, '%');
+        if (count < 4)
             return;
-        switch (parts[3])
+        switch (packet[parts[3]])
         {
-            case "moveToCell" when parts.Length > 6 && parts[5].Length > 0 && parts[6].Length > 0:
-                CellMoved(bot().Map.Name, parts[5], parts[6]);
+            case "moveToCell" when count > 6 && packet[parts[5]].Length > 0 && packet[parts[6]].Length > 0:
+                CellMoved(bot().Map.Name, packet[parts[5]].ToString(), packet[parts[6]].ToString());
                 break;
-            case "buyItem" when parts.Length > 7 && int.TryParse(parts[5], out var itemId) && int.TryParse(parts[6], out var shopId)
-                && int.TryParse(parts[7], out var shopItemId):
+            case "buyItem" when count > 7
+                && int.TryParse(packet[parts[5]], out var itemId)
+                && int.TryParse(packet[parts[6]], out var shopId)
+                && int.TryParse(packet[parts[7]], out var shopItemId):
                 Raise(nameof(TryBuyItem), shopId, itemId, shopItemId);
                 break;
-            case "acceptQuest" when parts.Length > 5 && int.TryParse(parts[5], out var questId):
+            case "acceptQuest" when count > 5 && int.TryParse(packet[parts[5]], out var questId):
                 Raise(nameof(QuestAccepted), questId);
                 break;
-            case "cmd" when parts.Length > 5 && parts[5] == "logout":
+            case "cmd" when count > 5 && packet[parts[5]] is "logout":
                 Raise(nameof(Logout));
                 break;
         }

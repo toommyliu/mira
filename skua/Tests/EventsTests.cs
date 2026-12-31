@@ -329,6 +329,18 @@ public class EventsTests
     }
 
     [Fact]
+    public void The_quantity_after_a_shop_item_does_not_change_its_id()
+    {
+        var bot = Offline.Bot();
+        var purchases = new List<(int Shop, int Item, int Listing)>();
+        bot.Events.TryBuyItem += (shop, item, listing) => purchases.Add((shop, item, listing));
+
+        bot.EventSource.Sent("%xt%zm%buyItem%42%12%8%37%6%");
+
+        Assert.Equal([(8, 12, 37)], purchases);
+    }
+
+    [Fact]
     public void An_afk_packet_reads_the_name_only_for_listeners_and_survives_a_failed_read()
     {
         var game = new Offline((key, _) => key == "flash.getGameObjectS:loginInfo.strUsername"
