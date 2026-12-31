@@ -39,5 +39,6 @@ fn main() {
         .join("\n");
     fs::write(out.join("gpui.rs"), root).unwrap();
     upstream::apply_patch(&out, "accessibility.patch");
+    upstream::apply_patch(&out, "cached-views.patch");
     upstream::apply_patch(&out, "group-active.patch");
 }
