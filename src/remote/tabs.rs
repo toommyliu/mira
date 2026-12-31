@@ -17,6 +17,7 @@ use super::{API, RemoteService, Request, catalog, commands, snapshot::Snapshot};
 use crate::{
     accounts::{AccountId, AccountsStore, setups::SetupId},
     fleet::{
+        run::RunEffect,
         servers::{ServerCheckStatus, ServerDirectory},
         view::{FleetSnapshot, FleetView, FleetViewLease, SetupView},
     },
@@ -440,6 +441,8 @@ struct AccountRow<'a> {
     name: &'a str,
     username: &'a str,
     preferred_server: Option<&'a str>,
+    run_effect: RunEffect,
+    launch_job: Option<QueuedJobId>,
 }
 
 #[derive(Serialize)]
@@ -689,6 +692,8 @@ impl Projection<'_> {
                     name: account.display_name(),
                     username: &account.username,
                     preferred_server: account.server.as_deref(),
+                    run_effect: RunEffect::for_account(presence),
+                    launch_job: presence.launch_job(),
                 })
             })
             .collect();

@@ -2021,6 +2021,140 @@ export default function* () {
     }
 
     #[gpui::test]
+    async fn saved_account_runs_clear_paused_work_and_request_login(cx: &mut gpui::TestAppContext) {
+        use crate::fleet::{
+            commands::{self, RunInputs, ScriptRef, TabRefusal},
+            run::{RunEffect, RunTarget, Same},
+        };
+        let (game, folder) = live_client(cx).await;
+        save_accounts(&["main"], cx);
+        let tab = held_tab(
+            game,
+            "main",
+            ConnectionStatus::Disconnected(Relogin::Off),
+            cx,
+        );
+        let path = folder.join("new.ts");
+        std::fs::write(&path, QUICK).unwrap();
+        let shown = |cx: &gpui::TestAppContext| {
+            tab.read_with(cx, |tab, cx| {
+                let presence = Presence::Open(tab.summary(cx));
+                RunTarget {
+                    account_id: AccountId::of("main"),
+                    accounts_revision: AccountsStore::read(cx).generation(),
+                    tab_id: Some(tab.tab_id().number()),
+                    revision: Some(tab.control_revision()),
+                    launch_job: None,
+                    same: Same::Restart,
+                    effect: RunEffect::for_account(&presence),
+                }
+            })
+        };
+        let idle = shown(cx);
+        assert_eq!(idle.effect, RunEffect::LogsIn);
+        tab.update(cx, |tab, cx| {
+            tab.edit_queue(cx, |queue| {
+                queue.add(folder.join("old.ts"), Values::default());
+            })
+        });
+        let paused = shown(cx);
+        assert_eq!(paused.effect, RunEffect::Clears);
+        let mut app = cx.to_async();
+        let script = ScriptRef::Path(path.clone());
+        let inputs = RunInputs::Current;
+        let stale = commands::run_account(idle, script.clone(), inputs.clone(), &mut app).await;
+        assert!(matches!(stale, Err(TabRefusal::Stale)));
+        let run = commands::run_account(paused, script, inputs, &mut app)
+            .await
+            .unwrap();
+        assert_eq!(run.await, DispatchOutcome::Reached);
+        tab.read_with(cx, |tab, _| {
+            let entries = tab.script.entries();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].script, path);
+            assert!(tab.script.status().playing);
+        });
+        assert!(
+            waits_for_a_launch(game, &tab, cx) || !tab.read_with(cx, |tab, _| tab.signed_out())
+        );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_saved_account_run_replaces_only_the_launch_queue_it_saw(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::fleet::{
+            commands::{self, RunInputs, ScriptRef, TabRefusal},
+            run::{RunEffect, RunTarget, Same},
+        };
+        let (game, folder) = live_client(cx).await;
+        save_accounts(&["first", "main"], cx);
+        cx.update(|cx| cx.global_mut::<TabRegistry>().detached = true);
+        let id = AccountId::of("main");
+        let new = folder.join("new.ts");
+        std::fs::write(&new, QUICK).unwrap();
+        game.update(cx, |client, window, cx| {
+            client.launch(&account("first"), Attention::Background, window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let append = |cx: &mut gpui::TestAppContext| {
+            game.update(cx, |client, window, cx| {
+                let request = JobRequest {
+                    script: folder.join("old.ts"),
+                    values: Default::default(),
+                    preset: None,
+                    replace: false,
+                };
+                client.run_script(&account("main"), request, Attention::Background, window, cx);
+            })
+            .unwrap();
+        };
+        let shown = |cx: &gpui::TestAppContext| {
+            cx.read(|cx| {
+                let presence = &TabRegistry::presences([id.clone()], cx)[&id];
+                assert_eq!(RunEffect::for_account(presence), RunEffect::Clears);
+                RunTarget {
+                    account_id: id.clone(),
+                    accounts_revision: AccountsStore::read(cx).generation(),
+                    tab_id: None,
+                    revision: None,
+                    launch_job: presence.launch_job(),
+                    same: Same::Restart,
+                    effect: RunEffect::Clears,
+                }
+            })
+        };
+        append(cx);
+        let old = shown(cx);
+        append(cx);
+        let run = |target, cx: &gpui::TestAppContext| {
+            let mut app = cx.to_async();
+            let script = ScriptRef::Path(new.clone());
+            async move { commands::run_account(target, script, RunInputs::Current, &mut app).await }
+        };
+        assert!(matches!(run(old, cx).await, Err(TabRefusal::Stale)));
+        assert_eq!(
+            run(shown(cx), cx).await.unwrap().await,
+            DispatchOutcome::Reached
+        );
+        game.update(cx, |client, window, cx| client.take_turn(window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        game.read_with(cx, |client, cx| {
+            let tab = &client.sessions()[client.session_of(&id, cx).unwrap()].view;
+            let jobs = tab.read(cx).script.entries();
+            assert_eq!(
+                jobs.into_iter().map(|job| job.script).collect::<Vec<_>>(),
+                [new]
+            );
+        })
+        .unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     async fn fleet_dialogs_update_without_waiting_for_a_tab_status_change(
         cx: &mut gpui::TestAppContext,
     ) {

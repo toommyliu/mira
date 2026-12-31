@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 10;
+export const API = 11;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -185,7 +185,12 @@ const rowFields = {
 const Row = Schema.Struct(rowFields);
 export type Row = typeof Row.Type;
 
+const RunEffect = Schema.Literals(["starts", "opens", "logsIn", "stops", "clears", "stays"]);
+export type RunEffect = typeof RunEffect.Type;
+
 const Account = Schema.Struct({
+  runEffect: RunEffect,
+  launchJob: Schema.NullOr(JobId),
   ...rowFields,
   id: AccountId,
   name: Schema.String,
@@ -409,7 +414,10 @@ export const Problem = Schema.Struct({
   names: Schema.optionalKey(Schema.Array(Schema.String)),
   confirm: Schema.optionalKey(Schema.String),
 });
-export const Created = Schema.Struct({ setupId: Schema.optionalKey(SetupId) });
+export const Created = Schema.Struct({
+  setupId: Schema.optionalKey(SetupId),
+  effects: Schema.optionalKey(Schema.Array(RunEffect)),
+});
 export const Answered = Schema.Struct({ status: Schema.Int, body: Schema.Unknown });
 
 export const decodeFleet = Schema.decodeUnknownExit(Schema.fromJsonString(Fleet));
@@ -547,7 +555,7 @@ export const inputs = (token: Token, id: ScriptId, signal: AbortSignal) =>
 export const servers = (token: Token) => read(token, "/api/v1/servers", decodeServers);
 
 export type Posted =
-  | { kind: "ok"; setupId: SetupId | null }
+  | { kind: "ok"; setupId: SetupId | null; effects?: readonly RunEffect[] }
   | ({ kind: "refused"; status: number } & Refusal)
   | { kind: "signedOut" }
   | { kind: "unreachable" };
@@ -579,6 +587,7 @@ function posted(status: number, body: unknown): Posted {
   const created = decodeCreated(body);
   return {
     kind: "ok",
+    ...(created._tag === "Success" ? created.value : {}),
     setupId: created._tag === "Success" ? (created.value.setupId ?? null) : null,
   };
 }

@@ -507,14 +507,27 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
     }
   }
 
-  function onTab(order: Exclude<Order, { setupId: string } | { type: "create_setup" }>): Reply {
+  function onTab(
+    order: Exclude<Order, { setupId: string } | { type: "create_setup" | "plan_run" }>,
+  ): Reply {
     const target = "target" in order ? order.target : order;
-    const owner = ownerOf(target);
+    const owner = ownerOf("accountId" in target ? { accountId: target.accountId } : target);
     if (owner === undefined) return refused("This tab closed. Open the account again.");
     const on = owner.tab;
     switch (order.type) {
       case "launch":
         if (on === null) open(owner, null);
+        return OK;
+      case "run_account":
+        if (on === null) open(owner, order.scriptId);
+        else {
+          on.queue = [];
+          on.paused = false;
+          if (order.target.effect === "logsIn") {
+            on.run = run(order.scriptId, "queued", 0);
+            signIn(on, "loggingIn");
+          } else start(on, order.scriptId);
+        }
         return OK;
       case "run":
       case "replace":
@@ -583,6 +596,12 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
   }
 
   function dispatch(order: Order): Reply {
+    if (order.type === "plan_run") {
+      return {
+        status: 200,
+        body: { effects: order.accounts.map(() => (order.same === "restart" ? "stops" : "stays")) },
+      };
+    }
     if (order.type === "create_setup") {
       const id = crypto.randomUUID();
       setups.push(saved(id, order.setup, null));
@@ -641,13 +660,24 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
         name: each.name,
         username: each.id,
         preferredServer: null,
+        launchJob: null,
+        runEffect:
+          each.tab === null
+            ? "opens"
+            : active(each.tab)
+              ? "stops"
+              : each.tab.queue.length
+                ? "clears"
+                : ["disconnected", "loggedOut", "failed"].includes(each.tab.login)
+                  ? "logsIn"
+                  : "starts",
       })),
       tabs: manual.map((each) => rowOf(each, false)),
       setups: setups.map(wireSetup),
     }),
     send(order: Order): Reply {
       const reply = dispatch(order);
-      changed();
+      if (order.type !== "plan_run") changed();
       return reply;
     },
     sendAll({ commands }: { commands: readonly Order[] }): Reply {

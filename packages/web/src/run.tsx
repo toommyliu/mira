@@ -10,8 +10,16 @@ import { Listbox, ListboxGroup, ListboxGroupLabel, ListboxItem } from "@ui-sdk/s
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 
 import { AccountPicker } from "./account-picker.tsx";
-import { type PresetId, type ScriptId, type ScriptInputs, inputs } from "./api.ts";
-import type { Order, RunInputs, Values } from "./commands.ts";
+import {
+  type AccountId,
+  type Fetched,
+  type PresetId,
+  type RunEffect as AccountEffect,
+  type ScriptId,
+  type ScriptInputs,
+  inputs,
+} from "./api.ts";
+import type { Order, RunInputs, Same, Values } from "./commands.ts";
 import { count, names } from "./facts.ts";
 import {
   type Member,
@@ -247,7 +255,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     return id === null ? { kind: "current" } : { kind: "preset", id };
   };
 
-  const reason = () => {
+  const reason = createMemo(() => {
     if (entry() === null) return "Choose a script";
     if (sections().length === 0) return "No scripts match";
     if (!sections().some((section) => section.entries.some(({ id }) => id === chosen())))
@@ -258,11 +266,67 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     if (loaded === null || (loaded.fields.length === 0 && !untouched()))
       return compiling() || !untouched() ? "Inputs haven't loaded" : null;
     return firstInvalid(loaded.fields, values());
+  });
+  const same = (): Same => (props.request.kind === "member" ? "restart" : "leave");
+  const matching = createMemo(
+    () =>
+      targets().flatMap(({ account }) =>
+        account?.runEffect === "stops" && account.script?.id === chosen()
+          ? [{ id: account.id, tab: account.tabId, revision: account.revision }]
+          : [],
+      ),
+    {
+      equals: (a, b) =>
+        a.length === b.length &&
+        a.every(
+          ({ id, tab, revision }, i) =>
+            id === b[i]?.id && tab === b[i]?.tab && revision === b[i]?.revision,
+        ),
+    },
+  );
+  const comparison = createMemo(() => {
+    const scriptId = chosen();
+    const list = matching();
+    if (list.length === 0 || scriptId === null || form() === null || reason() !== null) return null;
+    return {
+      type: "plan_run" as const,
+      accounts: list.map(({ id }) => id),
+      scriptId,
+      same: same(),
+      values: fields().length === 0 ? stored() : cleanValues(fields(), values()),
+    };
+  });
+  const plan = createLoad(
+    comparison,
+    async (order): Promise<Fetched<Map<AccountId, AccountEffect>>> => {
+      const sent = await untrack(() => remote.send(order));
+      if (sent.kind === "offline") return { kind: "unreachable" };
+      if (sent.kind !== "ok") return sent;
+      const effects = sent.effects;
+      if (effects?.length !== order.accounts.length)
+        return { kind: "refused", error: "Couldn't check the running scripts." };
+      const result = new Map<AccountId, AccountEffect>();
+      order.accounts.forEach((id, i) => {
+        const effect = effects[i];
+        if (effect !== undefined) result.set(id, effect);
+      });
+      return { kind: "ok", value: result };
+    },
+  );
+  const checking = () =>
+    matching().length > 0 && (comparison() === null || plan.state()?.kind !== "ok");
+  const effectOf = (member: Member): RunEffect => {
+    const state = plan.state();
+    if (member.account !== null && comparison() !== null && state?.kind === "ok") {
+      return state.value.get(member.account.id) ?? member.account.runEffect;
+    }
+    return runEffect(member);
   };
+  const allStay = () => targets().every((member) => effectOf(member) === "stays");
   const having = (effect: RunEffect) => targets().filter((member) => runEffect(member) === effect);
   const stuck = () => having("queues");
   const canQueue = () =>
-    (having("stops").length > 0 || stuck().length > 0) &&
+    (having("stops").length > 0 || having("clears").length > 0 || stuck().length > 0) &&
     targets().every((member) => can(member.row, "enqueue"));
 
   let sending = false;
@@ -276,6 +340,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     const chosenInputs = runInputs();
     const unable: Member[] = [];
     const jobs = targets().flatMap((member) => {
+      if (action === "run" && effectOf(member) === "stays") return [];
       const order = build(member, current.id, chosenInputs);
       if (order !== null) return [{ member, order }];
       unable.push(member);
@@ -303,9 +368,27 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     if (answered.some(({ sent }) => sent.kind === "refused" && sent.status === 422)) load.retry();
   };
   const run = () =>
-    dispatch("run", (member, scriptId, chosenInputs) =>
-      runOrder(member, remote.fleet(), scriptId, chosenInputs),
-    );
+    dispatch("run", (member, scriptId, inputs) => {
+      const account = member.account;
+      if (account === null) return runOrder(member, remote.fleet(), scriptId, inputs);
+      const effect = effectOf(member);
+      if (effect === "queues") return null;
+      const { id, tabId, revision, launchJob } = account;
+      return {
+        type: "run_account",
+        scriptId,
+        inputs,
+        target: {
+          accountId: id,
+          accountsRevision: remote.fleet().accountsRevision,
+          tabId,
+          revision,
+          launchJob,
+          same: same(),
+          effect,
+        },
+      };
+    });
   const enqueue = () =>
     dispatch("queue", (member, scriptId, chosenInputs) => {
       const to = target(member, remote.fleet());
@@ -499,7 +582,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
               empty="No accounts here can run scripts."
               quick={quick()}
               errors={failure()?.errors}
-              note={rowNote}
+              note={(member, picked) => rowNote(member, picked, effectOf(member))}
             />
           </Show>
         </Scroller>
@@ -513,8 +596,13 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                   </span>
                 )}
               </Show>
-              {reason() ?? runSummary(targets())}
+              {reason() ?? (checking() ? null : runSummary(targets(), effectOf))}
             </p>
+            <LoadProblem
+              state={plan.problem()}
+              onRetry={plan.refresh}
+              loading="Checking running scripts…"
+            />
           </div>
           <Show when={canQueue()}>
             <Act
@@ -534,7 +622,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
             }}
             onPress={run}
             describedBy="run-why"
-            disabled={reason() !== null}
+            disabled={reason() !== null || checking() || allStay()}
             reason={
               remote.blocked() ??
               (reason() === null && stuck().length > 0

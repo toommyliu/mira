@@ -283,6 +283,13 @@ impl Presence {
         self.running().or_else(|| self.queued())
     }
 
+    pub(crate) fn launch_job(&self) -> Option<QueuedJobId> {
+        match self {
+            Self::Waiting(Waits::ToOpen(Some(launch))) => Some(launch.ends[1]),
+            _ => None,
+        }
+    }
+
     pub(crate) fn has_work(&self) -> bool {
         self.busy_with().is_some()
             || self.queued().is_some()

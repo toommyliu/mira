@@ -15,6 +15,7 @@ use crate::{
         self as fleet, Attention, RunInputs, RunMode, ScriptRef, ScriptTarget, ServerSelection,
         ServerSelectionError, SetupDraft, SetupUpdateError, TabRefusal,
     },
+    fleet::run::{RunEffect, RunPlan, RunTarget, Same},
     schedules::{ScheduleError, ScheduleTrigger},
     script_inputs::Values,
     scripting::DialogId,
@@ -49,7 +50,8 @@ impl Command {
     pub(super) fn reads_script_inputs(&self) -> bool {
         matches!(
             self.action,
-            Action::Run(_)
+            Action::RunAccount { .. }
+                | Action::Run(_)
                 | Action::Replace(_)
                 | Action::Enqueue(_)
                 | Action::AnswerInputs { .. }
@@ -107,6 +109,17 @@ enum Action {
     Restart {
         tab_id: u64,
         revision: u64,
+    },
+    PlanRun {
+        accounts: Vec<AccountId>,
+        script_id: String,
+        values: Values,
+        same: Same,
+    },
+    RunAccount {
+        target: RunTarget,
+        script_id: String,
+        inputs: Inputs,
     },
     Run(Script),
     Replace(Script),
@@ -497,19 +510,24 @@ impl Target {
     }
 }
 
+impl From<Inputs> for RunInputs {
+    fn from(inputs: Inputs) -> Self {
+        match inputs {
+            Inputs::Current => Self::Current,
+            Inputs::Preset { id } => Self::Preset(id),
+            Inputs::Overrides { values } => Self::Overrides(values),
+        }
+    }
+}
+
 impl Script {
     async fn run(self, mode: RunMode, cx: &mut AsyncApp) -> Result<(), Refusal> {
         let target = cx.update(|cx| self.target.resolve(cx))?;
-        let inputs = match self.inputs {
-            Inputs::Current => RunInputs::Current,
-            Inputs::Preset { id } => RunInputs::Preset(id),
-            Inputs::Overrides { values } => RunInputs::Overrides(values),
-        };
         fleet::run_script(
             target,
             mode,
             ScriptRef::CatalogId(self.script_id),
-            inputs,
+            self.inputs.into(),
             cx,
         )
         .await?;
@@ -556,10 +574,13 @@ pub(super) fn handle(device: DeviceId, command: Command, mut reply: Reply, cx: &
 #[serde(rename_all = "camelCase")]
 struct Created {
     #[serde(skip_serializing_if = "Option::is_none")]
+    effects: Option<Vec<RunEffect>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     setup_id: Option<SetupId>,
 }
 
 enum Executed {
+    Plan(Vec<RunEffect>),
     Done(Option<SetupId>),
     Account(Task<DispatchOutcome>),
     Setup(Task<DispatchOutcome>),
@@ -567,8 +588,19 @@ enum Executed {
 
 impl Executed {
     async fn finish(self) -> Result<Value, Refusal> {
-        let done = |setup_id| Ok(json!(Created { setup_id }));
+        let done = |setup_id| {
+            Ok(json!(Created {
+                setup_id,
+                effects: None
+            }))
+        };
         let (outcome, withdrawn) = match self {
+            Self::Plan(effects) => {
+                return Ok(json!(Created {
+                    effects: Some(effects),
+                    setup_id: None
+                }));
+            }
             Self::Done(setup_id) => return done(setup_id),
             Self::Account(task) => (task.await, Err(Refusal::Stale)),
             Self::Setup(task) => (task.await, Ok(())),
@@ -627,6 +659,47 @@ impl Action {
                 }
                 Ok::<_, Refusal>(())
             })?,
+            PlanRun {
+                accounts,
+                script_id,
+                values,
+                same,
+            } => {
+                return cx.update(|cx| {
+                    let (entry, _) =
+                        ScriptCatalog::resolve_id(&script_id, cx).ok_or(Refusal::Script)?;
+                    let presences = TabRegistry::presences(accounts.iter().cloned(), cx);
+                    let store = AccountsStore::read(cx);
+                    let effects = accounts
+                        .iter()
+                        .map(|id| {
+                            let account = store.account(id).ok_or(Refusal::AccountsChanged)?;
+                            let presence = &presences[id];
+                            let plan = RunPlan::of(
+                                account,
+                                presence,
+                                &entry,
+                                Some(&values),
+                                same,
+                                Default::default(),
+                                cx,
+                            );
+                            Ok(plan.effect(presence))
+                        })
+                        .collect::<Result<_, Refusal>>()?;
+                    Ok(Executed::Plan(effects))
+                });
+            }
+            RunAccount {
+                target,
+                script_id,
+                inputs,
+            } => {
+                let script = ScriptRef::CatalogId(script_id);
+                let result = fleet::run_account(target, script, inputs.into(), cx).await;
+                cx.update(PendingRuns::settle);
+                return Ok(Executed::Account(result?));
+            }
             Run(script) => script.run(RunMode::Run, cx).await?,
             Replace(script) => script.run(RunMode::Replace, cx).await?,
             Enqueue(script) => script.run(RunMode::Enqueue, cx).await?,
@@ -1015,6 +1088,54 @@ export default function* () {}"#;
             cx,
         );
         cx.set_global(ScriptCatalog::default());
+    }
+
+    #[gpui::test]
+    async fn saved_account_run_plans_compare_inputs_and_keep_live_values_private(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tabs::{
+            jobs::ScriptPhase,
+            presence::{Login, Presence, ScriptState, Summary},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let hunt = dir.path().join("hunt.ts");
+        std::fs::write(&hunt, NEEDS_KILLS).unwrap();
+        let script = cx.update(|cx| {
+            install_library(dir.path(), cx);
+            TabRegistry::bind_commands(
+                |_, _| unreachable!(),
+                |_, _| unreachable!(),
+                |_, _| unreachable!(),
+                cx,
+            );
+            let live = ScriptState::test(hunt.to_str().unwrap(), ScriptPhase::Running, None);
+            TabRegistry::supply_presences(
+                move |id| {
+                    let login = if *id == AccountId::of("main") {
+                        Login::Online
+                    } else {
+                        Login::LoggedOut
+                    };
+                    let mut summary = Summary::test(login, Some(live.clone()));
+                    let values = json!({"kills":7}).as_object().unwrap().clone();
+                    std::sync::Arc::make_mut(&mut summary.script).effective_inputs =
+                        Some(values.into());
+                    Presence::Open(summary)
+                },
+                cx,
+            );
+            ScriptCatalog::list_only(&hunt, cx)
+        });
+        for (same, kills, expected) in [
+            ("leave", 7, ["stays", "logsIn"]),
+            ("leave", 8, ["stops", "stops"]),
+            ("restart", 7, ["stops", "stops"]),
+        ] {
+            let order = json!({"type":"plan_run","accounts":["main","alt"],"scriptId":script,"values":{"kills":kills},"same":same});
+            let answer = run(serde_json::from_value(order).unwrap(), &mut cx.to_async()).await;
+            assert_eq!(answer, Ok(json!({"effects":expected})));
+        }
     }
 
     #[gpui::test]

@@ -1,11 +1,12 @@
 use std::path::Path;
 
 use gpui::App;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     accounts::{Account, AccountId},
     script_inputs::Values,
-    tabs::{access::Accepted, presence::Presence, setup::Work},
+    tabs::{access::Accepted, presence::Presence, queue::QueuedJobId, setup::Work},
 };
 
 #[derive(Clone)]
@@ -15,7 +16,8 @@ pub(crate) struct RunConflict {
     pub(crate) work: Work,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum Same {
     #[default]
     Leave,
@@ -83,7 +85,8 @@ impl RunPlan {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum RunEffect {
     Starts,
     Opens,
@@ -94,6 +97,10 @@ pub(crate) enum RunEffect {
 }
 
 impl RunEffect {
+    pub(crate) fn for_account(presence: &Presence) -> Self {
+        Self::start(presence, presence.has_work())
+    }
+
     fn start(presence: &Presence, replaces: bool) -> Self {
         if replaces && presence.busy_with().is_some() {
             Self::Stops
@@ -107,4 +114,16 @@ impl RunEffect {
             Self::Starts
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RunTarget {
+    pub(crate) account_id: AccountId,
+    pub(crate) accounts_revision: u64,
+    pub(crate) tab_id: Option<u64>,
+    pub(crate) revision: Option<u64>,
+    pub(crate) launch_job: Option<QueuedJobId>,
+    pub(crate) same: Same,
+    pub(crate) effect: RunEffect,
 }

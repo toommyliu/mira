@@ -131,11 +131,23 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
   const [link, setLink] = createSignal(connection);
   const [current, setCurrent] = createSignal(start);
   const orders: Order[] = [];
+  const previews: Extract<Order, { type: "plan_run" }>[] = [];
+  const plans: (Sent | Promise<Sent>)[] = [];
   const replies: (Sent | Promise<Sent>)[] = [];
   const reported: Sent[] = [];
   const failed: string[] = [];
   const list = () => members(current());
   const send = (order: Order) => {
+    if (order.type === "plan_run") {
+      previews.push(order);
+      return Promise.resolve(
+        plans.shift() ?? {
+          kind: "ok" as const,
+          setupId: null,
+          effects: order.accounts.map(() => "stops" as const),
+        },
+      );
+    }
     orders.push(order);
     return Promise.resolve(replies.shift() ?? { kind: "ok" as const, setupId: null });
   };
@@ -166,7 +178,16 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
   };
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <RemoteContext value={remote}>{view(list)}</RemoteContext>, root);
-  return { orders, replies, reported, failed, update: setCurrent, connect: setLink };
+  return {
+    orders,
+    previews,
+    plans,
+    replies,
+    reported,
+    failed,
+    update: setCurrent,
+    connect: setLink,
+  };
 }
 
 function find<T extends HTMLElement>(selector: string, name?: string): T {
@@ -272,7 +293,7 @@ test("an agent can fill in and send a run", async () => {
   );
   expect(orders).toEqual([
     expect.objectContaining({
-      type: "replace",
+      type: "run_account",
       scriptId: "hunt",
       inputs: {
         kind: "overrides",
@@ -575,6 +596,74 @@ const dragRows = (from: string, to: readonly string[], end?: "drop" | "escape") 
     end,
   );
 
+test("a saved run skips paused queues until picked and warns before clearing them", async () => {
+  const paused = account("opal", {
+    ...FREE,
+    tabId: 2,
+    runEffect: "clears",
+    queue: { paused: true, waiting: [{ id: 9, index: 0, name: "Hunt", scriptId: "hunt" }] },
+  });
+  const { orders } = show(fleet({ accounts: [account("jade", FREE), paused] }), dialog);
+  await settle();
+  expect(pickedNames()).toEqual(["jade"]);
+  await act(["Accounts", "setValue", ["account:opal"]]);
+  expect(targetRow("opal").textContent).toContain("Clears its queue");
+  expect(why()).toBe("Running now clears its queue.");
+  await press("Run on 1 account");
+  expect(orders).toMatchObject([
+    {
+      type: "run_account",
+      target: { accountId: "opal", tabId: 2, revision: 7, effect: "clears", same: "leave" },
+    },
+  ]);
+});
+
+test("a signed-out saved account logs in and a waiting launch replaces the displayed queue", async () => {
+  const signedOut = account("jade", {
+    ...FREE,
+    login: "loggedOut",
+    actions: ["enqueue", "login"],
+    runEffect: "logsIn",
+  });
+  const waiting = account("opal", {
+    tabId: null,
+    revision: null,
+    login: "offline",
+    presence: "waitingToOpen",
+    runEffect: "clears",
+    launchJob: 11,
+  });
+  const { orders } = show(fleet({ accounts: [signedOut, waiting] }), dialog);
+  await settle();
+  await act(["Accounts", "setValue", ["account:jade", "account:opal"]]);
+  expect(why()).toBe("Running now clears 1 queue and logs in 1 account first.");
+  await press("Run on 2 accounts");
+  expect(orders).toMatchObject([
+    { type: "run_account", target: { accountId: "jade", effect: "logsIn" } },
+    { type: "run_account", target: { accountId: "opal", effect: "clears", launchJob: 11 } },
+  ]);
+});
+
+test("a bulk run leaves identical work alone and checks again when inputs change", async () => {
+  const { orders, previews, plans, update } = show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  await pickScript("hunt");
+  await choosePreset("Engineer");
+  plans.push({ kind: "ok", setupId: null, effects: ["stays"] });
+  await act(["Accounts", "setValue", ["account:ruby", "account:jade"]]);
+  expect(previews).toMatchObject([{ accounts: ["ruby"], values: { kills: 9 }, same: "leave" }]);
+  expect(targetRow("ruby").textContent).toContain("Already running");
+  expect(why()).toBe("1 account is already running this script.");
+  update(fleet({ accounts: FOUR, revision: 2 }));
+  await settle();
+  expect(previews).toHaveLength(1);
+  await press("Run on 2 accounts");
+  expect(orders).toMatchObject([{ type: "run_account", target: { accountId: "jade" } }]);
+  await act(["Kills", "setValue", "11"]);
+  expect(previews.at(-1)?.values.kills).toBe(11);
+  expect(why()).toBe("Running now stops 1 script.");
+});
+
 test("a run starts with the accounts that are ready, and can pick all or none", async () => {
   show(fleet({ accounts: FOUR }), dialog);
   await settle();
@@ -721,8 +810,8 @@ for (const [place, from] of [
     target.focus();
     await key(target, { key: "Enter", ctrlKey: true });
     expect(orders).toMatchObject([
-      { type: "run", scriptId: "farm" },
-      { type: "run", scriptId: "farm" },
+      { type: "run_account", scriptId: "farm" },
+      { type: "run_account", scriptId: "farm" },
     ]);
   });
 }

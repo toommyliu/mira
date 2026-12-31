@@ -7,7 +7,10 @@ use std::{
 };
 use uuid::Uuid;
 
-use super::servers::ServerDirectory;
+use super::{
+    run::{RunPlan, RunTarget},
+    servers::ServerDirectory,
+};
 use crate::{
     accounts::{
         Account, AccountId, AccountsStore,
@@ -351,7 +354,7 @@ impl ScriptTarget {
 
 impl RunMode {
     fn check_closed(self, id: &AccountId, cx: &App) -> Result<(), TabRefusal> {
-        if matches!(self, Self::AnswerInputs(_)) {
+        if matches!(self, Self::AnswerInputs(_) | Self::Replace) {
             return Err(TabRefusal::NotNow);
         }
         if self == Self::Run
@@ -510,7 +513,7 @@ async fn check_and_run(
             script: launch.entry,
             values: values.into(),
             preset: None,
-            replace: mode == RunMode::Replace,
+            replace: false,
         };
         let target = Target::running(
             account(id, cx)?,
@@ -574,6 +577,103 @@ pub(crate) fn launch_account(
     cx: &mut App,
 ) -> Result<Task<DispatchOutcome>, TabRefusal> {
     Ok(launch_accounts(vec![account(id, cx)?], attention, cx))
+}
+
+impl RunTarget {
+    fn check(&self, cx: &App) -> Result<(), TabRefusal> {
+        let id = &self.account_id;
+        if AccountsStore::read(cx).generation() != self.accounts_revision
+            || TabRegistry::account_tab(id, cx) != self.tab_id
+            || PendingRuns::pending_script(id, cx).is_some()
+        {
+            return Err(TabRefusal::Stale);
+        }
+        match (self.tab_id, self.revision) {
+            (Some(tab), Some(revision)) => {
+                check_tab(tab, revision, cx)?;
+            }
+            (None, None) => {}
+            _ => return Err(TabRefusal::Stale),
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn run_account(
+    target: RunTarget,
+    script: ScriptRef,
+    inputs: RunInputs,
+    cx: &mut AsyncApp,
+) -> Result<Task<DispatchOutcome>, TabRefusal> {
+    let id = &target.account_id;
+    let mut checks = CatalogChecks::default();
+    let (entry, validation) = cx.update(|cx| {
+        target.check(cx)?;
+        let entry = checks.resolve(script, cx).ok_or(TabRefusal::Script)?;
+        let pending = PendingRuns::edit(cx);
+        let accepted = pending.accept();
+        Ok::<_, TabRefusal>((entry, pending.validate(id, accepted)))
+    })?;
+    if !checks.verify(cx).await {
+        return Err(TabRefusal::Script);
+    }
+    let read = cx
+        .update(|cx| inspector::read_for_start(entry.clone(), cx))
+        .await;
+    if !checks.verify(cx).await {
+        return Err(TabRefusal::Script);
+    }
+    cx.update(|cx| {
+        let accepted = validation.accepted;
+        drop(validation);
+        if PendingRuns::edit(cx).superseded_replace(id, accepted) {
+            return Err(TabRefusal::Stale);
+        }
+        target.check(cx)?;
+        if !checks.current(cx) {
+            return Err(TabRefusal::Script);
+        }
+        let account = account(id, cx)?;
+        let presences = TabRegistry::presences([id.clone()], cx);
+        let presence = &presences[id];
+        if presence.broken() || presence.launch_job() != target.launch_job {
+            return Err(TabRefusal::Stale);
+        }
+        let Launch { entry, inputs } = inputs.resolve(entry, &read, cx)?;
+        let Supplied::Values(values) = inputs else {
+            return Err(TabRefusal::Inputs);
+        };
+        let plan = RunPlan::of(
+            &account,
+            presence,
+            &entry,
+            Some(&values),
+            target.same,
+            accepted,
+            cx,
+        );
+        if plan.effect(presence) != target.effect {
+            return Err(TabRefusal::Stale);
+        }
+        let step = ResolvedStep {
+            script: entry,
+            values: values.into(),
+            preset: None,
+        };
+        Ok(match plan {
+            RunPlan::Leave => Task::ready(DispatchOutcome::Reached),
+            RunPlan::LogIn => launch_accounts(vec![account], Attention::Background, cx),
+            RunPlan::Start(_) => run_accounts(
+                vec![account],
+                vec![],
+                &presences,
+                accepted,
+                step,
+                Attention::Background,
+                cx,
+            ),
+        })
+    })
 }
 
 pub(crate) fn run_accounts(
