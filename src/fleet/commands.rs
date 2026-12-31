@@ -582,6 +582,7 @@ pub(crate) fn run_accounts(
     presences: &HashMap<AccountId, Presence>,
     accepted: Accepted,
     step: ResolvedStep,
+    attention: Attention,
     cx: &mut App,
 ) -> Task<DispatchOutcome> {
     let pending = PendingRuns::edit(cx);
@@ -605,7 +606,7 @@ pub(crate) fn run_accounts(
     TabRegistry::account_command(
         targets,
         AccountCommand::RunBatch { modes, step },
-        Attention::Front,
+        attention,
         cx,
     )
 }
