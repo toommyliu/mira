@@ -37,6 +37,7 @@ struct Job {
 enum Origin {
     Tab,
     Account,
+    Schedule,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,7 +81,7 @@ impl Job {
     }
 
     fn follows_account(&self) -> bool {
-        self.origin == Origin::Account
+        self.origin != Origin::Tab
     }
 
     fn listed(&self) -> bool {
@@ -170,12 +171,20 @@ impl From<&ResolvedStep> for Job {
 pub(crate) enum BatchMode {
     Replace,
     Enqueue,
+    Interrupt,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct AfterSchedule {
+    playing: bool,
+    interrupted: Option<Job>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Queue {
     ended: Vec<QueuedJob>,
     waiting: Vec<Job>,
+    after_schedule: Option<Box<AfterSchedule>>,
     playing: bool,
 }
 
@@ -205,12 +214,17 @@ impl Queue {
     }
 
     pub(super) fn capture(&self) -> CapturedWork {
+        let paused = self
+            .after_schedule
+            .as_ref()
+            .is_some_and(|after| !after.playing);
         CapturedWork {
             current: CapturedJob::None,
             playing: self.playing,
             waiting: self
                 .waiting
                 .iter()
+                .take_while(|job| !paused || job.origin == Origin::Schedule)
                 .map(|job| SavedQueuedJob {
                     script: job.script.clone(),
                     values: job.values().map(|values| (**values).clone()),
@@ -232,20 +246,61 @@ impl Queue {
     }
 
     fn enqueue(&mut self, job: Job) {
+        if job.ahead {
+            self.after_schedule = None;
+        }
         let at = if job.ahead { 0 } else { self.waiting.len() };
         self.waiting.insert(at, job);
         self.play();
     }
 
+    fn schedule(&mut self, jobs: impl Iterator<Item = Job>) {
+        self.after_schedule.get_or_insert_with(|| {
+            Box::new(AfterSchedule {
+                playing: self.playing,
+                interrupted: None,
+            })
+        });
+        let at = self
+            .waiting
+            .iter()
+            .take_while(|job| job.origin == Origin::Schedule)
+            .count();
+        self.waiting.splice(at..at, jobs);
+        self.playing = true;
+    }
+
     pub(super) fn batch(&mut self, mode: BatchMode, steps: &[ResolvedStep]) {
-        if mode == BatchMode::Replace {
-            self.waiting.clear();
+        let jobs = steps.iter().map(Job::from);
+        match mode {
+            BatchMode::Interrupt => {
+                self.schedule(jobs.map(|job| Job {
+                    origin: Origin::Schedule,
+                    ..job
+                }));
+            }
+            BatchMode::Replace | BatchMode::Enqueue => {
+                if mode == BatchMode::Replace {
+                    self.after_schedule = None;
+                    self.waiting.clear();
+                }
+                self.waiting.extend(jobs);
+                self.play();
+            }
         }
-        self.waiting.extend(steps.iter().map(Job::from));
-        self.play();
     }
 
     pub(super) fn take(&mut self, pending_jobs: Queue) {
+        if let Some(after) = pending_jobs.after_schedule {
+            let (scheduled, later) = pending_jobs
+                .waiting
+                .into_iter()
+                .partition::<Vec<_>, _>(|job| job.origin == Origin::Schedule);
+            self.playing |= after.playing;
+            self.schedule(scheduled.into_iter());
+            self.waiting.extend(later);
+            return;
+        }
         if self.waiting.is_empty() {
             self.waiting = pending_jobs.waiting;
             self.playing |= pending_jobs.playing;
@@ -259,6 +314,7 @@ impl Queue {
     }
 
     fn release(&mut self) -> Queue {
+        self.after_schedule = None;
         let (account_jobs, own) = mem::take(&mut self.waiting)
             .into_iter()
             .partition(Job::follows_account);
@@ -282,11 +338,19 @@ impl Queue {
     }
 
     pub(super) fn resume(&mut self, active: bool) {
+        if let Some(after) = &mut self.after_schedule {
+            after.playing = true;
+        }
         self.playing = active || !self.waiting.is_empty();
     }
 
     pub(crate) fn pause(&mut self) {
         self.playing = false;
+    }
+
+    fn halt(&mut self) {
+        self.after_schedule = None;
+        self.pause();
     }
 
     pub(crate) fn set_values(&mut self, id: QueuedJobId, values: Option<Values>) {
@@ -313,6 +377,7 @@ impl Queue {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.after_schedule = None;
         self.waiting.clear();
         self.ended.clear();
     }
@@ -331,6 +396,28 @@ impl Queue {
     }
 
     fn take_next(&mut self) -> Option<Job> {
+        if let Some(after) = self.after_schedule.take_if(|_| {
+            self.waiting
+                .first()
+                .is_none_or(|job| job.origin != Origin::Schedule)
+        }) {
+            if !self.playing {
+                if let Some(mut job) = after.interrupted {
+                    if let JobInputs::Given(values) = job.inputs {
+                        job.inputs = JobInputs::Listed(Some(values));
+                    }
+                    self.waiting.insert(0, job);
+                }
+                return None;
+            }
+            self.playing = after.playing;
+            if after.interrupted.is_some() {
+                return after.interrupted;
+            }
+        }
+        if !self.playing {
+            return None;
+        }
         match self.waiting.first() {
             None => {
                 self.playing = false;
@@ -452,6 +539,7 @@ enum OnLoad {
 enum StopReason {
     User,
     Skipped,
+    Schedule,
     Replaced { by: PathBuf, start: OnLoad },
     Watchdog(WatchdogAction),
     ConnectionLost,
@@ -542,6 +630,7 @@ pub(crate) enum RunEvent {
     },
     PlayerFailed(String),
     Interrupted,
+    Scheduled,
     NotRestarted,
     CharacterChanged,
     RetreatFailed(String),
@@ -809,7 +898,7 @@ impl<R> Jobs<R> {
             self.queue.finish(&job, &Outcome::Stopped, took);
             job.script
         });
-        self.queue.pause();
+        self.queue.halt();
         self.leaving = None;
         self.current = Some(JobState::Disabled {
             stopping,
@@ -867,7 +956,7 @@ impl<R> Jobs<R> {
             JobEvent::RunEnded(outcome) => ended = self.run_ended(outcome, tab, &mut effects),
             JobEvent::Stop | JobEvent::Close => {
                 self.closing = close;
-                self.queue.pause();
+                self.queue.halt();
                 self.stop(StopReason::User, tab, &mut effects);
             }
             JobEvent::Skip => self.stop(StopReason::Skipped, tab, &mut effects),
@@ -959,7 +1048,14 @@ impl<R> Jobs<R> {
             queue: mem::take(&mut self.queue),
             ..Self::default()
         };
-        if self.status.keeps
+        if (self.status.keeps
+            || matches!(
+                self.current,
+                Some(JobState::Stopping {
+                    why: StopReason::Schedule,
+                    ..
+                })
+            ))
             && let Some((job, character)) = self.current.as_ref().and_then(JobState::bound_job)
             && !matches!(job.inputs, JobInputs::Saved)
         {
@@ -1003,22 +1099,35 @@ impl<R> Jobs<R> {
         effects
     }
 
-    pub(crate) fn enqueue_batch(&mut self, steps: &[ResolvedStep], tab: &Tab) -> Vec<Effect> {
-        self.edit(|queue| queue.batch(BatchMode::Enqueue, steps), tab)
-    }
-
-    pub(crate) fn replace_batch(&mut self, steps: &[ResolvedStep], tab: &Tab) -> Vec<Effect> {
+    pub(crate) fn batch(
+        &mut self,
+        mode: BatchMode,
+        steps: &[ResolvedStep],
+        tab: &Tab,
+    ) -> Vec<Effect> {
         if self.closing || matches!(self.current, Some(JobState::Disabled { .. })) {
             return Vec::new();
         }
-        let skips = !self.status.can_run;
-        if let Some(JobState::Stopping { why, .. }) = &mut self.current {
-            *why = StopReason::Skipped;
+        let walking = self.retreat();
+        let mut effects = Vec::new();
+        let interrupt = mode == BatchMode::Interrupt && self.queue.after_schedule.is_none();
+        self.queue.batch(mode, steps);
+        if mode == BatchMode::Replace {
+            if let Some(JobState::Stopping { why, .. }) = &mut self.current {
+                *why = StopReason::Skipped;
+            }
+            self.stop(StopReason::Skipped, tab, &mut effects);
+        } else if interrupt
+            && !matches!(
+                self.current,
+                Some(JobState::Held { .. } | JobState::Stopping { .. })
+            )
+        {
+            self.stop(StopReason::Schedule, tab, &mut effects);
         }
-        let mut effects = self.edit(|queue| queue.batch(BatchMode::Replace, steps), tab);
-        if skips {
-            effects.extend(self.handle(JobEvent::Skip, tab));
-        }
+        self.advance(None, tab, &mut effects);
+        self.recall(walking, &mut effects);
+        self.publish();
         effects
     }
 
@@ -1086,6 +1195,7 @@ impl<R> Jobs<R> {
                     }),
                     StopReason::User
                     | StopReason::Skipped
+                    | StopReason::Schedule
                     | StopReason::Replaced { .. }
                     | StopReason::CharacterChanged => AfterRun::Leave,
                 },
@@ -1153,7 +1263,7 @@ impl<R> Jobs<R> {
         let mut effects = Vec::new();
         self.queue.waiting.retain(|job| !ids.contains(&job.id));
         if self.queue.waiting.is_empty() && (running || self.listed().is_none()) {
-            self.queue.pause();
+            self.queue.halt();
         }
         if running {
             let why = if self.queue.playing {
@@ -1334,7 +1444,7 @@ impl<R> Jobs<R> {
     }
 
     fn load(&mut self, script: PathBuf, start: OnLoad, tab: &Tab, effects: &mut Vec<Effect>) {
-        self.queue.pause();
+        self.queue.halt();
         if self.run().is_some() {
             self.stop(StopReason::Replaced { by: script, start }, tab, effects);
         } else {
@@ -1641,6 +1751,14 @@ impl<R> Jobs<R> {
         let ran = (!left).then(|| job.script.clone());
         let stopped = outcome == Outcome::Stopped;
         match (why, character) {
+            (Some(StopReason::Schedule), owner)
+                if stopped
+                    && owner == self.owner
+                    && let Some(after) = &mut self.queue.after_schedule =>
+            {
+                effects.push(Effect::Log(job.script.clone(), RunEvent::Scheduled));
+                after.interrupted = Some(job);
+            }
             (Some(StopReason::Watchdog(action)), Some(character)) if stopped => {
                 let until = match action {
                     WatchdogAction::Restart => ResumeCondition::Online,
@@ -1680,6 +1798,17 @@ impl<R> Jobs<R> {
             return;
         }
         match self.current.take() {
+            Some(JobState::Starting {
+                job,
+                character,
+                step: StartStep::Retreating { .. },
+                ..
+            }) if matches!(why, StopReason::Schedule)
+                && character == self.owner
+                && let Some(after) = &mut self.queue.after_schedule =>
+            {
+                after.interrupted = Some(job);
+            }
             Some(JobState::Running {
                 job,
                 character,
@@ -1751,7 +1880,7 @@ impl<R> Jobs<R> {
         if let Outcome::Exited { logout, close_tab } = outcome
             && (logout || close_tab)
         {
-            self.queue.pause();
+            self.queue.halt();
         }
         self.current = Some(JobState::Ended(Ending {
             job,
@@ -1813,7 +1942,7 @@ impl<R> Jobs<R> {
     fn identified(&mut self, who: AccountId, tab: &Tab, effects: &mut Vec<Effect>) -> bool {
         let changed = self.change_hands(&who, effects);
         if changed {
-            self.queue.pause();
+            self.queue.halt();
         }
         let Some(
             JobState::Starting { job, character, .. }
@@ -1831,7 +1960,7 @@ impl<R> Jobs<R> {
         if self.run().is_some() {
             effects.push(Effect::Refuse);
         }
-        self.queue.pause();
+        self.queue.halt();
         self.stop(StopReason::CharacterChanged, tab, effects);
         false
     }
@@ -1880,8 +2009,9 @@ impl<R> Jobs<R> {
 
     fn advance(&mut self, ran: Option<&PathBuf>, tab: &Tab, effects: &mut Vec<Effect>) {
         let Some(who) = self.online_as(tab) else {
-            if !self.busy() && self.queue.waiting.is_empty() {
-                self.queue.pause();
+            if !self.busy() && self.queue.waiting.is_empty() && self.queue.after_schedule.is_none()
+            {
+                self.queue.halt();
             }
             return;
         };
@@ -1891,16 +2021,23 @@ impl<R> Jobs<R> {
         }) = &self.current
             && let Some(JobState::Held { job, character, .. }) = self.current.take()
         {
-            if character == who {
-                self.start(job, Some(character), None, tab, effects);
-            } else {
+            if character != who {
                 effects.push(Effect::Log(job.script.clone(), RunEvent::NotRestarted));
-                self.queue.pause();
+                if let Some(after) = &mut self.queue.after_schedule {
+                    after.playing = false;
+                } else {
+                    self.queue.halt();
+                }
                 self.end(job, Outcome::Stopped, None, tab, effects);
+            } else if job.origin != Origin::Schedule
+                && let Some(after) = &mut self.queue.after_schedule
+            {
+                after.interrupted = Some(job);
+            } else {
+                self.start(job, Some(character), None, tab, effects);
             }
         }
         if !self.busy()
-            && self.queue.playing
             && let Some(job) = self.queue.take_next()
         {
             self.start(job, Some(who), ran.cloned(), tab, effects);

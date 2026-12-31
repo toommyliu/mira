@@ -445,3 +445,18 @@ fn stopping_restored_work_leaves_newer_work_alone() {
     assert_eq!(replaced.shows(), Some(("boss.ts", ScriptPhase::Running)));
     assert_eq!(replaced.rows(), ["farm.ts ended"]);
 }
+
+#[test]
+fn quitting_during_a_schedule_does_not_start_the_paused_queue_on_relaunch() {
+    let mut tab = Scene::online("main");
+    tab.list(&[("later.ts", 50)], false);
+    tab.daily(&[("daily.ts", 1), ("boss.ts", 2)]);
+    assert_eq!(
+        tab.quit(shut_down()),
+        Some(plan(
+            Some(job("daily.ts", 1, true)),
+            true,
+            vec![row("boss.ts", 2)]
+        ))
+    );
+}
