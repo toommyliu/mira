@@ -90,6 +90,7 @@ export async function generateWeb(read = rust) {
     const flattened: string[] = [];
     for (const member of members) {
       const { key, type, rule } = rustField(member, name, camelCase);
+      if (rule === "skip") continue;
       const context = `${name}.${key}`;
       if (rule === "flatten") {
         flattened.push(resolve(owner, type, context));

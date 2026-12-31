@@ -2,6 +2,7 @@ use gpui::{App, AsyncApp, Task};
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -76,10 +77,21 @@ impl Bulk {
             sent_at,
             commands,
         } = self;
-        commands.into_iter().map(move |action| Command {
-            instance: instance.clone(),
-            sent_at,
-            action,
+        let multiple = commands.len() > 1;
+        let mut scripts = HashMap::new();
+        commands.into_iter().map(move |mut action| {
+            if multiple
+                && let Action::RunAccount {
+                    script_id, batch, ..
+                } = &mut action
+            {
+                *batch = Some(Arc::clone(scripts.entry(script_id.clone()).or_default()));
+            }
+            Command {
+                instance: instance.clone(),
+                sent_at,
+                action,
+            }
         })
     }
 }
@@ -120,6 +132,8 @@ enum Action {
         target: RunTarget,
         script_id: String,
         inputs: Inputs,
+        #[serde(skip)]
+        batch: Option<Arc<fleet::BulkRead>>,
     },
     Run(Script),
     Replace(Script),
@@ -700,9 +714,11 @@ impl Action {
                 target,
                 script_id,
                 inputs,
+                batch,
             } => {
                 let script = ScriptRef::CatalogId(script_id);
-                let result = fleet::run_account(target, script, inputs.into(), cx).await;
+                let result =
+                    fleet::run_account(target, script, inputs.into(), batch.as_deref(), cx).await;
                 cx.update(PendingRuns::settle);
                 return Ok(Executed::Account(result?));
             }
@@ -1094,6 +1110,57 @@ export default function* () {}"#;
             cx,
         );
         cx.set_global(ScriptCatalog::default());
+    }
+
+    #[gpui::test]
+    async fn bulk_runs_share_inspection_but_validate_each_accounts_inputs_and_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tabs::inspector::START_READS;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hunt.ts");
+        std::fs::write(&path, NEEDS_KILLS).unwrap();
+        let (script, revision) = cx.update(|cx| {
+            install_library(dir.path(), cx);
+            (
+                ScriptCatalog::list_only(&path, cx),
+                AccountsStore::read(cx).generation(),
+            )
+        });
+        let order = |account: &str, kills: Value| {
+            json!({
+                "type":"run_account", "scriptId":script,
+                "target":{"accountId":account, "accountsRevision":revision, "inputsRevision":0,
+                          "same":"leave", "effect":"opens"},
+                "inputs":{"kind":"overrides","values":{"kills":kills}}
+            })
+        };
+        let bulk: Bulk = serde_json::from_value(json!({"instance":"a","sentAt":0,
+            "commands":[order("main",json!(4)), order("alt",json!(7)),
+                        order("alt",json!("bad")), order("alt",json!(7))]
+        }))
+        .unwrap();
+        let mut actions = bulk.into_commands().map(|command| command.action);
+        let mut app = cx.to_async();
+        let device = serde_json::from_value(json!("phone")).unwrap();
+        START_READS.set(0);
+        for action in actions.by_ref().take(2) {
+            assert!(matches!(
+                action.execute(&device, &mut app).await,
+                Ok(Executed::Account(_))
+            ));
+        }
+        assert_eq!(START_READS.get(), 1);
+        assert_eq!(
+            run(actions.next().unwrap(), &mut app).await,
+            Err(Refusal::Inputs)
+        );
+        std::fs::write(&path, PLAIN).unwrap();
+        assert_eq!(
+            run(actions.next().unwrap(), &mut app).await,
+            Err(Refusal::Script)
+        );
     }
 
     #[gpui::test]

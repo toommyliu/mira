@@ -1,9 +1,14 @@
+use futures::{
+    FutureExt as _,
+    future::{BoxFuture, Shared},
+};
 use gpui::{App, AppContext as _, AsyncApp, SharedString, Task};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     io,
     path::PathBuf,
+    sync::{Arc, OnceLock},
 };
 use uuid::Uuid;
 
@@ -470,7 +475,6 @@ async fn check_and_run(
     }
     let read = cx
         .update(|cx| {
-            use futures::FutureExt as _;
             Ok::<_, TabRefusal>(match ticket.current(&checks, cx)? {
                 Some(view) if !view.switching => view.check_inputs(entry.clone(), cx).left_future(),
                 _ => inspector::read_for_start(entry.clone(), cx)
@@ -599,10 +603,16 @@ impl RunTarget {
     }
 }
 
+type Declaration = Shared<BoxFuture<'static, Arc<InputRead>>>;
+
+#[derive(Default)]
+pub(crate) struct BulkRead(OnceLock<((PathBuf, ScriptIdentity), Declaration)>);
+
 pub(crate) async fn run_account(
     target: RunTarget,
     script: ScriptRef,
     inputs: RunInputs,
+    batch: Option<&BulkRead>,
     cx: &mut AsyncApp,
 ) -> Result<Task<DispatchOutcome>, TabRefusal> {
     let id = &target.account_id;
@@ -618,7 +628,21 @@ pub(crate) async fn run_account(
         return Err(TabRefusal::Script);
     }
     let read = cx
-        .update(|cx| inspector::read_for_start(entry.clone(), cx))
+        .update(|cx| {
+            let inspect = || inspector::read_for_start(entry.clone(), cx).map(Arc::new);
+            if let Some(batch) = batch
+                && !is_skua_script(&entry)
+                && let Some(file) = checks.0.values().next()
+            {
+                let (seen, task) = batch
+                    .0
+                    .get_or_init(|| (file.clone(), inspect().boxed().shared()));
+                if seen == file {
+                    return task.clone().left_future();
+                }
+            }
+            inspect().right_future()
+        })
         .await;
     if !checks.verify(cx).await {
         return Err(TabRefusal::Script);
@@ -1241,7 +1265,6 @@ mod tests {
             setup::Dispatch,
         },
     };
-    use futures::FutureExt as _;
     use gpui::{Entity, Global, Task, TestAppContext};
     use std::{fs, path::Path};
 
