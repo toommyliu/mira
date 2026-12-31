@@ -541,9 +541,10 @@ public class CompatibilityTests(ITestOutputHelper output)
             new Thread(Run).Start();
             Action open = () => Process.Start(string.Empty);
             new Process()?.Start();
+            JsonConvert.DeserializeObject<int[]>(File.ReadAllText("levels.json"));
             """);
 
-        Assert.DoesNotContain(usage.Members.Keys, key => key.Contains("Mira.Skua.Bot.Faults") || key.Contains("ProcessLaunch"));
+        Assert.DoesNotContain(usage.Members.Keys, key => key.Contains("Mira.Skua.Bot.") || key.Contains("ProcessLaunch"));
         Assert.Contains(usage.Members.Keys, key => key.Contains("IScriptWait.ForDrop("));
     }
 

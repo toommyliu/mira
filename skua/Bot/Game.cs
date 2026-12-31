@@ -1,3 +1,4 @@
+using System.IO.MemoryMappedFiles;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mira.Skua.Protocol;
@@ -197,6 +198,32 @@ public static class Json
     internal static JsonNode? ParseReply(byte[]? json) => json is [(byte)'"', ..]
         ? JsonValue.Create(JsonSerializer.Deserialize<string>(json))
         : Parse(json);
+
+    public static T? DeserializeObject<T>(Stream value)
+    {
+        using var text = new StreamReader(value);
+        if (Newtonsoft.Json.JsonConvert.DefaultSettings is not null)
+            return Newtonsoft.Json.JsonConvert.DeserializeObject<T>(text.ReadToEnd());
+        return new Newtonsoft.Json.JsonSerializer { CheckAdditionalContent = true }
+            .Deserialize<T>(new Newtonsoft.Json.JsonTextReader(text));
+    }
+
+    // Scripts load 20 MB files when they start. Several of those on the GC heap at once make the GC
+    // grow bookkeeping tables that it never shrinks.
+    public static Stream ReadFile(string path)
+    {
+        using var file = File.OpenRead(path);
+        Stream copy = file.CanSeek && file.Length > 0 ? Unmanaged(file.Length) : new MemoryStream();
+        file.CopyTo(copy);
+        copy.Position = 0;
+        return copy;
+    }
+
+    private static MemoryMappedViewStream Unmanaged(long size)
+    {
+        using var memory = MemoryMappedFile.CreateNew(null, size);
+        return memory.CreateViewStream(0, size);
+    }
 
     public static string? Text(JsonNode? node) => node switch
     {

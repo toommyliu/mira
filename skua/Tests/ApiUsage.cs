@@ -27,8 +27,9 @@ sealed class ApiUsage
     public SortedSet<string> Sources { get; init; } = new(StringComparer.Ordinal);
 
     private static bool IsRunnerHelper(string signature) =>
-        signature is "Mira.Skua.Bot.Faults" or "Skua.Core.Utils.ProcessLaunch"
+        signature is "Mira.Skua.Bot.Faults" or "Mira.Skua.Bot.Json" or "Skua.Core.Utils.ProcessLaunch"
         || signature.StartsWith("Mira.Skua.Bot.Faults.", StringComparison.Ordinal)
+        || signature.StartsWith("Mira.Skua.Bot.Json.", StringComparison.Ordinal)
         || signature.StartsWith("Skua.Core.Utils.ProcessLaunch.", StringComparison.Ordinal);
 
     public void Inspect(CSharpCompilation compilation)
