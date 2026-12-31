@@ -486,7 +486,12 @@ fn run(
                                 }
                             }
                             Effect::MouseInStage(inside) => locked.set_mouse_in_stage(inside),
-                            Effect::Visible(visible) => pacing.visible = visible,
+                            Effect::Visible(visible) => {
+                                if !visible && pacing.presenting() {
+                                    surface::release_idle_buffers(&mut locked);
+                                }
+                                pacing.visible = visible;
+                            }
                             Effect::Throttle(throttle) => {
                                 pacing.set_throttle(throttle, Instant::now())
                             }
