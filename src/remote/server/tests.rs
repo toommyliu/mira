@@ -1251,7 +1251,11 @@ fn a_command_that_arrives_long_after_it_was_sent_never_runs() {
 fn operational_routes_require_a_device_and_edits_require_its_origin() {
     let harness = harness_with(|request, _| match request {
         Request::Scripts(reply) => reply
-            .send(Listing::new(Bytes::from_static(br#"{"entries":[]}"#)))
+            .send(Listing::new(
+                Bytes::from_static(br#"{"entries":[]}"#),
+                "abc:1".into(),
+                Bytes::from_static(b"[]"),
+            ))
             .unwrap(),
         Request::Servers(reply) => reply
             .send(Bytes::from_static(br#"{"servers":[]}"#))
@@ -1292,6 +1296,19 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
     };
     let sent = scripts("\"older\"");
     assert_eq!(sent.status, 200);
+    assert_eq!(sent.header("mira-catalog"), Some("abc:1"));
+    for (catalog, body) in [
+        ("abc:1", json!([])),
+        ("abc:2", json!({"entries":[]})),
+        ("other:1", json!({"entries":[]})),
+    ] {
+        let answer = get(
+            harness.port,
+            "/api/v1/scripts",
+            &[("Authorization", &bearer), ("Mira-Catalog", catalog)],
+        );
+        assert_eq!(answer.contract(), json!({"status":200,"body":body}));
+    }
     let unchanged = scripts(sent.header("etag").unwrap());
     assert_eq!((unchanged.status, unchanged.body.len()), (304, 0));
     for path in [

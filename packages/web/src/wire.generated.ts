@@ -290,6 +290,11 @@ export type Library = {
   readonly sources: ReadonlyArray<Source>;
   readonly entries: ReadonlyArray<Entry>;
 };
+export type ScriptPresets = {
+  readonly id: string;
+  readonly presets: ReadonlyArray<PresetSummary>;
+  readonly presetsRevision: number;
+};
 export type RunPreset = { readonly replaced?: ReadonlyArray<string> } & Preset;
 export type ScriptInputs = {
   readonly fields: ReadonlyArray<InputField>;

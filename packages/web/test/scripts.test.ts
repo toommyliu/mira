@@ -8,13 +8,13 @@ const { signal } = new AbortController();
 const listing = (...ids: string[]) => ({ sources: [], entries: ids.map((id) => entry(id)) });
 
 function serving(t: test.TestContext) {
-  const asked: { etag: string | null; answer: (response: Response) => void }[] = [];
+  const asked: { headers: Headers; answer: (response: Response) => void }[] = [];
   t.mock.method(
     globalThis,
     "fetch",
     (_: string, init: RequestInit) =>
       new Promise((answer) => {
-        asked.push({ etag: new Headers(init.headers).get("If-None-Match"), answer });
+        asked.push({ headers: new Headers(init.headers), answer });
       }),
   );
   const answer = (at: number, body: unknown, etag: string) =>
@@ -41,10 +41,35 @@ test("an unchanged list keeps the scripts the page already holds", async (t) => 
   await first;
   const held = list.held("a:1");
   const second = list.ask("a:1", signal);
-  assert.equal(asked[1]?.etag, '"one"');
+  assert.equal(asked[1]?.headers.get("If-None-Match"), '"one"');
   asked[1]?.answer(new Response(null, { status: 304 }));
   const again = await second;
   assert.ok(again.kind === "ok" && again.value === held);
+});
+
+test("a preset refresh replaces all preset state for the same catalog", async (t) => {
+  const { asked } = serving(t);
+  const list = createScriptList(token);
+  const load = (body: unknown) => {
+    const next = list.ask(`a:${asked.length}`, signal);
+    asked.at(-1)?.answer(Response.json(body, { headers: { "Mira-Catalog": "a:1" } }));
+    return next;
+  };
+  const previous = { presets: [{ id: "daily", name: "Daily" }], presetsRevision: 1 };
+  const renamed = { id: "farm", presets: [{ id: "daily", name: "Gold" }], presetsRevision: 4 };
+  await load({
+    sources: [],
+    entries: [
+      { ...entry("hunt"), ...previous },
+      { ...entry("farm"), ...previous },
+    ],
+  });
+  await load([renamed]);
+  assert.equal(asked[1]?.headers.get("Mira-Catalog"), "a:1");
+  assert.deepEqual(list.held("a:1"), {
+    sources: [],
+    entries: [entry("hunt", { presetsRevision: 0 }), { ...entry("farm"), ...renamed }],
+  });
 });
 
 test("a failed request keeps the held scripts and asks again next time", async (t) => {
