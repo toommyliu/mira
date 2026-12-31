@@ -1315,6 +1315,36 @@ export default function* () {
 }
 
 #[test]
+fn flash_replies_define_json_fields_without_invoking_inherited_setters() {
+    let finished = play(
+        r#"import { Flash } from "mira";
+
+export default function* () {
+  Object.defineProperty(Object.prototype, "loot", {
+    set() { throw new Error("script setter ran"); },
+  });
+  const row = yield* Flash.get("world.data");
+  console.log(Object.getPrototypeOf(row) === Object.prototype, Object.hasOwn(row, "__proto__"));
+  console.log(row.__proto__.name, Array.isArray(row.loot), Object.is(row.loot[0], -0));
+  row.loot[0] = 42;
+  delete row.__proto__;
+  console.log(JSON.stringify(row));
+}
+"#,
+        FakePlayer::default().answering(|_, _| {
+            Some(Ok(
+                json!({"__proto__": {"name": "Gem"}, "loot": [-0.0, null, true]}),
+            ))
+        }),
+    );
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        ["true true", "Gem true true", r#"{"loot":[42,null,true]}"#]
+    );
+}
+
+#[test]
 fn flash_requests_reach_the_player_typed() {
     let player = FakePlayer::default();
     let finished = play(

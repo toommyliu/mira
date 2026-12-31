@@ -14,9 +14,10 @@ use std::{
 
 use encoding_rs::UTF_8;
 use rquickjs::{
-    CatchResultExt, CaughtError, Coerced, Context, Ctx, Exception, Function, Module, Object,
-    Persistent, Promise, Runtime, TypedArray,
+    Array, CatchResultExt, CaughtError, Coerced, Context, Ctx, Exception, Function, Module, Object,
+    Persistent, Promise, Runtime, TypedArray, Value as JsValue,
     function::{MutFn, Opt},
+    object::Property,
     promise::PromiseState,
 };
 use tokio::sync::{oneshot, watch};
@@ -473,7 +474,15 @@ fn run(
                     let Some(settle) = take.call::<_, Option<Function>>((id.0,))? else {
                         return Ok(());
                     };
-                    let value = settle.ctx().json_parse(calls::encode(reply))?;
+                    let value = Object::new(settle.ctx().clone())?;
+                    match calls::settle(reply) {
+                        calls::Settled::Success { ok } => {
+                            value.prop("ok", data_property(js_value(settle.ctx(), &ok)?))?
+                        }
+                        calls::Settled::Failure { error } => {
+                            value.prop("error", data_property(error))?
+                        }
+                    }
                     settle.call((value,))
                 })
             }
@@ -492,6 +501,40 @@ fn run(
                 .unwrap_or_else(|| interrupted(clock, finalize(outcome, stopping, &**log)));
         }
     }
+}
+
+// Like JSON.parse, define own data properties even for "__proto__" or an inherited setter.
+fn data_property<T>(value: T) -> Property<T> {
+    Property::from(value).writable().configurable().enumerable()
+}
+
+fn js_value<'js>(ctx: &Ctx<'js>, value: &serde_json::Value) -> rquickjs::Result<JsValue<'js>> {
+    use serde_json::Value;
+
+    Ok(match value {
+        Value::Null => JsValue::new_null(ctx.clone()),
+        Value::Bool(flag) => JsValue::new_bool(ctx.clone(), *flag),
+        Value::Number(n) => {
+            JsValue::new_number(ctx.clone(), n.as_f64().expect("finite JSON number"))
+        }
+        Value::String(s) => rquickjs::String::from_str(ctx.clone(), s)?.into_value(),
+        Value::Array(values) => {
+            let array = Array::new(ctx.clone())?;
+            for (index, entry) in values.iter().enumerate() {
+                array
+                    .as_object()
+                    .prop(index as u32, data_property(js_value(ctx, entry)?))?;
+            }
+            array.into_value()
+        }
+        Value::Object(fields) => {
+            let object = Object::new(ctx.clone())?;
+            for (key, entry) in fields {
+                object.prop(key.as_str(), data_property(js_value(ctx, entry)?))?;
+            }
+            object.into_value()
+        }
+    })
 }
 
 struct Hooks {

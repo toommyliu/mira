@@ -374,19 +374,18 @@ async fn serve(
 
 #[derive(Serialize)]
 #[serde(untagged)]
-enum Settled<T> {
+pub(super) enum Settled<T> {
     Success { ok: T },
     Failure { error: String },
 }
 
-pub(super) fn encode(reply: CallResult) -> String {
-    let settled = match reply {
+pub(super) fn settle(reply: CallResult) -> Settled<serde_json::Value> {
+    match reply {
         Ok(ok) => Settled::Success { ok },
         Err(error) => Settled::Failure {
             error: error.to_string(),
         },
-    };
-    serde_json::to_string(&settled).expect("settled script calls contain JSON data")
+    }
 }
 
 #[cfg(test)]
