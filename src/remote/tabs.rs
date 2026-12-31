@@ -912,7 +912,7 @@ fn blocker<'a>(presence: &Presence, tab: Option<&'a TabSummary>) -> Option<Block
             | Login::LoggedOut => match summary.leading_script().map(|script| &script.phase) {
                 Some(ScriptPhase::NeedsInput) => Blocker::MissingInput {
                     label: labels::MISSING_INPUT,
-                    job_id: summary.script.queued,
+                    job_id: tab.and_then(|tab| tab.input_job),
                 },
                 Some(ScriptPhase::Failed(_)) => Blocker::ScriptError {
                     label: labels::SCRIPT_FAILED,

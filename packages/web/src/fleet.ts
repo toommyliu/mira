@@ -131,7 +131,7 @@ export type Repair = "launch" | "login" | "restart" | "close";
 
 export type Fix =
   | { kind: "reply"; tabId: TabId; dialogId: DialogId; request: DialogRequest }
-  | { kind: "inputs"; scriptId: ScriptId; jobId: JobId | undefined }
+  | { kind: "inputs"; tabId: TabId; scriptId: ScriptId; jobId: JobId }
   | { kind: "server" }
   | { kind: "repair"; action: Repair }
   | { kind: "retry"; scriptId: ScriptId }
@@ -160,8 +160,12 @@ export function fixOf(row: Row): Fix {
         ? none
         : { kind: "reply", tabId: row.tabId, dialogId: blocker.dialogId, request: blocker.request };
     case "missingInput":
-      return scriptId !== null && (can(row, "run") || can(row, "replace"))
-        ? { kind: "inputs", scriptId, jobId: blocker.jobId }
+      return row.tabId !== null &&
+        row.revision !== null &&
+        scriptId !== null &&
+        blocker.jobId !== undefined &&
+        (can(row, "run") || can(row, "replace"))
+        ? { kind: "inputs", tabId: row.tabId, scriptId, jobId: blocker.jobId }
         : none;
     case "chooseServer":
       return can(row, "select_server") ? { kind: "server" } : none;
