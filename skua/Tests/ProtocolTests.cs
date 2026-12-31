@@ -56,8 +56,11 @@ public class ProtocolTests
                     switch (bot.Config.Get<string>("Note"))
                     {
                         case "stop":
-                            var (replied, warned) = ((ManualResetEventSlim, ManualResetEventSlim))
+                            var (replied, warned, script) = ((ManualResetEventSlim, ManualResetEventSlim, WeakReference))
                                 AppContext.GetData(bot.Manager.CompiledScript);
+                            script.Target = this;
+                            new AsyncLocal<object>().Value = this;
+                            new Thread(() => Thread.Sleep(TimeSpan.FromSeconds(1))).Start();
                             var token = ((IScriptManager)bot.Manager).ScriptCts!.Token;
                             token.Register(() =>
                             {
@@ -167,7 +170,8 @@ public class ProtocolTests
         using var replied = new ManualResetEventSlim();
         using var warned = new ManualResetEventSlim();
         var assembly = start["assembly"]!.ToString();
-        AppContext.SetData(assembly, (replied, warned));
+        var script = new WeakReference(null);
+        AppContext.SetData(assembly, (replied, warned, script));
         try
         {
             Check(Frame("ready"), Read());
@@ -201,7 +205,10 @@ public class ProtocolTests
                     {
                         var text = frame["text"]!.ToString();
                         if (text == "ready")
+                        {
+                            Assert.True(script.IsAlive);
                             Send(new JsonObject { ["type"] = "stop", ["run"] = 8 });
+                        }
                         else if (text == "stopping")
                             Send(Frame("subscribed"));
                         else
@@ -230,6 +237,10 @@ public class ProtocolTests
                 if (note == "large error")
                     Assert.Contains("Missing item", message);
             }
+
+            for (var i = 0; script.IsAlive && i < 200; i++)
+                await Task.Delay(50, TestContext.Current.CancellationToken);
+            Assert.False(script.IsAlive, "The worker kept an ended script loaded while another was running.");
 
             Assert.NotNull(first);
             while (first["request"]?["domain"]?.ToString() is "dropRegistry" or "questRegistry" or "boostRegistry")

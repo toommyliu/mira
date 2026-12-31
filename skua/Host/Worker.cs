@@ -41,21 +41,65 @@ static partial class Worker
     private sealed class Host(int channel)
     {
         private static readonly TimeSpan Closing = TimeSpan.FromSeconds(5);
-        private const int BusyCollectionInterval = 8;
+        private static readonly TimeSpan Collecting = TimeSpan.FromSeconds(5);
+        private const int UnloadPasses = 10;
+        // The GC returns free memory in proportion to the time since its last collection.
+        private static readonly TimeSpan Idle = TimeSpan.FromSeconds(2);
+        private static readonly TimeSpan LastRetry = TimeSpan.FromMinutes(1);
 
         private readonly object writing = new();
+        private readonly BlockingCollection<WeakReference> ended = new();
         private readonly ConcurrentDictionary<long, Session> runs = new();
         private long calls;
-        private int unloaded;
         private bool closed;
 
         public long NextCall() => Interlocked.Increment(ref calls);
 
-        public void CollectUnloaded()
+        public void Release(RunContext context) => ended.Add(new WeakReference(context));
+
+        private void Reclaim()
         {
-            // A full collection frees unloaded code. Batch it while another script is running.
-            if (Interlocked.Increment(ref unloaded) % BusyCollectionInterval == 0 || runs.IsEmpty)
-                GC.Collect();
+            var loaded = new List<WeakReference>();
+            var wait = Timeout.InfiniteTimeSpan;
+            while (true)
+            {
+                if (ended.TryTake(out var run, wait))
+                {
+                    do
+                        loaded.Add(run);
+                    while (ended.TryTake(out run));
+                    wait = Idle;
+                }
+                else
+                {
+                    if (runs.IsEmpty)
+                        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                    wait = loaded.Count == 0 || wait > LastRetry ? Timeout.InfiniteTimeSpan : wait * 2;
+                }
+                Unload(loaded);
+            }
+        }
+
+        private static void Unload(List<WeakReference> loaded)
+        {
+            for (var pass = 0; pass < UnloadPasses; pass++)
+            {
+                loaded.RemoveAll(run => !run.IsAlive);
+                if (loaded.Count == 0)
+                    return;
+                CollectInBackground();
+                GC.WaitForPendingFinalizers();
+            }
+        }
+
+        // A blocking collection would pause every other tab's script.
+        private static void CollectInBackground()
+        {
+            static (long, long) Finished() =>
+                (GC.GetGCMemoryInfo(GCKind.Background).Index, GC.GetGCMemoryInfo(GCKind.FullBlocking).Index);
+            var before = Finished();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false);
+            SpinWait.SpinUntil(() => Finished() != before, Collecting);
         }
 
         public void Send(Action<Utf8JsonWriter> write)
@@ -95,6 +139,8 @@ static partial class Worker
 
         public void Listen()
         {
+            // A script's thread can hold its context through thread-local values until it exits.
+            new Thread(Reclaim) { Name = "mira-skua-reclaim", IsBackground = true }.Start();
             var handle = new SafeFileHandle(channel, ownsHandle: false);
             // FileStream skips read-ahead on non-seekable descriptors.
             using var input = new BufferedStream(new FileStream(handle, FileAccess.Read, bufferSize: 0), 8 << 10);
@@ -250,7 +296,7 @@ static partial class Worker
                 call.Cancel();
             host.Ended(this, outcome);
             context.Unload();
-            host.CollectUnloaded();
+            host.Release(context);
         }
 
         public byte[]? Call(byte[] request, CancellationToken cancel) => Wait("call", request, cancel);
