@@ -37,7 +37,6 @@ struct Job {
 enum Origin {
     Tab,
     Account,
-    Schedule,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,7 +80,7 @@ impl Job {
     }
 
     fn follows_account(&self) -> bool {
-        self.origin != Origin::Tab
+        self.origin == Origin::Account
     }
 
     fn listed(&self) -> bool {
@@ -177,6 +176,8 @@ pub(crate) enum BatchMode {
 #[derive(Debug, Clone, PartialEq)]
 struct Schedule {
     steps: Vec<Job>,
+    // Only the job already on the tab when the schedule arrived can be deferred.
+    defer_current: bool,
     resume_queue: bool,
     resume: Option<Job>,
 }
@@ -236,8 +237,8 @@ impl Queue {
         };
         CapturedWork {
             current: CapturedJob::None,
-            current_is_step: false,
             schedule: self.schedule.as_ref().map(|schedule| CapturedSchedule {
+                defer_current: schedule.defer_current,
                 playing: self.playing,
                 steps: schedule.steps.iter().map(save).collect(),
             }),
@@ -274,6 +275,7 @@ impl Queue {
         let schedule = self.schedule.get_or_insert_with(|| {
             Box::new(Schedule {
                 steps: Vec::new(),
+                defer_current: true,
                 resume_queue: self.playing,
                 resume: None,
             })
@@ -413,10 +415,7 @@ impl Queue {
         if let Some(schedule) = &mut self.schedule
             && let Some(first) = schedule.steps.first()
         {
-            return (self.playing && !first.missing_inputs()).then(|| Job {
-                origin: Origin::Schedule,
-                ..schedule.steps.remove(0)
-            });
+            return (self.playing && !first.missing_inputs()).then(|| schedule.steps.remove(0));
         }
         if let Some(schedule) = self.schedule.take() {
             if !self.playing {
@@ -1231,11 +1230,6 @@ impl<R> Jobs<R> {
         };
         Some(CapturedWork {
             current,
-            current_is_step: self
-                .current
-                .as_ref()
-                .and_then(JobState::job)
-                .is_some_and(|job| job.origin == Origin::Schedule),
             ..self.queue.capture()
         })
     }
@@ -1595,6 +1589,9 @@ impl<R> Jobs<R> {
         let Some(inputs) = job.supplied() else {
             return self.check(job, character, None, tab, effects);
         };
+        if let Some(schedule) = &mut self.queue.schedule {
+            schedule.defer_current = false;
+        }
         let launch = Launch {
             entry: job.script.clone(),
             inputs,
@@ -2072,8 +2069,8 @@ impl<R> Jobs<R> {
                     self.queue.halt();
                 }
                 self.end(job, Outcome::Stopped, None, tab, effects);
-            } else if job.origin != Origin::Schedule
-                && let Some(schedule) = &mut self.queue.schedule
+            } else if let Some(schedule) = &mut self.queue.schedule
+                && schedule.defer_current
             {
                 schedule.resume = Some(job);
             } else {

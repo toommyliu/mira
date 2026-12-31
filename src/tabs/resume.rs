@@ -201,7 +201,6 @@ impl RestoredWork {
     pub(super) fn capture(&self) -> CapturedWork {
         CapturedWork {
             schedule: None,
-            current_is_step: false,
             current: self.current.as_ref().map_or(CapturedJob::None, |job| {
                 CapturedJob::Restarts(SavedCurrentJob {
                     script: job.script.clone(),
@@ -241,6 +240,7 @@ pub(crate) enum AfterRun {
 
 #[cfg_attr(test, derive(Debug))]
 pub(super) struct CapturedSchedule {
+    pub defer_current: bool,
     pub playing: bool,
     pub steps: Vec<SavedQueuedJob>,
 }
@@ -248,7 +248,6 @@ pub(super) struct CapturedSchedule {
 #[cfg_attr(test, derive(Debug))]
 pub(crate) struct CapturedWork {
     pub(crate) current: CapturedJob,
-    pub(super) current_is_step: bool,
     pub(super) schedule: Option<CapturedSchedule>,
     pub(crate) playing: bool,
     pub(crate) waiting: Vec<SavedQueuedJob>,
@@ -258,7 +257,6 @@ impl CapturedWork {
     pub(super) fn followed_by(mut self, later: Self) -> Self {
         if matches!(self.current, CapturedJob::None) {
             self.current = later.current;
-            self.current_is_step = later.current_is_step;
         }
         if let Some(schedule) = later.schedule {
             match &mut self.schedule {
@@ -298,7 +296,7 @@ impl CapturedWork {
             waiting: self.waiting,
         };
         if let Some(mut schedule) = self.schedule {
-            if !self.current_is_step {
+            if schedule.defer_current {
                 plan.current = None;
             }
             if plan.playing {

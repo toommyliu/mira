@@ -528,6 +528,33 @@ fn stopping_restored_work_during_a_schedule_cancels_only_its_restart() {
 }
 
 #[test]
+fn quitting_with_a_paused_schedule_keeps_a_manually_started_script() {
+    let mut tab = Scene::online("main");
+    tab.run("farm.ts");
+    tab.daily(&[("daily.ts", 1), ("boss.ts", 2)]);
+    tab.end(Outcome::Stopped);
+    tab.edit(Queue::pause);
+    tab.end(Outcome::Completed);
+    tab.send(run_kills("solo.ts", 5));
+    let expected = Some(plan(
+        Some(job("solo.ts", 5, false)),
+        false,
+        vec![row("boss.ts", 2)],
+    ));
+    assert_eq!(tab.quit(shut_down()), expected);
+    tab.lose_connection();
+    tab.end(Outcome::Stopped);
+    assert_eq!(tab.quit(Terminal::default()), expected);
+    tab.come_online("main");
+    assert_eq!(tab.shows(), Some(("solo.ts", ScriptPhase::Running)));
+    tab.end(Outcome::Completed);
+    tab.edit(Queue::play);
+    assert_eq!(tab.shows(), Some(("boss.ts", ScriptPhase::Running)));
+    tab.end(Outcome::Completed);
+    assert_eq!(tab.shows(), Some(("farm.ts", ScriptPhase::Running)));
+}
+
+#[test]
 fn quitting_during_a_schedule_does_not_start_the_paused_queue_on_relaunch() {
     let mut tab = Scene::online("main");
     tab.list(&[("later.ts", 50)], false);
