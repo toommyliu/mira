@@ -150,8 +150,8 @@ impl SetupForm {
         }
     }
 
-    fn scripts(&self) -> impl Iterator<Item = PathBuf> {
-        self.steps.iter().map(|step| step.pick.script.clone())
+    fn scripts(&self) -> impl Iterator<Item = &PathBuf> {
+        self.steps.iter().map(|step| &step.pick.script)
     }
 
     fn step(&self, key: usize) -> Option<&StepDraft> {
@@ -188,11 +188,6 @@ async fn gone(scripts: Vec<PathBuf>, cx: &AsyncApp) -> HashSet<PathBuf> {
             .collect()
     })
     .await
-}
-
-fn listed(script: &Path, cx: &App) -> bool {
-    ScriptCatalog::latest(cx)
-        .is_some_and(|library| library.entries.iter().any(|entry| entry.path == script))
 }
 
 impl Manager {
@@ -281,10 +276,13 @@ impl Manager {
         cx.spawn(async move |this, cx| {
             scan.await;
             let unlisted = this.read_with(cx, |this, cx| {
+                let library = ScriptCatalog::latest(cx);
+                let entry = |path: &Path| library.as_ref()?.entry(path);
                 this.setup_form
                     .iter()
                     .flat_map(SetupForm::scripts)
-                    .filter(|script| !listed(script, cx))
+                    .filter(|script| entry(script).is_none())
+                    .cloned()
                     .collect()
             });
             let Ok(unlisted) = unlisted else {
@@ -465,7 +463,7 @@ impl Manager {
             return;
         };
         let (editing, revision) = (form.editing, Some(form.revision));
-        let scripts = form.scripts().collect();
+        let scripts = form.scripts().cloned().collect();
         let draft = form.draft(cx);
         let sent = draft.clone();
         let save = cx.spawn(async move |this, cx| {
