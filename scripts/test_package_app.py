@@ -46,7 +46,13 @@ class PackageAppTest(unittest.TestCase):
             directory.mkdir(parents=True)
             self.command(directory / "mira", 'test "$*" = arg')
         self.command("bin/cargo", 'if [ "$1" = pkgid ]; then echo "mira@$CARGO_PKG_VERSION"; fi')
-        self.command("bin/xcrun", "exit 0")
+        Path("assets/MiraDev.icon").mkdir(parents=True)
+        self.command("bin/xcrun", '''
+            output=$4
+            while [ "$1" != --app-icon ]; do shift; done
+            echo "$2" > "$output/Assets.car"
+            echo "$2" > "$output/$2.icns"
+        ''')
         Path("script-packages").mkdir()
         Path("script-packages/example.ts").write_text("bundled")
         self.command("bin/git", 'test "$1" = archive; tar -cf "$3" "$5"')
@@ -148,6 +154,32 @@ class PackageAppTest(unittest.TestCase):
         subprocess.run(dev, env=self.env, check=True)
         self.assertEqual(host.read_text(), "local\n")
         self.assertEqual(len(Path("dotnet.log").read_text().splitlines()), 3)
+
+    def test_dev_helper_uses_the_parent_icon_without_changing_the_shared_runner(self):
+        subprocess.run(["scripts/build-app", "--release"], env=self.env, check=True)
+        source = Path("target/Mira.app/Contents/Resources/skua/Mira.Skua.app/Contents")
+        local = Path("target/Resources/skua")
+        local.parent.mkdir(exist_ok=True)
+        local.symlink_to(source.parents[1].resolve())
+        original = (source / "Info.plist").read_bytes()
+        parent = Path("target/debug/Mira (Dev).app/Contents")
+        helper = parent / "Resources/skua/Mira.Skua.app/Contents"
+        dev = ["scripts/run-dev", "target/debug/mira", "arg"]
+        subprocess.run(dev, env=self.env, check=True)
+        main = plistlib.loads((parent / "Info.plist").read_bytes())
+        info = plistlib.loads((helper / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIdentifier"], main["CFBundleIdentifier"] + ".skua")
+        self.assertEqual(info["CFBundleIconName"], main["CFBundleIconName"])
+        self.assertTrue(info["LSBackgroundOnly"])
+        for name in ("Assets.car", "MiraDev.icns"):
+            self.assertEqual((helper / "Resources" / name).read_bytes(), (parent / "Resources" / name).read_bytes())
+        self.assertEqual((source / "Info.plist").read_bytes(), original)
+        self.assertEqual((source / "Resources/Assets.car").read_text(), "Mira\n")
+        host = helper / "MacOS/Mira.Skua"
+        stamp = host.stat()
+        subprocess.run(dev, env=self.env, check=True)
+        self.assertEqual(host.stat().st_ino, stamp.st_ino)
+        self.assertEqual(host.stat().st_ctime_ns, stamp.st_ctime_ns)
 
     def test_dev_builds_once_for_installed_skua_when_mira_versions_differ(self):
         self.install_skua()

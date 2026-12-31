@@ -57,9 +57,18 @@ ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$resources/script-packages
             runner=$local_runner
         fi
     fi
-    rm -rf "$resources/skua"
-    if [ -n "$runner" ]; then
-        ln -s "$runner" "$resources/skua"
+    if [ -n "$runner" ] && [ -d "$runner" ]; then
+        trap 'exit 130' INT
+        if ! python3 "$scripts/package_mira.py" --dev-runner "$runner" "$resources"; then
+            rm -rf "$resources/skua"
+            echo "Couldn't prepare the Skua runner. Starting Mira without C# support." >&2
+        fi
+        trap - INT
+    else
+        rm -rf "$resources/skua"
+        if [ -n "$runner" ]; then
+            ln -s "$runner" "$resources/skua"
+        fi
     fi
 )
 shift

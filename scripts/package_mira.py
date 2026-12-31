@@ -3,6 +3,7 @@ import errno
 import hashlib
 import json
 import os
+import plistlib
 import shutil
 import signal
 import subprocess
@@ -165,6 +166,45 @@ def build_runner(work, version):
     return runner
 
 
+def dev_runner(source, resources):
+    parent = plistlib.loads((resources.parent / "Info.plist").read_bytes())
+    output = resources / "skua"
+    icon = parent["CFBundleIconFile"]
+    assets = [file for file in (resources / "Assets.car", resources / f"{icon}.icns") if file.is_file()]
+    # Replacing an unchanged helper invalidates Mira's compiled script cache.
+    stamps = []
+    for file in [source / SKUA_CONTENTS / "MacOS/Mira.Skua", Path(__file__), *assets]:
+        stat = file.stat()
+        stamps.append((stat.st_dev, stat.st_ino, stat.st_ctime_ns))
+    key = json.dumps([parent, stamps], sort_keys=True)
+    marker = output / ".dev-source"
+    if not output.is_symlink() and marker.is_file() and marker.read_text() == key:
+        return
+    with workspace(resources) as work:
+        runner = work / "skua"
+        run(["cp", "-cRH", source, runner])
+        contents = runner / SKUA_CONTENTS
+        plist = contents / "Info.plist"
+        info = plistlib.loads(plist.read_bytes())
+        images = contents / "Resources"
+        (images / (info["CFBundleIconFile"] + ".icns")).unlink(missing_ok=True)
+        (images / "Assets.car").unlink(missing_ok=True)
+        for asset in assets:
+            shutil.copyfile(asset, images / asset.name)
+        info.update(
+            CFBundleIdentifier=parent["CFBundleIdentifier"] + ".skua",
+            CFBundleName="Mira.Skua (Dev)",
+            CFBundleIconName=parent["CFBundleIconName"],
+            CFBundleIconFile=icon,
+        )
+        plist.write_bytes(plistlib.dumps(info))
+        run(["codesign", "--force", "--sign", "-", contents.parent])
+        (runner / ".dev-source").write_text(key)
+        if output.is_symlink():
+            output.unlink()
+        publish(runner, output)
+
+
 def smoke(runner, version, archive):
     identity = json.loads(capture(["scripts/smoke-skua", runner, archive]))
     if identity["build"].partition("+")[0] != version:
@@ -201,6 +241,9 @@ def handle_interrupts():
 
 if __name__ == "__main__":
     handle_interrupts()
+    if sys.argv[1] == "--dev-runner":
+        dev_runner(Path(sys.argv[2]), Path(sys.argv[3]))
+        sys.exit(0)
     version, destination, *options = sys.argv[1:]
     output = Path(destination)
     if output.is_symlink() or (
