@@ -182,18 +182,28 @@ fn actions_that_cannot_run_are_left_out(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn choosing_a_kind_narrows_the_results_and_typing_carries_on(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_search("search-kinds", None, cx);
+fn a_setup_appears_when_a_later_steps_name_loads(cx: &mut gpui::TestAppContext) {
+    let (_, cx, dir) = open_search("search-step-name", None, cx);
+    let path = dir.join("hunt.ts");
+    std::fs::write(&path, "export const meta = { name: 'Dragons' };").unwrap();
     cx.update(|_, cx| {
+        cx.set_global(crate::tabs::script_catalog::ScriptCatalog::default());
         change_setup(id_of("Warlord farm", cx), cx, |setup| {
-            setup.queue.push(Step::of(dir.join("hunt.ts")));
+            setup.queue.push(Step::of(path));
         });
     });
     cx.run_until_parked();
+    cx.simulate_input("war dragons");
+    cx.run_until_parked();
+    assert_eq!(options(cx), ["[Warlord farm]"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn choosing_a_kind_narrows_the_results_and_typing_carries_on(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_search("search-kinds", None, cx);
     cx.simulate_input("war");
     click("Setups", cx);
-    assert_eq!(options(cx), ["[Warlord farm]"]);
-    cx.simulate_input(" hun");
     assert_eq!(options(cx), ["[Warlord farm]"]);
     cx.simulate_input("p");
     assert_eq!(options(cx), Vec::<String>::new());
