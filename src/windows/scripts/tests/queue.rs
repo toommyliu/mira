@@ -322,11 +322,18 @@ fn a_playing_queue_waits_on_a_missing_first_row_until_it_is_fixed_or_removed(
                 let first = queue.add(script.clone(), Values::new());
                 queue.set_values(first, None);
                 queue.add(script.clone(), Values::new());
+                queue.add(script, [("count".into(), 7.into())].into_iter().collect());
                 queue.play();
             });
             scripts.set_page(Page::Queue, cx);
         });
+        let view = scripts.read_with(cx, |scripts, _| scripts.view().unwrap());
+        let revision =
+            |cx: &gpui::VisualTestContext| view.read_with(cx, |view, _| view.control_revision);
+        let before = revision(cx);
         cx.run_until_parked();
+        let loaded = revision(cx);
+        assert_eq!(loaded, before + 1, "only the default needs saving");
         let queue = |cx: &mut gpui::VisualTestContext| {
             scripts.read_with(cx, |scripts, cx| {
                 let playing = scripts.view().unwrap().read(cx).script.status().playing;
@@ -335,8 +342,10 @@ fn a_playing_queue_waits_on_a_missing_first_row_until_it_is_fixed_or_removed(
         };
         let (playing, rows) = queue(cx);
         assert!(playing);
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert!(rows[0].values.is_none(), "opening the editor filled it in");
+        assert_eq!(rows[1].values.as_ref().unwrap()["count"], 1);
+        assert_eq!(rows[2].values.as_ref().unwrap()["count"], 7);
         let shown = tree(cx).to_string();
         assert!(shown.contains("Queued inputs are missing"), "{shown}");
 
@@ -348,8 +357,9 @@ fn a_playing_queue_waits_on_a_missing_first_row_until_it_is_fixed_or_removed(
         press(cx, "enter");
         let (playing, rows) = queue(cx);
         assert!(playing);
+        assert!(revision(cx) > loaded);
         if removes {
-            assert_eq!(rows.len(), 1);
+            assert_eq!(rows.len(), 2);
         } else {
             assert_eq!(rows[0].values.as_ref().unwrap()["count"], 1);
         }
