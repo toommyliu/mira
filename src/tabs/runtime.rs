@@ -1,6 +1,6 @@
 use crate::{
     accounts::account_settings::ClientMode,
-    domain::auth::Credentials,
+    domain::auth::{Credentials, Request as AuthRequest},
     lite, ruffle,
     scripting::ToPlayer,
     session::{Command, PlayerExit},
@@ -83,16 +83,20 @@ impl Runtime {
     }
 
     pub(crate) fn sign_in(&self, credentials: Credentials, server: Option<String>) {
-        match self {
-            Self::Standard(runtime) => runtime.sign_in(credentials, server),
-            Self::Lite(runtime) => runtime.sign_in(credentials, server),
-        }
+        self.login(AuthRequest::SignIn {
+            credentials,
+            server,
+        });
     }
 
     pub(crate) fn relog(&self) {
+        self.login(AuthRequest::Relog);
+    }
+
+    fn login(&self, request: AuthRequest) {
         match self {
-            Self::Standard(runtime) => runtime.relog(),
-            Self::Lite(runtime) => runtime.relog(),
+            Self::Standard(runtime) => runtime.login(request),
+            Self::Lite(runtime) => runtime.login(request),
         }
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::auth::Request as AuthRequest;
 
 fn queued(tab: &Entity<PlayerView>, cx: &mut gpui::VisualTestContext) -> Option<PathBuf> {
     tab.read_with(cx, |tab, _| {
@@ -187,10 +188,10 @@ fn a_paced_login_uses_the_latest_edit_without_rereading_accounts(cx: &mut gpui::
     let (credentials, server) = received
         .try_iter()
         .find_map(|message| match message {
-            crate::ruffle::Msg::SignIn {
+            crate::ruffle::Msg::Login(AuthRequest::SignIn {
                 credentials,
                 server,
-            } => Some((credentials, server)),
+            }) => Some((credentials, server)),
             _ => None,
         })
         .unwrap();

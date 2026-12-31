@@ -23,7 +23,7 @@ use ruffle_core::{
 use ruffle_render::backend::RenderBackend;
 
 use crate::{
-    domain::auth::{Credentials, LOGIN_GATE, Logins, Request as AuthRequest},
+    domain::auth::{LOGIN_GATE, Logins, Request as AuthRequest},
     scripting::{self, Calls, ToPlayer},
     session::{self, Command, Executor, PlayerExit, SessionCalls, Shutdown, run_command},
 };
@@ -44,11 +44,7 @@ pub(crate) enum Msg {
     Script(ToPlayer),
     Command(Command),
     FullScreen(bool),
-    SignIn {
-        credentials: Credentials,
-        server: Option<String>,
-    },
-    Relog,
+    Login(AuthRequest),
     Wake,
     Stop,
 }
@@ -212,15 +208,8 @@ impl Runtime {
         self.inbox.post(Msg::FullScreen(full));
     }
 
-    pub(crate) fn sign_in(&self, credentials: Credentials, server: Option<String>) {
-        self.inbox.post(Msg::SignIn {
-            credentials,
-            server,
-        });
-    }
-
-    pub(crate) fn relog(&self) {
-        self.inbox.post(Msg::Relog);
+    pub(crate) fn login(&self, request: AuthRequest) {
+        self.inbox.post(Msg::Login(request));
     }
 }
 
@@ -424,14 +413,7 @@ fn run(
                 Some(Msg::Script(message)) => calls.scripts.handle(message, |call, state| {
                     scripting::answer(session.clone(), state, call)
                 }),
-                Some(Msg::SignIn {
-                    credentials,
-                    server,
-                }) => session.logins.request(AuthRequest::SignIn {
-                    credentials,
-                    server,
-                }),
-                Some(Msg::Relog) => session.logins.request(AuthRequest::Relog),
+                Some(Msg::Login(request)) => session.logins.request(request),
                 Some(Msg::Command(command)) => executor.spawn_local(run_command(
                     bridge.clone(),
                     automation.clone(),
@@ -767,7 +749,7 @@ mod tests {
                 let _ = auto_relogin::recover(
                     &loader,
                     &Logins::gated(&GATE),
-                    &Credentials {
+                    &crate::domain::auth::Credentials {
                         username: "player".into(),
                         password: String::new(),
                     },
