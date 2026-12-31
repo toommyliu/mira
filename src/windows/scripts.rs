@@ -752,6 +752,14 @@ impl ScriptsWindow {
     }
 
     fn switched(&mut self, cx: &mut Context<Self>) {
+        self.loading
+            .retain(|key, _| matches!(key, FormKey::Script(_)));
+        if let Some(load) = &self.inspecting
+            && load.entry.is_some()
+        {
+            self.inspecting = None;
+            self.retry_button = None;
+        }
         self._view_changes = self.view().map(|view| {
             vec![
                 cx.subscribe(&view, |this, _, change: &TabSummaryChanged, cx| {

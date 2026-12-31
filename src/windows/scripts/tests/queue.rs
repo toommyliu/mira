@@ -267,19 +267,55 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
     fs::remove_dir_all(temp).unwrap();
 }
 
+const COUNT_SCRIPT: &str = r#"
+export const inputs = { count: { type: "number", label: "Count", default: 1 } };
+export default function* () {}
+"#;
+
+#[gpui::test]
+fn switching_tabs_while_inputs_load_keeps_the_queued_values(cx: &mut gpui::TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("scripts/count.ts");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, COUNT_SCRIPT).unwrap();
+    let (scripts, cx) = open_skua(temp.path(), &path, cx);
+    let (first, second) = cx.update(|window, cx| {
+        let first = scripts.read(cx).view().unwrap().entity_id();
+        let second = cx.new(|cx| PlayerView::detached(window, cx));
+        let client = (*scripts.read(cx).client).clone();
+        client.update(cx, |client, cx| client.hold(second.clone(), window, cx));
+        (first, second.entity_id())
+    });
+    let key = scripts.update(cx, |scripts, cx| {
+        scripts.edit_queue(cx, |queue| {
+            queue.add(path, [("count".into(), 23.into())].into_iter().collect());
+        });
+        scripts.set_page(Page::Queue, cx);
+        let entry = scripts.queue(cx).remove(0);
+        scripts.load_form(Load::Queued(&entry), cx);
+        scripts.retarget(ToolTarget::Pinned(second), cx);
+        FormKey::Entry(entry.id)
+    });
+    cx.run_until_parked();
+    scripts.update(cx, |scripts, cx| {
+        scripts.retarget(ToolTarget::Pinned(first), cx)
+    });
+    cx.run_until_parked();
+    scripts.read_with(cx, |scripts, cx| {
+        let form = scripts.inputs_form(&key).unwrap().read(cx);
+        assert_eq!(form.current_values(cx).unwrap()["count"], 23);
+    });
+}
+
 #[gpui::test]
 fn a_playing_queue_waits_on_a_missing_first_row_until_it_is_fixed_or_removed(
     cx: &mut gpui::TestAppContext,
 ) {
-    const DECLARES: &str = r#"
-export const inputs = { count: { type: "number", label: "Count", default: 1 } };
-export default function* () {}
-"#;
     for (name, removes) in [("fixed.ts", false), ("removed.ts", true)] {
         let temp = crate::test_support::scratch("queue-inputs");
         fs::create_dir_all(temp.join("scripts")).unwrap();
         let script = temp.join("scripts").join(name);
-        fs::write(&script, DECLARES).unwrap();
+        fs::write(&script, COUNT_SCRIPT).unwrap();
         let (scripts, cx) = open_skua(&temp, &script, cx);
         scripts.update(cx, |scripts, cx| {
             scripts.edit_queue(cx, |queue| {
