@@ -448,6 +448,23 @@ fn a_single_step_cannot_be_moved(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn focus_rings_clear_the_neighboring_script_rows(cx: &mut gpui::TestAppContext) {
+    let arrange = |dir: &std::path::Path, cx: &mut gpui::App| {
+        change_setup(id_of("Daily", cx), cx, |setup| {
+            setup.queue = ["daily.ts", "hunt.ts"]
+                .map(|file| Step::of(dir.join(file)))
+                .into();
+        });
+    };
+    let (_, cx, dir) = open_editor("setup-ring-room", Some("Daily"), arrange, cx);
+    let [first, second, add] =
+        ["setup-step-1", "setup-step-2", "setup-add"].map(|row| cx.debug_bounds(row).unwrap());
+    assert!(second.top() - first.bottom() >= mira_ui::theme::RING_ROOM);
+    assert!(add.top() - second.bottom() >= mira_ui::theme::RING_ROOM);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn removing_the_only_step_moves_focus_to_add_script(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_editor("setup-last-step", Some("Daily"), |_, _| {}, cx);
     press("Remove step 1", cx);
@@ -898,7 +915,7 @@ fn snapshot_the_setup_editor_answering() {
         opening(),
         Scene::MidRun,
         daily,
-        click_at(200.0, 184.0),
+        click_at(200.0, 192.0),
         edit(|_| {}),
     );
     shoot_with(
@@ -906,7 +923,7 @@ fn snapshot_the_setup_editor_answering() {
         opening(),
         Scene::MidRun,
         daily,
-        click_at(200.0, 304.0),
+        click_at(200.0, 328.0),
         edit(repeat_steps::<2>),
     );
     shoot_with(
@@ -922,7 +939,7 @@ fn snapshot_the_setup_editor_answering() {
         smallest(),
         Scene::MidRun,
         daily,
-        click_at(80.0, 210.0),
+        click_at(80.0, 222.0),
         edit(repeat_steps::<2>),
     );
     shoot_with(
@@ -940,6 +957,18 @@ fn snapshot_the_setup_editor_answering() {
         daily,
         hover_at(300.0, 124.0),
         edit(|setup| setup.name = "Void Aura".into()),
+    );
+    shoot_with(
+        "manager-setup-add-focus",
+        opening(),
+        Scene::MidRun,
+        daily,
+        |cx, owner| {
+            click_at(200.0, 156.0)(cx, owner);
+            mira_ui::press_keys(cx, owner, &["escape"]);
+            hover_at(300.0, 124.0)(cx, owner);
+        },
+        edit(|setup| setup.queue.truncate(1)),
     );
     shoot_with(
         "manager-setup-drag",
