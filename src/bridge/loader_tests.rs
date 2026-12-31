@@ -186,7 +186,7 @@ fn loader_callbacks() {
         game.check_enhanced_items();
     });
     with_game(&root, |game, _| {
-        game.check_shop_levels();
+        game.check_shop_purchases();
         game.check_identity_and_outfits();
         game.check_pending_skills();
     });
@@ -492,7 +492,7 @@ impl Callbacks<'_> {
         );
     }
 
-    fn check_shop_levels(&self) {
+    fn check_shop_purchases(&self) {
         self.call("flash.callGameFunction0", json!(["stockShop"]));
         let blade = json!([{"itemId": 30}]);
         assert_eq!(self.call("shops.canBuyItem", blade.clone()), true);
@@ -502,10 +502,28 @@ impl Callbacks<'_> {
             json!([["xt", "zm", "buyItem", [30, 5, 31], "str", 1]])
         );
 
+        self.set("world.shopinfo.items.0.iStk", json!(100));
+        self.set("world.shopinfo.items.0.iQty", json!(5));
+        self.set(
+            "world.shopinfo.items.0.turnin",
+            json!([{"ItemID":2,"iQty":1}]),
+        );
+        assert_eq!(self.call("shops.getMaxBuyQuantity", blade.clone()), 50.0);
+
         self.set("world.shopinfo.items.0.sType", json!("Enhancement"));
         assert_eq!(self.call("shops.canEnhance", blade.clone()), false);
         self.set("world.myAvatar.objData.intLevel", json!(50));
         assert_eq!(self.call("shops.canEnhance", blade), true);
+
+        self.set(
+            "world.shopinfo",
+            serde_json::from_str(super::shop_tests::SHOP).unwrap(),
+        );
+        super::shop_tests::check_purchases(self.bridge);
+        assert_eq!(
+            self.history(),
+            json!([["xt", "zm", "buyItem", [7, 45, 1, 5], "str", 1]])
+        );
     }
 
     fn check_identity_and_outfits(&self) {

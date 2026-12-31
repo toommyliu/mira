@@ -113,7 +113,9 @@ async fn shop_limits_apply_currency_per_unit_and_materials_per_bundle() {
         {"ShopItemID":14,"ItemID":33,"iQty":3,"iCost":200,"iStk":12,
          "turnin":[{"ItemID":5,"iQty":4}],"TokID":7,"TokQty":2},
         {"ShopItemID":15,"ItemID":34,"iQty":10,"iCost":100,"iStk":1000,
-         "turnin":[{"ItemID":5,"iQty":4}]}]}"#,
+         "turnin":[{"ItemID":5,"iQty":4}]},
+        {"ShopItemID":16,"ItemID":35,"iQty":3,"iStk":12,"TokID":6,"TokQty":2},
+        {"ShopItemID":17,"ItemID":36,"sES":"ar","TokID":6,"TokQty":2}]}"#,
     )
     .await;
     let items = read(&game, "world.shopinfo.items");
@@ -125,6 +127,25 @@ async fn shop_limits_apply_currency_per_unit_and_materials_per_bundle() {
     assert_eq!(maximum(items[2].clone()), 50);
     game.inject(r#""cmd":"turnIn","sItems":"5:1""#).await;
     assert_eq!(maximum(items[2].clone()), 40);
+
+    let class =
+        || bridge::shops::can_buy_item(&game.bridge, from_json(json!({"shopItemId":17})), None);
+    assert_eq!(maximum(items[4].clone()), 1);
+    assert_eq!(class(), Ok(false));
+    game.inject(r#""cmd":"addItems","items":[{"ItemID":6,"iQty":5,"bTemp":1}]"#)
+        .await;
+    assert_eq!(class(), Ok(true));
+    let item = || from_json(json!({"shopItemId":16}));
+    assert_eq!(maximum(items[3].clone()), 6);
+    assert_eq!(
+        bridge::shops::get_max_buy_quantity(&game.bridge, item()),
+        Ok(6)
+    );
+    assert_eq!(
+        bridge::shops::can_buy_item(&game.bridge, item(), Some(6)),
+        Ok(true)
+    );
+
     assert_eq!(
         maximum(json!({"ItemID":8,"iStk":11,"iQty":2,"turnin":[{"ItemID":5,"iQty":1}]})),
         3

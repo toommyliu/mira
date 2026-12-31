@@ -4,7 +4,9 @@ use mira_protocol::{ItemId, QuestId, ShopItemId, World, encode};
 use serde::{Serialize, Serializer};
 use serde_json::Value as Json;
 
-use super::super::{Login, combat, field, inventory::bag, items::house, object, quests::held};
+use super::super::{
+    Login, combat, field, inventory::bag, items::house, object, quests::held, shops::BuyLimit,
+};
 use super::{BridgeError, ProtocolBackend, Result, Value, rows};
 use crate::{
     bridge::{AuthBackend, FlashBackend, GameAction, InventoryBackend, PlayerBackend, to_json},
@@ -229,39 +231,30 @@ impl<'a> Selection<'a> {
         })
     }
 
-    fn maximum(&self, w: &World) -> u64 {
-        if matches!(self.row.get("sES"), Some(Value::String(slot)) if slot == "ar") {
-            return 1;
-        }
+    fn maximum(&self, w: &World) -> u32 {
         let number = |key| u64::try_from(integer(self.row.get(key)?)?).ok();
-        let stack = number("iStk").unwrap_or(0);
-        let space = stack.saturating_sub(w.inventory.item(self.item).map_or(0, |i| i.qty.into()));
-        let cost = number("iCost").unwrap_or(0);
-        let coins = self.row.get("bCoins").is_some_and(flag);
-        let funds = if coins { w.coins } else { w.gold };
-        let mut units = space.min(funds.checked_div(cost).unwrap_or(space));
-        let bundle = u64::from(self.bundle);
-        if let Some(Value::List(materials)) = self.row.get("turnin") {
-            for material in materials {
+        let materials = match self.row.get("turnin") {
+            Some(Value::List(rows)) => rows.as_slice(),
+            _ => &[],
+        };
+        BuyLimit {
+            item: self.item,
+            is_class: matches!(self.row.get("sES"), Some(Value::String(slot)) if slot == "ar"),
+            stack: number("iStk").unwrap_or(0),
+            cost: number("iCost").unwrap_or(0),
+            coins: self.row.get("bCoins").is_some_and(flag),
+            bundle: self.bundle,
+            token: self.token,
+        }
+        .units(
+            w,
+            materials.iter().map(|material| {
                 let Value::Object(row) = material else {
-                    return 0;
+                    return None;
                 };
-                let Some(id) = row.get("ItemID").and_then(integer) else {
-                    return 0;
-                };
-                let Some(qty) = quantity(row, "iQty") else {
-                    return 0;
-                };
-                let have = w.inventory.item(ItemId(id)).map_or(0, |i| i.qty);
-                let batches = u64::from(have.checked_div(qty).unwrap_or(0));
-                units = units.min(batches.saturating_mul(bundle));
-            }
-        }
-        if let Some((id, qty)) = self.token {
-            let have = held(w, id).map_or(0, |i| i.qty);
-            units = units.min(u64::from(have / qty) * bundle);
-        }
-        units.min(100_000)
+                Some((ItemId(integer(row.get("ItemID")?)?), quantity(row, "iQty")?))
+            }),
+        )
     }
 
     fn purchase(&self, w: &World, qty: u32) -> Option<String> {
