@@ -478,6 +478,92 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
 }
 
 #[gpui::test]
+fn the_server_picker_checks_old_counts_on_open_and_fresh_ones_only_on_request(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::{fleet::servers::ServerDirectory, moment::Moment, test_support::screen};
+
+    let (manager, cx, dir) = open_manager("server-picker-refresh", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    manager.update(cx, |manager, cx| {
+        cx.set_reduce_motion(true);
+        manager.edit(None, cx);
+    });
+    let checked = |seconds| {
+        ServerDirectory::sample_at(
+            vec![crate::net::Server::sample("Safiria", 42, 100, 20)],
+            Moment::ago(Duration::from_secs(seconds)),
+        )
+    };
+    cx.update(|_, cx| cx.set_global(checked(10)));
+    cx.run_until_parked();
+    press("Server", cx);
+    assert!(screen(cx).contains("Safiria"));
+    let panel = cx.debug_bounds("menu-panel").unwrap();
+    let refresh = cx.debug_bounds("menu-item-2").unwrap().center();
+    cx.simulate_click(
+        gpui::point(panel.left() + px(40.0), refresh.y),
+        gpui::Modifiers::none(),
+    );
+    assert!(screen(cx).contains("Safiria"));
+    cx.simulate_click(refresh, gpui::Modifiers::none());
+    assert!(screen(cx).contains("No servers found"));
+    keystroke("escape", cx);
+
+    cx.update(|_, cx| cx.set_global(checked(61)));
+    cx.run_until_parked();
+    press("Server", cx);
+    assert!(screen(cx).contains("No servers found"));
+    keystroke("tab", cx);
+    assert!(cx.debug_bounds("menu-panel").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_failed_server_check_can_be_retried_without_leaving_the_picker(cx: &mut gpui::TestAppContext) {
+    use crate::fleet::servers::{ServerCheckStatus, ServerDirectory};
+
+    let (manager, cx, dir) = open_manager("retry-server-picker", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    manager.update(cx, |manager, cx| {
+        cx.set_reduce_motion(true);
+        manager.edit(Some(&accounts(cx, &["alt7"])[0]), cx);
+        cx.set_global(ServerDirectory::sample_after_failure(vec![
+            crate::net::Server::sample("Safiria", 42, 100, 20),
+            crate::net::Server::sample("Twig", 51, 100, 30),
+            crate::net::Server::sample("Artix", 78, 100, 40),
+        ]));
+    });
+    cx.run_until_parked();
+    press("Server", cx);
+    let failed = crate::test_support::screen(cx);
+    assert!(failed.contains("Couldn't check servers"));
+    assert!(!failed.contains("No servers found"));
+    keystroke("space", cx);
+    cx.update(|_, cx| {
+        assert!(matches!(
+            ServerDirectory::status(cx),
+            ServerCheckStatus::Running
+        ))
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    keystroke("enter", cx);
+    assert!(cx.debug_bounds("menu-panel").is_some());
+    keystroke("down", cx);
+    keystroke("enter", cx);
+    press("Save", cx);
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    assert_eq!(
+        saved.get(&id("alt7")).unwrap().server.as_deref(),
+        Some("Safiria")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn clearing_a_display_name_restores_the_username(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("account-display-name", None, cx);
     cx.simulate_resize(snapshots::opening());

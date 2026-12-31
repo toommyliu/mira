@@ -16,7 +16,7 @@ use mira_ui::{
         button::{Size, Variant},
         icon, text_field,
     },
-    theme::tabular,
+    theme::{TEXT_BODY, tabular},
     v_flex,
 };
 
@@ -100,14 +100,20 @@ pub(super) fn members_only(theme: &Theme) -> Div {
         .child("Members")
 }
 
-pub(super) fn server_players(server: &net::Server) -> SharedString {
+fn server_limit(server: &net::Server) -> Option<&'static str> {
     if !server.online {
-        "Offline".into()
+        Some("Offline")
     } else if server.players >= server.capacity {
-        "Full".into()
+        Some("Full")
     } else {
-        grouped(server.players.try_into().unwrap_or(i32::MAX)).into()
+        None
     }
+}
+
+pub(super) fn server_players(server: &net::Server) -> SharedString {
+    server_limit(server)
+        .map(SharedString::from)
+        .unwrap_or_else(|| grouped(server.players.try_into().unwrap_or(i32::MAX)).into())
 }
 
 pub(super) fn server_load(server: &net::Server, theme: &Theme) -> Div {
@@ -582,68 +588,99 @@ impl Manager {
             .into_any_element()
     }
 
-    fn form(&self, theme: &Theme, form: &Form, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn form(
+        &self,
+        theme: &Theme,
+        form: &Form,
+        fleet: &FleetSnapshot,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let layout = theme.layout;
-        let typography = theme.typography;
+        let scale = theme.typography.body / TEXT_BODY;
         let (username, password, other) = match form.error.clone() {
             Some(Problem::Username(message)) => (Some(message), None, None),
             Some(Problem::Password(message)) => (None, Some(message), None),
             Some(Problem::Other(message)) => (None, None, Some(message)),
             None => (None, None, None),
         };
-        let this = cx.weak_entity();
-        let pick: PickServer = Rc::new(move |server, _, cx| {
-            this.update(cx, |manager, cx| {
-                if let Some(form) = &mut manager.form {
-                    form.server = server;
-                }
-                cx.notify();
-            })
-            .ok();
-        });
-        let servers = ServerDirectory::servers(cx).to_vec();
         let current = form.server.clone();
-        let stats = current.as_deref().and_then(|name| {
-            servers
+        let restriction = current.as_deref().and_then(|name| {
+            let server = ServerDirectory::fresh_servers(cx)
                 .iter()
-                .find(|server| server.name == name)
-                .map(|server| server_stats(server, theme))
+                .find(|server| server.name == name)?;
+            server_limit(server).or(server.members.then_some("Members"))
         });
+        let pick: PickServer = Rc::new(super::with(cx, |manager, server, cx| {
+            if let Some(form) = &mut manager.form {
+                form.server = server;
+                cx.notify();
+            }
+        }));
         let server = DropdownMenu::new("account-server")
-            .max_height(px(320.0))
+            .on_open(|_, cx| {
+                let status = ServerDirectory::status(cx);
+                if matches!(status, ServerCheckStatus::Done(_)) && status.stale() {
+                    ServerDirectory::refresh(cx);
+                }
+            })
+            .width((px(320.0) * scale).round())
+            .align(Align::End)
+            .max_height(px(268.0))
             .trigger(
-                Button::new(
-                    "account-server-trigger",
-                    current.clone().unwrap_or_else(|| NO_SERVER.into()),
-                )
-                .combobox(current.clone().map(Into::into))
-                .w_full()
-                .font_weight(FontWeight::NORMAL)
-                .end_slot(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::ChevronDown),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(current.is_none(), |label| {
-                            label.text_color(theme.muted_foreground)
-                        })
-                        .child(current.clone().unwrap_or_else(|| NO_SERVER.into())),
-                )
-                .children(stats),
+                Button::new("account-server-trigger", "Server")
+                    .combobox(current.clone().map(Into::into))
+                    .w_full()
+                    .font_weight(FontWeight::NORMAL)
+                    .end_slot(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::ChevronDown),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(current.is_none(), |label| {
+                                label.text_color(theme.muted_foreground)
+                            })
+                            .child(current.clone().unwrap_or_else(|| NO_SERVER.into())),
+                    )
+                    .children(restriction.map(|label| {
+                        div()
+                            .text_size(small(theme))
+                            .text_color(theme.warning)
+                            .child(label)
+                    })),
             )
-            .items(move |_, cx| server_items(&servers, Some(current.as_deref()), &pick, cx));
+            .items(move |_, cx| {
+                let status = ServerDirectory::status(cx);
+                let servers = ServerDirectory::servers(cx);
+                let mut items = Vec::new();
+                if !servers.is_empty() || matches!(status, ServerCheckStatus::Done(_)) {
+                    items = server_items(servers, Some(current.as_deref()), &pick, cx);
+                    items.push(MenuItem::separator().pinned());
+                }
+                items.push(
+                    MenuItem::footer_action(
+                        server_note(status),
+                        Icon::RefreshCw,
+                        "Check again",
+                        matches!(status, ServerCheckStatus::Running),
+                        |_, cx| ServerDirectory::refresh(cx),
+                    )
+                    .disabled(!status.ready()),
+                );
+                items
+            });
         let mode = settings::lite_tabs(cx).then(|| {
             let this = cx.weak_entity();
+            let chosen = form.client_mode();
             let mode = ToggleGroup::new(
                 "account-mode",
                 "Tab mode",
                 ClientMode::ALL.map(ClientMode::label),
-                form.client_mode() as usize,
+                chosen as usize,
             )
             .full_width()
             .on_select(move |index, _, cx| {
@@ -654,55 +691,36 @@ impl Manager {
                     }
                 });
             });
-            Field::new("Tab mode", mode).description(
-                "Lite runs without Ruffle, so you can't play by hand. \
-                 Changes apply the next time you open this account.",
-            )
+            let live = form
+                .editing
+                .as_ref()
+                .and_then(|id| fleet.presence(id))
+                .is_some_and(|presence| presence.live().is_some());
+            let field = Field::new("Tab mode", mode);
+            if live {
+                field.description(format!(
+                    "{}\nChanges apply when you reopen the tab.",
+                    chosen.description()
+                ))
+            } else {
+                field.description(chosen.description())
+            }
         });
-        let checking = matches!(
-            ServerDirectory::status(cx),
-            ServerCheckStatus::Idle | ServerCheckStatus::Running
-        );
-        let refresh = Button::icon("refresh-servers", Icon::RefreshCw, "Check again")
-            .variant(Variant::Ghost)
-            .size(Size::Small)
-            .busy(checking)
-            .disabled(!checking && !ServerDirectory::status(cx).ready())
-            .on_click(cx.listener(|_, _, _, cx| ServerDirectory::refresh(cx)));
-        let body =
-            v_flex()
-                .gap(layout.space(3.0))
-                .child(
-                    h_flex()
-                        .items_start()
-                        .gap(layout.space(3.0))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Field::new("Username", form.username.clone()).error(username),
-                            ),
-                        )
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Field::new("Password", form.password.clone()).error(password),
-                            ),
-                        ),
-                )
-                .child(
-                    Field::new("Login server", server).end_slot(
-                        h_flex()
-                            .h(typography.secondary_line)
-                            .gap(layout.space(1.5))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_color(theme.muted_foreground)
-                                    .child(server_note(ServerDirectory::status(cx))),
-                            )
-                            .child(refresh),
-                    ),
-                )
-                .children(mode)
-                .children(other.map(|error| problem(theme, "account-problem", error)));
+        let label_width = (px(88.0) * scale).round();
+        let fields = [
+            Field::new("Username", form.username.clone()).error(username),
+            Field::new("Password", form.password.clone()).error(password),
+            Field::new("Server", server),
+        ];
+        let body = v_flex()
+            .gap(layout.space(3.5))
+            .children(
+                fields
+                    .into_iter()
+                    .chain(mode)
+                    .map(|field| field.columns(label_width)),
+            )
+            .children(other.map(|error| problem(theme, "account-problem", error)));
         let (title, save) = match form.editing {
             Some(_) => ("Edit login", "Save"),
             None => ("Add account", "Add account"),
@@ -715,6 +733,7 @@ impl Manager {
         };
         let close = cx.listener(|this, _: &(), _, cx| this.close_form(cx));
         Dialog::new("account-form", form.open, title)
+            .width((layout.overlay_max_width * scale).round())
             .body(if hidden { redacted::hidden(cx) } else { body })
             .action(
                 Button::new("cancel", "Cancel")
@@ -755,7 +774,7 @@ impl Manager {
             if !form.open {
                 return closed("account-form");
             }
-            self.form(theme, form, cx).into_any_element()
+            self.form(theme, form, fleet, cx).into_any_element()
         });
         let confirm = self.confirm.as_ref().map(|confirm| {
             if !confirm.open {

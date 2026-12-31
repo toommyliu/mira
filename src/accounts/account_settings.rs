@@ -36,6 +36,13 @@ impl ClientMode {
         }
     }
 
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::Standard => "Uses Ruffle, so you can play by hand.",
+            Self::Lite => "Skips Ruffle, so you can't play by hand.",
+        }
+    }
+
     pub(crate) fn switch_label(self) -> &'static str {
         match self {
             Self::Standard => "Switch to Standard",
