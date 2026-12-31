@@ -271,7 +271,8 @@ async fn wire_capture_is_separate_from_injected_extensions() {
     let xml = "<msg t='sys'><body action='joinOK' r='3'/></msg>";
     peer.send(xml).await;
     peer.send("%xt%server%-1%hello%").await;
-    let json = mira_protocol::testing::object(r#""cmd":"levelUp","intLevel":31"#);
+    let body = r#"{ "cmd":"level\u0055p", "intLevel":31 }"#;
+    let json = format!(r#"{{"t":"xt","b":{{"label":"★","o":{body}}}}}"#);
     peer.send(&json).await;
     for raw in [xml, "%xt%server%-1%hello%", &json] {
         assert_eq!(
@@ -286,15 +287,18 @@ async fn wire_capture_is_separate_from_injected_extensions() {
         let Event::ExtensionResponse { packet } = game.serve(events.next()).await else {
             panic!()
         };
-        let envelope: serde_json::Value = serde_json::from_str(packet.text()).unwrap();
-        assert_eq!(
-            envelope,
-            if raw == json {
-                serde_json::json!({"type":"json","dataObj":{"cmd":"levelUp","intLevel":31}})
-            } else {
-                serde_json::json!({"type":"str","dataObj":["server","-1","hello"]})
-            }
-        );
+        if raw == json {
+            assert_eq!(packet.command(), Some("levelUp"));
+            assert_eq!(
+                packet.text(),
+                format!(r#"{{"type":"json","dataObj":{body}}}"#)
+            );
+        } else {
+            assert_eq!(
+                packet.text(),
+                r#"{"type":"str","dataObj":["server","-1","hello"]}"#
+            );
+        }
     }
     game.backend()
         .send_to_client("%xt%server%-1%injected%".into(), "str".into())

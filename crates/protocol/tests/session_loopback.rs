@@ -327,7 +327,7 @@ impl Game {
 
     async fn receive(&mut self, peer: &mut Peer, frame: &str) {
         peer.send(frame).await;
-        self.until(|e| matches!(e, SessionEvent::Inbound(text, _) if text == frame))
+        self.until(|e| matches!(e, SessionEvent::Inbound(packet, _) if packet.text == frame))
             .await;
     }
 
@@ -346,10 +346,10 @@ async fn unread_events_survive_a_burst_without_blocking_the_driver() {
     bounded(game.handle.closed()).await;
     let mut received = 0;
     while let Some(event) = bounded(game.events.recv()).await {
-        if let SessionEvent::Inbound(text, _) = event
-            && text.starts_with("%xt%server%")
+        if let SessionEvent::Inbound(packet, _) = event
+            && packet.text.starts_with("%xt%server%")
         {
-            assert_eq!(text, format!("%xt%server%-1%{received}%"));
+            assert_eq!(packet.text, format!("%xt%server%-1%{received}%"));
             received += 1;
         }
     }
@@ -986,7 +986,7 @@ async fn injection_applies_once_before_returning_and_publishes_in_order() {
     let mut injected = Vec::new();
     loop {
         match bounded(game.events.recv()).await.unwrap() {
-            SessionEvent::Injected(text, _) => injected.push(text),
+            SessionEvent::Injected(packet, _) => injected.push(packet.text),
             SessionEvent::World(WorldEvent::QuestAccepted(QuestId(7))) => break,
             _ => {}
         }
@@ -1052,7 +1052,7 @@ async fn quests_drops_and_local_injection_share_the_reducer_without_echoing() {
     let local = object(r#""cmd":"updateQuest","iIndex":106,"iValue":17"#);
     h.inject_client_packet(&local).unwrap();
     h.with_world(|w| assert_eq!(w.progress.value(106), Some(17)));
-    game.until(|e| matches!(e,SessionEvent::Injected(text, _) if text == &local))
+    game.until(|e| matches!(e, SessionEvent::Injected(packet, _) if packet.text == local))
         .await;
     h.with_world(|w| assert_eq!(w.progress.value(106), Some(17)));
     assert!(matches!(

@@ -5,7 +5,7 @@ use std::{
 
 use mira_protocol::{
     Message, WorldEvent, parse,
-    session::{DisconnectReason, Phase, SessionEvent, SessionEvents, SessionHandle},
+    session::{DisconnectReason, Packet, Phase, SessionEvent, SessionEvents, SessionHandle},
     world::CellMove,
 };
 
@@ -110,15 +110,15 @@ impl Session {
                         break;
                     }
                 }
-                SessionEvent::Inbound(text, movement) => {
+                SessionEvent::Inbound(packet, movement) => {
                     if self.server_lines.get() {
                         self.deliver(Event::SmartFoxDebug {
-                            line: format!("[ RECEIVED ]: {text}"),
+                            line: format!("[ RECEIVED ]: {}", packet.text),
                         });
                     }
-                    self.response(&link, &text, movement);
+                    self.response(&link, packet, movement);
                 }
-                SessionEvent::Injected(text, movement) => self.response(&link, &text, movement),
+                SessionEvent::Injected(packet, movement) => self.response(&link, packet, movement),
                 SessionEvent::Outbound(text) => {
                     if !link.suppress(&text) {
                         self.deliver(sent(&text));
@@ -163,32 +163,36 @@ impl Session {
         }
     }
 
-    fn response(self: &Rc<Self>, link: &Rc<Connection>, text: &str, movement: Option<CellMove>) {
+    fn response(
+        self: &Rc<Self>,
+        link: &Rc<Connection>,
+        packet: Packet,
+        movement: Option<CellMove>,
+    ) {
         if let Some(movement) = movement {
             self.server_move(link, movement);
         }
-        if text.starts_with('<') {
-            return;
-        }
-        let (format, command, text) = match parse(text) {
-            Ok(Message::Json { cmd, data }) => (
+        let (format, command, text) = if let Some((command, body)) = packet.json {
+            (
                 Format::Json,
-                cmd.into_owned(),
-                format!(r#"{{"type":"json","dataObj":{}}}"#, data.get()),
-            ),
-            Ok(Message::Xt(xt)) => {
-                let room = xt.room.to_string();
-                let fields: Vec<_> = [xt.cmd, &room].into_iter().chain(xt.args()).collect();
-                (
-                    Format::Str,
-                    xt.cmd.into(),
-                    format!(
-                        r#"{{"type":"str","dataObj":{}}}"#,
-                        serde_json::to_string(&fields).unwrap()
-                    ),
-                )
-            }
-            _ => return,
+                command,
+                format!(r#"{{"type":"json","dataObj":{}}}"#, &packet.text[body]),
+            )
+        } else if packet.text.starts_with('%')
+            && let Ok(Message::Xt(xt)) = parse(&packet.text)
+        {
+            let room = xt.room.to_string();
+            let fields: Vec<_> = [xt.cmd, &room].into_iter().chain(xt.args()).collect();
+            (
+                Format::Str,
+                xt.cmd.into(),
+                format!(
+                    r#"{{"type":"str","dataObj":{}}}"#,
+                    serde_json::to_string(&fields).unwrap()
+                ),
+            )
+        } else {
+            return;
         };
         self.observe(link, &command);
         self.deliver(Event::ExtensionResponse {
