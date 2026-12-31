@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 name=Mira
+executable=mira
+background=false
 identifier=com.mira.app
 icon=Mira
 if [ "${1-}" = --dev ]; then
@@ -8,9 +10,15 @@ if [ "${1-}" = --dev ]; then
     identifier=com.mira.app.dev
     icon=MiraDev
     shift
+elif [ "${1-}" = --skua ]; then
+    name=Mira.Skua
+    executable=Mira.Skua
+    identifier=com.mira.app.skua
+    background=true
+    shift
 fi
 if [ "$#" -ne 3 ]; then
-    printf 'Usage: %s [--dev] <executable> <app> <version>\n' "$0" >&2
+    printf 'Usage: %s [--dev | --skua] <executable> <app> <version>\n' "$0" >&2
     exit 2
 fi
 source="$(cd "$(dirname "$0")/.." && pwd)/assets/$icon.icon"
@@ -22,7 +30,13 @@ case $version in
     *-nightly.*) build=${version##*.} ;;
     *) build=${GITHUB_RUN_NUMBER:-$short_version} ;;
 esac
-cp -c "$1" "$contents/MacOS/mira"
+if [ "$background" = true ]; then
+    mv "$1" "$contents/MacOS/$executable"
+    # The .NET apphost looks beside itself for the entry assembly. macOS signs DLLs as resources.
+    ln -s ../Resources/Mira.Skua.dll "$contents/MacOS/Mira.Skua.dll"
+else
+    cp -c "$1" "$contents/MacOS/$executable"
+fi
 if [ ! -e "$contents/Resources/Assets.car" ] || [ -n "$(find "$source" "$0" -newer "$contents/Resources/Assets.car")" ]; then
     icon_plist=$(mktemp)
     trap 'rm -f "$icon_plist"' EXIT
@@ -39,7 +53,8 @@ cat > "$contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
     <key>CFBundleName</key><string>$name</string>
     <key>CFBundleIdentifier</key><string>$identifier</string>
-    <key>CFBundleExecutable</key><string>mira</string>
+    <key>CFBundleExecutable</key><string>$executable</string>
+    <key>LSBackgroundOnly</key><$background/>
     <key>CFBundleIconFile</key><string>$icon</string>
     <key>CFBundleIconName</key><string>$icon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -50,3 +65,6 @@ cat > "$contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+if [ "$background" = true ]; then
+    codesign --force --sign - "$2"
+fi

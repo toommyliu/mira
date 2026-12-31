@@ -1368,12 +1368,13 @@ pub(super) fn init_in(root: &Path, home: PathBuf) {
 pub(crate) fn fake_runner(resources: &Path, script: &str) {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let bundle = resources.join("skua");
-    fs::create_dir_all(&bundle).unwrap();
+    let bundle = resources.join(dotnet::RUNNER_DIR);
     for name in REQUIRED {
-        fs::write(bundle.join(name), "fixture").unwrap();
+        crate::test_support::write(&bundle.join("Resources").join(name), "fixture");
     }
-    fs::write(bundle.join(HOST), script).unwrap();
+    let host = bundle.join(HOST);
+    crate::test_support::write(&host, script);
+    fs::set_permissions(host, fs::Permissions::from_mode(0o755)).unwrap();
     let dir = resources
         .parent()
         .unwrap()
@@ -1381,9 +1382,6 @@ pub(crate) fn fake_runner(resources: &Path, script: &str) {
         .join(dotnet::PIN.version.to_string());
     fs::create_dir_all(&dir).unwrap();
     dotnet::install_fake_runtime(&dir);
-    let host = dir.join("dotnet");
-    fs::write(&host, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
-    fs::set_permissions(host, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]
@@ -1486,6 +1484,8 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
             .args(["--exact", thread::current().name().unwrap()])
             .env(CHILD, root.0.path())
             .env("PATH", root.0.path())
+            .env("DOTNET_ROOT", "/missing")
+            .env("DOTNET_ROOT_ARM64", "/missing")
             .env("SHELL", trap)
             .status()
             .unwrap();
@@ -1495,7 +1495,7 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
     };
 
     let resources = root.join("Resources");
-    let bundle = resources.join("skua");
+    let bundle = resources.join(dotnet::RUNNER_DIR);
     let entry = root.join("Example.cs");
     fs::create_dir_all(&bundle).unwrap();
     fs::write(&entry, "class Example {}").unwrap();
@@ -1521,6 +1521,7 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
     fake_runner(
         &resources,
         r#"#!/bin/sh
+[ "$DOTNET_ROOT_ARM64" = "$DOTNET_ROOT" ] && [ -f "$DOTNET_ROOT/.mira-sha512" ] || exit 1
 case "$1" in
     compile) printf '{"ok":{"assembly":"%s/%s/Entry.dll","class":"Example","options":{"fields":[]}}}\n' "$5" "$MIRA_SKUA_COMPILER_ID" ;;
     worker)
@@ -1532,7 +1533,7 @@ esac
 "#,
     );
     assert_eq!(check(), Ok(Described::Inputs(None)));
-    let library = bundle.join("Microsoft.CodeAnalysis.CSharp.dll");
+    let library = bundle.join("Resources/Microsoft.CodeAnalysis.CSharp.dll");
     fs::remove_file(&library).unwrap();
     unavailable();
     fs::write(&library, "runtime").unwrap();
@@ -1550,12 +1551,12 @@ esac
     };
     let (runner, a, _) = compile(&entry, Discovery::Explicit, pending()).unwrap();
     let old = attach(runner.clone(), 1).unwrap();
-    fs::write(bundle.join("Mira.Skua.Bot.dll"), "updated").unwrap();
+    fs::write(bundle.join("Resources/Mira.Skua.Bot.dll"), "updated").unwrap();
     assert!(matches!(attach(runner, 4), Err(Halt::Failed(_))));
     let (runner, b, _) = compile(&entry, Discovery::Explicit, pending()).unwrap();
     assert_ne!(a.assembly, b.assembly);
     let new = attach(runner, 2).unwrap();
-    fs::write(bundle.join(".DS_Store"), "created").unwrap();
+    fs::write(bundle.join("Resources/.DS_Store"), "created").unwrap();
     let sibling = attach(
         compile(&entry, Discovery::Explicit, pending()).unwrap().0,
         3,

@@ -110,7 +110,7 @@ class PackageSkuaTest(unittest.TestCase):
         def start(command, **options):
             if command[:2] == ["dotnet", "publish"]:
                 runner = command[command.index("-o") + 1]
-                (runner / "notices").mkdir(parents=True)
+                runner.mkdir(parents=True)
                 (runner / "Mira.Skua.dll").touch()
                 (runner / "Mira.Skua.deps.json").write_text('{"libraries":{}}')
                 project = command[command.index("--artifacts-path") + 1] / "obj/Mira.Skua"
@@ -134,7 +134,7 @@ class PackageSkuaTest(unittest.TestCase):
             self.package()
         self.assertEqual(result.exception.code, 130)
         destination, = Path("target/Resources").iterdir()
-        self.assertTrue((destination / "Mira.Skua.dll").is_file())
+        self.assertTrue((destination / "Mira.Skua.app/Contents/Resources/Mira.Skua.dll").is_file())
         self.assertRegex((destination / "notices/README.txt").read_text(), r"https://github\.com/auqw/Skua/tree/[0-9a-f]{40}")
         (destination / "old.dll").touch()
         self.package()

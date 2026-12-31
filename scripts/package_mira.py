@@ -3,6 +3,7 @@ import errno
 import hashlib
 import json
 import os
+import plistlib
 import shutil
 import signal
 import subprocess
@@ -119,14 +120,18 @@ def runtime_archive(root=Path(".")):
     return archive
 
 
+SKUA_CONTENTS = Path("Mira.Skua.app/Contents")
+
+
 def build_runner(work, version):
     runner = work / "runner"
+    published = runner / SKUA_CONTENTS / "Resources"
     # Killed SDK processes cannot remove their diagnostic sockets and pipes.
     env = {**os.environ, "DOTNET_EnableDiagnostics": "0", "TMPDIR": str(work.resolve())}
     run([
         "dotnet", "publish", "skua/Host/Mira.Skua.csproj", "-c", "Release",
         "--self-contained", "false", "--disable-build-servers",
-        "--artifacts-path", work / "build", "-o", runner,
+        "--artifacts-path", work / "build", "-o", published,
         "-p:DebugType=None", f"-p:MiraVersion={version}", "-nologo", "-v", "q",
     ], env=env)
 
@@ -134,7 +139,7 @@ def build_runner(work, version):
     notices = runner / "notices"
     notices.mkdir(exist_ok=True)
     assets = json.loads((work / "build/obj/Mira.Skua/project.assets.json").read_text())
-    libraries = json.loads((runner / "Mira.Skua.deps.json").read_text())["libraries"]
+    libraries = json.loads((published / "Mira.Skua.deps.json").read_text())["libraries"]
     licenses = {
         "CommunityToolkit.Mvvm": ["License.md", "ThirdPartyNotices.txt"],
         "Microsoft.CodeAnalysis.Common": ["ThirdPartyNotices.rtf"],
@@ -157,7 +162,47 @@ def build_runner(work, version):
     shutil.copyfile("LICENSE", notices / "Mira.txt")
     shutil.copyfile("skua/runner-notice.txt", notices / "README.txt")
 
+    run(["scripts/bundle-app", "--skua", published / "Mira.Skua", runner / "Mira.Skua.app", version])
     return runner
+
+
+def dev_runner(source, resources):
+    parent = plistlib.loads((resources.parent / "Info.plist").read_bytes())
+    output = resources / "skua"
+    icon = parent["CFBundleIconFile"]
+    assets = [file for file in (resources / "Assets.car", resources / f"{icon}.icns") if file.is_file()]
+    # Replacing an unchanged helper invalidates Mira's compiled script cache.
+    stamps = []
+    for file in [source / SKUA_CONTENTS / "MacOS/Mira.Skua", Path(__file__), *assets]:
+        stat = file.stat()
+        stamps.append((stat.st_dev, stat.st_ino, stat.st_ctime_ns))
+    key = json.dumps([parent, stamps], sort_keys=True)
+    marker = output / ".dev-source"
+    if not output.is_symlink() and marker.is_file() and marker.read_text() == key:
+        return
+    with workspace(resources) as work:
+        runner = work / "skua"
+        run(["cp", "-cRH", source, runner])
+        contents = runner / SKUA_CONTENTS
+        plist = contents / "Info.plist"
+        info = plistlib.loads(plist.read_bytes())
+        images = contents / "Resources"
+        (images / (info["CFBundleIconFile"] + ".icns")).unlink(missing_ok=True)
+        (images / "Assets.car").unlink(missing_ok=True)
+        for asset in assets:
+            shutil.copyfile(asset, images / asset.name)
+        info.update(
+            CFBundleIdentifier=parent["CFBundleIdentifier"] + ".skua",
+            CFBundleName="Mira.Skua (Dev)",
+            CFBundleIconName=parent["CFBundleIconName"],
+            CFBundleIconFile=icon,
+        )
+        plist.write_bytes(plistlib.dumps(info))
+        run(["codesign", "--force", "--sign", "-", contents.parent])
+        (runner / ".dev-source").write_text(key)
+        if output.is_symlink():
+            output.unlink()
+        publish(runner, output)
 
 
 def smoke(runner, version, archive):
@@ -180,11 +225,12 @@ def build_app(work, *, release):
     if release:
         build_runner(work, version).rename(resources / "skua")
     elif (
-        (local / "Mira.Skua.dll").is_file()
+        os.access(local / SKUA_CONTENTS / "MacOS/Mira.Skua", os.X_OK)
+        and (local / SKUA_CONTENTS / "Resources/Mira.Skua.dll").is_file()
         and (local / "runtime.json").is_file()
         and (local / "runtime.json").read_bytes() == Path("skua/runtime.json").read_bytes()
     ):
-        run(["cp", "-cR", local, resources / "skua"])
+        run(["cp", "-cRH", local, resources / "skua"])
     return version
 
 
@@ -195,10 +241,15 @@ def handle_interrupts():
 
 if __name__ == "__main__":
     handle_interrupts()
+    if sys.argv[1] == "--dev-runner":
+        dev_runner(Path(sys.argv[2]), Path(sys.argv[3]))
+        sys.exit(0)
     version, destination, *options = sys.argv[1:]
     output = Path(destination)
     if output.is_symlink() or (
-        output.is_dir() and any(output.iterdir()) and not (output / "Mira.Skua.dll").is_file()
+        output.is_dir() and any(output.iterdir())
+        and not (output / SKUA_CONTENTS / "Resources/Mira.Skua.dll").is_file()
+        and not (output / "Mira.Skua.dll").is_file()
     ):
         sys.exit(f"Refusing to replace {output}. Choose an empty directory or an existing runner.")
     with workspace(output.parent) as work:

@@ -1,8 +1,9 @@
 Skua.Core assemblies derive from https://github.com/auqw/Skua/tree/5a4c2911766a46a485cef9a795d831213d7477dc.
 
-Roslyn (Microsoft.CodeAnalysis.Common and Microsoft.CodeAnalysis.CSharp,
-© Microsoft Corporation) uses the MIT license below. Third-party notices
-accompany each package. The private .NET runtime includes its own notices.
+The .NET apphost and Roslyn (Microsoft.CodeAnalysis.Common and
+Microsoft.CodeAnalysis.CSharp, © Microsoft Corporation) use the MIT license
+below. Third-party notices accompany each package. The private .NET runtime
+includes its own notices.
 
 The MIT License (MIT)
 

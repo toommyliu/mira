@@ -15,10 +15,12 @@ ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$resources/script-packages
     if [ ../../../.. -ef "$target" ]; then
         target=../../../..
     fi
+    contents=Mira.Skua.app/Contents
     compatible_runner() {
-        [ -s "$1/Mira.Skua.dll" ] &&
+        [ -x "$1/$contents/MacOS/Mira.Skua" ] &&
+            [ -s "$1/$contents/Resources/Mira.Skua.dll" ] &&
             cmp -s "$scripts/../skua/runtime.json" "$1/runtime.json" &&
-            grep -Fqs "\"Mira.Skua/$CARGO_PKG_VERSION\"" "$1/Mira.Skua.deps.json"
+            grep -Fqs "\"Mira.Skua/$CARGO_PKG_VERSION\"" "$1/$contents/Resources/Mira.Skua.deps.json"
     }
     local_runner="$target/Resources/skua"
     runner=
@@ -51,13 +53,22 @@ ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$resources/script-packages
                 echo "Install the .NET SDK to build the Skua runner for this worktree." >&2
             fi
         fi
-        if [ ! -s "$local_runner/Mira.Skua.dll" ] || compatible_runner "$local_runner"; then
+        if [ ! -d "$local_runner" ] || compatible_runner "$local_runner"; then
             runner=$local_runner
         fi
     fi
-    rm -rf "$resources/skua"
-    if [ -n "$runner" ]; then
-        ln -s "$runner" "$resources/skua"
+    if [ -n "$runner" ] && [ -d "$runner" ]; then
+        trap 'exit 130' INT
+        if ! python3 "$scripts/package_mira.py" --dev-runner "$runner" "$resources"; then
+            rm -rf "$resources/skua"
+            echo "Couldn't prepare the Skua runner. Starting Mira without C# support." >&2
+        fi
+        trap - INT
+    else
+        rm -rf "$resources/skua"
+        if [ -n "$runner" ]; then
+            ln -s "$runner" "$resources/skua"
+        fi
     fi
 )
 shift

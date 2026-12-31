@@ -6,7 +6,7 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Version Condition="'$(MiraVersion)' != ''">$(MiraVersion)</Version>
-    <UseAppHost>false</UseAppHost>
+    <AppHostDotNetSearch>EnvironmentVariable</AppHostDotNetSearch>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Protocol/Mira.Skua.Protocol.csproj" />
