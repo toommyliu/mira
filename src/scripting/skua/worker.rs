@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet, VecDeque},
     io::{self, BufRead, BufReader, Read, Write},
     mem::MaybeUninit,
@@ -527,7 +528,8 @@ impl Worker {
 
     fn forward(&self, reader: &mut UnixStream) -> io::Result<()> {
         let mut reader = BufReader::new(reader);
-        while let Some(body) = read_body(&mut reader)? {
+        let mut scratch = [0; 256];
+        while let Some(body) = read_body(&mut reader, &mut scratch)? {
             let decoded = match serde_json::from_slice(&body) {
                 Ok(frame) => Ok(frame),
                 Err(_) => serde_json::from_value(parse_json(&body)?),
@@ -599,14 +601,20 @@ fn footprint(pid: libc::pid_t) -> Option<u64> {
 }
 
 pub(super) fn read(stream: &mut impl Read) -> io::Result<Option<Json>> {
-    read_body(stream)?.as_deref().map(parse_json).transpose()
+    read_body(stream, &mut [])?
+        .as_deref()
+        .map(parse_json)
+        .transpose()
 }
 
 fn parse_json(body: &[u8]) -> io::Result<Json> {
     serde_json::from_slice(body).map_err(io::Error::other)
 }
 
-fn read_body(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+fn read_body<'a>(
+    stream: &mut impl Read,
+    scratch: &'a mut [u8],
+) -> io::Result<Option<Cow<'a, [u8]>>> {
     let mut length = [0; 4];
     match stream.read_exact(&mut length) {
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
@@ -619,9 +627,13 @@ fn read_body(stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
             "a frame was larger than 16 MiB",
         ));
     }
+    if let Some(body) = scratch.get_mut(..length) {
+        stream.read_exact(body)?;
+        return Ok(Some(Cow::Borrowed(body)));
+    }
     let mut body = vec![0; length];
     stream.read_exact(&mut body)?;
-    Ok(Some(body))
+    Ok(Some(Cow::Owned(body)))
 }
 
 struct Writer<W> {
