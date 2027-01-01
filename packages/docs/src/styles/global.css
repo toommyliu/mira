@@ -1861,6 +1861,18 @@ main:has(> .landing) {
   color: var(--muted-foreground);
 }
 
+@media (hover: hover) {
+  .landing-faq summary:hover span {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, currentColor 35%, transparent);
+    text-underline-offset: 3px;
+  }
+
+  .landing-faq summary:hover svg {
+    color: var(--foreground);
+  }
+}
+
 .landing-faq details[open] summary svg {
   transform: rotate(180deg);
 }
