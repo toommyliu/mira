@@ -13,7 +13,7 @@ import {
 
 import { AccountPicker } from "./account-picker.tsx";
 import type { Entry, Fleet, Setup, SetupId } from "./api.ts";
-import type { SetupDraft } from "./commands.ts";
+import type { Sent, SetupDraft } from "./commands.ts";
 import { names } from "./facts.ts";
 import { keyText, members, setupOf } from "./fleet.ts";
 import { returnFocus, scrollToRow } from "./focus.ts";
@@ -136,7 +136,13 @@ export function SetupDialog(props: {
     setDraft((current) => hydrated(current, fresh, before));
     synced = new Map([...before, ...scriptIds(fresh)]);
   });
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<string | Sent | null>(null);
+  const shownError = () => {
+    const current = error();
+    return current === null || typeof current === "string"
+      ? current
+      : problem(current, remote.redacting());
+  };
   const [review, setReview] = createSignal<{ revision: number; changes: string } | null>(null);
   const reviewing = lastShown(review);
   const reason = createMemo(() => {
@@ -220,7 +226,7 @@ export function SetupDialog(props: {
     setError(
       sent.kind === "refused" && sent.status === 412
         ? "Accounts or setups changed. Try saving again."
-        : problem(sent),
+        : sent,
     );
     if (sent.kind === "refused" && sent.status === 422) load.retry();
     if (sent.kind === "ok") props.onSaved(setupId ?? sent.setupId);
@@ -416,7 +422,7 @@ export function SetupDialog(props: {
         </Scroller>
         <div class="dialog-foot">
           <div class="why" id="setup-why">
-            <Show when={error()}>
+            <Show when={shownError()}>
               {(text) => (
                 <p class="error" role="alert">
                   {text()}

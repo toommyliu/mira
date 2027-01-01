@@ -233,9 +233,13 @@ const SCENES: &[(&str, Act)] = &[
         let start = crate::schedules::default_start(cx);
         let trigger = crate::schedules::ScheduleTrigger::every_day(start);
         crate::schedules::save(SetupId::numbered(2), trigger, cx).unwrap();
-        manager.open_scope(Scope::Setup(SetupId::numbered(1)), cx);
-        manager.edit_schedule(SetupId::numbered(1), cx);
-        manager.save_schedule(cx);
+        let id = SetupId::numbered(1);
+        let setup = AccountsStore::read(cx).setup(id).unwrap();
+        let overlap =
+            crate::fleet::commands::schedule_overlap(id, &setup.members, trigger, cx).unwrap();
+        manager.open_scope(Scope::Setup(id), cx);
+        manager.edit_schedule(id, cx);
+        manager.refuse_schedule(schedule::Part::Time, Says::Overlap(overlap), cx);
     }),
     ("edit-setup", |_, manager, window, cx| {
         manager.edit_setup(SetupId::numbered(1), window, cx)

@@ -15,10 +15,10 @@ use super::*;
 
 #[test]
 fn only_overlapping_schedules_need_names_redacted() {
-    use crate::schedules::ScheduleError;
+    use crate::schedules::{ScheduleError, ScheduleOverlap};
 
     for (reason, overlap) in [
-        (ScheduleError::Overlap("Main is also in Farm.".into()), true),
+        (ScheduleError::Overlap(ScheduleOverlap::sample()), true),
         (ScheduleError::Unsupported, false),
     ] {
         let message = reason.to_string();

@@ -15,24 +15,22 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{Manager, NO_SCRIPT, Topic, commands, input, overview::small, with};
+use super::{Manager, NO_SCRIPT, Says, Topic, commands, input, overview::small, with};
 use crate::{
     accounts::{
         AccountsStore,
         setups::{Setup, SetupId},
     },
-    fleet::{commands::ScheduleOverlap, view::SetupView},
+    fleet::view::SetupView,
     schedules::{
         self, Days, NextRun, Planned, RunResult, ScheduleError, ScheduleOutcome, ScheduleTrigger,
     },
     tabs::setup::{Unstarted, at_step},
-    windows::{clock::Hours, redacted},
+    windows::clock::Hours,
 };
 
 const NO_TIME: &str = "Enter a start time";
 const TIME: &str = "Enter a time like 18:30 or 6:30 PM";
-const SAME_START: &str =
-    "Another setup with one of these accounts is scheduled to start at the same time.";
 const DAYS: &str = "Choose at least one day";
 const WEEK: [Weekday; 7] = [
     Weekday::Mon,
@@ -50,31 +48,6 @@ pub(super) enum Part {
     Setup,
 }
 
-#[derive(Clone, Debug)]
-pub(super) enum Refusal {
-    Says(SharedString),
-    Overlap(ScheduleOverlap),
-}
-
-impl Refusal {
-    fn text(&self, cx: &App) -> SharedString {
-        match self {
-            Self::Says(text) => text.clone(),
-            Self::Overlap(overlap) => {
-                let account = overlap.account_name.clone();
-                let setup = overlap.setup_name.clone();
-                ScheduleOverlap {
-                    account_name: redacted::account_name(&overlap.account, account, cx).into(),
-                    setup_name: redacted::setup(overlap.setup, setup, cx).into(),
-                    ..overlap.clone()
-                }
-                .message()
-                .into()
-            }
-        }
-    }
-}
-
 pub(super) struct ScheduleForm {
     setup: Setup,
     existing: bool,
@@ -82,7 +55,7 @@ pub(super) struct ScheduleForm {
     pub(super) days: WeekdaySet,
     pub(super) restart_interrupted: bool,
     pub(super) time: Entity<Input>,
-    error: Option<(Part, Refusal)>,
+    error: Option<(Part, Says)>,
     checking: Option<Task<()>>,
     _time: Subscription,
 }
@@ -113,7 +86,7 @@ impl ScheduleForm {
         });
     }
 
-    fn set_error(&mut self, error: Option<(Part, Refusal)>, cx: &mut App) {
+    fn set_error(&mut self, error: Option<(Part, Says)>, cx: &mut App) {
         self.error = error;
         self.checking = None;
         self.describe(cx);
@@ -303,19 +276,16 @@ impl Manager {
             return self.finish_schedule(Err(ScheduleError::SetupChanged), cx);
         }
         let Some(at) = form.starts_at(cx) else {
-            return self.refuse_schedule(Part::Time, Refusal::Says(TIME.into()), cx);
+            return self.refuse_schedule(Part::Time, Says::Text(TIME.into()), cx);
         };
         if setup.queue.is_empty() {
-            return self.refuse_schedule(Part::Setup, Refusal::Says(NO_SCRIPT.into()), cx);
+            return self.refuse_schedule(Part::Setup, Says::Text(NO_SCRIPT.into()), cx);
         }
         let trigger = ScheduleTrigger {
             at,
             days,
             restart_interrupted: form.restart_interrupted,
         };
-        if let Some(overlap) = commands::schedule_overlap(setup, trigger, cx) {
-            return self.refuse_schedule(Part::Time, Refusal::Overlap(overlap), cx);
-        }
         let setup = setup.clone();
         let checking = cx.spawn(async move |this, cx| {
             let refused = match commands::check_schedule(&setup, cx).await {
@@ -332,7 +302,7 @@ impl Manager {
             };
             if let Some(message) = refused {
                 let _ = this.update(cx, |this, cx| {
-                    this.refuse_schedule(Part::Setup, Refusal::Says(message.into()), cx)
+                    this.refuse_schedule(Part::Setup, Says::Text(message.into()), cx)
                 });
                 return;
             }
@@ -345,7 +315,7 @@ impl Manager {
         }
     }
 
-    pub(super) fn refuse_schedule(&mut self, part: Part, refusal: Refusal, cx: &mut Context<Self>) {
+    pub(super) fn refuse_schedule(&mut self, part: Part, refusal: Says, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.schedule {
             form.set_error(Some((part, refusal)), cx);
             cx.notify();
@@ -363,8 +333,8 @@ impl Manager {
         match result {
             Err(error) if !error.retries() => {
                 let (part, refusal) = match error {
-                    ScheduleError::Overlap(_) => (Part::Time, self.overlap(cx)),
-                    _ => (Part::Setup, Refusal::Says(error.to_string().into())),
+                    ScheduleError::Overlap(overlap) => (Part::Time, Says::Overlap(overlap)),
+                    _ => (Part::Setup, Says::Text(error.to_string().into())),
                 };
                 if let Some(form) = &mut self.schedule
                     && let Some(setup) = AccountsStore::read(cx).setup(form.setup.id())
@@ -378,24 +348,6 @@ impl Manager {
                 self.settle(Topic::Edits);
             }
         }
-    }
-
-    fn overlap(&self, cx: &App) -> Refusal {
-        let found = self.schedule.as_ref().and_then(|form| {
-            let days = Days::of(form.days)?;
-            let at = form.starts_at(cx)?;
-            let setup = AccountsStore::read(cx).setup(form.setup.id())?;
-            commands::schedule_overlap(
-                setup,
-                ScheduleTrigger {
-                    at,
-                    days,
-                    restart_interrupted: form.restart_interrupted,
-                },
-                cx,
-            )
-        });
-        found.map_or_else(|| Refusal::Says(SAME_START.into()), Refusal::Overlap)
     }
 
     pub(super) fn report_schedule_change(&mut self, result: Result<(), ScheduleError>) {

@@ -813,6 +813,17 @@ fn a_save_rechecks_overlaps_after_an_external_edit(cx: &mut gpui::TestAppContext
     fs::remove_dir_all(folder).unwrap();
 }
 
+impl super::ScheduleOverlap {
+    pub(crate) fn sample() -> Self {
+        Self {
+            account: accounts::AccountId::of("main"),
+            account_name: "Main".into(),
+            setup: id(7),
+            setup_name: "Farm".into(),
+        }
+    }
+}
+
 #[gpui::test]
 fn an_overlap_with_a_schedule_restored_during_the_save_is_refused(cx: &mut gpui::TestAppContext) {
     let folder = scratch("schedules-overlap-during-restore");
@@ -823,7 +834,7 @@ fn an_overlap_with_a_schedule_restored_during_the_save_is_refused(cx: &mut gpui:
         if !restored.replace(true) {
             data_file::write_json(&folder.join("schedules.json"), &daily_schedule()).unwrap();
         }
-        (!shared.is_empty()).then(|| "it overlaps".to_owned())
+        (!shared.is_empty()).then(super::ScheduleOverlap::sample)
     };
     let refused = cx.update(|cx| super::save_checked(id(2), december_trigger(), overlap, cx));
     assert!(matches!(refused, Err(super::ScheduleError::Overlap(_))));

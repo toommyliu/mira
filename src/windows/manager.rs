@@ -213,6 +213,7 @@ struct Notice {
 
 enum Says {
     Text(SharedString),
+    Overlap(schedules::ScheduleOverlap),
     Refused {
         doing: &'static str,
         accounts: Refused,
@@ -221,8 +222,30 @@ enum Says {
 
 impl Notice {
     fn says(&self, cx: &App) -> SharedString {
-        let (doing, accounts) = match &self.says {
+        self.says.text(cx)
+    }
+}
+
+impl From<SetupUpdateError> for Says {
+    fn from(error: SetupUpdateError) -> Self {
+        match error {
+            SetupUpdateError::Overlap(overlap) => Self::Overlap(overlap),
+            _ => Self::Text(error.to_string().into()),
+        }
+    }
+}
+
+impl Says {
+    fn text(&self, cx: &App) -> SharedString {
+        let (doing, accounts) = match self {
             Says::Text(text) => return text.clone(),
+            Says::Overlap(overlap) => {
+                let mut overlap = overlap.clone();
+                overlap.account_name =
+                    redacted::account_name(&overlap.account, overlap.account_name, cx).into();
+                overlap.setup_name = redacted::setup(overlap.setup, overlap.setup_name, cx).into();
+                return overlap.to_string().into();
+            }
             Says::Refused { doing, accounts } => (doing, accounts),
         };
         let mut reasons: Vec<(&str, Vec<String>)> = Vec::new();
@@ -1672,12 +1695,23 @@ impl Manager {
     }
 
     fn add_to_setup(&mut self, id: SetupId, targets: Vec<Account>, cx: &mut Context<Self>) {
-        let members = targets.iter().map(Account::id);
-        match AccountsStore::edit_setup(id, |setup| setup.add(members), cx) {
-            Ok(()) => self.settle(Topic::Edits),
-            Err(error) => self.warn(Topic::Edits, SetupError::from(error).to_string()),
-        }
-        cx.notify();
+        let members = targets.iter().map(Account::id).collect();
+        cx.spawn(async move |this, cx| {
+            let result = commands::add_to_setup(id, members, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.settle(Topic::Edits),
+                    Err(error) => {
+                        this.notice = Some(Notice {
+                            topic: Topic::Edits,
+                            says: error.into(),
+                        })
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn duplicate_setup(&mut self, id: SetupId, cx: &mut Context<Self>) {

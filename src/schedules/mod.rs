@@ -28,7 +28,7 @@ use serde::{
 use self::schedule::Schedule;
 pub(crate) use self::schedule::{Days, Due, RunResult, ScheduleOutcome, ScheduleTrigger};
 use crate::{
-    accounts::{AccountsStore, setups::SetupId},
+    accounts::{AccountId, AccountsStore, setups::SetupId},
     data_file::{self, FileRevision},
     script_inputs,
 };
@@ -50,6 +50,15 @@ enum SaveOutcome {
     ChangedOutside,
 }
 
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{account_name} is also in {setup_name}, which is scheduled to start at the same time.")]
+pub(crate) struct ScheduleOverlap {
+    pub(crate) account: AccountId,
+    pub(crate) account_name: String,
+    pub(crate) setup: SetupId,
+    pub(crate) setup_name: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ScheduleError {
     #[error("Save the setup before scheduling it.")]
@@ -59,7 +68,7 @@ pub(crate) enum ScheduleError {
     #[error("The setup changed. Save the schedule again.")]
     SetupChanged,
     #[error("{0}")]
-    Overlap(String),
+    Overlap(ScheduleOverlap),
     #[error("Mira can't read this version of schedules.json. Update Mira to change schedules.")]
     Unsupported,
     #[error(
@@ -503,17 +512,30 @@ fn after(trigger: ScheduleTrigger, from: DateTime<Utc>) -> Option<DateTime<Utc>>
     }
 }
 
+pub(crate) fn saved_trigger(
+    setup: SetupId,
+    cx: &mut App,
+) -> Result<Option<ScheduleTrigger>, ScheduleError> {
+    ready(cx)?;
+    Ok(cx
+        .global::<ScheduleDriver>()
+        .store
+        .schedules
+        .get(&setup)
+        .map(|schedule| schedule.trigger))
+}
+
 pub(crate) fn try_save_checked(
     setup: SetupId,
     trigger: ScheduleTrigger,
-    overlap: impl Fn(&App) -> Option<String>,
+    overlap: impl Fn(&App) -> Option<ScheduleOverlap>,
     cx: &mut App,
 ) -> Result<bool, ScheduleError> {
     if ready(cx)? {
         return Ok(false);
     }
-    if let Some(message) = overlap(cx) {
-        return Err(ScheduleError::Overlap(message));
+    if let Some(conflict) = overlap(cx) {
+        return Err(ScheduleError::Overlap(conflict));
     }
     let scheduler = cx.global_mut::<ScheduleDriver>();
     let through = (scheduler.now)();
@@ -538,7 +560,7 @@ pub(crate) fn try_save_checked(
 pub(crate) fn save_checked(
     setup: SetupId,
     trigger: ScheduleTrigger,
-    overlap: impl Fn(&App) -> Option<String>,
+    overlap: impl Fn(&App) -> Option<ScheduleOverlap>,
     cx: &mut App,
 ) -> Result<(), ScheduleError> {
     while !try_save_checked(setup, trigger, &overlap, cx)? {}

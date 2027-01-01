@@ -327,12 +327,15 @@ export function ConfirmOrders(props: { confirmation: Confirmation | null; onClos
   );
 }
 
-export function problem(sent: Sent): string | null {
+export function problem(sent: Sent, redacting = false): string | null {
   switch (sent.kind) {
     case "ok":
     case "signedOut":
       return null;
     case "refused":
+      if (redacting && sent.overlap) {
+        return "Another setup with one of these accounts is scheduled to start at the same time.";
+      }
       return sent.error;
     case "offline":
       return sent.reason;

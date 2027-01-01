@@ -24,7 +24,7 @@ use mira_ui::{
 use uuid::Uuid;
 
 use super::{
-    Manager, Page, Scope, Topic,
+    Manager, Page, Says, Scope, Topic,
     commands::{self, ScriptRef, SetupDraft, SetupUpdateError},
     input,
     picker::ROW,
@@ -100,7 +100,7 @@ pub(super) struct SetupForm {
     carry: Option<Carry>,
     pub(super) launch: Launch,
     stage: Stage,
-    pub(super) error: Option<SharedString>,
+    pub(super) error: Option<Says>,
     scroll: ScrollHandle,
     add: FocusHandle,
     _scan: Task<()>,
@@ -108,6 +108,10 @@ pub(super) struct SetupForm {
 }
 
 impl SetupForm {
+    pub(super) fn error(&self, cx: &App) -> Option<SharedString> {
+        self.error.as_ref().map(|error| error.text(cx))
+    }
+
     pub(super) fn reason(&self, cx: &App) -> Option<&'static str> {
         if self.name.read(cx).text().trim().is_empty() {
             Some(if self.hides_name(cx) {
@@ -515,7 +519,7 @@ impl Manager {
                 if matches!(error, SetupUpdateError::Save(_)) {
                     form.revision = AccountsStore::read(cx).generation();
                 }
-                form.error = Some(error.to_string().into());
+                form.error = Some(error.into());
             }),
         }
     }
@@ -565,7 +569,7 @@ impl Manager {
             .on_close(move |window, cx| close((), window, cx));
         let saving = matches!(form.stage, Stage::Saving { .. });
         let reason = form.reason(cx);
-        let note = footer_note(theme, form.error.clone(), reason.unwrap_or_default().into());
+        let note = footer_note(theme, form.error(cx), reason.unwrap_or_default().into());
         dialog.footer_start_slot(note).action(
             Button::new("setup-save", save)
                 .variant(Variant::Primary)
