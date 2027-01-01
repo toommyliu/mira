@@ -10,7 +10,7 @@ import {
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import type { LogLine, QueuedJob } from "./api.ts";
-import { BlockerCard, REPAIR_LABEL, ServerPicker, closeQuestion } from "./blocker.tsx";
+import { BlockerCard, REPAIR_LABEL, ServerPicker } from "./blocker.tsx";
 import { bulkQuestion } from "./bulk.ts";
 import { clock, count, scriptNote } from "./facts.ts";
 import {
@@ -224,9 +224,7 @@ function Actions(props: { member: Member; onRun: () => void }) {
     setConfirming({
       instance: fleet.instance,
       orders: [order],
-      ...(kind === "close" && row().tabId !== null
-        ? closeQuestion(props.member)
-        : bulkQuestion(kind, [props.member])),
+      ...bulkQuestion(kind, [props.member]),
     });
   };
   return (

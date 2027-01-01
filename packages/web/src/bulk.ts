@@ -87,6 +87,13 @@ export function bulkQuestion(
       confirm: one ? "Cancel launch" : "Cancel launches",
     };
   }
+  if (one !== undefined) {
+    return {
+      title: `Close ${one.name}?`,
+      body: can(one.row, "stop") ? "The game closes and its script stops." : "The game closes.",
+      confirm: "Close tab",
+    };
+  }
   const running = open.filter(({ row }) => can(row, "stop")).length;
   return {
     title: `Close ${who(list, `${list.length} accounts`)}?`,
@@ -94,6 +101,6 @@ export function bulkQuestion(
       running === 0 ? null : `${count(running, "script stops", "scripts stop")}.`,
       waiting,
     ),
-    confirm: one ? "Close account" : "Close accounts",
+    confirm: "Close accounts",
   };
 }

@@ -5480,6 +5480,7 @@ test("closing sends only what the question described", async () => {
   );
   await tickOn("opal");
   await pressIn(".bulk-bar", "Close");
+  expect(asking()?.textContent).toContain("The game closes.");
   expect(asking()?.textContent).not.toContain("script stops");
   await update(
     fleet({
@@ -5487,8 +5488,49 @@ test("closing sends only what the question described", async () => {
       accounts: [account("opal", { revision: 8, actions: ["close", "stop"] })],
     }),
   );
-  await pressIn('[role="alertdialog"]', "Close account");
+  await pressIn('[role="alertdialog"]', "Close tab");
   expect(only(commands).body).toMatchObject({ type: "close", target: { tabId: 1, revision: 7 } });
+});
+
+test("closing one account asks the same question from its page and the bulk bar", async () => {
+  const snapshotDialog = () => ({
+    title: find('[role="alertdialog"] .dialog-title').textContent,
+    body: find('[role="alertdialog"] .dialog-body').textContent,
+    buttons: [...document.querySelectorAll('[role="alertdialog"] button')].map(
+      (button) => button.textContent,
+    ),
+  });
+  const current = fleet({
+    accounts: [
+      account("ruby", { tabId: 1, actions: ["close", "stop"] }),
+      account("jade", { ...FREE, tabId: 2, actions: ["close"] }),
+    ],
+  });
+  await openDashboard("/", current);
+
+  for (const [name, body] of [
+    ["ruby", "The game closes and its script stops."],
+    ["jade", "The game closes."],
+  ] as const) {
+    await tickOn(name);
+    await pressIn(".bulk-bar", "Close");
+    const fromBulk = snapshotDialog();
+    await pressIn('[role="alertdialog"]', "Cancel");
+    await press("Clear");
+
+    await follow(find(`.accounts [href='/account/${name}']`), name);
+    await pressIn(".account-actions", "Close");
+    const fromPage = snapshotDialog();
+    await pressIn('[role="alertdialog"]', "Cancel");
+    await goBack("Overview");
+
+    expect(fromBulk).toEqual({
+      title: `Close ${name}?`,
+      body,
+      buttons: ["Cancel", "Close tab"],
+    });
+    expect(fromBulk).toEqual(fromPage);
+  }
 });
 
 test("changing server moves only the ticked accounts that are somewhere else", async () => {
@@ -5628,7 +5670,7 @@ test("ticking works on hidden names while Redact is on", async () => {
   await pressIn(".bulk-bar", "Close");
   expect(asking()?.textContent).toContain("Close Account 1?");
   expect(leaks()).toBe(false);
-  await pressIn('[role="alertdialog"]', "Close account");
+  await pressIn('[role="alertdialog"]', "Close tab");
   expect(only(commands).body).toMatchObject({ type: "close", target: { tabId: 1 } });
   await only(commands).answer(refused());
   expect(find(".toast-title").textContent).toBe("Couldn't close Account 1. Accounts changed.");

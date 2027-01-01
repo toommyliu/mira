@@ -50,8 +50,13 @@ test("closing names a few accounts, counts many, and says how many scripts stop"
   const ask = (...names: string[]) => bulkQuestion("close", named(...names));
   assert.deepEqual(ask("Jade"), {
     title: "Close Jade?",
-    body: null,
-    confirm: "Close account",
+    body: "The game closes.",
+    confirm: "Close tab",
+  });
+  assert.deepEqual(ask("Ruby"), {
+    title: "Close Ruby?",
+    body: "The game closes and its script stops.",
+    confirm: "Close tab",
   });
   assert.deepEqual(ask("Ruby", "Jade", "Opal"), {
     title: "Close Ruby, Jade and Opal?",
