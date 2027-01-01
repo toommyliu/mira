@@ -14,7 +14,7 @@ use objc2::{
 };
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFType};
 use objc2_core_video::{
-    CVPixelBuffer, CVPixelBufferPool, CVPixelBufferPoolFlushFlags, kCVPixelBufferHeightKey,
+    CVPixelBuffer, CVPixelBufferPool, kCVPixelBufferHeightKey,
     kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
     kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA,
     kCVReturnSuccess,
@@ -126,10 +126,8 @@ pub(super) fn release_idle_buffers(player: &mut Player) {
     autoreleasepool(|_| {
         let renderer = player.renderer_mut();
         renderer.release_pooled_resources();
-        if let Some(gpu) = (renderer as &dyn Any).downcast_ref::<WgpuRenderBackend<Target>>()
-            && let Some(pool) = &gpu.target().pool
-        {
-            pool.flush(CVPixelBufferPoolFlushFlags::ExcessBuffers);
+        if let Some(gpu) = (renderer as &dyn Any).downcast_ref::<WgpuRenderBackend<Target>>() {
+            gpu.target().pool.take();
         }
     });
 }
@@ -213,7 +211,7 @@ impl Output {
             listener: MTLSharedEventListener::new(),
             width: viewport.width(),
             height: viewport.height(),
-            pool: None,
+            pool: RefCell::default(),
         };
         let descriptors = Arc::new(Descriptors::new(instance, adapter, device, queue));
         let renderer = WgpuRenderBackend::new(descriptors, target)
@@ -228,7 +226,7 @@ struct Target {
     output: Rc<Output>,
     width: u32,
     height: u32,
-    pool: Option<CFRetained<CVPixelBufferPool>>,
+    pool: RefCell<Option<CFRetained<CVPixelBufferPool>>>,
     metal: Retained<ProtocolObject<dyn MTLDevice>>,
     event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
     listener: Retained<MTLSharedEventListener>,
@@ -267,9 +265,9 @@ impl Target {
             (self.width, self.height) == (viewport.width(), viewport.height()),
             "game buffer dimensions differ from the requested viewport"
         );
-        let pool = match self.pool.as_ref() {
+        let pool = match self.pool.get_mut() {
             Some(existing) => existing,
-            None => self.pool.insert(pool(self.width, self.height)?),
+            empty => empty.insert(pool(self.width, self.height)?),
         };
         let image = buffer(pool)?;
         let metal =
@@ -324,7 +322,7 @@ impl RenderTarget for Target {
     fn resize(&mut self, _: &wgpu::Device, width: u32, height: u32) {
         self.width = width;
         self.height = height;
-        self.pool = None;
+        self.pool.take();
     }
 
     fn format(&self) -> wgpu::TextureFormat {
@@ -516,7 +514,7 @@ fn resizing_preserves_the_front_buffer_and_reuses_released_images() {
     };
     let front = draw(full, Color::RED, false);
     // Core Video can return different wrappers for one IOSurface. Retain
-    // the storage so a new allocation cannot reuse its address after a flush.
+    // the storage so a new pool cannot reuse its address.
     let mut surfaces = std::collections::HashMap::new();
     for _ in 0..32 {
         let image = draw(full, Color::BLUE, false);
@@ -529,7 +527,11 @@ fn resizing_preserves_the_front_buffer_and_reuses_released_images() {
         "used {} IOSurfaces in 32 sequential frames",
         surfaces.len()
     );
+    let in_flight = draw(full, Color::BLUE, false);
+    let storage = objc2_core_video::CVPixelBufferGetIOSurface(Some(&in_flight.image)).unwrap();
+    surfaces.insert(ptr::from_ref(&*storage), storage);
     release_idle_buffers(&mut player.lock().unwrap());
+    drop(in_flight);
     let resumed = draw(full, Color::GREEN, false);
     let storage = objc2_core_video::CVPixelBufferGetIOSurface(Some(&resumed.image)).unwrap();
     assert!(!surfaces.contains_key(&ptr::from_ref(&*storage)));
