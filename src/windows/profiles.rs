@@ -447,7 +447,7 @@ impl Editor {
                 let name = draft.saved().unwrap_or_default();
                 Dialog::new(id, true, format!("Delete “{name}”?"))
                     .description("Tabs whose auto attack uses it switch to Generic. Scripts that name it will stop with an error.")
-                    .action(Button::new("keep-profile", "Keep").on_click(move |_, w, cx| keep(w, cx)))
+                    .action(Button::new("keep-profile", "Cancel").on_click(move |_, w, cx| keep(w, cx)))
                     .action(Button::new("confirm-delete", "Delete").variant(Variant::Danger).on_click(accept))
             }
             Confirmation::Save(_) => {
