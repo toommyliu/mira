@@ -517,6 +517,7 @@ struct QueueNavigation {
     selected: Option<(QueuedJobId, usize)>,
     list: ScrollHandle,
     detail: ScrollHandle,
+    _release: Option<Subscription>,
 }
 
 impl QueueNavigation {
@@ -2292,6 +2293,20 @@ impl ScriptsWindow {
         }
     }
 
+    fn queue_navigation(
+        &mut self,
+        view: &Entity<PlayerView>,
+        cx: &Context<Self>,
+    ) -> &mut QueueNavigation {
+        let id = view.entity_id();
+        self.queues.entry(id).or_insert_with(|| QueueNavigation {
+            _release: Some(cx.observe_release(view, move |this, _, _| {
+                this.queues.remove(&id);
+            })),
+            ..Default::default()
+        })
+    }
+
     fn queue(&self, cx: &App) -> Vec<QueuedJob> {
         self.view()
             .map_or_else(Vec::new, |view| view.read(cx).script.entries())
@@ -2309,7 +2324,7 @@ impl ScriptsWindow {
             return;
         };
         let previous: Vec<_> = view.read(cx).script.entry_ids().collect();
-        let navigation = self.queues.entry(view.entity_id()).or_default();
+        let navigation = self.queue_navigation(&view, cx);
         let selected = navigation.locate(|i| previous.get(i).copied());
         view.update(cx, |view, cx| view.edit_queue(cx, remove));
         if let Some((_, index)) = selected {
@@ -2379,9 +2394,7 @@ impl ScriptsWindow {
             .script
             .entry_ids()
             .position(|entry| entry == id);
-        self.queues
-            .entry(view.entity_id())
-            .or_default()
+        self.queue_navigation(&view, cx)
             .select(index.map(|i| (id, i)));
     }
 
@@ -2809,9 +2822,7 @@ impl ScriptsWindow {
             let _ = this.update(cx, |this, cx| {
                 if let Some(view) = this.view() {
                     let id = view.read(cx).script.jobs.id_at(index);
-                    this.queues
-                        .entry(view.entity_id())
-                        .or_default()
+                    this.queue_navigation(&view, cx)
                         .select(id.map(|id| (id, index)));
                     cx.notify();
                 }
@@ -3056,9 +3067,16 @@ impl Render for ScriptsWindow {
         let open_file = self.chosen_file(cx).is_some();
         let view = self.view();
         let script = view.as_ref().map(|view| &view.read(cx).script);
-        let selected = self.shown.as_ref().and_then(|shown| {
-            let navigation = self.queues.entry(shown.id).or_default();
-            let selection = script.and_then(|script| navigation.locate(|i| script.jobs.id_at(i)));
+        let selected = view.as_ref().and_then(|view| {
+            let jobs = &view.read(cx).script.jobs;
+            let navigation = match self.queues.get_mut(&view.entity_id()) {
+                Some(navigation) => navigation,
+                None => {
+                    jobs.id_at(0)?;
+                    self.queue_navigation(view, cx)
+                }
+            };
+            let selection = navigation.locate(|i| jobs.id_at(i));
             navigation.select(selection);
             selection.map(|(_, index)| index)
         });
