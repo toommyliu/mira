@@ -133,6 +133,14 @@ fn a_package_appearing_above_the_selection_keeps_it(cx: &mut gpui::TestAppContex
             Some(zeta.join("scripts/zen.ts"))
         );
     });
+    search.update(cx, |search, cx| search.set_text(" Rotation ", cx));
+    cx.run_until_parked();
+    scripts.read_with(cx, |scripts, cx| {
+        assert_eq!(
+            scripts.target(cx).map(|entry| entry.path),
+            Some(zeta.join("scripts/earlier.ts"))
+        );
+    });
     scripts.update(cx, |scripts, cx| {
         scripts.set_page(Page::Library(Some(zeta.clone())), cx)
     });
