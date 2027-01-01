@@ -22,6 +22,22 @@ public class ProtocolTests
         Assert.True(JsonNode.DeepEquals(expected, actual), $"Expected {expected}, received {actual}");
 
     [Fact]
+    public void Replies_reuse_only_returned_buffers_within_the_limit()
+    {
+        var replies = new Protocol.ReplyBuffer();
+        var inventory = replies.Copy(new byte[8192]);
+        replies.Return(inventory);
+        var first = replies.Copy("1"u8);
+        Assert.Same(inventory.Array, first.Array);
+        Assert.NotSame(first.Array, replies.Copy("2"u8).Array);
+        Assert.Equal("1"u8, first.AsSpan());
+
+        var huge = replies.Copy(new byte[(256 << 10) + 1]);
+        replies.Return(huge);
+        Assert.NotSame(huge.Array, replies.Copy("3"u8).Array);
+    }
+
+    [Fact]
     public async Task Protocol_v1_carries_options_requests_events_and_outcomes()
     {
         using var home = new ScriptHome();
