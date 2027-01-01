@@ -1133,7 +1133,7 @@ struct LogEvent<'a> {
     #[serde(skip_serializing_if = "is_false")]
     gap: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    repeat: Option<LineJson<'a>>,
+    repeat: Option<Repeat>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     lines: Vec<LineJson<'a>>,
 }
@@ -1144,13 +1144,24 @@ impl LogEvent<'_> {
             tab_id,
             reset: page.reset,
             gap: page.gap,
-            repeat: page.repeat.as_ref().map(LineJson::of),
+            repeat: page.repeat.as_ref().map(|line| Repeat {
+                id: line.id,
+                at: line.at,
+                repeats: line.repeats,
+            }),
             lines: page.lines.iter().map(LineJson::of).collect(),
         };
         let empty =
             event.reset.is_none() && !event.gap && event.repeat.is_none() && event.lines.is_empty();
         (!empty).then(|| serde_json::to_vec(&event).expect("log lines serialize"))
     }
+}
+
+#[derive(Serialize)]
+struct Repeat {
+    id: u64,
+    at: i64,
+    repeats: u32,
 }
 
 #[derive(Serialize)]

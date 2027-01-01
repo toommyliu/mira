@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 14;
+export const API = 15;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -307,7 +307,7 @@ export const LogEvent = Schema.Union([
     tabId: TabId,
     reset: Schema.optionalKey(Schema.Int),
     gap: Schema.optionalKey(Schema.Literal(true)),
-    repeat: Schema.optionalKey(LogLine),
+    repeat: Schema.optionalKey(Schema.Struct({ id: Schema.Int, at: Millis, repeats: Schema.Int })),
     lines: Schema.optionalKey(Schema.Array(LogLine)),
   }),
 ]);

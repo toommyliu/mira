@@ -59,7 +59,8 @@ test("fleet decoding keeps the projected script and blocker and rejects unknown 
 });
 
 test("the dashboard keeps the entire log page and the separate close event", () => {
-  for (const page of [{ reset: 1, gap: true, lines }, { repeat: lines[0] }, { closed: true }]) {
+  const repeat = { id: 1, at: 3000, repeats: 3 };
+  for (const page of [{ reset: 1, gap: true, lines }, { repeat }, { closed: true }]) {
     const body = { tabId: 3, ...page };
     const decoded = decodeLog(JSON.stringify(body));
     assert.equal(decoded._tag, "Success");
