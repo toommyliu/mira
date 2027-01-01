@@ -40,7 +40,7 @@ use crate::{
         access::TabSummary,
         dialogs::DialogReply,
         jobs::ScriptPhase,
-        presence::{Login, Presence, Standing},
+        presence::{Login, Presence, Problem, Standing},
         queue::QueuedJobId,
         registry::TabRegistry,
         script::QueuedJobSummary,
@@ -400,7 +400,7 @@ impl Manager {
         });
         detail.answering = Answering::follow(detail.answering, blocker.as_ref(), cx);
         detail.missing = MissingInputs::follow(detail.missing, blocker.as_ref(), tab, cx);
-        let choosing = matches!(blocker, Some(Blocker::ChooseServer { .. }));
+        let choosing = matches!(blocker, Some(Blocker::Account(Problem::ChooseServer)));
         if choosing && !detail.choosing_server {
             self.check_stale_servers(cx);
         }
@@ -1226,7 +1226,7 @@ impl Manager {
         let tab = tab_of(fleet, id);
         let blocker = Blocker::of(presence, tab);
         let now = Instant::now();
-        let choosing = matches!(blocker, Some(Blocker::ChooseServer { .. }));
+        let choosing = matches!(blocker, Some(Blocker::Account(Problem::ChooseServer)));
         let switch = tab.filter(|tab| can_switch(tab) && !choosing);
         let facts = facts(presence, switch.is_some(), now);
         let head = self.account_head(theme, &account, presence.standing(), facts, switch, cx);

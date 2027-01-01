@@ -357,7 +357,63 @@ impl Standing {
     }
 }
 
+pub(crate) enum Problem<'a> {
+    OpenFailed(&'a str),
+    ChooseServer,
+    LoginFailed(&'a str),
+    Disconnected(&'a Relogin),
+    LoggedOut,
+    GameFailed(&'a str),
+    MissingInput,
+    ScriptError {
+        error: &'a str,
+        script: &'a Path,
+        restarts: bool,
+    },
+}
+
+impl Problem<'_> {
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::OpenFailed(_) => labels::OPEN_FAILED,
+            Self::ChooseServer => labels::CHOOSE_SERVER,
+            Self::LoginFailed(_) => labels::LOGIN_FAILED,
+            Self::Disconnected(_) => labels::DISCONNECTED,
+            Self::LoggedOut => labels::LOGGED_OUT,
+            Self::GameFailed(_) => labels::GAME_FAILED,
+            Self::MissingInput => labels::MISSING_INPUT,
+            Self::ScriptError { .. } => labels::SCRIPT_FAILED,
+        }
+    }
+}
+
 impl Presence {
+    pub(crate) fn problem(&self) -> Option<Problem<'_>> {
+        let summary = match self {
+            Self::Unopened(error) => return Some(Problem::OpenFailed(error)),
+            Self::Open(summary) => summary,
+            Self::Waiting(_) | Self::Closed(_) => return None,
+        };
+        match &summary.login {
+            Login::ChooseServer => return Some(Problem::ChooseServer),
+            Login::Failed(error) => return Some(Problem::LoginFailed(error)),
+            Login::Disconnected(relogin) => return Some(Problem::Disconnected(relogin)),
+            Login::LoggedOut if summary.asking() => return Some(Problem::LoggedOut),
+            Login::Broken(error) => return Some(Problem::GameFailed(error)),
+            _ => {}
+        }
+        let script = summary.leading_script()?;
+        match &script.phase {
+            ScriptPhase::NeedsInput => Some(Problem::MissingInput),
+            ScriptPhase::Failed(error) => Some(Problem::ScriptError {
+                error,
+                script: &script.entry,
+                restarts: summary.script.can_retry,
+            }),
+            _ => None,
+        }
+    }
+
     pub(crate) fn standing(&self) -> Standing {
         match self {
             Presence::Open(summary) => summary.standing(),

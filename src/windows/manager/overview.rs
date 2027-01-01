@@ -81,19 +81,19 @@ fn columns(pane: Pixels, theme: &Theme) -> usize {
     ((inner + gap) / (ROW_MIN + gap)).floor().clamp(1.0, 6.0) as usize
 }
 
-struct Row {
+struct Row<'a> {
     id: AccountId,
     account: Account,
     glance: Glance,
-    blocker: Option<Blocker>,
+    blocker: Option<Blocker<'a>>,
 }
 
 impl Manager {
-    fn ordered<'a>(
+    fn ordered<'a, 'b>(
         &self,
         fleet: &'a FleetSnapshot,
-        cx: &'a App,
-    ) -> Vec<(AccountId, &'a Account, &'a Presence)> {
+        cx: &'b App,
+    ) -> Vec<(AccountId, &'b Account, &'a Presence)> {
         let mut accounts: Vec<_> = self
             .scope_accounts(cx)
             .map(|account| {
@@ -114,7 +114,7 @@ impl Manager {
             .collect()
     }
 
-    fn rows(&self, fleet: &FleetSnapshot, cx: &App) -> Vec<Row> {
+    fn rows<'a>(&self, fleet: &'a FleetSnapshot, cx: &App) -> Vec<Row<'a>> {
         let now = Instant::now();
         let fixes = self.filter == Some(Standing::NeedsYou);
         let mut linked = None;
