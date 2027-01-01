@@ -478,3 +478,46 @@ async fn party_reads_track_peers_and_leadership_until_leave_or_disband() {
     game.inject(r#""cmd":"pc""#).await;
     assert_eq!(party(), solo);
 }
+
+#[tokio::test]
+async fn haste_changes_recalculate_the_global_cooldown_from_the_last_cast() {
+    use crate::bridge::CombatBackend;
+
+    let game = Game::new().await;
+    let at = 1_800_000_000_000_i64;
+    game.clock.set(at);
+    assert_eq!(read(&game, "world.GCD"), Json::Null);
+    let mut peer = game.ready("[]").await;
+    assert_eq!(read(&game, "world.GCDTS"), 0);
+    assert_eq!(read(&game, "world.GCD"), 1500);
+    game.inject(r#""cmd":"uotls","unm":"aster","o":{"intState":1,"intHP":100,"intMP":50}"#)
+        .await;
+    game.inject(
+        r#""cmd":"sAct","actions":{"active":[
+            {"ref":"aa","auto":true},{"ref":"a1","tgt":"s","cd":3000},{"ref":"a2","tgt":"s","cd":4000}
+        ]}"#,
+    )
+    .await;
+    let backend = game.backend();
+    assert!(backend.use_skill("1".into(), None, false).unwrap());
+    peer.expect("%xt%zm%gar%1%0%a1>p:101%wvz%").await;
+    game.clock.advance(400);
+    game.inject(r#""cmd":"stu","sta":{"$tha":0.5}"#).await;
+    game.clock.advance(600);
+    assert!(backend.can_use_skill(2).unwrap());
+    assert_eq!(backend.get_skill_cooldown_remaining(1), Ok(500));
+    assert_eq!(read(&game, "world.GCDTS"), at);
+    assert_eq!(read(&game, "world.GCD"), 750);
+    assert_eq!(read(&game, "world.actions.active.1.ts"), at);
+
+    game.inject(r#""cmd":"stu","sta":{"$tha":0}"#).await;
+    assert!(!backend.can_use_skill(2).unwrap());
+    assert_eq!(backend.get_skill_cooldown_remaining(2), Ok(500));
+    assert_eq!(
+        skua::global_cooldown_remaining(&game.bridge),
+        Ok(Some("500".into()))
+    );
+    assert_eq!(read(&game, "world.GCD"), 1500);
+    game.clock.advance(500);
+    assert!(backend.can_use_skill(2).unwrap());
+}

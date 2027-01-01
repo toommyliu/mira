@@ -146,6 +146,7 @@ impl Skill {
 pub struct Skills {
     pub active: BTreeMap<String, Skill>,
     pub stats: BTreeMap<String, f64>,
+    pub gcd_started_ms: i64,
     pub gcd_until_ms: Option<i64>,
     pub consumable_pending_since: Option<i64>,
 }
@@ -176,6 +177,10 @@ impl Skills {
 
     pub fn gcd_ms(&self) -> i64 {
         self.hasted_ms(1500)
+    }
+
+    fn refresh_gcd(&mut self) {
+        self.gcd_until_ms = Some(self.gcd_started_ms.saturating_add(self.gcd_ms()));
     }
 
     fn own_cooldown_until_ms(&self, skill: &Skill) -> Option<i64> {
@@ -227,7 +232,8 @@ impl Skills {
                 previous: skill.last_use_ms.replace(now_ms),
             });
             if !skill.auto {
-                self.gcd_until_ms = Some(now_ms.saturating_add(self.gcd_ms()));
+                self.gcd_started_ms = now_ms;
+                self.refresh_gcd();
             }
         }
     }
@@ -255,7 +261,10 @@ impl Skills {
                 for (key, value) in data["sta"].as_object().ok_or("sta")? {
                     match flex::opt_float(value) {
                         Ok(Some(n)) => {
-                            self.stats.insert(key.clone(), n);
+                            let previous = self.stats.insert(key.clone(), n);
+                            if key == "$tha" && previous != Some(n) && self.gcd_until_ms.is_some() {
+                                self.refresh_gcd();
+                            }
                         }
                         Ok(None) => {}
                         Err(_) => out.push(WorldEvent::Malformed("stat")),

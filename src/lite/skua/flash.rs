@@ -40,6 +40,8 @@ enum Root {
     Bank,
     Shop,
     Skills,
+    Gcd,
+    GcdTimestamp,
     Lock,
     Servers,
     Username,
@@ -83,6 +85,8 @@ impl Root {
                 "bankinfo" if matches!(parts.next()?, "items" | "BankArray") => Self::Bank,
                 "shopinfo" => Self::Shop,
                 "actions" if parts.next()? == "active" => Self::Skills,
+                "GCD" => Self::Gcd,
+                "GCDTS" => Self::GcdTimestamp,
                 "lock" => Self::Lock,
                 _ => return None,
             },
@@ -353,6 +357,8 @@ impl ProtocolBackend<'_> {
                 None => serde_json::to_string(&rows::inventory(w)),
             },
             Root::Shop => shop(w, parts),
+            Root::Gcd => leaf(w.uid.map(|_| w.skills.gcd_ms()), parts),
+            Root::GcdTimestamp => leaf(w.uid.map(|_| w.skills.gcd_started_ms), parts),
             Root::Skills => array(
                 combat::SLOTS
                     .into_iter()
