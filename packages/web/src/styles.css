@@ -2562,6 +2562,10 @@ span.log-text[data-tone] {
   min-height: 0;
 }
 
+:is(.detail, .targets) > .empty {
+  padding-inline: var(--space-16);
+}
+
 .library > .search {
   margin: var(--space-12) var(--space-8) 0;
 }
