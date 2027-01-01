@@ -254,9 +254,10 @@ static partial class Worker
             host.CollectUnloaded();
         }
 
-        public byte[]? Call(byte[] request, CancellationToken cancel) => Wait("call", request, cancel);
+        public ArraySegment<byte> Call(byte[] request, CancellationToken cancel, ReplyBuffer? buffer) =>
+            Wait("call", request, cancel, buffer);
 
-        public byte[]? Ask(byte[] dialog, CancellationToken cancel) => Wait("ask", dialog, cancel);
+        public byte[]? Ask(byte[] dialog, CancellationToken cancel) => Wait("ask", dialog, cancel, null).Array;
 
         public void Log(string level, string text) => host.Send(json =>
         {
@@ -273,13 +274,13 @@ static partial class Worker
             if (frame.TryGetProperty("error", out var error) && error.GetString() is { } message)
                 call.Fail(message);
             else
-                call.Answer(frame.TryGetProperty("ok", out var ok) ? JsonMarshal.GetRawUtf8Value(ok).ToArray() : null);
+                call.Answer(frame.TryGetProperty("ok", out var ok) ? ok : default);
         }
 
-        private byte[]? Wait(string type, byte[] request, CancellationToken cancel)
+        private ArraySegment<byte> Wait(string type, byte[] request, CancellationToken cancel, ReplyBuffer? buffer)
         {
             var id = host.NextCall();
-            var call = new PendingCall();
+            var call = new PendingCall(buffer);
             try
             {
                 lock (sending)
@@ -314,15 +315,21 @@ static partial class Worker
         }
     }
 
-    private sealed class PendingCall
+    private sealed class PendingCall(ReplyBuffer? buffer)
     {
         private readonly ManualResetEventSlim settled = new(false, 0);
         private int state;
-        private byte[]? answer;
+        private ArraySegment<byte> answer;
         private string? error;
         private bool canceled;
 
-        public void Answer(byte[]? value) => Settle(() => answer = value);
+        public void Answer(JsonElement value) => Settle(() =>
+        {
+            if (value.ValueKind == JsonValueKind.Undefined)
+                return;
+            var bytes = JsonMarshal.GetRawUtf8Value(value);
+            answer = buffer?.Copy(bytes) ?? bytes.ToArray();
+        });
 
         public void Fail(string message) => Settle(() => error = message);
 
@@ -334,7 +341,7 @@ static partial class Worker
                 settled.Wait(cancel);
         }
 
-        public byte[]? Result(CancellationToken cancel) =>
+        public ArraySegment<byte> Result(CancellationToken cancel) =>
             canceled ? throw new OperationCanceledException(cancel)
             : error is not null ? throw new MiraException(error)
             : answer;

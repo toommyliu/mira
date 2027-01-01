@@ -599,10 +599,10 @@ public class BotTests
     {
         public List<byte[]> Calls { get; } = [];
         public CancellationToken Stopping => CancellationToken.None;
-        public byte[]? Call(byte[] request, CancellationToken cancel)
+        public ArraySegment<byte> Call(byte[] request, CancellationToken cancel, ReplyBuffer? buffer)
         {
             Calls.Add(request);
-            return null;
+            return default;
         }
         public byte[]? Ask(byte[] dialog, CancellationToken cancel) => null;
         public void Log(string level, string text) { }

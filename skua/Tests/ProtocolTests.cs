@@ -79,6 +79,8 @@ public class ProtocolTests
                     bot.Events.QuestAccepted += id => quest = id;
                     if (bot.ShowMessageBox("Continue?", CoreFarms.Title, true) != true)
                         throw new Exception("Declined");
+                    if (bot.Inventory.Items.Count != 1)
+                        throw new Exception("Missing inventory item");
                     var c = bot.Config;
                     var route = c.Get<Route>(Return_Trip[0]);
                     var inputs = FormattableString.Invariant($"{c.Get<int>("Count")} {c.Get<string>("Note")} {route} {c.Get<bool>("Enabled")} {c.Get<double>("Delay")}");
@@ -245,6 +247,11 @@ public class ProtocolTests
             Check(Frame("warning"), Read());
             long waiting = Expect("next", Read());
             Send(Frame("answer", dialog));
+            var inventory = Read();
+            Assert.Equal("world.myAvatar.items", inventory["request"]!["args"]![0]!.ToString());
+            var items = Frame("reply", inventory["id"]!.GetValue<long>());
+            items["ok"] = JsonSerializer.Serialize(new[] { new { ItemID = 1, sDesc = new string('x', 8192) } });
+            Send(items);
             Send(Frame("reply", Expect("call", Read())));
             Check(Frame("log"), Read());
             Check(Frame("cancel", waiting), Read());

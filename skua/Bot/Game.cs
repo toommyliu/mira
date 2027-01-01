@@ -13,6 +13,7 @@ public sealed class Game
     private readonly Pace pooled = new(TimeProvider.System);
     private CancellationToken scriptCalls;
     private int warned;
+    private readonly ReplyBuffer replies = new();
 
     public Game(IConnection connection, CancellationToken stopping)
     {
@@ -149,7 +150,7 @@ public sealed class Game
         call.Token.ThrowIfCancellationRequested();
         byte[] asked = request.Encode();
         if (calls.Value.Worker is not null)
-            return Json.ParseReply(connection.Call(asked, call.Token));
+            return Json.ParseReply(connection.Call(asked, call.Token, null));
 
         var pace = Thread.CurrentThread.IsThreadPoolThread ? pooled : threads.Value!;
         var delay = pace.Delay();
@@ -160,14 +161,16 @@ public sealed class Game
             if (call.Token.WaitHandle.WaitOne(delay))
                 throw new OperationCanceledException(call.Token);
         }
-        byte[]? reply = null;
+        ArraySegment<byte> reply = default;
         try
         {
-            return Json.ParseReply(reply = connection.Call(asked, call.Token));
+            reply = connection.Call(asked, call.Token, replies);
+            return Json.ParseReply(reply);
         }
         finally
         {
             pace.Answered(asked, reply);
+            replies.Return(reply);
         }
     }
 
@@ -195,9 +198,12 @@ public static class Json
     internal static JsonNode? Parse(byte[]? json) => json is null ? null : JsonNode.Parse(json);
 
     // JsonNode.Parse would copy the entire UTF-8 string before we read its text.
-    internal static JsonNode? ParseReply(byte[]? json) => json is [(byte)'"', ..]
-        ? JsonValue.Create(JsonSerializer.Deserialize<string>(json))
-        : Parse(json);
+    internal static JsonNode? ParseReply(ReadOnlySpan<byte> json) => json switch
+    {
+        [] => null,
+        [(byte)'"', ..] => JsonValue.Create(JsonSerializer.Deserialize<string>(json)),
+        _ => JsonNode.Parse(json),
+    };
 
     public static T? DeserializeObject<T>(Stream value)
     {
