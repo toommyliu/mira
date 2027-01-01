@@ -91,6 +91,16 @@ impl ServerDirectory {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn fail(cx: &mut App) {
+        cx.global_mut::<Self>().status =
+            ServerCheckStatus::Failed(Moment::ago(SERVERS_RECHECK_AFTER));
+    }
+
+    pub(crate) fn fetched_at(cx: &App) -> Option<Moment> {
+        cx.try_global::<Self>()?.fetched_at
+    }
+
     pub(crate) fn servers(cx: &App) -> &[net::Server] {
         cx.try_global::<Self>()
             .map_or(&[], |directory| &directory.list)

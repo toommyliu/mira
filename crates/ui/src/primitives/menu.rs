@@ -1084,7 +1084,11 @@ fn rows(
                                 .min_w_0()
                                 .truncate()
                                 .text_caption(typography)
-                                .text_color(theme.muted_foreground)
+                                .text_color(if danger {
+                                    theme.destructive
+                                } else {
+                                    theme.muted_foreground
+                                })
                                 .child(status),
                         )
                         .child(super::Tooltip::new("footer-tip", label, button))

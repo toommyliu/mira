@@ -20,7 +20,10 @@ use mira_ui::{
 
 use super::{
     Ask, Manager, Scope, Topic,
-    blocker::{Answering, Blocker, MissingInputs, Quick, SERVER_ROW, ServerList, server_of},
+    blocker::{
+        Answering, Blocker, FOCUS_RING, MissingInputs, Quick, SERVER_ROW, SERVER_STATUS,
+        ServerList, server_of,
+    },
     input,
     overview::{can_launch, small},
     run::RunRequest,
@@ -81,6 +84,7 @@ pub(super) struct Detail {
     missing: Option<MissingInputs>,
     typed_in: Option<FocusHandle>,
     choosing_server: bool,
+    switching_server: bool,
     servers: ScrollHandle,
     queue: FocusHandle,
     cursor: Option<QueuedJobId>,
@@ -105,6 +109,7 @@ impl Detail {
             missing: None,
             typed_in: None,
             choosing_server: false,
+            switching_server: false,
             servers: ScrollHandle::new(),
             queue: cx.focus_handle(),
             cursor: None,
@@ -881,6 +886,13 @@ impl Manager {
             )
     }
 
+    pub(super) fn shows_server_age(&self) -> bool {
+        let on_page = |detail: &Detail| detail.choosing_server || detail.switching_server;
+        self.moving.active().is_some()
+            || self.form.as_ref().is_some_and(|form| form.open)
+            || self.detail.as_ref().is_some_and(on_page)
+    }
+
     fn server_menu(
         &self,
         theme: &Theme,
@@ -907,24 +919,25 @@ impl Manager {
         let scroll = self.detail.as_ref().map(|detail| detail.servers.clone());
         let scroll = scroll.unwrap_or_default();
         let opened = with(cx, |this, open: bool, cx| {
+            if let Some(detail) = &mut this.detail {
+                detail.switching_server = open;
+                detail.servers.set_offset(Default::default());
+            }
             if open {
-                if let Some(detail) = &this.detail {
-                    detail.servers.set_offset(Default::default());
-                }
                 this.check_stale_servers(cx)
             }
+            cx.notify();
         });
         let connect = Rc::new(with(cx, move |this, server, cx| {
             this.connect(number, server, cx)
         }));
         let inset = theme.space(1.5);
-        let focus_ring = px(2.0);
-        let row_padding = theme.space(2.5);
+        let list_inset = theme.space(2.5) + FOCUS_RING;
         Popover::new(("server-menu", number))
             .align(Align::Start)
             .width(PICKER_WIDTH)
-            .max_height(SERVER_ROW * SERVER_MENU_ROWS + inset * 2.0)
-            .inset(inset - focus_ring)
+            .max_height(SERVER_ROW * SERVER_MENU_ROWS + SERVER_STATUS + inset * 2.0)
+            .inset(inset - FOCUS_RING)
             .trigger(trigger)
             .on_open_change(opened)
             .content(move |close, _, _| {
@@ -933,25 +946,11 @@ impl Manager {
                     close.close(window, cx);
                     connect(server, window, cx);
                 };
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
+                let list = ServerList::new("switch", vec![here.clone()], choose);
+                v_flex()
                     .min_h_0()
-                    .child(
-                        div()
-                            .id("server-menu-scroll")
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .scrollbar_width(Scrollbar::GUTTER)
-                            .track_scroll(&scroll)
-                            .px(row_padding + focus_ring)
-                            .py(focus_ring)
-                            .child(nav::pane_start(scroll.clone()))
-                            .child(ServerList::new("switch", vec![here.clone()], choose))
-                            .child(nav::pane_end()),
-                    )
-                    .child(Scrollbar::new("server-menu-scrollbar", scroll.clone()))
+                    .px(list_inset)
+                    .child(list.scroll(scroll.clone()))
                     .into_any_element()
             })
     }

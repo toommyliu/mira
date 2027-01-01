@@ -567,6 +567,89 @@ fn snapshot_retrying_the_server_picker() {
     }
 }
 
+#[test]
+fn snapshot_failed_server_checks() {
+    fn fail(list: &[Server], cx: &mut gpui::HeadlessAppContext) {
+        cx.update(|cx| {
+            if list.is_empty() {
+                cx.set_global(ServerDirectory::sample_after_failure(Vec::new()));
+            } else {
+                let checked = crate::moment::Moment::ago(Duration::from_secs(12 * 60));
+                cx.set_global(ServerDirectory::sample_at(list.to_vec(), checked));
+                ServerDirectory::fail(cx);
+            }
+        });
+    }
+    fn open_mover(manager: &mut Manager, _: &mut Window, cx: &mut Context<Manager>) {
+        cx.set_global(ServerDirectory::sample(servers()));
+        manager.checked.extend(["main", "alt2"].map(id));
+        manager.move_servers(["main", "alt2"].map(id).into(), HashSet::new(), cx);
+    }
+    for (listed, list) in [("empty", Vec::new()), ("listed", servers())] {
+        shoot_with(
+            &format!("manager-servers-failed-menu-{listed}"),
+            opening(),
+            Scene::MidRun,
+            None,
+            |cx, owner| {
+                fail(&list, cx);
+                click_at(555.0, 339.0)(cx, owner);
+            },
+            |manager, _, cx| {
+                cx.set_global(ServerDirectory::sample(servers()));
+                manager.edit(None, cx);
+            },
+        );
+        shoot_with(
+            &format!("manager-servers-failed-mover-{listed}"),
+            opening(),
+            Scene::MidRun,
+            None,
+            |cx, _| fail(&list, cx),
+            open_mover,
+        );
+        shoot_with(
+            &format!("manager-servers-failed-page-{listed}"),
+            opening(),
+            Scene::MidRun,
+            None,
+            |cx, _| fail(&list, cx),
+            |manager, _, cx| {
+                cx.set_global(ServerDirectory::sample(servers()));
+                let presence = signing_in(Login::ChooseServer);
+                TabRegistry::supply_tabs(vec![tab_for("alt1", &presence)], cx);
+                set_presence(id("alt1"), presence, cx);
+                manager.open_page(id("alt1"), cx);
+            },
+        );
+    }
+    let many: Vec<Server> = (1..=12)
+        .map(|n| Server::sample(&format!("Server {n}"), 100 * n, 2000, 50))
+        .collect();
+    shoot_with(
+        "manager-servers-failed-mover-short",
+        super::account_page::minimum(),
+        Scene::MidRun,
+        None,
+        |cx, _| fail(&many, cx),
+        open_mover,
+    );
+    shoot_with(
+        "manager-servers-failed-mover-large-text",
+        opening(),
+        Scene::MidRun,
+        None,
+        |cx, _| {
+            fail(&servers(), cx);
+            cx.update(|cx| {
+                cx.global_mut::<mira_ui::Theme>().typography =
+                    mira_ui::theme::Typography::sized(16.0);
+            })
+        },
+        open_mover,
+    );
+}
+
 fn farming(script: Option<ScriptState>) -> Presence {
     let playing = online("main", "battleon", "Enter", script);
     Presence::Open(Summary {

@@ -20,6 +20,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use gpui::{
@@ -56,6 +57,7 @@ use crate::{
         servers::{ServerCheckStatus, ServerDirectory},
         view::{FleetSnapshot, FleetView, FleetViewLease},
     },
+    moment::Moment,
     schedules,
     script_inputs::{self, Values},
     scripting::RuntimeFailure,
@@ -271,11 +273,17 @@ impl Says {
     }
 }
 
-fn server_note(status: ServerCheckStatus) -> SharedString {
-    match status {
+fn server_note(cx: &App) -> SharedString {
+    match ServerDirectory::status(cx) {
         ServerCheckStatus::Idle | ServerCheckStatus::Running => "Checking servers…".into(),
         ServerCheckStatus::Done(at) => format!("Checked {}", ago(at.elapsed())).into(),
-        ServerCheckStatus::Failed(_) => "Couldn't check servers".into(),
+        ServerCheckStatus::Failed(_) => {
+            let age = ServerDirectory::fetched_at(cx).map(Moment::elapsed);
+            match age.filter(|age| *age >= Duration::from_secs(60)) {
+                Some(age) => format!("Couldn't check servers. Last checked {}.", ago(age)).into(),
+                None => "Couldn't check servers".into(),
+            }
+        }
     }
 }
 

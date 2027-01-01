@@ -671,16 +671,18 @@ impl Manager {
                     items = server_items(servers, Some(current.as_deref()), &pick, cx);
                     items.push(MenuItem::separator().pinned());
                 }
-                items.push(
-                    MenuItem::footer_action(
-                        server_note(status),
-                        Icon::RefreshCw,
-                        "Check again",
-                        matches!(status, ServerCheckStatus::Running),
-                        |_, cx| ServerDirectory::refresh(cx),
-                    )
-                    .disabled(!status.ready()),
-                );
+                let footer = MenuItem::footer_action(
+                    server_note(cx),
+                    Icon::RefreshCw,
+                    "Check again",
+                    matches!(status, ServerCheckStatus::Running),
+                    |_, cx| ServerDirectory::refresh(cx),
+                )
+                .disabled(!status.ready());
+                items.push(match status {
+                    ServerCheckStatus::Failed(_) if servers.is_empty() => footer.danger(),
+                    _ => footer,
+                });
                 items
             });
         let mode = settings::lite_tabs(cx).then(|| {
@@ -1027,7 +1029,7 @@ impl Manager {
     fn window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let fleet = self.drawn_fleet(cx);
-        self.keep_clock(fleet.timed, cx);
+        self.keep_clock(fleet.timed || self.shows_server_age(), cx);
         let store = AccountsStore::read(cx);
         let loaded = store.open_error().is_none();
         let content = match store.open_error() {
