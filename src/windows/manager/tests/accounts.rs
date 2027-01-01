@@ -140,11 +140,22 @@ fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpu
         manager.run(picked, dir.join("hunt.ts"), cx);
     });
     cx.run_until_parked();
-    manager.read_with(cx, |manager, _| {
-        let Ask::Run { targets, .. } = manager.confirm.active().unwrap() else {
+    manager.update(cx, |manager, cx| {
+        let pending = manager.answer(cx).unwrap();
+        let Ask::Run {
+            targets, values, ..
+        } = &pending
+        else {
             panic!("replacing the healthy account's script should ask first");
         };
         assert_eq!(targets, &[id("alt2")]);
+        assert!(manager.answer(cx).is_none());
+        let inputs = Arc::downgrade(values);
+        assert_eq!(inputs.strong_count(), 1);
+
+        manager.ask(pending, cx);
+        manager.dismiss(cx);
+        assert!(inputs.upgrade().is_none());
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
