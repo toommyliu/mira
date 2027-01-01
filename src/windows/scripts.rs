@@ -544,6 +544,7 @@ impl QueueNavigation {
             .map(|(_, index)| index)
     }
 
+    #[cfg(test)]
     fn pick(&mut self, index: Option<usize>, queue: &[QueuedJob]) {
         self.select(index.and_then(|index| Some((queue.get(index)?.id, index))));
     }
@@ -555,12 +556,18 @@ impl QueueNavigation {
         self.selected = selection;
     }
 
-    fn after_removal(&mut self, previous: &[QueuedJobId], selected: usize, queue: &[QueuedJob]) {
-        let index = previous[selected..]
+    fn after_removal(
+        &mut self,
+        previous: &[QueuedJobId],
+        selected: usize,
+        remaining: impl Iterator<Item = QueuedJobId>,
+    ) {
+        let positions: HashMap<_, _> = remaining.enumerate().map(|(i, id)| (id, i)).collect();
+        let neighbor = previous[selected..]
             .iter()
             .chain(previous[..selected].iter().rev())
-            .find_map(|id| queue.iter().position(|entry| entry.id == *id));
-        self.pick(index, queue);
+            .find_map(|id| positions.get(id).map(|&index| (*id, index)));
+        self.select(neighbor);
     }
 }
 
@@ -2298,19 +2305,15 @@ impl ScriptsWindow {
     }
 
     fn remove_queue_entries(&mut self, cx: &mut Context<Self>, remove: impl FnOnce(&mut Queue)) {
-        let Some(shown) = &self.shown else {
+        let Some(view) = self.view() else {
             return;
         };
-        let Some(view) = shown.view.upgrade() else {
-            return;
-        };
-        let queue = view.read(cx).script.entries();
-        let navigation = self.queues.entry(shown.id).or_default();
-        let selected = navigation.index(&queue);
-        let previous: Vec<_> = queue.iter().map(|entry| entry.id).collect();
+        let previous: Vec<_> = view.read(cx).script.entry_ids().collect();
+        let navigation = self.queues.entry(view.entity_id()).or_default();
+        let selected = navigation.locate(|i| previous.get(i).copied());
         view.update(cx, |view, cx| view.edit_queue(cx, remove));
-        if let Some(selected) = selected {
-            navigation.after_removal(&previous, selected, &view.read(cx).script.entries());
+        if let Some((_, index)) = selected {
+            navigation.after_removal(&previous, index, view.read(cx).script.entry_ids());
         }
         cx.notify();
     }

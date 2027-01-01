@@ -26,7 +26,7 @@ fn queue_selection_follows_the_entry_and_moves_to_its_neighbor_on_removal() {
     let previous: Vec<_> = queue.iter().map(|entry| entry.id).collect();
     navigation.pick(Some(1), &queue);
     queue.drain(..2);
-    navigation.after_removal(&previous, 1, &queue);
+    navigation.after_removal(&previous, 1, queue.iter().map(|row| row.id));
     assert_eq!(selected(&navigation, &queue), Some(previous[2]));
 }
 
