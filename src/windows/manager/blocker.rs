@@ -3,14 +3,15 @@ use std::{collections::HashSet, path::PathBuf, rc::Rc};
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, NoAction,
-    ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, Theme, h_flex,
     nav::{self, Axis, Step},
     primitives::{
-        Button, Input,
+        Button, Icon, Input, Scrollbar,
         button::{Size, Variant},
     },
     v_flex,
@@ -20,7 +21,8 @@ use super::{
     INPUTS_UNREADABLE, Manager, dotnet_refusal,
     overview::small,
     run::fitting,
-    schedule::loading,
+    schedule::{loading, note, problem as problem_note},
+    server_note,
     view::{members_only, server_load, server_players},
     with,
 };
@@ -93,6 +95,8 @@ pub(super) enum Quick {
 const QUICK_CHOICES: usize = 2;
 const FORM_WIDTH: Pixels = px(420.0);
 pub(super) const SERVER_ROW: Pixels = px(32.0);
+pub(super) const SERVER_STATUS: Pixels = px(36.0);
+pub(super) const FOCUS_RING: Pixels = px(2.0);
 const ERROR_LINES: usize = 4;
 const PROMPT: &str = "ManagerPrompt";
 
@@ -328,6 +332,7 @@ type Choose = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub(super) struct ServerList {
     id: &'static str,
     here: Vec<Option<SharedString>>,
+    scroll: Option<ScrollHandle>,
     choose: Choose,
 }
 
@@ -340,8 +345,64 @@ impl ServerList {
         Self {
             id,
             here,
+            scroll: None,
             choose: Rc::new(choose),
         }
+    }
+
+    pub(super) fn scroll(mut self, scroll: ScrollHandle) -> Self {
+        self.scroll = Some(scroll);
+        self
+    }
+
+    fn empty(&self, theme: &Theme, focus: FocusHandle, cx: &App) -> Div {
+        let status = ServerDirectory::status(cx);
+        let said = match status {
+            ServerCheckStatus::Idle | ServerCheckStatus::Running => {
+                return loading(theme, self.id, "Checking servers…")
+                    .track_focus(&focus.tab_stop(true));
+            }
+            ServerCheckStatus::Failed(_) => problem_note(theme, self.id, server_note(cx)),
+            ServerCheckStatus::Done(_) => note(theme, self.id, "No servers found"),
+        };
+        h_flex()
+            .gap(theme.space(1.5))
+            .child(said.min_w_0().text_size(small(theme)))
+            .child(
+                Button::new((self.id, 1_usize), "Check again")
+                    .flex_none()
+                    .focus(focus.clone())
+                    .variant(Variant::Ghost)
+                    .size(Size::Small)
+                    .disabled(!status.ready())
+                    .on_click(move |_, window, cx| {
+                        window.focus(&focus, cx);
+                        ServerDirectory::refresh(cx)
+                    }),
+            )
+    }
+
+    fn status(&self, theme: &Theme, recheck: FocusHandle, cx: &App) -> Div {
+        let status = ServerDirectory::status(cx);
+        let checking = matches!(status, ServerCheckStatus::Running);
+        h_flex()
+            .flex_none()
+            .justify_between()
+            .gap(theme.space(1.5))
+            .min_h(SERVER_STATUS)
+            .py(theme.space(0.75))
+            .border_color(theme.border.opacity(0.5))
+            .child(note(theme, self.id, server_note(cx)).min_w_0())
+            .child(
+                Button::icon((self.id, 1_usize), Icon::RefreshCw, "Check again")
+                    .flex_none()
+                    .focus(recheck)
+                    .mr(-(theme.layout.control_sm - Size::Medium.icon_size()) / 2.0)
+                    .size(Size::Small)
+                    .busy(checking)
+                    .disabled(!checking && !status.ready())
+                    .on_click(|_, _, cx| ServerDirectory::refresh(cx)),
+            )
     }
 
     fn on(&self, server: &Server) -> usize {
@@ -422,75 +483,44 @@ impl RenderOnce for ServerList {
             .into_iter()
             .map(|id| nav::focus_handle(SharedString::from(id), window, cx))
             .collect();
-        let [list, loading_note] = ["list", "loading"].map(|part| {
+        let [list, arrival, recheck] = ["list", "arrival", "recheck"].map(|part| {
             nav::focus_handle(
                 SharedString::from(format!("{}-{part}", self.id)),
                 window,
                 cx,
             )
         });
-        let arriving = loading_note.is_focused(window);
-        let status = ServerDirectory::status(cx);
+        let arriving = arrival.is_focused(window);
         let servers = ServerDirectory::servers(cx);
         let offered: Vec<bool> = servers.iter().map(|server| self.offers(server)).collect();
         let first = offered.iter().position(|offered| *offered);
-        let recheck = loading_note.clone();
         let rows: Vec<Button> = servers
             .iter()
             .zip(&focuses)
             .map(|(server, focus)| self.row(&theme, server, focus))
             .collect();
-        let note = |text: &'static str| {
-            div()
-                .text_size(small(&theme))
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
-        let checked = match status {
-            ServerCheckStatus::Idle | ServerCheckStatus::Running => {
-                let note = loading(&theme, self.id, "Checking servers…");
-                Some(note.track_focus(&loading_note.tab_stop(servers.is_empty())))
-            }
-            ServerCheckStatus::Failed(_) => Some(
-                h_flex()
-                    .flex_wrap()
-                    .gap(theme.space(1.5))
-                    .child(
-                        note(if servers.is_empty() {
-                            "Couldn't check servers."
-                        } else {
-                            "Couldn't check servers. These counts may be old."
-                        })
-                        .text_color(theme.destructive),
-                    )
-                    .child(
-                        Button::new((self.id, 1_usize), "Check again")
-                            .variant(Variant::Ghost)
-                            .size(Size::Small)
-                            .disabled(!status.ready())
-                            .on_click(move |_, window, cx| {
-                                window.focus(&recheck, cx);
-                                ServerDirectory::refresh(cx)
-                            }),
-                    ),
-            ),
-            ServerCheckStatus::Done(_) if servers.is_empty() => {
-                Some(div().child(note("No servers found.")))
-            }
-            ServerCheckStatus::Done(_) => None,
+        let (empty, status) = if servers.is_empty() {
+            let held = recheck.is_focused(window);
+            let focus = if held { recheck } else { arrival };
+            (Some(self.empty(&theme, focus, cx)), None)
+        } else {
+            (None, Some(self.status(&theme, recheck, cx)))
         };
         if let Some(first) = first.filter(|_| arriving) {
             let first = focuses[first].clone();
             window.defer(cx, move |window, cx| window.focus(&first, cx));
         }
-        v_flex()
+        let row_inset = theme.space(2.5);
+        let rows = v_flex()
+            .children(empty)
+            .child(v_flex().mx(-row_inset).children(rows));
+        let panel = v_flex()
             .id(SharedString::from(format!("{}-servers", self.id)))
             .role(Role::Group)
             .aria_label("Servers")
             .track_focus(&list)
             .w_full()
             .max_w(FORM_WIDTH)
-            .gap(theme.space(1.0))
             .on_key_down(move |event, window, cx| {
                 let Some(step) = Step::from_key(event, Axis::Vertical) else {
                     return;
@@ -502,9 +532,38 @@ impl RenderOnce for ServerList {
                     window.focus(&focuses[to], cx);
                     cx.stop_propagation();
                 }
-            })
-            .children(checked)
-            .child(v_flex().mx(-theme.space(2.5)).children(rows))
+            });
+        let Some(scroll) = self.scroll else {
+            return panel
+                .children(status.map(|status| status.border_b_1().mb(theme.space(1.0))))
+                .child(rows);
+        };
+        let inset = row_inset + FOCUS_RING;
+        panel
+            .min_h_0()
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .mx(-inset)
+                    .child(
+                        div()
+                            .id((self.id, 2_usize))
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .scrollbar_width(Scrollbar::GUTTER)
+                            .track_scroll(&scroll)
+                            .px(inset)
+                            .py(FOCUS_RING)
+                            .child(nav::pane_start(scroll.clone()))
+                            .child(rows)
+                            .child(nav::pane_end()),
+                    )
+                    .child(Scrollbar::new((self.id, 3_usize), scroll)),
+            )
+            .children(status.map(|status| status.border_t_1().mr(Scrollbar::GUTTER)))
     }
 }
 

@@ -6,7 +6,7 @@ use std::{
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
@@ -111,6 +111,7 @@ impl Seen {
 pub(super) struct Moving {
     accounts: Vec<AccountId>,
     picks: HashSet<AccountId>,
+    scroll: ScrollHandle,
 }
 
 struct Picked<'a> {
@@ -184,7 +185,11 @@ impl Manager {
         cx: &mut Context<Self>,
     ) {
         self.check_stale_servers(cx);
-        self.moving = DialogState::Open(Moving { accounts, picks });
+        self.moving = DialogState::Open(Moving {
+            accounts,
+            picks,
+            scroll: ScrollHandle::new(),
+        });
         cx.notify();
     }
 
@@ -264,7 +269,7 @@ impl Manager {
             format!("Change server on {}", plural(here.len(), "account")),
         )
         .width(PICKER_WIDTH)
-        .body(ServerList::new("move", here, choose))
+        .body(ServerList::new("move", here, choose).scroll(moving.scroll.clone()))
         .on_close(move |window, cx| close((), window, cx))
     }
 

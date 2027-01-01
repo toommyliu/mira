@@ -5,7 +5,8 @@ use super::{
     *,
 };
 use crate::{
-    fleet::servers::ServerDirectory, net::Server, scripting::Level, tabs::dialogs::DialogReply,
+    fleet::servers::ServerDirectory, moment::Moment, net::Server, scripting::Level,
+    tabs::dialogs::DialogReply, windows::manager::blocker::SERVER_STATUS,
 };
 
 fn running(minutes: u64) -> ScriptState {
@@ -65,7 +66,7 @@ fn show(manager: &mut Manager, username: &str, cx: &mut Context<Manager>) {
     manager.open_page(id(username), cx);
 }
 
-fn minimum() -> gpui::Size<gpui::Pixels> {
+pub(super) fn minimum() -> gpui::Size<gpui::Pixels> {
     size(px(720.0), px(420.0))
 }
 
@@ -1192,6 +1193,96 @@ fn the_server_menu_keeps_focus_while_it_checks_servers(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
+fn checking_servers_again_keeps_the_listed_servers_and_focus(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-server-recheck", cx);
+    manager.update(cx, |manager, cx| {
+        cx.set_global(ServerDirectory::sample_after_failure(servers()));
+        show_running(manager, false, cx);
+    });
+    cx.run_until_parked();
+    press("Server: Twig", cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|_, cx| ServerDirectory::fail(cx));
+    press("Check again", cx);
+    for says in ["Checking servers…", "Checked just now"] {
+        assert!(menu_open(cx) && shows(says, cx), "{says}");
+        assert!(shows("Artix", cx));
+        assert_eq!(focused(cx), "Check again");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    cx.simulate_keystrokes("up");
+    assert_eq!(focused(cx), "Yokai");
+    cx.update(|_, cx| ServerDirectory::fail(cx));
+    cx.run_until_parked();
+    assert!(tab_to("Check again", cx));
+    cx.simulate_keystrokes("down");
+    assert_eq!(focused(cx), "Artix");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn an_empty_server_list_can_be_checked_again(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-server-none", cx);
+    let checked = Moment::ago(Duration::from_secs(30));
+    manager.update(cx, |manager, cx| {
+        cx.set_global(ServerDirectory::sample_at(servers(), checked));
+        show_running(manager, false, cx);
+    });
+    cx.run_until_parked();
+    press("Server: Twig", cx);
+    press("Check again", cx);
+    assert!(menu_open(cx) && shows("No servers found", cx));
+    assert_eq!(focused(cx), "Check again");
+
+    cx.update(|_, cx| cx.set_global(ServerDirectory::sample_at(Vec::new(), checked)));
+    press("Check again", cx);
+    assert!(menu_open(cx) && shows("No servers found", cx));
+    assert_eq!(focused(cx), "Check again");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_clock_runs_while_a_server_picker_shows_when_it_checked(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-server-clock", cx);
+    let ticks = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        manager.read_with(cx, |manager, _| manager.clock.is_some())
+    };
+    manager.update(cx, |manager, cx| {
+        cx.set_global(ServerDirectory::sample(servers()));
+        supply(HashMap::new(), cx);
+        let presence = online("main", "battleon", "Enter", None);
+        supply_tab("main", presence.clone(), tab_for("main", &presence), cx);
+        show(manager, "main", cx);
+    });
+    assert!(!ticks(cx));
+    press("Server: Twig", cx);
+    assert!(ticks(cx), "the account page's menu");
+    cx.simulate_keystrokes("escape");
+    assert!(!ticks(cx));
+
+    manager.update(cx, |manager, cx| manager.edit(None, cx));
+    assert!(ticks(cx), "the account form");
+    manager.update(cx, |manager, cx| manager.close_form(cx));
+    assert!(!ticks(cx));
+
+    manager.update(cx, |manager, cx| {
+        manager.move_servers(vec![id("main")], HashSet::new(), cx)
+    });
+    assert!(ticks(cx), "the server mover");
+    cx.simulate_keystrokes("escape");
+    assert!(!ticks(cx));
+
+    manager.update(cx, |manager, cx| {
+        show_login(Login::ChooseServer, manager, cx)
+    });
+    assert!(ticks(cx), "the account page's list");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn arrow_keys_scroll_the_server_menu_to_the_focused_server(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_page("account-server-scroll", cx);
     cx.simulate_resize(minimum());
@@ -1217,7 +1308,8 @@ fn arrow_keys_scroll_the_server_menu_to_the_focused_server(cx: &mut gpui::TestAp
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert_eq!(menu(cx), opened);
-    let last = gpui::point(opened.center().x, opened.bottom() - row);
+    let list_bottom = opened.bottom() - SERVER_STATUS;
+    let last = gpui::point(opened.center().x, list_bottom - row);
     assert_eq!(chosen(last, cx), "Server 19");
 
     press("Server: Twig", cx);

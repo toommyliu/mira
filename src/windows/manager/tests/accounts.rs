@@ -573,6 +573,56 @@ fn a_failed_server_check_can_be_retried_without_leaving_the_picker(cx: &mut gpui
 }
 
 #[gpui::test]
+fn a_failed_server_check_says_how_old_the_listed_counts_are(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        fleet::servers::ServerDirectory, moment::Moment, net::Server, test_support::screen,
+    };
+
+    let (manager, cx, dir) = open_manager("failed-server-check", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let after_failing = |checked: u64, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            cx.set_global(ServerDirectory::sample_at(
+                vec![Server::sample("Safiria", 42, 100, 20)],
+                Moment::ago(Duration::from_secs(checked)),
+            ));
+            ServerDirectory::fail(cx);
+        });
+        screen(cx)
+    };
+    let says_the_age = |cx: &mut gpui::VisualTestContext| {
+        let just_now = after_failing(20, cx);
+        assert!(just_now.contains("Couldn't check servers"));
+        assert!(!just_now.contains("Last checked"));
+        after_failing(12 * 60, cx).contains("Couldn't check servers. Last checked 12m ago.")
+    };
+    let says_only_that_it_failed = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| cx.set_global(ServerDirectory::sample_after_failure(Vec::new())));
+        let shown = screen(cx);
+        shown.contains("Couldn't check servers") && !shown.contains("Last checked")
+    };
+
+    manager.update(cx, |manager, cx| manager.edit(None, cx));
+    cx.run_until_parked();
+    press("Server", cx);
+    assert!(says_the_age(cx));
+    assert!(says_only_that_it_failed(cx));
+    keystroke("escape", cx);
+
+    manager.update(cx, |manager, cx| {
+        manager.close_form(cx);
+        manager.move_servers(vec![id("main")], HashSet::new(), cx);
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(says_the_age(cx));
+    assert!(says_only_that_it_failed(cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn clearing_a_display_name_restores_the_username(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("account-display-name", None, cx);
     cx.simulate_resize(snapshots::opening());
