@@ -15,7 +15,7 @@ import { area, docsHome, navigation } from "../nav.ts";
 import { repositoryUrl } from "../repository.ts";
 import { routes } from "../routes.ts";
 import page from "../scripts/page.js?raw";
-import { base, unversioned, url, versions } from "../version.ts";
+import { base, menuVersions, unversioned, url, versions } from "../version.ts";
 
 export type Heading = {
   readonly depth: number;
@@ -142,7 +142,7 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
                     <Fragment set:html={ChevronDown} />
                   </button>
                   <div id="version-menu" class="menu" popover role="menu" aria-label="Docs version">
-                    {versions.map((choice) => (
+                    {menuVersions(versions, base).map((choice) => (
                       <a
                         role="menuitemradio"
                         aria-checked={String(choice === version)}
