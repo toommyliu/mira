@@ -20,7 +20,7 @@ fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
     let title = manager.update(cx, |manager, cx| {
         let targets = accounts(cx, &["main"]);
         manager.stop(targets, HashSet::new(), cx);
-        match &manager.confirm.as_ref().unwrap().ask {
+        match manager.confirm.active().unwrap() {
             Ask::Stop { prompt, .. } => prompt.title(cx),
             _ => panic!("stopping asks first"),
         }
@@ -34,13 +34,10 @@ fn closing_a_running_account_asks_only_while_the_setting_is_on(cx: &mut gpui::Te
     let (manager, cx, dir) = open_manager("close-running", None, cx);
     let asks = |cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
-            manager.confirm = None;
+            manager.dismiss(cx);
             let targets = accounts(cx, &["alt2"]);
             manager.close(targets, HashSet::new(), cx);
-            manager
-                .confirm
-                .as_ref()
-                .is_some_and(|confirm| matches!(confirm.ask, Ask::Close { .. }))
+            matches!(manager.confirm.active(), Some(Ask::Close { .. }))
         })
     };
     assert!(asks(cx));
@@ -143,11 +140,22 @@ fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpu
         manager.run(picked, dir.join("hunt.ts"), cx);
     });
     cx.run_until_parked();
-    manager.read_with(cx, |manager, _| {
-        let Ask::Run { targets, .. } = &manager.confirm.as_ref().unwrap().ask else {
+    manager.update(cx, |manager, cx| {
+        let pending = manager.answer(cx).unwrap();
+        let Ask::Run {
+            targets, values, ..
+        } = &pending
+        else {
             panic!("replacing the healthy account's script should ask first");
         };
         assert_eq!(targets, &[id("alt2")]);
+        assert!(manager.answer(cx).is_none());
+        let inputs = Arc::downgrade(values);
+        assert_eq!(inputs.strong_count(), 1);
+
+        manager.ask(pending, cx);
+        manager.dismiss(cx);
+        assert!(inputs.upgrade().is_none());
     });
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -564,7 +564,7 @@ fn stopping_ticked_accounts_says_who_stays_logged_in_and_who_wont_open(
         let description = manager.update(cx, |manager, cx| {
             let everyone = AccountsStore::read(cx).accounts().to_vec();
             manager.stop(everyone, HashSet::new(), cx);
-            match &manager.confirm.as_ref().unwrap().ask {
+            match manager.confirm.active().unwrap() {
                 Ask::Stop { prompt, .. } => prompt.description(cx),
                 _ => panic!("stopping asks first"),
             }
@@ -587,7 +587,7 @@ fn the_start_shortcut_waits_until_nothing_is_ticked(cx: &mut gpui::TestAppContex
         cx.simulate_keystrokes("cmd-enter");
         cx.run_until_parked();
         manager.read_with(cx, |manager, _| {
-            let ask = manager.confirm.as_ref().map(|confirm| &confirm.ask);
+            let ask = manager.confirm.active();
             matches!(ask, Some(Ask::Start { .. }))
         })
     };
@@ -662,14 +662,12 @@ fn closing_the_selection_leaves_out_accounts_that_are_closed_or_filtered_out(
     });
     cx.run_until_parked();
     press("Close", cx);
-    let closing = manager.read_with(cx, |manager, _| {
-        match &manager.confirm.as_ref().unwrap().ask {
-            Ask::Close { targets, .. } => targets
-                .iter()
-                .map(|seen| seen.account.id())
-                .collect::<Vec<_>>(),
-            _ => panic!("the wrong question"),
-        }
+    let closing = manager.read_with(cx, |manager, _| match manager.confirm.active().unwrap() {
+        Ask::Close { targets, .. } => targets
+            .iter()
+            .map(|seen| seen.account.id())
+            .collect::<Vec<_>>(),
+        _ => panic!("the wrong question"),
     });
     assert_eq!(closing, [id("main")]);
 

@@ -63,7 +63,7 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
         let dropped = Presence::Open(Summary::test(Login::Disconnected(Relogin::Off), Some(held)));
         set_presence(id("main"), dropped, cx);
         manager.run(accounts(cx, &["main"]), hunt, cx);
-        assert!(manager.confirm.is_none());
+        assert!(manager.confirm.active().is_none());
     });
     cx.run_until_parked();
     let clients = cx.update(|_, cx| Client::clients(cx));
@@ -203,8 +203,7 @@ fn a_manual_run_asks_before_replacing_a_paused_job_missing_inputs(cx: &mut gpui:
     cx.run_until_parked();
     assert_eq!(listed_in(&client, cx), [(daily.clone(), None)]);
     assert!(manager.read_with(cx, |manager, _| {
-        let prompt = manager.confirm.as_ref().filter(|confirm| confirm.open);
-        prompt.is_some_and(|confirm| matches!(confirm.ask, Ask::Run { .. }))
+        matches!(manager.confirm.active(), Some(Ask::Run { .. }))
     }));
     manager.update(cx, |m, cx| m.confirm(cx));
     cx.run_until_parked();
@@ -1033,7 +1032,7 @@ fn asking_twice_for_the_same_start_queues_it_once() {
         });
         assert_eq!(listed_first(cx), [dir.join("warlord.ts")], "{conflicts:?}");
         manager.read_with(cx, |manager, _| {
-            assert!(manager.confirm.is_none() && manager.notice.is_none());
+            assert!(manager.confirm.active().is_none() && manager.notice.is_none());
         });
         app.quit();
         std::fs::remove_dir_all(dir).unwrap();
@@ -1046,12 +1045,9 @@ fn asked_to_stop(
 ) -> Option<(Vec<AccountId>, String)> {
     manager.update(cx, |manager, cx| {
         manager.stop_setup(cx);
-        match manager.confirm.as_ref().filter(|confirm| confirm.open) {
-            Some(super::super::Confirming {
-                ask: Ask::Stop {
-                    targets, prompt, ..
-                },
-                ..
+        match manager.confirm.active() {
+            Some(Ask::Stop {
+                targets, prompt, ..
             }) => Some((
                 targets.iter().map(|seen| seen.account.id()).collect(),
                 prompt.description(cx),

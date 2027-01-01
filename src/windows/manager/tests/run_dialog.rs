@@ -1172,7 +1172,7 @@ fn start_over(name: &str, login: Login, cx: &mut gpui::TestAppContext) {
     );
     press("run-now", cx);
     assert!(!is_open(&manager, cx));
-    assert!(manager.read_with(cx, |manager, _| manager.confirm.is_none()));
+    assert!(manager.read_with(cx, |manager, _| manager.confirm.active().is_none()));
     assert_eq!(started(cx), [(hunt, Some(Default::default()))]);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1208,7 +1208,7 @@ fn a_run_the_footer_explained_does_not_ask_again(cx: &mut gpui::TestAppContext) 
     assert_eq!(text("footer-note", cx), "Running now stops 2 scripts.");
     press("run-now", cx);
     assert!(!is_open(&manager, cx));
-    assert!(manager.read_with(cx, |manager, _| manager.confirm.is_none()));
+    assert!(manager.read_with(cx, |manager, _| manager.confirm.active().is_none()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1602,7 +1602,7 @@ fn a_script_broken_since_it_was_read_leaves_the_running_one_alone(cx: &mut gpui:
     std::fs::write(dir.join("hunt.ts"), "export default function* ( {").unwrap();
     press("run-now", cx);
     assert_eq!(started(cx), []);
-    assert!(manager.read_with(cx, |manager, _| manager.confirm.is_none()));
+    assert!(manager.read_with(cx, |manager, _| manager.confirm.active().is_none()));
     assert_eq!(
         notice(&manager, cx).as_deref(),
         Some("Mira couldn't read the script. Check it in Scripts.")
