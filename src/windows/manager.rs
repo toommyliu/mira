@@ -187,7 +187,7 @@ pub(crate) struct Manager {
     setup_form: Option<SetupForm>,
     run: Option<RunDialog>,
     search: Option<Search>,
-    confirm: Option<Confirming>,
+    confirm: DialogState<Ask>,
     moving: Option<Moving>,
     actions_room: Rc<Cell<Pixels>>,
     notice: Option<Notice>,
@@ -308,9 +308,30 @@ impl Form {
     }
 }
 
-struct Confirming {
-    open: bool,
-    ask: Ask,
+enum DialogState<T> {
+    Unused,
+    Open(T),
+    // Keep the dialog mounted to restore focus and fade out the backdrop.
+    Closed,
+}
+
+impl<T> DialogState<T> {
+    fn active(&self) -> Option<&T> {
+        match self {
+            Self::Open(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn close(&mut self) -> Option<T> {
+        match std::mem::replace(self, Self::Closed) {
+            Self::Open(value) => Some(value),
+            previous => {
+                *self = previous;
+                None
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -630,7 +651,7 @@ impl Manager {
             setup_form: None,
             run: None,
             search: None,
-            confirm: None,
+            confirm: DialogState::Unused,
             moving: None,
             actions_room: Rc::default(),
             notice: AccountsStore::read(cx).save_error().map(|text| Notice {
@@ -1345,27 +1366,23 @@ impl Manager {
             || self.setup_form.as_ref().is_some_and(|form| form.open)
             || self.run.as_ref().is_some_and(|run| run.open)
             || self.search.as_ref().is_some_and(|search| search.open)
-            || self.confirm.as_ref().is_some_and(|confirm| confirm.open)
+            || self.confirm.active().is_some()
             || self.moving.as_ref().is_some_and(|moving| moving.open)
     }
 
     fn ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
-        self.confirm = Some(Confirming { open: true, ask });
+        self.confirm = DialogState::Open(ask);
         cx.notify();
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if let Some(confirm) = &mut self.confirm {
-            confirm.open = false;
-            cx.notify();
-        }
+        self.answer(cx);
     }
 
     fn answer(&mut self, cx: &mut Context<Self>) -> Option<Ask> {
-        let confirm = self.confirm.as_mut().filter(|confirm| confirm.open)?;
-        confirm.open = false;
+        let ask = self.confirm.close()?;
         cx.notify();
-        Some(confirm.ask.clone())
+        Some(ask)
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {

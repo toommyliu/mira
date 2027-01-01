@@ -21,7 +21,7 @@ use mira_ui::{
 };
 
 use super::{
-    AddAccount, Ask, ClientMode, Confirming, Form, Manager, NewSetup, OpenSearch, PickServer,
+    AddAccount, Ask, ClientMode, DialogState, Form, Manager, NewSetup, OpenSearch, PickServer,
     Problem, Scope, ServerCheckStatus, ServerDirectory, join_names,
     overview::{need_you, small},
     plural,
@@ -776,12 +776,11 @@ impl Manager {
             }
             self.form(theme, form, fleet, cx).into_any_element()
         });
-        let confirm = self.confirm.as_ref().map(|confirm| {
-            if !confirm.open {
-                return closed("confirm");
-            }
-            self.confirmation(confirm, cx).into_any_element()
-        });
+        let confirm = match &self.confirm {
+            DialogState::Unused => None,
+            DialogState::Open(ask) => Some(self.confirmation(ask, cx).into_any_element()),
+            DialogState::Closed => Some(closed("confirm")),
+        };
         let moving = self.moving.as_ref().map(|moving| {
             if !moving.open {
                 return closed("server-mover");
@@ -794,11 +793,7 @@ impl Manager {
             .collect()
     }
 
-    fn confirmation(
-        &self,
-        confirm: &Confirming,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn confirmation(&self, ask: &Ask, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let dismiss = cx.listener(|this, _: &(), _, cx| this.dismiss(cx));
         let cancel = || {
             Button::new("confirm-cancel", "Cancel")
@@ -832,7 +827,7 @@ impl Manager {
             let button = confirmed("confirm-replace", label, Variant::Primary);
             (sentence, button)
         };
-        let (title, description, actions): (String, String, Vec<AnyElement>) = match &confirm.ask {
+        let (title, description, actions): (String, String, Vec<AnyElement>) = match ask {
             Ask::Start { setup, name, busy } => {
                 let names: Vec<_> = busy.members().map(|(id, name)| shown(id, name)).collect();
                 let (sentence, button) = replace(&names);
@@ -998,7 +993,7 @@ impl Manager {
         actions
             .into_iter()
             .fold(
-                Dialog::new("confirm", confirm.open, title)
+                Dialog::new("confirm", true, title)
                     .alert()
                     .when(!description.is_empty(), |dialog| {
                         dialog.description(description)

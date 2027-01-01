@@ -124,7 +124,7 @@ fn a_manual_run_matches_effective_inputs_and_asks_before_replacing_different_val
     });
     cx.run_until_parked();
     manager.update(cx, |manager, cx| {
-        assert!(manager.confirm.is_none());
+        assert!(manager.confirm.active().is_none());
         crate::script_inputs::save(&hunt, kills(750), cx);
         manager.run(accounts(cx, &["main"]), hunt.clone(), cx);
     });
@@ -159,8 +159,7 @@ fn a_start_that_finds_a_busy_account_can_replace_or_leave_its_script() {
         });
         cx.run_until_parked();
         manager.read_with(cx, |manager, cx| {
-            let prompt = manager.confirm.as_ref().filter(|confirm| confirm.open);
-            let Some(Ask::Start { name, busy, .. }) = prompt.map(|confirm| &confirm.ask) else {
+            let Some(Ask::Start { name, busy, .. }) = manager.confirm.active() else {
                 panic!("a start should ask about the account at work");
             };
             assert_eq!(
@@ -188,15 +187,13 @@ fn busy_in_prompt(
     manager: &gpui::Entity<Manager>,
     cx: &mut gpui::VisualTestContext,
 ) -> Option<Vec<String>> {
-    manager.read_with(cx, |manager, _| {
-        match &manager.confirm.as_ref().filter(|confirm| confirm.open)?.ask {
-            Ask::Start { busy, .. } => Some(busy.names()),
-            Ask::Run { agreed, .. } => {
-                let names = agreed.conflicts.iter().map(|found| found.name.clone());
-                Some(names.collect())
-            }
-            _ => None,
+    manager.read_with(cx, |manager, _| match manager.confirm.active()? {
+        Ask::Start { busy, .. } => Some(busy.names()),
+        Ask::Run { agreed, .. } => {
+            let names = agreed.conflicts.iter().map(|found| found.name.clone());
+            Some(names.collect())
         }
+        _ => None,
     })
 }
 
