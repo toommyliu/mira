@@ -1666,6 +1666,7 @@ kbd {
   color: var(--popover-foreground);
   font-size: 13px;
   line-height: 20px;
+  overscroll-behavior-y: contain;
 }
 
 .menu [role="menuitemradio"] {

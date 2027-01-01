@@ -2,6 +2,7 @@ import { navigate } from "astro:transitions/client";
 
 const root = document.documentElement;
 const MENU_OFFSET = 4;
+const WINDOW_MARGIN = 8;
 const COPIED_FOR = 1500;
 
 function mode() {
@@ -119,7 +120,9 @@ document.addEventListener(
     const trigger = document.querySelector(`[popovertarget="${menu.id}"]`);
     if (trigger === null) return;
     const box = trigger.getBoundingClientRect();
-    menu.style.top = `${box.bottom + MENU_OFFSET}px`;
+    const top = box.bottom + MENU_OFFSET;
+    menu.style.top = `${top}px`;
+    menu.style.maxHeight = `calc(100dvh - ${top + WINDOW_MARGIN}px)`;
     if (trigger.closest(".bar-start")) menu.style.left = `${box.left}px`;
     else menu.style.right = `${document.documentElement.clientWidth - box.right}px`;
   },
