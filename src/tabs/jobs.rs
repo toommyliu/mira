@@ -2159,6 +2159,20 @@ impl<R> Jobs<R> {
             .map(|(index, (id, script))| (index, id, script))
     }
 
+    pub(crate) fn unfinished_count(&self) -> usize {
+        self.queue.waiting_len() + usize::from(self.has_active_row())
+    }
+
+    pub(crate) fn id_at(&self, index: usize) -> Option<QueuedJobId> {
+        if let Some(ended) = self.queue.ended.get(index) {
+            return Some(ended.id);
+        }
+        if let Some(index) = index.checked_sub(self.first_waiting()) {
+            return self.queue.pending().nth(index).map(|job| job.id);
+        }
+        self.listed().map(|job| job.id)
+    }
+
     pub(crate) fn movable_target(&self, id: QueuedJobId, index: usize) -> Option<QueuedJobId> {
         let scheduled = self.queue.scheduled();
         let index = index.checked_sub(self.first_waiting())?;

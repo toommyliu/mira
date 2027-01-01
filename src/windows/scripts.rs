@@ -513,24 +513,35 @@ struct QueueNavigation {
 }
 
 impl QueueNavigation {
-    fn index(&self, queue: &[QueuedJob]) -> Option<usize> {
-        if queue.is_empty() {
-            return None;
+    fn locate(&self, at: impl Fn(usize) -> Option<QueuedJobId>) -> Option<(QueuedJobId, usize)> {
+        let Some((wanted, previous)) = self.selected else {
+            return at(0).map(|id| (id, 0));
+        };
+        if at(previous) == Some(wanted) {
+            return self.selected;
         }
-        Some(self.selected.map_or(0, |(id, previous)| {
-            if queue.get(previous).is_some_and(|entry| entry.id == id) {
-                previous
-            } else {
-                queue
-                    .iter()
-                    .position(|entry| entry.id == id)
-                    .unwrap_or(previous.min(queue.len() - 1))
+        let mut fallback = None;
+        for (index, id) in (0..).map_while(at).enumerate() {
+            if id == wanted {
+                return Some((id, index));
             }
-        }))
+            if index <= previous {
+                fallback = Some((id, index));
+            }
+        }
+        fallback
+    }
+
+    fn index(&self, queue: &[QueuedJob]) -> Option<usize> {
+        self.locate(|i| queue.get(i).map(|job| job.id))
+            .map(|(_, index)| index)
     }
 
     fn pick(&mut self, index: Option<usize>, queue: &[QueuedJob]) {
-        let selection = index.and_then(|index| Some((queue.get(index)?.id, index)));
+        self.select(index.and_then(|index| Some((queue.get(index)?.id, index))));
+    }
+
+    fn select(&mut self, selection: Option<(QueuedJobId, usize)>) {
         if self.selected.map(|(id, _)| id) != selection.map(|(id, _)| id) {
             self.detail = ScrollHandle::new();
         }
@@ -2252,13 +2263,6 @@ impl ScriptsWindow {
             .map_or_else(Vec::new, |view| view.read(cx).script.entries())
     }
 
-    fn offers(&self, cx: &App) -> (bool, bool) {
-        self.view().map_or((false, false), |view| {
-            let status = view.read(cx).script.status();
-            (status.can_skip, status.can_stop_queue)
-        })
-    }
-
     fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
         if let Some(view) = self.view() {
             view.update(cx, |view, cx| view.edit_queue(cx, edit));
@@ -3019,8 +3023,26 @@ impl Render for ScriptsWindow {
             (Rc::new([]) as Rc<[Row]>, None, None)
         };
         let open_file = self.chosen_file(cx).is_some();
-        let queue = self.queue(cx);
-        let (can_skip, can_stop_queue) = self.offers(cx);
+        let view = self.view();
+        let script = view.as_ref().map(|view| &view.read(cx).script);
+        let selected = self.shown.as_ref().and_then(|shown| {
+            let navigation = self.queues.entry(shown.id).or_default();
+            let selection = script.and_then(|script| navigation.locate(|i| script.jobs.id_at(i)));
+            navigation.select(selection);
+            selection.map(|(_, index)| index)
+        });
+        let queue = match script {
+            Some(script) if page == Page::Queue => script.entries(),
+            _ => Vec::new(),
+        };
+        let (unfinished, can_skip, can_stop_queue) = script.map_or((0, false, false), |script| {
+            let status = script.status();
+            (
+                script.jobs.unfinished_count(),
+                status.can_skip,
+                status.can_stop_queue,
+            )
+        });
         let queued = LazyCell::new(|| {
             self.client
                 .read(cx)
@@ -3046,12 +3068,6 @@ impl Render for ScriptsWindow {
         }
         // Discard completed reads only after every visible form has had a chance to use them.
         self.declarations.clear();
-        let selected = self.shown.as_ref().and_then(|shown| {
-            let navigation = self.queues.entry(shown.id).or_default();
-            let index = navigation.index(&queue);
-            navigation.pick(index, &queue);
-            index
-        });
         if let Some(load) = &self.inspecting {
             let keep = match load.entry {
                 None => chosen
@@ -3080,10 +3096,6 @@ impl Render for ScriptsWindow {
             )
         });
         let can_run = self.can_run(cx);
-        let unfinished = queue
-            .iter()
-            .filter(|entry| !matches!(entry.state, QueueState::Ended { .. }))
-            .count();
         let tab_id = self.shown.as_ref().map_or(0, |shown| shown.id.as_u64());
         let status = self.run_status(cx);
         let private = matches!(

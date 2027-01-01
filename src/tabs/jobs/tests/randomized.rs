@@ -1091,6 +1091,17 @@ impl World {
         }
 
         let entries = self.jobs.entries();
+        let ids = (0..).map_while(|index| self.jobs.id_at(index));
+        if !ids.eq(entries.iter().map(|job| job.id)) {
+            self.fail("queue navigation and displayed rows disagree on job order");
+        }
+        let unfinished = entries
+            .iter()
+            .filter(|job| !matches!(job.state, QueueState::Ended { .. }))
+            .count();
+        if self.jobs.unfinished_count() != unfinished {
+            self.fail("queue badge disagrees with the unfinished rows");
+        }
         let waiting = entries
             .iter()
             .enumerate()
