@@ -253,6 +253,16 @@ fn setup_menu(this: &WeakEntity<Manager>, id: SetupId) -> Vec<MenuItem> {
     ]
 }
 
+impl<T> DialogState<T> {
+    fn dialog(&self, id: &'static str, open: impl FnOnce(&T) -> AnyElement) -> Option<AnyElement> {
+        match self {
+            Self::Unused => None,
+            Self::Open(value) => Some(open(value)),
+            Self::Closed => Some(Dialog::new(id, false, "").into_any_element()),
+        }
+    }
+}
+
 impl Manager {
     pub(super) fn sidebar_width(&self, theme: &Theme, cx: &App) -> Pixels {
         if settings::manager_sidebar(cx) {
@@ -769,22 +779,16 @@ impl Manager {
             self.setup_dialog(theme, form, window, cx)
                 .into_any_element()
         });
-        let closed = |id: &'static str| Dialog::new(id, false, "").into_any_element();
         let account = self.form.as_ref().map(|form| {
             if !form.open {
-                return closed("account-form");
+                return Dialog::new("account-form", false, "").into_any_element();
             }
             self.form(theme, form, fleet, cx).into_any_element()
         });
-        let confirm = match &self.confirm {
-            DialogState::Unused => None,
-            DialogState::Open(ask) => Some(self.confirmation(ask, cx).into_any_element()),
-            DialogState::Closed => Some(closed("confirm")),
-        };
-        let moving = self.moving.as_ref().map(|moving| {
-            if !moving.open {
-                return closed("server-mover");
-            }
+        let confirm = self.confirm.dialog("confirm", |ask| {
+            self.confirmation(ask, cx).into_any_element()
+        });
+        let moving = self.moving.dialog("server-mover", |moving| {
             self.server_mover(moving, fleet, cx).into_any_element()
         });
         [search, run, setup, account, confirm, moving]

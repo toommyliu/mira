@@ -18,7 +18,7 @@ use mira_ui::{
 };
 
 use super::{
-    Manager, PickServer, Scope, Topic, UNAVAILABLE,
+    DialogState, Manager, PickServer, Scope, Topic, UNAVAILABLE,
     account::{Action, PICKER_WIDTH},
     blocker::{ServerList, change_server, server_of},
     overview::small,
@@ -109,7 +109,6 @@ impl Seen {
 }
 
 pub(super) struct Moving {
-    pub(super) open: bool,
     accounts: Vec<AccountId>,
     picks: HashSet<AccountId>,
 }
@@ -185,11 +184,7 @@ impl Manager {
         cx: &mut Context<Self>,
     ) {
         self.check_stale_servers(cx);
-        self.moving = Some(Moving {
-            open: true,
-            accounts,
-            picks,
-        });
+        self.moving = DialogState::Open(Moving { accounts, picks });
         cx.notify();
     }
 
@@ -222,11 +217,9 @@ impl Manager {
     }
 
     fn move_to(&mut self, server: String, cx: &mut Context<Self>) {
-        let Some(moving) = self.moving.as_mut().filter(|moving| moving.open) else {
+        let Some(moving) = self.moving.close() else {
             return;
         };
-        moving.open = false;
-        let picks = moving.picks.clone();
         let accounts = AccountsStore::read(cx).named(&moving.accounts);
         let fleet = self.fleet.read(cx).snapshot().clone();
         let refused = accounts
@@ -241,12 +234,11 @@ impl Manager {
                 done.err().map(|why| (account, why))
             })
             .collect();
-        self.answered("change server on", picks, refused, cx);
+        self.answered("change server on", moving.picks, refused, cx);
     }
 
     fn stop_moving(&mut self, cx: &mut Context<Self>) {
-        if let Some(moving) = &mut self.moving {
-            moving.open = false;
+        if self.moving.close().is_some() {
             cx.notify();
         }
     }
@@ -268,7 +260,7 @@ impl Manager {
         let close = with(cx, |this, (), cx| this.stop_moving(cx));
         Dialog::new(
             "server-mover",
-            moving.open,
+            true,
             format!("Change server on {}", plural(here.len(), "account")),
         )
         .width(PICKER_WIDTH)
