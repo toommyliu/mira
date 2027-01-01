@@ -16,7 +16,7 @@ use mira_ui::{
 };
 
 use super::{
-    Manager, OpenSearch, Scope,
+    DialogState, Manager, OpenSearch, Scope,
     overview::{can_launch, small},
     run::RunRequest,
     tab_of,
@@ -96,7 +96,6 @@ struct Section {
 }
 
 pub(super) struct Search {
-    pub(super) open: bool,
     query: Entity<Input>,
     only: Option<Kind>,
     picked: Option<Choice>,
@@ -316,15 +315,14 @@ impl Manager {
         let query = cx.new(|cx| Input::new("Search", cx).plain());
         let typing = cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Changed)
-                && let Some(search) = &mut this.search
+                && let Some(search) = this.search.active_mut()
             {
                 search.restart();
                 cx.notify();
             }
         });
         let fleet = self.fleet.read(cx).snapshot();
-        self.search = Some(Search {
-            open: true,
+        self.search = DialogState::Open(Search {
             query,
             only: None,
             picked: None,
@@ -341,8 +339,7 @@ impl Manager {
     }
 
     fn close_search(&mut self, cx: &mut Context<Self>) {
-        if let Some(search) = &mut self.search {
-            search.open = false;
+        if self.search.close().is_some() {
             cx.notify();
         }
     }
@@ -367,7 +364,7 @@ impl Manager {
 
     fn search_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let fleet = self.drawn_fleet(cx);
-        let Some(search) = self.search.as_mut().filter(|search| search.open) else {
+        let Some(search) = self.search.active_mut() else {
             return;
         };
         let sections = search.sections(&fleet, cx);
@@ -389,14 +386,13 @@ impl Manager {
     pub(super) fn search_dialog(
         &self,
         theme: &Theme,
-        search: &Search,
         fleet: &Arc<FleetSnapshot>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let this = cx.entity();
         let (theme, fleet) = (theme.clone(), fleet.clone());
         let close = cx.listener(|this, _: &(), _, cx| this.close_search(cx));
-        Dialog::palette("search", search.open, "Search", move |window, cx| {
+        Dialog::palette("search", true, "Search", move |window, cx| {
             this.update(cx, |this, cx| {
                 this.search_content(&theme, &fleet, window, cx)
             })
@@ -412,7 +408,7 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(search) = &self.search else {
+        let Some(search) = self.search.active() else {
             return div().into_any_element();
         };
         let sections = search.sections(fleet, cx);
@@ -566,7 +562,7 @@ fn search_kinds(
         .pills()
         .on_select(move |index, window, cx| {
             this.update(cx, |this, cx| {
-                let Some(search) = &mut this.search else {
+                let Some(search) = this.search.active_mut() else {
                     return;
                 };
                 search.only = index.checked_sub(1).map(|index| Kind::ALL[index]);

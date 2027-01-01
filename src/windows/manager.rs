@@ -186,7 +186,7 @@ pub(crate) struct Manager {
     schedule: Option<ScheduleForm>,
     setup_form: Option<SetupForm>,
     run: Option<RunDialog>,
-    search: Option<Search>,
+    search: DialogState<Search>,
     confirm: DialogState<Ask>,
     moving: DialogState<Moving>,
     actions_room: Rc<Cell<Pixels>>,
@@ -317,6 +317,13 @@ enum DialogState<T> {
 
 impl<T> DialogState<T> {
     fn active(&self) -> Option<&T> {
+        match self {
+            Self::Open(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn active_mut(&mut self) -> Option<&mut T> {
         match self {
             Self::Open(value) => Some(value),
             _ => None,
@@ -641,7 +648,7 @@ impl Manager {
             schedule: None,
             setup_form: None,
             run: None,
-            search: None,
+            search: DialogState::Unused,
             confirm: DialogState::Unused,
             moving: DialogState::Unused,
             actions_room: Rc::default(),
@@ -1337,7 +1344,7 @@ impl Manager {
             || self.schedule.is_some()
             || self.setup_form.as_ref().is_some_and(|form| form.open)
             || self.run.as_ref().is_some_and(|run| run.open)
-            || self.search.as_ref().is_some_and(|search| search.open)
+            || self.search.active().is_some()
             || self.confirm.active().is_some()
             || self.moving.active().is_some()
     }

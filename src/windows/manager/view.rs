@@ -767,9 +767,8 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let search = self.search.as_ref().map(|search| {
-            self.search_dialog(theme, search, fleet, cx)
-                .into_any_element()
+        let search = self.search.dialog("search", |_| {
+            self.search_dialog(theme, fleet, cx).into_any_element()
         });
         let run = self.run.as_ref().map(|run| {
             self.run_dialog(theme, run, fleet, window, cx)
