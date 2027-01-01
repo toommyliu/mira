@@ -403,6 +403,31 @@ test("an update replaces the rows it names and keeps every other row as it was",
   stream.close();
 });
 
+test("activity updates keep the rest of the account and manual tab intact", async () => {
+  const { stream, fleets } = open(fakePage().page);
+  const start = fleet({ accounts: [account("main")], tabs: [row({ tabId: 9 })] });
+  await server.connections[0]?.send("hello", hello("first"));
+  await server.connections[0]?.send("fleet", start);
+  await server.connections[0]?.send("changes", {
+    ...start,
+    revision: 2,
+    accounts: [[0, "Waiting"]],
+    tabs: [[0, null]],
+  });
+  await settle();
+  const script = row().script;
+  assert.deepEqual(fleets[0], start);
+  assert.deepEqual(
+    fleets[1],
+    fleet({
+      revision: 2,
+      accounts: [account("main", { script: { ...script, activity: "Waiting" } })],
+      tabs: [row({ tabId: 9, script: { ...script, activity: null } })],
+    }),
+  );
+  stream.close();
+});
+
 test("a resize can append, shift and trim rows without replacing the rest of the fleet", async () => {
   const { stream, fleets } = open(fakePage().page);
   const start = fleet({
