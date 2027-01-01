@@ -1,4 +1,4 @@
-export type API = 14;
+export type API = 15;
 export type Values = Readonly<Record<string, unknown>>;
 export type AccountId = string;
 export type SetupId = string;
@@ -219,6 +219,7 @@ export type LineJson = {
   readonly run?: true;
   readonly repeats?: number;
 };
+export type Repeat = { readonly id: number; readonly at: number; readonly repeats: number };
 export type Hello = {
   readonly api: number;
   readonly instance: string;
@@ -229,7 +230,7 @@ export type LogEvent = {
   readonly tabId: number;
   readonly reset?: number;
   readonly gap?: true;
-  readonly repeat?: LineJson;
+  readonly repeat?: Repeat;
   readonly lines?: ReadonlyArray<LineJson>;
 };
 export type Closed = { readonly tabId: number; readonly closed: boolean };

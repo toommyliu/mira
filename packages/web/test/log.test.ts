@@ -61,10 +61,13 @@ test("a reset replaces the backlog, even at zero", () => {
 test("a repeat updates its line in place", () => {
   const log = apply(
     emptyLog(tab(1)),
-    { tabId: 1, lines: [line(1, "Waiting"), line(2, "Kill")] },
-    { tabId: 1, repeat: line(1, "Waiting", { repeats: 3 }) },
+    { tabId: 1, lines: [line(1, "Waiting", { level: "warn" }), line(2, "Kill")] },
+    { tabId: 1, repeat: { id: 1, at: 1500, repeats: 3 } },
   );
-  assert.deepEqual(texts(log), ["Waiting x3", "Kill"]);
+  assert.deepEqual(log.items, [
+    { kind: "line", line: line(1, "Waiting", { level: "warn", at: 1500, repeats: 3 }) },
+    { kind: "line", line: line(2, "Kill") },
+  ]);
 });
 
 test("a gap marks evicted lines once between pages", () => {

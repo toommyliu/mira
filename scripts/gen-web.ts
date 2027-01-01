@@ -222,6 +222,7 @@ export async function generateWeb(read = rust) {
   structure(tabs, "Servers", [camel]);
   literals(module("scripting/runtime"), "Level", "lowercase");
   structure(server, "LineJson");
+  structure(server, "Repeat");
   for (const name of ["Hello", "LogEvent", "Closed"]) structure(server, name, [camel]);
   for (const name of ["Paired", "Problem", "Conflicting", "ScheduleConflict", "Answered"])
     structure(server, name);
