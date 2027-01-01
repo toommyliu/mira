@@ -119,7 +119,7 @@ function Header(props: { member: Member }) {
         <Fact
           label="Script"
           value={row().script?.name}
-          note={scriptNote(row(), remote.now())}
+          note={scriptNote(row(), remote.now)}
           path={row().script?.path}
         />
       </dl>

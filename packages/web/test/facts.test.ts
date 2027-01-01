@@ -18,7 +18,7 @@ import {
 import { account, fleet, only, setup } from "./fixtures.ts";
 
 const START = 1_000_000;
-const NOW = START + 75 * 60_000;
+const now = () => START + 75 * 60_000;
 
 for (const [name, format] of Object.entries({ clock, exactClock })) {
   test(`${name} shares a formatter across log lines until the next batch`, async (t) => {
@@ -44,8 +44,8 @@ const ended = (phase: string, kind = "ended") => ({
 
 function shown(over: Record<string, unknown>) {
   const row = only(fleet({ accounts: [account("ana", over)] }).accounts);
-  const { script, detail } = sidebarLine(row, NOW);
-  return [sidebarLabel(row, NOW), script, detail];
+  const { script, detail } = sidebarLine(row, now);
+  return [sidebarLabel(row, now), script, detail];
 }
 
 test("a sidebar row says its status, how long for, its script and what the script reports", () => {
@@ -109,7 +109,7 @@ test("a closed row says how its last script ended", () => {
 test("the account page says when a stopped script ended", () => {
   const idle = { status: "idle", statusLabel: "Idle", ...ended("stopped") };
   const row = only(fleet({ accounts: [account("ana", idle)] }).accounts);
-  assert.equal(scriptNote(row, NOW), "stopped 1h ago");
+  assert.equal(scriptNote(row, now), "stopped 1h ago");
 });
 
 test("a queue count takes the place of no script", () => {
@@ -126,7 +126,7 @@ test("says a scheduled run had no accounts to start", () => {
     fleet({ setups: [setup({ planned: { trigger, last, next: null } })] }).setups,
   );
   if (planned === null) throw new Error("fixture has a schedule");
-  const shown = lastRun(planned, NOW, undefined);
+  const shown = lastRun(planned, now(), undefined);
   assert.match(shown?.text ?? "", /^Last run: No accounts /);
   assert.equal(shown?.tone, "danger");
 });
