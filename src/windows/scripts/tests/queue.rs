@@ -275,7 +275,9 @@ export default function* () {}
 "#;
 
 #[gpui::test]
-fn switching_tabs_while_inputs_load_keeps_the_queued_values(cx: &mut gpui::TestAppContext) {
+fn queued_inputs_survive_a_tab_switch_and_navigation_ends_with_the_tab(
+    cx: &mut gpui::TestAppContext,
+) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("scripts/count.ts");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -303,6 +305,9 @@ fn switching_tabs_while_inputs_load_keeps_the_queued_values(cx: &mut gpui::TestA
             scripts.load_form(Load::Queued(entry), cx);
         }
         assert_eq!(scripts.loading.len(), 1);
+        scripts
+            .queue_navigation(&scripts.view().unwrap(), cx)
+            .select(Some((entries[1].id, 1)));
         scripts.retarget(ToolTarget::Pinned(second), cx);
         entries
     });
@@ -312,6 +317,7 @@ fn switching_tabs_while_inputs_load_keeps_the_queued_values(cx: &mut gpui::TestA
     });
     cx.run_until_parked();
     scripts.read_with(cx, |scripts, cx| {
+        assert_eq!(scripts.queues[&first].selected, Some((entries[1].id, 1)));
         for entry in entries {
             let form = scripts
                 .inputs_form(&FormKey::Entry(entry.id))
@@ -320,6 +326,14 @@ fn switching_tabs_while_inputs_load_keeps_the_queued_values(cx: &mut gpui::TestA
             assert_eq!(form.current_values(cx).as_ref(), entry.values.as_deref());
         }
     });
+
+    cx.update(|window, cx| {
+        use crate::tabs::registry::TabWindow as _;
+        let client = (*scripts.read(cx).client).clone();
+        client.update(cx, |client, cx| client.close_tab(0, window, cx));
+    });
+    cx.run_until_parked();
+    scripts.read_with(cx, |scripts, _| assert!(scripts.queues.is_empty()));
 }
 
 #[gpui::test]
