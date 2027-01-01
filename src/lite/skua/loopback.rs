@@ -437,3 +437,44 @@ async fn toggling_a_consumable_equips_casts_and_clears_the_item_slot() {
     assert_eq!(call(&game, "world.toggleItemEquip", vec![item()]), true);
     assert_eq!(read(&game, "world.myAvatar.items.0.bEquip"), false);
 }
+
+#[tokio::test]
+async fn party_reads_track_peers_and_leadership_until_leave_or_disband() {
+    let game = Game::new().await;
+    let party = || {
+        json!([
+            read(&game, "world.partyMembers"),
+            read(&game, "world.partyOwner"),
+            read(&game, "world.partyID")
+        ])
+    };
+    assert_eq!(party(), json!([null, null, null]));
+    let _peer = game.ready("[]").await;
+    let solo = json!([[], "", -1]);
+    game.inject(r#""cmd":"pi","pid":41,"owner":"Ivy""#).await;
+    assert_eq!(party(), solo);
+
+    game.inject(r#""cmd":"pa","pid":"41","owner":"Aster","ul":["ASTER","Halo","Ivy"]"#)
+        .await;
+    game.inject(r#""cmd":"pa","pid":41,"owner":"Aster","ul":["Rowan"]"#)
+        .await;
+    let peers = json!(["halo", "ivy", "rowan"]);
+    assert_eq!(party(), json!([peers, "Aster", 41]));
+    game.inject(r#""cmd":"moveToArea","areaId":43,"strMapName":"shrine""#)
+        .await;
+    game.inject(r#""cmd":"pp","owner":"Ivy""#).await;
+    assert_eq!(party(), json!([peers, "Ivy", 41]));
+
+    game.inject(r#""cmd":"pr","owner":"Aster","unm":"IVY","typ":"l""#)
+        .await;
+    assert_eq!(party(), json!([["halo", "rowan"], "Aster", 41]));
+    game.inject(r#""cmd":"pr","owner":"Halo","unm":"Aster","typ":"k""#)
+        .await;
+    assert_eq!(party(), solo);
+
+    game.inject(r#""cmd":"pa","pid":57,"owner":"Halo","ul":["Halo","Aster"]"#)
+        .await;
+    assert_eq!(party(), json!([["halo"], "Halo", 57]));
+    game.inject(r#""cmd":"pc""#).await;
+    assert_eq!(party(), solo);
+}
