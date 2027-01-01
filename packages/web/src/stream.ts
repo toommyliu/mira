@@ -54,6 +54,16 @@ export interface Stream {
 type End = "lost" | "signedOut" | "outdated";
 type Timer = ReturnType<typeof setTimeout>;
 
+async function logHeaders(page: string): Promise<Record<string, string>> {
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(page));
+    const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0"));
+    return { "Mira-Log": hex.join("") };
+  } catch {
+    return {};
+  }
+}
+
 const transient = (sent: Posted) =>
   sent.kind === "unreachable" ||
   (sent.kind === "refused" && (sent.status === 408 || sent.status >= 500));
@@ -75,6 +85,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
   let heardAt = 0;
   let loss = new AbortController();
   let fleet: Fleet | null = null;
+  let logPage: string | null = null;
   let closed = false;
   let finishReconnect = () => {};
 
@@ -147,11 +158,13 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
     };
     expect(ANSWER_MS);
     try {
+      const held = { log: logPage };
       const response = await fetch("/api/v1/events", {
         headers: {
           Authorization: `Bearer ${token}`,
           "Mira-Page": pageId,
           ...(fleet === null ? {} : { "Mira-Fleet": `${fleet.instance}:${fleet.revision}` }),
+          ...(held.log === null ? {} : await logHeaders(held.log)),
         },
         cache: "no-store",
         signal: controller.signal,
@@ -169,7 +182,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
           const frame = buffer.slice(0, end);
           buffer = buffer.slice(end + 2);
-          const outcome = dispatch(frame, lost.signal);
+          const outcome = dispatch(frame, lost.signal, held);
           if (outcome !== null) return outcome;
         }
       }
@@ -181,7 +194,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
     }
   }
 
-  function dispatch(frame: string, lost: AbortSignal): End | null {
+  function dispatch(frame: string, lost: AbortSignal, held: { log: string | null }): End | null {
     let event = "message";
     let data = "";
     for (const line of frame.split("\n")) {
@@ -222,9 +235,15 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         return null;
       }
       case "log": {
+        // Only the first log page can reuse the exact reset offered on this connection.
+        if (data === "null" && held.log !== null) data = held.log;
+        held.log = null;
         const log = decodeLog(data);
         if (log._tag === "Failure") return "outdated";
-        if (log.value.tabId === wanted) listener.log(log.value);
+        if (log.value.tabId === wanted) {
+          logPage = "reset" in log.value && data.length >= 512 ? data : null;
+          listener.log(log.value);
+        }
         return null;
       }
       default:
@@ -302,6 +321,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
 
   return {
     follow(tab) {
+      if (wanted !== tab) logPage = null;
       wanted = tab;
       void sync();
     },
