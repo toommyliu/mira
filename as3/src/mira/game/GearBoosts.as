@@ -17,7 +17,12 @@ package mira.game {
 
     public static function parse(meta:*):Array {
       var boosts:Array = [];
-      for each (var entry:String in String(meta || "").split(",")) {
+      var text:String = String(meta || "");
+      if (text.indexOf(":") < 0) {
+        return boosts;
+      }
+
+      for each (var entry:String in text.split(",")) {
         var parts:Array = entry.split(":");
         var key:String = String(parts[0]).replace(/^\s+|\s+$/g, "").toLowerCase();
         var multiplier:Number = Number(parts[1]);
