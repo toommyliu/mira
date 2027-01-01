@@ -32,7 +32,7 @@ export type Scope = { kind: "all" } | { kind: "setup"; id: SetupId };
 function patched<T extends Row | Setup>(
   rows: readonly T[],
   changes:
-    | readonly (readonly [number, T | string | null])[]
+    | readonly (readonly [number, T | string | Row["place"]])[]
     | { from: number; to: number; rows: readonly T[] },
 ): readonly T[] {
   if ("from" in changes) {
@@ -41,12 +41,18 @@ function patched<T extends Row | Setup>(
   if (changes.length === 0) return rows;
   const next = [...rows];
   for (const [at, row] of changes) {
-    if (row !== null && typeof row !== "string") {
+    const object = row !== null && typeof row === "object";
+    if (object && !("cell" in row)) {
       next[at] = row;
       continue;
     }
     const current = rows[at];
-    if (!current || !("script" in current) || current.script === null) {
+    if (!current || !("script" in current)) throw new Error("Update without a tab or account");
+    if (object) {
+      next[at] = { ...current, place: row };
+      continue;
+    }
+    if (current.script === null) {
       throw new Error("Activity update without a script");
     }
     next[at] = { ...current, script: { ...current.script, activity: row } };
