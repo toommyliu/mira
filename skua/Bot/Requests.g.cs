@@ -422,7 +422,7 @@ internal partial class Request
             "targetAuras" => "skua.targetAuras",
             "untargetSelf" => "skua.untargetSelf",
             _ => throw new Protocol.MiraException($"Mira doesn't expose skua.{function} to Skua scripts"),
-        }, args.Select(Json.Node));
+        }, args.Select(static arg => arg is string text ? JsonValue.Create(text) : Json.Node(arg)));
 
     internal static Request CallbackGetAuraRuleStacks(string subject, string auraName) =>
         SkuaCall("skua.GetAuraRuleStacks", [subject, auraName]);
