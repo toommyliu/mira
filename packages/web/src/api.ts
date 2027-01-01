@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 15;
+export const API = 16;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -152,6 +152,7 @@ const QueuedJob = Schema.Struct({
 });
 export type QueuedJob = typeof QueuedJob.Type;
 
+const Place = Schema.Struct({ server: Text, area: Text, cell: Text });
 const rowFields = {
   presence: Presence,
   status: Status,
@@ -163,7 +164,7 @@ const rowFields = {
   revision: Schema.NullOr(Schema.Int),
   title: Text,
   setup: Text,
-  place: Schema.NullOr(Schema.Struct({ server: Text, area: Text, cell: Text })),
+  place: Schema.NullOr(Place),
   character: Schema.NullOr(Schema.Struct({ class: Text, level: Schema.NullOr(Schema.Int) })),
   script: Schema.NullOr(
     Schema.Struct({
@@ -272,8 +273,8 @@ const changedRows = <S extends Schema.Top, Change extends Schema.Top>(row: S, ch
 
 export const Changes = Schema.Struct({
   ...head,
-  accounts: changedRows(Account, Schema.Union([Text, Account])),
-  tabs: changedRows(Row, Schema.Union([Text, Row])),
+  accounts: changedRows(Account, Schema.Union([Text, Account, Place])),
+  tabs: changedRows(Row, Schema.Union([Text, Row, Place])),
   setups: changedRows(Setup, Setup),
 });
 export type Changes = typeof Changes.Type;

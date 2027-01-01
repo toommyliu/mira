@@ -403,7 +403,7 @@ test("an update replaces the rows it names and keeps every other row as it was",
   stream.close();
 });
 
-test("activity updates keep the rest of the account and manual tab intact", async () => {
+test("activity and place updates keep the rest of the account and manual tab intact", async () => {
   const { stream, fleets } = open(fakePage().page);
   const start = fleet({ accounts: [account("main")], tabs: [row({ tabId: 9 })] });
   await server.connections[0]?.send("hello", hello("first"));
@@ -413,6 +413,13 @@ test("activity updates keep the rest of the account and manual tab intact", asyn
     revision: 2,
     accounts: [[0, "Waiting"]],
     tabs: [[0, null]],
+  });
+  const place = { server: "Artix", area: "forest", cell: "r2" };
+  await server.connections[0]?.send("changes", {
+    ...start,
+    revision: 3,
+    accounts: [[0, place]],
+    tabs: [[0, place]],
   });
   await settle();
   const script = row().script;
@@ -425,6 +432,12 @@ test("activity updates keep the rest of the account and manual tab intact", asyn
       tabs: [row({ tabId: 9, script: { ...script, activity: null } })],
     }),
   );
+  assert.deepEqual(fleets[2], {
+    ...fleets[1],
+    revision: 3,
+    accounts: [{ ...fleets[1]?.accounts[0], place }],
+    tabs: [{ ...fleets[1]?.tabs[0], place }],
+  });
   stream.close();
 });
 

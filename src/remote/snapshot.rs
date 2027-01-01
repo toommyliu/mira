@@ -89,7 +89,7 @@ impl Snapshot {
                 if row != old {
                     write!(changes, "{separator}[{at},").expect("writing to memory works");
                     let update = match list.name {
-                        "accounts" | "tabs" => changed_activity(row, old).unwrap_or(row),
+                        "accounts" | "tabs" => changed_field(row, old).unwrap_or(row),
                         _ => row,
                     };
                     changes.extend_from_slice(update);
@@ -129,19 +129,25 @@ impl Snapshot {
     }
 }
 
-fn changed_activity<'a>(row: &'a [u8], old: &[u8]) -> Option<&'a [u8]> {
-    fn parts(row: &[u8]) -> Option<(&str, &str, &str)> {
-        // Only script.activity uses this key. Quotes inside strings are escaped.
-        let (prefix, rest) = str::from_utf8(row).ok()?.split_once(r#""activity":"#)?;
+fn changed_field<'a>(row: &'a [u8], old: &[u8]) -> Option<&'a [u8]> {
+    fn split(rest: &str) -> Option<(&str, &str)> {
         let mut values =
             serde_json::Deserializer::from_str(rest).into_iter::<serde::de::IgnoredAny>();
         values.next()?.ok()?;
-        let (activity, suffix) = rest.split_at(values.byte_offset());
-        Some((prefix, activity, suffix))
+        Some(rest.split_at(values.byte_offset()))
     }
-    let (prefix, value, suffix) = parts(row)?;
-    let (start, _, end) = parts(old)?;
-    (prefix == start && suffix == end).then_some(value.as_bytes())
+    let row = str::from_utf8(row).ok()?;
+    let old = str::from_utf8(old).ok()?;
+    // These keys occur once per row. Quotes inside strings are escaped.
+    let changed = |key: &str| {
+        let (_, rest) = row.split_once(key)?;
+        let previous = old.strip_prefix(&row[..row.len() - rest.len()])?;
+        let (value, suffix) = split(rest)?;
+        let (_, end) = split(previous)?;
+        (suffix == end).then_some(value.as_bytes())
+    };
+    // A bare null clears script activity. Clearing a place needs the full row.
+    changed(r#""activity":"#).or_else(|| changed(r#""place":"#).filter(|v| *v != b"null"))
 }
 
 fn open(body: &mut Vec<u8>, list: &str) {
@@ -200,6 +206,21 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<Value>(&changes).unwrap()["accounts"],
             json!([[0, text], [1, null], [2, changed]])
+        );
+    }
+
+    #[test]
+    fn a_place_update_sends_the_location_unless_it_clears_or_other_fields_change() {
+        let place = json!({"server":"Artix","area":"forest","cell":"r2"});
+        let moved = json!({"place":place, "script":{"activity":"Hunt"}});
+        let cleared = json!({"place":null, "script":{"activity":"Hunt"}});
+        let both = json!({"place":place, "script":{"activity":"Wait"}});
+        let first = snapshot(1, &[cleared.clone(), moved.clone(), cleared.clone()], &[]);
+        let next = snapshot(2, &[moved, cleared.clone(), both.clone()], &[]);
+        let changes = next.changes_since(&first).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&changes).unwrap()["accounts"],
+            json!([[0, place], [1, cleared], [2, both]])
         );
     }
 
