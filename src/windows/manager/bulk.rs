@@ -64,6 +64,7 @@ pub(super) struct Seen {
     script: Option<PathBuf>,
     run_coming: bool,
     pub(super) cancel_launch: bool,
+    pub(super) open: bool,
 }
 
 impl Seen {
@@ -73,10 +74,13 @@ impl Seen {
         cx: &App,
     ) -> Self {
         let id = account.id();
-        let script = presences.get(&id).and_then(Presence::running_or_queued);
+        let presence = presences.get(&id);
         Self {
             account,
-            script: script.map(Path::to_path_buf),
+            open: presence.and_then(Presence::live).is_some(),
+            script: presence
+                .and_then(Presence::running_or_queued)
+                .map(Path::to_path_buf),
             cancel_launch: false,
             run_coming: PendingRuns::pending_script(&id, cx).is_some(),
         }
