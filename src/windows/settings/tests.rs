@@ -224,7 +224,10 @@ fn a_shortcut_reset_explains_who_uses_the_default_until_it_is_free(cx: &mut gpui
         )
         .unwrap();
     });
-    let (view, cx) = cx.add_window_view(|_, cx| SettingsWindow::new(cx));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate_window();
+        SettingsWindow::new(cx)
+    });
     cx.simulate_accessibility_activation();
     view.update(cx, |settings, cx| settings.show(Pane::Shortcuts, cx));
     let reset = |cx: &mut gpui::VisualTestContext| {
@@ -238,16 +241,30 @@ fn a_shortcut_reset_explains_who_uses_the_default_until_it_is_free(cx: &mut gpui
             .unwrap()
             .clone()
     };
+    let hover_reset = |cx: &mut gpui::VisualTestContext| {
+        let at = cx.debug_bounds("Bank-reset").unwrap().center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.debug_bounds("Bank-reset-tooltip").is_some()
+    };
     let blocked = reset(cx);
-    assert_eq!(blocked["description"], "Run or stop script uses ⌘B.");
+    let expected = "Can't reset while ⌘B is used by Run or stop script.";
+    assert_eq!(blocked["description"], expected);
     assert_eq!(blocked["disabled"], true);
+    assert!(!hover_reset(cx));
+    let search = view.read_with(cx, |settings, _| settings.search.clone());
+    search.update(cx, |input, cx| input.set_text("can't reset", cx));
+    assert!(screen(cx).contains("Reset bank"));
+    search.update(cx, |input, cx| input.set_text("", cx));
     view.update(cx, |_, cx| {
         set_shortcut(Shortcut::StartStopScript, None, cx).unwrap();
         cx.notify();
     });
     let available = reset(cx);
     assert_ne!(available["disabled"], true);
-    assert_ne!(available["description"], blocked["description"]);
+    assert_ne!(available["description"], expected);
+    assert!(hover_reset(cx));
 }
 
 #[gpui::test]
@@ -1139,6 +1156,7 @@ fn snapshot_settings_window() {
             ]),
         },
         shortcuts: Overrides::from([
+            (Shortcut::StartStopScript, Some("cmd-b".into())),
             (Shortcut::Bank, Some("cmd-j".into())),
             (Shortcut::Packets, None),
         ]),

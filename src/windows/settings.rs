@@ -1189,12 +1189,12 @@ impl SettingsWindow {
                         && let Some(default) = shortcut.default_keystroke()
                     {
                         let message = SharedString::from(format!(
-                            "{} uses {}.",
-                            other.label(),
-                            format_keystroke(&default)
+                            "Can't reset while {} is used by {}.",
+                            format_keystroke(&default),
+                            other.label()
                         ));
                         description = Some(message.clone());
-                        button.disabled(true).tooltip(message)
+                        button.disabled(true).hide_tooltip().description(message)
                     } else {
                         button
                     }
@@ -1210,7 +1210,11 @@ impl SettingsWindow {
                     description,
                     control: h_flex()
                         .gap(layout.space(1.0))
-                        .children(reset)
+                        .children(reset.map(|button| {
+                            div()
+                                .debug_selector(move || format!("{shortcut:?}-reset"))
+                                .child(button)
+                        }))
                         .child(field)
                         .into_any_element(),
                 })
