@@ -34,7 +34,7 @@ import {
 } from "./fleet.ts";
 import { returnFocus, scrollToFocused, scrollToRow } from "./focus.ts";
 import { InputFields } from "./inputs.tsx";
-import { folders, lookalikeSources, searchScripts } from "./library.ts";
+import { folders, lookalikeSources, matchesScript, searchScripts } from "./library.ts";
 import { Marquee } from "./marquee.tsx";
 import { PresetMenu } from "./preset-menu.tsx";
 import { NO_SOURCES, ScriptRows, scriptItems } from "./script-rows.tsx";
@@ -129,6 +129,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   });
 
   const entries = createMemo(() => lib()?.entries ?? []);
+  const entry = createMemo(() => entries().find((each) => each.id === chosen()) ?? null);
   const sources = createMemo(() => {
     const current = lib();
     return current === null ? NO_SOURCES : lookalikeSources(current);
@@ -138,6 +139,8 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   const items = createMemo(() => scriptItems(sections()));
   const search = (text: string) => {
     setQuery(text);
+    const current = entry();
+    if (current !== null && matchesScript(current, text)) return;
     const left = listed(text).flatMap((section) => section.entries);
     if (!left.some(({ id }) => id === chosen())) setChosen((id) => left[0]?.id ?? id);
   };
@@ -172,7 +175,6 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     autoPicked = true;
     setChosen(next.id);
   });
-  const entry = createMemo(() => entries().find((each) => each.id === chosen()) ?? null);
   const place = () => {
     const current = entry();
     if (current === null) return null;
