@@ -277,7 +277,7 @@ function callbacks(source: string, bridge: Bridge) {
         {
             ${flash.join("\n            ")}
             _ => throw new Protocol.MiraException($"Mira doesn't expose skua.{function} to Skua scripts"),
-        }, args.Select(Json.Node));
+        }, args.Select(static arg => arg is string text ? JsonValue.Create(text) : Json.Node(arg)));
 
     ${methods.join("\n\n    ")}`;
 }
