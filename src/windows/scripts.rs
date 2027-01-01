@@ -1,6 +1,6 @@
 use mira_ui::StyledExt as _;
 use std::{
-    cell::{Cell, LazyCell},
+    cell::{Cell, LazyCell, OnceCell},
     collections::{HashMap, HashSet},
     fs,
     hash::BuildHasher as _,
@@ -145,6 +145,7 @@ struct Listing {
     scope: Scope,
     query: String,
     rows: Rc<[Row]>,
+    selected: OnceCell<Option<usize>>,
 }
 
 fn script_paths(rows: &[Row]) -> impl Iterator<Item = &Path> + Clone {
@@ -669,6 +670,7 @@ impl ScriptsWindow {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Changed => {
                         this.search_view = LibraryNavigation::default();
+                        this.forget_selection();
                         cx.notify();
                     }
                     InputEvent::Submitted => {
@@ -677,8 +679,8 @@ impl ScriptsWindow {
                         {
                             return;
                         }
-                        let rows = this.rows(cx);
-                        if let Some(index) = this.selection(&rows, cx)
+                        let (rows, selected) = this.listed(cx);
+                        if let Some(index) = selected
                             && let Row::Script(entry) = &rows[index]
                             && let Some(navigation) = this.library_navigation(cx)
                         {
@@ -1101,15 +1103,26 @@ impl ScriptsWindow {
             .map(|(index, _)| index)
     }
 
+    fn forget_selection(&mut self) {
+        if let Some(listing) = self.listing.get_mut() {
+            listing.selected.take();
+        }
+    }
+
     fn pick(&mut self, path: PathBuf) {
+        self.forget_selection();
         self.pick_order += 1;
         self.picks.insert(path, self.pick_order);
         self.chosen = None;
     }
 
     fn rows(&self, cx: &App) -> Rc<[Row]> {
+        self.listed(cx).0
+    }
+
+    fn listed(&self, cx: &App) -> (Rc<[Row]>, Option<usize>) {
         let Some(library) = &self.library else {
-            return Rc::new([]);
+            return Default::default();
         };
         let page = self.shown_page(cx);
         let root = match &page {
@@ -1117,7 +1130,7 @@ impl ScriptsWindow {
             _ => None,
         };
         let Some(scope) = scope(library, root, &self.folder) else {
-            return Rc::new([]);
+            return Default::default();
         };
         let query = self.search.read(cx).text().trim().to_lowercase();
         let listing = self
@@ -1126,12 +1139,16 @@ impl ScriptsWindow {
             .filter(|listing| listing.scope == scope && listing.query == query)
             .unwrap_or_else(|| Listing {
                 rows: library_rows(&library.entries, &library.sources, &query, scope).into(),
+                selected: OnceCell::new(),
                 scope,
                 query,
             });
+        let selected = *listing
+            .selected
+            .get_or_init(|| self.selection(&listing.rows, cx));
         let rows = listing.rows.clone();
         self.listing.set(Some(listing));
-        rows
+        (rows, selected)
     }
 
     fn searching(&self, cx: &App) -> bool {
@@ -1199,8 +1216,8 @@ impl ScriptsWindow {
         if !matches!(self.shown_page(cx), Page::Library(_)) {
             return;
         }
-        let rows = self.rows(cx);
-        let Some(mut index) = self.selection(&rows, cx) else {
+        let (rows, selected) = self.listed(cx);
+        let Some(mut index) = selected else {
             return;
         };
         while let Some(next) = index
@@ -1871,7 +1888,8 @@ impl ScriptsWindow {
     }
 
     fn target(&self, cx: &App) -> Option<Entry> {
-        self.target_in(&self.rows(cx), cx)
+        let (rows, selected) = self.listed(cx);
+        self.target_in(&rows, selected, cx)
     }
 
     fn chosen_file(&self, cx: &App) -> Option<&Path> {
@@ -1882,7 +1900,7 @@ impl ScriptsWindow {
         }
     }
 
-    fn target_in(&self, rows: &[Row], cx: &App) -> Option<Entry> {
+    fn target_in(&self, rows: &[Row], selected: Option<usize>, cx: &App) -> Option<Entry> {
         if let Some(path) = self.chosen_file(cx) {
             return Some(Entry {
                 source: None,
@@ -1891,7 +1909,7 @@ impl ScriptsWindow {
                 folder: None,
             });
         }
-        match &rows[self.selection(rows, cx)?] {
+        match &rows[selected?] {
             Row::Script(entry) => Some(entry.clone()),
             _ => None,
         }
@@ -2879,18 +2897,14 @@ impl ScriptsWindow {
     fn library(
         &self,
         headings: Rc<[(SharedString, Option<SharedString>)]>,
-        rows: Rc<[Row]>,
+        (rows, selected): (Rc<[Row]>, Option<usize>),
         folder_width: Pixels,
         list: &VirtualListState,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let count = rows.len();
-        let selected = if self.chosen_file(cx).is_some() {
-            None
-        } else {
-            self.selection(&rows, cx)
-        };
+        let selected = selected.filter(|_| self.chosen_file(cx).is_none());
         let picks = rows.clone();
         let opens = rows.clone();
         let this = cx.entity().downgrade();
@@ -3019,17 +3033,17 @@ impl Render for ScriptsWindow {
         let has_tab = self.shown.is_some();
         let available = self.available();
         let page = self.shown_page(cx);
-        let (rows, chosen, target) = if let Page::Library(source) = &page {
-            let rows = self.rows(cx);
-            let target = self.target_in(&rows, cx);
+        let (rows, picked, chosen, target) = if let Page::Library(source) = &page {
+            let (rows, picked) = self.listed(cx);
+            let target = self.target_in(&rows, picked, cx);
             let path = target.as_ref().map(|target| target.path.clone());
             let chosen = target.map(|target| {
                 self.load_form(Load::Shown(&target.path), cx);
                 self.detail_entry(source, self.searching(cx), target)
             });
-            (rows, chosen, path)
+            (rows, picked, chosen, path)
         } else {
-            (Rc::new([]) as Rc<[Row]>, None, None)
+            Default::default()
         };
         let open_file = self.chosen_file(cx).is_some();
         let view = self.view();
@@ -3238,7 +3252,7 @@ impl Render for ScriptsWindow {
                         .map(|(library, navigation)| {
                             self.library(
                                 source_headings(library, (&folders, &installed)),
-                                rows,
+                                (rows, picked),
                                 list_width * 0.45,
                                 &navigation.list,
                                 window,
