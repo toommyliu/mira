@@ -2,6 +2,61 @@ use super::*;
 use crate::{fleet::servers::ServerDirectory, net::Server, tabs::access::AccountCommand};
 
 #[gpui::test]
+fn add_to_setup_refuses_the_whole_selection_if_an_account_would_start_twice(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("add-overlap", None, cx);
+    let farm = cx.update(|_, cx| {
+        let farm = id_of("Warlord farm", cx);
+        change_setup(farm, cx, |setup| setup.members = vec![id("alt7")]);
+        let midnight = crate::schedules::ScheduleTrigger::every_day(chrono::NaiveTime::MIN);
+        for setup in [farm, id_of("Daily", cx)] {
+            crate::schedules::save(setup, midnight, cx).unwrap();
+        }
+        farm
+    });
+    cx.run_until_parked();
+    let before = std::fs::read(dir.join("accounts.json")).unwrap();
+    manager.update(cx, |manager, cx| {
+        manager.add_to_setup(farm, accounts(cx, &["alt8", "main"]), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(dir.join("accounts.json")).unwrap(), before);
+    assert!(
+        notice(&manager, cx)
+            .unwrap()
+            .contains("main is also in Daily")
+    );
+    cx.update(|_, cx| crate::settings::set_redact(true, cx));
+    assert!(
+        notice(&manager, cx)
+            .unwrap()
+            .contains("Account 1 is also in Setup 1")
+    );
+    std::fs::write(dir.join("schedules.json"), r#"{"version":99}"#).unwrap();
+    manager.update(cx, |manager, cx| {
+        manager.add_to_setup(farm, accounts(cx, &["main"]), cx)
+    });
+    assert!(
+        notice(&manager, cx)
+            .unwrap()
+            .contains("can't check for schedule conflicts")
+    );
+    manager.update(cx, |manager, cx| {
+        manager.add_to_setup(farm, accounts(cx, &["alt8"]), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(notice(&manager, cx), None);
+    assert!(cx.read(|cx| {
+        AccountsStore::read(cx)
+            .setup(farm)
+            .unwrap()
+            .has(&id("alt8"))
+    }));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("notice-save", None, cx);
     let blocked = block_replacement(dir.join("accounts.json"));

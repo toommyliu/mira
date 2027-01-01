@@ -452,6 +452,11 @@ impl From<SetupUpdateError> for Refusal {
             SetupUpdateError::Gone => Self::SetupGone,
             SetupUpdateError::Script => Self::Script,
             SetupUpdateError::Member => Self::Member,
+            SetupUpdateError::Overlap(overlap) => ScheduleError::Overlap(overlap).into(),
+            SetupUpdateError::CheckSchedules(_) => Self::ScheduleConflict {
+                message: error.to_string(),
+                overlap: false,
+            },
             SetupUpdateError::Save(SetupError::Invalid(Invalid::NoName)) => Self::Name,
             SetupUpdateError::Save(SetupError::Invalid(Invalid::Taken)) => Self::Taken,
             SetupUpdateError::Save(SetupError::Io(_)) => Self::Save,
@@ -465,8 +470,8 @@ impl From<ScheduleError> for Refusal {
             ScheduleError::Unsaved => Self::SetupGone,
             ScheduleError::SetupUnsaved(_) => Self::Save,
             ScheduleError::SetupChanged => Self::AccountsChanged,
-            ScheduleError::Overlap(message) => Self::ScheduleConflict {
-                message,
+            ScheduleError::Overlap(overlap) => Self::ScheduleConflict {
+                message: overlap.to_string(),
                 overlap: true,
             },
             ScheduleError::Unsupported => Self::ScheduleConflict {
@@ -1366,6 +1371,21 @@ export default function* () {}"#;
             schedule(&json!(SetupId::numbered(9))).await,
             Err(Refusal::SetupGone)
         );
+
+        let steps = json!([{"scriptId":script}]);
+        update(steps.clone(), json!(["alt"])).await.unwrap();
+        schedule(&boss).await.unwrap();
+        let before = revision();
+        let refused = update(steps, json!(["alt", "main"])).await;
+        assert!(
+            matches!(
+                refused,
+                Err(Refusal::ScheduleConflict { overlap: true, .. })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(revision(), before);
+        assert_eq!(saved().members, [AccountId::of("alt")]);
 
         edit(json!({"type":"clear_schedule","setupId":id,"accountsRevision":revision()}))
             .await

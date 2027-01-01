@@ -206,6 +206,42 @@ fn editing_a_setup_saves_each_change_and_leaves_the_rest_alone(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn the_editor_keeps_the_draft_on_a_new_conflict_and_allows_removing_a_shared_account(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_editor(
+        "setup-overlap",
+        Some("Warlord farm"),
+        |_, cx| {
+            let midnight = ScheduleTrigger::every_day(chrono::NaiveTime::MIN);
+            for name in ["Daily", "Warlord farm"] {
+                crate::schedules::save(id_of(name, cx), midnight, cx).unwrap();
+            }
+        },
+        cx,
+    );
+    let before = saved(&dir);
+    type_name("Bosses", cx);
+    click("target-alt1", cx);
+    press("Save", cx);
+    assert!(says("alt1 is also in Daily", cx));
+    assert_eq!(saved(&dir), before);
+    cx.update(|_, cx| crate::settings::set_redact(true, cx));
+    cx.run_until_parked();
+    assert!(says("Account 2 is also in Setup 1", cx));
+    cx.update(|_, cx| crate::settings::set_redact(false, cx));
+    cx.run_until_parked();
+    click("target-alt1", cx);
+    click("target-alt2", cx);
+    press("Save", cx);
+    assert!(!manager.read_with(cx, |manager, _| manager.dialog_open()));
+    let farm = &saved(&dir)[1];
+    assert_eq!(farm.name, "Bosses");
+    assert_eq!(farm.members, [id("main")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn saving_after_the_setups_changed_elsewhere_keeps_the_form_open_with_the_error(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -219,7 +255,7 @@ fn saving_after_the_setups_changed_elsewhere_keeps_the_form_open_with_the_error(
         assert!(form.open);
         assert_eq!(form.name.read(cx).text(), "Daily bosses");
         assert_eq!(
-            form.error.as_deref(),
+            form.error(cx).as_deref(),
             Some("Accounts or setups changed. Close this and open it again.")
         );
     });
@@ -235,7 +271,7 @@ fn a_save_after_the_file_changed_outside_mira_says_so(cx: &mut gpui::TestAppCont
     let outside = std::fs::read_to_string(&path).unwrap() + "\n";
     std::fs::write(&path, &outside).unwrap();
     save(&manager, cx);
-    let error = form(&manager, cx, |form, _| form.error.clone());
+    let error = form(&manager, cx, |form, cx| form.error(cx));
     assert_eq!(
         error.as_deref(),
         Some("accounts.json changed outside Mira, so this change wasn't saved. Try again.")
@@ -293,14 +329,14 @@ fn a_name_another_setup_has_is_refused_until_it_changes(cx: &mut gpui::TestAppCo
     let (manager, cx, dir) = open_editor("setup-taken-name", None, |_, _| {}, cx);
     cx.simulate_input("Daily");
     keystroke("enter", cx);
-    let error = form(&manager, cx, |form, _| form.error.clone());
+    let error = form(&manager, cx, |form, cx| form.error(cx));
     assert_eq!(
         error.as_deref(),
         Some("Another setup has this name. Choose a different name.")
     );
     cx.simulate_input(" 2");
     cx.run_until_parked();
-    assert_eq!(form(&manager, cx, |form, _| form.error.clone()), None);
+    assert_eq!(form(&manager, cx, |form, cx| form.error(cx)), None);
     keystroke("enter", cx);
     assert_eq!(saved(&dir)[2].name, "Daily 2");
     std::fs::remove_dir_all(dir).unwrap();
@@ -1112,7 +1148,7 @@ fn snapshot_a_schedule_whose_last_run_did_not_start() {
                 manager.edit_schedule(daily, cx);
                 manager.refuse_schedule(
                     schedule::Part::Time,
-                    schedule::Refusal::Says(
+                    Says::Text(
                         "main is also in Warlord farm, which is scheduled to start at the same time."
                             .into(),
                     ),

@@ -1390,7 +1390,6 @@ fn saving_refuses_a_start_shared_with_a_setup_that_takes_the_account_in_outside_
     assert_eq!(cx.read(|cx| crate::schedules::planned(farm, cx)), None);
 
     with_daily_members(&["alt1"]);
-    cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
     assert!(!save_shown(&manager, cx).0);
     assert!(cx.read(|cx| crate::schedules::planned(farm, cx)).is_some());
     std::fs::remove_dir_all(dir).unwrap();
@@ -1423,7 +1422,7 @@ async fn saving_refuses_a_start_shared_with_a_schedule_that_could_not_be_read_at
         crate::fleet::commands::set_schedule(&checked, due_trigger(), &mut cx.to_async()).await;
     assert!(matches!(
         refused,
-        Err(crate::schedules::ScheduleError::Overlap(message)) if message.contains("Daily")
+        Err(crate::schedules::ScheduleError::Overlap(overlap)) if overlap.setup == daily
     ));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), saved.to_string());
     assert!(cx.read(|cx| crate::schedules::planned(daily, cx)).is_some());

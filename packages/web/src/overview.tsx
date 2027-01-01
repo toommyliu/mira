@@ -529,11 +529,7 @@ function Schedule(props: { setup: Setup }) {
   };
   const shownError = () => {
     const current = error();
-    if (current === null) return null;
-    if (overlap() && remote.redacting()) {
-      return "Another setup with one of these accounts is scheduled to start at the same time.";
-    }
-    return problem(current);
+    return current === null ? null : problem(current, remote.redacting());
   };
   const planned = () => props.setup.planned;
   const next = () => {

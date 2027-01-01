@@ -22,7 +22,7 @@ use crate::{
         setups::{self, Setup, SetupError, SetupId, Step},
     },
     packages::is_skua_script,
-    schedules::{self, RunResult, ScheduleError},
+    schedules::{self, RunResult, ScheduleError, ScheduleOverlap},
     script_inputs::{self, Definition, Preset, Supplied, Values},
     scripting::{DialogId, Launch, RuntimeFailure},
     tabs::{
@@ -113,6 +113,12 @@ pub(crate) enum SetupUpdateError {
     Member,
     #[error(transparent)]
     Save(#[from] SetupError),
+    #[error(transparent)]
+    Overlap(#[from] ScheduleOverlap),
+    #[error(
+        "Mira can't check for schedule conflicts. Check that Mira is up to date and can read schedules.json, then try again."
+    )]
+    CheckSchedules(#[from] ScheduleError),
 }
 
 fn check_revision(expected: Option<u64>, cx: &App) -> Result<&AccountsStore, SetupUpdateError> {
@@ -137,6 +143,39 @@ fn check_members(members: &[AccountId], cx: &App) -> Result<(), SetupUpdateError
     } else {
         Err(SetupUpdateError::Member)
     }
+}
+
+fn check_additions(
+    id: SetupId,
+    members: &[AccountId],
+    cx: &mut App,
+) -> Result<(), SetupUpdateError> {
+    let store = AccountsStore::read(cx);
+    let saved = store.setup(id).ok_or(SetupUpdateError::Gone)?;
+    let newly_shared: Vec<_> = members
+        .iter()
+        .filter(|member| !saved.has(member))
+        .filter(|member| store.setups().iter().any(|other| other.has(member)))
+        .cloned()
+        .collect();
+    if !newly_shared.is_empty()
+        && let Some(trigger) = schedules::saved_trigger(id, cx)?
+        && let Some(overlap) = schedule_overlap(id, &newly_shared, trigger, cx)
+    {
+        return Err(overlap.into());
+    }
+    Ok(())
+}
+
+pub(crate) fn add_to_setup(
+    id: SetupId,
+    members: Vec<AccountId>,
+    cx: &mut App,
+) -> Result<(), SetupUpdateError> {
+    check_members(&members, cx)?;
+    check_additions(id, &members, cx)?;
+    AccountsStore::edit_setup(id, |setup| setup.add(members), cx).map_err(SetupError::from)?;
+    Ok(())
 }
 
 pub(crate) async fn create_setup(
@@ -197,6 +236,9 @@ async fn save_setup(
         }
         check_revision(Some(generation), cx)?;
         check_members(&members, cx)?;
+        if let Some(id) = id {
+            check_additions(id, &members, cx)?;
+        }
         let (id, saved) = AccountsStore::save_setup(
             id,
             &name,
@@ -903,35 +945,18 @@ pub(crate) fn select_server(
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ScheduleOverlap {
-    pub(crate) account: AccountId,
-    pub(crate) account_name: String,
-    pub(crate) setup: SetupId,
-    pub(crate) setup_name: String,
-}
-
-impl ScheduleOverlap {
-    pub(crate) fn message(&self) -> String {
-        format!(
-            "{} is also in {}, which is scheduled to start at the same time.",
-            self.account_name, self.setup_name
-        )
-    }
-}
-
 pub(crate) fn schedule_overlap(
-    setup: &Setup,
+    id: SetupId,
+    members: &[AccountId],
     trigger: schedules::ScheduleTrigger,
     cx: &App,
 ) -> Option<ScheduleOverlap> {
     let store = AccountsStore::read(cx);
-    schedules::sharing_a_start(setup.id(), trigger, cx)
+    schedules::sharing_a_start(id, trigger, cx)
         .into_iter()
         .filter_map(|other| store.setup(other))
         .find_map(|other| {
-            let account = setup
-                .members
+            let account = members
                 .iter()
                 .filter(|member| other.has(member))
                 .find_map(|member| store.account(member))?;
@@ -967,8 +992,7 @@ pub(crate) async fn set_schedule(
                 Some(saved) if saved != checked => return Err(ScheduleError::SetupChanged),
                 Some(_) => {}
             }
-            let overlap =
-                |cx: &App| schedule_overlap(checked, trigger, cx).map(|overlap| overlap.message());
+            let overlap = |cx: &App| schedule_overlap(checked.id(), &checked.members, trigger, cx);
             schedules::try_save_checked(checked.id(), trigger, overlap, cx)
         })?;
         if saved {
@@ -2304,6 +2328,44 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn adding_a_member_checks_the_latest_schedules_before_saving(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second] = [1, 2].map(SetupId::numbered);
+        let jobs = [
+            (first, &["main"][..], "daily.ts"),
+            (second, &["alt"][..], "daily.ts"),
+        ];
+        squad_with(dir.path(), &jobs, cx).await;
+        let mut app = cx.to_async();
+        for id in [first, second] {
+            let current = cx.read(|cx| setup(id, cx).clone());
+            set_schedule(&current, midnight(), &mut app).await.unwrap();
+        }
+        let accounts = dir.path().join("accounts.json");
+        let schedules = dir.path().join("schedules.json");
+        let saved = fs::read(&accounts).unwrap();
+        let both = fs::read(&schedules).unwrap();
+        cx.update(|cx| clear_schedule(first, cx)).unwrap();
+        let one = fs::read(&schedules).unwrap();
+        fs::write(&schedules, &both).unwrap();
+        let draft = || SetupDraft {
+            name: "Later".into(),
+            members: ["main", "alt"].map(AccountId::of).to_vec(),
+            queue: vec![(ScriptRef::Path(dir.path().join("daily.ts")), None)],
+            launch: Default::default(),
+        };
+        let before = cx.read(|cx| setup(second, cx).clone());
+        let result = update_setup(second, draft(), None, &mut app).await;
+        assert!(matches!(result, Err(SetupUpdateError::Overlap(overlap))
+                if overlap.setup == first && overlap.account == AccountId::of("main")));
+        assert_eq!(cx.read(|cx| setup(second, cx).clone()), before);
+        assert_eq!(fs::read(&accounts).unwrap(), saved);
+        assert_eq!(fs::read(&schedules).unwrap(), both);
+        fs::write(&schedules, one).unwrap();
+        update_setup(second, draft(), None, &mut app).await.unwrap();
+    }
+
+    #[gpui::test]
     async fn set_schedule_refreshes_accounts_before_retrying_a_schedule_conflict(
         cx: &mut TestAppContext,
     ) {
@@ -2353,7 +2415,7 @@ mod tests {
         let mut app = cx.to_async();
         assert!(matches!(
             set_schedule(&checked, midnight(), &mut app).await,
-            Err(ScheduleError::Overlap(message)) if message.contains("Farm")
+            Err(ScheduleError::Overlap(overlap)) if overlap.setup == other
         ));
         assert!(injected.get());
         assert!(cx.read(|cx| schedules::planned(id, cx).is_none()));

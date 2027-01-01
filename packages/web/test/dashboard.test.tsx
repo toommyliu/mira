@@ -4976,6 +4976,16 @@ test("with Redact on, a setup starts and saves under its real name", async () =>
     accountsRevision: 4,
     setup: { name: "Canary renamed", members: ["canary"] },
   });
+  await only(commands).answer(
+    Response.json(
+      { error: "Canary Main is also in Canary Setup.", overlap: true },
+      { status: 409 },
+    ),
+  );
+  expect(find(".setup-dialog [role=alert]").textContent).toContain(
+    "scheduled to start at the same time",
+  );
+  expect(leaks()).toBe(false);
 });
 
 test("with Redact on, an exported log is named after the account's alias", async () => {
