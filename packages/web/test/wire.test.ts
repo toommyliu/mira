@@ -19,6 +19,7 @@ import {
   type Paired,
   type Problem,
   type ScriptInputs,
+  type ScriptPresets,
   type Servers,
   scripts,
 } from "../src/api.ts";
@@ -87,7 +88,7 @@ test("the dashboard reads all catalog fields and tolerates an omitted presets re
     t.mock.method(globalThis, "fetch", async () => Response.json(listing));
     assert.deepEqual(await scripts(token, null), {
       kind: "ok",
-      value: { library: listing, etag: null },
+      value: { library: listing, etag: null, catalog: null },
     });
   }
 });
@@ -118,6 +119,7 @@ export type WebContract = [
   Expect<Same<Wire.LogEvent, Exclude<typeof LogEvent.Encoded, CloseEvent>>>,
   Expect<Same<Wire.Closed, Omit<CloseEvent, "closed"> & { closed: boolean }>>,
   Expect<Same<Wire.Library, Catalog>>,
+  Expect<Same<Wire.ScriptPresets, typeof ScriptPresets.Encoded>>,
   Expect<Same<Wire.ScriptInputs, typeof ScriptInputs.Encoded>>,
   Expect<Same<Wire.Servers, typeof Servers.Encoded>>,
   Expect<Same<Wire.Paired, typeof Paired.Encoded>>,

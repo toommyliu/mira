@@ -342,6 +342,12 @@ export type Library = typeof Library.Type;
 export type Entry = Library["entries"][number];
 export type Source = Library["sources"][number];
 
+export const ScriptPresets = Schema.Struct({
+  id: ScriptId,
+  presets: Schema.Array(Preset),
+  presetsRevision: Schema.Int,
+});
+
 const fieldBase = {
   key: Schema.String,
   label: Schema.String,
@@ -435,7 +441,9 @@ export const decodeChanges = Schema.decodeUnknownExit(Schema.fromJsonString(Chan
 export const decodeHello = Schema.decodeUnknownExit(Schema.fromJsonString(Hello));
 export const decodeBeat = Schema.decodeUnknownExit(Schema.fromJsonString(MiraTime));
 export const decodeLog = Schema.decodeUnknownExit(Schema.fromJsonString(LogEvent));
-const decodeLibrary = Schema.decodeUnknownExit(Library);
+const decodeLibrary = Schema.decodeUnknownExit(
+  Schema.Union([Library, Schema.Array(ScriptPresets)]),
+);
 const decodeInputs = Schema.decodeUnknownExit(ScriptInputs);
 const decodeServers = Schema.decodeUnknownExit(Servers);
 const decodeProblem = Schema.decodeUnknownExit(Problem);
@@ -523,9 +531,9 @@ function refusal(body: unknown): Refusal {
 
 type Decode<T> = (input: unknown) => { _tag: "Success"; value: T } | { _tag: "Failure" };
 
-const get = (token: Token, path: string, signal?: AbortSignal, etag?: string | null) =>
+const get = (token: Token, path: string, signal?: AbortSignal, headers?: Record<string, string>) =>
   fetch(path, {
-    headers: { Authorization: `Bearer ${token}`, ...(etag ? { "If-None-Match": etag } : {}) },
+    headers: { Authorization: `Bearer ${token}`, ...headers },
     cache: "no-store",
     signal: signal ?? null,
   }).catch(() => null);
@@ -545,19 +553,33 @@ async function received<T>(response: Response | null, decode: Decode<T>): Promis
 const read = async <T>(token: Token, path: string, decode: Decode<T>, signal?: AbortSignal) =>
   received(await get(token, path, signal), decode);
 
-export type Listing = { library: Library; etag: string | null };
+export type Listing = { library: Library; etag: string | null; catalog: string | null };
 
 export async function scripts(
   token: Token,
   held: Listing | null,
   signal?: AbortSignal,
 ): Promise<Fetched<Listing>> {
-  const response = await get(token, "/api/v1/scripts", signal, held?.etag);
+  const response = await get(token, "/api/v1/scripts", signal, {
+    ...(held?.etag ? { "If-None-Match": held.etag } : {}),
+    ...(held?.catalog ? { "Mira-Catalog": held.catalog } : {}),
+  });
   if (held !== null && response?.status === 304) return { kind: "ok", value: held };
   const answer = await received(response, decodeLibrary);
-  return answer.kind === "ok"
-    ? { ...answer, value: { library: answer.value, etag: response?.headers.get("ETag") ?? null } }
-    : answer;
+  if (answer.kind !== "ok") return answer;
+  const catalog = response?.headers.get("Mira-Catalog") ?? null;
+  const etag = response?.headers.get("ETag") ?? null;
+  if ("sources" in answer.value)
+    return { kind: "ok", value: { library: answer.value, etag, catalog } };
+  if (catalog === null || held?.catalog !== catalog) return { kind: "refused", error: UNREADABLE };
+  const byId = new Map(answer.value.map((row) => [row.id, row]));
+  const entries = held.library.entries.map((entry) => {
+    const update = byId.get(entry.id);
+    if (update) return { ...entry, ...update };
+    if (entry.presets.length === 0 && !entry.presetsRevision) return entry;
+    return { ...entry, presets: [], presetsRevision: 0 };
+  });
+  return { kind: "ok", value: { library: { ...held.library, entries }, catalog, etag } };
 }
 
 export const inputs = (token: Token, id: ScriptId, signal: AbortSignal) =>

@@ -65,6 +65,7 @@ const MAX_COMMAND_AGE: u64 = 30;
 const GZIP_AT: usize = 512;
 const FLEET: HeaderName = HeaderName::from_static("mira-fleet");
 const PAGE: HeaderName = HeaderName::from_static("mira-page");
+const CATALOG: HeaderName = HeaderName::from_static("mira-catalog");
 const SHELL_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 type Body = Either<Full<Bytes>, Events>;
@@ -371,12 +372,27 @@ fn json_bytes(code: StatusCode, bytes: Bytes, accepted: Accepted) -> Response<Bo
 }
 
 fn scripts(listing: Listing, headers: &HeaderMap, accepted: Accepted) -> Response<Body> {
-    let Listing { json, etag } = listing;
+    let Listing {
+        json,
+        etag,
+        catalog,
+        presets,
+    } = listing;
     let mut response = if text(headers, header::IF_NONE_MATCH) == Some(&etag) {
         status(StatusCode::NOT_MODIFIED)
+    } else if text(headers, CATALOG) == Some(&catalog) {
+        json_bytes(StatusCode::OK, presets, accepted)
     } else {
         json_bytes(StatusCode::OK, json, accepted)
     };
+    response.headers_mut().insert(
+        CATALOG,
+        HeaderValue::from_str(&catalog).expect("a catalog revision is a valid header"),
+    );
+    response.headers_mut().insert(
+        header::VARY,
+        HeaderValue::from_static("Accept-Encoding, Mira-Catalog"),
+    );
     response.headers_mut().insert(
         header::ETAG,
         HeaderValue::from_str(&etag).expect("a quoted hex digest is a valid header"),

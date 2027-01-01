@@ -29,12 +29,19 @@ pub(super) struct ScriptListingCache {
 pub(super) struct Listing {
     pub(super) json: Bytes,
     pub(super) etag: String,
+    pub(super) catalog: String,
+    pub(super) presets: Bytes,
 }
 
 impl Listing {
-    pub(super) fn new(json: Bytes) -> Self {
+    pub(super) fn new(json: Bytes, catalog: String, presets: Bytes) -> Self {
         let etag = format!("\"{:x}\"", Sha256::digest(&json));
-        Self { json, etag }
+        Self {
+            json,
+            etag,
+            catalog,
+            presets,
+        }
     }
 }
 
@@ -50,10 +57,15 @@ pub(super) fn list(reply: oneshot::Sender<Listing>, cx: &mut App) {
             {
                 return Some(cached.listing.clone());
             }
+            let catalog = format!(
+                "{}:{}",
+                cx.global::<RemoteService>().instance,
+                ScriptCatalog::listing_generation(cx)
+            );
             let resolve = script_inputs::preset_lookup(cx);
             let snapshot = snapshot.clone();
             let listing = cx
-                .background_spawn(async move { Listing::new(serialize(&snapshot, resolve)) })
+                .background_spawn(async move { serialize(&snapshot, catalog, resolve) })
                 .shared();
             let inputs = cx.observe_global::<ScriptInputStore>(|cx| {
                 if let Some(running) = cx.global_mut::<RemoteService>().running.as_mut() {
@@ -130,10 +142,19 @@ struct Entry<'a> {
     presets_revision: u64,
 }
 
+#[derive(Serialize)]
+struct ScriptPresets<'a> {
+    id: &'a str,
+    presets: &'a [commands::PresetSummary],
+    #[serde(rename = "presetsRevision")]
+    presets_revision: u64,
+}
+
 fn serialize(
     snapshot: &LibrarySnapshot,
+    catalog: String,
     presets: impl Fn(&std::path::Path) -> (u64, Vec<(uuid::Uuid, String)>),
-) -> Bytes {
+) -> Listing {
     let sources = snapshot
         .sources
         .iter()
@@ -177,9 +198,26 @@ fn serialize(
             })
         })
         .collect();
-    serde_json::to_vec(&Library { sources, entries })
-        .expect("library serializes")
-        .into()
+    let library = Library { sources, entries };
+    let non_default_presets: Vec<_> = library
+        .entries
+        .iter()
+        .filter(|entry| entry.presets_revision != 0 || !entry.presets.is_empty())
+        .map(|entry| ScriptPresets {
+            id: entry.id,
+            presets: &entry.presets,
+            presets_revision: entry.presets_revision,
+        })
+        .collect();
+    Listing::new(
+        serde_json::to_vec(&library)
+            .expect("library serializes")
+            .into(),
+        catalog,
+        serde_json::to_vec(&non_default_presets)
+            .expect("presets serialize")
+            .into(),
+    )
 }
 
 pub(super) fn inputs(id: String, mut reply: Reply, cx: &mut App) {
@@ -323,9 +361,13 @@ mod tests {
     }
 
     fn request(cx: &mut gpui::TestAppContext) -> Bytes {
+        listing(cx).json
+    }
+
+    fn listing(cx: &mut gpui::TestAppContext) -> Listing {
         let mut result = cx.update(enqueue);
         cx.run_until_parked();
-        result.try_recv().unwrap().json
+        result.try_recv().unwrap()
     }
 
     fn listed(json: &Bytes) -> Vec<Value> {
@@ -595,16 +637,25 @@ export default function* () {}"#,
         )
         .unwrap();
         cx.update(|cx| script_inputs::init(scripts.with_file_name("inputs"), cx));
-        let listing = listed(&request(cx));
-        let id = listing[0]["id"].as_str().unwrap();
-        assert_eq!(listing[0]["presets"], json!([]));
-        let created = listing[0]["presetsRevision"].as_u64().unwrap();
+        let first = listing(cx);
+        let rows = listed(&first.json);
+        let id = rows[0]["id"].as_str().unwrap();
+        assert_eq!(rows[0]["presets"], json!([]));
+        assert_eq!(&first.presets[..], b"[]");
+        let created = rows[0]["presetsRevision"].as_u64().unwrap();
         cx.update(|cx| {
             script_inputs::edit(&path, cx, |inputs| {
                 inputs.create("Daily", json!({"kills":7}).as_object().unwrap().clone());
             })
         });
-        let listing = listed(&request(cx));
+        let next = listing(cx);
+        assert_eq!(first.catalog, next.catalog);
+        assert_ne!(first.etag, next.etag);
+        let listing = listed(&next.json);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&next.presets).unwrap(),
+            json!([{"id":id, "presets":listing[0]["presets"], "presetsRevision":listing[0]["presetsRevision"]}])
+        );
         assert_eq!(listing[0]["presets"][0]["name"], "Daily");
         assert!(listing[0]["presetsRevision"].as_u64().unwrap() > created);
         let inputs = inspect(id, &mut cx.to_async()).await.unwrap();
