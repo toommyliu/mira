@@ -1337,9 +1337,7 @@ fn a_second_click_that_lands_on_the_queue_changes_nothing(cx: &mut gpui::TestApp
 fn find_searches_the_log_on_an_account_and_every_account_elsewhere(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_page("account-find", cx);
     let searching = |cx: &mut VisualTestContext| {
-        manager.read_with(cx, |manager, _| {
-            manager.search.as_ref().is_some_and(|search| search.open)
-        })
+        manager.read_with(cx, |manager, _| manager.search.active().is_some())
     };
     manager.update(cx, |manager, cx| show_running(manager, false, cx));
     cx.run_until_parked();

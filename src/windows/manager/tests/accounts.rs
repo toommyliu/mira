@@ -98,7 +98,7 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
     );
     cx.run_until_parked();
     cx.dispatch_action(crate::windows::manager::OpenSearch);
-    assert!(manager.read_with(cx, |manager, _| manager.search.as_ref().unwrap().open));
+    assert!(manager.read_with(cx, |manager, _| manager.search.active().is_some()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

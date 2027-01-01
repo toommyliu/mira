@@ -48,9 +48,7 @@ fn page(manager: &gpui::Entity<Manager>, cx: &mut gpui::VisualTestContext) -> Pa
 }
 
 fn searching(manager: &gpui::Entity<Manager>, cx: &mut gpui::VisualTestContext) -> bool {
-    manager.read_with(cx, |manager, _| {
-        manager.search.as_ref().is_some_and(|search| search.open)
-    })
+    manager.read_with(cx, |manager, _| manager.search.active().is_some())
 }
 
 fn click(label: &str, cx: &mut gpui::VisualTestContext) {

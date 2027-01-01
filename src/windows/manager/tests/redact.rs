@@ -425,7 +425,7 @@ fn redacted_accounts_are_found_by_the_name_shown_and_not_the_real_one(
         cx.run_until_parked();
         let options = super::search::options(cx);
         manager.update(cx, |manager, cx| {
-            manager.search = None;
+            manager.search.close();
             cx.notify();
         });
         cx.run_until_parked();
