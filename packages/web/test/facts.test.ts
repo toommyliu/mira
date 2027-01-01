@@ -42,11 +42,22 @@ const ended = (phase: string, kind = "ended") => ({
   },
 });
 
-function shown(over: Record<string, unknown>) {
+function shown(over: Record<string, unknown>, read = now) {
   const row = only(fleet({ accounts: [account("ana", over)] }).accounts);
-  const { script, detail } = sidebarLine(row, now);
-  return [sidebarLabel(row, now), script, detail];
+  const { script, detail } = sidebarLine(row, read);
+  return [sidebarLabel(row, read), script, detail];
 }
+
+test("only sidebar text with elapsed time reads the clock", (t) => {
+  const read = t.mock.fn(now);
+  shown({ status: "idle", ...ended("stopped") }, read);
+  shown({ script: { ...ended("running").script, time: null } }, read);
+  assert.equal(read.mock.callCount(), 0);
+  shown(ended("running", "running"), read);
+  assert.equal(read.mock.callCount(), 1);
+  shown({ presence: "closed", status: "offline", ...ended("finished") }, read);
+  assert.equal(read.mock.callCount(), 2);
+});
 
 test("a sidebar row says its status, how long for, its script and what the script reports", () => {
   const running = { ...ended("running", "running").script, activity: "18/50 Bone Dust" };
