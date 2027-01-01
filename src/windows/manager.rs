@@ -1696,16 +1696,22 @@ impl Manager {
 
     fn add_to_setup(&mut self, id: SetupId, targets: Vec<Account>, cx: &mut Context<Self>) {
         let members = targets.iter().map(Account::id).collect();
-        match commands::add_to_setup(id, members, cx) {
-            Ok(()) => self.settle(Topic::Edits),
-            Err(error) => {
-                self.notice = Some(Notice {
-                    topic: Topic::Edits,
-                    says: error.into(),
-                })
-            }
-        }
-        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = commands::add_to_setup(id, members, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.settle(Topic::Edits),
+                    Err(error) => {
+                        this.notice = Some(Notice {
+                            topic: Topic::Edits,
+                            says: error.into(),
+                        })
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn duplicate_setup(&mut self, id: SetupId, cx: &mut Context<Self>) {

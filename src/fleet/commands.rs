@@ -167,15 +167,19 @@ fn check_additions(
     Ok(())
 }
 
-pub(crate) fn add_to_setup(
+pub(crate) async fn add_to_setup(
     id: SetupId,
     members: Vec<AccountId>,
-    cx: &mut App,
+    cx: &mut AsyncApp,
 ) -> Result<(), SetupUpdateError> {
-    check_members(&members, cx)?;
-    check_additions(id, &members, cx)?;
-    AccountsStore::edit_setup(id, |setup| setup.add(members), cx).map_err(SetupError::from)?;
-    Ok(())
+    AccountsStore::sync(cx).await.map_err(SetupError::from)?;
+    cx.update(|cx| {
+        check_revision(None, cx)?;
+        check_members(&members, cx)?;
+        check_additions(id, &members, cx)?;
+        AccountsStore::edit_setup(id, |setup| setup.add(members), cx).map_err(SetupError::from)?;
+        Ok(())
+    })
 }
 
 pub(crate) async fn create_setup(
@@ -211,12 +215,13 @@ async fn save_setup(
     } = draft;
     let name = name.trim().to_owned();
     let mut checks = CatalogChecks::default();
-    let (generation, renamed, queue) = cx.update(|cx| {
+    let (generation, renamed, adding, queue) = cx.update(|cx| {
         let store = check_revision(expected_revision, cx)?;
         let previous = id
             .map(|id| store.setup(id).ok_or(SetupUpdateError::Gone))
             .transpose()?;
         let renamed = previous.is_some_and(|setup| setup.name != name);
+        let adding = previous.is_some_and(|setup| members.iter().any(|member| !setup.has(member)));
         check_members(&members, cx)?;
         let queue = queue
             .into_iter()
@@ -225,10 +230,13 @@ async fn save_setup(
                 Ok(Step { script, preset })
             })
             .collect::<Result<Vec<_>, SetupUpdateError>>()?;
-        Ok::<_, SetupUpdateError>((store.generation(), renamed, queue))
+        Ok::<_, SetupUpdateError>((store.generation(), renamed, adding, queue))
     })?;
     if !checks.verify(cx).await {
         return Err(SetupUpdateError::Script);
+    }
+    if adding {
+        AccountsStore::sync(cx).await.map_err(SetupError::from)?;
     }
     let (id, saved) = cx.update(|cx| {
         if !checks.current(cx) {
@@ -2361,6 +2369,15 @@ mod tests {
         assert_eq!(cx.read(|cx| setup(second, cx).clone()), before);
         assert_eq!(fs::read(&accounts).unwrap(), saved);
         assert_eq!(fs::read(&schedules).unwrap(), both);
+        let revision = cx.read(|cx| AccountsStore::read(cx).generation());
+        save_queues(dir.path(), &[(first, &[], "daily.ts"), jobs[1]]);
+        assert!(matches!(
+            update_setup(second, draft(), Some(revision), &mut app).await,
+            Err(SetupUpdateError::Stale)
+        ));
+        assert!(cx.read(|cx| setup(first, cx).members.is_empty()));
+        save_queues(dir.path(), &jobs);
+        cx.update(AccountsStore::reload);
         fs::write(&schedules, one).unwrap();
         update_setup(second, draft(), None, &mut app).await.unwrap();
     }

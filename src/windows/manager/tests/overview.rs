@@ -33,10 +33,26 @@ fn add_to_setup_refuses_the_whole_selection_if_an_account_would_start_twice(
             .unwrap()
             .contains("Account 1 is also in Setup 1")
     );
-    std::fs::write(dir.join("schedules.json"), r#"{"version":99}"#).unwrap();
+    let mut outside = Accounts::open(dir.join("accounts.json"))
+        .unwrap()
+        .setups()
+        .list()
+        .to_vec();
+    outside[0].remove(&id("main"));
+    crate::accounts::write_setups(&dir, outside);
     manager.update(cx, |manager, cx| {
         manager.add_to_setup(farm, accounts(cx, &["main"]), cx)
     });
+    cx.run_until_parked();
+    assert_eq!(notice(&manager, cx), None);
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    assert!(!saved.setups().list()[0].has(&id("main")));
+    assert!(saved.setups().list()[1].has(&id("main")));
+    std::fs::write(dir.join("schedules.json"), r#"{"version":99}"#).unwrap();
+    manager.update(cx, |manager, cx| {
+        manager.add_to_setup(farm, accounts(cx, &["alt1"]), cx)
+    });
+    cx.run_until_parked();
     assert!(
         notice(&manager, cx)
             .unwrap()
