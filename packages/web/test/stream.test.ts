@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import * as Schema from "effect/Schema";
 
-import { API, type Fleet, TabId } from "../src/api.ts";
+import { API, type Fleet, type LogEvent, TabId } from "../src/api.ts";
 import { members } from "../src/fleet.ts";
 import { NO_ALIASES, learn, redacted } from "../src/redact.ts";
 import {
@@ -27,6 +28,7 @@ type Connection = {
   aborted: () => boolean;
   page: string | null;
   fleet: string | null;
+  log: string | null;
 };
 
 function fakeServer() {
@@ -57,6 +59,7 @@ function fakeServer() {
       aborted: () => aborted,
       page: new Headers(init?.headers).get("Mira-Page"),
       fleet: new Headers(init?.headers).get("Mira-Fleet"),
+      log: new Headers(init?.headers).get("Mira-Log"),
     });
     return new Response(readable, { status: 200 });
   };
@@ -123,7 +126,7 @@ afterEach(() => {
 
 function open(page: Page) {
   const links: Link["kind"][] = [];
-  const logs: number[] = [];
+  const logs: LogEvent[] = [];
   const fleets: Fleet[] = [];
   let current: Link | null = null;
   const stream = openStream({
@@ -135,7 +138,7 @@ function open(page: Page) {
         if (link.kind === "live") current = link;
       },
       fleet: (next) => fleets.push(next),
-      log: (event) => logs.push(event.tabId),
+      log: (event) => logs.push(event),
     },
   });
   const live = () => {
@@ -333,7 +336,33 @@ test("delivers log pages only for the followed tab", async () => {
   await server.connections[0]?.send("log", { tabId: 4, lines: [] });
   await server.connections[0]?.send("log", { tabId: 3, lines: [] });
   await settle();
-  assert.deepEqual(logs, [3]);
+  assert.deepEqual(logs, [{ tabId: 3, lines: [] }]);
+  stream.close();
+});
+
+test("a reconnect can replay the offered log reset only once", async (t) => {
+  const { stream, logs, links } = open(fakePage().page);
+  stream.follow(tab(3));
+  const page = {
+    tabId: 3,
+    reset: 0,
+    lines: [{ id: 1, at: 42, level: "info", text: "Quest 🗺️".repeat(100) }],
+  };
+  await server.connections[0]?.send("hello", hello("first"));
+  await server.connections[0]?.send("log", page);
+  await server.connections[0]?.end();
+  await settle();
+  mock.timers.tick(1_000);
+  await t.waitFor(() => assert.equal(server.connections.length, 2));
+  const next = server.connections[1];
+  assert.equal(next?.log, createHash("sha256").update(JSON.stringify(page)).digest("hex"));
+  await next?.send("hello", hello("second"));
+  await next?.send("log", null);
+  await settle();
+  assert.deepEqual(logs, [page, page]);
+  await next?.send("log", null);
+  await settle();
+  assert.equal(links.at(-1), "outdated");
   stream.close();
 });
 

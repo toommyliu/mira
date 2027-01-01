@@ -25,6 +25,7 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpListener,
@@ -64,6 +65,7 @@ const BEAT: Duration = Duration::from_secs(5);
 const MAX_COMMAND_AGE: u64 = 30;
 const GZIP_AT: usize = 512;
 const FLEET: HeaderName = HeaderName::from_static("mira-fleet");
+const LOG: HeaderName = HeaderName::from_static("mira-log");
 const PAGE: HeaderName = HeaderName::from_static("mira-page");
 const CATALOG: HeaderName = HeaderName::from_static("mira-catalog");
 const SHELL_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -811,6 +813,9 @@ async fn events(
     let (sender, body) = Channel::new(4);
     let writer = Writer {
         sent,
+        log_digest: text(headers, LOG)
+            .filter(|s| s.len() == 64)
+            .map(str::to_owned),
         devices: state.shared.devices.clone(),
         device: signed.device.clone(),
         sender,
@@ -925,7 +930,10 @@ async fn feed(
                     follow.after = Some(page.cursor);
                     follow.pending = page.more;
                     if let Some(event) = LogEvent::of(follow.tab, &page) {
-                        writer.event("log", &event).await?;
+                        let unchanged = writer.log_digest.take().is_some_and(|held| {
+                            page.reset.is_some() && held == format!("{:x}", Sha256::digest(&event))
+                        });
+                        writer.event("log", if unchanged { b"null" } else { &event }).await?;
                     }
                 } else {
                     writer.closed(follow.tab).await?;
@@ -938,6 +946,7 @@ async fn feed(
 
 struct Writer {
     sent: Option<Arc<Snapshot>>,
+    log_digest: Option<String>,
     devices: Arc<Devices>,
     device: DeviceId,
     sender: http_body_util::channel::Sender<Bytes>,
@@ -975,6 +984,7 @@ impl Writer {
     }
 
     async fn closed(&mut self, tab: u64) -> Option<()> {
+        self.log_digest = None;
         let closed = Closed {
             tab_id: tab,
             closed: true,

@@ -975,6 +975,42 @@ fn page(text: &str) -> script_log::ScriptLogPage {
 }
 
 #[test]
+fn only_the_first_matching_log_reset_can_reuse_the_page_a_browser_offered() {
+    let (_tick, updates) = watch::channel(());
+    let harness = harness_with(move |request, _| match request {
+        Request::Follow { reply, .. } => {
+            let _ = reply.send(Some(updates.clone()));
+        }
+        Request::Read { reply, .. } => {
+            let _ = reply.send(Some(page("Quest complete")));
+        }
+        request => answer(request),
+    });
+    let bearer = pair(&harness);
+    let held = LogEvent::of(7, &page("Quest complete")).unwrap();
+    let header = format!("Mira-Log: {:x}\r\n", Sha256::digest(held));
+    for tab in [7, 8] {
+        let (_, mut stream) = Stream::open_with(harness.port, &bearer, &header);
+        let id = stream.hello();
+        let follow = || {
+            post(
+                harness.port,
+                "/api/v1/events/follow",
+                &bearer,
+                json!({"streamId":id, "tabId":tab}),
+            )
+        };
+        assert_eq!(follow().status, 204);
+        stream.until("event: log");
+        assert_eq!(stream.text().contains("event: log\ndata: null"), tab == 7);
+        if tab == 7 {
+            assert_eq!(follow().status, 204);
+        }
+        stream.until("Quest complete");
+    }
+}
+
+#[test]
 fn a_fleet_update_during_a_log_read_does_not_read_the_page_again() {
     let (reads, held) = std::sync::mpsc::channel();
     let mut ticks = Vec::new();
@@ -1018,6 +1054,7 @@ async fn a_log_timeout_ends_a_beating_stream_without_claiming_the_tab_closed() {
         let (sender, body) = Channel::new(4);
         let mut writer = Writer {
             sent: None,
+            log_digest: None,
             devices: state.shared.devices.clone(),
             device: device.clone(),
             sender,
