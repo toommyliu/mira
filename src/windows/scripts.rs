@@ -147,7 +147,7 @@ struct Listing {
     rows: Rc<[Row]>,
 }
 
-fn script_paths(rows: &[Row]) -> impl Iterator<Item = &Path> {
+fn script_paths(rows: &[Row]) -> impl Iterator<Item = &Path> + Clone {
     rows.iter().filter_map(|row| match row {
         Row::Script(entry) => Some(entry.path.as_path()),
         Row::Source(_) => None,
@@ -483,20 +483,26 @@ fn pick_rank(
 
 fn remember_neighbor<'a>(
     navigation: &mut LibraryNavigation,
-    previous: impl Iterator<Item = &'a Path>,
+    previous: impl Iterator<Item = &'a Path> + Clone,
     picks: &HashMap<PathBuf, u64>,
     present: impl Fn(&Path) -> bool,
 ) {
-    let previous: Vec<_> = previous.collect();
-    let Some((index, order)) = previous
-        .iter()
+    let Some((index, path, order)) = previous
+        .clone()
         .enumerate()
-        .map(|(index, path)| (index, pick_rank(path, picks, navigation.fallback.as_ref())))
-        .max_by_key(|(index, order)| (*order, std::cmp::Reverse(*index)))
+        .map(|(index, path)| {
+            (
+                index,
+                path,
+                pick_rank(path, picks, navigation.fallback.as_ref()),
+            )
+        })
+        .max_by_key(|(index, _, order)| (*order, std::cmp::Reverse(*index)))
     else {
         return;
     };
-    if !present(previous[index]) {
+    if !present(path) {
+        let previous: Vec<_> = previous.collect();
         navigation.fallback = previous[index + 1..]
             .iter()
             .chain(previous[..index].iter().rev())
@@ -1035,8 +1041,11 @@ impl ScriptsWindow {
                 let Some(scope) = scope(old, source.as_deref(), &self.folder) else {
                     continue;
                 };
-                let previous = library_rows(&old.entries, &old.sources, "", scope);
-                remember_neighbor(navigation, script_paths(&previous), &self.picks, present);
+                let previous = scope
+                    .entries(&old.entries)
+                    .iter()
+                    .map(|entry| entry.path.as_path());
+                remember_neighbor(navigation, previous, &self.picks, present);
             }
             if self.searching(cx) {
                 let previous = self.rows(cx);
