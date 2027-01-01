@@ -32,7 +32,8 @@ use crate::ids::RunId;
 
 const PROTOCOL: u32 = 1;
 const MAX_FRAME: usize = 16 << 20;
-const FRAME_BUFFER: usize = 128 << 10;
+const SEND_BUFFER: usize = 128 << 10;
+const MAX_RETAINED: usize = 256 << 10;
 const BUDGET: u64 = 512 << 20;
 const HANDSHAKE: Duration = Duration::from_secs(30);
 const EXIT_WAIT: Duration = Duration::from_secs(10);
@@ -246,7 +247,7 @@ fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>
     };
     let (ours, theirs) = UnixStream::pair().map_err(channel_error)?;
     // A single reply can fill the default 8 KiB send buffer many times.
-    if let Err(error) = socket2::SockRef::from(&ours).set_send_buffer_size(FRAME_BUFFER) {
+    if let Err(error) = socket2::SockRef::from(&ours).set_send_buffer_size(SEND_BUFFER) {
         tracing::debug!(%error, "using the default Skua send buffer");
     }
     let mut process = runner.command();
@@ -647,7 +648,7 @@ impl<W: Write> Writer<W> {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a frame over 16 MiB"))?;
         buffer[..4].copy_from_slice(&length.to_be_bytes());
         self.stream.write_all(&buffer)?;
-        if buffer.capacity() <= FRAME_BUFFER {
+        if buffer.capacity() <= MAX_RETAINED {
             self.buffer = buffer;
         }
         Ok(())
