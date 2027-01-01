@@ -224,14 +224,22 @@ pub(super) fn first_shared(
     one: ScheduleTrigger,
     other: ScheduleTrigger,
     from: DateTime<Utc>,
-    within: TimeDelta,
     local: &impl TimeZone,
 ) -> Option<DateTime<Utc>> {
+    // A shared weekday always recurs, even if today's time already ran in
+    // the first copy of a repeated hour.
+    if one.at == other.at
+        && let Some(days) = Days::of(one.days.0.intersection(other.days.0))
+    {
+        return ScheduleTrigger { days, ..one }.after(from, local);
+    }
+
+    // Different wall times can still coincide when the clock skips ahead.
     let runs = |trigger: ScheduleTrigger| {
         iter::successors(trigger.after(from, local), move |at| {
             trigger.after(*at, local)
         })
-        .take_while(move |at| *at - from <= within)
+        .take_while(move |at| *at - from <= TimeDelta::days(7))
     };
     let others: Vec<_> = runs(other).collect();
     runs(one).find(|at| others.contains(at))
@@ -289,6 +297,7 @@ mod tests {
     use chrono::Weekday::*;
     use chrono_tz::{
         America::{Bogota, Los_Angeles},
+        Australia::Lord_Howe,
         Europe::London,
         Tz,
     };
@@ -376,6 +385,48 @@ mod tests {
     }
 
     #[test]
+    fn weekly_conflicts_include_the_next_start_after_a_clock_change() {
+        let monday = daily_at("09:00", &[Mon]);
+        let weekdays = daily_at("09:00", &[Mon, Tue, Wed, Thu, Fri]);
+        for (zone, from, next) in [
+            (Los_Angeles, "2026-10-26 09:30", "2026-11-02 09:00"),
+            (Lord_Howe, "2026-03-30 09:15", "2026-04-06 09:00"),
+            (Bogota, "2026-10-26 09:00", "2026-11-02 09:00"),
+        ] {
+            let (from, next) = (at(&zone, from), at(&zone, next));
+            assert_eq!(
+                first_shared(monday, weekdays, from, &zone),
+                Some(next),
+                "{zone}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_weekly_conflict_in_the_repeated_hour_is_next_week() {
+        let sunday = daily_at("01:30", &[Sun]);
+        let second = Los_Angeles
+            .from_local_datetime(&wall("2026-11-01 01:15"))
+            .latest()
+            .unwrap()
+            .to_utc();
+        assert_eq!(
+            first_shared(sunday, sunday, second, &Los_Angeles),
+            Some(at(&Los_Angeles, "2026-11-08 01:30"))
+        );
+    }
+
+    #[test]
+    fn different_sunday_times_coincide_only_when_the_clock_skips_them() {
+        let early = daily_at("02:10", &[Sun]);
+        let late = daily_at("02:50", &[Sun]);
+        let shared = |from| first_shared(early, late, from, &Los_Angeles);
+        let resumed = at(&Los_Angeles, "2026-03-08 03:00");
+        assert_eq!(shared(at(&Los_Angeles, "2026-03-01 02:30")), Some(resumed));
+        assert_eq!(shared(resumed), None);
+    }
+
+    #[test]
     fn occurrence_search_stops_at_the_limits_of_utc() {
         let first = DateTime::<Utc>::MIN_UTC;
         let last = DateTime::<Utc>::MAX_UTC;
@@ -383,13 +434,7 @@ mod tests {
         assert_eq!(daily.latest(first, &Bogota), None);
         assert_eq!(daily.after(last, &Bogota), None);
         assert_eq!(
-            first_shared(
-                daily,
-                daily,
-                last - TimeDelta::days(1),
-                TimeDelta::days(7),
-                &Bogota
-            ),
+            first_shared(daily, daily, last - TimeDelta::days(1), &Bogota),
             daily.latest(last, &Bogota)
         );
 

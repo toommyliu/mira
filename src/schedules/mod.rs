@@ -558,7 +558,6 @@ pub(crate) fn sharing_a_start(setup: SetupId, trigger: ScheduleTrigger, cx: &App
     let scheduler = cx.global::<ScheduleDriver>();
     let now = (scheduler.now)();
     let zone = system_zone();
-    let within = TimeDelta::days(7);
     scheduler
         .store
         .schedules
@@ -566,8 +565,8 @@ pub(crate) fn sharing_a_start(setup: SetupId, trigger: ScheduleTrigger, cx: &App
         .filter(|(other, _)| **other != setup)
         .filter(|(_, schedule)| {
             match &zone {
-                Some(zone) => schedule::first_shared(trigger, schedule.trigger, now, within, zone),
-                None => schedule::first_shared(trigger, schedule.trigger, now, within, &Local),
+                Some(zone) => schedule::first_shared(trigger, schedule.trigger, now, zone),
+                None => schedule::first_shared(trigger, schedule.trigger, now, &Local),
             }
             .is_some()
         })
