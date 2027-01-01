@@ -599,6 +599,10 @@ main:focus {
   color: var(--foreground);
 }
 
+.contents-list a:focus-visible {
+  outline-offset: -3px;
+}
+
 .contents-list a[aria-current] {
   box-shadow: inset 1px 0 0 var(--foreground);
 }
