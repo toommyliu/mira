@@ -1046,10 +1046,12 @@ fn asked_to_stop(
     manager.update(cx, |manager, cx| {
         manager.stop_setup(cx);
         match manager.confirm.active() {
-            Some(Ask::Stop {
-                targets, prompt, ..
-            }) => Some((
-                targets.iter().map(|seen| seen.account.id()).collect(),
+            Some(Ask::Stop { prompt, .. }) => Some((
+                prompt
+                    .targets
+                    .iter()
+                    .map(|seen| seen.account.id())
+                    .collect(),
                 prompt.description(cx),
             )),
             _ => None,

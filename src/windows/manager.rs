@@ -348,7 +348,6 @@ enum Ask {
         agreed: Agreed,
     },
     Stop {
-        targets: Vec<Seen>,
         picks: HashSet<AccountId>,
         prompt: StopPrompt,
     },
@@ -384,10 +383,8 @@ enum Ask {
 #[derive(Clone)]
 struct StopPrompt {
     setup: Option<(SetupId, String)>,
-    one: Option<Account>,
+    targets: Vec<Seen>,
     script: Option<SharedString>,
-    count: usize,
-    stays: Vec<Account>,
     queues: usize,
     online: bool,
     cancels_login: bool,
@@ -395,14 +392,14 @@ struct StopPrompt {
 
 impl StopPrompt {
     fn title(&self, cx: &App) -> String {
-        match (&self.setup, &self.one, &self.script) {
+        match (&self.setup, self.targets.as_slice(), &self.script) {
             (Some((id, name)), _, _) => {
                 format!("Stop {}?", redacted::setup(*id, name.clone(), cx))
             }
-            (None, Some(account), Some(script)) => {
-                format!("Stop {script} on {}?", redacted::account(account, cx))
+            (None, [one], Some(script)) => {
+                format!("Stop {script} on {}?", redacted::account(&one.account, cx))
             }
-            (None, _, _) => format!("Stop {}?", plural(self.count, "script")),
+            (None, _, _) => format!("Stop {}?", plural(self.targets.len(), "script")),
         }
     }
 
@@ -410,27 +407,21 @@ impl StopPrompt {
         if self.setup.is_some() {
             return STOPS_SETUP.to_owned();
         }
-        let names: Vec<String> = self
-            .stays
-            .iter()
-            .map(|account| redacted::account(account, cx).to_string())
-            .collect();
-        let named = names.len() <= NAMED;
-        let who = if named {
-            join_names(&names)
-        } else {
-            "The accounts".to_owned()
-        };
-        let stays = (!names.is_empty()).then(|| {
-            let state = if self.online { "logged in" } else { "open" };
-            let verb = if named && names.len() == 1 {
-                "stays"
+        let open = self.targets.iter().filter(|seen| seen.open);
+        let count = open.clone().count();
+        let stays = (count > 0).then(|| {
+            let who = if count <= NAMED {
+                let mut names = Vec::with_capacity(count);
+                names.extend(open.map(|seen| redacted::account(&seen.account, cx).to_string()));
+                join_names(&names)
             } else {
-                "stay"
+                "The accounts".to_owned()
             };
+            let state = if self.online { "logged in" } else { "open" };
+            let verb = if count == 1 { "stays" } else { "stay" };
             match self.queues {
                 0 => format!("{who} {verb} {state}."),
-                1 if named && names.len() == 1 => {
+                1 if count == 1 => {
                     format!("{who} stays {state} and its queue pauses.")
                 }
                 1 => format!("{who} {verb} {state}. 1 queue pauses."),
@@ -440,7 +431,7 @@ impl StopPrompt {
         let login = self
             .cancels_login
             .then(|| "Pending logins are canceled.".to_owned());
-        let unopened = self.count - self.stays.len();
+        let unopened = self.targets.len() - count;
         let cancels =
             (unopened > 0).then(|| format!("{} won't open.", plural(unopened, "account")));
         let sentences: Vec<String> = [stays, login, cancels].into_iter().flatten().collect();
@@ -448,10 +439,10 @@ impl StopPrompt {
     }
 
     fn button(&self) -> &'static str {
-        match (&self.setup, &self.one) {
+        match (&self.setup, self.targets.as_slice()) {
             (Some(_), _) => "Stop setup",
-            (None, Some(_)) => "Stop script",
-            (None, None) => "Stop scripts",
+            (None, [_]) => "Stop script",
+            (None, _) => "Stop scripts",
         }
     }
 }
@@ -1090,29 +1081,21 @@ impl Manager {
             .filter(|scripts| scripts.len() == 1)
             .and_then(|scripts| scripts.into_iter().next())
             .map(|script| script_catalog::name(script, cx));
-        let live = |account: &Account| presences.get(&account.id()).and_then(Presence::live);
+        let mut live = named
+            .iter()
+            .filter_map(|account| presences.get(&account.id())?.live());
         let prompt = StopPrompt {
             setup,
-            one: match named.as_slice() {
-                [one] => Some(one.clone()),
-                _ => None,
-            },
             script,
-            count: named.len(),
-            stays: named
-                .iter()
-                .filter(|account| live(account).is_some())
-                .cloned()
-                .collect(),
-            queues: named
-                .iter()
-                .filter_map(live)
+            queues: live
+                .clone()
                 .filter(|summary| summary.script.waiting > 0 && summary.script.playing)
                 .count(),
-            online: named
-                .iter()
-                .filter_map(live)
-                .all(|summary| summary.login == Login::Online),
+            online: live.all(|summary| summary.login == Login::Online),
+            targets: named
+                .into_iter()
+                .map(|account| Seen::now(account, presences, cx))
+                .collect(),
             cancels_login: targets.iter().any(|id| {
                 matches!(
                     presences.get(id),
@@ -1120,18 +1103,7 @@ impl Manager {
                 )
             }),
         };
-        let targets = named
-            .into_iter()
-            .map(|account| Seen::now(account, presences, cx))
-            .collect();
-        self.ask(
-            Ask::Stop {
-                targets,
-                picks,
-                prompt,
-            },
-            cx,
-        );
+        self.ask(Ask::Stop { picks, prompt }, cx);
     }
 
     fn stop_now(
@@ -1402,11 +1374,9 @@ impl Manager {
                 let values = Arc::unwrap_or_clone(values);
                 self.check_run(targets, script, values, agreed, cx)
             }
-            Ask::Stop {
-                targets,
-                picks,
-                prompt,
-            } => self.stop_now(targets, picks, prompt.setup.is_some(), cx),
+            Ask::Stop { picks, prompt } => {
+                self.stop_now(prompt.targets, picks, prompt.setup.is_some(), cx)
+            }
             Ask::Close { targets, picks, .. } => self.close_seen(targets, picks, cx),
             Ask::Delete {
                 setup, revision, ..
