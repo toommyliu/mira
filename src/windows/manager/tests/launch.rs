@@ -14,7 +14,6 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
         init_schedules(&dir, fixed_now, cx);
         client::init(
             dir.clone(),
-            HeaderValue::from_static("test"),
             crate::army::Armies::new(dir.join("armies")),
             cx,
         );
@@ -55,8 +54,8 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
 ) {
     let (manager, cx, dir) = open_manager("run-held", None, cx);
     init_client(&dir, cx);
-    let damaged = dir.join("broken-inputs.json");
-    std::fs::write(&damaged, "{ not json").unwrap();
+    let damaged = dir.join("blocked-inputs");
+    std::fs::write(&damaged, "blocked").unwrap();
     manager.update(cx, |manager, cx| {
         crate::script_inputs::init(damaged, cx);
         let hunt = script("hunt.ts");
@@ -64,7 +63,7 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
         let dropped = Presence::Open(Summary::test(Login::Disconnected(Relogin::Off), Some(held)));
         set_presence(id("main"), dropped, cx);
         manager.run(accounts(cx, &["main"]), hunt, cx);
-        assert!(manager.confirm.is_none());
+        assert!(manager.confirm.active().is_none());
     });
     cx.run_until_parked();
     let clients = cx.update(|_, cx| Client::clients(cx));
@@ -204,8 +203,7 @@ fn a_manual_run_asks_before_replacing_a_paused_job_missing_inputs(cx: &mut gpui:
     cx.run_until_parked();
     assert_eq!(listed_in(&client, cx), [(daily.clone(), None)]);
     assert!(manager.read_with(cx, |manager, _| {
-        let prompt = manager.confirm.as_ref().filter(|confirm| confirm.open);
-        prompt.is_some_and(|confirm| matches!(confirm.ask, Ask::Run { .. }))
+        matches!(manager.confirm.active(), Some(Ask::Run { .. }))
     }));
     manager.update(cx, |m, cx| m.confirm(cx));
     cx.run_until_parked();
@@ -778,7 +776,6 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     cx.update(|_, cx| {
         client::init(
             dir.clone(),
-            HeaderValue::from_static("test"),
             crate::army::Armies::new(dir.join("armies")),
             cx,
         )
@@ -1035,7 +1032,7 @@ fn asking_twice_for_the_same_start_queues_it_once() {
         });
         assert_eq!(listed_first(cx), [dir.join("warlord.ts")], "{conflicts:?}");
         manager.read_with(cx, |manager, _| {
-            assert!(manager.confirm.is_none() && manager.notice.is_none());
+            assert!(manager.confirm.active().is_none() && manager.notice.is_none());
         });
         app.quit();
         std::fs::remove_dir_all(dir).unwrap();
@@ -1048,14 +1045,13 @@ fn asked_to_stop(
 ) -> Option<(Vec<AccountId>, String)> {
     manager.update(cx, |manager, cx| {
         manager.stop_setup(cx);
-        match manager.confirm.as_ref().filter(|confirm| confirm.open) {
-            Some(super::super::Confirming {
-                ask: Ask::Stop {
-                    targets, prompt, ..
-                },
-                ..
-            }) => Some((
-                targets.iter().map(|seen| seen.account.id()).collect(),
+        match manager.confirm.active() {
+            Some(Ask::Stop { prompt, .. }) => Some((
+                prompt
+                    .targets
+                    .iter()
+                    .map(|seen| seen.account.id())
+                    .collect(),
                 prompt.description(cx),
             )),
             _ => None,
@@ -1317,10 +1313,7 @@ fn stopping_a_setup_reaches_every_member_whose_window_is_still_opening(
     assert_eq!(farm_waiting(&manager, cx), 2);
     let (targets, description) = asked_to_stop(&manager, cx).unwrap();
     assert_eq!(targets, [id("main"), id("alt2")]);
-    assert_eq!(
-        description,
-        "This stops running and queued scripts on this setup's accounts."
-    );
+    assert_eq!(description, super::super::STOPS_SETUP);
     manager.update(cx, |manager, cx| manager.confirm(cx));
     cx.run_until_parked();
     assert_eq!(asked_to_stop(&manager, cx), None);
@@ -1350,10 +1343,7 @@ fn stopping_a_setup_counts_running_members_and_those_whose_window_is_still_openi
     });
     let (targets, description) = asked_to_stop(&manager, cx).unwrap();
     assert_eq!(targets, [id("main"), id("alt2")]);
-    assert_eq!(
-        description,
-        "This stops running and queued scripts on this setup's accounts. The accounts stay logged in."
-    );
+    assert_eq!(description, super::super::STOPS_SETUP);
     manager.update(cx, |manager, cx| manager.confirm(cx));
     cx.run_until_parked();
     assert!(!cx.read(|cx| dispatched("main", cx) || dispatched("alt2", cx)));

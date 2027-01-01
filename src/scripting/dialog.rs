@@ -63,7 +63,15 @@ pub(crate) struct Dialog {
 }
 
 impl Dialog {
-    pub(super) fn new(id: CallId, request: Request, reply: Replier) -> Self {
+    pub(super) fn new(id: CallId, mut request: Request, reply: Replier) -> Self {
+        if let Request::Confirm {
+            confirm, cancel, ..
+        } = &mut request
+        {
+            for label in [confirm, cancel] {
+                label.take_if(|text| text.trim().is_empty());
+            }
+        }
         // Script call IDs can repeat when the next run starts in the same tab.
         static REPLIES: AtomicU64 = AtomicU64::new(1);
         Self {

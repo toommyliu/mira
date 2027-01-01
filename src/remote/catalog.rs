@@ -3,12 +3,10 @@ use std::sync::{Arc, Weak};
 use super::{
     RemoteService,
     commands::{Refusal, Reply},
+    tabs,
 };
 use crate::{
-    fleet::{
-        commands::{self, ScriptInputsSnapshot},
-        view::FleetView,
-    },
+    fleet::commands::{self, ScriptInputsSnapshot},
     script_inputs::{self, ScriptInputStore},
     scripting::catalog::SourceKind,
     tabs::script_catalog::{LibrarySnapshot, ScriptCatalog, script_identity},
@@ -18,34 +16,56 @@ use gpui::{App, AppContext as _, Task};
 use hyper::body::Bytes;
 use serde::Serialize;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use tokio::sync::oneshot;
 
 pub(super) struct ScriptListingCache {
     snapshot: Weak<LibrarySnapshot>,
-    recents: Vec<String>,
     _inputs: gpui::Subscription,
-    json: Shared<Task<Bytes>>,
+    listing: Shared<Task<Listing>>,
 }
 
-pub(super) fn list(reply: oneshot::Sender<Bytes>, cx: &mut App) {
+#[derive(Clone, Debug)]
+pub(super) struct Listing {
+    pub(super) json: Bytes,
+    pub(super) etag: String,
+    pub(super) catalog: String,
+    pub(super) presets: Bytes,
+}
+
+impl Listing {
+    pub(super) fn new(json: Bytes, catalog: String, presets: Bytes) -> Self {
+        let etag = format!("\"{:x}\"", Sha256::digest(&json));
+        Self {
+            json,
+            etag,
+            catalog,
+            presets,
+        }
+    }
+}
+
+pub(super) fn list(reply: oneshot::Sender<Listing>, cx: &mut App) {
     let scan = ScriptCatalog::ensure_fresh(cx);
     cx.spawn(async move |cx| {
         let snapshot = scan.await;
-        let json = cx.update(|cx| {
-            let recents = recent_ids(&snapshot, cx);
+        let shared = cx.update(|cx| {
             let running = cx.global::<RemoteService>().running.as_ref()?;
             let key = Arc::downgrade(&snapshot);
-            if let Some(listing) = &running.catalog
-                && listing.snapshot.ptr_eq(&key)
-                && listing.recents == recents
+            if let Some(cached) = &running.catalog
+                && cached.snapshot.ptr_eq(&key)
             {
-                return Some(listing.json.clone());
+                return Some(cached.listing.clone());
             }
+            let catalog = format!(
+                "{}:{}",
+                cx.global::<RemoteService>().instance,
+                ScriptCatalog::listing_generation(cx)
+            );
             let resolve = script_inputs::preset_lookup(cx);
             let snapshot = snapshot.clone();
-            let recent = recents.clone();
-            let json = cx
-                .background_spawn(async move { serialize(&snapshot, &recent, resolve) })
+            let listing = cx
+                .background_spawn(async move { serialize(&snapshot, catalog, resolve) })
                 .shared();
             let inputs = cx.observe_global::<ScriptInputStore>(|cx| {
                 if let Some(running) = cx.global_mut::<RemoteService>().running.as_mut() {
@@ -54,24 +74,23 @@ pub(super) fn list(reply: oneshot::Sender<Bytes>, cx: &mut App) {
             });
             cx.global_mut::<RemoteService>().running.as_mut()?.catalog = Some(ScriptListingCache {
                 snapshot: key,
-                recents,
-                json: json.clone(),
+                listing: listing.clone(),
                 _inputs: inputs,
             });
-            Some(json)
+            Some(listing)
         });
-        if let Some(json) = json {
-            let listing = json.clone();
-            let json = json.await;
+        if let Some(shared) = shared {
+            let listing = shared.clone().await;
             cx.update(|cx| {
                 let current = cx
                     .global::<RemoteService>()
                     .running
                     .as_ref()
                     .and_then(|running| running.catalog.as_ref())
-                    .is_some_and(|cache| cache.json.ptr_eq(&listing));
+                    .is_some_and(|cache| cache.listing.ptr_eq(&shared));
                 if current && ScriptCatalog::is_current(&snapshot, cx) {
-                    let _ = reply.send(json);
+                    tabs::flush(cx);
+                    let _ = reply.send(listing);
                 } else if !reply.is_closed() {
                     list(reply, cx);
                 }
@@ -81,30 +100,10 @@ pub(super) fn list(reply: oneshot::Sender<Bytes>, cx: &mut App) {
     .detach();
 }
 
-fn recent_ids(snapshot: &LibrarySnapshot, cx: &mut App) -> Vec<String> {
-    let fleet = FleetView::lease(cx);
-    let fleet = fleet.read(cx).snapshot();
-    let setup_steps = fleet.setups.iter().flat_map(|view| &view.setup.queue);
-    let setup_scripts = setup_steps.map(|step| &step.script);
-    let mut ids = vec![];
-    for path in fleet.loaded.iter().chain(setup_scripts) {
-        if let Some(id) = snapshot.id_for(path)
-            && !ids.iter().any(|seen| seen == id)
-        {
-            ids.push(id.to_owned());
-            if ids.len() == 8 {
-                break;
-            }
-        }
-    }
-    ids
-}
-
 #[derive(Serialize)]
 struct Library<'a> {
     sources: Vec<Source<'a>>,
     entries: Vec<Entry<'a>>,
-    recents: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -143,11 +142,19 @@ struct Entry<'a> {
     presets_revision: u64,
 }
 
+#[derive(Serialize)]
+struct ScriptPresets<'a> {
+    id: &'a str,
+    presets: &'a [commands::PresetSummary],
+    #[serde(rename = "presetsRevision")]
+    presets_revision: u64,
+}
+
 fn serialize(
     snapshot: &LibrarySnapshot,
-    recents: &[String],
+    catalog: String,
     presets: impl Fn(&std::path::Path) -> (u64, Vec<(uuid::Uuid, String)>),
-) -> Bytes {
+) -> Listing {
     let sources = snapshot
         .sources
         .iter()
@@ -191,13 +198,26 @@ fn serialize(
             })
         })
         .collect();
-    serde_json::to_vec(&Library {
-        sources,
-        entries,
-        recents,
-    })
-    .expect("library serializes")
-    .into()
+    let library = Library { sources, entries };
+    let non_default_presets: Vec<_> = library
+        .entries
+        .iter()
+        .filter(|entry| entry.presets_revision != 0 || !entry.presets.is_empty())
+        .map(|entry| ScriptPresets {
+            id: entry.id,
+            presets: &entry.presets,
+            presets_revision: entry.presets_revision,
+        })
+        .collect();
+    Listing::new(
+        serde_json::to_vec(&library)
+            .expect("library serializes")
+            .into(),
+        catalog,
+        serde_json::to_vec(&non_default_presets)
+            .expect("presets serialize")
+            .into(),
+    )
 }
 
 pub(super) fn inputs(id: String, mut reply: Reply, cx: &mut App) {
@@ -215,15 +235,25 @@ pub(super) fn inputs(id: String, mut reply: Reply, cx: &mut App) {
 }
 
 #[derive(Serialize)]
+struct RunPreset {
+    #[serde(flatten)]
+    preset: script_inputs::Preset,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    replaced: Vec<String>,
+}
+
+#[derive(Serialize)]
 struct ScriptInputs<'a> {
     fields: &'a [script_inputs::InputField],
     unread: bool,
-    presets: Vec<script_inputs::Preset>,
+    presets: Vec<RunPreset>,
     current: script_inputs::Values,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    replaced: Vec<String>,
     defaults: script_inputs::Values,
 }
 
-async fn inspect(id: &str, cx: &mut gpui::AsyncApp) -> Result<Value, Refusal> {
+pub(super) async fn inspect(id: &str, cx: &mut gpui::AsyncApp) -> Result<Value, Refusal> {
     let (path, identity) = cx
         .update(|cx| ScriptCatalog::resolve_id(id, cx))
         .ok_or(Refusal::Script)?;
@@ -236,29 +266,52 @@ async fn inspect(id: &str, cx: &mut gpui::AsyncApp) -> Result<Value, Refusal> {
         return Err(Refusal::Script);
     }
     let inputs = commands::inspect_script_inputs(path.clone(), cx).await;
-    if !unchanged().await
-        || !cx.update(|cx| ScriptCatalog::resolve_id(id, cx) == Some((path, identity)))
-    {
+    let result = executor.spawn(async move { run_inputs(inputs) }).await;
+    if !unchanged().await {
         return Err(Refusal::Script);
     }
+    cx.update(|cx| {
+        if ScriptCatalog::resolve_id(id, cx) != Some((path, identity)) {
+            return Err(Refusal::Script);
+        }
+        let (form, definition) = result?;
+        ScriptCatalog::remember_inputs(id, definition, cx);
+        Ok(form)
+    })
+}
+
+fn run_inputs(
+    inputs: ScriptInputsSnapshot,
+) -> Result<(Value, Option<script_inputs::Definition>), Refusal> {
     match inputs {
         ScriptInputsSnapshot::Read {
             definition,
             unread,
             presets,
-            current,
+            mut current,
             defaults,
         } => {
             if let Some(reason) = &unread {
                 tracing::warn!(%reason, "couldn't read the script's options");
             }
-            Ok(json!(ScriptInputs {
-                fields: definition.as_ref().map_or(&[], |d| d.fields()),
+            let empty = script_inputs::Definition::new(Vec::new());
+            let declared = definition.as_ref().unwrap_or(&empty);
+            let presets = presets
+                .into_iter()
+                .map(|mut preset| RunPreset {
+                    replaced: declared.recover_for_run(&mut preset.values),
+                    preset,
+                })
+                .collect();
+            let form = json!(ScriptInputs {
+                fields: declared.fields(),
                 unread: unread.is_some(),
                 presets,
+                replaced: declared.recover_for_run(&mut current),
                 current,
                 defaults,
-            }))
+            });
+            Ok((form, definition))
         }
         ScriptInputsSnapshot::Broken(detail) => {
             tracing::warn!(%detail,"couldn't inspect the script");
@@ -301,13 +354,17 @@ mod tests {
         scripts
     }
 
-    fn enqueue(cx: &mut App) -> oneshot::Receiver<Bytes> {
+    fn enqueue(cx: &mut App) -> oneshot::Receiver<Listing> {
         let (reply, result) = oneshot::channel();
         list(reply, cx);
         result
     }
 
     fn request(cx: &mut gpui::TestAppContext) -> Bytes {
+        listing(cx).json
+    }
+
+    fn listing(cx: &mut gpui::TestAppContext) -> Listing {
         let mut result = cx.update(enqueue);
         cx.run_until_parked();
         result.try_recv().unwrap()
@@ -377,7 +434,7 @@ mod tests {
             &first_scan,
             &second_scan.now_or_never().unwrap()
         ));
-        let rows = listed(&remote.try_recv().unwrap());
+        let rows = listed(&remote.try_recv().unwrap().json);
         assert_eq!(rows[0]["name"], "Hunt Ultra");
         assert_ne!(rows[0]["id"], old);
         assert_eq!(changes.get(), 1);
@@ -401,7 +458,7 @@ mod tests {
             pending
         });
         let next = request(cx);
-        assert_eq!(next.as_ptr(), pending.try_recv().unwrap().as_ptr());
+        assert_eq!(next.as_ptr(), pending.try_recv().unwrap().json.as_ptr());
         assert_eq!(listed(&next).len(), 1);
         assert_ne!(listed(&next)[0]["id"], old);
         assert!(
@@ -426,8 +483,11 @@ mod tests {
         });
         cx.run_until_parked();
         let listing = before.try_recv().unwrap();
-        assert_eq!(listing.as_ptr(), after.try_recv().unwrap().as_ptr());
-        let rows = listed(&listing);
+        assert_eq!(
+            listing.json.as_ptr(),
+            after.try_recv().unwrap().json.as_ptr()
+        );
+        let rows = listed(&listing.json);
         assert_eq!(rows.len(), 2);
         cx.update(|cx| {
             let id = rows[1]["id"].as_str().unwrap();
@@ -539,12 +599,8 @@ mod tests {
                 added.join("linked.ts"),
                 packages.join("linked/scripts/far.ts"),
             ] {
-                let local = library
-                    .entries
-                    .iter()
-                    .find(|entry| entry.path == path)
-                    .unwrap();
-                assert!(local.remote.is_none());
+                assert!(library.entry(&path).is_some());
+                assert!(library.id_for(&path).is_none());
             }
             crate::tabs::script_catalog::refresh_name(&boost, cx);
         });
@@ -580,17 +636,26 @@ mod tests {
 export default function* () {}"#,
         )
         .unwrap();
-        cx.update(|cx| script_inputs::init(scripts.with_file_name("inputs.json"), cx));
-        let listing = listed(&request(cx));
-        let id = listing[0]["id"].as_str().unwrap();
-        assert_eq!(listing[0]["presets"], json!([]));
-        let created = listing[0]["presetsRevision"].as_u64().unwrap();
+        cx.update(|cx| script_inputs::init(scripts.with_file_name("inputs"), cx));
+        let first = listing(cx);
+        let rows = listed(&first.json);
+        let id = rows[0]["id"].as_str().unwrap();
+        assert_eq!(rows[0]["presets"], json!([]));
+        assert_eq!(&first.presets[..], b"[]");
+        let created = rows[0]["presetsRevision"].as_u64().unwrap();
         cx.update(|cx| {
             script_inputs::edit(&path, cx, |inputs| {
                 inputs.create("Daily", json!({"kills":7}).as_object().unwrap().clone());
             })
         });
-        let listing = listed(&request(cx));
+        let next = listing(cx);
+        assert_eq!(first.catalog, next.catalog);
+        assert_ne!(first.etag, next.etag);
+        let listing = listed(&next.json);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&next.presets).unwrap(),
+            json!([{"id":id, "presets":listing[0]["presets"], "presetsRevision":listing[0]["presetsRevision"]}])
+        );
         assert_eq!(listing[0]["presets"][0]["name"], "Daily");
         assert!(listing[0]["presetsRevision"].as_u64().unwrap() > created);
         let inputs = inspect(id, &mut cx.to_async()).await.unwrap();
@@ -603,6 +668,45 @@ export default function* () {}"#,
         assert!(!inputs.to_string().contains(scripts.to_str().unwrap()));
         fs::write(&path, "export default function* () {}").unwrap();
         assert_eq!(inspect(id, &mut cx.to_async()).await, Err(Refusal::Script));
+    }
+
+    #[gpui::test]
+    async fn run_inputs_recover_whole_fields_without_changing_saved_values(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let scripts = setup(cx, "remote-stale-inputs");
+        let path = scripts.join("hunt.ts");
+        fs::write(&path, r#"export const inputs = {
+            kills: { type: "number", label: "Kills", integer: true, max: 10, default: 5 },
+            drops: { type: "select", label: "Drops", multiple: true, options: ["A", "B"], default: ["B"] },
+            boss: { type: "string", label: "Boss", required: true }
+        };"#).unwrap();
+        let preset = json!({"kills": 99, "drops": ["gone", "A"], "boss": "Binky"});
+        let current = json!({"kills": 2.5, "drops": ["A"], "boss": " "});
+        cx.update(|cx| {
+            script_inputs::init(scripts.with_file_name("inputs"), cx);
+            script_inputs::edit(&path, cx, |inputs| {
+                inputs.create("Daily", preset.as_object().unwrap().clone());
+                inputs.current = current.as_object().unwrap().clone();
+            });
+        });
+        let listing = listed(&request(cx));
+        let inputs = inspect(listing[0]["id"].as_str().unwrap(), &mut cx.to_async())
+            .await
+            .unwrap();
+        assert_eq!(inputs["current"], json!({"kills": 5, "drops": ["A"]}));
+        assert_eq!(inputs["replaced"], json!(["kills", "boss"]));
+        let daily = &inputs["presets"][0];
+        assert_eq!(
+            daily["values"],
+            json!({"kills": 5, "drops": ["B"], "boss": "Binky"})
+        );
+        assert_eq!(daily["replaced"], json!(["kills", "drops"]));
+        cx.update(|cx| {
+            let saved = script_inputs::for_launch(&path, cx).unwrap();
+            assert_eq!(&saved.current, current.as_object().unwrap());
+            assert_eq!(&saved.presets[0].values, preset.as_object().unwrap());
+        });
     }
 
     #[gpui::test]
@@ -675,7 +779,7 @@ esac
         let hunt = scripts.join("Hunt.cs");
         let saved = json!({"Count": 4}).as_object().unwrap().clone();
         cx.update(|cx| {
-            script_inputs::init(root.join("inputs.json"), cx);
+            script_inputs::init(root.join("inputs"), cx);
             script_inputs::save(&hunt, saved, cx);
         });
         let rows = listed(&request(cx));

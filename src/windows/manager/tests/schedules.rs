@@ -61,7 +61,10 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
         );
         assert_eq!(notice(&manager, &mut window), None);
     }
-    let host = dir.join("Resources/skua/Mira.Skua.dll");
+    let host = dir
+        .join("Resources")
+        .join(crate::packages::dotnet::RUNNER_DIR)
+        .join(crate::packages::dotnet::HOST);
     fs::rename(&host, dir.join("host")).unwrap();
     for key in ["f6", "tab", "enter"] {
         window.simulate_keystrokes(key);
@@ -192,12 +195,47 @@ fn open_with_due_schedules(name: &str, cx: &mut gpui::TestAppContext) -> Schedul
 }
 
 #[gpui::test]
+fn reloading_accounts_also_picks_up_restored_schedules(cx: &mut gpui::TestAppContext) {
+    let scheduled = open_with_schedules("restored", serde_json::json!({}), cx);
+    assert_warlord_farm_never_starts(&scheduled, cx);
+
+    let setups = serde_json::json!({ (schedule_key(scheduled.farm)): due_schedule() });
+    crate::data_file::write_json(
+        &scheduled.schedules,
+        &serde_json::json!({ "setups": setups }),
+    )
+    .unwrap();
+    cx.update(AccountsStore::reload);
+    cx.run_until_parked();
+    assert_eq!(scheduled.saved(scheduled.farm, "last")["result"], "started");
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
+#[gpui::test]
+fn a_due_schedule_waits_for_accounts_to_be_readable(cx: &mut gpui::TestAppContext) {
+    let scheduled = open_with_due_schedules("account-recovery", cx);
+    let path = scheduled.dir.join("accounts.json");
+    let accounts = std::fs::read(&path).unwrap();
+    let before = std::fs::read(&scheduled.schedules).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    cx.update(AccountsStore::reload);
+    assert_warlord_farm_never_starts(&scheduled, cx);
+    assert_eq!(std::fs::read(&scheduled.schedules).unwrap(), before);
+
+    std::fs::write(path, accounts).unwrap();
+    cx.update(AccountsStore::reload);
+    cx.run_until_parked();
+    assert_eq!(scheduled.saved(scheduled.farm, "last")["result"], "started");
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
+#[gpui::test]
 fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppContext) {
     let scheduled = open_with_due_schedules("input-recovery", cx);
     let before = std::fs::read(&scheduled.schedules).unwrap();
-    let legacy = scheduled.dir.join("script-inputs.json");
-    std::fs::write(&legacy, "{").unwrap();
-    cx.update(|cx| crate::script_inputs::init(legacy.clone(), cx));
+    let inputs = scheduled.dir.join("blocked-inputs");
+    std::fs::write(&inputs, "blocked").unwrap();
+    cx.update(|cx| crate::script_inputs::init(inputs.clone(), cx));
 
     assert_warlord_farm_never_starts(&scheduled, cx);
     assert_eq!(std::fs::read(&scheduled.schedules).unwrap(), before);
@@ -213,7 +251,7 @@ fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppCon
     recovery.simulate_accessibility_activation();
     recovery.run_until_parked();
     let alert = accessibility_tree(recovery).to_string();
-    assert!(alert.contains("Start fresh"));
+    assert!(alert.contains("Try again"));
     assert!(alert.contains("missed runs start right away"));
 
     let (_manager, cx) = cx.add_window_view(|_, cx| Manager::new(cx));
@@ -231,10 +269,8 @@ fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppCon
     assert!(screen.contains("missed runs start right away"));
     assert_eq!(next(cx), "Overdue");
 
-    std::fs::write(&legacy, "{}").unwrap();
-    cx.update(|_, cx| {
-        crate::script_inputs::Recovery::shown(&scheduled.warlord, cx).run(&scheduled.warlord, cx);
-    });
+    std::fs::remove_file(&inputs).unwrap();
+    cx.update(|_, cx| crate::script_inputs::ScriptInputStore::retry(cx));
     cx.run_until_parked();
     assert!(
         !accessibility_tree(cx)
@@ -267,23 +303,15 @@ fn a_schedule_records_why_a_later_step_could_not_start() {
             AccountsStore::edit_setup(scheduled.farm, edit, cx).unwrap()
         });
         if reason == "inputsUnreadable" {
-            let legacy = scheduled.dir.join("script-inputs.json");
-            let folder = legacy.with_extension("d");
+            let inputs = scheduled.dir.join("inputs");
             let script = scheduled.dir.join("second.ts");
-            std::fs::write(
-                &legacy,
-                serde_json::json!({(script.to_str().unwrap()): {"kills": 5}}).to_string(),
-            )
-            .unwrap();
-            cx.update(|cx| crate::script_inputs::init(legacy.clone(), cx));
-            let file = std::fs::read_dir(folder)
-                .unwrap()
-                .next()
-                .unwrap()
-                .unwrap()
-                .path();
+            let file = crate::script_inputs::write_inputs(
+                &inputs,
+                &script,
+                serde_json::json!({"kills": 5}),
+            );
             std::fs::write(file, "{").unwrap();
-            cx.update(|cx| crate::script_inputs::init(legacy, cx));
+            cx.update(|cx| crate::script_inputs::init(inputs, cx));
         }
         assert_warlord_farm_never_starts(&scheduled, &mut cx);
         assert_eq!(scheduled.saved(scheduled.farm, "last")["result"], reason);
@@ -665,6 +693,7 @@ fn a_new_schedule_starts_five_minutes_after_refresh_and_saves_what_was_entered(
             .contains(&format!("Dailies refresh at {}", hours.time(refresh)))
     );
     schedule_form(&manager, cx, |form, cx| {
+        assert!(!form.restart_interrupted);
         assert_eq!(form.days, chrono::WeekdaySet::ALL);
         assert_eq!(
             form.time.read(cx).text(),
@@ -675,13 +704,15 @@ fn a_new_schedule_starts_five_minutes_after_refresh_and_saves_what_was_entered(
             .into_iter()
             .collect();
     });
+    tab_to("Restart interrupted scripts afterward", cx);
+    keystroke("space", cx);
     manager.update(cx, |manager, cx| manager.save_schedule(cx));
     cx.run_until_parked();
     let saved: serde_json::Value = serde_json::from_str(&schedules_file(&dir).unwrap()).unwrap();
     assert_eq!(
         saved["setups"][schedule_key(daily)],
         serde_json::json!({
-            "trigger": { "at": "18:30:00", "days": ["Mon", "Fri"] },
+            "trigger": { "at": "18:30:00", "days": ["Mon", "Fri"], "restartInterrupted": true },
             "through": NOW,
         })
     );
@@ -695,6 +726,7 @@ fn editing_only_days_in_manager_keeps_saved_seconds_until_time_changes(
 ) {
     let (manager, cx, dir) = open_manager("schedule-edit-seconds", None, cx);
     let with_seconds = ScheduleTrigger {
+        restart_interrupted: false,
         at: chrono::NaiveTime::from_hms_opt(18, 30, 45).unwrap(),
         days: crate::schedules::Days::of([chrono::Weekday::Mon].into_iter().collect()).unwrap(),
     };
@@ -728,12 +760,13 @@ fn editing_only_days_in_manager_keeps_saved_seconds_until_time_changes(
 }
 
 #[gpui::test]
-fn editing_an_existing_schedule_fills_its_saved_days_and_time_without_the_refresh_hint(
+fn editing_a_schedule_shows_the_saved_settings_and_daily_refresh_time(
     cx: &mut gpui::TestAppContext,
 ) {
     let (manager, cx, dir) = open_manager("schedule-existing", Some("Daily"), cx);
     cx.simulate_accessibility_activation();
     let saturday = ScheduleTrigger {
+        restart_interrupted: true,
         at: chrono::NaiveTime::from_hms_opt(21, 0, 0).unwrap(),
         days: crate::schedules::Days::of([chrono::Weekday::Sat].into_iter().collect()).unwrap(),
     };
@@ -745,17 +778,24 @@ fn editing_an_existing_schedule_fills_its_saved_days_and_time_without_the_refres
     });
     cx.run_until_parked();
     schedule_form(&manager, cx, |form, cx| {
+        assert!(form.restart_interrupted);
         assert_eq!(form.days, saturday.days.set());
         assert_eq!(
             form.time.read(cx).text(),
             Hours::of_this_mac().time(saturday.at)
         );
     });
-    assert!(
-        !accessibility_tree(cx)
-            .to_string()
-            .contains("Dailies refresh")
+    let refresh = format!(
+        "Dailies refresh at {}",
+        Hours::of_this_mac().time(cx.read(crate::schedules::refresh_time))
     );
+    assert!(accessibility_tree(cx).to_string().contains(&refresh));
+    press("Daily refresh time", cx);
+    let tree = accessibility_tree(cx);
+    let mut nodes = tree["nodes"].as_object().unwrap().values();
+    assert!(nodes.any(|node| node["aria"]["label"] == refresh));
+    keystroke("escape", cx);
+    assert_eq!(focused(cx), "Daily refresh time");
     let (when, next) = cx.read(|cx| {
         let planned = crate::schedules::planned(daily, cx).unwrap();
         (
@@ -1119,8 +1159,8 @@ fn saving_refuses_a_setup_whose_saved_inputs_cannot_be_read(cx: &mut gpui::TestA
         "schedule-inputs-unreadable",
         "Warlord farm",
         |dir, cx| {
-            let saved = dir.join("unreadable-inputs.json");
-            std::fs::write(&saved, "{ not json").unwrap();
+            let saved = dir.join("blocked-inputs");
+            std::fs::write(&saved, "blocked").unwrap();
             crate::script_inputs::init(saved, cx);
         },
         cx,
@@ -1289,6 +1329,7 @@ fn saving_refuses_a_start_another_setup_with_a_shared_account_makes_at_the_same_
         "Warlord farm",
         |_, cx| {
             let mondays = ScheduleTrigger {
+                restart_interrupted: false,
                 at: crate::schedules::default_start(cx),
                 days: crate::schedules::Days::of([chrono::Weekday::Mon].into_iter().collect())
                     .unwrap(),
@@ -1349,7 +1390,6 @@ fn saving_refuses_a_start_shared_with_a_setup_that_takes_the_account_in_outside_
     assert_eq!(cx.read(|cx| crate::schedules::planned(farm, cx)), None);
 
     with_daily_members(&["alt1"]);
-    cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
     assert!(!save_shown(&manager, cx).0);
     assert!(cx.read(|cx| crate::schedules::planned(farm, cx)).is_some());
     std::fs::remove_dir_all(dir).unwrap();
@@ -1382,7 +1422,7 @@ async fn saving_refuses_a_start_shared_with_a_schedule_that_could_not_be_read_at
         crate::fleet::commands::set_schedule(&checked, due_trigger(), &mut cx.to_async()).await;
     assert!(matches!(
         refused,
-        Err(crate::schedules::ScheduleError::Overlap(message)) if message.contains("Daily")
+        Err(crate::schedules::ScheduleError::Overlap(overlap)) if overlap.setup == daily
     ));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), saved.to_string());
     assert!(cx.read(|cx| crate::schedules::planned(daily, cx)).is_some());
@@ -1593,7 +1633,11 @@ fn a_schedule_names_its_days_and_runs_in_words() {
         (&[Tue, Wed, Thu, Fri, Sat, Sun], "Tue to Sun"),
     ] {
         let days = Days::of(days.iter().copied().collect()).unwrap();
-        let trigger = ScheduleTrigger { at, days };
+        let trigger = ScheduleTrigger {
+            at,
+            days,
+            restart_interrupted: false,
+        };
         let shown = schedule_text(trigger, Hours::Twelve);
         assert_eq!(shown, format!("{words} at 3:00 AM"));
     }

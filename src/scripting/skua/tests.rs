@@ -799,7 +799,7 @@ async fn only_supported_callbacks_reach_the_loader_and_events_stream_raw() {
         "world.jumpToCell",
         "skua.jumpCorrectRoom",
         "skua.walkTo",
-        "flash.setServerPacketLines",
+        "packets.setServerLines",
     ] {
         assert_eq!(
             export(refused, Vec::new()).await,
@@ -863,20 +863,12 @@ async fn client_only_jumps_guard_the_landing_even_without_a_move_packet() {
         Ok(match callback {
             "player.getReadiness" => Flash::Number(3.0),
             "world.getCells" => Flash::List(vec!["Den".into()]),
-            "skua.jumpCorrectRoom" => {
-                assert_eq!(
-                    args,
-                    [
-                        "Den".into(),
-                        "Left".into(),
-                        Flash::Bool(false),
-                        Flash::Bool(true)
-                    ]
-                );
+            "player.jumpLocal" => {
+                assert_eq!(args, ["Den".into(), "Left".into()]);
                 Flash::Null
             }
             "world.isCellReady" => Flash::Bool(std::mem::replace(&mut ready, true)),
-            "flash.isNull" => Flash::Bool(false),
+            "world.hasPad" => Flash::Bool(true),
             other => panic!("unexpected call {other}"),
         })
     });
@@ -918,7 +910,7 @@ async fn skua_jumps_to_cells_the_map_does_not_list() {
                 ("world.isCellReady", [Flash::String(cell), ..]) => {
                     Flash::Bool(*cell == *frame.borrow())
                 }
-                ("flash.isNull", _) => Flash::Bool(false),
+                ("world.hasPad", _) => Flash::Bool(true),
                 (other, args) => panic!("unexpected call {other} {args:?}"),
             })
         }
@@ -984,7 +976,7 @@ fn room_with_a_frogzard(room: &Rc<RefCell<Room>>, events: &Rc<Events>) -> Rc<Fak
             ("player.getReadiness", _) => Flash::Number(if room.reloading { 1.0 } else { 3.0 }),
             ("auth.isLoggedIn", _) => Flash::Bool(true),
             ("world.getCells", _) => Flash::List(vec!["Enter".into(), "r2".into()]),
-            ("flash.isNull", _) => Flash::Bool(false),
+            ("world.hasPad", _) => Flash::Bool(true),
             ("world.isCellReady", [Flash::String(cell), ..]) => {
                 Flash::Bool(!room.loading && *cell == room.cell)
             }
@@ -1031,9 +1023,7 @@ fn room_with_a_frogzard(room: &Rc<RefCell<Room>>, events: &Rc<Events>) -> Rc<Fak
                 (room.reloading, room.loading, room.target) = (true, true, None);
                 Flash::Null
             }
-            ("flash.callGameFunction", [Flash::String(path), Flash::String(packet)])
-                if path == "sfc.sendString" =>
-            {
+            ("packets.sendToServer", [Flash::String(packet)]) => {
                 if let Some(cell) = packet.strip_prefix("%xt%zm%moveToCell%1%") {
                     room.cell = cell.split('%').next().unwrap_or_default().into();
                     (room.loading, room.target) = (true, None);
@@ -1378,12 +1368,13 @@ pub(super) fn init_in(root: &Path, home: PathBuf) {
 pub(crate) fn fake_runner(resources: &Path, script: &str) {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let bundle = resources.join("skua");
-    fs::create_dir_all(&bundle).unwrap();
+    let bundle = resources.join(dotnet::RUNNER_DIR);
     for name in REQUIRED {
-        fs::write(bundle.join(name), "fixture").unwrap();
+        crate::test_support::write(&bundle.join("Resources").join(name), "fixture");
     }
-    fs::write(bundle.join(HOST), script).unwrap();
+    let host = bundle.join(HOST);
+    crate::test_support::write(&host, script);
+    fs::set_permissions(host, fs::Permissions::from_mode(0o755)).unwrap();
     let dir = resources
         .parent()
         .unwrap()
@@ -1391,9 +1382,6 @@ pub(crate) fn fake_runner(resources: &Path, script: &str) {
         .join(dotnet::PIN.version.to_string());
     fs::create_dir_all(&dir).unwrap();
     dotnet::install_fake_runtime(&dir);
-    let host = dir.join("dotnet");
-    fs::write(&host, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
-    fs::set_permissions(host, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]
@@ -1496,6 +1484,8 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
             .args(["--exact", thread::current().name().unwrap()])
             .env(CHILD, root.0.path())
             .env("PATH", root.0.path())
+            .env("DOTNET_ROOT", "/missing")
+            .env("DOTNET_ROOT_ARM64", "/missing")
             .env("SHELL", trap)
             .status()
             .unwrap();
@@ -1505,7 +1495,7 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
     };
 
     let resources = root.join("Resources");
-    let bundle = resources.join("skua");
+    let bundle = resources.join(dotnet::RUNNER_DIR);
     let entry = root.join("Example.cs");
     fs::create_dir_all(&bundle).unwrap();
     fs::write(&entry, "class Example {}").unwrap();
@@ -1531,6 +1521,7 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
     fake_runner(
         &resources,
         r#"#!/bin/sh
+[ "$DOTNET_ROOT_ARM64" = "$DOTNET_ROOT" ] && [ -f "$DOTNET_ROOT/.mira-sha512" ] || exit 1
 case "$1" in
     compile) printf '{"ok":{"assembly":"%s/%s/Entry.dll","class":"Example","options":{"fields":[]}}}\n' "$5" "$MIRA_SKUA_COMPILER_ID" ;;
     worker)
@@ -1542,7 +1533,7 @@ esac
 "#,
     );
     assert_eq!(check(), Ok(Described::Inputs(None)));
-    let library = bundle.join("Microsoft.CodeAnalysis.CSharp.dll");
+    let library = bundle.join("Resources/Microsoft.CodeAnalysis.CSharp.dll");
     fs::remove_file(&library).unwrap();
     unavailable();
     fs::write(&library, "runtime").unwrap();
@@ -1560,12 +1551,12 @@ esac
     };
     let (runner, a, _) = compile(&entry, Discovery::Explicit, pending()).unwrap();
     let old = attach(runner.clone(), 1).unwrap();
-    fs::write(bundle.join("Mira.Skua.Bot.dll"), "updated").unwrap();
+    fs::write(bundle.join("Resources/Mira.Skua.Bot.dll"), "updated").unwrap();
     assert!(matches!(attach(runner, 4), Err(Halt::Failed(_))));
     let (runner, b, _) = compile(&entry, Discovery::Explicit, pending()).unwrap();
     assert_ne!(a.assembly, b.assembly);
     let new = attach(runner, 2).unwrap();
-    fs::write(bundle.join(".DS_Store"), "created").unwrap();
+    fs::write(bundle.join("Resources/.DS_Store"), "created").unwrap();
     let sibling = attach(
         compile(&entry, Discovery::Explicit, pending()).unwrap().0,
         3,

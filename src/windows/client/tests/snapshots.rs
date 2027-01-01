@@ -1,3 +1,4 @@
+mod lite;
 mod sidebar;
 
 use super::*;
@@ -1044,7 +1045,7 @@ fn snapshot_grid_and_sidebar_keep_one_pixel_detail_through_a_cancelled_change() 
             let (w, h) = original.dimensions();
             let left = w - narrow.width();
             for x in left..w {
-                let value = if (x - left) % 3 == 0 { 255 } else { 0 };
+                let value = if (x - left).is_multiple_of(3) { 255 } else { 0 };
                 assert_eq!(
                     original.get_pixel(x, h / 2).0,
                     [value, value, value, 255],
@@ -1624,7 +1625,7 @@ fn snapshot_redacted_tabs() {
                 for (name, username) in [("Canary Main", "canarymain"), ("Canary Alt", "canaryalt")]
                 {
                     let account = Account {
-                        name: name.into(),
+                        custom_name: Some(name.into()),
                         username: username.into(),
                         password: "canary".into(),
                         server: Some("Artix".into()),

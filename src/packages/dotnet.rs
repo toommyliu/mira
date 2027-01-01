@@ -2,7 +2,7 @@ use std::{
     ffi::CString,
     fs::{self, File},
     io,
-    os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _},
+    os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, LazyLock, Mutex, OnceLock},
@@ -38,7 +38,8 @@ impl Pin {
     }
 }
 
-pub(crate) const HOST: &str = "Mira.Skua.dll";
+pub(crate) const RUNNER_DIR: &str = "skua/Mira.Skua.app/Contents";
+pub(crate) const HOST: &str = "MacOS/Mira.Skua";
 pub(crate) const REPAIR: &str =
     "Reinstall Mira. If you built Mira from source, run scripts/build-skua.";
 static RUNTIME: OnceLock<Arc<DotnetProgress>> = OnceLock::new();
@@ -50,7 +51,7 @@ pub(crate) fn init(
     io: Arc<AppIoRuntime>,
 ) -> Arc<DotnetProgress> {
     RUNTIME
-        .get_or_init(|| DotnetProgress::new(resources.join("skua"), root, github, io))
+        .get_or_init(|| DotnetProgress::new(resources.join(RUNNER_DIR), root, github, io))
         .clone()
 }
 
@@ -135,7 +136,7 @@ pub(crate) struct DotnetProgress {
     io: Arc<AppIoRuntime>,
     pub(crate) bundle: PathBuf,
     root: PathBuf,
-    pub(crate) executable: PathBuf,
+    pub(crate) runtime_dir: PathBuf,
     pin: Pin,
     github: Account,
     local: Option<PathBuf>,
@@ -168,7 +169,7 @@ impl DotnetProgress {
         Arc::new(Self {
             io,
             bundle,
-            executable: root.join(pin.version.to_string()).join("dotnet"),
+            runtime_dir: root.join(pin.version.to_string()),
             root,
             pin,
             github,
@@ -331,9 +332,7 @@ fn libraries(version: &Version) -> [PathBuf; 6] {
 }
 
 fn complete(dir: &Path, version: &Version) -> bool {
-    dir.join("dotnet").symlink_metadata().is_ok_and(|file| {
-        file.is_file() && file.len() > 0 && file.permissions().mode() & 0o111 != 0
-    }) && libraries(version).iter().all(|file| {
+    libraries(version).iter().all(|file| {
         dir.join(file)
             .symlink_metadata()
             .is_ok_and(|file| file.is_file() && file.len() > 0)
@@ -558,9 +557,6 @@ mod tests {
 
     fn archive(version: &Version) -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
-        let host = dir.path().join("dotnet");
-        fs::write(&host, "#!/bin/sh\necho private\n").unwrap();
-        fs::set_permissions(host, fs::Permissions::from_mode(0o755)).unwrap();
         fake_libraries(dir.path(), version);
         let output = Command::new("/usr/bin/tar")
             .args(["-czf", "-", "-C"])
@@ -623,12 +619,12 @@ mod tests {
         get().await.unwrap();
         assert!(framework.exists());
         api.route(&public_path(), Reply::status(503));
-        let host = dir.join("dotnet");
+        let host = dir.join(format!("host/fxr/{}/libhostfxr.dylib", pin.version));
         fs::remove_file(&host).unwrap();
         assert!(get().await.is_err());
         api.route(&public_path(), Reply::bytes(data));
         get().await.unwrap();
-        assert_eq!(Command::new(host).output().unwrap().stdout, b"private\n");
+        assert!(host.is_file());
     }
 
     #[tokio::test]
@@ -679,7 +675,7 @@ mod tests {
             release_asset(&api, RELEASE, &PIN.version, Reply::bytes(vec![0; size]));
             let error = runtime.ensure(true).await.unwrap_err();
             assert!(!error.contains("synthetic"));
-            assert!(!runtime.executable.exists());
+            assert!(!runtime.runtime_dir.exists());
             assert_eq!(runtime.root.read_dir().unwrap().count(), 0);
         }
         assert_eq!(api.requests().len(), 4);
@@ -733,7 +729,7 @@ mod tests {
                 .iter()
                 .all(|r| r.contains("authorization: Bearer prefetch-token\r\n"))
         );
-        assert!(runtime.executable.is_file());
+        assert!(complete(&runtime.runtime_dir, &PIN.version));
         assert!(complete(&root.path().join(next.to_string()), &next));
     }
 
@@ -796,12 +792,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_scripts_trigger_setup_without_modifying_their_receipt() {
+    async fn startup_detects_installed_scripts_without_modifying_their_receipt() {
         let home = tempfile::tempdir().unwrap();
         let scripts = home.path().join("Scripts");
         fs::create_dir(&scripts).unwrap();
         let receipt = scripts.join(".mira-install.json");
-        fs::write(&receipt, "legacy record").unwrap();
+        let record = crate::packages::store::tests::receipt(Default::default());
+        let original = serde_json::to_vec(&record).unwrap();
+        fs::write(&receipt, &original).unwrap();
         let api = Fake::start();
         let data = archive(&PIN.version);
         let runtime = DotnetProgress::from_source(
@@ -816,7 +814,7 @@ mod tests {
         let mut state = runtime.progress.subscribe();
         runtime.startup(home.path());
         assert_eq!(*state.borrow(), RuntimeState::Idle);
-        fs::write(home.path().join(HOST), "host").unwrap();
+        crate::test_support::write(&home.path().join(HOST), "host");
         runtime.startup(home.path());
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -825,8 +823,8 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        assert!(runtime.executable.exists());
-        assert_eq!(fs::read_to_string(&receipt).unwrap(), "legacy record");
+        assert!(runtime.runtime_dir.exists());
+        assert_eq!(fs::read(&receipt).unwrap(), original);
         assert_eq!(api.requests().len(), 1);
     }
 
@@ -879,7 +877,7 @@ mod tests {
             );
             stop.notify_one();
             assert_eq!(first.await.unwrap(), Err(DotnetError::Stopped));
-            assert!(!runtime.executable.exists());
+            assert!(!runtime.runtime_dir.exists());
             let (waiting, joined) = tokio::sync::oneshot::channel();
             let second = tokio::task::spawn_blocking({
                 let runtime = runtime.clone();
@@ -895,7 +893,7 @@ mod tests {
             assert_eq!(second.await.unwrap(), Ok(()));
             assert!(runtime.ready());
             runtime.ensure(false).await.unwrap();
-            assert!(runtime.executable.is_file());
+            assert!(complete(&runtime.runtime_dir, &PIN.version));
         })
         .await
         .unwrap();
@@ -905,7 +903,7 @@ mod tests {
     fn startup_clears_interrupted_first_installs_without_enabling_skua() {
         let root = tempfile::tempdir().unwrap();
         let bundle = tempfile::tempdir().unwrap();
-        fs::write(bundle.path().join(HOST), "host").unwrap();
+        crate::test_support::write(&bundle.path().join(HOST), "host");
         let runtime = DotnetProgress::new(
             bundle.path().to_owned(),
             root.path().to_owned(),

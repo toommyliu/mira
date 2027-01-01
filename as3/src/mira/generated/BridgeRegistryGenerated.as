@@ -11,6 +11,7 @@ package mira.generated
   import mira.game.Inventory;
   import mira.game.Items;
   import mira.game.Outfits;
+  import mira.game.Packets;
   import mira.game.Player;
   import mira.game.Players;
   import mira.game.Quests;
@@ -29,8 +30,14 @@ package mira.generated
     public static function register(external:Externalizer):void
     {
       external.externalize("auth.connectTo", Auth.connectTo);
+      external.externalize("auth.getConnectionDialog", Auth.getConnectionDialog);
+      external.externalize("auth.getCurrentServer", Auth.getCurrentServer);
+      external.externalize("auth.getKickSeconds", Auth.getKickSeconds);
+      external.externalize("auth.getPassword", Auth.getPassword);
       external.externalize("auth.getServers", Auth.getServers);
+      external.externalize("auth.getUsername", Auth.getUsername);
       external.externalize("auth.isLoggedIn", Auth.isLoggedIn);
+      external.externalize("auth.isServerSelectionShown", Auth.isServerSelectionShown);
       external.externalize("auth.isTemporarilyKicked", Auth.isTemporarilyKicked);
       external.externalize("auth.login", Auth.login);
       external.externalize("auth.logout", Auth.logout);
@@ -77,25 +84,21 @@ package mira.generated
       external.externalize("flash.callGameFunction", Main.callGameFunction);
       external.externalize("flash.callGameFunction0", Main.callGameFunction0);
       external.externalize("flash.getArrayObject", Main.getArrayObject);
-      external.externalize("flash.getConnMcText", Main.getConnMcText);
       external.externalize("flash.getGameObject", Main.getGameObject);
       external.externalize("flash.getGameObjectKey", Main.getGameObjectKey);
       external.externalize("flash.getGameObjectS", Main.getGameObjectS);
-      external.externalize("flash.hideConnMc", Main.hideConnMc);
-      external.externalize("flash.isConnMcBackButtonVisible", Main.isConnMcBackButtonVisible);
       external.externalize("flash.isNull", Main.isNull);
       external.externalize("flash.selectArrayObjects", Main.selectArrayObjects);
-      external.externalize("flash.sendClientPacket", Main.sendClientPacket);
       external.externalize("flash.setArrayObject", Main.setArrayObject);
       external.externalize("flash.setGameObject", Main.setGameObject);
       external.externalize("flash.setGameObjectKey", Main.setGameObjectKey);
-      external.externalize("flash.setServerPacketLines", Main.setServerPacketLines);
       external.externalize("house.getAvailableSlots", House.getAvailableSlots);
       external.externalize("house.getItem", House.getItem);
       external.externalize("house.getItems", House.getItems);
       external.externalize("house.getQuantity", House.getQuantity);
       external.externalize("house.getSlots", House.getSlots);
       external.externalize("house.getUsedSlots", House.getUsedSlots);
+      external.externalize("house.isOwn", House.isOwn);
       external.externalize("inventory.bestEnhancedItem", Inventory.bestEnhancedItem);
       external.externalize("inventory.equip", Inventory.equip);
       external.externalize("inventory.getAvailableSlots", Inventory.getAvailableSlots);
@@ -110,6 +113,7 @@ package mira.generated
       external.externalize("inventory.unequip", Inventory.unequip);
       external.externalize("inventory.use", Inventory.useItem);
       external.externalize("inventory.wear", Inventory.wear);
+      external.externalize("items.getEnhancementPatterns", Items.getEnhancementPatterns);
       external.externalize("items.held", Items.held);
       external.externalize("items.holdings", Items.holdings);
       external.externalize("items.locate", Items.locate);
@@ -118,6 +122,9 @@ package mira.generated
       external.externalize("outfits.getNames", Outfits.getNames);
       external.externalize("outfits.isEquipped", Outfits.isEquipped);
       external.externalize("outfits.wear", Outfits.wear);
+      external.externalize("packets.sendToClient", Packets.sendToClient);
+      external.externalize("packets.sendToServer", Packets.sendToServer);
+      external.externalize("packets.setServerLines", Packets.setServerLines);
       external.externalize("player.getAcs", Player.getAcs);
       external.externalize("player.getAura", Auras.getAura);
       external.externalize("player.getAuras", Player.getAuras);
@@ -153,6 +160,7 @@ package mira.generated
       external.externalize("player.isMember", Player.isMember);
       external.externalize("player.joinMap", Player.joinMap);
       external.externalize("player.jump", Player.jump);
+      external.externalize("player.jumpLocal", Player.jumpLocal);
       external.externalize("player.rest", Player.rest);
       external.externalize("player.walkTo", Player.walkTo);
       external.externalize("players.get", Players.get);
@@ -169,7 +177,6 @@ package mira.generated
       external.externalize("quests.getEligibility", Quests.getEligibility);
       external.externalize("quests.getHistory", Quests.getHistory);
       external.externalize("quests.getLoaded", Quests.getLoaded);
-      external.externalize("quests.getMaxTurnIns", Quests.getMaxTurnIns);
       external.externalize("quests.getPresence", Quests.getPresence);
       external.externalize("quests.isAvailable", Quests.isAvailable);
       external.externalize("quests.isInProgress", Quests.isInProgress);
@@ -257,6 +264,7 @@ package mira.generated
       external.externalize("skua.rejectExcept", Skua.rejectExcept);
       external.externalize("skua.restReady", Skua.restReady);
       external.externalize("skua.selfAuras", SkuaAuras.selfAuras);
+      external.externalize("skua.sendClientPacket", Skua.sendClientPacket);
       external.externalize("skua.skillTurn", Skua.skillTurn);
       external.externalize("skua.targetAuras", SkuaAuras.targetAuras);
       external.externalize("skua.untargetSelf", Skua.untargetSelf);
@@ -277,14 +285,17 @@ package mira.generated
       external.externalize("world.getMonster", World.getMonster);
       external.externalize("world.getMonsters", World.getMonsters);
       external.externalize("world.getPendingMapLoad", World.getPendingMapLoad);
+      external.externalize("world.hasPad", World.hasPad);
       external.externalize("world.isActionAvailable", World.isActionAvailable);
       external.externalize("world.isCellReady", World.isCellReady);
       external.externalize("world.isMonsterAvailable", World.isMonsterAvailable);
       external.externalize("world.loadSwf", World.loadSwf);
       external.externalize("world.reload", World.reload);
       external.externalize("world.requestMonsterDrops", World.requestMonsterDrops);
+      external.externalize("world.restoreReturnInfo", World.restoreReturnInfo);
       external.externalize("world.retryMapLoad", World.retryMapLoad);
       external.externalize("world.setSpawnPoint", World.setSpawnPoint);
+      external.externalize("world.takeReturnInfo", World.takeReturnInfo);
     }
   }
 }

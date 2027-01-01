@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 
 use compile::Compiled;
@@ -41,7 +41,7 @@ use crate::script_inputs::{self, Supplied, Values};
 
 const STOP_GRACE: Duration = Duration::from_secs(10);
 const REQUIRED: &[&str] = &[
-    HOST,
+    "Mira.Skua.dll",
     "Mira.Skua.Api.dll",
     "Microsoft.CodeAnalysis.CSharp.dll",
     "Mira.Skua.deps.json",
@@ -57,7 +57,6 @@ const CALLBACKS: &[&str] = &[
     "flash.getGameObjectS",
     "flash.isNull",
     "flash.selectArrayObjects",
-    "flash.sendClientPacket",
     "flash.setArrayObject",
     "flash.setGameObject",
     "flash.setGameObjectKey",
@@ -106,6 +105,7 @@ const CALLBACKS: &[&str] = &[
     "skua.questReady",
     "skua.rejectExcept",
     "skua.selfAuras",
+    "skua.sendClientPacket",
     "skua.skillTurn",
     "skua.targetAuras",
     "skua.untargetSelf",
@@ -146,16 +146,19 @@ fn setup() -> Result<&'static Setup, Halt> {
 #[derive(Clone, PartialEq, Eq)]
 struct Runner {
     bundle: &'static Path,
-    dotnet: &'static Path,
+    dotnet_root: &'static Path,
     home: &'static Path,
     identity: String,
 }
 
 impl Runner {
     fn command(&self) -> Process {
-        let mut process = Process::new(self.dotnet);
-        process.arg(self.bundle.join(HOST));
-        process.env("MIRA_SKUA_DIR", self.home).stdin(Stdio::null());
+        let mut process = Process::new(self.bundle.join(HOST));
+        process
+            .env("DOTNET_ROOT", self.dotnet_root)
+            .env("DOTNET_ROOT_ARM64", self.dotnet_root)
+            .env("MIRA_SKUA_DIR", self.home)
+            .stdin(Stdio::null());
         process
     }
 }
@@ -652,13 +655,21 @@ impl Session {
     }
 
     fn reply(&self, id: CallId, reply: CallResult) {
+        #[derive(Serialize)]
+        #[serde(tag = "type", rename = "reply")]
+        struct Reply {
+            run: u64,
+            id: u64,
+            ok: Json,
+        }
+
         let run = self.channels.run.0;
-        let sent = self.worker.send(&match reply {
-            Ok(value) => json!({ "type": "reply", "run": run, "id": id.0, "ok": value }),
-            Err(error) => {
-                json!({ "type": "reply", "run": run, "id": id.0, "error": error.to_string() })
-            }
-        });
+        let sent = match reply {
+            Ok(ok) => self.worker.send(&Reply { run, id: id.0, ok }),
+            Err(error) => self.worker.send(&json!({
+                "type": "reply", "run": run, "id": id.0, "error": error.to_string()
+            })),
+        };
         if sent.is_err_and(|error| error.kind() == io::ErrorKind::InvalidInput) {
             self.refuse(id.0, "Mira's answer was larger than 16 MiB.");
         }

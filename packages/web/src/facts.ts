@@ -1,4 +1,4 @@
-import type { Day, Planned, Row, RunResult, Trigger } from "./api.ts";
+import type { Day, Planned, Row, Trigger } from "./api.ts";
 
 export type Tone = "default" | "muted" | "attention" | "danger";
 
@@ -18,21 +18,32 @@ export function ago(ms: number): string {
   return `${Math.floor(minutes / 60)}h ago`;
 }
 
-export const clock = (at: number) =>
-  new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+function logClock(options: Intl.DateTimeFormatOptions) {
+  let formatter: Intl.DateTimeFormat | undefined;
+  return (at: number) => {
+    if (formatter === undefined) {
+      // A formatter keeps the system time zone it was created with.
+      formatter = new Intl.DateTimeFormat([], options);
+      queueMicrotask(() => {
+        formatter = undefined;
+      });
+    }
+    return formatter.format(at);
+  };
+}
 
-export const exactClock = (at: number) =>
-  new Date(at).toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "numeric",
-    second: "numeric",
-    fractionalSecondDigits: 3,
-  });
+export const clock = logClock({ hour: "2-digit", minute: "2-digit", second: "2-digit" });
+export const exactClock = logClock({
+  hour: "numeric",
+  minute: "numeric",
+  second: "numeric",
+  fractionalSecondDigits: 3,
+});
 
-function scriptTime({ script }: Row, now: number): string | null {
+function scriptTime({ script }: Row, now: () => number): string | null {
   const time = script?.time;
   if (!time) return null;
-  const elapsed = now - time.at;
+  const elapsed = now() - time.at;
   return time.kind === "running" ? span(elapsed) : ago(elapsed);
 }
 
@@ -40,7 +51,7 @@ const stopped = (row: Row) => row.status === "idle" && row.script?.phase === "st
 const withTime = (label: string, time: string | null) =>
   time === null ? label : `${label} ${time}`;
 
-export function scriptNote(row: Row, now: number): string | null {
+export function scriptNote(row: Row, now: () => number): string | null {
   const { script } = row;
   if (script === null) return null;
   const time = scriptTime(row, now);
@@ -48,7 +59,7 @@ export function scriptNote(row: Row, now: number): string | null {
   return [time, script.activity].filter(Boolean).join(" · ") || null;
 }
 
-export function sidebarLabel(row: Row, now: number): string {
+export function sidebarLabel(row: Row, now: () => number): string {
   const timed = row.status === "running" || row.status === "done";
   return timed ? withTime(row.statusLabel, scriptTime(row, now)) : row.statusLabel;
 }
@@ -58,7 +69,7 @@ export const blockerText = ({ blocker }: Row) =>
 
 export function sidebarLine(
   row: Row,
-  now: number,
+  now: () => number,
 ): { script: string | null; detail: string | null } {
   if (row.presence === "closed") {
     const detail = [row.script?.name, scriptNote(row, now)].filter(Boolean).join(" ");
@@ -66,12 +77,11 @@ export function sidebarLine(
   }
   const name = row.script?.name ?? null;
   if (row.status === "needsYou") return { script: name, detail: blockerText(row) };
-  if (stopped(row)) return { script: name, detail: withTime("Stopped", scriptTime(row, now)) };
   const queued = row.queue.waiting.length;
   if (name === null && queued > 0) {
     return { script: `${queued} queued${row.queue.paused ? " · paused" : ""}`, detail: null };
   }
-  const detail = row.step ?? row.script?.activity ?? null;
+  const detail = row.script?.activity ?? null;
   return { script: name ?? (detail === null ? "No script" : null), detail };
 }
 
@@ -147,13 +157,6 @@ function timeOfDay(at: string): string {
 export const scheduleText = (trigger: Trigger) =>
   `${daysText(trigger.days)} at ${timeOfDay(trigger.at)}`;
 
-export function defaultStart(refresh: string): string {
-  const [hours = 0, minutes = 0] = refresh.split(":").map(Number);
-  const start = hours * 60 + minutes + 5;
-  const digits = (value: number) => String(value).padStart(2, "0");
-  return `${digits(Math.floor(start / 60) % 24)}:${digits(start % 60)}`;
-}
-
 export function knownZone(name: string | null): string | undefined {
   if (name === null) return undefined;
   try {
@@ -209,19 +212,6 @@ export function nextRun(
   }
 }
 
-const RESULT: Record<RunResult, string> = {
-  started: "Started",
-  noSetup: "Setup not found",
-  accountsUnreadable: "Accounts unreadable",
-  noScript: "No script",
-  noMembers: "No accounts",
-  scriptBroken: "Script broken",
-  dotnetUnavailable: ".NET unavailable",
-  needsInputs: "Needs inputs",
-  inputsUnreadable: "Inputs unreadable",
-  unavailable: "Unavailable",
-};
-
 function runMoment(iso: string, now: number, timeZone: string | undefined): string {
   const at = new Date(iso);
   const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone });
@@ -245,7 +235,7 @@ export function lastRun(
   const last = planned.last;
   if (last === null) return null;
   return {
-    text: `Last run: ${RESULT[last.result]} ${runMoment(last.at, now, timeZone)}`,
-    tone: last.result === "started" ? "muted" : "danger",
+    text: `Last run: ${last.label} ${runMoment(last.at, now, timeZone)}`,
+    tone: last.started ? "muted" : "danger",
   };
 }

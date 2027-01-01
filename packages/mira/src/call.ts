@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 
 import { finite } from "./json.ts";
-import { send, type Channel } from "./native.ts";
+import { encodeRequest, send, type Channel } from "./native.ts";
 import {
   wireFields,
   type DialogReply,
@@ -39,7 +39,7 @@ const succeeded = <A>(settled: Settled<A>): settled is { readonly ok: A } => has
 
 const over =
   <C extends Channel>(channel: C) =>
-  <R extends Requests[C]>(request: R | (() => R)): Effect.Effect<Reply<R>> => {
+  <R extends Requests[C]>(request: R | (() => R) | string): Effect.Effect<Reply<R>> => {
     const { stack } = new Error();
     return Effect.callback<Reply<R>>((resume) => {
       try {
@@ -114,6 +114,7 @@ const wire = <D extends Domain, Op extends WireArgs[D][0]>(domain: D, op: Op, ar
 type Request<D extends Domain, Op> = WireArgs[D] & { 0: Op };
 
 export function callDomain<D extends Domain>(domain: D) {
+  const fixed: Record<string, string> = Object.create(null);
   function invoke<Op extends WireArgs[D][0]>(
     prepare: () => Request<D, Op>,
   ): Effect.Effect<Result<D, Op>>;
@@ -121,14 +122,24 @@ export function callDomain<D extends Domain>(domain: D) {
     ...request: Request<D, Op>
   ): Effect.Effect<Result<D, Op>>;
   function invoke(request: WireArgs[D][0] | (() => WireArgs[D]), given?: WireArgs[D][1]) {
-    return call(
-      typeof request === "function"
-        ? () => {
-            const [op, args] = request();
-            return wire(domain, op, args);
-          }
-        : prepared(() => wire(domain, request, given)),
-    );
+    if (typeof request === "function") {
+      return call(() => {
+        const [op, args] = request();
+        return wire(domain, op, args);
+      });
+    }
+    let payload;
+    try {
+      payload =
+        given === undefined
+          ? (fixed[request] ??= encodeRequest({ domain, op: request }))
+          : wire(domain, request, given);
+    } catch (error) {
+      return call(() => {
+        throw error;
+      });
+    }
+    return call(payload);
   }
   return invoke;
 }

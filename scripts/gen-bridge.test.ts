@@ -166,3 +166,28 @@ test("wrapped signatures keep metadata, comments out of parameters, and punctuat
   assert.equal(events[0]?.location, source.path + ":21");
   assert.deepEqual(events[0]?.parameters, [{ kind: "required", name: "name", type: "String" }]);
 });
+
+test("backend methods use resolved defaults and exclude only extras", () => {
+  const source = world(`
+    [BridgeExport]
+    public static function jump(cell:String, pad:String = "Spawn", target:Object = null):void {}
+`);
+  const sources = ["world", "tempInventory", "flash", "extras", "skua"].map((name) => ({
+    ...source,
+    text: source.text.replace('"world"', JSON.stringify(name)),
+  }));
+  const rust = renderRust(parseBridge(sources));
+  assert.match(
+    rust,
+    /pub\(crate\) trait Backend:\s*FlashBackend \+ SkuaBackend \+ TempInventoryBackend \+ WorldBackend/,
+  );
+  assert.match(
+    rust,
+    /fn jump\(\s*&self,\s*cell: String,\s*pad: String,\s*target: Option<Value>,?\s*\) -> Result<\(\), BridgeError>;/,
+  );
+  assert.match(rust, /WorldBackend::jump\([\s\S]*?args\.or_else\(\|\| "Spawn"\.to_owned\(\)\)\?/);
+  assert.doesNotMatch(rust, /trait ExtrasBackend/);
+  assert.ok(rust.includes('"extras.jump" => return Err(BridgeError::Unsupported(callback))'));
+  assert.match(rust, /"flash.jump" => \{\s*FlashBackend::jump/);
+  assert.match(rust, /"skua.jump" => \{\s*SkuaBackend::jump/);
+});

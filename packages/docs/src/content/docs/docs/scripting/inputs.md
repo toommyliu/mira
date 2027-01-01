@@ -44,4 +44,4 @@ Add `multiple: true` on `string` or `select` inputs (with an array `default`) to
 
 ## Presets
 
-Click **Save as preset** in the script header to save named configurations you can reuse later or assign to setups in **Manager** independently of your current form values.
+Click **Save as preset** in the script header to save named configurations you can reuse later or assign to [setups](/docs/app/manager/#setups) in **Manager** independently of your current form values.

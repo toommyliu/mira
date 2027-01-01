@@ -10,7 +10,7 @@ use gpui::{
 use mira_ui::{
     Theme, h_flex, nav,
     primitives::{
-        Align, Button, Icon, Input, Popover, Scrollbar,
+        Align, Button, Icon, Input, InputEvent, Popover, Scrollbar,
         button::{Size, Variant},
         icon, small_icon,
     },
@@ -19,8 +19,12 @@ use mira_ui::{
 };
 
 use super::{
-    Ask, Manager, Scope,
-    blocker::{Answering, Blocker, MissingInputs, Quick, SERVER_ROW, ServerList, server_of},
+    Ask, Manager, Scope, Topic,
+    blocker::{
+        Answering, Blocker, FOCUS_RING, MissingInputs, Quick, SERVER_ROW, SERVER_STATUS,
+        ServerList, server_of,
+    },
+    input,
     overview::{can_launch, small},
     run::RunRequest,
     tab_of,
@@ -40,11 +44,11 @@ use crate::{
         access::TabSummary,
         dialogs::DialogReply,
         jobs::ScriptPhase,
-        presence::{Login, Presence, Standing},
+        presence::{Login, Presence, Problem, Standing},
         queue::QueuedJobId,
         registry::TabRegistry,
         script::QueuedJobSummary,
-        setup::stoppable,
+        setup::can_stop,
     },
     windows::{
         capitalized,
@@ -64,14 +68,24 @@ pub(super) const PICKER_WIDTH: Pixels = px(380.0);
 const PATH_WIDTHS: [Pixels; 2] = [px(200.0), px(420.0)];
 const EXPORT_FAILED: &str = "Couldn't save the log. Try again in a different folder.";
 
+struct Rename {
+    name: Entity<Input>,
+    failed: bool,
+    _events: [Subscription; 2],
+}
+
 pub(super) struct Detail {
     account: AccountId,
+    rename_button: FocusHandle,
+    rename: Option<Rename>,
+    last_submitted_name: Option<gpui::EntityId>,
     log: Entity<LogPage>,
     scroll: ScrollHandle,
     answering: Option<Answering>,
     missing: Option<MissingInputs>,
     typed_in: Option<FocusHandle>,
     choosing_server: bool,
+    switching_server: bool,
     servers: ScrollHandle,
     queue: FocusHandle,
     cursor: Option<QueuedJobId>,
@@ -87,12 +101,16 @@ impl Detail {
         });
         Self {
             account,
+            rename_button: cx.focus_handle(),
+            rename: None,
+            last_submitted_name: None,
             log,
             scroll: ScrollHandle::new(),
             answering: None,
             missing: None,
             typed_in: None,
             choosing_server: false,
+            switching_server: false,
             servers: ScrollHandle::new(),
             queue: cx.focus_handle(),
             cursor: None,
@@ -105,11 +123,6 @@ impl Detail {
         let shown = self.answering.as_ref().filter(|shown| !shown.sent)?;
         self.typed_in.take().zip(shown.prompt.clone())
     }
-}
-
-fn waiting(tab: &TabSummary) -> &[QueuedJobSummary] {
-    let first = tab.queue.len().saturating_sub(tab.status.script.waiting);
-    &tab.queue[first..]
 }
 
 fn can_switch(tab: &TabSummary) -> bool {
@@ -126,10 +139,11 @@ pub(super) enum Action {
     Restart,
     Server,
     Close,
+    CancelLaunch,
 }
 
 impl Action {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Launch,
         Self::Show,
         Self::LogIn,
@@ -138,6 +152,7 @@ impl Action {
         Self::Restart,
         Self::Server,
         Self::Close,
+        Self::CancelLaunch,
     ];
 
     pub(super) fn in_menu(id: &AccountId, fleet: &FleetSnapshot, cx: &App) -> Vec<Self> {
@@ -159,6 +174,7 @@ impl Action {
             Self::Restart => "Restart",
             Self::Server => "Server…",
             Self::Close => "Close tab",
+            Self::CancelLaunch => "Cancel launch",
         }
     }
 
@@ -170,7 +186,7 @@ impl Action {
             Self::Stop => Icon::Square,
             Self::Restart => Icon::RotateCcw,
             Self::Server => Icon::Server,
-            Self::Close => Icon::X,
+            Self::Close | Self::CancelLaunch => Icon::X,
         }
     }
 
@@ -183,10 +199,11 @@ impl Action {
     ) -> bool {
         match self {
             Self::Launch => can_launch(Some(presence)),
-            Self::Show | Self::Close => presence.opened(),
+            Self::Show | Self::Close => presence.live().is_some(),
+            Self::CancelLaunch => presence.waiting_to_open(),
             Self::LogIn => tab.is_some_and(|tab| tab.controls.login),
             Self::Run => !presence.broken(),
-            Self::Stop => !stoppable([(id.clone(), presence)], cx).is_empty(),
+            Self::Stop => !presence.waiting_to_open() && can_stop(id, presence, cx),
             Self::Restart => tab.is_some_and(|tab| tab.status.script.can_retry),
             Self::Server => tab.is_some_and(can_switch),
         }
@@ -217,6 +234,15 @@ impl Action {
             Self::Restart => manager.restart(vec![account], HashSet::new(), cx),
             Self::Server => manager.move_servers(vec![account.id()], HashSet::new(), cx),
             Self::Close => manager.close(vec![account], HashSet::new(), cx),
+            Self::CancelLaunch => {
+                if manager
+                    .presences(cx)
+                    .get(&account.id())
+                    .is_some_and(Presence::waiting_to_open)
+                {
+                    manager.close(vec![account], HashSet::new(), cx);
+                }
+            }
         }
     }
 }
@@ -247,7 +273,7 @@ fn facts(presence: &Presence, switches: bool, now: Instant) -> Vec<Fact> {
         let stopped =
             fact.shown.phase == ScriptPhase::Stopped && presence.standing() == Standing::Idle;
         let time = if closed || stopped {
-            Some(ended(fact.shown, now).into())
+            Some(ended(fact.shown).into())
         } else {
             fact.time.map(|time| script_time(time, now).into())
         };
@@ -361,6 +387,9 @@ impl Manager {
             .take()
             .filter(|detail| detail.account == id)
             .unwrap_or_else(|| Detail::new(id.clone(), cx));
+        if redacted::on(cx) {
+            detail.rename = None;
+        }
         let fleet = self.fleet.read(cx).snapshot().clone();
         let tab = tab_of(&fleet, &id);
         let blocker = fleet
@@ -378,7 +407,7 @@ impl Manager {
         });
         detail.answering = Answering::follow(detail.answering, blocker.as_ref(), cx);
         detail.missing = MissingInputs::follow(detail.missing, blocker.as_ref(), tab, cx);
-        let choosing = matches!(blocker, Some(Blocker::ChooseServer { .. }));
+        let choosing = matches!(blocker, Some(Blocker::Account(Problem::ChooseServer)));
         if choosing && !detail.choosing_server {
             ServerDirectory::refresh_if_stale(cx);
         }
@@ -480,12 +509,9 @@ impl Manager {
 
     fn move_job(&mut self, job: QueuedJobId, by: isize, cx: &mut Context<Self>) {
         self.with_queue(cx, |tab, cx| {
-            let first = tab.queue.len() - waiting(tab).len();
-            let at = tab.queue.iter().position(|queued| queued.id == job)?;
-            let to = at.checked_add_signed(by)?;
-            if !(first..tab.queue.len()).contains(&to) {
-                return None;
-            }
+            let jobs = &tab.waiting_jobs;
+            let at = jobs.iter().position(|queued| queued.id == job)?;
+            let to = jobs.get(at.checked_add_signed(by)?)?.index;
             let (number, revision) = (tab.id.number(), tab.controls.revision);
             let checked = commands::check_tab(number, revision, cx);
             Some(checked.and_then(|_| commands::move_queued(number, job, to, cx)))
@@ -495,7 +521,7 @@ impl Manager {
     fn remove_job(&mut self, job: QueuedJobId, window: &mut Window, cx: &mut Context<Self>) {
         let mut next = None;
         self.with_queue(cx, |tab, cx| {
-            let jobs = waiting(tab);
+            let jobs = &tab.waiting_jobs;
             let at = jobs.iter().position(|queued| queued.id == job)?;
             let beside = jobs.get(at + 1).or_else(|| jobs[..at].last());
             next = beside.map(|beside| beside.id);
@@ -550,7 +576,7 @@ impl Manager {
             return;
         }
         let fleet = self.fleet.read(cx).snapshot().clone();
-        let Some(jobs) = tab_of(&fleet, &detail.account).map(waiting) else {
+        let Some(jobs) = tab_of(&fleet, &detail.account).map(|tab| &tab.waiting_jobs) else {
             return;
         };
         let last = jobs.len().saturating_sub(1);
@@ -590,8 +616,7 @@ impl Manager {
                     .start_slot(icon(glyph, theme.muted_foreground).size(Size::Small.icon_size()))
             };
             let edited = account.clone();
-            let edit = tool("edit-account", Icon::SquarePen, "Edit account")
-                .child("Edit")
+            let edit = tool("edit-account", Icon::LoginKey, "Edit login")
                 .on_click(cx.listener(move |this, _, _, cx| this.edit(Some(&edited), cx)));
             let ask = Ask::Remove {
                 account: account.clone(),
@@ -620,6 +645,174 @@ impl Manager {
         } else {
             self.search_line(theme, crumb, tools, window, cx)
         }
+    }
+
+    pub(super) fn rename_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(detail) = &mut self.detail else {
+            return;
+        };
+        let Some(account) = AccountsStore::read(cx).account(&detail.account) else {
+            return;
+        };
+        if redacted::on(cx) {
+            return;
+        }
+        let username = account.username.clone();
+        let name = input(
+            account.display_name().to_owned(),
+            |cx| Input::new("Display name", cx).title().placeholder(username),
+            cx,
+        );
+        name.update(cx, |name, cx| {
+            name.set_description(Some("Leave blank to show your username.".into()), cx);
+            name.select_all(cx);
+        });
+        let focus = name.focus_handle(cx);
+        let events = [
+            cx.subscribe_in(&name, window, |this, _, event, window, cx| {
+                if let InputEvent::Submitted = event {
+                    this.save_name(cx);
+                    if let Some(detail) = &this.detail {
+                        window.focus(&detail.rename_button, cx);
+                    }
+                }
+            }),
+            cx.on_blur(&focus, window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.finish_rename(cx);
+                }
+            }),
+        ];
+        detail.rename = Some(Rename {
+            name,
+            failed: false,
+            _events: events,
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(detail) = &mut self.detail
+            && detail.rename.take().is_some()
+        {
+            window.focus(&detail.rename_button, cx);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn finish_rename(&mut self, cx: &mut Context<Self>) {
+        // A failed write needs an explicit retry. Clicking elsewhere must not repeat it.
+        if let Some(rename) = self
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.rename.as_ref())
+            && !rename.failed
+        {
+            self.save_name(cx);
+        }
+    }
+
+    fn save_name(&mut self, cx: &mut Context<Self>) {
+        let Some(detail) = &mut self.detail else {
+            return;
+        };
+        let Some(mut rename) = detail.rename.take() else {
+            return;
+        };
+        cx.notify();
+        let Some(account) = AccountsStore::read(cx).account(&detail.account) else {
+            return;
+        };
+        let name = rename.name.read(cx).text().trim();
+        if redacted::on(cx)
+            || name == account.display_name()
+            || (name.is_empty() && account.custom_name.is_none())
+        {
+            return;
+        }
+        let name = name.to_owned();
+        detail.last_submitted_name = Some(rename.name.entity_id());
+        let manager = cx.weak_entity();
+        let restore = move |this: &mut Self, cx: &mut Context<Self>| {
+            if !redacted::on(cx)
+                && !this.dialog_open()
+                && let Some(detail) = &mut this.detail
+                && detail.last_submitted_name == Some(rename.name.entity_id())
+                && detail.rename.is_none()
+            {
+                rename.failed = true;
+                rename
+                    .name
+                    .update(cx, |field, cx| field.set_invalid(true, cx));
+                detail.rename = Some(rename);
+                cx.notify();
+            }
+        };
+        match AccountsStore::set_display_name(&detail.account, &name, cx) {
+            Ok(()) => {
+                AccountsStore::on_failure(cx, move |_, cx| {
+                    let _ = manager.update(cx, restore);
+                });
+                self.settle(Topic::Edits);
+            }
+            Err(error) => {
+                self.warn(Topic::Edits, error.to_string());
+                restore(self, cx);
+            }
+        }
+    }
+
+    fn account_title(&self, theme: &Theme, account: &Account, cx: &Context<Self>) -> AnyElement {
+        let name = redacted::account(account, cx);
+        let label = title(theme, name.clone())
+            .debug_selector(|| "account-name".into())
+            .min_w_0()
+            .truncate();
+        let Some(detail) = self.detail.as_ref().filter(|_| !redacted::on(cx)) else {
+            return label.into_any_element();
+        };
+        let inset = theme.space(1.5);
+        if let Some(rename) = &detail.rename {
+            let color = if rename.failed {
+                theme.invalid_border()
+            } else {
+                theme.ring
+            };
+            return title(theme, rename.name.clone())
+                .id("account-name-editor")
+                .debug_selector(|| "account-name-editor".into())
+                .relative()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .h(theme.layout.control_sm)
+                .line_height(theme.typography.body_line)
+                .ml(-inset)
+                .px(inset)
+                .mr(theme.space(4.0))
+                .rounded(theme.radius.small)
+                .bg(theme.input_fill())
+                .child(theme.outline(color, theme.radius.small, px(0.0), px(1.0)))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.finish_rename(cx)))
+                .into_any_element();
+        }
+        Button::new("rename-account-button", "Change display name")
+            .description(name)
+            .tooltip("Change display name")
+            .focus(detail.rename_button.clone())
+            .variant(Variant::Ghost)
+            .size(Size::Small)
+            .ml(-inset)
+            .px(inset)
+            .flex_initial()
+            .min_w_0()
+            .child(label)
+            .end_slot(icon(Icon::Pencil, theme.muted_foreground))
+            .on_click(cx.listener(|this, _, window, cx| this.rename_account(window, cx)))
+            .into_any_element()
     }
 
     fn account_head(
@@ -678,12 +871,9 @@ impl Manager {
             .child(
                 h_flex()
                     .min_w_0()
+                    .min_h(theme.layout.control)
                     .gap(theme.space(2.5))
-                    .child(
-                        title(theme, redacted::account(account, cx))
-                            .min_w_0()
-                            .truncate(),
-                    )
+                    .child(self.account_title(theme, account, cx))
                     .child(state(theme, standing).flex_none()),
             )
             .child(
@@ -696,6 +886,13 @@ impl Manager {
                     .child(labels)
                     .child(values),
             )
+    }
+
+    pub(super) fn shows_server_age(&self) -> bool {
+        let on_page = |detail: &Detail| detail.choosing_server || detail.switching_server;
+        self.moving.active().is_some()
+            || self.form.as_ref().is_some_and(|form| form.open)
+            || self.detail.as_ref().is_some_and(on_page)
     }
 
     fn server_menu(
@@ -724,24 +921,25 @@ impl Manager {
         let scroll = self.detail.as_ref().map(|detail| detail.servers.clone());
         let scroll = scroll.unwrap_or_default();
         let opened = with(cx, |this, open: bool, cx| {
+            if let Some(detail) = &mut this.detail {
+                detail.switching_server = open;
+                detail.servers.set_offset(Default::default());
+            }
             if open {
-                if let Some(detail) = &this.detail {
-                    detail.servers.set_offset(Default::default());
-                }
                 ServerDirectory::refresh_if_stale(cx)
             }
+            cx.notify();
         });
         let connect = Rc::new(with(cx, move |this, server, cx| {
             this.connect(number, server, cx)
         }));
         let inset = theme.space(1.5);
-        let focus_ring = px(2.0);
-        let row_padding = theme.space(2.5);
+        let list_inset = theme.space(2.5) + FOCUS_RING;
         Popover::new(("server-menu", number))
             .align(Align::Start)
             .width(PICKER_WIDTH)
-            .max_height(SERVER_ROW * SERVER_MENU_ROWS + inset * 2.0)
-            .inset(inset - focus_ring)
+            .max_height(SERVER_ROW * SERVER_MENU_ROWS + SERVER_STATUS + inset * 2.0)
+            .inset(inset - FOCUS_RING)
             .trigger(trigger)
             .on_open_change(opened)
             .content(move |close, _, _| {
@@ -750,25 +948,11 @@ impl Manager {
                     close.close(window, cx);
                     connect(server, window, cx);
                 };
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
+                let list = ServerList::new("switch", vec![here.clone()], choose);
+                v_flex()
                     .min_h_0()
-                    .child(
-                        div()
-                            .id("server-menu-scroll")
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .scrollbar_width(Scrollbar::GUTTER)
-                            .track_scroll(&scroll)
-                            .px(row_padding + focus_ring)
-                            .py(focus_ring)
-                            .child(nav::pane_start(scroll.clone()))
-                            .child(ServerList::new("switch", vec![here.clone()], choose))
-                            .child(nav::pane_end()),
-                    )
-                    .child(Scrollbar::new("server-menu-scrollbar", scroll.clone()))
+                    .px(list_inset)
+                    .child(list.scroll(scroll.clone()))
                     .into_any_element()
             })
     }
@@ -816,8 +1000,13 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let detail = self.detail.as_ref()?;
-        let jobs = waiting(tab);
-        let next = jobs.first()?;
+        let jobs = &tab.waiting_jobs;
+        let editable = !matches!(tab.status.login, Login::Broken(_));
+        let can_toggle = editable && (tab.queue_paused || tab.can_pause_queue());
+        let can_skip = editable && tab.status.script.can_skip;
+        if jobs.is_empty() && !can_toggle && !can_skip {
+            return None;
+        }
         let (number, revision) = (tab.id.number(), tab.controls.revision);
         let paused = tab.queue_paused;
         let tool = |id: &'static str, icon: Icon, label: &'static str| {
@@ -832,7 +1021,7 @@ impl Manager {
                 .name
                 .as_ref()
                 .map_or_else(|| "the current script".into(), ToString::to_string),
-            next: next.script_name.to_string(),
+            next: jobs.first().map(|next| next.script_name.to_string()),
         };
         let clear = Ask::Clear {
             tab: number,
@@ -845,57 +1034,69 @@ impl Manager {
         } else {
             (Icon::Pause, "Pause")
         };
-        let head =
-            panel_head(theme, "Up next")
-                .when(paused, |head| {
-                    head.child(
-                        div()
-                            .text_size(small(theme))
-                            .text_color(theme.muted_foreground)
-                            .child("Paused"),
+        let title = if jobs.is_empty() { "Queue" } else { "Up next" };
+        let head = panel_head(theme, title)
+            .when(paused, |head| {
+                head.child(
+                    div()
+                        .text_size(small(theme))
+                        .text_color(theme.muted_foreground)
+                        .child("Paused"),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .debug_selector(|| "queue-tools".into())
+                    .gap(theme.space(1.0))
+                    .child(
+                        tool("queue-skip", Icon::SkipForward, "Skip")
+                            .disabled(!can_skip)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.ask(skip.clone(), cx)),
+                            ),
                     )
-                })
-                .child(div().flex_1())
-                .child(
-                    h_flex()
-                        .debug_selector(|| "queue-tools".into())
-                        .gap(theme.space(1.0))
-                        .child(
-                            tool("queue-skip", Icon::SkipForward, "Skip")
-                                .disabled(!tab.status.script.can_skip)
+                    .child(
+                        tool("queue-toggle", glyph, label)
+                            .disabled(!can_toggle)
+                            .when(paused, |toggle| toggle.variant(Variant::Secondary))
+                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                if event.click_count() == 1 {
+                                    this.toggle_queue(paused, cx)
+                                }
+                            })),
+                    )
+                    .when(!jobs.is_empty(), |tools| {
+                        tools.child(
+                            tool("queue-clear", Icon::ListX, "Clear")
+                                .disabled(!editable)
                                 .on_click(
-                                    cx.listener(move |this, _, _, cx| this.ask(skip.clone(), cx)),
+                                    cx.listener(move |this, _, _, cx| this.ask(clear.clone(), cx)),
                                 ),
                         )
-                        .child(
-                            tool("queue-toggle", glyph, label)
-                                .when(paused, |toggle| toggle.variant(Variant::Secondary))
-                                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                    if event.click_count() == 1 {
-                                        this.toggle_queue(paused, cx)
-                                    }
-                                })),
-                        )
-                        .child(tool("queue-clear", Icon::ListX, "Clear").on_click(
-                            cx.listener(move |this, _, _, cx| this.ask(clear.clone(), cx)),
-                        )),
-                );
+                    }),
+            );
+        if jobs.is_empty() {
+            return Some(head.into_any_element());
+        }
         let keyed = detail.queue.is_focused(window) && nav::keyboard_input(window, cx);
         let last = jobs.len() - 1;
         let rows = jobs.iter().enumerate().map(|(at, job)| {
             let ringed = keyed && detail.cursor == Some(job.id);
-            self.queue_row(theme, job, at, last, ringed, cx)
+            Self::queue_row(theme, job, at, last, ringed, editable, cx)
         });
         let rows: Vec<_> = rows.collect();
         let list = v_flex()
             .id("queue-list")
             .role(Role::List)
             .aria_label("Up next")
-            .track_focus(&detail.queue.clone().tab_stop(true))
             .px(theme.space(1.5))
-            .on_key_down(
-                cx.listener(|this, event, window, cx| this.queue_key(event, None, window, cx)),
-            )
+            .when(editable, |list| {
+                list.track_focus(&detail.queue.clone().tab_stop(true))
+                    .on_key_down(cx.listener(|this, event, window, cx| {
+                        this.queue_key(event, None, window, cx)
+                    }))
+            })
             .children(rows);
         Some(
             v_flex()
@@ -907,12 +1108,12 @@ impl Manager {
     }
 
     fn queue_row(
-        &self,
         theme: &Theme,
         job: &QueuedJobSummary,
         at: usize,
         last: usize,
         ringed: bool,
+        editable: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = job.id;
@@ -924,7 +1125,7 @@ impl Manager {
                 .size(Size::Small)
         };
         let selector = name.clone();
-        h_flex()
+        let row = h_flex()
             .id(group.clone())
             .debug_selector(move || format!("queued-{selector}"))
             .role(Role::ListItem)
@@ -937,10 +1138,6 @@ impl Manager {
             .pl(theme.space(2.5))
             .pr(theme.space(1.0))
             .rounded(theme.radius.small)
-            .hover(|row| row.bg(theme.ghost_hover()))
-            .on_key_down(cx.listener(move |this, event, window, cx| {
-                this.queue_key(event, Some(id), window, cx)
-            }))
             .child(
                 div()
                     .flex_none()
@@ -950,7 +1147,14 @@ impl Manager {
                     .text_color(theme.muted_foreground)
                     .child((at + 1).to_string()),
             )
-            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .child(div().flex_1().min_w_0().truncate().child(name.clone()));
+        if !editable {
+            return row;
+        }
+        row.hover(|row| row.bg(theme.ghost_hover()))
+            .on_key_down(cx.listener(move |this, event, window, cx| {
+                this.queue_key(event, Some(id), window, cx)
+            }))
             .child(
                 h_flex()
                     .flex_none()
@@ -1023,7 +1227,7 @@ impl Manager {
         let tab = tab_of(fleet, id);
         let blocker = Blocker::of(presence, tab);
         let now = Instant::now();
-        let choosing = matches!(blocker, Some(Blocker::ChooseServer { .. }));
+        let choosing = matches!(blocker, Some(Blocker::Account(Problem::ChooseServer)));
         let switch = tab.filter(|tab| can_switch(tab) && !choosing);
         let facts = facts(presence, switch.is_some(), now);
         let head = self.account_head(theme, &account, presence.standing(), facts, switch, cx);

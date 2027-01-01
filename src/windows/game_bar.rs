@@ -23,9 +23,12 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{OpenTool, PlayerView, Tool, redacted, shortcuts};
+use super::{
+    OpenTool, PlayerView, Tool, redacted, shortcuts,
+    shown_tab::{on_change, watch_changes},
+};
 use crate::{
-    accounts::combat_profiles,
+    accounts::{account_settings::ClientMode, combat_profiles},
     automation::{
         auto_attack,
         auto_relogin::{self, Countdown, Recovery},
@@ -38,8 +41,8 @@ use crate::{
         profiles, same_name,
         world::{Arrival, Location, PADS},
     },
-    ruffle::Command,
-    tabs::{script::ScriptHost, script_catalog},
+    session::Command,
+    tabs::{presence::PresenceChanged, script::ScriptHost, script_catalog},
 };
 
 actions!(
@@ -222,8 +225,14 @@ impl Setting {
         )
     }
 
-    fn enabled(self, automation: &Automation, live: bool) -> bool {
-        (self != Setting::FrameRate || !automation.minimal_rendering())
+    fn supported(self, mode: ClientMode) -> bool {
+        mode == ClientMode::Standard
+            || !matches!(self, Self::FrameRate | Self::CustomName | Self::CustomGuild)
+    }
+
+    fn enabled(self, mode: ClientMode, automation: &Automation, live: bool) -> bool {
+        self.supported(mode)
+            && (self != Setting::FrameRate || !automation.minimal_rendering())
             && (live || !self.needs_game())
     }
 }
@@ -296,6 +305,14 @@ impl GameOption {
         }
     }
 
+    fn supported(self, mode: ClientMode) -> bool {
+        mode == ClientMode::Standard
+            || matches!(
+                self,
+                Self::ProvokeCell | Self::AntiCounter | Self::AntiAfk | Self::AutoZone
+            )
+    }
+
     fn held_on(self, settings: &GameSettings) -> bool {
         self == GameOption::SkipCutscenes && settings.rendering.minimal()
     }
@@ -323,6 +340,17 @@ enum Gameplay {
     Rendering,
     WalkSpeed,
     FrameRate,
+}
+
+impl Gameplay {
+    fn supported(self, mode: ClientMode) -> bool {
+        match self {
+            Self::Option(option) => option.supported(mode),
+            Self::Rendering => mode == ClientMode::Standard,
+            Self::WalkSpeed => Setting::WalkSpeed.supported(mode),
+            Self::FrameRate => Setting::FrameRate.supported(mode),
+        }
+    }
 }
 
 const GAMEPLAY: [Gameplay; 14] = [
@@ -432,6 +460,7 @@ impl BarState {
 }
 
 struct Options {
+    client_mode: ClientMode,
     automation: Automation,
     live: bool,
     name: SharedString,
@@ -482,14 +511,8 @@ pub(super) fn on_actions<E: gpui::InteractiveElement>(
         .on_action(move |_: &ToggleInterfaceRendering, _, cx| interface(cx))
         .on_action(move |action: &ToggleOption, _, cx| {
             let option = action.0;
-            let on = |view: &PlayerView| *option.field(&mut view.automation.game_settings());
-            let before = on(view.read(cx));
-            view.update(cx, |view, cx| view.toggle_option(option, cx));
-            let after = on(view.read(cx));
-            if after != before {
-                let _ = client.update(cx, |client, cx| {
-                    client.show_status(option.label(), after, cx)
-                });
+            if let Some(on) = view.update(cx, |view, cx| view.toggle_option(option, cx)) {
+                let _ = client.update(cx, |client, cx| client.show_status(option.label(), on, cx));
             }
         })
 }
@@ -515,36 +538,45 @@ impl PlayerView {
     }
 
     fn open_bank(&mut self, _: &mut Context<Self>) {
-        if self.in_game() {
+        if self.session.mode() == ClientMode::Standard && self.in_game() {
             self.command(Command::OpenBank);
         }
     }
 
     fn toggle_panel(&mut self, trigger: &'static str, cx: &mut Context<Self>) {
         self.bar.toggle_panel = Some(trigger);
-        cx.notify();
+        App::notify(cx, self.toolbar.entity_id());
     }
 
-    fn toggle_option(&mut self, option: GameOption, cx: &mut Context<Self>) {
-        let mut settings = self.automation.game_settings();
-        if self.in_game() && !option.held_on(&settings) {
-            let on = !*option.field(&mut settings);
-            self.change_game_settings(move |settings| *option.field(settings) = on, cx);
+    fn toggle_option(&mut self, option: GameOption, cx: &mut Context<Self>) -> Option<bool> {
+        if !option.supported(self.session.mode()) || !self.in_game() {
+            return None;
         }
+        let mut settings = self.automation.game_settings();
+        if option.held_on(&settings) {
+            return None;
+        }
+        let on = !*option.field(&mut settings);
+        self.change_game_settings(move |settings| *option.field(settings) = on, cx);
+        Some(on)
     }
 
     fn toggle_rendering(&mut self, mode: RenderingMode, cx: &mut Context<Self>) {
-        if self.in_game() {
-            let mut rendering = self.automation.game_settings().rendering;
-            rendering.toggle(mode);
-            self.change_game_settings(move |settings| settings.rendering.set(rendering.mode()), cx);
+        let mut rendering = self.automation.game_settings().rendering;
+        rendering.toggle(mode);
+        self.set_rendering(rendering.mode(), cx);
+    }
+
+    fn set_rendering(&mut self, mode: RenderingMode, cx: &mut Context<Self>) {
+        if Gameplay::Rendering.supported(self.session.mode()) && self.in_game() {
+            self.change_game_settings(move |settings| settings.rendering.set(mode), cx);
         }
     }
 
     fn commit(&mut self, setting: Setting, cx: &mut Context<Self>) {
         let text = self.bar.inputs.get(setting).read(cx).text();
         if self.bar.inputs.edited(setting, text)
-            && setting.enabled(&self.automation, self.in_game())
+            && setting.enabled(self.session.mode(), &self.automation, self.in_game())
         {
             setting.commit(text.to_owned(), self, cx);
         }
@@ -552,7 +584,9 @@ impl PlayerView {
     }
 
     fn reset(&mut self, setting: Setting, cx: &mut Context<Self>) {
-        setting.reset(self, cx);
+        if setting.enabled(self.session.mode(), &self.automation, self.in_game()) {
+            setting.reset(self, cx);
+        }
         self.show_value(setting, cx);
     }
 
@@ -578,7 +612,7 @@ impl PlayerView {
         }
     }
 
-    fn options(&self, cx: &App) -> Options {
+    fn identity_labels(&self, cx: &App) -> (SharedString, SharedString) {
         let redact = redacted::on(cx);
         let identity = self.bar.identity.as_ref().filter(|_| !redact);
         let name = match identity {
@@ -587,21 +621,30 @@ impl PlayerView {
             None => self.username().map(str::to_owned),
         };
         let guild = identity.and_then(|identity| identity.guild.clone());
+        (
+            name.unwrap_or_default().into(),
+            guild.unwrap_or_default().into(),
+        )
+    }
+
+    fn options(&self, cx: &App) -> Options {
+        let (name, guild) = self.identity_labels(cx);
         Options {
+            client_mode: self.session.mode(),
             automation: self.automation.clone(),
             live: self.in_game(),
-            name: name.unwrap_or_default().into(),
-            guild: guild.unwrap_or_default().into(),
+            name,
+            guild,
             inputs: self.bar.inputs.clone(),
-            redacted: redact,
+            redacted: redacted::on(cx),
         }
     }
 
-    fn relogin(&self) -> Relogin {
+    fn relogin(&self, cx: &App) -> Relogin {
         Relogin {
             automation: self.automation.clone(),
             status: self.login_status().ok().flatten().and_then(status),
-            servers: self.servers.clone(),
+            servers: self.servers.read(cx).clone(),
             inputs: self.bar.inputs.clone(),
         }
     }
@@ -786,8 +829,8 @@ enum Detail {
     Counting(SharedString, Countdown),
 }
 
-fn relogin_value(view: &PlayerView) -> Option<Detail> {
-    if !view.automation.auto_relogin().enabled {
+fn relogin_value(view: &PlayerView, enabled: bool) -> Option<Detail> {
+    if !enabled {
         return None;
     }
     match view.login_status().ok()?? {
@@ -923,6 +966,7 @@ pub(super) fn script_control(view: &PlayerView, cx: &App) -> ScriptControl {
 }
 
 struct Bar {
+    mode: ClientMode,
     inset: Pixels,
     available: bool,
     live: bool,
@@ -945,10 +989,99 @@ pub(super) fn min_width(window: &Window, theme: &Theme) -> Pixels {
     px(204.0) + super::text_width(labels, size, FontWeight::MEDIUM, window, theme).ceil()
 }
 
-pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl IntoElement {
+struct ToggleWatch<T> {
+    source: tokio::sync::watch::Receiver<T>,
+    shown: bool,
+    _changes: gpui::Task<()>,
+}
+
+fn watch_enabled<T: Send + Sync + 'static>(
+    key: &'static str,
+    subscribe: impl FnOnce() -> tokio::sync::watch::Receiver<T>,
+    enabled: fn(&T) -> bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let watch = window.use_keyed_state(key, cx, |_, cx| {
+        let source = subscribe();
+        let changes = on_change(source.clone(), cx, move |watch: &mut ToggleWatch<T>, cx| {
+            if watch.shown != enabled(&watch.source.borrow()) {
+                cx.notify();
+            }
+        });
+        ToggleWatch {
+            source,
+            shown: false,
+            _changes: changes,
+        }
+    });
+    watch.update(cx, |watch, _| {
+        watch.shown = enabled(&watch.source.borrow());
+        watch.shown
+    })
+}
+
+fn watch_presence<T: PartialEq + 'static>(
+    key: &'static str,
+    view: &Entity<PlayerView>,
+    shown: T,
+    select: fn(&PlayerView, &App) -> T,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let watch = window.use_keyed_state(key, cx, |_, cx| {
+        let changes = cx.subscribe(
+            view,
+            move |state: &mut (Option<T>, Subscription), view, _: &PresenceChanged, cx| {
+                if state.0.as_ref() != Some(&select(view.read(cx), cx)) {
+                    cx.notify();
+                }
+            },
+        );
+        (None, changes)
+    });
+    watch.update(cx, |state, _| state.0 = Some(shown));
+}
+
+pub(super) fn bar(
+    view: &mut PlayerView,
+    window: &mut Window,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
     let script = script_control(view, cx);
+    if !matches!(script, ScriptControl::Start(None)) {
+        window.use_keyed_state("script-name", cx, |_, cx| {
+            cx.observe_global::<script_catalog::ScriptCatalog>(|_, cx| cx.notify())
+        });
+    }
     let available = view.player_running();
+    let live = view.in_game();
+    watch_presence(
+        "live",
+        &cx.entity(),
+        live,
+        |view, _| view.in_game(),
+        window,
+        cx,
+    );
+    let relogin = available
+        && watch_enabled(
+            "relogin",
+            || view.automation.watch_auto_relogin(),
+            |s| s.enabled,
+            window,
+            cx,
+        );
+    let attack = available
+        && watch_enabled(
+            "attack",
+            || view.automation.watch_auto_attack(),
+            |s| s.enabled,
+            window,
+            cx,
+        );
     let bar = Bar {
+        mode: view.session.mode(),
         inset: view.bar_layout.inset,
         activity: if !super::redacted::on(cx) && (view.tiled || view.bar_layout.sidebar_hidden) {
             view.script_activity()
@@ -956,11 +1089,11 @@ pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl I
             None
         },
         available,
-        live: view.in_game(),
-        relogin: available && view.automation.auto_relogin().enabled,
+        live,
+        relogin,
         login_captured: view.login_captured,
-        relogin_detail: relogin_value(view),
-        attack: available && view.automation.auto_attack().enabled,
+        relogin_detail: relogin_value(view, relogin),
+        attack,
         script,
         asking_inputs: view.asking_inputs(cx),
         can_load: view.can_load(cx),
@@ -968,7 +1101,7 @@ pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl I
         loading_options: view.script.loading_options.is_some(),
         toggle_panel: view.bar.toggle_panel.take(),
     };
-    menubar(bar, cx.weak_entity(), cx)
+    menubar(bar, cx.weak_entity(), cx).into_any_element()
 }
 
 fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
@@ -1003,7 +1136,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
             .disabled(!bar.relogin && !bar.login_captured),
             {
                 let this = this.clone();
-                move |_, window, cx| match this.read_with(cx, |view, _| view.relogin()) {
+                move |_, window, cx| match this.read_with(cx, PlayerView::relogin) {
                     Ok(relogin) => relogin_panel(relogin, &this, window, cx),
                     Err(_) => div().into_any_element(),
                 }
@@ -1013,11 +1146,26 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
             trigger("auto-attack", "Auto attack", None, Some(bar.attack), cx).disabled(!bar.live),
             {
                 let this = this.clone();
-                move |close, _, cx| match this.read_with(cx, |view, _| {
-                    (view.automation.auto_attack(), view.in_game())
-                }) {
-                    Ok((attack, live)) => attack_panel(attack, live, &this, close, cx),
-                    Err(_) => div().into_any_element(),
+                move |close, window, cx| {
+                    let Some(view) = this.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    window.use_keyed_state("attack-watch", cx, |_, cx| {
+                        (
+                            watch_changes(view.read(cx).automation.watch_auto_attack(), cx),
+                            cx.observe_global::<combat_profiles::CombatProfileStore>(|_, cx| {
+                                cx.notify()
+                            }),
+                        )
+                    });
+                    let view = view.read(cx);
+                    attack_panel(
+                        view.automation.auto_attack(),
+                        view.in_game(),
+                        &this,
+                        close,
+                        cx,
+                    )
                 }
             },
         )
@@ -1064,11 +1212,21 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
                     let Some(view) = this.upgrade() else {
                         return div().into_any_element();
                     };
-                    let bar = &view.read(cx).bar;
-                    let Some(here) = bar.location.clone() else {
+                    let location = |view: &PlayerView, _: &App| {
+                        (view.bar.map_revision, view.bar.location.clone())
+                    };
+                    let (map, here) = location(view.read(cx), cx);
+                    watch_presence(
+                        "jump-watch",
+                        &view,
+                        (map, here.clone()),
+                        location,
+                        window,
+                        cx,
+                    );
+                    let Some(here) = here else {
                         return note("Log in to travel", cx);
                     };
-                    let map = bar.map_revision;
                     let menu =
                         window.use_keyed_state(("jump-menu", map), cx, |_, _| JumpMenu::default());
                     if menu.read(cx).cell.as_ref() != Some(&here.cell) {
@@ -1078,11 +1236,14 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
                 }
             },
         )
-        .child(super::client::bar_separator(cx))
-        .button(bar_button("bank", "Bank").disabled(!bar.live).on_click({
-            let this = this.clone();
-            move |_, _, cx| update(&this, cx, PlayerView::open_bank)
-        }))
+        .when(bar.mode == ClientMode::Standard, |menu| {
+            menu.child(super::client::bar_separator(cx)).button(
+                bar_button("bank", "Bank").disabled(!bar.live).on_click({
+                    let this = this.clone();
+                    move |_, _, cx| update(&this, cx, PlayerView::open_bank)
+                }),
+            )
+        })
         .on_dismiss(move |event, window, cx| {
             update(&this, cx, |view, cx| view.bar_dismissed(event, window, cx))
         });
@@ -1095,6 +1256,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
 #[cfg(test)]
 pub(super) fn preview(inset: Pixels, cx: &App) -> Menubar {
     let bar = Bar {
+        mode: ClientMode::Standard,
         inset,
         available: true,
         live: true,
@@ -1333,6 +1495,7 @@ fn options_panel(
 ) -> AnyElement {
     let layout = cx.theme().layout;
     let Options {
+        client_mode,
         automation,
         live,
         name,
@@ -1340,6 +1503,26 @@ fn options_panel(
         inputs,
         redacted: redact,
     } = options;
+    if !redact
+        && Setting::CustomName.supported(client_mode)
+        && let Some(view) = this.upgrade()
+    {
+        watch_presence(
+            "identity",
+            &view,
+            (name.clone(), guild.clone()),
+            PlayerView::identity_labels,
+            window,
+            cx,
+        );
+    }
+    window.use_keyed_state("options-watch", cx, |_, cx| {
+        (
+            watch_changes(automation.watch_game_settings(), cx),
+            (client_mode == ClientMode::Standard)
+                .then(|| watch_changes(automation.watch_frame_rate(), cx)),
+        )
+    });
     let mut settings = automation.game_settings();
     let mode = settings.rendering.mode();
     let mut switch = |option: GameOption, cx: &App| {
@@ -1351,9 +1534,9 @@ fn options_panel(
             forced || *option.field(&mut settings),
         )
         .disabled(!live || forced)
-        .on_toggle(move |on, _, cx| {
+        .on_toggle(move |_, _, cx| {
             update(&this, cx, |view, cx| {
-                view.change_game_settings(move |settings| *option.field(settings) = on, cx)
+                view.toggle_option(option, cx);
             })
         });
         let switch = switch.trailing();
@@ -1363,7 +1546,7 @@ fn options_panel(
         };
         div().min_w_0().child(switch).into_any_element()
     };
-    let rendering = {
+    let rendering = |cx: &App| {
         let this = this.clone();
         DropdownMenu::row("rendering", "Rendering", mode.label(), cx)
             .disabled(!live)
@@ -1372,12 +1555,7 @@ fn options_panel(
                     .map(|choice| {
                         let this = this.clone();
                         let item = MenuItem::radio(choice.label(), choice == mode, move |_, cx| {
-                            update(&this, cx, |view, cx| {
-                                view.change_game_settings(
-                                    move |settings| settings.rendering.set(choice),
-                                    cx,
-                                )
-                            })
+                            update(&this, cx, |view, cx| view.set_rendering(choice, cx))
                         });
                         let action: &dyn gpui::Action = match choice {
                             RenderingMode::Full => return item,
@@ -1389,32 +1567,36 @@ fn options_panel(
                     .into()
             })
     };
-    let identity = if redact {
-        redacted::hidden(cx).into_any_element()
-    } else {
-        for (setting, placeholder) in [(Setting::CustomName, name), (Setting::CustomGuild, guild)] {
-            inputs
-                .get(setting)
-                .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+    let identity = |window: &mut Window, cx: &mut App| {
+        if redact {
+            redacted::hidden(cx).into_any_element()
+        } else {
+            for (setting, placeholder) in
+                [(Setting::CustomName, name), (Setting::CustomGuild, guild)]
+            {
+                inputs
+                    .get(setting)
+                    .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+            }
+            let field = |setting: Setting, window: &mut Window, cx: &mut App| {
+                let enabled = setting.enabled(client_mode, &automation, live);
+                let input = setting_input(setting, &automation, enabled, &inputs, window, cx);
+                Field::new(setting.label(), input)
+                    .disabled(!enabled)
+                    .end_slot(reset_button(setting, &automation, enabled, this))
+            };
+            let fields = [Setting::CustomName, Setting::CustomGuild]
+                .map(|setting| div().min_w_0().child(field(setting, window, cx)));
+            div()
+                .grid()
+                .grid_cols(2)
+                .gap(layout.space(COLUMN_GAP))
+                .children(fields)
+                .into_any_element()
         }
-        let field = |setting: Setting, window: &mut Window, cx: &mut App| {
-            let enabled = setting.enabled(&automation, live);
-            let input = setting_input(setting, &automation, enabled, &inputs, window, cx);
-            Field::new(setting.label(), input)
-                .disabled(!enabled)
-                .end_slot(reset_button(setting, &automation, enabled, this))
-        };
-        let fields = [Setting::CustomName, Setting::CustomGuild]
-            .map(|setting| div().min_w_0().child(field(setting, window, cx)));
-        div()
-            .grid()
-            .grid_cols(2)
-            .gap(layout.space(COLUMN_GAP))
-            .children(fields)
-            .into_any_element()
     };
     let chip = |setting: Setting, window: &mut Window, cx: &mut App| {
-        let enabled = setting.enabled(&automation, live);
+        let enabled = setting.enabled(client_mode, &automation, live);
         h_flex()
             .min_w_0()
             .min_h(layout.control)
@@ -1436,10 +1618,7 @@ fn options_panel(
                     ))),
             )
     };
-    let mut walk_speed = Some(chip(Setting::WalkSpeed, window, cx));
-    let mut frame_rate = Some(chip(Setting::FrameRate, window, cx));
-    let mut rendering = Some(rendering);
-    let mut cell = |cell: Gameplay, cx: &App| match cell {
+    let mut cell = |cell: Gameplay, window: &mut Window, cx: &mut App| match cell {
         Gameplay::Option(option) => switch(option, cx),
         Gameplay::Rendering => div()
             .min_w_0()
@@ -1447,22 +1626,21 @@ fn options_panel(
                 div()
                     .ml(-layout.space(2.0))
                     .mr(-layout.space(0.5))
-                    .children(rendering.take()),
+                    .child(rendering(cx)),
             )
             .into_any_element(),
         Gameplay::WalkSpeed => div()
             .col_start(1)
             .debug_selector(|| "walk-speed".into())
             .pt(layout.space(1.5))
-            .children(walk_speed.take())
+            .child(chip(Setting::WalkSpeed, window, cx))
             .into_any_element(),
         Gameplay::FrameRate => div()
             .debug_selector(|| "frame-rate".into())
             .pt(layout.space(1.5))
-            .children(frame_rate.take())
+            .child(chip(Setting::FrameRate, window, cx))
             .into_any_element(),
     };
-    let cells = GAMEPLAY.map(|each| cell(each, cx));
     let command = |id: &'static str, label: &'static str, command: Command| {
         let this = this.clone();
         let close = close.clone();
@@ -1471,7 +1649,11 @@ fn options_panel(
             .disabled(!live)
             .on_click(move |_, window, cx| {
                 let command = command.clone();
-                update(&this, cx, |view, _| view.command(command));
+                update(&this, cx, |view, _| {
+                    if view.session.mode() == client_mode && view.in_game() {
+                        view.command(command);
+                    }
+                });
                 close.close(window, cx);
             })
     };
@@ -1489,15 +1671,22 @@ fn options_panel(
                         .grid()
                         .grid_cols(2)
                         .gap_x(layout.space(COLUMN_GAP))
-                        .children(cells),
+                        .children(
+                            GAMEPLAY
+                                .into_iter()
+                                .filter(|each| each.supported(client_mode))
+                                .map(|each| cell(each, window, cx)),
+                        ),
                 ),
         )
-        .child(
-            v_flex()
-                .gap(layout.space(2.0))
-                .child(heading("Identity", cx))
-                .child(identity),
-        )
+        .when(Setting::CustomName.supported(client_mode), |panel| {
+            panel.child(
+                v_flex()
+                    .gap(layout.space(2.0))
+                    .child(heading("Identity", cx))
+                    .child(identity(window, cx)),
+            )
+        })
         .child(
             v_flex()
                 .gap(layout.space(2.0))
@@ -1505,7 +1694,9 @@ fn options_panel(
                 .child(
                     h_flex()
                         .gap(layout.space(1.5))
-                        .child(command("reload-map", "Reload map", Command::ReloadMap))
+                        .when(client_mode == ClientMode::Standard, |row| {
+                            row.child(command("reload-map", "Reload map", Command::ReloadMap))
+                        })
                         .child(command(
                             "set-spawnpoint",
                             "Set spawnpoint",
@@ -1523,6 +1714,9 @@ fn relogin_panel(
     cx: &mut App,
 ) -> AnyElement {
     let layout = cx.theme().layout;
+    window.use_keyed_state("relogin-watch", cx, |_, cx| {
+        watch_changes(relogin.automation.watch_auto_relogin(), cx)
+    });
     let settings = relogin.automation.auto_relogin();
     let mut servers = relogin.servers.clone();
     if let Some(saved) = &settings.server
@@ -1946,7 +2140,7 @@ mod tests {
         cx.update(|cx| {
             mira_ui::init(cx);
             account_settings::init(folder.join("characters"), cx);
-            crate::script_inputs::init(folder.join("inputs.json"), cx);
+            crate::script_inputs::init(folder.join("inputs"), cx);
         });
         let (tab, cx) = cx.add_window_view(PlayerView::detached);
         tab.update(cx, |tab, cx| tab.load_script(hunt, true, cx));
@@ -1984,7 +2178,7 @@ mod tests {
             PlayerView::detached(window, cx)
         });
         let (session, player) = Runtime::observed();
-        tab.update(cx, |view, _| view.session = session);
+        tab.update(cx, |view, _| view.session = session.into());
         let move_to = |map: &str, cell: &str, cx: &mut gpui::VisualTestContext| {
             tab.update(cx, |view, cx| {
                 view.bar.located(Some(Arrival {
@@ -2177,6 +2371,7 @@ mod tests {
 
     fn in_game_options(automation: &Automation, inputs: &GameBarInputs) -> Options {
         Options {
+            client_mode: ClientMode::Standard,
             automation: automation.clone(),
             live: true,
             name: "Artix".into(),
@@ -2980,6 +3175,7 @@ mod tests {
                         shown.font_family = font;
                         shown.typography = mira_ui::theme::Typography::sized(f32::from(body));
                         let bar = Bar {
+                            mode: ClientMode::Standard,
                             inset: px(6.0),
                             activity: None,
                             available: true,
@@ -3023,6 +3219,7 @@ mod tests {
                 Bars(
                     || {
                         let bar = |relogin, relogin_detail, attack, script| Bar {
+                            mode: ClientMode::Standard,
                             inset: px(84.0),
                             available: true,
                             live: true,

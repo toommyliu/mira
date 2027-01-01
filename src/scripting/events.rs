@@ -617,7 +617,7 @@ mod tests {
     async fn player_state_listeners_share_rows_and_only_convert_matches() {
         for overlap in [false, true] {
             let loader = Rc::new(FakeLoader::new(|callback, _| match callback {
-                "flash.getGameObjectS" => Ok(Flash::from(r#""Player1""#.to_owned())),
+                "auth.getUsername" => Ok(Flash::from("Player1".to_owned())),
                 _ => panic!("{callback}"),
             }));
             let events = Events::default();
@@ -770,7 +770,7 @@ mod tests {
     async fn fight_subscribers_share_identity_reads() {
         for pairs in 0..=2 {
             let loader = Rc::new(FakeLoader::new(|callback, _| match callback {
-                "flash.getGameObjectS" => Ok(Flash::from(r#""Player1""#.to_owned())),
+                "auth.getUsername" => Ok(Flash::from("Player1".to_owned())),
                 "player.getUserId" => Ok(Flash::Number(1.0)),
                 _ => panic!("{callback}"),
             }));
@@ -805,7 +805,7 @@ mod tests {
                     .is_empty()
             );
             tab.turn();
-            assert_eq!(loader.count("flash.getGameObjectS"), 1);
+            assert_eq!(loader.count("auth.getUsername"), 1);
             assert_eq!(loader.count("player.getUserId"), usize::from(pairs > 0));
 
             events.publish(&packet(json!({"cmd":"ct","p":{"player1":{"intState":0}}})));

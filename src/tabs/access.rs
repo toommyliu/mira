@@ -25,9 +25,9 @@ use super::{
 use crate::{
     accounts::{Account, AccountId, AccountsStore, setups::SetupId},
     ids::TabId,
-    ruffle::PlayerExit,
-    script_inputs::{Supplied, Values},
+    script_inputs::Values,
     scripting::{DialogId, Launch, SkuaDiscovery},
+    session::PlayerExit,
 };
 
 pub(super) struct PendingWork {
@@ -74,7 +74,8 @@ impl PendingWork {
     }
 }
 
-type ObserveTabs = fn(fn(&mut App), fn(&mut App), &mut App) -> TabObserver;
+type OnActivity = fn(TabId, Option<SharedString>, &mut App);
+type ObserveTabs = fn(fn(&mut App), OnActivity, &mut App) -> TabObserver;
 type PresenceSource = Box<dyn Fn(&mut HashMap<AccountId, Presence>, &App)>;
 
 pub(super) struct TabAccess {
@@ -219,7 +220,7 @@ impl PendingRuns {
             .is_some_and(|marks| marks.cancelled > accepted)
     }
 
-    pub(super) fn superseded_replace(&self, account: &AccountId, accepted: Accepted) -> bool {
+    pub(crate) fn superseded_replace(&self, account: &AccountId, accepted: Accepted) -> bool {
         self.watermarks
             .get(account)
             .is_some_and(|marks| marks.latest_script > accepted)
@@ -615,7 +616,7 @@ impl TabRegistry {
 
     pub(crate) fn observe(
         mark: fn(&mut App),
-        activity: fn(&mut App),
+        activity: OnActivity,
         cx: &mut App,
     ) -> Option<TabObserver> {
         Some((Self::access(cx)?.observe)(mark, activity, cx))
@@ -661,7 +662,7 @@ pub(crate) struct TabSummary {
     pub(crate) account: Option<AccountId>,
     pub(crate) active_dialog: Option<Arc<ActiveDialog>>,
     pub(crate) input_job: Option<QueuedJobId>,
-    pub(crate) queue: Arc<[QueuedJobSummary]>,
+    pub(crate) waiting_jobs: Arc<[QueuedJobSummary]>,
     pub(crate) queue_paused: bool,
     pub(crate) id: TabId,
     pub(crate) setup: Option<SharedString>,
@@ -671,13 +672,19 @@ pub(crate) struct TabSummary {
 }
 
 impl TabSummary {
+    pub(crate) fn can_pause_queue(&self) -> bool {
+        let script = &self.status.script;
+        !self.queue_paused && (script.waiting > 0 || script.can_stop_queue)
+    }
+
     pub(crate) fn read(tab: &impl TabPlayer, setup: Option<SharedString>, cx: &App) -> Self {
-        let status = tab.script().status();
+        let jobs = tab.queue_jobs();
+        let status = jobs.status();
         Self {
             account: None,
             active_dialog: tab.dialog_queue().read(cx).active(),
-            input_job: tab.script().jobs.input_job(),
-            queue: tab.script().queue_summary(cx),
+            input_job: jobs.input_job(),
+            waiting_jobs: tab.script().queue_summary(jobs, cx),
             queue_paused: !status.playing && (status.waiting > 0 || status.can_stop_queue),
             id: tab.tab_id(),
             setup,
@@ -728,6 +735,7 @@ pub(crate) struct TabHandle {
     pub(crate) account: Option<AccountId>,
     pub(crate) log: Entity<ScriptLog>,
     exit: PlayerExit,
+    pub(crate) switching: bool,
     dispatch: Command,
 }
 
@@ -746,12 +754,20 @@ impl TabHandle {
         if tab.closing() {
             return None;
         }
+        let switching = tab.switching();
         Some(Self {
             controls: TabControls::read(tab),
             account: tab.account_id(),
             log: tab.script_log().clone(),
-            exit: tab.runtime().exit.clone(),
+            exit: tab.runtime().exit().clone(),
+            switching,
             dispatch: Box::new(move |command, cx| {
+                let player = view.read(cx);
+                if !matches!(command, TabCommand::Close)
+                    && (player.closing() || player.switching() != switching)
+                {
+                    return false;
+                }
                 match command {
                     TabCommand::Close => {
                         return handle
@@ -767,7 +783,6 @@ impl TabHandle {
                             .unwrap_or(false);
                     }
                     TabCommand::SelectServer(server) => {
-                        let player = view.read(cx);
                         let Some(account) = player
                             .account_id()
                             .and_then(|id| AccountsStore::read(cx).account(&id))
@@ -796,26 +811,7 @@ impl TabHandle {
                         return queue.update(cx, |queue, cx| queue.reply(reply_id, reply, cx));
                     }
                     TabCommand::AnswerInputs { job, launch } => {
-                        let script = view.read(cx).script();
-                        if script.jobs.input_job() != Some(job)
-                            || script.status().shown.as_ref().map(|s| &s.entry)
-                                != Some(&launch.entry)
-                        {
-                            return false;
-                        }
-                        if script.status().queued == Some(job) {
-                            let Supplied::Values(values) = launch.inputs else {
-                                return false;
-                            };
-                            view.update(cx, |view, cx| {
-                                view.edit_queue(cx, |queue| queue.set_values(job, Some(values)))
-                            });
-                        } else {
-                            view.update(cx, |view, cx| {
-                                view.start_script(launch, cx);
-                                view.close_inputs(cx);
-                            });
-                        }
+                        return view.update(cx, |view, cx| view.answer_inputs(job, launch, cx));
                     }
                     TabCommand::Enqueue(entry, values) => {
                         view.update(cx, |view, cx| {
@@ -828,18 +824,17 @@ impl TabHandle {
                         view.update(cx, |view, cx| view.edit_queue(cx, Queue::pause))
                     }
                     TabCommand::ResumeQueue => view.update(cx, |view, cx| {
-                        let active = view.script().jobs.has_active_row();
+                        let active = view.queue_jobs().has_active_row();
                         view.edit_queue(cx, |queue| queue.resume(active));
                     }),
                     TabCommand::SkipCurrent => {
-                        if !view.read(cx).script().status().can_skip {
+                        if !player.queue_jobs().status().can_skip {
                             return false;
                         }
                         view.update(cx, ScriptHost::skip_script);
                     }
                     TabCommand::MoveQueued { id, to_index } => {
-                        let Some(to) = view.read(cx).script().jobs.movable_target(id, to_index)
-                        else {
+                        let Some(to) = player.queue_jobs().movable_target(id, to_index) else {
                             return false;
                         };
                         view.update(cx, |view, cx| {
@@ -847,7 +842,7 @@ impl TabHandle {
                         });
                     }
                     TabCommand::RemoveQueued(id) => {
-                        if !view.read(cx).script().jobs.removable(id) {
+                        if !player.queue_jobs().removable(id) {
                             return false;
                         }
                         view.update(cx, |view, cx| view.edit_queue(cx, |queue| queue.remove(id)));
@@ -890,19 +885,32 @@ impl TabHandle {
     }
 
     pub(crate) fn dispatch(self, command: TabCommand, cx: &mut App) -> Result<(), Rejected> {
-        let closing = matches!(command, TabCommand::Close);
-        if !closing && self.exit.stopped() {
+        let needs_player = match command {
+            TabCommand::Close => false,
+            TabCommand::Enqueue(..)
+            | TabCommand::PauseQueue
+            | TabCommand::ResumeQueue
+            | TabCommand::SkipCurrent
+            | TabCommand::MoveQueued { .. }
+            | TabCommand::RemoveQueued(_)
+            | TabCommand::ClearQueue
+            | TabCommand::AnswerInputs { .. }
+            | TabCommand::Stop => !self.switching,
+            _ if self.switching => return Err(Rejected::Stopped),
+            _ => true,
+        };
+        if needs_player && self.exit.stopped() {
             return Err(Rejected::Stopped);
         }
-        let login = matches!(command, TabCommand::Login);
+        let window = matches!(command, TabCommand::Login | TabCommand::Close);
         if !(self.dispatch)(command, cx) {
-            return Err(if login || closing {
+            return Err(if window {
                 Rejected::Gone
             } else {
                 Rejected::Stopped
             });
         }
-        if !closing && self.exit.stopped() {
+        if needs_player && self.exit.stopped() {
             return Err(Rejected::Stopped);
         }
         Ok(())
@@ -911,14 +919,14 @@ impl TabHandle {
 
 pub(crate) struct TabObserver {
     mark: fn(&mut App),
-    activity: fn(&mut App),
+    activity: OnActivity,
     clients: HashMap<EntityId, [Subscription; 2]>,
     views: HashMap<EntityId, [Subscription; 3]>,
     _new_clients: Subscription,
 }
 
 impl TabObserver {
-    fn new<W: TabWindow>(mark: fn(&mut App), activity: fn(&mut App), cx: &mut App) -> Self {
+    fn new<W: TabWindow>(mark: fn(&mut App), activity: OnActivity, cx: &mut App) -> Self {
         Self {
             mark,
             activity,
@@ -991,8 +999,11 @@ impl TabObserver {
                         ),
                         cx.subscribe(
                             &view,
-                            move |_, change: &TabSummaryChanged, cx| match change {
-                                TabSummaryChanged::Activity => activity(cx),
+                            move |v, change: &TabSummaryChanged, cx| match change {
+                                TabSummaryChanged::Activity => {
+                                    let player = v.read(cx);
+                                    activity(player.tab_id(), player.script_activity(), cx);
+                                }
                                 TabSummaryChanged::State => mark(cx),
                             },
                         ),
@@ -1032,6 +1043,31 @@ impl TabRegistry {
 }
 
 #[cfg(test)]
+pub(crate) fn tab_for(username: &str, presence: &Presence) -> TabSummary {
+    let Presence::Open(status) = presence else {
+        panic!("{username} has no tab");
+    };
+    TabSummary {
+        account: Some(AccountId::of(username)),
+        active_dialog: None,
+        input_job: status.asking().then(QueuedJobId::next),
+        waiting_jobs: Arc::from([]),
+        queue_paused: false,
+        id: TabId::next(),
+        setup: None,
+        title: username.to_owned().into(),
+        status: status.clone(),
+        controls: TabControls {
+            revision: 0,
+            run: true,
+            replace: true,
+            stop: true,
+            login: false,
+        },
+    }
+}
+
+#[cfg(test)]
 impl TabHandle {
     pub(crate) fn test(
         controls: TabControls,
@@ -1043,6 +1079,7 @@ impl TabHandle {
             account: None,
             log,
             exit: PlayerExit::default(),
+            switching: false,
             dispatch: Box::new(dispatch),
         }
     }

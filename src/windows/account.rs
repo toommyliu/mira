@@ -1,10 +1,10 @@
 use std::time::Instant;
 
-use gpui::{App, Context, EventEmitter, SharedString};
+use gpui::{App, Context, EventEmitter, SharedString, Subscription};
 
 use super::{Loading, PlayerView, glance::Glance};
 use crate::{
-    accounts::{Account, AccountId},
+    accounts::{Account, AccountId, AccountsStore},
     automation::sign_in::ConnectionStatus,
     domain::{
         player::Identity,
@@ -29,15 +29,35 @@ impl EventEmitter<PresenceChanged> for PlayerView {}
 impl EventEmitter<PlayerIdentified> for PlayerView {}
 
 pub(super) struct Link {
-    name: String,
+    custom_name: Option<String>,
     username: String,
+    _name: Subscription,
 }
 
 impl Link {
-    fn new(account: &Account) -> Self {
+    fn new(account: &Account, cx: &mut Context<PlayerView>) -> Self {
+        let id = account.id();
+        let account = cx
+            .try_global::<AccountsStore>()
+            .and_then(|store| store.account(&id))
+            .unwrap_or(account);
+        let custom_name = account.custom_name.clone();
+        let username = account.username.clone();
+        let name = cx.observe_global::<AccountsStore>(move |view, cx| {
+            if let Some(link) = &mut view.account
+                && let Some(account) = AccountsStore::read(cx).account(&id)
+                && (link.custom_name != account.custom_name || link.username != account.username)
+            {
+                link.custom_name.clone_from(&account.custom_name);
+                link.username.clone_from(&account.username);
+                cx.emit(TabSummaryChanged::State);
+                cx.notify();
+            }
+        });
         Self {
-            name: account.name.clone(),
-            username: account.username.clone(),
+            custom_name,
+            username,
+            _name: name,
         }
     }
 
@@ -57,7 +77,7 @@ impl PlayerView {
             return;
         }
         // The launch belongs to this tab even if player initialization failed.
-        self.link(account);
+        self.link(account, cx);
         self.status = Ok(None);
         self.signing_in(account.id(), pending_jobs, cx);
         if !self.ensure_player(cx) {
@@ -69,12 +89,12 @@ impl PlayerView {
         self.changed(cx);
     }
 
-    fn link(&mut self, account: &Account) {
+    fn link(&mut self, account: &Account, cx: &mut Context<Self>) {
         if self.account_id() != Some(account.id()) {
             self.span
                 .in_scope(|| tracing::trace!(account = %account.username, "linked an account"));
         }
-        self.account = Some(Link::new(account));
+        self.account = Some(Link::new(account, cx));
     }
 
     pub(super) fn identified(
@@ -82,6 +102,9 @@ impl PlayerView {
         identity: Option<Identity>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.switching() {
+            return false;
+        }
         let unlinked = match &identity {
             Some(identity) => {
                 self.use_account_settings(AccountId::of(&identity.name), cx);
@@ -131,7 +154,9 @@ impl PlayerView {
     }
 
     pub(super) fn login_status(&self) -> Result<Option<&ConnectionStatus>, &str> {
-        if let Some(error) = self.session.exit.failure() {
+        if let Some(error) = self.session.exit().failure()
+            && !self.session.closing()
+        {
             return Err(error);
         }
         self.status
@@ -199,27 +224,30 @@ impl PlayerView {
     }
 
     pub(super) fn account_name(&self) -> Option<&str> {
-        self.account.as_ref().map(|link| link.name.as_str())
+        self.account
+            .as_ref()
+            .map(|link| link.custom_name.as_deref().unwrap_or(&link.username))
     }
 }
 
 impl TabPlayer for PlayerView {
     fn adopt(&mut self, account: &Account, pending_jobs: Queue, cx: &mut Context<Self>) {
-        self.link(account);
+        self.link(account, cx);
         self.signing_in(account.id(), pending_jobs, cx);
         self.changed(cx);
     }
 
     fn summary(&self, cx: &App) -> Summary {
         let status = self.login_status();
-        let login = match status {
-            Err(error) => Login::Broken(error.to_owned().into()),
-            Ok(None) => match self.loading {
+        let login = match (&self.switch, status) {
+            (Some(_), _) => Login::Switching,
+            (None, Err(error)) => Login::Broken(error.to_owned().into()),
+            (None, Ok(None)) => match self.loading {
                 Loading::Percent(percent) => Login::Loading(Some(percent)),
                 Loading::Done if self.account.is_none() => Login::LoggedOut,
                 Loading::Started | Loading::Done => Login::Loading(None),
             },
-            Ok(Some(status)) => match status {
+            (None, Ok(Some(status))) => match status {
                 ConnectionStatus::LoggedOut => Login::LoggedOut,
                 ConnectionStatus::LoggingIn { attempt, of } => Login::LoggingIn {
                     attempt: *attempt,
@@ -258,7 +286,7 @@ impl TabPlayer for PlayerView {
                 level: identity.level,
                 class: identity.class.clone().map(Into::into),
             });
-        let script = self.script.status().clone();
+        let script = self.queue_jobs().status().clone();
         let name = script
             .shown
             .as_ref()
@@ -288,15 +316,15 @@ impl TabPlayer for PlayerView {
     }
 
     fn can_run(&self) -> bool {
-        self.online() && self.script.status().can_run
+        !self.switching() && self.online() && self.script.status().can_run
     }
 
     fn can_stop(&self) -> bool {
-        self.script.status().can_stop && self.player_running()
+        self.queue_jobs().status().can_stop && (self.switching() || self.player_running())
     }
 
     fn can_replace(&self) -> bool {
-        self.online() && !self.script.status().can_run
+        !self.switching() && self.online() && !self.script.status().can_run
     }
 
     fn account_id(&self) -> Option<AccountId> {
@@ -357,7 +385,7 @@ mod tests {
 
     fn account(username: &str) -> Account {
         Account {
-            name: username.into(),
+            custom_name: None,
             username: username.into(),
             password: "hunter2".into(),
             server: None,
@@ -379,6 +407,27 @@ mod tests {
     fn phase(tab: &PlayerView, cx: &App) -> Option<ScriptPhase> {
         let script = tab.summary(cx).script;
         script.shown.as_ref().map(|shown| shown.phase.clone())
+    }
+
+    #[gpui::test]
+    fn the_linked_tab_follows_display_name_changes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::accounts::write_accounts(dir.path(), &["main"]);
+        let (tab, cx) = tab(cx);
+        cx.update(|_, cx| crate::accounts::install_from(dir.path(), cx));
+        tab.update(cx, |tab, cx| {
+            tab.adopt(&account("main"), Queue::default(), cx)
+        });
+        for (name, title) in [("Daily quests", "Daily quests"), ("", "main")] {
+            cx.update(|_, cx| {
+                AccountsStore::set_display_name(&AccountId::of("main"), name, cx).unwrap()
+            });
+            cx.run_until_parked();
+            tab.read_with(cx, |tab, _| {
+                assert_eq!(tab.title().as_ref(), title);
+                assert_eq!(tab.username(), Some("main"));
+            });
+        }
     }
 
     #[gpui::test]

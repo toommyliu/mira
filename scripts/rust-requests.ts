@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { RustModule, split, tokens } from "./rust-wire.ts";
+import { RustModule, rustField, split, tokens } from "./rust-wire.ts";
 
 export const rust = (module: string) =>
   readFileSync(new URL(`../src/scripting/${module}.rs`, import.meta.url), "utf8");
@@ -116,17 +116,9 @@ export function rustFields(
   camel = true,
 ): RustField[] {
   return input.map((field) => {
-    const attribute = field.match(/^#\[serde\(([^)]*)\)\]/);
-    const rules = attribute?.[1];
-    const raw = field.slice(attribute?.[0].length ?? 0).replace(visibility, "");
-    const match = raw.match(/^([a-z][a-z0-9]*(?:_[a-z0-9]+)*):(.+)$/);
-    if (!match?.[1] || !match[2]) throw new Error(`Unsupported field in ${context}: ${field}`);
-    const [, keyName, type] = match;
-    const rename = rules?.match(/^rename="([A-Za-z_]\w*)"$/)?.[1];
-    const key =
-      rename ?? (camel ? keyName.replace(/_(\w)/g, (_, c: string) => c.toUpperCase()) : keyName);
-    const optional = type.startsWith("Option<") || rules?.startsWith("default") === true;
-    const value = fieldType(module, type, rename ? undefined : rules, `${context}.${key}`);
+    const { key, type, rule } = rustField(field, context, camel);
+    const optional = type.startsWith("Option<") || rule?.startsWith("default") === true;
+    const value = fieldType(module, type, rule, `${context}.${key}`);
     return { key, optional, module, type: value };
   });
 }

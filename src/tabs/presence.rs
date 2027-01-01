@@ -46,8 +46,20 @@ pub(crate) struct PresenceChanged;
 
 pub(crate) struct PlayerIdentified(pub(crate) String);
 
+pub(crate) mod labels {
+    pub(crate) const MISSING_INPUT: &str = "Missing input";
+    pub(crate) const CHOOSE_SERVER: &str = "Choose server";
+    pub(crate) const LOGIN_FAILED: &str = "Login failed";
+    pub(crate) const DISCONNECTED: &str = "Disconnected";
+    pub(crate) const LOGGED_OUT: &str = "Not logged in";
+    pub(crate) const GAME_FAILED: &str = "Couldn't start";
+    pub(crate) const OPEN_FAILED: &str = "Couldn't open";
+    pub(crate) const SCRIPT_FAILED: &str = "Script error";
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Login {
+    Switching,
     Loading(Option<u8>),
     LoggingIn { attempt: u32, of: u32 },
     ChooseServer,
@@ -106,7 +118,7 @@ impl ScriptState {
     pub(crate) fn test(entry: &str, phase: ScriptPhase, since: Option<Instant>) -> Self {
         Self {
             name: crate::scripting::catalog::file_name(Path::new(entry)).into(),
-            shown: ScriptSummary::new(entry, phase, since.map(super::jobs::ScriptTimestamp::test)),
+            shown: ScriptSummary::new(entry, phase, since.map(crate::moment::Moment::at)),
         }
     }
 }
@@ -238,13 +250,6 @@ impl Presence {
         })
     }
 
-    pub(crate) fn step(&self) -> Option<SharedString> {
-        match self {
-            Self::Open(summary) => summary.step(),
-            Self::Waiting(_) | Self::Unopened(_) | Self::Closed(_) => None,
-        }
-    }
-
     pub(crate) fn live(&self) -> Option<&Summary> {
         match self {
             Presence::Open(summary) | Presence::Waiting(Waits::ToLogIn(summary)) => Some(summary),
@@ -278,6 +283,13 @@ impl Presence {
         self.running().or_else(|| self.queued())
     }
 
+    pub(crate) fn launch_job(&self) -> Option<QueuedJobId> {
+        match self {
+            Self::Waiting(Waits::ToOpen(Some(launch))) => Some(launch.ends[1]),
+            _ => None,
+        }
+    }
+
     pub(crate) fn has_work(&self) -> bool {
         self.busy_with().is_some()
             || self.queued().is_some()
@@ -302,6 +314,10 @@ impl Presence {
                 Login::Disconnected(_) | Login::LoggedOut | Login::Failed(_)
             )
         })
+    }
+
+    pub(crate) fn waiting_to_open(&self) -> bool {
+        matches!(self, Self::Waiting(Waits::ToOpen(_)))
     }
 
     pub(crate) fn opened(&self) -> bool {
@@ -341,7 +357,63 @@ impl Standing {
     }
 }
 
+pub(crate) enum Problem<'a> {
+    OpenFailed(&'a str),
+    ChooseServer,
+    LoginFailed(&'a str),
+    Disconnected(&'a Relogin),
+    LoggedOut,
+    GameFailed(&'a str),
+    MissingInput,
+    ScriptError {
+        error: &'a str,
+        script: &'a Path,
+        restarts: bool,
+    },
+}
+
+impl Problem<'_> {
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::OpenFailed(_) => labels::OPEN_FAILED,
+            Self::ChooseServer => labels::CHOOSE_SERVER,
+            Self::LoginFailed(_) => labels::LOGIN_FAILED,
+            Self::Disconnected(_) => labels::DISCONNECTED,
+            Self::LoggedOut => labels::LOGGED_OUT,
+            Self::GameFailed(_) => labels::GAME_FAILED,
+            Self::MissingInput => labels::MISSING_INPUT,
+            Self::ScriptError { .. } => labels::SCRIPT_FAILED,
+        }
+    }
+}
+
 impl Presence {
+    pub(crate) fn problem(&self) -> Option<Problem<'_>> {
+        let summary = match self {
+            Self::Unopened(error) => return Some(Problem::OpenFailed(error)),
+            Self::Open(summary) => summary,
+            Self::Waiting(_) | Self::Closed(_) => return None,
+        };
+        match &summary.login {
+            Login::ChooseServer => return Some(Problem::ChooseServer),
+            Login::Failed(error) => return Some(Problem::LoginFailed(error)),
+            Login::Disconnected(relogin) => return Some(Problem::Disconnected(relogin)),
+            Login::LoggedOut if summary.asking() => return Some(Problem::LoggedOut),
+            Login::Broken(error) => return Some(Problem::GameFailed(error)),
+            _ => {}
+        }
+        let script = summary.leading_script()?;
+        match &script.phase {
+            ScriptPhase::NeedsInput => Some(Problem::MissingInput),
+            ScriptPhase::Failed(error) => Some(Problem::ScriptError {
+                error,
+                script: &script.entry,
+                restarts: summary.script.can_retry,
+            }),
+            _ => None,
+        }
+    }
+
     pub(crate) fn standing(&self) -> Standing {
         match self {
             Presence::Open(summary) => summary.standing(),
@@ -351,8 +423,6 @@ impl Presence {
         }
     }
 }
-
-pub(crate) const NOT_LOGGED_IN: &str = "Not logged in";
 
 impl Summary {
     pub(crate) fn into_presence(self, queued_for_login: bool) -> Presence {
@@ -376,30 +446,9 @@ impl Summary {
         })
     }
 
-    pub(crate) fn step(&self) -> Option<SharedString> {
-        if let Some(script) = self.leading_script() {
-            return match script.phase {
-                ScriptPhase::Held => Some("Waiting to restart".into()),
-                ScriptPhase::Stopping => Some("Stopping".into()),
-                ScriptPhase::Finished if self.login == Login::LoggedOut => {
-                    Some(NOT_LOGGED_IN.into())
-                }
-                _ => None,
-            };
-        }
-        match self.login {
-            Login::Loading(_) => Some("Loading".into()),
-            Login::LoggingIn { attempt, of } if attempt > 1 => {
-                Some(format!("Logging in, attempt {attempt} of {of}").into())
-            }
-            Login::LoggingIn { .. } | Login::Joining => Some("Logging in".into()),
-            Login::Reconnecting => Some("Lost connection, logging back in".into()),
-            _ => None,
-        }
-    }
-
     pub(crate) fn asking(&self) -> bool {
-        self.script.queued.is_none()
+        self.login != Login::Switching
+            && self.script.queued.is_none()
             && self
                 .script
                 .shown
@@ -438,9 +487,11 @@ impl Summary {
             };
         }
         match self.login {
-            Login::Loading(_) | Login::LoggingIn { .. } | Login::Joining | Login::Reconnecting => {
-                Standing::Starting
-            }
+            Login::Switching
+            | Login::Loading(_)
+            | Login::LoggingIn { .. }
+            | Login::Joining
+            | Login::Reconnecting => Standing::Starting,
             Login::ChooseServer | Login::Disconnected(_) | Login::Failed(_) | Login::Broken(_) => {
                 Standing::NeedsYou
             }

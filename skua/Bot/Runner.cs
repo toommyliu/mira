@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json.Nodes;
@@ -134,9 +135,10 @@ public sealed class Runner : IRunner
     private static void Listen(MiraBot bot, Game game)
     {
         var flash = (Flash)bot.Flash;
+        var read = Request.FeedsNext(EventFeed).Prepare();
         while (!game.Stopping.IsCancellationRequested)
         {
-            var next = game.Send(Request.FeedsNext(EventFeed), game.Stopping);
+            var next = game.Send(read, game.Stopping);
             if (next?["lagged"]?.GetValue<bool>() == true)
             {
                 game.Warn("Mira fell behind on game packets and dropped some, so this script may miss one it's waiting for.");
@@ -147,6 +149,30 @@ public sealed class Runner : IRunner
         }
     }
 
+    private sealed class PacketBuffers : Newtonsoft.Json.IArrayPool<char>
+    {
+        private readonly ArrayPool<char> pool = ArrayPool<char>.Create(4096, 1);
+
+        public char[] Rent(int minimumLength) => pool.Rent(minimumLength);
+
+        public void Return(char[]? array)
+        {
+            if (array is not null)
+                pool.Return(array, clearArray: true);
+        }
+    }
+
+    private static readonly PacketBuffers Buffers = new();
+
+    private static JToken ParsePacket(string text)
+    {
+        using var reader = new Newtonsoft.Json.JsonTextReader(new StringReader(text)) { ArrayPool = Buffers };
+        var token = JToken.Load(reader);
+        // Like JToken.Parse, reject extra content after the packet.
+        while (reader.Read()) { }
+        return token;
+    }
+
     internal static void Deliver(MiraBot bot, Flash flash, JsonObject item)
     {
         switch (Json.Text(item["event"]))
@@ -155,8 +181,9 @@ public sealed class Runner : IRunner
                 bot.EventSource.Counters.Deliver((int)item["version"]!, (bool)item["faded"]!);
                 break;
             case "extensionResponse":
-                var packet = new JObject { ["params"] = JToken.Parse(Json.Text(item["packet"]) ?? "null") };
-                flash.Raise("pext", packet.ToString(Newtonsoft.Json.Formatting.None));
+                var packet = new JObject { ["params"] = ParsePacket(Json.Text(item["packet"]) ?? "null") };
+                if (flash.HasCallHandlers)
+                    flash.Raise("pext", packet.ToString(Newtonsoft.Json.Formatting.None));
                 bot.EventSource.Extension(packet);
                 break;
             case "smartFoxDebug":
@@ -165,10 +192,11 @@ public sealed class Runner : IRunner
                 if (line.StartsWith(sending + "%xt%zm%", StringComparison.Ordinal))
                 {
                     var sent = WithoutLength(line[sending.Length..].Trim());
-                    flash.Raise("packet", sent);
+                    if (flash.HasCallHandlers)
+                        flash.Raise("packet", sent);
                     bot.EventSource.Sent(sent);
                 }
-                else
+                else if (flash.HasCallHandlers)
                     flash.Raise("packetFromServer", Received(line));
                 break;
         }

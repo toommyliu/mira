@@ -1,9 +1,7 @@
 use std::path::Path;
 
 use super::{super::Notice, snapshots::opening, *};
-use crate::{
-    fleet::servers::ServerDirectory, ruffle::net::Server, windows::manager::run::RunRequest,
-};
+use crate::{fleet::servers::ServerDirectory, net::Server, windows::manager::run::RunRequest};
 
 type Act = fn(Cast, &mut Manager, &mut Window, &mut Context<Manager>);
 
@@ -65,7 +63,7 @@ impl Cast {
                 })
             })
             .collect();
-        let saved = serde_json::json!({ "accounts": saved });
+        let saved = serde_json::json!({ "version": 2, "accounts": saved, "setups": [] });
         std::fs::write(dir.join("accounts.json"), saved.to_string()).unwrap();
         let setup = |number: u32, name: &str, members: &[usize], file: &str| {
             let members = members.iter().map(|member| self.id(*member)).collect();
@@ -84,8 +82,9 @@ impl Cast {
             ],
         );
         crate::settings::init(dir.join("settings.json"), cx);
-        crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+        crate::script_inputs::init(dir.join("inputs"), cx);
         crate::accounts::install_from(dir, cx);
+        account_settings::init(dir.join("characters"), cx);
         init_schedules(dir, fixed_now, cx);
         supply_catalog(cx);
         cx.set_global(ServerDirectory::sample(vec![
@@ -106,7 +105,7 @@ impl Cast {
         let choosing = Presence::Open(self.summary(Login::ChooseServer, None));
         let stuck = Presence::Open(self.summary(Login::Online, Some(failed())));
         let mut first = tab_for(&self.username(1), &playing);
-        first.queue = Arc::from([waiting_job("hunt.ts")]);
+        first.waiting_jobs = Arc::from([waiting_job(0, "hunt.ts")]);
         Arc::make_mut(&mut first.status.script).waiting = 1;
         let tabs = vec![
             first,
@@ -214,7 +213,7 @@ const SCENES: &[(&str, Act)] = &[
             revision: 0,
             account: cast.account(1, cx),
             script: "Daily".into(),
-            next: "Hunt".into(),
+            next: Some("Hunt".into()),
         };
         manager.ask(ask, cx)
     }),
@@ -234,9 +233,13 @@ const SCENES: &[(&str, Act)] = &[
         let start = crate::schedules::default_start(cx);
         let trigger = crate::schedules::ScheduleTrigger::every_day(start);
         crate::schedules::save(SetupId::numbered(2), trigger, cx).unwrap();
-        manager.open_scope(Scope::Setup(SetupId::numbered(1)), cx);
-        manager.edit_schedule(SetupId::numbered(1), cx);
-        manager.save_schedule(cx);
+        let id = SetupId::numbered(1);
+        let setup = AccountsStore::read(cx).setup(id).unwrap();
+        let overlap =
+            crate::fleet::commands::schedule_overlap(id, &setup.members, trigger, cx).unwrap();
+        manager.open_scope(Scope::Setup(id), cx);
+        manager.edit_schedule(id, cx);
+        manager.refuse_schedule(schedule::Part::Time, Says::Overlap(overlap), cx);
     }),
     ("edit-setup", |_, manager, window, cx| {
         manager.edit_setup(SetupId::numbered(1), window, cx)
@@ -244,6 +247,10 @@ const SCENES: &[(&str, Act)] = &[
     ("edit-account", |cast, manager, _, cx| {
         let account = cast.account(1, cx);
         manager.edit(Some(&account), cx)
+    }),
+    ("rename-account", |cast, manager, window, cx| {
+        manager.open_page(cast.id(1), cx);
+        manager.rename_account(window, cx)
     }),
     ("queue-refused", |cast, manager, _, cx| {
         manager.notice = Some(Notice {
@@ -309,7 +316,6 @@ fn open_canary<'a>(
     cx.update(|cx| {
         mira_ui::init(cx);
         CANARY.install(dir, cx);
-        account_settings::init(dir.join("characters"), cx);
     });
     let (manager, cx) = cx.add_window_view(|_, cx| Manager::new(cx));
     cx.simulate_resize(opening());
@@ -423,7 +429,7 @@ fn redacted_accounts_are_found_by_the_name_shown_and_not_the_real_one(
         cx.run_until_parked();
         let options = super::search::options(cx);
         manager.update(cx, |manager, cx| {
-            manager.search = None;
+            manager.search.close();
             cx.notify();
         });
         cx.run_until_parked();

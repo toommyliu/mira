@@ -276,6 +276,7 @@ pub(crate) enum Conflicts {
     Ask,
     Confirmed(BusyMembers),
     Replace,
+    Interrupt,
     Enqueue,
     Skip,
 }
@@ -324,7 +325,7 @@ pub(crate) fn dispatch(
                 .filter_map(|account| {
                     Some(BusyMember {
                         account: account.id(),
-                        name: account.name.clone(),
+                        name: account.display_name().to_owned(),
                         work: work(account)?,
                     })
                 })
@@ -342,6 +343,7 @@ pub(crate) fn dispatch(
         }
         Conflicts::Enqueue => BatchMode::Enqueue,
         Conflicts::Replace => BatchMode::Replace,
+        Conflicts::Interrupt => BatchMode::Interrupt,
     };
     let runs = PendingRuns::edit(cx);
     if mode == BatchMode::Replace {
@@ -365,9 +367,9 @@ pub(crate) fn dispatch(
             let id = account.id();
             let run = match mode {
                 BatchMode::Replace => runs.start_accepted(&id, accepted),
-                BatchMode::Enqueue => runs.append_accepted(&id, accepted),
+                BatchMode::Enqueue | BatchMode::Interrupt => runs.append_accepted(&id, accepted),
             };
-            Target::running(account, run, Queue::of_steps(&steps))
+            Target::running(account, run, Queue::of_steps(mode, &steps))
         })
         .collect();
     let dispatch = Dispatch {
@@ -399,6 +401,10 @@ impl StoppableMembers {
 
 pub(crate) fn waits(account: &AccountId, presence: &Presence, cx: &App) -> bool {
     presence.queued().is_some() || PendingRuns::pending_script(account, cx).is_some()
+}
+
+pub(crate) fn can_stop(account: &AccountId, presence: &Presence, cx: &App) -> bool {
+    presence.running_or_queued().is_some() || PendingRuns::pending_script(account, cx).is_some()
 }
 
 pub(crate) fn stoppable<'a>(

@@ -1,13 +1,17 @@
 mod logging;
 mod restart;
+mod startup;
 
-use std::{iter, path::PathBuf, sync::Arc};
+use std::{
+    iter,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::Context as _;
 use gpui::{App, AppContext as _, Task};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlertStyle, NSApplication};
-use reqwest::header::HeaderValue;
 
 use self::restart::Restart;
 use crate::{
@@ -16,18 +20,16 @@ use crate::{
     data_file,
     packages::{self, PackageManager, github::Account},
     remote::RemoteService,
-    ruffle::net::load_device_id,
     schedules, script_inputs, scripting, settings,
     tabs::{registry::TabRegistry, script_catalog::ScriptCatalog},
     updates::{self, UpdateController},
-    windows::{self, app_menu, migrations, quit, shortcuts},
+    windows::{self, app_menu, quit, shortcuts},
     worker::AppIoRuntime,
 };
 
 struct Startup {
     data: PathBuf,
     files: PathBuf,
-    device: HeaderValue,
 }
 
 impl Startup {
@@ -40,13 +42,16 @@ impl Startup {
         let files = dirs::home_dir()
             .ok_or_else(|| anyhow::anyhow!("No home directory"))?
             .join("Mira");
-        let device = load_device_id(&data.join("device-id"))?;
-        Ok(Self {
-            data,
-            files,
-            device,
-        })
+        Ok(Self { data, files })
     }
+}
+
+fn sweep_app_data(data: &Path) {
+    let id = data.join("device-id");
+    if id.symlink_metadata().is_ok_and(|entry| entry.is_file()) {
+        let _ = std::fs::remove_file(id);
+    }
+    data_file::sweep(data);
 }
 
 fn startup_error(error: &anyhow::Error) {
@@ -73,7 +78,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
     let logging = logging::init();
     let startup = Startup::open().inspect_err(startup_error)?;
     let app = mira_platform::application();
-    app.on_reopen(migrations::reopen);
+    app.on_reopen(startup::reopen);
     app.with_quit_mode(gpui::QuitMode::Explicit)
         .with_assets(mira_ui::Assets)
         .run(move |cx| {
@@ -83,7 +88,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
                 drop(logging);
             });
             let folder = startup.data.clone();
-            cx.background_spawn(async move { data_file::sweep(&folder) })
+            cx.background_spawn(async move { sweep_app_data(&folder) })
                 .detach();
             mira_ui::init(cx);
             app_menu::init(cx);
@@ -96,10 +101,10 @@ pub(crate) fn run() -> anyhow::Result<()> {
                     settings::load(startup.data.join("settings.json"), settings_changed, cx);
                     quit::init(cx);
                     windows::bind_keys(cx);
-                    migrations::start(
+                    startup::start(
                         startup.data.clone(),
                         startup.files.join("inputs"),
-                        move |stores, cx| start(startup, stores, cx),
+                        move |schedules, cx| start(startup, schedules, cx),
                         cx,
                     );
                 });
@@ -109,12 +114,8 @@ pub(crate) fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn start(startup: Startup, stores: migrations::Stores, cx: &mut App) -> Task<bool> {
-    let Startup {
-        data,
-        files,
-        device,
-    } = startup;
+fn start(startup: Startup, schedules: schedules::ScheduleDriver, cx: &mut App) -> Task<bool> {
+    let Startup { data, files } = startup;
     let account_settings = AccountSettingsStore::open(data.join("characters"));
     let profiles = CombatProfileStore::open(data.join("combat-profiles.json"));
 
@@ -141,13 +142,9 @@ fn start(startup: Startup, stores: migrations::Stores, cx: &mut App) -> Task<boo
         runtime
     });
     let catalog = ScriptCatalog::new(files.join("scripts"));
-    cx.set_global(crate::fleet::servers::ServerDirectory::new(
-        io.clone(),
-        device.clone(),
-    ));
+    cx.set_global(crate::fleet::servers::ServerDirectory::new(io.clone()));
     let tabs = TabRegistry::new(
         data.clone(),
-        device,
         Armies::new(files.join("armies")),
         io.clone(),
         cx,
@@ -157,9 +154,7 @@ fn start(startup: Startup, stores: migrations::Stores, cx: &mut App) -> Task<boo
 
     account_settings.install(cx);
     cx.set_global(profiles);
-    script_inputs::install(stores.inputs, cx);
     cx.set_global(catalog);
-    stores.accounts.install(cx);
     windows::register_client(tabs, cx);
     scripting::init_files(files.join("data"));
     if let Some(runtime) = dotnet {
@@ -171,7 +166,7 @@ fn start(startup: Startup, stores: migrations::Stores, cx: &mut App) -> Task<boo
     let types = data.join("types");
     let prepared = packages.start(cx);
     link_scripts(scripts.clone(), types.clone(), files.join("packages"), cx);
-    let restart = Restart::prepare(&data, stores.schedules, cx);
+    let restart = Restart::prepare(&data, schedules, cx);
     schedules::wake_on_system_changes(cx);
     remote.start(cx);
     updates.start(prepared, cx);
@@ -280,6 +275,26 @@ mod tests {
     }
 
     #[test]
+    fn app_cleanup_removes_only_the_old_device_id_file() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let id = dir.path().join("device-id");
+        let nested = dir.path().join("data/device-id");
+        fs::create_dir(dir.path().join("data")).unwrap();
+        fs::write(&nested, "keep").unwrap();
+        fs::write(&id, "0123456789abcdef0123456789abcdef\n").unwrap();
+
+        super::sweep_app_data(dir.path());
+        assert!(!id.exists());
+        assert_eq!(fs::read(&nested).unwrap(), b"keep");
+
+        std::os::unix::fs::symlink(&nested, &id).unwrap();
+        super::sweep_app_data(dir.path());
+        assert_eq!(fs::read_link(id).unwrap(), nested);
+    }
+
+    #[test]
     fn a_startup_error_reaches_the_log_file() {
         use std::{env, fs, process};
 
@@ -293,8 +308,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let data = home.join("Library/Application Support/Mira");
-        fs::create_dir_all(&data).unwrap();
-        fs::write(data.join("device-id"), "").unwrap();
+        fs::create_dir_all(data.parent().unwrap()).unwrap();
+        fs::write(&data, "").unwrap();
         let launch = process::Command::new(env::current_exe().unwrap())
             .args(["--exact", "--nocapture"])
             .arg(std::thread::current().name().unwrap())
@@ -304,6 +319,6 @@ mod tests {
             .unwrap();
         assert!(launch.status.success());
         let log = fs::read_to_string(home.join("Library/Logs/Mira/mira.log")).unwrap();
-        assert!(log.contains("Invalid device ID"), "{log}");
+        assert!(log.contains("couldn't create"), "{log}");
     }
 }

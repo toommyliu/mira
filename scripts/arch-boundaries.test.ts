@@ -8,9 +8,14 @@ const HEADLESS = new Set([
   "automation",
   "army",
   "scripting",
+  "net",
+  "session",
+  "lite",
   "ruffle",
   "redact",
 ]);
+
+const RUFFLE_FREE = new Set(["net", "session", "lite"]);
 
 const TIMER_OWNERS = new Set([
   "automation/anti_afk.rs::clear_afk",
@@ -38,10 +43,21 @@ const TIMER_OWNERS = new Set([
   "domain/player.rs::walk_and_arrive",
   "domain/quests.rs::retry",
   "domain/retreat.rs::retreat",
+  "lite/client.rs::schedule",
   "scripting/loop_taunt.rs::turn",
   "scripting/skua/compile.rs::finish",
   "scripting/skua/worker.rs::abandon",
   "scripting/skua/worker.rs::listen",
+]);
+
+const INSTANT_OWNERS = new Set([
+  "remote/mod.rs::expiry_timer",
+  "remote/mod.rs::invite_on",
+  "remote/mod.rs::waiting",
+  "remote/server.rs::events",
+  "remote/tabs.rs::mark",
+  "remote/tailscale.rs::check",
+  "remote/tailscale.rs::settle",
 ]);
 
 function tokenize(source: string): string[] {
@@ -97,6 +113,7 @@ function parse(source: string, scope: string[]) {
   const packets: PacketImpl[] = [];
   const packetAliases: boolean[] = [];
   const sleeps = new Set<string>();
+  const instants = new Set<string>();
   const timers = new Set(["sleep", "sleep_until"]);
   let i = 0;
 
@@ -120,7 +137,7 @@ function parse(source: string, scope: string[]) {
     const root = parts[0]!;
     if (
       !scope.length ||
-      ["crate", "super", "self", "gpui", "mira_ui", "app", "windows"].includes(root)
+      ["crate", "super", "self", "gpui", "mira_ui", "ruffle_core", "app", "windows"].includes(root)
     ) {
       references.push({ from: scope[0] ?? "main", path: resolve(scope, parts), test });
     }
@@ -244,6 +261,7 @@ function parse(source: string, scope: string[]) {
         test = inherited;
       } else if (take("(")) {
         if (!test && tokens[i - 3] !== "fn" && timers.has(tokens[i - 2]!)) sleeps.add(fn);
+        if (!test && tokens[i - 3] === "." && tokens[i - 2] === "now") instants.add(fn);
         scan(scope, test, ")", fn);
       } else if (take("[")) {
         scan(scope, test, "]", fn);
@@ -252,7 +270,9 @@ function parse(source: string, scope: string[]) {
         test = inherited;
         nextBlock = undefined;
       } else if (tokens[i + 1] === "::" && /^\w+$/.test(tokens[i]!)) {
-        reference(scope, path([]), test);
+        const parts = path([]);
+        if (!test && parts.slice(-2).join("::") === "Instant::now") instants.add(fn);
+        reference(scope, parts, test);
       } else {
         i++;
       }
@@ -263,7 +283,7 @@ function parse(source: string, scope: string[]) {
   }
 
   scan(scope, false);
-  return { modules, references, packets, packetAliases, sleeps };
+  return { modules, references, packets, packetAliases, sleeps, instants };
 }
 
 type Graph = Map<string, Set<string>>;
@@ -276,7 +296,7 @@ function analyze(files: Record<string, string>) {
   const owners = new Map<string, string>();
   const parsed = Object.entries(files).map(([file, source]) => {
     const scope = file === "main.rs" ? [] : file.replace(/(\/mod)?\.rs$/, "").split("/");
-    const { modules, references, packets, packetAliases, sleeps } = parse(source, scope);
+    const { modules, references, packets, packetAliases, sleeps, instants } = parse(source, scope);
     for (const { path, test, visible } of modules) {
       if (path.length === 1) {
         production.set(path[0]!, new Set());
@@ -286,20 +306,27 @@ function analyze(files: Record<string, string>) {
       if (visible && path.join("/") === "bridge/generated")
         violations.push(file + " exposes bridge::generated");
     }
-    return { file, scope, references, packets, packetAliases, sleeps };
+    return { file, scope, references, packets, packetAliases, sleeps, instants };
   });
   production.set("main", new Set());
   inclusive.set("main", new Set());
-  for (const { file, scope, references, packets, packetAliases, sleeps } of parsed) {
+  for (const { file, scope, references, packets, packetAliases, sleeps, instants } of parsed) {
     const fileModule = scope[0] ?? "main";
     assert.ok(production.has(fileModule), "Undeclared top-level module for " + file);
     const testFile = scope.some((_, i) => testModules.has(scope.slice(0, i + 1).join("/")));
     if (!testFile) {
-      if (["domain", "automation", "scripting"].includes(fileModule)) {
+      if (["domain", "automation", "scripting", "lite"].includes(fileModule)) {
         for (const fn of sleeps) {
           const site = file + "::" + fn;
           if (!TIMER_OWNERS.has(site))
             violations.push(site + " should use domain::wait or domain::poll");
+        }
+      }
+      if (["remote", "fleet"].includes(fileModule)) {
+        for (const fn of instants) {
+          const site = file + "::" + fn;
+          if (!INSTANT_OWNERS.has(site))
+            violations.push(site + " should use Moment, since Instant stops while the Mac sleeps");
         }
       }
       for (const test of packetAliases) {
@@ -318,20 +345,22 @@ function analyze(files: Record<string, string>) {
         owners.set(key, file);
       }
     }
-    for (const {
-      from,
-      path: [to],
-      test,
-    } of references) {
+    for (const { from, path, test } of references) {
+      const [to] = path;
       if (!to || to === from) continue;
       const prod = !testFile && !test;
+      if (prod && from === "bridge" && to === "ruffle_core") {
+        const name = path.join("::");
+        if (name !== "ruffle_core::external::Value") violations.push(file + " imports " + name);
+      }
       if (
         (to === "windows" && from !== "app") ||
         (to === "app" && from !== "main") ||
         (to === "fleet" && ["accounts", "tabs", "schedules"].includes(from)) ||
         (from === "fleet" && to === "remote") ||
         (from === "tabs" && ["remote", "schedules"].includes(to)) ||
-        ((to === "gpui" || to === "mira_ui") && prod && HEADLESS.has(from))
+        ((to === "gpui" || to === "mira_ui") && prod && HEADLESS.has(from)) ||
+        ((to === "ruffle" || to === "ruffle_core") && prod && RUFFLE_FREE.has(from))
       ) {
         violations.push(file + " imports " + to);
       }
@@ -430,7 +459,7 @@ test("production packet types have unique literal format and command pairs", () 
 test("game waits use shared timers outside scheduled work and tests", () => {
   const wait = "async fn wait() { loop { sleep(POLL).await; } }";
   const result = analyze({
-    "main.rs": "mod domain; mod automation; mod scripting; mod ruffle;",
+    "main.rs": "mod domain; mod automation; mod scripting; mod lite; mod ruffle;",
     "domain/mod.rs": "mod player; #[cfg(test)] mod testing;" + wait,
     "domain/player.rs": `
       async fn landed() { sleep(JOIN_TIMEOUT).await; }
@@ -443,6 +472,7 @@ test("game waits use shared timers outside scheduled work and tests", () => {
     "automation/drops.rs":
       "use tokio::time::sleep as delay; async fn check() { delay(TICK).await; }",
     "scripting/skua/wait.rs": "async fn ready() { sleep_until(deadline).await; }",
+    "lite/mod.rs": wait,
     "ruffle/mod.rs": wait,
   });
   assert.deepEqual(result.violations, [
@@ -451,6 +481,7 @@ test("game waits use shared timers outside scheduled work and tests", () => {
     "automation/boosts.rs::wait should use domain::wait or domain::poll",
     "automation/drops.rs::check should use domain::wait or domain::poll",
     "scripting/skua/wait.rs::ready should use domain::wait or domain::poll",
+    "lite/mod.rs::wait should use domain::wait or domain::poll",
   ]);
 });
 
@@ -615,6 +646,30 @@ test("test-only fields, variants, arms and statements leave production siblings 
   }
 });
 
+test("remote and fleet code cannot read the clock that stops while the Mac sleeps", () => {
+  const source = `
+    fn check() { let at = std::time::Instant::now(); }
+    fn passed() { let at = seen.unwrap_or_else(Instant::now); }
+    fn executor(cx: &App) { let at = cx.background_executor().now(); }
+    fn allowed() { let at = Moment::now(); }
+    #[cfg(test)] mod tests { fn check() { let at = Instant::now(); } }
+  `;
+  const result = analyze({
+    "main.rs": "mod remote; mod fleet; mod windows;",
+    "remote/tabs.rs": source,
+    "fleet/servers.rs": source,
+    "windows/glance.rs": source,
+  });
+  assert.deepEqual(
+    result.violations,
+    ["remote/tabs.rs", "fleet/servers.rs"].flatMap((file) =>
+      ["check", "passed", "executor"].map(
+        (fn) => `${file}::${fn} should use Moment, since Instant stops while the Mac sleeps`,
+      ),
+    ),
+  );
+});
+
 test("commas in a test item and its nested types stay test-only", () => {
   const result = analyze({
     "main.rs": "mod ruffle;",
@@ -638,6 +693,47 @@ test("commas in a test item and its nested types stay test-only", () => {
     `,
   });
   assert.deepEqual(result.violations, []);
+});
+
+test("ruffle-free production code cannot use ruffle or ruffle_core", () => {
+  for (const name of RUFFLE_FREE) {
+    const file = name + ".rs";
+    const result = analyze({
+      "main.rs": "mod " + name + "; mod ruffle;",
+      [file]: `
+        use crate::ruffle::Runtime;
+        use ruffle_core::Player;
+        fn run(_: &ruffle_core::Player) {}
+        #[cfg(test)] mod tests { use crate::ruffle::Runtime; use ruffle_core::Player; }
+      `,
+    });
+    assert.deepEqual(result.violations, [
+      file + " imports ruffle",
+      file + " imports ruffle_core",
+      file + " imports ruffle_core",
+    ]);
+  }
+});
+
+test("production bridge code can only import Value from ruffle_core", () => {
+  const result = analyze({
+    "main.rs": "mod bridge;",
+    "bridge/mod.rs": `
+      pub(crate) use ruffle_core::external::Value;
+      use ruffle_core::{Player, external::ExternalInterfaceProvider};
+      use ruffle_core::external::*;
+      fn run(_: &ruffle_core::context::UpdateContext) {}
+      #[cfg(test)] use ruffle_core::PlayerBuilder;
+      #[cfg(test)] mod fixtures;
+    `,
+    "bridge/fixtures.rs": "use ruffle_core::Player;",
+  });
+  assert.deepEqual(result.violations, [
+    "bridge/mod.rs imports ruffle_core::Player",
+    "bridge/mod.rs imports ruffle_core::external::ExternalInterfaceProvider",
+    "bridge/mod.rs imports ruffle_core::external::*",
+    "bridge/mod.rs imports ruffle_core::context::UpdateContext",
+  ]);
 });
 
 test("generated bindings stay private to bridge", () => {

@@ -9,6 +9,11 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function isOwn():Boolean {
+      return Main.Game.world.isMyHouse();
+    }
+
+    [BridgeExport]
     public static function getItems():Array {
       var rows:Array = [];
       var me:Object = Player.avatar();

@@ -10,8 +10,16 @@ import { Listbox, ListboxGroup, ListboxGroupLabel, ListboxItem } from "@ui-sdk/s
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 
 import { AccountPicker } from "./account-picker.tsx";
-import { type Entry, type PresetId, type ScriptId, type ScriptInputs, inputs } from "./api.ts";
-import type { Order, RunInputs, Values } from "./commands.ts";
+import {
+  type AccountId,
+  type Fetched,
+  type PresetId,
+  type RunEffect as AccountEffect,
+  type ScriptId,
+  type ScriptInputs,
+  inputs,
+} from "./api.ts";
+import type { Order, RunInputs, Same, Values } from "./commands.ts";
 import { count, names } from "./facts.ts";
 import {
   type Member,
@@ -26,9 +34,10 @@ import {
 } from "./fleet.ts";
 import { returnFocus, scrollToFocused, scrollToRow } from "./focus.ts";
 import { InputFields } from "./inputs.tsx";
-import { folders, lookalikeSources, searchScripts } from "./library.ts";
+import { folders, lookalikeSources, matchesScript, searchScripts } from "./library.ts";
 import { Marquee } from "./marquee.tsx";
 import { PresetMenu } from "./preset-menu.tsx";
+import { NO_SOURCES, ScriptRows, scriptItems } from "./script-rows.tsx";
 import { ColumnScroller, Scroller } from "./scroller.tsx";
 import { SearchField } from "./search-field.tsx";
 import {
@@ -54,16 +63,16 @@ type Draft = { preset: PresetId | null; edits: Values };
 type Failure = { action: "run" | "queue"; errors: ReadonlyMap<string, string> };
 
 const RUN_KEYS = "mod+enter";
+const ROW_PX = matchMedia("(pointer: coarse)").matches ? 44 : 30;
 const SETTLE_MS = 120;
-const NO_SOURCES: ReturnType<typeof lookalikeSources> = new Map();
 
 export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   const remote = useRemote();
   const load = createLibrary();
-  const lib = () => {
+  const lib = createMemo(() => {
     const state = load.state();
     return state?.kind === "ok" ? state.value : null;
-  };
+  });
   const finalFocus = returnFocus();
   const [query, setQuery] = createSignal("");
   const [chosen, setChosen] = createSignal<ScriptId | null>(null);
@@ -120,14 +129,18 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   });
 
   const entries = createMemo(() => lib()?.entries ?? []);
+  const entry = createMemo(() => entries().find((each) => each.id === chosen()) ?? null);
   const sources = createMemo(() => {
     const current = lib();
     return current === null ? NO_SOURCES : lookalikeSources(current);
   });
   const listed = (text: string) => folders(searchScripts(entries(), text));
   const sections = createMemo(() => listed(query()));
+  const items = createMemo(() => scriptItems(sections()));
   const search = (text: string) => {
     setQuery(text);
+    const current = entry();
+    if (current !== null && matchesScript(current, text)) return;
     const left = listed(text).flatMap((section) => section.entries);
     if (!left.some(({ id }) => id === chosen())) setChosen((id) => left[0]?.id ?? id);
   };
@@ -155,13 +168,13 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     }
     if (autoPicked) return;
     const left = listed(untrack(query)).flatMap((section) => section.entries);
-    const recent = left.find(({ id }) => id === current.recents[0]);
+    const recentScript = untrack(() => remote.fleet().recentScript);
+    const recent = left.find(({ id }) => id === recentScript);
     const next = recent ?? left[0];
     if (next === undefined) return;
     autoPicked = true;
     setChosen(next.id);
   });
-  const entry = createMemo(() => entries().find((each) => each.id === chosen()) ?? null);
   const place = () => {
     const current = entry();
     if (current === null) return null;
@@ -175,15 +188,25 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
       return current !== null && current.id === settled()
         ? {
             id: current.id,
-            presets: `${current.presetsRevision ?? 0}:${JSON.stringify(current.presets)}`,
+            revision: current.presetsRevision ?? 0,
+            presets: JSON.stringify(current.presets),
           }
         : null;
     },
-    { equals: (a, b) => a?.id === b?.id && a?.presets === b?.presets },
+    {
+      equals: (a, b) => a?.id === b?.id && a?.revision === b?.revision && a?.presets === b?.presets,
+    },
   );
-  const details = createLoad(asked, ({ id }, signal) => inputs(remote.token, id, signal), {
-    keep: (previous, next) => previous.id === next.id,
-  });
+  const details = createLoad(
+    asked,
+    async ({ id, revision }, signal) => {
+      const result = await inputs(remote.token, id, signal);
+      return result.kind === "ok" ? { ...result, value: { ...result.value, revision } } : result;
+    },
+    {
+      keep: (previous, next) => previous.id === next.id,
+    },
+  );
   const form = createMemo(() => {
     const state = asked() === null ? null : details.state();
     return state?.kind === "ok" ? state.value : null;
@@ -237,17 +260,14 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     const loaded = form();
     const id = preset();
     if (loaded !== null) {
-      const kept = { ...start(), ...stored() };
-      const replaced = loaded.fields.some(
-        ({ key }) => JSON.stringify(start()[key]) !== JSON.stringify(kept[key]),
-      );
-      if (edited() || replaced || missing())
+      const replaced = (base() ?? loaded).replaced;
+      if (edited() || replaced?.length || missing())
         return { kind: "overrides", values: cleanValues(loaded.fields, values()) };
     }
     return id === null ? { kind: "current" } : { kind: "preset", id };
   };
 
-  const reason = () => {
+  const reason = createMemo(() => {
     if (entry() === null) return "Choose a script";
     if (sections().length === 0) return "No scripts match";
     if (!sections().some((section) => section.entries.some(({ id }) => id === chosen())))
@@ -258,11 +278,68 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     if (loaded === null || (loaded.fields.length === 0 && !untouched()))
       return compiling() || !untouched() ? "Inputs haven't loaded" : null;
     return firstInvalid(loaded.fields, values());
+  });
+  const same = (): Same => (props.request.kind === "member" ? "restart" : "leave");
+  const matching = createMemo(
+    () =>
+      targets().flatMap(({ account }) =>
+        account?.runEffect === "stops" && account.script?.id === chosen()
+          ? [{ id: account.id, tab: account.tabId, revision: account.revision }]
+          : [],
+      ),
+    {
+      equals: (a, b) =>
+        a.length === b.length &&
+        a.every(
+          ({ id, tab, revision }, i) =>
+            id === b[i]?.id && tab === b[i]?.tab && revision === b[i]?.revision,
+        ),
+    },
+  );
+  const comparison = createMemo(() => {
+    const scriptId = chosen();
+    const list = matching();
+    if (list.length === 0 || scriptId === null || form() === null || reason() !== null) return null;
+    const inputs = runInputs();
+    return {
+      type: "plan_run" as const,
+      accounts: list.map(({ id }) => id),
+      scriptId,
+      same: same(),
+      values: inputs.kind === "overrides" ? inputs.values : stored(),
+    };
+  });
+  const plan = createLoad(
+    comparison,
+    async (order): Promise<Fetched<Map<AccountId, AccountEffect>>> => {
+      const sent = await untrack(() => remote.send(order));
+      if (sent.kind === "offline") return { kind: "unreachable" };
+      if (sent.kind !== "ok") return sent;
+      const effects = sent.effects;
+      if (effects?.length !== order.accounts.length)
+        return { kind: "refused", error: "Couldn't check the running scripts." };
+      const result = new Map<AccountId, AccountEffect>();
+      order.accounts.forEach((id, i) => {
+        const effect = effects[i];
+        if (effect !== undefined) result.set(id, effect);
+      });
+      return { kind: "ok", value: result };
+    },
+  );
+  const checking = () =>
+    matching().length > 0 && (comparison() === null || plan.state()?.kind !== "ok");
+  const effectOf = (member: Member): RunEffect => {
+    const state = plan.state();
+    if (member.account !== null && comparison() !== null && state?.kind === "ok") {
+      return state.value.get(member.account.id) ?? member.account.runEffect;
+    }
+    return runEffect(member);
   };
+  const allStay = () => targets().every((member) => effectOf(member) === "stays");
   const having = (effect: RunEffect) => targets().filter((member) => runEffect(member) === effect);
   const stuck = () => having("queues");
   const canQueue = () =>
-    (having("stops").length > 0 || stuck().length > 0) &&
+    (having("stops").length > 0 || having("clears").length > 0 || stuck().length > 0) &&
     targets().every((member) => can(member.row, "enqueue"));
 
   let sending = false;
@@ -274,40 +351,66 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     if (current === null || sending) return;
     sending = true;
     const chosenInputs = runInputs();
-    const results = await Promise.all(
-      targets().map(async (member) => {
-        const order = build(member, current.id, chosenInputs);
-        if (order === null)
-          return { member, error: "This account can't run scripts right now", reload: false };
-        const sent = await remote.send(order);
-        if (sent.kind === "signedOut") return { member, error: null, reload: false };
-        return {
-          member,
-          error: problem(sent),
-          reload: sent.kind === "refused" && sent.status === 422,
-        };
-      }),
-    ).finally(() => {
+    const unable: Member[] = [];
+    const skipped: Member[] = [];
+    const jobs = targets().flatMap((member) => {
+      if (action === "run" && effectOf(member) === "stays") {
+        skipped.push(member);
+        return [];
+      }
+      const order = build(member, current.id, chosenInputs);
+      if (order !== null) return [{ member, order }];
+      unable.push(member);
+      return [];
+    });
+    const answered = await remote.sendAll(jobs).finally(() => {
       sending = false;
     });
-    const failed = results.flatMap(({ member, error, reload }) =>
-      error === null ? [] : [{ member, error, reload }],
-    );
+    const failed = [
+      ...unable.map((member) => ({ member, error: "This account can't run scripts right now" })),
+      ...answered.flatMap(({ member, sent }) => {
+        const error = problem(sent);
+        return error === null ? [] : [{ member, error }];
+      }),
+    ];
     if (failed.length === 0) {
       props.onClose();
       return;
     }
-    setPicked(keysOf(failed.map(({ member }) => member)));
+    const retry = failed.map(({ member }) => member);
+    // A stale preview can also change which accounts already match.
+    if (answered.some(({ sent }) => sent.kind === "refused" && sent.status === 412))
+      retry.push(...skipped);
+    setPicked(keysOf(retry));
     setFailure({
       action,
       errors: new Map(failed.map(({ member, error }) => [keyText(member.key), error])),
     });
-    if (failed.some(({ reload }) => reload)) load.retry();
+    if (answered.some(({ sent }) => sent.kind === "refused" && sent.status === 422)) load.retry();
   };
   const run = () =>
-    dispatch("run", (member, scriptId, chosenInputs) =>
-      runOrder(member, remote.fleet(), scriptId, chosenInputs),
-    );
+    dispatch("run", (member, scriptId, inputs) => {
+      const account = member.account;
+      if (account === null) return runOrder(member, remote.fleet(), scriptId, inputs);
+      const effect = effectOf(member);
+      if (effect === "queues") return null;
+      const { id, tabId, revision, launchJob } = account;
+      return {
+        type: "run_account",
+        scriptId,
+        inputs,
+        target: {
+          accountId: id,
+          accountsRevision: remote.fleet().accountsRevision,
+          inputsRevision: form()?.revision ?? entry()?.presetsRevision ?? 0,
+          tabId,
+          revision,
+          launchJob,
+          same: same(),
+          effect,
+        },
+      };
+    });
   const enqueue = () =>
     dispatch("queue", (member, scriptId, chosenInputs) => {
       const to = target(member, remote.fleet());
@@ -388,28 +491,32 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                   ref={(element: HTMLElement) => {
                     scripts = element;
                   }}
+                  items={items()}
                   value={chosen()}
                   onValueChange={(next) => {
                     if (next !== null) setChosen(next);
                   }}
                 >
-                  <For each={sections()} keyed={({ folder }) => folder}>
-                    {(section) => (
-                      <Show
-                        when={section().folder}
-                        fallback={<Scripts entries={section().entries} sources={sources()} />}
+                  <ScriptRows
+                    sections={sections()}
+                    sources={sources()}
+                    rowPx={ROW_PX}
+                    kept={chosen()}
+                    Group={ListboxGroup}
+                    GroupLabel={ListboxGroupLabel}
+                  >
+                    {(row, name) => (
+                      <ListboxItem
+                        class="script"
+                        value={row().entry.id}
+                        label={row().entry.name}
+                        index={row().index}
+                        style={row().style}
                       >
-                        {(folder) => (
-                          <ListboxGroup>
-                            <ListboxGroupLabel class="folder">
-                              <Marquee>{folder()}</Marquee>
-                            </ListboxGroupLabel>
-                            <Scripts entries={section().entries} sources={sources()} />
-                          </ListboxGroup>
-                        )}
-                      </Show>
+                        {name}
+                      </ListboxItem>
                     )}
-                  </For>
+                  </ScriptRows>
                 </Listbox>
               </Show>
               <div role="status">
@@ -497,7 +604,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
               empty="No accounts here can run scripts."
               quick={quick()}
               errors={failure()?.errors}
-              note={rowNote}
+              note={(member, picked) => rowNote(member, picked, effectOf(member))}
             />
           </Show>
         </Scroller>
@@ -511,8 +618,13 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                   </span>
                 )}
               </Show>
-              {reason() ?? runSummary(targets())}
+              {reason() ?? (checking() ? null : runSummary(targets(), effectOf))}
             </p>
+            <LoadProblem
+              state={plan.problem()}
+              onRetry={plan.refresh}
+              loading="Checking running scripts…"
+            />
           </div>
           <Show when={canQueue()}>
             <Act
@@ -532,7 +644,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
             }}
             onPress={run}
             describedBy="run-why"
-            disabled={reason() !== null}
+            disabled={reason() !== null || checking() || allStay()}
             reason={
               remote.blocked() ??
               (reason() === null && stuck().length > 0
@@ -548,23 +660,5 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
         </DialogClose>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function Scripts(props: {
-  entries: readonly Entry[];
-  sources: ReturnType<typeof lookalikeSources>;
-}) {
-  return (
-    <For each={props.entries} keyed={({ id }) => id}>
-      {(entry) => (
-        <ListboxItem class="script" value={entry().id} label={entry().name}>
-          <span class="script-name">{entry().name}</span>
-          <Show when={props.sources.get(entry().id)}>
-            {(source) => <span class="muted script-source">{source()}</span>}
-          </Show>
-        </ListboxItem>
-      )}
-    </For>
   );
 }

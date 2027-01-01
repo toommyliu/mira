@@ -20,7 +20,6 @@ use std::{
 };
 
 use gpui::{AppContext as _, Context, Task, Window, px, size};
-use reqwest::header::HeaderValue;
 
 use super::{
     Ask, INPUTS_UNREADABLE, Manager, Page, Says, ScheduleForm, Scope, Topic, UNAVAILABLE, games,
@@ -33,10 +32,9 @@ use crate::{
     },
     automation::auto_relogin::Relogin,
     data_file::block_replacement,
-    ids::TabId,
     scripting::{DialogId, DialogRequest},
     tabs::{
-        access::{PendingRuns, TabCommand, TabControls, TabHandle, TabSummary},
+        access::{PendingRuns, TabCommand, TabControls, TabHandle, TabSummary, tab_for},
         dialogs::ActiveDialog,
         jobs::{ResolvedStep, ScriptPhase},
         launches::Attention,
@@ -322,7 +320,7 @@ fn write_accounts(dir: &std::path::Path, scripts: &std::path::Path) {
         .collect();
     std::fs::write(
         dir.join("accounts.json"),
-        serde_json::json!({ "accounts": accounts }).to_string(),
+        serde_json::json!({ "version": 2, "accounts": accounts, "setups": [] }).to_string(),
     )
     .unwrap();
     let daily = Setup::new(
@@ -375,7 +373,7 @@ fn open_manager<'a>(
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), cx);
-        crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+        crate::script_inputs::init(dir.join("inputs"), cx);
         let executor = cx.background_executor().clone();
         let since = executor.now();
         crate::accounts::install_from(&dir, cx);
@@ -461,7 +459,6 @@ fn init_client(dir: &std::path::Path, cx: &mut gpui::VisualTestContext) {
     cx.update(|_, cx| {
         client::init(
             dir.to_path_buf(),
-            HeaderValue::from_static("test"),
             crate::army::Armies::new(dir.join("armies")),
             cx,
         )
@@ -656,30 +653,6 @@ fn supply_catalog(cx: &mut gpui::App) {
     );
 }
 
-fn tab_for(username: &str, presence: &Presence) -> TabSummary {
-    let Presence::Open(status) = presence else {
-        panic!("{username} has no tab");
-    };
-    TabSummary {
-        account: Some(id(username)),
-        active_dialog: None,
-        input_job: status.asking().then(QueuedJobId::next),
-        queue: Arc::from([]),
-        queue_paused: false,
-        id: TabId::next(),
-        setup: None,
-        title: username.to_owned().into(),
-        status: status.clone(),
-        controls: TabControls {
-            revision: 0,
-            run: true,
-            replace: true,
-            stop: true,
-            login: false,
-        },
-    }
-}
-
 fn asking(username: &str, request: DialogRequest) -> (Presence, TabSummary) {
     let waiting = ended(
         "daily.ts",
@@ -696,13 +669,12 @@ fn asking(username: &str, request: DialogRequest) -> (Presence, TabSummary) {
     (presence, tab)
 }
 
-fn waiting_job(name: &str) -> QueuedJobSummary {
+fn waiting_job(index: usize, name: &str) -> QueuedJobSummary {
     QueuedJobSummary {
         id: QueuedJobId::next(),
         script: script(name),
         script_name: name.to_owned().into(),
-        phase: ScriptPhase::Queued,
-        took: None,
+        index,
     }
 }
 
@@ -848,10 +820,9 @@ fn open_with_schedules(
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), cx);
-        crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+        crate::script_inputs::init(dir.join("inputs"), cx);
         client::init(
             dir.clone(),
-            HeaderValue::from_static("test"),
             crate::army::Armies::new(dir.join("armies")),
             cx,
         );

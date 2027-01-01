@@ -463,10 +463,13 @@ public class BotTests
         Assert.InRange(bytes, 0, 2048);
     }
 
-    [Fact]
-    public void A_handler_registered_while_none_are_running_runs_after_its_ticks_and_stops_with_the_run()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_new_handler_runs_after_its_own_ticks_even_if_another_is_due_later(bool hasLaterHandler)
     {
         var handlers = new Mira.Skua.Bot.Handlers();
+        var later = hasLaterHandler ? handlers.RegisterHandler(3000, _ => false) : null;
         using var stop = new CancellationTokenSource();
         using var ran = new ManualResetEventSlim();
         var thread = new Thread(() => handlers.Run(null!, stop.Token)) { IsBackground = true };
@@ -491,6 +494,8 @@ public class BotTests
             thread.Join(TimeSpan.FromSeconds(1));
         }
         Assert.False(thread.IsAlive);
+        if (later is not null)
+            Assert.True(handlers.Remove(later));
         Assert.Empty(handlers.CurrentHandlers);
     }
 
@@ -594,10 +599,10 @@ public class BotTests
     {
         public List<byte[]> Calls { get; } = [];
         public CancellationToken Stopping => CancellationToken.None;
-        public byte[]? Call(byte[] request, CancellationToken cancel)
+        public ArraySegment<byte> Call(byte[] request, CancellationToken cancel, ReplyBuffer? buffer)
         {
             Calls.Add(request);
-            return null;
+            return default;
         }
         public byte[]? Ask(byte[] dialog, CancellationToken cancel) => null;
         public void Log(string level, string text) { }

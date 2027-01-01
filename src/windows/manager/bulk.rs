@@ -6,7 +6,7 @@ use std::{
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
@@ -18,11 +18,11 @@ use mira_ui::{
 };
 
 use super::{
-    Manager, PickServer, Scope, Topic, UNAVAILABLE,
+    DialogState, Manager, PickServer, Scope, Topic, UNAVAILABLE,
     account::{Action, PICKER_WIDTH},
     blocker::{ServerList, change_server, server_of},
     overview::small,
-    plural, refusal,
+    plural,
     run::RunRequest,
     shared, tab_of,
     view::{Items, server_items, targets_item},
@@ -39,7 +39,7 @@ use crate::{
         access::{PendingRuns, TabSummary},
         launches::Attention,
         presence::Presence,
-        setup::DispatchOutcome,
+        setup::{DispatchOutcome, can_stop},
     },
     windows::redacted,
 };
@@ -63,6 +63,8 @@ pub(super) struct Seen {
     pub(super) account: Account,
     script: Option<PathBuf>,
     run_coming: bool,
+    pub(super) cancel_launch: bool,
+    pub(super) open: bool,
 }
 
 impl Seen {
@@ -72,17 +74,22 @@ impl Seen {
         cx: &App,
     ) -> Self {
         let id = account.id();
-        let script = presences.get(&id).and_then(Presence::running_or_queued);
+        let presence = presences.get(&id);
         Self {
             account,
-            script: script.map(Path::to_path_buf),
+            open: presence.and_then(Presence::live).is_some(),
+            script: presence
+                .and_then(Presence::running_or_queued)
+                .map(Path::to_path_buf),
+            cancel_launch: false,
             run_coming: PendingRuns::pending_script(&id, cx).is_some(),
         }
     }
 
     fn changed(&self, presence: &Presence) -> bool {
         let now = presence.running_or_queued();
-        now.is_some() && now != self.script.as_deref() && !self.run_coming
+        (self.cancel_launch && !presence.waiting_to_open())
+            || (now.is_some() && now != self.script.as_deref() && !self.run_coming)
     }
 
     pub(super) fn split_changed(
@@ -93,7 +100,7 @@ impl Seen {
             let presence = presences.get(&seen.account.id());
             presence.is_some_and(|presence| seen.changed(presence))
         });
-        let refused = |seen: Self| (seen.account, refusal(&TabRefusal::Stale));
+        let refused = |seen: Self| (seen.account, TabRefusal::Stale.message());
         (
             same.into_iter().map(|seen| seen.account).collect(),
             changed.into_iter().map(refused).collect(),
@@ -102,9 +109,9 @@ impl Seen {
 }
 
 pub(super) struct Moving {
-    pub(super) open: bool,
     accounts: Vec<AccountId>,
     picks: HashSet<AccountId>,
+    scroll: ScrollHandle,
 }
 
 struct Picked<'a> {
@@ -130,7 +137,12 @@ impl<'a> Picked<'a> {
 
     fn takes(&self, action: Action, cx: &App) -> bool {
         let applies = |action: Action| action.applies(&self.id, self.presence, self.tab, cx);
-        applies(action) || (action == Action::LogIn && applies(Action::Launch))
+        match action {
+            Action::LogIn => applies(action) || applies(Action::Launch),
+            Action::Close => applies(action) || applies(Action::CancelLaunch),
+            Action::Stop => can_stop(&self.id, self.presence, cx),
+            _ => applies(action),
+        }
     }
 }
 
@@ -161,7 +173,7 @@ impl Manager {
                 let accounts = able.iter().map(Account::id).collect();
                 self.move_servers(accounts, picks, cx)
             }
-            Action::Close => self.close(able, picks, cx),
+            Action::Close | Action::CancelLaunch => self.close(able, picks, cx),
             Action::Show => {}
         }
     }
@@ -173,10 +185,10 @@ impl Manager {
         cx: &mut Context<Self>,
     ) {
         ServerDirectory::refresh_if_stale(cx);
-        self.moving = Some(Moving {
-            open: true,
+        self.moving = DialogState::Open(Moving {
             accounts,
             picks,
+            scroll: ScrollHandle::new(),
         });
         cx.notify();
     }
@@ -210,11 +222,9 @@ impl Manager {
     }
 
     fn move_to(&mut self, server: String, cx: &mut Context<Self>) {
-        let Some(moving) = self.moving.as_mut().filter(|moving| moving.open) else {
+        let Some(moving) = self.moving.close() else {
             return;
         };
-        moving.open = false;
-        let picks = moving.picks.clone();
         let accounts = AccountsStore::read(cx).named(&moving.accounts);
         let fleet = self.fleet.read(cx).snapshot().clone();
         let refused = accounts
@@ -224,17 +234,16 @@ impl Manager {
                 let done = match tab_of(&fleet, &account.id()) {
                     Some(tab) if server_of(tab).is_some_and(on) => Ok(()),
                     Some(tab) => change_server(tab.id.number(), server.clone(), cx),
-                    None => Err(refusal(&TabRefusal::Gone)),
+                    None => Err(TabRefusal::Gone.message()),
                 };
                 done.err().map(|why| (account, why))
             })
             .collect();
-        self.answered("change server on", picks, refused, cx);
+        self.answered("change server on", moving.picks, refused, cx);
     }
 
     fn stop_moving(&mut self, cx: &mut Context<Self>) {
-        if let Some(moving) = &mut self.moving {
-            moving.open = false;
+        if self.moving.close().is_some() {
             cx.notify();
         }
     }
@@ -245,20 +254,22 @@ impl Manager {
         fleet: &FleetSnapshot,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let accounts = AccountsStore::read(cx).named(&moving.accounts);
-        let here = accounts
+        let store = AccountsStore::read(cx);
+        let here: Vec<_> = moving
+            .accounts
             .iter()
-            .map(|account| tab_of(fleet, &account.id()).and_then(server_of))
+            .filter(|id| store.account(id).is_some())
+            .map(|id| tab_of(fleet, id).and_then(server_of))
             .collect();
         let choose = with(cx, Self::move_to);
         let close = with(cx, |this, (), cx| this.stop_moving(cx));
         Dialog::new(
             "server-mover",
-            moving.open,
-            format!("Change server on {}", plural(accounts.len(), "account")),
+            true,
+            format!("Change server on {}", plural(here.len(), "account")),
         )
         .width(PICKER_WIDTH)
-        .body(ServerList::new("move", here, choose))
+        .body(ServerList::new("move", here, choose).scroll(moving.scroll.clone()))
         .on_close(move |window, cx| close((), window, cx))
     }
 
@@ -279,6 +290,11 @@ impl Manager {
             .filter(|action| states.iter().any(|picked| picked.takes(*action, cx)))
             .map(|action| {
                 let label = match action {
+                    Action::Close
+                        if !states.iter().any(|picked| picked.presence.live().is_some()) =>
+                    {
+                        "Cancel launch"
+                    }
                     Action::Close => "Close",
                     action => action.label(),
                 };

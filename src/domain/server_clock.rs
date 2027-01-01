@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, TimeZone as _, Utc};
 use chrono_tz::America::New_York;
+use mira_protocol::wire::xt_login_success;
 use serde::Deserialize;
 
 use crate::bridge::{Format, Packet, Packets};
@@ -24,7 +25,7 @@ impl From<Vec<serde_json::Value>> for LoginResponse {
     fn from(fields: Vec<serde_json::Value>) -> Self {
         let field = |index: usize| fields.get(index).and_then(serde_json::Value::as_str);
         Self {
-            success: matches!(field(2), Some("1" | "true" | "True")),
+            success: field(2).and_then(xt_login_success) == Some(true),
             server_time: field(6).and_then(parse),
         }
     }

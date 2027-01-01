@@ -1,5 +1,76 @@
 use super::*;
-use crate::{fleet::servers::ServerDirectory, ruffle::net::Server, tabs::access::AccountCommand};
+use crate::{fleet::servers::ServerDirectory, net::Server, tabs::access::AccountCommand};
+
+#[gpui::test]
+fn add_to_setup_refuses_the_whole_selection_if_an_account_would_start_twice(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("add-overlap", None, cx);
+    let farm = cx.update(|_, cx| {
+        let farm = id_of("Warlord farm", cx);
+        change_setup(farm, cx, |setup| setup.members = vec![id("alt7")]);
+        let midnight = crate::schedules::ScheduleTrigger::every_day(chrono::NaiveTime::MIN);
+        for setup in [farm, id_of("Daily", cx)] {
+            crate::schedules::save(setup, midnight, cx).unwrap();
+        }
+        farm
+    });
+    cx.run_until_parked();
+    let before = std::fs::read(dir.join("accounts.json")).unwrap();
+    manager.update(cx, |manager, cx| {
+        manager.add_to_setup(farm, accounts(cx, &["alt8", "main"]), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(dir.join("accounts.json")).unwrap(), before);
+    assert!(
+        notice(&manager, cx)
+            .unwrap()
+            .contains("main is also in Daily")
+    );
+    cx.update(|_, cx| crate::settings::set_redact(true, cx));
+    assert!(
+        notice(&manager, cx)
+            .unwrap()
+            .contains("Account 1 is also in Setup 1")
+    );
+    let mut outside = Accounts::open(dir.join("accounts.json"))
+        .unwrap()
+        .setups()
+        .list()
+        .to_vec();
+    outside[0].remove(&id("main"));
+    crate::accounts::write_setups(&dir, outside);
+    manager.update(cx, |manager, cx| {
+        manager.add_to_setup(farm, accounts(cx, &["main"]), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(notice(&manager, cx), None);
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    assert!(!saved.setups().list()[0].has(&id("main")));
+    assert!(saved.setups().list()[1].has(&id("main")));
+    std::fs::write(dir.join("schedules.json"), r#"{"version":99}"#).unwrap();
+    manager.update(cx, |manager, cx| {
+        manager.add_to_setup(farm, accounts(cx, &["alt1"]), cx)
+    });
+    cx.run_until_parked();
+    assert!(
+        notice(&manager, cx)
+            .unwrap()
+            .contains("can't check for schedule conflicts")
+    );
+    manager.update(cx, |manager, cx| {
+        manager.add_to_setup(farm, accounts(cx, &["alt8"]), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(notice(&manager, cx), None);
+    assert!(cx.read(|cx| {
+        AccountsStore::read(cx)
+            .setup(farm)
+            .unwrap()
+            .has(&id("alt8"))
+    }));
+    std::fs::remove_dir_all(dir).unwrap();
+}
 
 #[gpui::test]
 fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui::TestAppContext) {
@@ -476,14 +547,19 @@ fn a_question_about_a_run_that_changed_does_nothing(cx: &mut gpui::TestAppContex
     for (asked, answered) in [
         (running("hunt.ts"), running("hunt.ts")),
         (waiting("hunt.ts"), running("hunt.ts")),
-        (
-            running("hunt.ts"),
-            online("main", "battleon", "Enter", None),
-        ),
     ] {
         assert_eq!(
             answer("Stop", asked, answered, cx),
             (vec![("stop", id("main"))], None, 0)
+        );
+    }
+    for ended in [
+        online("main", "battleon", "Enter", None),
+        Presence::Waiting(Waits::ToOpen(None)),
+    ] {
+        assert_eq!(
+            answer("Stop", running("hunt.ts"), ended, cx),
+            (vec![], None, 0)
         );
     }
     let _coming = cx.update(|_, cx| PendingRuns::edit(cx).track_script(&id("main")));
@@ -559,7 +635,7 @@ fn stopping_ticked_accounts_says_who_stays_logged_in_and_who_wont_open(
         let description = manager.update(cx, |manager, cx| {
             let everyone = AccountsStore::read(cx).accounts().to_vec();
             manager.stop(everyone, HashSet::new(), cx);
-            match &manager.confirm.as_ref().unwrap().ask {
+            match manager.confirm.active().unwrap() {
                 Ask::Stop { prompt, .. } => prompt.description(cx),
                 _ => panic!("stopping asks first"),
             }
@@ -582,7 +658,7 @@ fn the_start_shortcut_waits_until_nothing_is_ticked(cx: &mut gpui::TestAppContex
         cx.simulate_keystrokes("cmd-enter");
         cx.run_until_parked();
         manager.read_with(cx, |manager, _| {
-            let ask = manager.confirm.as_ref().map(|confirm| &confirm.ask);
+            let ask = manager.confirm.active();
             matches!(ask, Some(Ask::Start { .. }))
         })
     };
@@ -657,14 +733,12 @@ fn closing_the_selection_leaves_out_accounts_that_are_closed_or_filtered_out(
     });
     cx.run_until_parked();
     press("Close", cx);
-    let closing = manager.read_with(cx, |manager, _| {
-        match &manager.confirm.as_ref().unwrap().ask {
-            Ask::Close { targets, .. } => targets
-                .iter()
-                .map(|seen| seen.account.id())
-                .collect::<Vec<_>>(),
-            _ => panic!("the wrong question"),
-        }
+    let closing = manager.read_with(cx, |manager, _| match manager.confirm.active().unwrap() {
+        Ask::Close { targets, .. } => targets
+            .iter()
+            .map(|seen| seen.account.id())
+            .collect::<Vec<_>>(),
+        _ => panic!("the wrong question"),
     });
     assert_eq!(closing, [id("main")]);
 
@@ -676,10 +750,7 @@ fn closing_the_selection_leaves_out_accounts_that_are_closed_or_filtered_out(
     cx.update(|_, cx| set_presence(id("main"), online("main", "battleon", "Enter", None), cx));
     cx.run_until_parked();
     let picked = manager.read_with(cx, |manager, cx| manager.picked(cx));
-    assert_eq!(
-        picked.iter().map(Account::id).collect::<Vec<_>>(),
-        [id("alt2")]
-    );
+    assert_eq!(picked, [id("alt2")]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -708,9 +779,7 @@ fn shift_click_reaches_from_the_last_account_still_listed(cx: &mut gpui::TestApp
         manager.set_filter(Some(Standing::NeedsYou), cx);
     });
     cx.run_until_parked();
-    let blocked: Vec<AccountId> = manager.read_with(cx, |manager, cx| {
-        manager.shown(cx).iter().map(Account::id).collect()
-    });
+    let blocked = manager.read_with(cx, |manager, cx| manager.shown(cx));
     let [first, _, .., last] = blocked.as_slice() else {
         panic!("too few accounts need you");
     };
@@ -827,15 +896,8 @@ fn the_status_line_counts_accounts_starting_apart_from_those_running(
     );
 
     press("1 starting", cx);
-    let shown = |cx: &mut gpui::VisualTestContext| {
-        manager.read_with(cx, |manager, cx| {
-            manager
-                .shown(cx)
-                .iter()
-                .map(Account::id)
-                .collect::<Vec<_>>()
-        })
-    };
+    let shown =
+        |cx: &mut gpui::VisualTestContext| manager.read_with(cx, |manager, cx| manager.shown(cx));
     assert_eq!(shown(cx), [id("alt1")]);
 
     supply_with(ScriptPhase::Running, cx);

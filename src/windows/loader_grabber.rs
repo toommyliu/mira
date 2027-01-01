@@ -42,8 +42,9 @@ use crate::{
         inventory::ItemQuery,
         world::Location,
     },
-    ruffle::Command,
+    session::Command,
     settings,
+    tabs::presence::PresenceChanged,
 };
 
 const WIDTH: f32 = 880.0;
@@ -207,6 +208,7 @@ pub(super) struct LoaderGrabber {
     status: Option<Outcome>,
     taking: Option<Task<()>>,
     shop_warning: Option<ShopWarning>,
+    _location: Option<Subscription>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -243,15 +245,18 @@ impl TabTool for LoaderGrabber {
             },
             cx,
         );
-        let location = self
-            .shown
-            .as_ref()
-            .and_then(ShownTab::player)
-            .and_then(|view| view.read(cx).bar.location().cloned());
+        let player = self.shown.as_ref().and_then(ShownTab::player);
+        let location = self.shown_location(cx);
         if !switched {
             self.follow(location, cx);
             return;
         }
+        self._location = player.map(|view| {
+            cx.subscribe(&view, |this, _, _: &PresenceChanged, cx| {
+                let location = this.shown_location(cx);
+                this.follow(location, cx);
+            })
+        });
         self.located = location;
         self.shelved.clear();
         self.drops.clear();
@@ -315,10 +320,18 @@ impl LoaderGrabber {
             status: None,
             taking: None,
             shop_warning: None,
+            _location: None,
             _subscriptions: subscriptions,
         };
         grabber.show(cx);
         grabber
+    }
+
+    fn shown_location(&self, cx: &App) -> Option<Location> {
+        self.shown
+            .as_ref()
+            .and_then(ShownTab::player)
+            .and_then(|view| view.read(cx).bar.location().cloned())
     }
 
     fn follow(&mut self, location: Option<Location>, cx: &mut Context<Self>) {
@@ -553,7 +566,17 @@ impl LoaderGrabber {
         }));
     }
 
+    fn extra_loads(&self, cx: &App) -> bool {
+        self.shown
+            .as_ref()
+            .and_then(ShownTab::player)
+            .is_none_or(|view| view.read(cx).session.standard().is_some())
+    }
+
     fn load(&mut self, source: GrabSource, kind: LoadKind, cx: &mut Context<Self>) {
+        if matches!(kind, LoadKind::HairShop | LoadKind::ArmorCustomizer) && !self.extra_loads(cx) {
+            return;
+        }
         let Some(loader) = self.loader_mut(source) else {
             return;
         };
@@ -907,7 +930,7 @@ impl LoaderGrabber {
                 };
                 this.load(source, kind, cx)
             }));
-        let control = if source == GrabSource::Shop {
+        let control = if source == GrabSource::Shop && self.extra_loads(cx) {
             let this = cx.weak_entity();
             let more = DropdownMenu::new("load-more")
                 .trigger(
@@ -1785,7 +1808,15 @@ mod tests {
         std::sync::mpsc::Receiver<Msg>,
     ) {
         let (session, player) = Runtime::observed();
-        let tab = cx.update(|window, cx| {
+        (attach(grabber, session.into(), cx), player)
+    }
+
+    fn attach(
+        grabber: &Entity<LoaderGrabber>,
+        session: crate::tabs::Runtime,
+        cx: &mut VisualTestContext,
+    ) -> Entity<super::super::PlayerView> {
+        cx.update(|window, cx| {
             let tab = cx.new(|cx| super::super::PlayerView::detached(window, cx));
             tab.update(cx, |tab, _| tab.session = session);
             grabber.update(cx, |grabber, cx| {
@@ -1795,8 +1826,51 @@ mod tests {
                 grabber.show(cx);
             });
             tab
+        })
+    }
+
+    #[gpui::test]
+    fn lite_raw_copy_uses_the_selected_source_and_skips_flash_loads(cx: &mut TestAppContext) {
+        use crate::lite::{Msg, Runtime};
+
+        let (grabber, cx) = open(cx);
+        let (session, player) = Runtime::observed();
+        attach(&grabber, crate::tabs::Runtime::Lite(session), cx);
+        grabber.update(cx, |grabber, cx| {
+            grabber
+                .shop
+                .input
+                .update(cx, |input, cx| input.set_text("45", cx));
+            grabber.load(GrabSource::Shop, LoadKind::HairShop, cx);
+            grabber.load(GrabSource::Shop, LoadKind::ArmorCustomizer, cx);
         });
-        (tab, player)
+        assert!(
+            !player
+                .try_iter()
+                .any(|msg| matches!(msg, Msg::Command(Command::Grabber(GrabJob::Load { .. }))))
+        );
+        for source in GrabSource::ALL {
+            cx.update(|window, cx| {
+                grabber.update(cx, |grabber, cx| {
+                    grabber.open_source(source, cx);
+                    grabber.take_all(false, window, cx);
+                });
+            });
+            let text = format!(r#"["{}"]"#, source.name());
+            let (requested, reply) = player
+                .try_iter()
+                .find_map(|msg| match msg {
+                    Msg::Command(Command::Grabber(GrabJob::Raw { source, reply })) => {
+                        Some((source, reply))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(requested, source);
+            reply.try_send(Ok(Some(text.clone()))).unwrap();
+            cx.run_until_parked();
+            assert_eq!(cx.read_from_clipboard().unwrap().text(), Some(text));
+        }
     }
 
     #[gpui::test]
@@ -1816,7 +1890,7 @@ mod tests {
         let before = cx.read_from_clipboard().and_then(|item| item.text());
         tab.update(cx, |tab, _| {
             reply.try_send(Ok(Some("buffered data".into()))).unwrap();
-            tab.session.exit.fail("Player stopped");
+            tab.session.exit().fail("Player stopped");
         });
         cx.run_until_parked();
         assert_eq!(
@@ -2032,6 +2106,197 @@ mod tests {
     }
 
     #[gpui::test]
+    fn loader_grabber_follows_session_location_without_player_redraw(cx: &mut TestAppContext) {
+        use crate::{
+            accounts::{Account, account_settings},
+            domain::{
+                player::Identity,
+                world::{Arrival, Location},
+            },
+            session::Output,
+            tabs::{jobs::Queue, registry::TabPlayer as _},
+        };
+
+        let settings_dir = tempfile::tempdir().unwrap();
+        let (grabber, cx) = open(cx);
+        cx.update(|_, cx| account_settings::init(settings_dir.path().into(), cx));
+        let (tab, player) = observed(&grabber, cx);
+        let (_exit, exit_rx) = tokio::sync::oneshot::channel();
+        let (send, outputs) = async_channel::unbounded();
+        let (_stats_tx, stats) = tokio::sync::watch::channel(None);
+        let main = Account {
+            custom_name: None,
+            username: "main".into(),
+            password: "hunter2".into(),
+            server: None,
+        };
+        tab.update(cx, |tab, cx| {
+            tab.adopt(&main, Queue::default(), cx);
+            tab.outputs = Some(super::super::PlayerView::watch_player(
+                tab.session.exit().clone(),
+                exit_rx,
+                outputs,
+                stats,
+                &tab.automation,
+                |_, _, _| Task::ready(()),
+                cx,
+            ));
+        });
+        cx.run_until_parked();
+        grabber.update(cx, |grabber, cx| {
+            grabber.open_source(GrabSource::Monsters, cx);
+        });
+        cx.run_until_parked();
+
+        let location = |map: &str, cell: &str, joined: bool| {
+            Output::Location(Some(Arrival {
+                location: Location {
+                    map: map.into(),
+                    room: Some(1),
+                    house: None,
+                    cell: cell.into(),
+                    pad: "Spawn".into(),
+                },
+                joined,
+                identity: Some(Identity {
+                    name: "main".into(),
+                    guild: None,
+                    level: Some(50),
+                    class: Some("Mage".into()),
+                }),
+            }))
+            .into()
+        };
+        let reads = || {
+            player
+                .try_iter()
+                .filter_map(|msg| match msg {
+                    Msg::Command(Command::Grabber(GrabJob::Read { source, .. })) => Some(source),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        send.try_send(location("battleon", "Enter", true)).unwrap();
+        cx.run_until_parked();
+        let _ = reads();
+
+        let player_notifies = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let _watch = cx.update(|_, cx| {
+            let count = player_notifies.clone();
+            cx.observe(&tab, move |_, _| count.set(count.get() + 1))
+        });
+
+        send.try_send(location("battleon", "r2", false)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(reads(), [GrabSource::Monsters]);
+        assert_eq!(player_notifies.get(), 0);
+
+        send.try_send(location("shadowattack", "Enter", true))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(reads(), [GrabSource::Monsters]);
+        assert_eq!(player_notifies.get(), 0);
+        assert_eq!(
+            grabber
+                .read_with(cx, |grabber, _| grabber.located.clone())
+                .unwrap()
+                .map,
+            "shadowattack"
+        );
+
+        let (second, second_player) = observed(&grabber, cx);
+        let (_exit_second, second_exit_rx) = tokio::sync::oneshot::channel();
+        let (second_send, second_outputs) = async_channel::unbounded();
+        let (_second_stats_tx, second_stats) = tokio::sync::watch::channel(None);
+        let alt = Account {
+            custom_name: None,
+            username: "alt".into(),
+            password: "hunter2".into(),
+            server: None,
+        };
+        second.update(cx, |tab, cx| {
+            tab.adopt(&alt, Queue::default(), cx);
+            tab.outputs = Some(super::super::PlayerView::watch_player(
+                tab.session.exit().clone(),
+                second_exit_rx,
+                second_outputs,
+                second_stats,
+                &tab.automation,
+                |_, _, _| Task::ready(()),
+                cx,
+            ));
+        });
+        let alt_location = |map: &str, cell: &str, joined: bool| {
+            Output::Location(Some(Arrival {
+                location: Location {
+                    map: map.into(),
+                    room: Some(2),
+                    house: None,
+                    cell: cell.into(),
+                    pad: "Spawn".into(),
+                },
+                joined,
+                identity: Some(Identity {
+                    name: "alt".into(),
+                    guild: None,
+                    level: Some(50),
+                    class: Some("Mage".into()),
+                }),
+            }))
+            .into()
+        };
+        second_send
+            .try_send(alt_location("battleon", "Enter", true))
+            .unwrap();
+        cx.run_until_parked();
+
+        let second_id = second.entity_id();
+        grabber.update(cx, |grabber, cx| {
+            grabber.tab = ToolTarget::Pinned(second_id);
+            grabber.show(cx);
+            grabber.open_source(GrabSource::Monsters, cx);
+        });
+        cx.run_until_parked();
+        let second_reads = || {
+            second_player
+                .try_iter()
+                .filter_map(|msg| match msg {
+                    Msg::Command(Command::Grabber(GrabJob::Read { source, .. })) => Some(source),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let _ = reads();
+        let _ = second_reads();
+
+        let second_notifies = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let _second_watch = cx.update(|_, cx| {
+            let count = second_notifies.clone();
+            cx.observe(&second, move |_, _| count.set(count.get() + 1))
+        });
+
+        send.try_send(location("dage", "r3", true)).unwrap();
+        cx.run_until_parked();
+        assert!(reads().is_empty());
+        assert!(second_reads().is_empty());
+
+        second_send
+            .try_send(alt_location("dage", "r2", true))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(second_reads(), [GrabSource::Monsters]);
+        assert_eq!(second_notifies.get(), 0);
+        assert_eq!(
+            grabber
+                .read_with(cx, |grabber, _| grabber.located.clone())
+                .unwrap()
+                .map,
+            "dage"
+        );
+    }
+
+    #[gpui::test]
     fn loading_a_shop_warns_until_told_not_to(cx: &mut TestAppContext) {
         let (grabber, cx) = open(cx);
         focus_shop_field(&grabber, cx);
@@ -2198,6 +2463,35 @@ mod tests {
         assert_eq!(
             clipboard(cx).as_deref(),
             Some("Item ID: 8802\nShop item ID: 44102\nCategory: Sword\nPrice: 40 AC")
+        );
+    }
+
+    #[test]
+    fn snapshot_lite_grabber_loads() {
+        let folder = crate::test_support::scratch("lite-grabber");
+        mira_ui::snapshot(
+            "lite-grabber-loads",
+            size(px(WIDTH), px(HEIGHT)),
+            |window, cx| {
+                let client = Client::empty_for_tests(&folder, cx);
+                let tab = cx.new(|cx| {
+                    let mut view = super::super::PlayerView::detached(window, cx);
+                    view.session = crate::tabs::Runtime::Lite(crate::lite::Runtime::observed().0);
+                    view.native = None;
+                    view
+                });
+                client.update(cx, |client, cx| client.hold(tab, window, cx));
+                cx.new(|cx| {
+                    let mut grabber = LoaderGrabber::new(client, ToolTarget::Selected, window, cx);
+                    grabber
+                        .shop
+                        .input
+                        .update(cx, |input, cx| input.set_text("1234", cx));
+                    grabber.take(blacksmith(), cx);
+                    grabber.select(2, cx);
+                    grabber
+                })
+            },
         );
     }
 

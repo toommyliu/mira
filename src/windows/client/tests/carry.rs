@@ -446,7 +446,7 @@ async fn a_player_streams_and_reports_from_its_new_window_after_the_old_one_clos
         })
         .unwrap();
     frames.try_send(Surface::new(viewport)).unwrap();
-    send.try_send(Output::Connection(online_as("main")))
+    send.try_send(crate::session::Output::Connection(online_as("main")).into())
         .unwrap();
     cx.run_until_parked();
     tab.read_with(cx, |tab, _| {
@@ -799,6 +799,7 @@ async fn redact_hides_names_when_moving_or_closing_a_tab(cx: &mut TestAppContext
 }
 
 fn picked_client(folder: &Path, window: &mut Window, cx: &mut App) -> Entity<Client> {
+    crate::accounts::install_from(folder, cx);
     crate::settings::init(folder.join("settings.json"), cx);
     bind_keys(cx);
     crate::windows::shortcuts::apply(cx);

@@ -98,7 +98,15 @@ impl ChangeImpact {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lab {
+    LiteTabs,
+}
+
+const AVAILABLE_LABS: &[Lab] = &[Lab::LiteTabs];
+
 pub(crate) struct PreferencesStore {
+    labs: &'static [Lab],
     settings: Settings,
     writer: Writer<Settings>,
     on_change: fn(ChangeImpact, &mut App),
@@ -111,6 +119,7 @@ impl PreferencesStore {
         let settings = data_file::load_json(&path);
         let needs_backup = settings.is_err();
         let store = Self {
+            labs: AVAILABLE_LABS,
             settings: settings.unwrap_or_default(),
             writer: Self::writer(path, needs_backup, cx),
             on_change,
@@ -156,6 +165,7 @@ pub(crate) fn init(path: PathBuf, cx: &mut App) {
 #[cfg(test)]
 pub(crate) fn preview(path: PathBuf, settings: Settings, cx: &mut App) {
     cx.set_global(PreferencesStore {
+        labs: AVAILABLE_LABS,
         settings,
         writer: PreferencesStore::writer(path, false, cx),
         on_change: |_, _| {},
@@ -403,6 +413,32 @@ pub(crate) fn check_updates(cx: &App) -> bool {
 
 pub(crate) fn separate_aqw_settings(cx: &App) -> bool {
     get(cx).separate_aqw_settings
+}
+
+pub(crate) fn available_labs(cx: &App) -> &'static [Lab] {
+    cx.global::<PreferencesStore>().labs
+}
+
+#[cfg(test)]
+pub(crate) fn set_available_labs(labs: &'static [Lab], cx: &mut App) {
+    cx.global_mut::<PreferencesStore>().labs = labs;
+}
+
+#[cfg(test)]
+pub(crate) fn enable_lite_tabs(cx: &mut App) {
+    set_available_labs(&[Lab::LiteTabs], cx);
+    set_lite_tabs(true, cx);
+}
+
+pub(crate) fn lite_tabs(cx: &App) -> bool {
+    let store = cx.global::<PreferencesStore>();
+    store.settings.lite_tabs && store.labs.contains(&Lab::LiteTabs)
+}
+
+pub(crate) fn set_lite_tabs(on: bool, cx: &mut App) {
+    change(cx, ChangeImpact::SETTINGS_WINDOW, |s| {
+        replace(&mut s.lite_tabs, on)
+    });
 }
 
 pub(crate) fn sidebar(cx: &App) -> bool {

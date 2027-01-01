@@ -3,7 +3,8 @@ import { test } from "node:test";
 
 import type { Day } from "../src/api.ts";
 import {
-  defaultStart,
+  clock,
+  exactClock,
   knownZone,
   lastRun,
   nextRun,
@@ -17,7 +18,18 @@ import {
 import { account, fleet, only, setup } from "./fixtures.ts";
 
 const START = 1_000_000;
-const NOW = START + 75 * 60_000;
+const now = () => START + 75 * 60_000;
+
+for (const [name, format] of Object.entries({ clock, exactClock })) {
+  test(`${name} shares a formatter across log lines until the next batch`, async (t) => {
+    const formatter = t.mock.method(Intl, "DateTimeFormat");
+    assert.notEqual(format(0), format(1_000));
+    assert.equal(formatter.mock.callCount(), 1);
+    await Promise.resolve();
+    format(2_000);
+    assert.equal(formatter.mock.callCount(), 2);
+  });
+}
 
 const ended = (phase: string, kind = "ended") => ({
   script: {
@@ -30,30 +42,34 @@ const ended = (phase: string, kind = "ended") => ({
   },
 });
 
-function shown(over: Record<string, unknown>) {
+function shown(over: Record<string, unknown>, read = now) {
   const row = only(fleet({ accounts: [account("ana", over)] }).accounts);
-  const { script, detail } = sidebarLine(row, NOW);
-  return [sidebarLabel(row, NOW), script, detail];
+  const { script, detail } = sidebarLine(row, read);
+  return [sidebarLabel(row, read), script, detail];
 }
 
-test("a sidebar row says its status, how long for, its script and what it's doing", () => {
+test("only sidebar text with elapsed time reads the clock", (t) => {
+  const read = t.mock.fn(now);
+  shown({ status: "idle", ...ended("stopped") }, read);
+  shown({ script: { ...ended("running").script, time: null } }, read);
+  assert.equal(read.mock.callCount(), 0);
+  shown(ended("running", "running"), read);
+  assert.equal(read.mock.callCount(), 1);
+  shown({ presence: "closed", status: "offline", ...ended("finished") }, read);
+  assert.equal(read.mock.callCount(), 2);
+});
+
+test("a sidebar row says its status, how long for, its script and what the script reports", () => {
   const running = { ...ended("running", "running").script, activity: "18/50 Bone Dust" };
   assert.deepEqual(shown({ script: running }), ["Running 1h 15m", "Hunt", "18/50 Bone Dust"]);
-  assert.deepEqual(shown({ ...ended("stopping", "running"), step: "Stopping" }), [
-    "Running 1h 15m",
-    "Hunt",
-    "Stopping",
-  ]);
   assert.deepEqual(shown({ status: "done", statusLabel: "Done", ...ended("finished") }), [
     "Done 1h ago",
     "Hunt",
     null,
   ]);
-  assert.deepEqual(shown({ status: "idle", statusLabel: "Idle", script: null }), [
-    "Idle",
-    "No script",
-    null,
-  ]);
+  const idle = { status: "idle", statusLabel: "Idle" };
+  assert.deepEqual(shown({ ...idle, ...ended("stopped") }), ["Idle", "Hunt", null]);
+  assert.deepEqual(shown({ ...idle, script: null }), ["Idle", "No script", null]);
 });
 
 test("a row that needs you gives the reason instead of a time", () => {
@@ -101,37 +117,27 @@ test("a closed row says how its last script ended", () => {
   assert.deepEqual(line({ script: null }), ["Offline", null, null]);
 });
 
-test("a logged-out row keeps both the result and the login step", () => {
-  const done = { status: "done", statusLabel: "Done", login: "loggedOut", step: "Not logged in" };
-  assert.deepEqual(shown({ ...done, ...ended("finished") }), [
-    "Done 1h ago",
-    "Hunt",
-    "Not logged in",
-  ]);
-});
-
-test("an idle account puts the stop time beside the script", () => {
+test("the account page says when a stopped script ended", () => {
   const idle = { status: "idle", statusLabel: "Idle", ...ended("stopped") };
-  assert.deepEqual(shown(idle), ["Idle", "Hunt", "Stopped 1h ago"]);
   const row = only(fleet({ accounts: [account("ana", idle)] }).accounts);
-  assert.equal(scriptNote(row, NOW), "stopped 1h ago");
+  assert.equal(scriptNote(row, now), "stopped 1h ago");
 });
 
-test("a queue count takes the place of the login step when there's no script", () => {
-  const starting = { status: "starting", statusLabel: "Starting", step: "Loading", script: null };
-  assert.deepEqual(shown(starting), ["Starting", null, "Loading"]);
+test("a queue count takes the place of no script", () => {
+  const starting = { status: "starting", statusLabel: "Starting", script: null };
+  assert.deepEqual(shown(starting), ["Starting", "No script", null]);
   const queue = { paused: true, waiting: [{ id: 1, index: 0, scriptId: null, name: "Hunt" }] };
   assert.deepEqual(shown({ ...starting, queue }), ["Starting", "1 queued · paused", null]);
 });
 
 test("says a scheduled run had no accounts to start", () => {
   const trigger = { at: "21:02:00", days: ["Mon"] };
-  const last = { at: "2026-12-21T09:00:00Z", result: "noMembers" };
+  const last = { at: "2026-12-21T09:00:00Z", label: "No accounts", started: false };
   const { planned } = only(
     fleet({ setups: [setup({ planned: { trigger, last, next: null } })] }).setups,
   );
   if (planned === null) throw new Error("fixture has a schedule");
-  const shown = lastRun(planned, NOW, undefined);
+  const shown = lastRun(planned, now(), undefined);
   assert.match(shown?.text ?? "", /^Last run: No accounts /);
   assert.equal(shown?.tone, "danger");
 });
@@ -147,13 +153,6 @@ test("names a schedule's days in a few words", () => {
   assert.equal(words("Tue Wed Thu"), "Tue to Thu at 6:30 PM");
   assert.equal(words("Mon Tue Wed Fri Sat Sun"), "Daily except Thu at 6:30 PM");
   assert.equal(words("Mon Wed Fri"), "Mon, Wed, Fri at 6:30 PM");
-});
-
-test("starts five minutes after the refresh, even across midnight", () => {
-  assert.equal(defaultStart("21:00"), "21:05");
-  assert.equal(defaultStart("00:00"), "00:05");
-  assert.equal(defaultStart("04:59"), "05:04");
-  assert.equal(defaultStart("23:58"), "00:03");
 });
 
 test("names the next run's day on the Mac's calendar, wherever the page is open", () => {

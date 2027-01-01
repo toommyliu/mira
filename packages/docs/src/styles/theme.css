@@ -27,6 +27,8 @@
   --sidebar-ring: light-dark(#a8a9ab, #767676);
   --input-fill: light-dark(rgb(216 216 217 / 0.2), rgb(255 255 255 / 0.045));
   --ghost-hover: light-dark(#f0f0f0, rgb(223 223 223 / 0.05));
+  --destructive-fill: light-dark(rgb(245 48 53 / 0.12), rgb(245 28 53 / 0.22));
+  --destructive-fill-hover: light-dark(rgb(245 48 53 / 0.16), rgb(245 28 53 / 0.28));
   --warning-fill: light-dark(rgb(242 177 0 / 0.16), rgb(215 118 0 / 0.2));
   --warning-dot: light-dark(#c46d00, #edb24d);
   --faint-foreground: light-dark(rgb(95 96 98 / 0.95), rgb(163 163 163 / 0.83));

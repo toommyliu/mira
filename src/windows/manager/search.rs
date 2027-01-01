@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::Arc, time::Instant};
+use std::{borrow::Borrow, collections::HashSet, sync::Arc, time::Instant};
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, Focusable as _, FontWeight,
@@ -16,7 +16,7 @@ use mira_ui::{
 };
 
 use super::{
-    Manager, OpenSearch, Scope,
+    DialogState, Manager, OpenSearch, Scope,
     overview::{can_launch, small},
     run::RunRequest,
     tab_of,
@@ -96,7 +96,6 @@ struct Section {
 }
 
 pub(super) struct Search {
-    pub(super) open: bool,
     query: Entity<Input>,
     only: Option<Kind>,
     picked: Option<Choice>,
@@ -112,8 +111,8 @@ impl Search {
     }
 
     fn sections(&self, fleet: &FleetSnapshot, cx: &App) -> [Section; 4] {
-        let query = self.query.read(cx).text();
-        let blank = query.trim().is_empty();
+        let query = &self.query.read(cx).text().trim().to_lowercase();
+        let blank = query.is_empty();
         let now = Instant::now();
         let accounts = AccountsStore::read(cx).accounts();
         let (urgent, rest): (Vec<_>, Vec<_>) = accounts
@@ -160,7 +159,7 @@ impl Search {
                             Choice::LaunchAll => closed(accounts, fleet).next().is_some(),
                             _ => true,
                         };
-                        works && has_words([Some(*name)], query)
+                        works && has_words([*name], query)
                     })
                     .map(|(choice, name)| Found {
                         choice,
@@ -250,6 +249,7 @@ fn find_account(
     let character = live.and_then(|live| live.character.as_ref());
     let level = character
         .and_then(|character| character.level)
+        .filter(|_| !query.is_empty())
         .map(|level| format!("level {level}"));
     let name = redacted::account(account, cx);
     let username = (!redacted::on(cx)).then_some(account.username.as_str());
@@ -257,7 +257,6 @@ fn find_account(
         Some(name.as_ref()),
         username,
         Some(glance.standing.label()),
-        glance.step.as_deref(),
         glance.problem,
         glance.relogin,
         glance.script.as_deref(),
@@ -269,7 +268,7 @@ fn find_account(
         character.and_then(|character| character.class.as_deref()),
         level.as_deref(),
     ];
-    has_words(texts, query).then(|| {
+    has_words(texts.into_iter().flatten(), query).then(|| {
         let (note, status) = if urgent && needs_you {
             (glance.first_detail_line(), None)
         } else {
@@ -286,31 +285,29 @@ fn find_account(
 
 fn find_setup(view: &SetupView, query: &str, cx: &App) -> Option<Found> {
     let setup = &view.setup;
-    let steps: Vec<SharedString> = setup
+    let name: SharedString = setup.name.clone().into();
+    let steps = setup
         .queue
         .iter()
-        .map(|step| script_catalog::name(&step.script, cx))
-        .collect();
-    let texts = std::iter::once(setup.name.as_str()).chain(steps.iter().map(|step| step.as_ref()));
-    has_words(texts.map(Some), query).then(|| Found {
+        .map(|step| script_catalog::name(&step.script, cx));
+    has_words(std::iter::once(name.clone()).chain(steps), query).then(|| Found {
         choice: Choice::Setup(setup.id()),
-        name: setup.name.clone().into(),
+        name,
         note: Some(view.summary.clone().unwrap_or_else(|| "No script".into())),
         status: None,
     })
 }
 
-fn has_words<'a>(texts: impl IntoIterator<Item = Option<&'a str>>, query: &str) -> bool {
+fn has_words(texts: impl IntoIterator<Item = impl Borrow<str>>, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
     let text = texts
         .into_iter()
-        .flatten()
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase();
-    query
-        .to_lowercase()
-        .split_whitespace()
-        .all(|word| text.contains(word))
+    query.split_whitespace().all(|word| text.contains(word))
 }
 
 impl Manager {
@@ -318,15 +315,14 @@ impl Manager {
         let query = cx.new(|cx| Input::new("Search", cx).plain());
         let typing = cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Changed)
-                && let Some(search) = &mut this.search
+                && let Some(search) = this.search.active_mut()
             {
                 search.restart();
                 cx.notify();
             }
         });
         let fleet = self.fleet.read(cx).snapshot();
-        self.search = Some(Search {
-            open: true,
+        self.search = DialogState::Open(Search {
             query,
             only: None,
             picked: None,
@@ -343,8 +339,7 @@ impl Manager {
     }
 
     fn close_search(&mut self, cx: &mut Context<Self>) {
-        if let Some(search) = &mut self.search {
-            search.open = false;
+        if self.search.close().is_some() {
             cx.notify();
         }
     }
@@ -369,7 +364,7 @@ impl Manager {
 
     fn search_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let fleet = self.drawn_fleet(cx);
-        let Some(search) = self.search.as_mut().filter(|search| search.open) else {
+        let Some(search) = self.search.active_mut() else {
             return;
         };
         let sections = search.sections(&fleet, cx);
@@ -391,14 +386,13 @@ impl Manager {
     pub(super) fn search_dialog(
         &self,
         theme: &Theme,
-        search: &Search,
         fleet: &Arc<FleetSnapshot>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let this = cx.entity();
         let (theme, fleet) = (theme.clone(), fleet.clone());
         let close = cx.listener(|this, _: &(), _, cx| this.close_search(cx));
-        Dialog::palette("search", search.open, "Search", move |window, cx| {
+        Dialog::palette("search", true, "Search", move |window, cx| {
             this.update(cx, |this, cx| {
                 this.search_content(&theme, &fleet, window, cx)
             })
@@ -414,7 +408,7 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(search) = &self.search else {
+        let Some(search) = self.search.active() else {
             return div().into_any_element();
         };
         let sections = search.sections(fleet, cx);
@@ -568,7 +562,7 @@ fn search_kinds(
         .pills()
         .on_select(move |index, window, cx| {
             this.update(cx, |this, cx| {
-                let Some(search) = &mut this.search else {
+                let Some(search) = this.search.active_mut() else {
                     return;
                 };
                 search.only = index.checked_sub(1).map(|index| Kind::ALL[index]);

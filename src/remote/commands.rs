@@ -2,6 +2,7 @@ use gpui::{App, AsyncApp, Task};
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -15,6 +16,7 @@ use crate::{
         self as fleet, Attention, RunInputs, RunMode, ScriptRef, ScriptTarget, ServerSelection,
         ServerSelectionError, SetupDraft, SetupUpdateError, TabRefusal,
     },
+    fleet::run::{RunEffect, RunPlan, RunTarget, Same},
     schedules::{ScheduleError, ScheduleTrigger},
     script_inputs::Values,
     scripting::DialogId,
@@ -29,20 +31,68 @@ pub(super) type Reply = oneshot::Sender<Result<Value, Refusal>>;
 #[derive(Deserialize)]
 pub(super) struct Command {
     instance: String,
+    #[serde(rename = "sentAt")]
+    pub(super) sent_at: u64,
     #[serde(flatten)]
     action: Action,
 }
 
 impl Command {
+    #[cfg(test)]
+    pub(super) fn tab(&self) -> u64 {
+        match self.action {
+            Action::Stop {
+                target: Target::Tab { tab_id, .. },
+            } => tab_id,
+            _ => unreachable!(),
+        }
+    }
+
     pub(super) fn reads_script_inputs(&self) -> bool {
         matches!(
             self.action,
-            Action::Run(_)
+            Action::RunAccount { .. }
+                | Action::Run(_)
                 | Action::Replace(_)
                 | Action::Enqueue(_)
                 | Action::AnswerInputs { .. }
                 | Action::StartSetup { .. }
         )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Bulk {
+    instance: String,
+    #[serde(rename = "sentAt")]
+    pub(super) sent_at: u64,
+    commands: Vec<Action>,
+}
+
+impl Bulk {
+    pub(super) fn into_commands(self) -> impl Iterator<Item = Command> {
+        let Self {
+            instance,
+            sent_at,
+            commands,
+        } = self;
+        let multiple = commands.len() > 1;
+        let mut scripts = HashMap::new();
+        commands.into_iter().map(move |mut action| {
+            if multiple
+                && let Action::RunAccount {
+                    script_id, batch, ..
+                } = &mut action
+            {
+                *batch = Some(Arc::clone(scripts.entry(script_id.clone()).or_default()));
+            }
+            Command {
+                instance: instance.clone(),
+                sent_at,
+                action,
+            }
+        })
     }
 }
 
@@ -71,6 +121,19 @@ enum Action {
     Restart {
         tab_id: u64,
         revision: u64,
+    },
+    PlanRun {
+        accounts: Vec<AccountId>,
+        script_id: String,
+        values: Values,
+        same: Same,
+    },
+    RunAccount {
+        target: RunTarget,
+        script_id: String,
+        inputs: Inputs,
+        #[serde(skip)]
+        batch: Option<Arc<fleet::BulkRead>>,
     },
     Run(Script),
     Replace(Script),
@@ -236,6 +299,7 @@ impl From<Draft> for SetupDraft {
 #[derive(Debug, PartialEq)]
 pub(super) enum Refusal {
     Busy,
+    Late,
     Stream,
     Revoked,
     Gone,
@@ -257,7 +321,7 @@ pub(super) enum Refusal {
     Taken,
     Save,
     Schedule,
-    ScheduleConflict(String),
+    ScheduleConflict { message: String, overlap: bool },
     NoAccount,
     Server,
     NotReady,
@@ -274,6 +338,10 @@ impl Refusal {
                 S::SERVICE_UNAVAILABLE,
                 "Mira didn't respond in time. Check the latest changes before trying again.",
             ),
+            Self::Late => (
+                S::GONE,
+                "This took too long to reach Mira. Check the latest status and try again.",
+            ),
             Self::Stream => (
                 S::NOT_FOUND,
                 "The live connection ended. Reconnect to follow this tab.",
@@ -282,27 +350,18 @@ impl Refusal {
                 S::UNAUTHORIZED,
                 "This device lost access. Pair it again on the Mac.",
             ),
-            Self::Gone => (S::NOT_FOUND, "This tab closed. Open the account again."),
+            Self::Gone => (S::NOT_FOUND, TabRefusal::Gone.message()),
             Self::SetupGone => (
                 S::NOT_FOUND,
                 "This setup was renamed or deleted. Choose a setup again.",
             ),
-            Self::NotNow => (
-                S::CONFLICT,
-                "The tab can't do that now. Check the current script and queue.",
-            ),
-            Self::Stale => (
-                S::PRECONDITION_FAILED,
-                "The run changed. Check the latest status and try again.",
-            ),
+            Self::NotNow => (S::CONFLICT, TabRefusal::NotNow.message()),
+            Self::Stale => (S::PRECONDITION_FAILED, TabRefusal::Stale.message()),
             Self::AccountsChanged => (
                 S::PRECONDITION_FAILED,
                 "Accounts or setups changed. Reload the page before trying again.",
             ),
-            Self::Script => (
-                S::UNPROCESSABLE_ENTITY,
-                "The script changed or moved. Choose it again from the library.",
-            ),
+            Self::Script => (S::UNPROCESSABLE_ENTITY, TabRefusal::Script.message()),
             Self::Broken => (
                 S::UNPROCESSABLE_ENTITY,
                 "Mira couldn't read the script. Check it in Scripts on the Mac.",
@@ -311,10 +370,7 @@ impl Refusal {
                 S::UNPROCESSABLE_ENTITY,
                 "Skua needs .NET. Check the installation on the Mac.",
             ),
-            Self::Inputs => (
-                S::UNPROCESSABLE_ENTITY,
-                "Check the script inputs or choose another preset.",
-            ),
+            Self::Inputs => (S::UNPROCESSABLE_ENTITY, TabRefusal::Inputs.message()),
             Self::InputsUnreadable => (
                 S::UNPROCESSABLE_ENTITY,
                 "Mira couldn't read saved inputs. Open Scripts on the Mac to recover them.",
@@ -354,7 +410,7 @@ impl Refusal {
                 S::INTERNAL_SERVER_ERROR,
                 "Mira couldn't save the schedule. Check disk space and permissions on the Mac.",
             ),
-            Self::ScheduleConflict(message) => (S::CONFLICT, message),
+            Self::ScheduleConflict { message, .. } => (S::CONFLICT, message),
             Self::NoAccount => (
                 S::CONFLICT,
                 "Choose a saved account to connect to a server.",
@@ -397,6 +453,11 @@ impl From<SetupUpdateError> for Refusal {
             SetupUpdateError::Gone => Self::SetupGone,
             SetupUpdateError::Script => Self::Script,
             SetupUpdateError::Member => Self::Member,
+            SetupUpdateError::Overlap(overlap) => ScheduleError::Overlap(overlap).into(),
+            SetupUpdateError::CheckSchedules(_) => Self::ScheduleConflict {
+                message: error.to_string(),
+                overlap: false,
+            },
             SetupUpdateError::Save(SetupError::Invalid(Invalid::NoName)) => Self::Name,
             SetupUpdateError::Save(SetupError::Invalid(Invalid::Taken)) => Self::Taken,
             SetupUpdateError::Save(SetupError::Io(_)) => Self::Save,
@@ -410,8 +471,14 @@ impl From<ScheduleError> for Refusal {
             ScheduleError::Unsaved => Self::SetupGone,
             ScheduleError::SetupUnsaved(_) => Self::Save,
             ScheduleError::SetupChanged => Self::AccountsChanged,
-            ScheduleError::Overlap(message) => Self::ScheduleConflict(message),
-            ScheduleError::Unsupported => Self::ScheduleConflict(error.to_string()),
+            ScheduleError::Overlap(overlap) => Self::ScheduleConflict {
+                message: overlap.to_string(),
+                overlap: true,
+            },
+            ScheduleError::Unsupported => Self::ScheduleConflict {
+                message: error.to_string(),
+                overlap: false,
+            },
             ScheduleError::Unread | ScheduleError::Backup(_) | ScheduleError::Write(_) => {
                 Self::Schedule
             }
@@ -463,19 +530,24 @@ impl Target {
     }
 }
 
+impl From<Inputs> for RunInputs {
+    fn from(inputs: Inputs) -> Self {
+        match inputs {
+            Inputs::Current => Self::Current,
+            Inputs::Preset { id } => Self::Preset(id),
+            Inputs::Overrides { values } => Self::Overrides(values),
+        }
+    }
+}
+
 impl Script {
     async fn run(self, mode: RunMode, cx: &mut AsyncApp) -> Result<(), Refusal> {
         let target = cx.update(|cx| self.target.resolve(cx))?;
-        let inputs = match self.inputs {
-            Inputs::Current => RunInputs::Current,
-            Inputs::Preset { id } => RunInputs::Preset(id),
-            Inputs::Overrides { values } => RunInputs::Overrides(values),
-        };
         fleet::run_script(
             target,
             mode,
             ScriptRef::CatalogId(self.script_id),
-            inputs,
+            self.inputs.into(),
             cx,
         )
         .await?;
@@ -522,10 +594,13 @@ pub(super) fn handle(device: DeviceId, command: Command, mut reply: Reply, cx: &
 #[serde(rename_all = "camelCase")]
 struct Created {
     #[serde(skip_serializing_if = "Option::is_none")]
+    effects: Option<Vec<RunEffect>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     setup_id: Option<SetupId>,
 }
 
 enum Executed {
+    Plan(Vec<RunEffect>),
     Done(Option<SetupId>),
     Account(Task<DispatchOutcome>),
     Setup(Task<DispatchOutcome>),
@@ -533,8 +608,19 @@ enum Executed {
 
 impl Executed {
     async fn finish(self) -> Result<Value, Refusal> {
-        let done = |setup_id| Ok(json!(Created { setup_id }));
+        let done = |setup_id| {
+            Ok(json!(Created {
+                setup_id,
+                effects: None
+            }))
+        };
         let (outcome, withdrawn) = match self {
+            Self::Plan(effects) => {
+                return Ok(json!(Created {
+                    effects: Some(effects),
+                    setup_id: None
+                }));
+            }
             Self::Done(setup_id) => return done(setup_id),
             Self::Account(task) => (task.await, Err(Refusal::Stale)),
             Self::Setup(task) => (task.await, Ok(())),
@@ -587,12 +673,61 @@ impl Action {
                     }
                     account => {
                         if let ScriptTarget::Account(id, _) = account.resolve(cx)? {
+                            let current = TabRegistry::presences([id.clone()], cx);
+                            if !crate::tabs::setup::can_stop(&id, &current[&id], cx) {
+                                return Err(Refusal::NotNow);
+                            }
                             fleet::stop_accounts(&[id], cx);
                         }
                     }
                 }
                 Ok::<_, Refusal>(())
             })?,
+            PlanRun {
+                accounts,
+                script_id,
+                values,
+                same,
+            } => {
+                return cx.update(|cx| {
+                    let (entry, _) =
+                        ScriptCatalog::resolve_id(&script_id, cx).ok_or(Refusal::Script)?;
+                    let values = ScriptCatalog::preview_values(&script_id, values, cx)
+                        .ok_or(Refusal::Inputs)?;
+                    let presences = TabRegistry::presences(accounts.iter().cloned(), cx);
+                    let store = AccountsStore::read(cx);
+                    let effects = accounts
+                        .iter()
+                        .map(|id| {
+                            let account = store.account(id).ok_or(Refusal::AccountsChanged)?;
+                            let presence = &presences[id];
+                            let plan = RunPlan::of(
+                                account,
+                                presence,
+                                &entry,
+                                Some(&values),
+                                same,
+                                Default::default(),
+                                cx,
+                            );
+                            Ok(plan.effect(presence))
+                        })
+                        .collect::<Result<_, Refusal>>()?;
+                    Ok(Executed::Plan(effects))
+                });
+            }
+            RunAccount {
+                target,
+                script_id,
+                inputs,
+                batch,
+            } => {
+                let script = ScriptRef::CatalogId(script_id);
+                let result =
+                    fleet::run_account(target, script, inputs.into(), batch.as_deref(), cx).await;
+                cx.update(PendingRuns::settle);
+                return Ok(Executed::Account(result?));
+            }
             Run(script) => script.run(RunMode::Run, cx).await?,
             Replace(script) => script.run(RunMode::Replace, cx).await?,
             Enqueue(script) => script.run(RunMode::Enqueue, cx).await?,
@@ -782,6 +917,7 @@ fn post(paired: usize, action: Action, cx: &mut App) -> Sent {
     let device = super::devices(cx).unwrap().list(now())[paired].id.clone();
     let command = Command {
         instance: cx.global::<RemoteService>().instance.to_string(),
+        sent_at: now(),
         action,
     };
     let (reply, received) = oneshot::channel();
@@ -876,7 +1012,7 @@ mod tests {
                     json!({"kind":"preset","id":Uuid::new_v4()}),
                     json!({"kind":"overrides","values":{"kills":4}}),
                 ] {
-                    let body = json!({"instance":"a","type":kind,"target":target,"scriptId":"script","inputs":inputs});
+                    let body = json!({"instance":"a","sentAt":0,"type":kind,"target":target,"scriptId":"script","inputs":inputs});
                     serde_json::from_value::<Command>(body).unwrap();
                 }
             }
@@ -888,14 +1024,14 @@ mod tests {
         ] {
             assert!(
                 serde_json::from_value::<Command>(
-                    json!({"instance":"a","type":"run","scriptId":"s","target":target})
+                    json!({"instance":"a","sentAt":0,"type":"run","scriptId":"s","target":target})
                 )
                 .is_err()
             );
         }
         assert!(
             serde_json::from_value::<Command>(
-                json!({"instance":"a","type":"run","target":tab,"path":"/Users/example/private.ts"})
+                json!({"instance":"a","sentAt":0,"type":"run","target":tab,"path":"/Users/example/private.ts"})
             )
             .is_err()
         );
@@ -905,7 +1041,8 @@ mod tests {
     fn setup_commands_take_only_the_fields_they_use() {
         let id = SetupId::numbered(1);
         let accepts = |kind: &str, fields: Value| {
-            let mut body = json!({"instance":"a","type":kind,"setupId":id,"name":"Daily"});
+            let mut body =
+                json!({"instance":"a","sentAt":0,"type":kind,"setupId":id,"name":"Daily"});
             body.as_object_mut()
                 .unwrap()
                 .extend(fields.as_object().unwrap().clone());
@@ -931,10 +1068,10 @@ mod tests {
     }
 
     #[test]
-    fn set_schedule_takes_only_a_fixed_time_and_days() {
+    fn set_schedule_validates_time_and_days() {
         let accepts = |trigger: Value| {
             serde_json::from_value::<Command>(json!({
-                "instance": "a", "type": "set_schedule", "setupId": SetupId::numbered(1),
+                "instance": "a", "sentAt": 0, "type": "set_schedule", "setupId": SetupId::numbered(1),
                 "accountsRevision": 1, "trigger": trigger,
             }))
             .is_ok()
@@ -963,7 +1100,7 @@ export default function* () {}"#;
             .map(|name| json!({"name":name,"username":name.to_lowercase(),"password":"secret"}));
         std::fs::write(
             folder.join("accounts.json"),
-            json!({ "accounts": accounts }).to_string(),
+            json!({ "version": 2, "accounts": accounts, "setups": [] }).to_string(),
         )
         .unwrap();
         crate::accounts::install_from(folder, cx);
@@ -971,7 +1108,7 @@ export default function* () {}"#;
             folder.join("schedules.json"),
             chrono::Utc::now,
         ));
-        crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+        crate::script_inputs::init(folder.join("inputs"), cx);
         crate::settings::init(folder.join("settings.json"), cx);
         crate::packages::init_against(
             String::new(),
@@ -980,6 +1117,139 @@ export default function* () {}"#;
             cx,
         );
         cx.set_global(ScriptCatalog::default());
+    }
+
+    #[gpui::test]
+    async fn bulk_runs_share_inspection_but_validate_each_accounts_inputs_and_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tabs::inspector::START_READS;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hunt.ts");
+        std::fs::write(&path, NEEDS_KILLS).unwrap();
+        let (script, revision) = cx.update(|cx| {
+            install_library(dir.path(), cx);
+            (
+                ScriptCatalog::list_only(&path, cx),
+                AccountsStore::read(cx).generation(),
+            )
+        });
+        let order = |account: &str, kills: Value| {
+            json!({
+                "type":"run_account", "scriptId":script,
+                "target":{"accountId":account, "accountsRevision":revision, "inputsRevision":0,
+                          "same":"leave", "effect":"opens"},
+                "inputs":{"kind":"overrides","values":{"kills":kills}}
+            })
+        };
+        let bulk: Bulk = serde_json::from_value(json!({"instance":"a","sentAt":0,
+            "commands":[order("main",json!(4)), order("alt",json!(7)),
+                        order("alt",json!("bad")), order("alt",json!(7))]
+        }))
+        .unwrap();
+        let mut actions = bulk.into_commands().map(|command| command.action);
+        let mut app = cx.to_async();
+        let device = serde_json::from_value(json!("phone")).unwrap();
+        START_READS.set(0);
+        for action in actions.by_ref().take(2) {
+            assert!(matches!(
+                action.execute(&device, &mut app).await,
+                Ok(Executed::Account(_))
+            ));
+        }
+        assert_eq!(START_READS.get(), 1);
+        assert_eq!(
+            run(actions.next().unwrap(), &mut app).await,
+            Err(Refusal::Inputs)
+        );
+        std::fs::write(&path, PLAIN).unwrap();
+        assert_eq!(
+            run(actions.next().unwrap(), &mut app).await,
+            Err(Refusal::Script)
+        );
+    }
+
+    #[gpui::test]
+    async fn saved_account_run_plans_compare_inputs_and_keep_live_values_private(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tabs::{
+            jobs::ScriptPhase,
+            presence::{Login, Presence, ScriptState, Summary},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let hunt = dir.path().join("hunt.ts");
+        std::fs::write(&hunt, r#"export const inputs = {
+            kills: { type: "number", label: "Kills", default: 7 },
+            drops: { type: "select", label: "Drops", multiple: true, options: ["Gold", "Gems", "Bones"] }
+        };"#).unwrap();
+        let script = cx.update(|cx| {
+            install_library(dir.path(), cx);
+            TabRegistry::bind_commands(
+                |_, _| unreachable!(),
+                |_, _| unreachable!(),
+                |_, _| unreachable!(),
+                cx,
+            );
+            let live = ScriptState::test(hunt.to_str().unwrap(), ScriptPhase::Running, None);
+            TabRegistry::supply_presences(
+                move |id| {
+                    let login = if *id == AccountId::of("main") {
+                        Login::Online
+                    } else {
+                        Login::LoggedOut
+                    };
+                    let mut summary = Summary::test(login, Some(live.clone()));
+                    let values = json!({"kills":7,"drops":["Gold","Gems"]})
+                        .as_object()
+                        .unwrap()
+                        .clone();
+                    std::sync::Arc::make_mut(&mut summary.script).effective_inputs =
+                        Some(values.into());
+                    Presence::Open(summary)
+                },
+                cx,
+            );
+            ScriptCatalog::list_only(&hunt, cx)
+        });
+        let mut app = cx.to_async();
+        crate::remote::catalog::inspect(&script, &mut app)
+            .await
+            .unwrap();
+        let plan = |same, values| {
+            let order = json!({"type":"plan_run","accounts":["main","alt"],"scriptId":script,"values":values,"same":same});
+            serde_json::from_value(order).unwrap()
+        };
+        for (same, values, expected) in [
+            (
+                "leave",
+                json!({"kills":7,"drops":["Gems","Gold"]}),
+                ["stays", "logsIn"],
+            ),
+            (
+                "leave",
+                json!({"drops":["Gold","Bones"]}),
+                ["stops", "stops"],
+            ),
+            (
+                "leave",
+                json!({"kills":8,"drops":["Gold","Gems"]}),
+                ["stops", "stops"],
+            ),
+            (
+                "restart",
+                json!({"kills":7,"drops":["Gold","Gems"]}),
+                ["stops", "stops"],
+            ),
+        ] {
+            assert_eq!(
+                run(plan(same, values), &mut app).await,
+                Ok(json!({"effects":expected}))
+            );
+        }
+        let duplicate = plan("leave", json!({"drops":["Gold","Gold"]}));
+        assert_eq!(run(duplicate, &mut app).await, Err(Refusal::Inputs));
     }
 
     #[gpui::test]
@@ -997,6 +1267,7 @@ export default function* () {}"#;
         let initial = revision();
         let edit = |mut body: Value| {
             body["instance"] = json!("abc");
+            body["sentAt"] = json!(0);
             let command: Command = serde_json::from_value(body).unwrap();
             let mut app = cx.to_async();
             async move { run(command.action, &mut app).await }
@@ -1022,7 +1293,7 @@ export default function* () {}"#;
         assert!(saved().launch.grid && !saved().launch.new_window);
 
         assert_eq!(edit(create).await, Err(Refusal::AccountsChanged));
-        let trigger = json!({"at":"12:30:00","days":["Mon","Fri"]});
+        let trigger = json!({"at":"12:30:00","days":["Mon","Fri"],"restartInterrupted":true});
         for mut body in [
             json!({"type":"update_setup","setup":daily}),
             json!({"type":"duplicate_setup"}),
@@ -1088,6 +1359,10 @@ export default function* () {}"#;
             .unwrap()["setupId"]
             .clone();
         let overlap = schedule(&boss).await.unwrap_err();
+        assert!(matches!(
+            overlap,
+            Refusal::ScheduleConflict { overlap: true, .. }
+        ));
         let (code, message) = overlap.describe();
         assert_eq!(code, StatusCode::CONFLICT);
         assert_eq!(
@@ -1098,6 +1373,21 @@ export default function* () {}"#;
             schedule(&json!(SetupId::numbered(9))).await,
             Err(Refusal::SetupGone)
         );
+
+        let steps = json!([{"scriptId":script}]);
+        update(steps.clone(), json!(["alt"])).await.unwrap();
+        schedule(&boss).await.unwrap();
+        let before = revision();
+        let refused = update(steps, json!(["alt", "main"])).await;
+        assert!(
+            matches!(
+                refused,
+                Err(Refusal::ScheduleConflict { overlap: true, .. })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(revision(), before);
+        assert_eq!(saved().members, [AccountId::of("alt")]);
 
         edit(json!({"type":"clear_schedule","setupId":id,"accountsRevision":revision()}))
             .await

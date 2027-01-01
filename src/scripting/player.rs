@@ -270,7 +270,7 @@ mod tests {
         FakeLoader::new(move |callback, _| {
             Ok(match callback {
                 "player.getAvatarState" => Value::Number(f64::from(state.get())),
-                "flash.getGameObjectS" => Value::String(r#""Hero""#.into()),
+                "auth.getUsername" => Value::String("Hero".into()),
                 other => panic!("unexpected call {other}"),
             })
         })
@@ -336,7 +336,7 @@ mod tests {
                     Value::Number(2.0)
                 }
                 "player.getAvatarState" => Value::Number(1.0),
-                "flash.getGameObjectS" => Value::String(r#""Hero""#.into()),
+                "auth.getUsername" => Value::String("Hero".into()),
                 other => panic!("unexpected call {other}"),
             })
         });
@@ -367,7 +367,7 @@ mod tests {
         events.publish(&update("Other", 1));
         events.publish(&update("hero", 2));
         assert!(futures::poll!(&mut cooldown).is_pending());
-        assert_eq!(loader.count("flash.getGameObjectS"), 2);
+        assert_eq!(loader.count("auth.getUsername"), 2);
         assert!(futures::poll!(&mut wait).is_pending());
         assert_eq!(loader.total_calls(), 3);
         for _ in 0..100 {
@@ -478,9 +478,7 @@ mod tests {
             }
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "flash.getGameObject" if args == [Value::String("objServerInfo.sName".into())] => {
-                    Value::String(r#""Twilly""#.into())
-                }
+                "auth.getCurrentServer" => Value::from("Twilly"),
                 "world.getAreaName" => Value::String("battleon-1234".into()),
                 "player.getMap" => Value::String("battleon".into()),
                 "player.getCell" => Value::String("Enter".into()),
@@ -494,7 +492,7 @@ mod tests {
                 "player.jump" | "world.isCellReady" | "world.isActionAvailable" => {
                     Value::Bool(true)
                 }
-                "flash.isNull" => Value::Bool(false),
+                "world.hasPad" => Value::Bool(true),
                 "player.isAlive" => Value::Bool(!lying.get()),
                 "player.getAvatarState" => Value::Number(1.0),
                 "player.goToPlayer" => {

@@ -142,10 +142,10 @@ mod tests {
             let mut game = seen.borrow_mut();
             match callback {
                 "player.getReadiness" => Ok(readiness(game.in_game, game.in_game, game.in_game)),
-                "flash.sendClientPacket" => Ok(Value::Null),
-                "flash.callGameFunction" if game.broken => Err(BridgeError::Stopped),
-                "flash.callGameFunction" => {
-                    let Value::String(packet) = &args[1] else {
+                "packets.sendToClient" => Ok(Value::Null),
+                "packets.sendToServer" if game.broken => Err(BridgeError::Stopped),
+                "packets.sendToServer" => {
+                    let Value::String(packet) = &args[0] else {
                         panic!("a packet is text");
                     };
                     game.sent.push((started.elapsed(), packet.clone()));

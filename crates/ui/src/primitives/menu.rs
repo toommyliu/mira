@@ -48,6 +48,12 @@ enum Mark {
 
 enum Kind {
     Action(Handler),
+    Footer {
+        status: SharedString,
+        icon: Icon,
+        busy: bool,
+        action: Handler,
+    },
     Submenu(Vec<MenuItem>),
     Header,
     Separator,
@@ -107,6 +113,26 @@ impl MenuItem {
         f: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         Self::with(Kind::Action(Rc::new(f)), label.into())
+    }
+
+    pub fn footer_action(
+        status: impl Into<SharedString>,
+        icon: Icon,
+        label: impl Into<SharedString>,
+        busy: bool,
+        action: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self::with(
+            Kind::Footer {
+                status: status.into(),
+                icon,
+                busy,
+                action: Rc::new(action),
+            },
+            label.into(),
+        )
+        .keep_open()
+        .pinned()
     }
 
     pub fn switch(
@@ -223,6 +249,7 @@ impl MenuItem {
     fn navigable(&self) -> bool {
         match self.kind {
             Kind::Action(_) | Kind::Submenu(_) => !self.disabled,
+            Kind::Footer { busy, .. } => !busy && !self.disabled,
             Kind::Header | Kind::Separator => false,
         }
     }
@@ -234,7 +261,24 @@ impl ParentElement for MenuItem {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Highlight {
+    Row(usize),
+    Footer,
+}
+
+impl Highlight {
+    fn at(index: usize, footer: bool) -> Self {
+        if footer {
+            Self::Footer
+        } else {
+            Self::Row(index)
+        }
+    }
+}
+
 pub(crate) struct Meta {
+    footer: bool,
     label: SharedString,
     key: Option<SharedString>,
     navigable: bool,
@@ -248,11 +292,15 @@ fn metas(items: &[MenuItem]) -> Rc<[Meta]> {
     items
         .iter()
         .map(|item| Meta {
+            footer: matches!(item.kind, Kind::Footer { .. }),
             label: item.label.clone(),
             key: item.key.clone(),
             navigable: item.navigable(),
             on_select: match &item.kind {
-                Kind::Action(handler) if !item.disabled => Some(handler.clone()),
+                Kind::Action(handler)
+                | Kind::Footer {
+                    action: handler, ..
+                } if item.navigable() => Some(handler.clone()),
                 _ => None,
             },
             dismiss: item.dismiss.as_ref().map(|(_, handler)| handler.clone()),
@@ -310,7 +358,7 @@ pub(crate) enum PopupKind {
 
 pub(crate) struct MenuState {
     pub(crate) open: bool,
-    highlighted: Option<usize>,
+    highlighted: Option<Highlight>,
     submenu: Option<(usize, Option<usize>)>,
     pub(crate) position: Option<Point<Pixels>>,
     return_focus: Option<FocusHandle>,
@@ -326,6 +374,7 @@ pub(crate) struct MenuState {
     started: bool,
     pub(crate) opened_from_keyboard: bool,
     pub(super) stays_open_in_background: bool,
+    on_open: Option<Handler>,
     pub(super) on_close: Option<Handler>,
     _activation: Subscription,
     _release: Subscription,
@@ -364,6 +413,7 @@ impl MenuState {
             started: false,
             opened_from_keyboard: false,
             stays_open_in_background: false,
+            on_open: None,
             on_close: None,
             _activation: activation,
             _release: release,
@@ -468,13 +518,13 @@ pub(crate) fn state(
 
 pub(crate) fn open(
     state: &Entity<MenuState>,
-    highlighted: Option<usize>,
+    highlighted: Option<Highlight>,
     position: Option<Point<Pixels>>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let return_focus = window.focused(cx);
-    let focus = state.update(cx, |menu, cx| {
+    let (focus, on_open) = state.update(cx, |menu, cx| {
         menu.open = true;
         menu.started = true;
         menu.aim.reset();
@@ -485,15 +535,18 @@ pub(crate) fn open(
         menu.position = position;
         menu.return_focus = return_focus;
         cx.notify();
-        menu.focus.clone()
+        (menu.focus.clone(), menu.on_open.clone())
     });
     window.focus(&focus, cx);
+    if let Some(on_open) = on_open {
+        on_open(window, cx);
+    }
 }
 
 pub(crate) fn hand_off(
     from: &Entity<MenuState>,
     to: &Entity<MenuState>,
-    highlighted: Option<usize>,
+    highlighted: Option<Highlight>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -580,7 +633,7 @@ fn activate(
             .then(|| nav::step(None, sub.len(), Step::First, false, |i| sub[i].navigable))
             .flatten();
         state.update(cx, |menu, cx| {
-            menu.highlighted = Some(index);
+            menu.highlighted = Some(Highlight::Row(index));
             menu.submenu_scroll.reveal.set(keyboard);
             menu.submenu = Some((index, first));
             cx.notify();
@@ -734,7 +787,7 @@ fn key_down(
                 return;
             };
             state.update(cx, |menu, cx| {
-                menu.highlighted = Some(next);
+                menu.highlighted = Some(Highlight::at(next, metas[next].footer));
                 menu.rest_scroll.reveal.set(true);
                 menu.submenu = None;
                 cx.notify();
@@ -818,7 +871,10 @@ fn scroll_clear_of_arrow(handle: &ScrollHandle, index: usize, checked: usize, fa
 }
 
 fn current(metas: &[Meta], menu: &MenuState) -> (Option<usize>, Option<(usize, Option<usize>)>) {
-    let highlighted = menu.highlighted.filter(|&index| index < metas.len());
+    let highlighted = menu.highlighted.and_then(|highlight| match highlight {
+        Highlight::Row(index) => metas.get(index).filter(|item| !item.footer).map(|_| index),
+        Highlight::Footer => metas.iter().rposition(|item| item.footer),
+    });
     let submenu = menu.submenu.and_then(|(parent, at)| {
         let sub = metas.get(parent)?.submenu.as_ref()?;
         let selected = at.and_then(|at| {
@@ -877,7 +933,7 @@ fn split(mut rows: Vec<AnyElement>, scrolled: &Range<usize>) -> [Vec<AnyElement>
     [rows, middle, after]
 }
 
-pub(crate) fn first_navigable(items: &[MenuItem], from_end: bool) -> Option<usize> {
+pub(crate) fn first_navigable(items: &[MenuItem], from_end: bool) -> Option<Highlight> {
     nav::step(
         None,
         items.len(),
@@ -885,6 +941,7 @@ pub(crate) fn first_navigable(items: &[MenuItem], from_end: bool) -> Option<usiz
         false,
         |i| items[i].navigable(),
     )
+    .map(|i| Highlight::at(i, matches!(items[i].kind, Kind::Footer { .. })))
 }
 
 pub(crate) fn panel_shell(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
@@ -983,6 +1040,60 @@ fn rows(
                     .text_color(theme.muted_foreground)
                     .child(label)
                     .into_any_element(),
+                Kind::Footer {
+                    status, icon, busy, ..
+                } => {
+                    let lit = highlighted == Some(index);
+                    let button = row(id, index, parent.is_some(), metas, state, layout)
+                        .role(Role::Button)
+                        .aria_label(label.clone())
+                        .aria_description(status.clone())
+                        .when(lit, |button| {
+                            button.aria_active_descendant_of(focus, window)
+                        })
+                        .size(layout.control_sm)
+                        .px_0()
+                        .justify_center()
+                        .rounded(theme.radius.control)
+                        .when(!disabled && !busy, |button| {
+                            button
+                                .pointer_cursor(theme)
+                                .hover(|button| button.bg(theme.ghost_hover()))
+                                .when(lit && nav::keyboard_input(window, cx), |button| {
+                                    button.bg(theme.accent)
+                                })
+                        })
+                        .when(disabled && !busy, |button| {
+                            button.opacity(crate::theme::DISABLED_OPACITY)
+                        })
+                        .map(|button| {
+                            if busy {
+                                button.child(super::Spinner::new("checking").size(LEAD_SLOT))
+                            } else {
+                                button.child(super::icon(icon, theme.popover_foreground))
+                            }
+                        });
+                    h_flex()
+                        .flex_none()
+                        .h(layout.control)
+                        .pl(layout.space(2.0))
+                        .pr(PANEL_INSET)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_caption(typography)
+                                .text_color(if danger {
+                                    theme.destructive
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(status),
+                        )
+                        .child(super::Tooltip::new("footer-tip", label, button))
+                        .into_any_element()
+                }
                 Kind::Action(_) | Kind::Submenu(_) => {
                     position += 1;
                     let lit = highlighted == Some(index);
@@ -1312,10 +1423,10 @@ fn row(
             let open_state = state.clone();
             let opens = metas[index].submenu.is_some();
             let navigable = metas[index].navigable;
+            let highlight = navigable.then_some(Highlight::at(index, metas[index].footer));
             row.on_mouse_move(move |event, window, cx| {
                 let at = event.position;
                 let menu = open_state.read(cx);
-                let highlight = navigable.then_some(index);
                 let parent = (opens && navigable).then_some(index);
                 if menu.highlighted == highlight && menu.submenu.map(|(parent, _)| parent) == parent
                 {
@@ -1690,6 +1801,7 @@ pub(crate) fn trigger_handlers(
     initial: Option<usize>,
     beside: bool,
 ) -> (TriggerHandler, KeyHandler) {
+    let initial = initial.map(Highlight::Row);
     let press_state = state.clone();
     let key_state = state.clone();
     let press = Rc::new(move |window: &mut Window, cx: &mut App| {
@@ -1727,6 +1839,7 @@ pub struct DropdownMenu {
     id: ElementId,
     trigger: Option<Button>,
     items: ItemsBuilder,
+    on_open: Option<Handler>,
     placement: Placement,
     width: Option<Pixels>,
     max_height: Pixels,
@@ -1743,6 +1856,7 @@ impl DropdownMenu {
             id: id.into(),
             trigger: None,
             items: Rc::new(|_, _| Vec::new()),
+            on_open: None,
             placement: Placement::new(Side::Bottom, Align::Start),
             width: None,
             max_height: MENU_MAX_HEIGHT,
@@ -1803,6 +1917,11 @@ impl DropdownMenu {
         self
     }
 
+    pub fn on_open(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(Rc::new(f));
+        self
+    }
+
     pub fn refreshes_every(mut self, period: Duration) -> Self {
         self.refresh = Some(period);
         self
@@ -1851,6 +1970,9 @@ impl RenderOnce for DropdownMenu {
             .clone()
             .unwrap_or_else(|| state(&self.id, self.default_open, window, cx));
         close_when_focus_leaves(&state, window, cx);
+        if self.on_open.is_some() || state.read(cx).on_open.is_some() {
+            state.update(cx, |menu, _| menu.on_open = self.on_open);
+        }
         let trigger = self
             .trigger
             .unwrap_or_else(|| Button::new((self.id.clone(), "trigger"), "Menu"));
@@ -1900,7 +2022,10 @@ impl RenderOnce for DropdownMenu {
             let mut items = (self.items)(window, cx);
             let id = self.id.clone();
             let has_preview = items.iter().any(|item| item.preview.is_some());
-            let preview = state.read(cx).highlighted.and_then(|index| {
+            let preview = state.read(cx).highlighted.and_then(|highlight| {
+                let Highlight::Row(index) = highlight else {
+                    return None;
+                };
                 let preview = items.get_mut(index)?.preview.take()?;
                 let scroll = window
                     .use_keyed_state(

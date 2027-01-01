@@ -7,32 +7,30 @@ use gpui::{
 use mira_ui::{
     ActiveTheme as _, StyledExt as _, Theme, h_flex,
     primitives::{
-        Align, Button, Icon, Input, InputEvent, Placement, Popover, Side, Spinner, ToggleGroup,
-        ToggleItem,
+        Align, Button, Checkbox, CheckedState, Icon, Input, InputEvent, Placement, Popover, Side,
+        Spinner, ToggleGroup, ToggleItem,
         button::{Size, Variant},
         icon,
     },
     v_flex,
 };
 
-use super::{Manager, NO_SCRIPT, Topic, commands, input, overview::small, with};
+use super::{Manager, NO_SCRIPT, Says, Topic, commands, input, overview::small, with};
 use crate::{
     accounts::{
         AccountsStore,
         setups::{Setup, SetupId},
     },
-    fleet::{commands::ScheduleOverlap, view::SetupView},
+    fleet::view::SetupView,
     schedules::{
         self, Days, NextRun, Planned, RunResult, ScheduleError, ScheduleOutcome, ScheduleTrigger,
     },
     tabs::setup::{Unstarted, at_step},
-    windows::{clock::Hours, redacted},
+    windows::clock::Hours,
 };
 
 const NO_TIME: &str = "Enter a start time";
 const TIME: &str = "Enter a time like 18:30 or 6:30 PM";
-const SAME_START: &str =
-    "Another setup with one of these accounts is scheduled to start at the same time.";
 const DAYS: &str = "Choose at least one day";
 const WEEK: [Weekday; 7] = [
     Weekday::Mon,
@@ -50,38 +48,14 @@ pub(super) enum Part {
     Setup,
 }
 
-#[derive(Clone, Debug)]
-pub(super) enum Refusal {
-    Says(SharedString),
-    Overlap(ScheduleOverlap),
-}
-
-impl Refusal {
-    fn text(&self, cx: &App) -> SharedString {
-        match self {
-            Self::Says(text) => text.clone(),
-            Self::Overlap(overlap) => {
-                let account = overlap.account_name.clone();
-                let setup = overlap.setup_name.clone();
-                ScheduleOverlap {
-                    account_name: redacted::account_name(&overlap.account, account, cx).into(),
-                    setup_name: redacted::setup(overlap.setup, setup, cx).into(),
-                    ..overlap.clone()
-                }
-                .message()
-                .into()
-            }
-        }
-    }
-}
-
 pub(super) struct ScheduleForm {
     setup: Setup,
     existing: bool,
     saved_time: Option<(NaiveTime, String)>,
     pub(super) days: WeekdaySet,
+    pub(super) restart_interrupted: bool,
     pub(super) time: Entity<Input>,
-    error: Option<(Part, Refusal)>,
+    error: Option<(Part, Says)>,
     checking: Option<Task<()>>,
     _time: Subscription,
 }
@@ -112,7 +86,7 @@ impl ScheduleForm {
         });
     }
 
-    fn set_error(&mut self, error: Option<(Part, Refusal)>, cx: &mut App) {
+    fn set_error(&mut self, error: Option<(Part, Says)>, cx: &mut App) {
         self.error = error;
         self.checking = None;
         self.describe(cx);
@@ -200,18 +174,7 @@ pub(super) fn next_text(next: NextRun, now: DateTime<Utc>) -> String {
 }
 
 pub(super) fn last_text(last: ScheduleOutcome, now: DateTime<Utc>, hours: Hours) -> String {
-    let result = match last.result {
-        RunResult::Started => "Started",
-        RunResult::NoSetup => "Setup not found",
-        RunResult::AccountsUnreadable => "Accounts unreadable",
-        RunResult::NoScript => "No script",
-        RunResult::NoMembers => "No accounts",
-        RunResult::DotnetUnavailable => ".NET unavailable",
-        RunResult::ScriptBroken => "Script broken",
-        RunResult::NeedsInputs => "Needs inputs",
-        RunResult::InputsUnreadable => "Inputs unreadable",
-        RunResult::Unavailable => "Unavailable",
-    };
+    let result = last.result.label();
     let at = schedules::local(last.at);
     let day = if at.date() == schedules::local(now).date() {
         "today".to_owned()
@@ -254,6 +217,7 @@ impl Manager {
             existing,
             saved_time,
             days: trigger.days.set(),
+            restart_interrupted: trigger.restart_interrupted,
             time,
             error: None,
             checking: None,
@@ -312,15 +276,16 @@ impl Manager {
             return self.finish_schedule(Err(ScheduleError::SetupChanged), cx);
         }
         let Some(at) = form.starts_at(cx) else {
-            return self.refuse_schedule(Part::Time, Refusal::Says(TIME.into()), cx);
+            return self.refuse_schedule(Part::Time, Says::Text(TIME.into()), cx);
         };
         if setup.queue.is_empty() {
-            return self.refuse_schedule(Part::Setup, Refusal::Says(NO_SCRIPT.into()), cx);
+            return self.refuse_schedule(Part::Setup, Says::Text(NO_SCRIPT.into()), cx);
         }
-        let trigger = ScheduleTrigger { at, days };
-        if let Some(overlap) = commands::schedule_overlap(setup, trigger, cx) {
-            return self.refuse_schedule(Part::Time, Refusal::Overlap(overlap), cx);
-        }
+        let trigger = ScheduleTrigger {
+            at,
+            days,
+            restart_interrupted: form.restart_interrupted,
+        };
         let setup = setup.clone();
         let checking = cx.spawn(async move |this, cx| {
             let refused = match commands::check_schedule(&setup, cx).await {
@@ -337,7 +302,7 @@ impl Manager {
             };
             if let Some(message) = refused {
                 let _ = this.update(cx, |this, cx| {
-                    this.refuse_schedule(Part::Setup, Refusal::Says(message.into()), cx)
+                    this.refuse_schedule(Part::Setup, Says::Text(message.into()), cx)
                 });
                 return;
             }
@@ -350,7 +315,7 @@ impl Manager {
         }
     }
 
-    pub(super) fn refuse_schedule(&mut self, part: Part, refusal: Refusal, cx: &mut Context<Self>) {
+    pub(super) fn refuse_schedule(&mut self, part: Part, refusal: Says, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.schedule {
             form.set_error(Some((part, refusal)), cx);
             cx.notify();
@@ -368,8 +333,8 @@ impl Manager {
         match result {
             Err(error) if !error.retries() => {
                 let (part, refusal) = match error {
-                    ScheduleError::Overlap(_) => (Part::Time, self.overlap(cx)),
-                    _ => (Part::Setup, Refusal::Says(error.to_string().into())),
+                    ScheduleError::Overlap(overlap) => (Part::Time, Says::Overlap(overlap)),
+                    _ => (Part::Setup, Says::Text(error.to_string().into())),
                 };
                 if let Some(form) = &mut self.schedule
                     && let Some(setup) = AccountsStore::read(cx).setup(form.setup.id())
@@ -383,16 +348,6 @@ impl Manager {
                 self.settle(Topic::Edits);
             }
         }
-    }
-
-    fn overlap(&self, cx: &App) -> Refusal {
-        let found = self.schedule.as_ref().and_then(|form| {
-            let days = Days::of(form.days)?;
-            let at = form.starts_at(cx)?;
-            let setup = AccountsStore::read(cx).setup(form.setup.id())?;
-            commands::schedule_overlap(setup, ScheduleTrigger { at, days }, cx)
-        });
-        found.map_or_else(|| Refusal::Says(SAME_START.into()), Refusal::Overlap)
     }
 
     pub(super) fn report_schedule_change(&mut self, result: Result<(), ScheduleError>) {
@@ -451,6 +406,22 @@ impl Manager {
             let text = last_text(last, schedules::now(cx), hours);
             note(theme, "last-run", text).when(failed, |note| note.text_color(theme.destructive))
         });
+        let restart = Checkbox::new(
+            "schedule-restart",
+            "Restart interrupted scripts afterward",
+            if form.restart_interrupted {
+                CheckedState::Checked
+            } else {
+                CheckedState::Unchecked
+            },
+        )
+        .on_toggle(with(cx, |this, on, cx| {
+            if let Some(form) = &mut this.schedule {
+                form.restart_interrupted = on;
+                form.set_error(None, cx);
+                cx.notify();
+            }
+        }));
         let wrong = match form.error(cx) {
             Some((_, message)) => Some(message),
             None if form.days.is_empty() && !form.existing => Some(DAYS.into()),
@@ -465,6 +436,7 @@ impl Manager {
                         .gap(theme.space(2.5))
                         .child(self.schedule_days(theme, form.days, cx))
                         .child(starts_at(theme, form, hours, cx))
+                        .child(restart)
                         .children(last)
                         .children(wrong.map(|wrong| problem(theme, "schedule-problem", wrong))),
                 )
@@ -632,22 +604,26 @@ pub(super) fn problem(
 }
 
 fn starts_at(theme: &Theme, form: &ScheduleForm, hours: Hours, cx: &App) -> Div {
-    let refresh = (!form.existing).then(|| {
-        let refresh = hours.time(schedules::refresh_time(cx));
-        note(
-            theme,
-            "dailies-refresh",
-            format!("Dailies refresh at {refresh}"),
+    let refresh = hours.time(schedules::refresh_time(cx));
+    let hint = SharedString::from(format!("Dailies refresh at {refresh}"));
+    let info = Popover::new("daily-refresh")
+        .trigger(
+            Button::icon("refresh-info", Icon::Info, "Daily refresh time")
+                .variant(Variant::Inset)
+                .size(Size::Small)
+                .tooltip(hint.clone()),
         )
-    });
+        .placement(Placement::new(Side::Top, Align::Start))
+        .width(px(172.0))
+        .inset(theme.space(2.0))
+        .content(move |_, _, cx| {
+            note(cx.theme(), "dailies-refresh", hint.clone())
+                .text_color(cx.theme().foreground)
+                .text_center()
+                .into_any_element()
+        });
     h_flex()
-        .justify_between()
-        .gap(theme.space(2.0))
-        .child(
-            v_flex()
-                .min_w_0()
-                .child(field_label(theme, "Starts at"))
-                .children(refresh),
-        )
-        .child(div().flex_none().w(px(96.0)).child(form.time.clone()))
+        .child(field_label(theme, "Starts at"))
+        .child(info)
+        .child(div().ml_auto().w(px(96.0)).child(form.time.clone()))
 }

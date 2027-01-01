@@ -224,7 +224,10 @@ fn a_shortcut_reset_explains_who_uses_the_default_until_it_is_free(cx: &mut gpui
         )
         .unwrap();
     });
-    let (view, cx) = cx.add_window_view(|_, cx| SettingsWindow::new(cx));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        window.activate_window();
+        SettingsWindow::new(cx)
+    });
     cx.simulate_accessibility_activation();
     view.update(cx, |settings, cx| settings.show(Pane::Shortcuts, cx));
     let reset = |cx: &mut gpui::VisualTestContext| {
@@ -238,16 +241,30 @@ fn a_shortcut_reset_explains_who_uses_the_default_until_it_is_free(cx: &mut gpui
             .unwrap()
             .clone()
     };
+    let hover_reset = |cx: &mut gpui::VisualTestContext| {
+        let at = cx.debug_bounds("Bank-reset").unwrap().center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.debug_bounds("Bank-reset-tooltip").is_some()
+    };
     let blocked = reset(cx);
-    assert_eq!(blocked["description"], "Run or stop script uses ⌘B.");
+    let expected = "Can't reset while ⌘B is used by Run or stop script.";
+    assert_eq!(blocked["description"], expected);
     assert_eq!(blocked["disabled"], true);
+    assert!(!hover_reset(cx));
+    let search = view.read_with(cx, |settings, _| settings.search.clone());
+    search.update(cx, |input, cx| input.set_text("can't reset", cx));
+    assert!(screen(cx).contains("Reset bank"));
+    search.update(cx, |input, cx| input.set_text("", cx));
     view.update(cx, |_, cx| {
         set_shortcut(Shortcut::StartStopScript, None, cx).unwrap();
         cx.notify();
     });
     let available = reset(cx);
     assert_ne!(available["disabled"], true);
-    assert_ne!(available["description"], blocked["description"]);
+    assert_ne!(available["description"], expected);
+    assert!(hover_reset(cx));
 }
 
 #[gpui::test]
@@ -446,6 +463,75 @@ fn computer_use_cancel_appearance_reset(cx: &mut gpui::TestAppContext) {
     assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(opener));
     assert_eq!(cx.update(|_, cx| settings::get(cx).clone()), before);
     assert_eq!(Settings::load(&path).unwrap(), before);
+}
+
+fn labs_window<'a>(
+    path: &Path,
+    labs: &'static [settings::Lab],
+    cx: &'a mut gpui::TestAppContext,
+) -> &'a mut gpui::VisualTestContext {
+    let dir = path.parent().unwrap();
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        init(path.to_owned(), cx);
+        settings::set_available_labs(labs, cx);
+        packages::init(
+            dir.join("packages"),
+            dir.join("skua"),
+            dir.join("token"),
+            cx,
+        );
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let settings = SettingsWindow::new(cx);
+        window.activate_window();
+        window.focus(&settings.focus, cx);
+        settings
+    });
+    cx.simulate_accessibility_activation();
+    cx
+}
+
+#[gpui::test]
+fn no_labs_hides_the_pane_and_ignores_saved_opt_ins(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, r#"{"headlessTabs":true}"#).unwrap();
+    let cx = labs_window(&path, &[], cx);
+    assert!(!cx.update(|_, cx| settings::lite_tabs(cx)));
+    let sidebar = screen(cx);
+    assert!(sidebar.contains("Remote access"));
+    assert!(!sidebar.contains("Labs"));
+    press(cx, "tab tab end");
+    assert!(screen(cx).contains("Web dashboard"));
+    press(cx, "cmd-f l i t e");
+    let results = screen(cx);
+    assert!(results.contains("Results"));
+    assert!(!results.contains("Lite tabs"));
+    assert!(Settings::load(&path).unwrap().lite_tabs);
+}
+
+#[gpui::test]
+fn lite_tabs_can_be_enabled_in_labs_and_disabled_from_search(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let cx = labs_window(&path, &[settings::Lab::LiteTabs], cx);
+    assert!(!cx.update(|_, cx| settings::lite_tabs(cx)));
+    for (keys, enabled) in [("tab tab end", true), ("cmd-f l i t e", false)] {
+        press(cx, keys);
+        let reached = (0..8).any(|_| {
+            press(cx, "tab");
+            let tree = accessibility_tree(cx);
+            let Some(focus) = tree["gpui_focus"].as_str() else {
+                return false;
+            };
+            tree["nodes"][focus]["aria"]["label"] == "Lite tabs"
+        });
+        assert!(reached, "{}", screen(cx));
+        press(cx, "space");
+        cx.run_until_parked();
+        assert_eq!(Settings::load(&path).unwrap().lite_tabs, enabled);
+    }
 }
 
 #[gpui::test]
@@ -1070,6 +1156,7 @@ fn snapshot_settings_window() {
             ]),
         },
         shortcuts: Overrides::from([
+            (Shortcut::StartStopScript, Some("cmd-b".into())),
             (Shortcut::Bank, Some("cmd-j".into())),
             (Shortcut::Packets, None),
         ]),
@@ -1080,6 +1167,13 @@ fn snapshot_settings_window() {
             "settings",
             SETTINGS_HEIGHT,
             Pane::General,
+            Settings::default(),
+            "",
+        ),
+        (
+            "settings-labs",
+            SETTINGS_HEIGHT,
+            Pane::Labs,
             Settings::default(),
             "",
         ),
@@ -1180,6 +1274,9 @@ fn snapshot_settings_window() {
             keys,
             move |window, cx| {
                 settings::preview(PathBuf::new(), settings.clone(), cx);
+                if pane == Pane::Labs {
+                    settings::set_available_labs(&[settings::Lab::LiteTabs], cx);
+                }
                 packages::init(
                     std::env::temp_dir().join("mira-settings-snapshot-packages"),
                     std::env::temp_dir().join("mira-settings-snapshot-skua"),

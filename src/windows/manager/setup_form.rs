@@ -24,7 +24,7 @@ use mira_ui::{
 use uuid::Uuid;
 
 use super::{
-    Manager, Page, Scope, Topic,
+    Manager, Page, Says, Scope, Topic,
     commands::{self, ScriptRef, SetupDraft, SetupUpdateError},
     input,
     picker::ROW,
@@ -100,7 +100,7 @@ pub(super) struct SetupForm {
     carry: Option<Carry>,
     pub(super) launch: Launch,
     stage: Stage,
-    pub(super) error: Option<SharedString>,
+    pub(super) error: Option<Says>,
     scroll: ScrollHandle,
     add: FocusHandle,
     _scan: Task<()>,
@@ -108,6 +108,10 @@ pub(super) struct SetupForm {
 }
 
 impl SetupForm {
+    pub(super) fn error(&self, cx: &App) -> Option<SharedString> {
+        self.error.as_ref().map(|error| error.text(cx))
+    }
+
     pub(super) fn reason(&self, cx: &App) -> Option<&'static str> {
         if self.name.read(cx).text().trim().is_empty() {
             Some(if self.hides_name(cx) {
@@ -150,8 +154,8 @@ impl SetupForm {
         }
     }
 
-    fn scripts(&self) -> impl Iterator<Item = PathBuf> {
-        self.steps.iter().map(|step| step.pick.script.clone())
+    fn scripts(&self) -> impl Iterator<Item = &PathBuf> {
+        self.steps.iter().map(|step| &step.pick.script)
     }
 
     fn step(&self, key: usize) -> Option<&StepDraft> {
@@ -188,11 +192,6 @@ async fn gone(scripts: Vec<PathBuf>, cx: &AsyncApp) -> HashSet<PathBuf> {
             .collect()
     })
     .await
-}
-
-fn listed(script: &Path, cx: &App) -> bool {
-    ScriptCatalog::latest(cx)
-        .is_some_and(|library| library.entries.iter().any(|entry| entry.path == script))
 }
 
 impl Manager {
@@ -281,10 +280,13 @@ impl Manager {
         cx.spawn(async move |this, cx| {
             scan.await;
             let unlisted = this.read_with(cx, |this, cx| {
+                let library = ScriptCatalog::latest(cx);
+                let entry = |path: &Path| library.as_ref()?.entry(path);
                 this.setup_form
                     .iter()
                     .flat_map(SetupForm::scripts)
-                    .filter(|script| !listed(script, cx))
+                    .filter(|script| entry(script).is_none())
+                    .cloned()
                     .collect()
             });
             let Ok(unlisted) = unlisted else {
@@ -465,7 +467,7 @@ impl Manager {
             return;
         };
         let (editing, revision) = (form.editing, Some(form.revision));
-        let scripts = form.scripts().collect();
+        let scripts = form.scripts().cloned().collect();
         let draft = form.draft(cx);
         let sent = draft.clone();
         let save = cx.spawn(async move |this, cx| {
@@ -517,7 +519,7 @@ impl Manager {
                 if matches!(error, SetupUpdateError::Save(_)) {
                     form.revision = AccountsStore::read(cx).generation();
                 }
-                form.error = Some(error.to_string().into());
+                form.error = Some(error.into());
             }),
         }
     }
@@ -567,7 +569,7 @@ impl Manager {
             .on_close(move |window, cx| close((), window, cx));
         let saving = matches!(form.stage, Stage::Saving { .. });
         let reason = form.reason(cx);
-        let note = footer_note(theme, form.error.clone(), reason.unwrap_or_default().into());
+        let note = footer_note(theme, form.error(cx), reason.unwrap_or_default().into());
         dialog.footer_start_slot(note).action(
             Button::new("setup-save", save)
                 .variant(Variant::Primary)
@@ -616,6 +618,7 @@ impl Manager {
                 .aria_label("Scripts")
                 .flex_initial()
                 .min_h_0()
+                .gap(theme.space(1.0))
                 .pt(theme.space(1.0))
                 .px(theme.space(2.0))
                 .pb(theme.space(3.0)),
@@ -633,7 +636,7 @@ impl Manager {
         )
         .scrolls(&form.scroll)
         .pin_first(usize::from(form.steps.len() == 1))
-        .after(add);
+        .after(add.debug_selector(|| ADD.into()));
         let unread = ScriptCatalog::latest(cx).is_none();
         v_flex()
             .flex_1()
@@ -744,6 +747,8 @@ impl Manager {
             .min_w_0()
             .h_full()
             .p_0()
+            .ml(-theme.space(1.0))
+            .pl(theme.space(1.0))
             .rounded(theme.radius.small)
             .child(
                 h_flex()

@@ -12,17 +12,17 @@ use mira_ui::{
     h_flex,
     primitives::{
         Alert, Align, Button, Dialog, DropdownMenu, Field, Icon, Kbd, MenuItem, Placement, Side,
-        Signal, Tab, Tabs,
+        Signal, Tab, Tabs, ToggleGroup,
         button::{Size, Variant},
         icon, text_field,
     },
-    theme::tabular,
+    theme::{TEXT_BODY, tabular},
     v_flex,
 };
 
 use super::{
-    AddAccount, Ask, Confirming, Form, Manager, NewSetup, OpenSearch, PickServer, Problem, Scope,
-    ServerCheckStatus, ServerDirectory, join_names,
+    AddAccount, Ask, ClientMode, DialogState, Form, Manager, NewSetup, OpenSearch, PickServer,
+    Problem, Scope, ServerCheckStatus, ServerDirectory, join_names,
     overview::{need_you, small},
     plural,
     schedule::problem,
@@ -32,8 +32,7 @@ use crate::{
     accounts::{Account, AccountId, AccountsStore, setups::SetupId},
     domain::grabber::grouped,
     fleet::view::FleetSnapshot,
-    ruffle::net,
-    schedules, script_inputs, settings,
+    net, schedules, settings,
     tabs::script_catalog,
     windows::{
         capitalized,
@@ -101,14 +100,20 @@ pub(super) fn members_only(theme: &Theme) -> Div {
         .child("Members")
 }
 
-pub(super) fn server_players(server: &net::Server) -> SharedString {
+fn server_limit(server: &net::Server) -> Option<&'static str> {
     if !server.online {
-        "Offline".into()
+        Some("Offline")
     } else if server.players >= server.capacity {
-        "Full".into()
+        Some("Full")
     } else {
-        grouped(server.players.try_into().unwrap_or(i32::MAX)).into()
+        None
     }
+}
+
+pub(super) fn server_players(server: &net::Server) -> SharedString {
+    server_limit(server)
+        .map(SharedString::from)
+        .unwrap_or_else(|| grouped(server.players.try_into().unwrap_or(i32::MAX)).into())
 }
 
 pub(super) fn server_load(server: &net::Server, theme: &Theme) -> Div {
@@ -185,12 +190,12 @@ pub(super) fn back_link(
         .child(link)
 }
 
-pub(super) fn title(theme: &Theme, text: impl Into<SharedString>) -> Div {
+pub(super) fn title(theme: &Theme, text: impl IntoElement) -> Div {
     div()
         .text_size(theme.typography.body + px(2.0))
         .line_height(theme.layout.control)
         .font_weight(FontWeight::SEMIBOLD)
-        .child(text.into())
+        .child(text)
 }
 
 pub(super) fn list_fade(color: Hsla, scrolled: Pixels) -> Div {
@@ -246,6 +251,16 @@ fn setup_menu(this: &WeakEntity<Manager>, id: SetupId) -> Vec<MenuItem> {
         MenuItem::separator(),
         item("Delete…", |manager, id, _, cx| manager.ask_delete(id, cx)).danger(),
     ]
+}
+
+impl<T> DialogState<T> {
+    fn dialog(&self, id: &'static str, open: impl FnOnce(&T) -> AnyElement) -> Option<AnyElement> {
+        match self {
+            Self::Unused => None,
+            Self::Open(value) => Some(open(value)),
+            Self::Closed => Some(Dialog::new(id, false, "").into_any_element()),
+        }
+    }
 }
 
 impl Manager {
@@ -368,13 +383,11 @@ impl Manager {
                 .into_any_element()
         };
         let schedules_shown = self.page.account().is_none();
-        let paused = schedules::paused_by(cx).filter(|_| schedules_shown);
-        let paused = paused.map(|problem| {
-            let fix = match problem {
-                script_inputs::RecoveryProblem::Unsupported => "Update Mira to fix this.",
-                _ => "Open Scripts to fix this.",
-            };
-            let message = [Some(fix), schedules::missed_runs(cx)];
+        let paused = (schedules_shown && schedules::paused(cx)).then(|| {
+            let message = [
+                Some("Open Scripts to fix this."),
+                schedules::missed_runs(cx),
+            ];
             let message = message.into_iter().flatten().collect::<Vec<_>>();
             Alert::new(
                 "paused-schedules",
@@ -585,107 +598,142 @@ impl Manager {
             .into_any_element()
     }
 
-    fn form(&self, theme: &Theme, form: &Form, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn form(
+        &self,
+        theme: &Theme,
+        form: &Form,
+        fleet: &FleetSnapshot,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let layout = theme.layout;
-        let typography = theme.typography;
+        let scale = theme.typography.body / TEXT_BODY;
         let (username, password, other) = match form.error.clone() {
             Some(Problem::Username(message)) => (Some(message), None, None),
             Some(Problem::Password(message)) => (None, Some(message), None),
             Some(Problem::Other(message)) => (None, None, Some(message)),
             None => (None, None, None),
         };
-        let this = cx.weak_entity();
-        let pick: PickServer = Rc::new(move |server, _, cx| {
-            this.update(cx, |manager, cx| {
-                if let Some(form) = &mut manager.form {
-                    form.server = server;
-                }
-                cx.notify();
-            })
-            .ok();
-        });
-        let servers = ServerDirectory::servers(cx).to_vec();
         let current = form.server.clone();
-        let stats = current.as_deref().and_then(|name| {
-            servers
+        let restriction = current.as_deref().and_then(|name| {
+            let server = ServerDirectory::fresh_servers(cx)
                 .iter()
-                .find(|server| server.name == name)
-                .map(|server| server_stats(server, theme))
+                .find(|server| server.name == name)?;
+            server_limit(server).or(server.members.then_some("Members"))
         });
+        let pick: PickServer = Rc::new(super::with(cx, |manager, server, cx| {
+            if let Some(form) = &mut manager.form {
+                form.server = server;
+                cx.notify();
+            }
+        }));
         let server = DropdownMenu::new("account-server")
-            .max_height(px(320.0))
+            .on_open(|_, cx| {
+                if matches!(ServerDirectory::status(cx), ServerCheckStatus::Done(_)) {
+                    ServerDirectory::refresh_if_stale(cx);
+                }
+            })
+            .width((px(320.0) * scale).round())
+            .align(Align::End)
+            .max_height(px(268.0))
             .trigger(
-                Button::new(
-                    "account-server-trigger",
-                    current.clone().unwrap_or_else(|| NO_SERVER.into()),
-                )
-                .combobox(current.clone().map(Into::into))
-                .w_full()
-                .font_weight(FontWeight::NORMAL)
-                .end_slot(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::ChevronDown),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(current.is_none(), |label| {
-                            label.text_color(theme.muted_foreground)
-                        })
-                        .child(current.clone().unwrap_or_else(|| NO_SERVER.into())),
-                )
-                .children(stats),
+                Button::new("account-server-trigger", "Server")
+                    .combobox(current.clone().map(Into::into))
+                    .w_full()
+                    .font_weight(FontWeight::NORMAL)
+                    .end_slot(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::ChevronDown),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(current.is_none(), |label| {
+                                label.text_color(theme.muted_foreground)
+                            })
+                            .child(current.clone().unwrap_or_else(|| NO_SERVER.into())),
+                    )
+                    .children(restriction.map(|label| {
+                        div()
+                            .text_size(small(theme))
+                            .text_color(theme.warning)
+                            .child(label)
+                    })),
             )
-            .items(move |_, cx| server_items(&servers, Some(current.as_deref()), &pick, cx));
-        let checking = matches!(
-            ServerDirectory::status(cx),
-            ServerCheckStatus::Idle | ServerCheckStatus::Running
-        );
-        let refresh = Button::icon("refresh-servers", Icon::RefreshCw, "Check again")
-            .variant(Variant::Ghost)
-            .size(Size::Small)
-            .busy(checking)
-            .disabled(!checking && !ServerDirectory::ready(cx))
-            .on_click(cx.listener(|_, _, _, cx| ServerDirectory::refresh(cx)));
-        let body =
-            v_flex()
-                .gap(layout.space(3.0))
-                .child(
-                    h_flex()
-                        .items_start()
-                        .gap(layout.space(3.0))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Field::new("Username", form.username.clone()).error(username),
-                            ),
-                        )
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Field::new("Password", form.password.clone()).error(password),
-                            ),
-                        ),
+            .items(move |_, cx| {
+                let status = ServerDirectory::status(cx);
+                let servers = ServerDirectory::servers(cx);
+                let mut items = Vec::new();
+                if !servers.is_empty() || matches!(status, ServerCheckStatus::Done(_)) {
+                    items = server_items(servers, Some(current.as_deref()), &pick, cx);
+                    items.push(MenuItem::separator().pinned());
+                }
+                let footer = MenuItem::footer_action(
+                    server_note(cx),
+                    Icon::RefreshCw,
+                    "Check again",
+                    matches!(status, ServerCheckStatus::Running),
+                    |_, cx| ServerDirectory::refresh(cx),
                 )
-                .child(Field::new("Display name · optional", form.name.clone()))
-                .child(
-                    Field::new("Login server", server).end_slot(
-                        h_flex()
-                            .h(typography.secondary_line)
-                            .gap(layout.space(1.5))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_color(theme.muted_foreground)
-                                    .child(server_note(ServerDirectory::status(cx))),
-                            )
-                            .child(refresh),
-                    ),
-                )
-                .children(other.map(|error| problem(theme, "account-problem", error)));
+                .disabled(!ServerDirectory::ready(cx));
+                items.push(match status {
+                    ServerCheckStatus::Failed(_) if servers.is_empty() => footer.danger(),
+                    _ => footer,
+                });
+                items
+            });
+        let mode = settings::lite_tabs(cx).then(|| {
+            let this = cx.weak_entity();
+            let chosen = form.client_mode();
+            let mode = ToggleGroup::new(
+                "account-mode",
+                "Tab mode",
+                ClientMode::ALL.map(ClientMode::label),
+                chosen as usize,
+            )
+            .full_width()
+            .on_select(move |index, _, cx| {
+                let _ = this.update(cx, |manager, cx| {
+                    if let Some(form) = &mut manager.form {
+                        form.mode = Some(ClientMode::ALL[index]);
+                        cx.notify();
+                    }
+                });
+            });
+            let live = form
+                .editing
+                .as_ref()
+                .and_then(|id| fleet.presence(id))
+                .is_some_and(|presence| presence.live().is_some());
+            let field = Field::new("Tab mode", mode);
+            if live {
+                field.description(format!(
+                    "{}\nChanges apply when you reopen the tab.",
+                    chosen.description()
+                ))
+            } else {
+                field.description(chosen.description())
+            }
+        });
+        let label_width = (px(88.0) * scale).round();
+        let fields = [
+            Field::new("Username", form.username.clone()).error(username),
+            Field::new("Password", form.password.clone()).error(password),
+            Field::new("Server", server),
+        ];
+        let body = v_flex()
+            .gap(layout.space(3.5))
+            .children(
+                fields
+                    .into_iter()
+                    .chain(mode)
+                    .map(|field| field.columns(label_width)),
+            )
+            .children(other.map(|error| problem(theme, "account-problem", error)));
         let (title, save) = match form.editing {
-            Some(_) => ("Edit account", "Save"),
+            Some(_) => ("Edit login", "Save"),
             None => ("Add account", "Add account"),
         };
         let hidden = redacted::on(cx);
@@ -696,6 +744,7 @@ impl Manager {
         };
         let close = cx.listener(|this, _: &(), _, cx| this.close_form(cx));
         Dialog::new("account-form", form.open, title)
+            .width((layout.overlay_max_width * scale).round())
             .body(if hidden { redacted::hidden(cx) } else { body })
             .action(
                 Button::new("cancel", "Cancel")
@@ -719,11 +768,10 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let search = self.search.as_ref().map(|search| {
-            self.search_dialog(theme, search, fleet, cx)
-                .into_any_element()
+        let search = self.search.dialog("search", |_| {
+            self.search_dialog(theme, fleet, cx).into_any_element()
         });
-        let run = self.run.as_ref().map(|run| {
+        let run = self.run.dialog("run-script", |run| {
             self.run_dialog(theme, run, fleet, window, cx)
                 .into_any_element()
         });
@@ -731,23 +779,16 @@ impl Manager {
             self.setup_dialog(theme, form, window, cx)
                 .into_any_element()
         });
-        let closed = |id: &'static str| Dialog::new(id, false, "").into_any_element();
         let account = self.form.as_ref().map(|form| {
             if !form.open {
-                return closed("account-form");
+                return Dialog::new("account-form", false, "").into_any_element();
             }
-            self.form(theme, form, cx).into_any_element()
+            self.form(theme, form, fleet, cx).into_any_element()
         });
-        let confirm = self.confirm.as_ref().map(|confirm| {
-            if !confirm.open {
-                return closed("confirm");
-            }
-            self.confirmation(confirm, cx).into_any_element()
+        let confirm = self.confirm.dialog("confirm", |ask| {
+            self.confirmation(ask, cx).into_any_element()
         });
-        let moving = self.moving.as_ref().map(|moving| {
-            if !moving.open {
-                return closed("server-mover");
-            }
+        let moving = self.moving.dialog("server-mover", |moving| {
             self.server_mover(moving, fleet, cx).into_any_element()
         });
         [search, run, setup, account, confirm, moving]
@@ -756,11 +797,7 @@ impl Manager {
             .collect()
     }
 
-    fn confirmation(
-        &self,
-        confirm: &Confirming,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn confirmation(&self, ask: &Ask, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let dismiss = cx.listener(|this, _: &(), _, cx| this.dismiss(cx));
         let cancel = || {
             Button::new("confirm-cancel", "Cancel")
@@ -794,7 +831,7 @@ impl Manager {
             let button = confirmed("confirm-replace", label, Variant::Primary);
             (sentence, button)
         };
-        let (title, description, actions): (String, String, Vec<AnyElement>) = match &confirm.ask {
+        let (title, description, actions): (String, String, Vec<AnyElement>) = match ask {
             Ask::Start { setup, name, busy } => {
                 let names: Vec<_> = busy.members().map(|(id, name)| shown(id, name)).collect();
                 let (sentence, button) = replace(&names);
@@ -835,29 +872,61 @@ impl Manager {
                 ],
             ),
             Ask::Close {
-                targets, running, ..
-            } => (
-                match targets.as_slice() {
-                    [one] => format!("Close {}?", redacted::account(&one.account, cx)),
-                    many => format!("Close {} tabs?", many.len()),
-                },
-                games_close(targets.len(), *running).into(),
-                vec![
-                    cancel(),
-                    confirmed(
-                        "confirm-close",
-                        if targets.len() == 1 {
-                            "Close tab"
-                        } else {
-                            "Close tabs"
-                        },
-                        Variant::Danger,
-                    ),
-                ],
-            ),
+                targets,
+                running,
+                launches,
+                ..
+            } => {
+                let one = targets.len() == 1;
+                let (title, description, button) = if *launches == targets.len() {
+                    if one {
+                        let name = redacted::account(&targets[0].account, cx);
+                        (
+                            format!("Cancel launch for {name}?"),
+                            format!("{name} won't open."),
+                            "Cancel launch",
+                        )
+                    } else {
+                        (
+                            format!("Cancel {launches} launches?"),
+                            format!("{launches} accounts won't open."),
+                            "Cancel launches",
+                        )
+                    }
+                } else if *launches > 0 {
+                    let stops = match *running {
+                        0 => String::new(),
+                        1 => "1 script stops. ".to_owned(),
+                        count => format!("{count} scripts stop. "),
+                    };
+                    (
+                        format!("Close {} accounts?", targets.len()),
+                        format!("{stops}{} won't open.", plural(*launches, "account")),
+                        "Close accounts",
+                    )
+                } else {
+                    let title = match targets.as_slice() {
+                        [one] => format!("Close {}?", redacted::account(&one.account, cx)),
+                        many => format!("Close {} tabs?", many.len()),
+                    };
+                    (
+                        title,
+                        games_close(targets.len(), *running).into(),
+                        if one { "Close tab" } else { "Close tabs" },
+                    )
+                };
+                (
+                    title,
+                    description,
+                    vec![
+                        cancel(),
+                        confirmed("confirm-close", button, Variant::Danger),
+                    ],
+                )
+            }
             Ask::Remove { account } => {
                 let id = account.id();
-                let name = shown(&id, &account.name);
+                let name = shown(&id, account.display_name());
                 let setups = AccountsStore::read(cx)
                     .setups()
                     .iter()
@@ -887,7 +956,10 @@ impl Manager {
                 ..
             } => (
                 format!("Skip {script} on {}?", redacted::account(account, cx)),
-                capitalized(&format!("{script} stops and {next} starts.")),
+                match next {
+                    Some(next) => capitalized(&format!("{script} stops and {next} starts.")),
+                    None => "The script stops. Nothing else is queued.".into(),
+                },
                 vec![
                     cancel(),
                     confirmed("confirm-skip", "Skip script", Variant::Danger),
@@ -925,7 +997,7 @@ impl Manager {
         actions
             .into_iter()
             .fold(
-                Dialog::new("confirm", confirm.open, title)
+                Dialog::new("confirm", true, title)
                     .alert()
                     .when(!description.is_empty(), |dialog| {
                         dialog.description(description)
@@ -956,7 +1028,7 @@ impl Manager {
     fn window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let fleet = self.drawn_fleet(cx);
-        self.keep_clock(fleet.timed, cx);
+        self.keep_clock(fleet.timed || self.shows_server_age(), cx);
         let store = AccountsStore::read(cx);
         let loaded = store.open_error().is_none();
         let content = match store.open_error() {

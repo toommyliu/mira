@@ -1,9 +1,15 @@
 use gpui::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    AnyElement, App, FontWeight, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
     Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 
-use crate::{ActiveTheme as _, StyledExt as _, h_flex};
+use crate::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+
+enum Arrangement {
+    Stacked,
+    Inline,
+    Columns(Pixels),
+}
 
 #[derive(IntoElement)]
 pub struct Field {
@@ -12,7 +18,7 @@ pub struct Field {
     error: Option<SharedString>,
     end: Option<AnyElement>,
     control: AnyElement,
-    inline: bool,
+    arrangement: Arrangement,
     disabled: bool,
 }
 
@@ -24,7 +30,7 @@ impl Field {
             error: None,
             end: None,
             control: control.into_any_element(),
-            inline: false,
+            arrangement: Arrangement::Stacked,
             disabled: false,
         }
     }
@@ -45,7 +51,12 @@ impl Field {
     }
 
     pub fn inline(mut self) -> Self {
-        self.inline = true;
+        self.arrangement = Arrangement::Inline;
+        self
+    }
+
+    pub fn columns(mut self, label_width: Pixels) -> Self {
+        self.arrangement = Arrangement::Columns(label_width);
         self
     }
 
@@ -72,12 +83,12 @@ impl RenderOnce for Field {
             .gap(layout.space(2.0))
             .font_weight(FontWeight::MEDIUM)
             .map(|label| {
-                if self.inline {
-                    label.text_body(typography).text_color(theme.foreground)
-                } else {
+                if matches!(self.arrangement, Arrangement::Stacked) {
                     label
                         .text_caption(typography)
                         .text_color(theme.muted_foreground)
+                } else {
+                    label.text_body(typography).text_color(theme.foreground)
                 }
             })
             .child(
@@ -90,27 +101,41 @@ impl RenderOnce for Field {
                     .child(self.label),
             )
             .children(self.end);
-        div()
-            .flex()
-            .flex_col()
+        let message = match (self.error, self.description) {
+            (Some(error), _) => Some(note(error, theme.destructive)),
+            (None, Some(description)) => Some(note(description, theme.muted_foreground)),
+            (None, None) => None,
+        };
+        if let Arrangement::Columns(width) = self.arrangement {
+            return h_flex()
+                .items_start()
+                .gap(layout.space(4.0))
+                .child(label.w(width).flex_none().min_h(layout.control))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(layout.space(1.5))
+                        .child(self.control)
+                        .children(message),
+                );
+        }
+
+        let field = v_flex().gap(layout.space(1.0));
+        let content = if matches!(self.arrangement, Arrangement::Inline) {
+            field.child(
+                h_flex()
+                    .gap(layout.space(2.0))
+                    .flex_wrap()
+                    .child(label.flex_1().min_w(gpui::px(96.0)))
+                    .child(div().flex_none().child(self.control)),
+            )
+        } else {
+            field.child(label).child(self.control)
+        };
+        v_flex()
             .gap(layout.space(0.5))
-            .child(div().flex().flex_col().gap(layout.space(1.0)).map(|field| {
-                if self.inline {
-                    field.child(
-                        h_flex()
-                            .gap(layout.space(2.0))
-                            .flex_wrap()
-                            .child(label.flex_1().min_w(gpui::px(96.0)))
-                            .child(div().flex_none().child(self.control)),
-                    )
-                } else {
-                    field.child(label).child(self.control)
-                }
-            }))
-            .map(|field| match (self.error, self.description) {
-                (Some(error), _) => field.child(note(error, theme.destructive)),
-                (None, Some(description)) => field.child(note(description, theme.muted_foreground)),
-                (None, None) => field,
-            })
+            .child(content)
+            .children(message)
     }
 }

@@ -1,13 +1,16 @@
 import {
+  type Account,
   type AccountId,
   type Fleet,
   type Row,
+  type Setup,
   type SetupId,
   type TabId,
   isAccountId,
   isSetupId,
   isTabId,
 } from "./api.ts";
+import { reuse } from "./reuse.ts";
 
 export const ALIASES_KEY = "mira.redact.aliases";
 const REDACT = "mira.redact";
@@ -75,10 +78,23 @@ export function savedAliasInstance(): string | null {
   }
 }
 
+let lastRead: { raw: string; instance: string; aliases: Aliases | null } | null = null;
+
 export function savedAliases(instance: string): Aliases | null {
+  let raw: string | null;
   try {
-    const raw = localStorage.getItem(ALIASES_KEY);
-    if (raw === null) return null;
+    raw = localStorage.getItem(ALIASES_KEY);
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+  if (lastRead?.raw !== raw || lastRead.instance !== instance)
+    lastRead = { raw, instance, aliases: parseAliases(raw, instance) };
+  return lastRead.aliases;
+}
+
+function parseAliases(raw: string, instance: string): Aliases | null {
+  try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return null;
     const record = parsed as Record<string, unknown>;
@@ -233,19 +249,26 @@ function hidden<T extends Row>(row: T, name: string | null): T {
   };
 }
 
+const redactor = reuse((aliases: Aliases) => ({
+  account: reuse((account: Account): Account => {
+    const name = alias("Account", aliases.accounts.get(account.id));
+    return { ...hidden(account, name), name, username: name };
+  }),
+  tab: reuse((row: Row) =>
+    hidden(row, row.tabId === null ? null : alias("Account", aliases.tabs.get(row.tabId))),
+  ),
+  setup: reuse((setup: Setup): Setup => ({
+    ...setup,
+    name: alias("Setup", aliases.setups.get(setup.id)),
+  })),
+}));
+
 export function redacted(fleet: Fleet, aliases: Aliases): Fleet {
+  const { account, tab, setup } = redactor(aliases);
   return {
     ...fleet,
-    accounts: fleet.accounts.map((account) => {
-      const name = alias("Account", aliases.accounts.get(account.id));
-      return { ...hidden(account, name), name, username: name };
-    }),
-    tabs: fleet.tabs.map((row) =>
-      hidden(row, row.tabId === null ? null : alias("Account", aliases.tabs.get(row.tabId))),
-    ),
-    setups: fleet.setups.map((setup) => ({
-      ...setup,
-      name: alias("Setup", aliases.setups.get(setup.id)),
-    })),
+    accounts: fleet.accounts.map(account),
+    tabs: fleet.tabs.map(tab),
+    setups: fleet.setups.map(setup),
   };
 }

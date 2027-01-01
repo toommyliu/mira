@@ -15,6 +15,7 @@ import {
   releaseTags,
   unreleased,
 } from "../build-versions.ts";
+import { menuVersions } from "../src/version.ts";
 
 test("a nightly merged into a release branch lists only the changes it first shipped", async () => {
   await using repo = await mkdtempDisposable(join(tmpdir(), "mira-docs-test-"));
@@ -88,6 +89,14 @@ test("the newest release is served at the root and older ones under their tag", 
       ["v0.2.0", "/v0.2.0/", "v0.2.0"],
     ],
   );
+});
+
+test("the version menu lists the newest patch of each minor and the version being read", () => {
+  const tags = ["v0.5.0", "v0.10.0", "v0.5.2", "v0.10.1", "v0.5.1", "v1.10.0"];
+  const targets = plan(tags.map((tag) => ({ tag, ref: tag })));
+  const menu = (current: string) => menuVersions(targets, current).map(({ label }) => label);
+  assert.deepEqual(menu("/"), ["Nightly", "v1.10.0", "v0.10.1", "v0.5.2"]);
+  assert.deepEqual(menu("/v0.5.1/"), ["Nightly", "v1.10.0", "v0.10.1", "v0.5.2", "v0.5.1"]);
 });
 
 test("moving a tag invalidates just that release, while the menu and changelog affect every release", () => {

@@ -31,7 +31,7 @@ function demo(): Plugin {
     const streamId = `demo-${++opened}`;
     const stream: Stream = { response, tabId: null };
     response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
-    emit(stream, "hello", { api: API, instance: "demo", streamId });
+    emit(stream, "hello", { api: API, instance: "demo", streamId, time: 0 });
     emit(stream, "servers", servers);
     emit(stream, "fleet", mira.fleet());
     streams.set(streamId, stream);
@@ -64,6 +64,8 @@ function demo(): Plugin {
         return follow(JSON.parse(await text(request)));
       case "/api/v1/commands":
         return mira.send(JSON.parse(await text(request)));
+      case "/api/v1/commands/bulk":
+        return mira.sendAll(JSON.parse(await text(request)));
       default:
         return { status: 404 };
     }
@@ -80,7 +82,7 @@ function demo(): Plugin {
     ],
     configureServer(server) {
       const work = setInterval(() => {
-        for (const { response } of streams.values()) response.write(": ping\n\n");
+        for (const stream of streams.values()) emit(stream, "beat", 0);
         mira.work();
       }, 2_500);
       server.httpServer?.on("close", () => clearInterval(work));

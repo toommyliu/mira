@@ -19,7 +19,6 @@ export const library: typeof Library.Encoded = {
     { id: 1, name: "@demo/community-scripts", kind: "package" },
     { id: 2, name: "Skua", kind: "skua" },
   ],
-  recents: ["hunt", "gold"],
   entries: [
     entry("hunt", "Hunt Ultra", {
       folder: "Bosses",

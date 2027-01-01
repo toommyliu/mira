@@ -599,6 +599,10 @@ main:focus {
   color: var(--foreground);
 }
 
+.contents-list a:focus-visible {
+  outline-offset: -3px;
+}
+
 .contents-list a[aria-current] {
   box-shadow: inset 1px 0 0 var(--foreground);
 }
@@ -1662,6 +1666,7 @@ kbd {
   color: var(--popover-foreground);
   font-size: 13px;
   line-height: 20px;
+  overscroll-behavior-y: contain;
 }
 
 .menu [role="menuitemradio"] {
@@ -1859,6 +1864,18 @@ main:has(> .landing) {
 .landing-faq summary svg {
   flex: none;
   color: var(--muted-foreground);
+}
+
+@media (hover: hover) {
+  .landing-faq summary:hover span {
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, currentColor 35%, transparent);
+    text-underline-offset: 3px;
+  }
+
+  .landing-faq summary:hover svg {
+    color: var(--foreground);
+  }
 }
 
 .landing-faq details[open] summary svg {

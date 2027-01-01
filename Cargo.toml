@@ -8,36 +8,50 @@ repository = "https://github.com/toommyliu/mira"
 
 [workspace]
 exclude = ["crates/gpui"]
-members = ["crates/platform", "crates/ui", "crates/gpui-apple", "crates/quickjs"]
+members = ["crates/platform", "crates/protocol", "crates/ui", "crates/gpui-apple", "crates/quickjs"]
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"
 
 [workspace.dependencies]
 anyhow = "1"
+base64 = "0.22"
+flate2 = "1"
 font-kit = { git = "https://github.com/zed-industries/font-kit", rev = "94b0f28166665e8fd2f53ff6d268a14955c82269", package = "zed-font-kit", version = "0.14.1-zed", default-features = false, features = ["source"] }
+getrandom = "0.2"
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311", default-features = false }
 gpui_platform_apple = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311" }
 gpui_platform_macos = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311", default-features = false }
 gpui_util = { git = "https://github.com/zed-industries/gpui", rev = "1ff0c269d9816775888a5d0bfba6e6e8a4472311" }
+lru = "0.18"
 mira-platform = { path = "crates/platform" }
+mira-protocol = { path = "crates/protocol" }
 mira-ui = { path = "crates/ui" }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+socket2 = "0.6"
+swf = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f94605ba3a167ac87524efe8" }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "net", "time", "io-util", "sync", "macros"] }
+tracing = "0.1"
 unicode-segmentation = "1"
+url = "2.5"
 
 [dependencies]
 anyhow.workspace = true
 arboard = { version = "3.7", default-features = false }
 async-channel = "2.5"
 async-task = "4.7"
-base64 = "0.22"
+base64.workspace = true
 block2 = "0.6"
 cpal = "0.16"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 dirs = "6"
 encoding_rs = "0.8.35"
-flate2 = "1"
+flate2.workspace = true
 futures = "0.3"
-getrandom = "0.2"
+getrandom.workspace = true
 hex = "0.4"
 http-body-util = { version = "0.1", features = ["channel"] }
 httpdate = "1"
@@ -46,8 +60,9 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 gpui.workspace = true
 gpui_platform_apple.workspace = true
 libc = "0.2"
-lru = "0.18"
+lru.workspace = true
 mira-platform.workspace = true
+mira-protocol.workspace = true
 mira-ui.workspace = true
 notify = "9"
 objc2 = "0.6"
@@ -63,23 +78,24 @@ objc2-foundation = "0.3"
 objc2-quartz-core = "0.3"
 raw-window-handle = "0.6"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["cookies", "native-tls"] }
+reqwest = { workspace = true, features = ["cookies"] }
 rquickjs = { git = "https://github.com/DelSkayn/rquickjs", rev = "65683b3eb73a1818287357ddf2c3fddd23d281d4", features = ["loader"] }
 ruffle_core = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f94605ba3a167ac87524efe8", features = ["aac", "audio", "default_compatibility_rules", "default_font", "lzma", "mp3", "nellymoser", "stats"] }
 ruffle_frontend_utils = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f94605ba3a167ac87524efe8", default-features = false, features = ["cpal"] }
 ruffle_render = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f94605ba3a167ac87524efe8" }
 ruffle_render_wgpu = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f94605ba3a167ac87524efe8" }
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize"] }
 semver = { version = "1", features = ["serde"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json.workspace = true
 sha2 = "0.10"
+socket2.workspace = true
 tempfile = "3.27"
-thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util", "sync", "macros", "process", "signal"] }
-tracing = "0.1"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "process", "signal"] }
+tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-url = "2.5"
+url.workspace = true
 uuid = { version = "1", features = ["v4", "serde"] }
 zip = { version = "8", default-features = false, features = ["deflate"] }
 chrono-tz = "0.10"
@@ -89,9 +105,10 @@ workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+mira-protocol = { workspace = true, features = ["testing"] }
 mira-ui = { workspace = true, features = ["test-support"] }
-swf = { git = "https://github.com/toommyliu/ruffle", rev = "e968671d2461b551f94605ba3a167ac87524efe8" }
-tokio = { version = "1", features = ["test-util"] }
+swf.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [patch."https://github.com/zed-industries/gpui"]
 gpui = { path = "crates/gpui" }

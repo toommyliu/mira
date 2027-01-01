@@ -10,8 +10,6 @@ pub(crate) enum RecoveryProblem {
     Corrupt(Corruption),
     #[error("These inputs require a newer version of Mira")]
     Unsupported,
-    #[error("Restore the damaged migration record at {0} from backup")]
-    Record(PathBuf),
     #[error("Check {} or restore it from a backup.", .0.join(packages::RECEIPT).display())]
     Package(Arc<Path>),
 }
@@ -39,66 +37,51 @@ impl RecoveryProblem {
     }
 }
 
-pub(super) fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, RecoveryProblem> {
-    let json: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| RecoveryProblem::corrupt(bytes))?;
-    if json.get("version").is_some_and(|v| v.is_number() && v != 1) {
-        return Err(RecoveryProblem::Unsupported);
-    }
-    serde_json::from_value(json).map_err(|_| RecoveryProblem::corrupt(bytes))
-}
-
 pub(crate) struct Recovery {
     key: Option<Arc<Key>>,
     problem: Arc<RecoveryProblem>,
 }
 
 impl ScriptInputStore {
-    pub(crate) fn recovery_path(&self) -> Option<&Path> {
-        self.open_error().map(|_| self.legacy.as_path())
-    }
-
     pub(crate) fn recovering(&self) -> bool {
         self.retry != RetryState::Idle
     }
 
-    pub(crate) fn begin_retry(cx: &mut App) -> Option<(PathBuf, PathBuf)> {
+    pub(crate) fn retry(cx: &mut App) {
         let store = cx.global::<Self>();
         if store.recovering() || store.open_error().is_none() {
-            return None;
+            return;
         }
-        let store = cx.global_mut::<Self>();
-        store.retry = RetryState::Reading;
-        Some((store.legacy.clone(), store.folder.clone()))
+        let folder = store.folder.clone();
+        cx.global_mut::<Self>().retry = RetryState::Reading;
+        cx.spawn(async move |cx| {
+            loop {
+                let path = folder.clone();
+                let loaded = cx.background_spawn(async move { Self::open(path) }).await;
+                if cx.update(|cx| Self::finish_retry(loaded, cx)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
-    pub(crate) fn finish_retry(mut loaded: Self, cx: &mut App) {
-        // An install or removal can finish after the worker scanned package receipts.
-        // Keep schedules paused until a single read covers the current identities.
-        if cx.global::<Self>().retry == RetryState::PackagesChanged && loaded.open_error().is_none()
-        {
+    fn finish_retry(mut loaded: Self, cx: &mut App) -> bool {
+        let old = cx.global::<Self>();
+        // A package may have changed after the worker scanned its receipt.
+        if old.retry == RetryState::PackagesChanged && loaded.open_error().is_none() {
             cx.global_mut::<Self>().retry = RetryState::Reading;
-            let job = cx.background_spawn(async move {
-                let mut updated = Self::open(loaded.legacy, loaded.folder);
-                updated.fresh = loaded.fresh;
-                updated
-            });
-            cx.spawn(async move |cx| {
-                let updated = job.await;
-                cx.update(|cx| Self::finish_retry(updated, cx));
-            })
-            .detach();
-        } else {
-            let old = cx.global::<Self>();
-            loaded.presets_generation = old.presets_generation;
-            if old.may_have_presets() || loaded.may_have_presets() {
-                loaded.presets_generation += 1;
-                let revision = loaded.presets_generation;
-                let names = loaded.files.keys().cloned();
-                loaded.preset_revisions = names.map(|name| (name, revision)).collect();
-            }
-            cx.set_global(loaded);
+            return false;
         }
+        loaded.presets_generation = old.presets_generation;
+        if loaded.may_have_presets() {
+            loaded.presets_generation += 1;
+            let revision = loaded.presets_generation;
+            let names = loaded.files.keys().cloned();
+            loaded.preset_revisions = names.map(|name| (name, revision)).collect();
+        }
+        cx.set_global(loaded);
+        true
     }
 
     fn may_have_presets(&self) -> bool {
@@ -107,12 +90,6 @@ impl ScriptInputStore {
                 .files
                 .values()
                 .any(|file| !file.inputs.presets.is_empty())
-    }
-
-    fn problem(&self, key: Option<&Key>) -> Option<&Arc<RecoveryProblem>> {
-        self.unavailable
-            .as_ref()
-            .or_else(|| self.damaged.get(&key?.filename))
     }
 }
 
@@ -129,11 +106,15 @@ impl Recovery {
             Some(Ok(key)) => Some(key),
             None => None,
         };
-        let problem = store.problem(key.as_deref()).cloned().unwrap_or_else(|| {
-            Arc::new(RecoveryProblem::Io(io::Error::other(
-                "Couldn't identify script",
-            )))
-        });
+        let problem = key
+            .as_ref()
+            .and_then(|key| store.damaged.get(&key.filename))
+            .cloned()
+            .unwrap_or_else(|| {
+                Arc::new(RecoveryProblem::Io(io::Error::other(
+                    "Couldn't identify script",
+                )))
+            });
         Self { key, problem }
     }
 
@@ -143,15 +124,14 @@ impl Recovery {
 
     pub(crate) fn run(&self, entry: &Path, cx: &mut App) {
         let store = cx.global::<ScriptInputStore>();
-        if store.open_error().is_none()
-            && let RecoveryProblem::Package(root) = self.problem()
-        {
+        if let RecoveryProblem::Package(root) = self.problem() {
             retry_package(root.clone(), cx);
             return;
         }
-        let key = self.key.clone();
+        let Some(key) = self.key.clone() else { return };
         if !store
-            .problem(key.as_deref())
+            .damaged
+            .get(&key.filename)
             .is_some_and(|p| Arc::ptr_eq(p, &self.problem))
         {
             return;
@@ -167,23 +147,14 @@ impl Recovery {
                 store.failed.get(old).cloned(),
             )
         });
-        let (legacy, folder) = if key.is_some() {
-            (store.legacy.clone(), store.folder.clone())
-        } else if let Some(paths) = ScriptInputStore::begin_retry(cx) {
-            paths
-        } else {
-            return;
-        };
+        let folder = store.folder.clone();
+        let name = key.filename.clone();
         let job = cx.background_spawn(async move {
             let _lock = lock(&folder)?;
-            if let Some(key) = &key
-                && packages.identify(&target).ok().as_ref() != Some(&key.script)
-            {
-                return Ok((Reload::Retargeted, false));
+            if packages.identify(&target).ok().as_ref() != Some(&key.script) {
+                return Ok(Reload::Retargeted);
             }
-            let path = key
-                .as_ref()
-                .map_or_else(|| legacy.clone(), |key| folder.join(&key.filename));
+            let path = folder.join(&key.filename);
             let mut fresh = false;
             if let RecoveryProblem::Corrupt(expected) = &*problem
                 && let Some(bytes) = read_optional(&path)?
@@ -193,85 +164,63 @@ impl Recovery {
                 fs::File::open(path.parent().unwrap())?.sync_all()?;
                 fresh = true;
             }
-            let result = if let Some(key) = key {
-                let file = read_optional(&path)?
-                    .map(|bytes| File::parse(&path, &bytes))
-                    .transpose()?;
-                if let Some((old, expected, failure)) = loose {
-                    let expected = expected.ok_or_else(|| {
-                        io::Error::other("Saved package inputs moved. Reopen Mira.")
-                    })?;
-                    let (item, result) = migration::retry_adoption(
-                        &legacy, &folder, &key, file, old, expected, failure,
-                    )?;
-                    Reload::Adopted(item, result)
-                } else {
-                    Reload::Single(file)
-                }
+            let file = read_saved(&path)?;
+            if let Some((old, expected, failure)) = loose {
+                let expected = expected
+                    .ok_or_else(|| io::Error::other("Saved package inputs moved. Reopen Mira."))?;
+                let (item, result) =
+                    adoption::retry_adoption(&folder, &key, file, old, expected, failure)?;
+                Ok::<_, RecoveryProblem>(Reload::Adopted(item, result))
             } else {
-                Reload::All(Box::new(ScriptInputStore::load(legacy, folder, |_, _| {})?))
-            };
-            Ok::<_, RecoveryProblem>((result, fresh))
+                Ok(Reload::Single { file, fresh })
+            }
         });
-        let key = self.key.clone();
         let problem = self.problem.clone();
         cx.spawn(async move |cx| {
             let result = job.await;
             cx.update(|cx| {
                 let store = cx.global_mut::<ScriptInputStore>();
                 if !store
-                    .problem(key.as_deref())
+                    .damaged
+                    .get(&name)
                     .is_some_and(|p| Arc::ptr_eq(p, &problem))
                 {
                     return;
                 }
                 match result {
-                    Ok((Reload::Retargeted, _)) => {
+                    Ok(Reload::Retargeted) => {
                         store.keys.get_mut().remove(&entry);
                     }
-                    Ok((Reload::All(mut new), fresh)) => {
-                        new.fresh = fresh;
-                        ScriptInputStore::finish_retry(*new, cx);
-                    }
-                    Ok((Reload::Adopted(item, result), _)) => {
+                    Ok(Reload::Adopted(item, result)) => {
                         store.damaged.remove(&item.key);
                         store.files.insert(item.key.clone(), item.file.clone());
                         store.finish_adoptions(&[item], Ok(result));
                     }
-                    Ok((Reload::Single(file), fresh)) => {
-                        let name = &key.unwrap().filename;
-                        store.damaged.remove(name);
+                    Ok(Reload::Single { file, fresh }) => {
+                        store.damaged.remove(&name);
                         if let Some(file) = file {
                             store.files.insert(name.clone(), Arc::new(file));
                         } else {
-                            store.files.remove(name);
+                            store.files.remove(&name);
                             if fresh {
                                 store.reset.insert(name.clone());
                             }
                         }
-                        store.note_presets(name, &[]);
+                        store.presets_changed([name.clone()]);
                     }
                     Err(error) => {
                         tracing::error!(%error, "couldn't recover saved inputs");
-                        if let Some(key) = key {
-                            let error = match (problem.adoption(), error) {
-                                (Some(old), RecoveryProblem::Io(error)) => {
-                                    RecoveryProblem::Adoption(old.clone(), error)
-                                }
-                                (Some(old), RecoveryProblem::Corrupt(mut damage)) => {
-                                    damage.adoption = Some(old.clone());
-                                    RecoveryProblem::Corrupt(damage)
-                                }
-                                (Some(old), error @ RecoveryProblem::Record(_)) => {
-                                    RecoveryProblem::Adoption(old.clone(), io::Error::other(error))
-                                }
-                                (_, error) => error,
-                            };
-                            store.damaged.insert(key.filename.clone(), Arc::new(error));
-                        } else {
-                            store.retry = RetryState::Idle;
-                            store.unavailable = Some(Arc::new(error));
-                        }
+                        let error = match (problem.adoption(), error) {
+                            (Some(old), RecoveryProblem::Io(error)) => {
+                                RecoveryProblem::Adoption(old.clone(), error)
+                            }
+                            (Some(old), RecoveryProblem::Corrupt(mut damage)) => {
+                                damage.adoption = Some(old.clone());
+                                RecoveryProblem::Corrupt(damage)
+                            }
+                            (_, error) => error,
+                        };
+                        store.damaged.insert(name, Arc::new(error));
                     }
                 }
             });
@@ -318,15 +267,13 @@ fn retry_package(root: Arc<Path>, cx: &mut App) {
 
 enum Reload {
     Retargeted,
-    All(Box<ScriptInputStore>),
-    Single(Option<File>),
-    Adopted(Adoption, migration::Adopted),
+    Single { file: Option<File>, fresh: bool },
+    Adopted(Adoption, adoption::Adopted),
 }
 
 pub(crate) fn started_fresh(script: &Path, cx: &App) -> bool {
     let store = cx.global::<ScriptInputStore>();
     store.key(script).is_some_and(|key| {
-        !store.files.contains_key(&key.filename)
-            && (store.fresh || store.reset.contains(&key.filename))
+        !store.files.contains_key(&key.filename) && store.reset.contains(&key.filename)
     })
 }

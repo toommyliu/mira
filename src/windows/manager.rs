@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::Instant,
+    time::Duration,
 };
 
 use gpui::{
@@ -48,14 +48,16 @@ use mira_ui::primitives::{Input, InputEvent, text_field};
 use crate::{
     accounts::{
         Account, AccountId, AccountsStore, Draft, Invalid, SaveError,
-        account_settings::AccountSettingsStore,
+        account_settings::{self, AccountSettingsStore, ClientMode},
         setups::{Setup, SetupError, SetupId, Step},
     },
     fleet::{
         commands::{self, SavedSetup, SetupLaunchRequest, SetupUpdateError, TabRefusal},
+        run::{RunConflict, RunPlan, Same},
         servers::{ServerCheckStatus, ServerDirectory},
         view::{FleetSnapshot, FleetView, FleetViewLease},
     },
+    moment::Moment,
     schedules,
     script_inputs::{self, Values},
     scripting::RuntimeFailure,
@@ -65,7 +67,7 @@ use crate::{
         inspector::{self, InputError},
         jobs::ResolvedStep,
         launches::Attention,
-        presence::{Presence, Standing},
+        presence::{Login, Presence, Standing, Waits},
         registry::{TabRegistry, TabWindow},
         script_catalog::{self, ScriptCatalog},
         setup::{
@@ -91,7 +93,8 @@ const INPUTS_UNREADABLE: &str =
 const NO_SCRIPT: &str = "Add a script to this setup first.";
 const NO_MEMBERS: &str = "Add at least one account to this setup first.";
 const SETUP_GONE: &str = "This setup was deleted.";
-const STOPS_SETUP: &str = "This stops running and queued scripts on this setup's accounts.";
+const STOPS_SETUP: &str =
+    "Running scripts stop and queues pause. Pending logins for those scripts are canceled.";
 
 pub(crate) fn bind_keys(cx: &mut App) {
     blocker::bind_keys(cx);
@@ -126,7 +129,7 @@ pub(crate) fn open(cx: &mut App) -> Task<Option<WindowHandle<Manager>>> {
                 }));
                 cx.observe_window_activation(window, |manager, window, cx| {
                     if window.is_window_active() {
-                        if manager.run.as_ref().is_some_and(|run| run.open) {
+                        if manager.run.active().is_some() {
                             drop(ScriptCatalog::refresh(cx));
                         }
                         manager.refresh_setup_scripts(cx);
@@ -184,10 +187,10 @@ pub(crate) struct Manager {
     form: Option<Form>,
     schedule: Option<ScheduleForm>,
     setup_form: Option<SetupForm>,
-    run: Option<RunDialog>,
-    search: Option<Search>,
-    confirm: Option<Confirming>,
-    moving: Option<Moving>,
+    run: DialogState<RunDialog>,
+    search: DialogState<Search>,
+    confirm: DialogState<Ask>,
+    moving: DialogState<Moving>,
     actions_room: Rc<Cell<Pixels>>,
     notice: Option<Notice>,
     grid_scroll: ScrollHandle,
@@ -212,6 +215,7 @@ struct Notice {
 
 enum Says {
     Text(SharedString),
+    Overlap(schedules::ScheduleOverlap),
     Refused {
         doing: &'static str,
         accounts: Refused,
@@ -220,8 +224,30 @@ enum Says {
 
 impl Notice {
     fn says(&self, cx: &App) -> SharedString {
-        let (doing, accounts) = match &self.says {
+        self.says.text(cx)
+    }
+}
+
+impl From<SetupUpdateError> for Says {
+    fn from(error: SetupUpdateError) -> Self {
+        match error {
+            SetupUpdateError::Overlap(overlap) => Self::Overlap(overlap),
+            _ => Self::Text(error.to_string().into()),
+        }
+    }
+}
+
+impl Says {
+    fn text(&self, cx: &App) -> SharedString {
+        let (doing, accounts) = match self {
             Says::Text(text) => return text.clone(),
+            Says::Overlap(overlap) => {
+                let mut overlap = overlap.clone();
+                overlap.account_name =
+                    redacted::account_name(&overlap.account, overlap.account_name, cx).into();
+                overlap.setup_name = redacted::setup(overlap.setup, overlap.setup_name, cx).into();
+                return overlap.to_string().into();
+            }
             Says::Refused { doing, accounts } => (doing, accounts),
         };
         let mut reasons: Vec<(&str, Vec<String>)> = Vec::new();
@@ -247,29 +273,23 @@ impl Notice {
     }
 }
 
-fn server_note(status: ServerCheckStatus) -> SharedString {
-    match status {
+fn server_note(cx: &App) -> SharedString {
+    match ServerDirectory::status(cx) {
         ServerCheckStatus::Idle | ServerCheckStatus::Running => "Checking servers…".into(),
         ServerCheckStatus::Done(at) => format!("Checked {}", ago(at.elapsed())).into(),
-        ServerCheckStatus::Failed(_) => "Couldn't check servers".into(),
-    }
-}
-
-fn refusal(refused: &TabRefusal) -> &'static str {
-    match refused {
-        TabRefusal::Gone => "This tab closed. Open the account again.",
-        TabRefusal::NotNow => "The tab can't do that now. Check the current script and queue.",
-        TabRefusal::Stale => "The run changed. Check the latest status and try again.",
-        TabRefusal::Script => "The script changed or moved. Choose it again from the library.",
-        TabRefusal::Broken => "Mira couldn't read the script. Check it in Scripts.",
-        TabRefusal::DotnetUnavailable => ".NET isn't ready yet. Try again in a moment.",
-        TabRefusal::Inputs => "Check the script inputs or choose another preset.",
+        ServerCheckStatus::Failed(_) => {
+            let age = ServerDirectory::fetched_at(cx).map(Moment::elapsed);
+            match age.filter(|age| *age >= Duration::from_secs(60)) {
+                Some(age) => format!("Couldn't check servers. Last checked {}.", ago(age)).into(),
+                None => "Couldn't check servers".into(),
+            }
+        }
     }
 }
 
 fn dotnet_refusal(failure: RuntimeFailure) -> SharedString {
     match failure {
-        RuntimeFailure::Setup(_) => refusal(&TabRefusal::DotnetUnavailable).into(),
+        RuntimeFailure::Setup(_) => TabRefusal::DotnetUnavailable.message().into(),
         RuntimeFailure::Runner(message) => message.into(),
     }
 }
@@ -277,12 +297,13 @@ fn dotnet_refusal(failure: RuntimeFailure) -> SharedString {
 struct Form {
     open: bool,
     editing: Option<AccountId>,
-    name: Entity<Input>,
     username: Entity<Input>,
     password: Entity<Input>,
     server: Option<String>,
+    saved_mode: ClientMode,
+    mode: Option<ClientMode>,
     error: Option<Problem>,
-    _inputs: [Subscription; 3],
+    _inputs: [Subscription; 2],
 }
 
 #[derive(Clone)]
@@ -303,20 +324,52 @@ impl Form {
         }
     }
 
+    fn client_mode(&self) -> ClientMode {
+        self.mode.unwrap_or(self.saved_mode)
+    }
+
     fn draft(&self, cx: &App) -> Draft {
         let text = |input: &Entity<Input>| input.read(cx).text().to_owned();
         Draft {
-            name: text(&self.name),
             username: text(&self.username),
             password: text(&self.password),
             server: self.server.clone(),
+            client_mode: self.mode.filter(|_| crate::settings::lite_tabs(cx)),
         }
     }
 }
 
-struct Confirming {
-    open: bool,
-    ask: Ask,
+enum DialogState<T> {
+    Unused,
+    Open(T),
+    // Keep the dialog mounted to restore focus and fade out the backdrop.
+    Closed,
+}
+
+impl<T> DialogState<T> {
+    fn active(&self) -> Option<&T> {
+        match self {
+            Self::Open(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn active_mut(&mut self) -> Option<&mut T> {
+        match self {
+            Self::Open(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn close(&mut self) -> Option<T> {
+        match std::mem::replace(self, Self::Closed) {
+            Self::Open(value) => Some(value),
+            previous => {
+                *self = previous;
+                None
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -333,7 +386,6 @@ enum Ask {
         agreed: Agreed,
     },
     Stop {
-        targets: Vec<Seen>,
         picks: HashSet<AccountId>,
         prompt: StopPrompt,
     },
@@ -341,6 +393,7 @@ enum Ask {
         targets: Vec<Seen>,
         picks: HashSet<AccountId>,
         running: usize,
+        launches: usize,
     },
     Remove {
         account: Account,
@@ -355,7 +408,7 @@ enum Ask {
         revision: u64,
         account: Account,
         script: String,
-        next: String,
+        next: Option<String>,
     },
     Clear {
         tab: u64,
@@ -368,75 +421,68 @@ enum Ask {
 #[derive(Clone)]
 struct StopPrompt {
     setup: Option<(SetupId, String)>,
-    one: Option<Account>,
+    targets: Vec<Seen>,
     script: Option<SharedString>,
-    count: usize,
-    stays: Vec<Account>,
-    queue_pauses: bool,
+    queues: usize,
+    online: bool,
+    cancels_login: bool,
 }
 
 impl StopPrompt {
     fn title(&self, cx: &App) -> String {
-        match (&self.setup, &self.one, &self.script) {
+        match (&self.setup, self.targets.as_slice(), &self.script) {
             (Some((id, name)), _, _) => {
                 format!("Stop {}?", redacted::setup(*id, name.clone(), cx))
             }
-            (None, Some(account), Some(script)) => {
-                format!("Stop {script} on {}?", redacted::account(account, cx))
+            (None, [one], Some(script)) => {
+                format!("Stop {script} on {}?", redacted::account(&one.account, cx))
             }
-            (None, _, _) => format!("Stop {}?", plural(self.count, "script")),
+            (None, _, _) => format!("Stop {}?", plural(self.targets.len(), "script")),
         }
     }
 
     fn description(&self, cx: &App) -> String {
-        let setup = self.setup.is_some();
-        let stops = setup.then(|| STOPS_SETUP.to_owned());
-        let names: Vec<String> = self
-            .stays
-            .iter()
-            .map(|account| redacted::account(account, cx).to_string())
-            .collect();
-        let named = names.len() <= NAMED && (!setup || self.one.is_some());
-        let who = if named {
-            join_names(&names)
-        } else {
-            "The accounts".to_owned()
-        };
-        let stays =
-            (!names.is_empty()).then(|| match (named && names.len() == 1, self.queue_pauses) {
-                (true, true) => format!("{who} stays logged in and its queue pauses."),
-                (true, false) => format!("{who} stays logged in."),
-                (false, true) => format!("{who} stay logged in and their queues pause."),
-                (false, false) => format!("{who} stay logged in."),
-            });
-        let unopened = self.count - self.stays.len();
-        let cancels = (!setup && unopened > 0)
-            .then(|| format!("{} won't open.", plural(unopened, "account")));
-        let sentences: Vec<String> = stops.into_iter().chain(stays).chain(cancels).collect();
+        if self.setup.is_some() {
+            return STOPS_SETUP.to_owned();
+        }
+        let open = self.targets.iter().filter(|seen| seen.open);
+        let count = open.clone().count();
+        let stays = (count > 0).then(|| {
+            let who = if count <= NAMED {
+                let mut names = Vec::with_capacity(count);
+                names.extend(open.map(|seen| redacted::account(&seen.account, cx).to_string()));
+                join_names(&names)
+            } else {
+                "The accounts".to_owned()
+            };
+            let state = if self.online { "logged in" } else { "open" };
+            let verb = if count == 1 { "stays" } else { "stay" };
+            match self.queues {
+                0 => format!("{who} {verb} {state}."),
+                1 if count == 1 => {
+                    format!("{who} stays {state} and its queue pauses.")
+                }
+                1 => format!("{who} {verb} {state}. 1 queue pauses."),
+                n => format!("{who} {verb} {state}. {n} queues pause."),
+            }
+        });
+        let login = self
+            .cancels_login
+            .then(|| "Pending logins are canceled.".to_owned());
+        let unopened = self.targets.len() - count;
+        let cancels =
+            (unopened > 0).then(|| format!("{} won't open.", plural(unopened, "account")));
+        let sentences: Vec<String> = [stays, login, cancels].into_iter().flatten().collect();
         sentences.join(" ")
     }
 
     fn button(&self) -> &'static str {
-        match (&self.setup, &self.one) {
+        match (&self.setup, self.targets.as_slice()) {
             (Some(_), _) => "Stop setup",
-            (None, Some(_)) => "Stop script",
-            (None, None) => "Stop scripts",
+            (None, [_]) => "Stop script",
+            (None, _) => "Stop scripts",
         }
     }
-}
-
-#[derive(Clone)]
-struct RunConflict {
-    account: AccountId,
-    name: String,
-    work: Work,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Same {
-    #[default]
-    Leave,
-    Restart,
 }
 
 #[derive(Clone, Default)]
@@ -466,59 +512,6 @@ impl Agreed {
             .find(|seen| seen.account == *account)?;
         let work = Work::of(account, presence, accepted, cx)?;
         (!presence.broken() && seen.work.same(&work)).then_some(seen)
-    }
-}
-
-impl RunConflict {
-    fn same(&self, other: &Self) -> bool {
-        self.account == other.account && self.work.same(&other.work)
-    }
-}
-
-enum RunPlan {
-    Leave,
-    LogIn,
-    Start(Option<Box<RunConflict>>),
-}
-
-impl RunPlan {
-    fn of(
-        account: &Account,
-        presence: &Presence,
-        script: &Path,
-        values: Option<&Values>,
-        same: Same,
-        accepted: Accepted,
-        cx: &App,
-    ) -> Self {
-        if presence.broken() {
-            return Self::Leave;
-        }
-        let id = account.id();
-        let live = presence.live();
-        let unstarted = live.is_some_and(|live| live.asking() && !live.script.live);
-        let kept = !unstarted && presence.busy_with() == Some(script);
-        let other_inputs = live
-            .and_then(|live| live.script.effective_inputs.as_deref())
-            .zip(values)
-            .is_some_and(|(live, requested)| live != requested);
-        if kept && !other_inputs {
-            let starts_over = same == Same::Restart && presence.mid_run();
-            if presence.signed_out() && !starts_over {
-                return Self::LogIn;
-            }
-            if same == Same::Leave {
-                return Self::Leave;
-            }
-        }
-        let Some(work) = Work::of(&id, presence, accepted, cx) else {
-            return Self::Start(None);
-        };
-        Self::Start(Some(Box::new(RunConflict {
-            account: id,
-            name: account.name.clone(),
-            work,
-        })))
     }
 }
 
@@ -685,10 +678,10 @@ impl Manager {
             form: None,
             schedule: None,
             setup_form: None,
-            run: None,
-            search: None,
-            confirm: None,
-            moving: None,
+            run: DialogState::Unused,
+            search: DialogState::Unused,
+            confirm: DialogState::Unused,
+            moving: DialogState::Unused,
             actions_room: Rc::default(),
             notice: AccountsStore::read(cx).save_error().map(|text| Notice {
                 topic: Topic::Edits,
@@ -718,13 +711,16 @@ impl Manager {
             _ => Page::Overview(scope),
         };
         self.set_page(page, cx);
-        let listed: HashSet<AccountId> = self.scope_accounts(cx).iter().map(Account::id).collect();
+        let listed: HashSet<AccountId> = self.scope_accounts(cx).map(Account::id).collect();
         self.checked.retain(|id| listed.contains(id));
     }
 
     fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page == page {
             return;
+        }
+        if self.page.account() != page.account() {
+            self.finish_rename(cx);
         }
         if self.page.scope() != page.scope() {
             self.filter = None;
@@ -772,16 +768,18 @@ impl Manager {
         AccountsStore::read(cx).setup(id)
     }
 
-    fn scope_accounts(&self, cx: &App) -> Vec<Account> {
-        let accounts = AccountsStore::read(cx).accounts();
-        match self.setup(cx) {
-            Some(setup) => {
-                let members: HashSet<_> = setup.members.iter().collect();
-                let included = |account: &&Account| members.contains(&account.id());
-                accounts.iter().filter(included).cloned().collect()
-            }
-            None => accounts.to_vec(),
-        }
+    fn scope_accounts<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a Account> + use<'a> {
+        let members = self
+            .setup(cx)
+            .map(|setup| setup.members.iter().collect::<HashSet<_>>());
+        AccountsStore::read(cx)
+            .accounts()
+            .iter()
+            .filter(move |account| {
+                members
+                    .as_ref()
+                    .is_none_or(|members| members.contains(&account.id()))
+            })
     }
 
     fn presences(&self, cx: &App) -> HashMap<AccountId, Presence> {
@@ -813,7 +811,7 @@ impl Manager {
     fn command(&mut self, done: Result<(), TabRefusal>, cx: &mut Context<Self>) {
         match done {
             Ok(()) => self.settle(Topic::Actions),
-            Err(refused) => self.warn(Topic::Actions, refusal(&refused)),
+            Err(refused) => self.warn(Topic::Actions, refused.message()),
         }
         cx.notify();
     }
@@ -920,7 +918,7 @@ impl Manager {
                         let values = Some(Arc::new(values));
                         this.run_now(targets, script, values, &agreed, accepted, cx);
                     }
-                    Err(refused) => this.refuse(refusal(&refused), cx),
+                    Err(refused) => this.refuse(refused.message(), cx),
                 }
             });
         })
@@ -1034,7 +1032,15 @@ impl Manager {
             preset: None,
         };
         self.report(
-            commands::run_accounts(runs, logins, &presences, accepted, step, cx),
+            commands::run_accounts(
+                runs,
+                logins,
+                &presences,
+                accepted,
+                step,
+                Attention::Front,
+                cx,
+            ),
             cx,
         );
     }
@@ -1107,37 +1113,29 @@ impl Manager {
             .filter(|scripts| scripts.len() == 1)
             .and_then(|scripts| scripts.into_iter().next())
             .map(|script| script_catalog::name(script, cx));
-        let live = |account: &Account| presences.get(&account.id()).and_then(Presence::live);
+        let mut live = named
+            .iter()
+            .filter_map(|account| presences.get(&account.id())?.live());
         let prompt = StopPrompt {
             setup,
-            one: match named.as_slice() {
-                [one] => Some(one.clone()),
-                _ => None,
-            },
             script,
-            count: named.len(),
-            stays: named
-                .iter()
-                .filter(|account| live(account).is_some())
-                .cloned()
+            queues: live
+                .clone()
+                .filter(|summary| summary.script.waiting > 0 && summary.script.playing)
+                .count(),
+            online: live.all(|summary| summary.login == Login::Online),
+            targets: named
+                .into_iter()
+                .map(|account| Seen::now(account, presences, cx))
                 .collect(),
-            queue_pauses: named
-                .iter()
-                .filter_map(live)
-                .any(|summary| summary.script.waiting > 0 && summary.script.playing),
+            cancels_login: targets.iter().any(|id| {
+                matches!(
+                    presences.get(id),
+                    Some(Presence::Waiting(Waits::ToLogIn(_)))
+                )
+            }),
         };
-        let targets = named
-            .into_iter()
-            .map(|account| Seen::now(account, presences, cx))
-            .collect();
-        self.ask(
-            Ask::Stop {
-                targets,
-                picks,
-                prompt,
-            },
-            cx,
-        );
+        self.ask(Ask::Stop { picks, prompt }, cx);
     }
 
     fn stop_now(
@@ -1147,13 +1145,22 @@ impl Manager {
         whole_setup: bool,
         cx: &mut Context<Self>,
     ) {
+        let current = self.presences(cx);
         let (targets, refused) = if whole_setup {
             let everyone = targets.into_iter().map(|seen| seen.account);
             (everyone.collect(), Vec::new())
         } else {
-            Seen::split_changed(targets, &self.presences(cx))
+            Seen::split_changed(targets, &current)
         };
-        let ids: Vec<AccountId> = targets.iter().map(Account::id).collect();
+        let ids: Vec<_> = targets
+            .iter()
+            .map(Account::id)
+            .filter(|id| {
+                current
+                    .get(id)
+                    .is_some_and(|presence| crate::tabs::setup::can_stop(id, presence, cx))
+            })
+            .collect();
         commands::stop_accounts(&ids, cx);
         self.answered("stop the script on", picks, refused, cx);
     }
@@ -1164,11 +1171,18 @@ impl Manager {
             .iter()
             .filter(|account| presences.get(&account.id()).is_some_and(Presence::mid_run))
             .count();
-        let targets = targets
+        let targets: Vec<_> = targets
             .into_iter()
-            .map(|account| Seen::now(account, &presences, cx))
+            .map(|account| {
+                let mut seen = Seen::now(account, &presences, cx);
+                seen.cancel_launch = presences
+                    .get(&seen.account.id())
+                    .is_some_and(Presence::waiting_to_open);
+                seen
+            })
             .collect();
-        if running == 0 || !crate::settings::confirm_close(cx) {
+        let launches = targets.iter().filter(|seen| seen.cancel_launch).count();
+        if launches == 0 && (running == 0 || !crate::settings::confirm_close(cx)) {
             self.close_seen(targets, picks, cx);
         } else {
             self.ask(
@@ -1176,6 +1190,7 @@ impl Manager {
                     targets,
                     picks,
                     running,
+                    launches,
                 },
                 cx,
             );
@@ -1212,7 +1227,7 @@ impl Manager {
             .filter_map(|account| {
                 let target = commands::ScriptTarget::Account(account.id(), Attention::Background);
                 let refused = commands::restart_script(target, cx).err()?;
-                Some((account, refusal(&refused)))
+                Some((account, refused.message()))
             })
             .collect();
         self.answered("restart the script on", picks, refused, cx);
@@ -1227,17 +1242,9 @@ impl Manager {
         cx.notify();
     }
 
-    fn shown(&self, cx: &App) -> Vec<Account> {
-        self.rows(self.fleet.read(cx).snapshot(), Instant::now(), cx)
-            .into_iter()
-            .filter(|row| self.shows(row))
-            .map(|row| row.account)
-            .collect()
-    }
-
-    fn picked(&self, cx: &App) -> Vec<Account> {
+    fn picked(&self, cx: &App) -> Vec<AccountId> {
         let mut shown = self.shown(cx);
-        shown.retain(|account| self.checked.contains(&account.id()));
+        shown.retain(|id| self.checked.contains(id));
         shown
     }
 
@@ -1245,13 +1252,13 @@ impl Manager {
         if self.page.account().is_some() {
             return;
         }
-        self.checked = self.shown(cx).iter().map(Account::id).collect();
+        self.checked = self.shown(cx).into_iter().collect();
         ServerDirectory::refresh_if_stale(cx);
         cx.notify();
     }
 
     fn pick(&mut self, id: AccountId, reach: bool, cx: &mut Context<Self>) {
-        let shown: Vec<AccountId> = self.shown(cx).iter().map(Account::id).collect();
+        let shown = self.shown(cx);
         let at = |wanted: &AccountId| shown.iter().position(|id| id == wanted);
         let Some(to) = at(&id) else {
             return;
@@ -1275,7 +1282,7 @@ impl Manager {
     }
 
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
-        let search = match self.run.as_ref().filter(|run| run.open) {
+        let search = match self.run.active() {
             Some(run) => Some(run.picker.search.clone()),
             None if self.dialog_open() => None,
             None => self.log_search(cx),
@@ -1287,7 +1294,7 @@ impl Manager {
     }
 
     fn start_key(&mut self, cx: &mut Context<Self>) {
-        if self.run.as_ref().is_some_and(|run| run.open) {
+        if self.run.active().is_some() {
             self.start_run(cx);
         } else if !self.dialog_open() {
             self.start_current(cx);
@@ -1306,7 +1313,9 @@ impl Manager {
             return;
         }
         if event.keystroke.key == "escape" && !event.is_held && !modifiers.modified() {
-            self.dismiss_key(cx);
+            if !self.cancel_rename(window, cx) {
+                self.dismiss_key(cx);
+            }
             return cx.stop_propagation();
         }
         if !self.focus.is_focused(window) || self.page.account().is_some() {
@@ -1322,7 +1331,7 @@ impl Manager {
         let at = self
             .cursor
             .as_ref()
-            .and_then(|cursor| shown.iter().position(|account| &account.id() == cursor));
+            .and_then(|cursor| shown.iter().position(|id| id == cursor));
         let columns = self.columns.max(1);
         let last = shown.len() - 1;
         let moved = match (event.keystroke.key.as_str(), at) {
@@ -1332,12 +1341,12 @@ impl Manager {
             ("up", Some(at)) => Some(at.saturating_sub(columns)),
             ("down", Some(at)) => Some((at + columns).min(last)),
             ("space", Some(at)) => {
-                self.pick(shown[at].id(), false, cx);
+                self.pick(shown[at].clone(), false, cx);
                 cx.stop_propagation();
                 return;
             }
             ("enter", Some(at)) => {
-                self.open_page(shown[at].id(), cx);
+                self.open_page(shown[at].clone(), cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1345,7 +1354,7 @@ impl Manager {
         };
         if let Some(index) = moved {
             self.grid_scroll.scroll_to_item(index);
-            let id = shown[index].id();
+            let id = shown[index].clone();
             if modifiers.shift {
                 self.checked.insert(id.clone());
             }
@@ -1359,29 +1368,25 @@ impl Manager {
         self.form.as_ref().is_some_and(|form| form.open)
             || self.schedule.is_some()
             || self.setup_form.as_ref().is_some_and(|form| form.open)
-            || self.run.as_ref().is_some_and(|run| run.open)
-            || self.search.as_ref().is_some_and(|search| search.open)
-            || self.confirm.as_ref().is_some_and(|confirm| confirm.open)
-            || self.moving.as_ref().is_some_and(|moving| moving.open)
+            || self.run.active().is_some()
+            || self.search.active().is_some()
+            || self.confirm.active().is_some()
+            || self.moving.active().is_some()
     }
 
     fn ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
-        self.confirm = Some(Confirming { open: true, ask });
+        self.confirm = DialogState::Open(ask);
         cx.notify();
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if let Some(confirm) = &mut self.confirm {
-            confirm.open = false;
-            cx.notify();
-        }
+        self.answer(cx);
     }
 
     fn answer(&mut self, cx: &mut Context<Self>) -> Option<Ask> {
-        let confirm = self.confirm.as_mut().filter(|confirm| confirm.open)?;
-        confirm.open = false;
+        let ask = self.confirm.close()?;
         cx.notify();
-        Some(confirm.ask.clone())
+        Some(ask)
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
@@ -1401,11 +1406,9 @@ impl Manager {
                 let values = Arc::unwrap_or_clone(values);
                 self.check_run(targets, script, values, agreed, cx)
             }
-            Ask::Stop {
-                targets,
-                picks,
-                prompt,
-            } => self.stop_now(targets, picks, prompt.setup.is_some(), cx),
+            Ask::Stop { picks, prompt } => {
+                self.stop_now(prompt.targets, picks, prompt.setup.is_some(), cx)
+            }
             Ask::Close { targets, picks, .. } => self.close_seen(targets, picks, cx),
             Ask::Delete {
                 setup, revision, ..
@@ -1526,27 +1529,25 @@ impl Manager {
 
     fn edit(&mut self, account: Option<&Account>, cx: &mut Context<Self>) {
         let draft = account.map(Draft::of).unwrap_or_default();
-        let placeholder = draft.username.trim().to_owned();
-        let name = input(
-            draft.name,
-            |cx| Input::new("Display name", cx).placeholder(placeholder),
-            cx,
-        );
         let username = input(draft.username, |cx| Input::new("Username", cx), cx);
         let password = input(
             draft.password,
             |cx| Input::new("Password", cx).password(),
             cx,
         );
-        let inputs =
-            [&name, &username, &password].map(|input| cx.subscribe(input, Self::input_event));
+        let inputs = [&username, &password].map(|input| cx.subscribe(input, Self::input_event));
+        let editing = account.map(Account::id);
+        let saved_mode = editing.as_ref().map_or(ClientMode::default(), |id| {
+            account_settings::client_mode(id, cx)
+        });
         self.form = Some(Form {
             open: true,
-            editing: account.map(Account::id),
-            name,
+            editing,
             username,
             password,
             server: draft.server,
+            saved_mode,
+            mode: draft.client_mode,
             error: None,
             _inputs: inputs,
         });
@@ -1554,19 +1555,13 @@ impl Manager {
         cx.notify();
     }
 
-    fn input_event(&mut self, input: Entity<Input>, event: &InputEvent, cx: &mut Context<Self>) {
+    fn input_event(&mut self, _: Entity<Input>, event: &InputEvent, cx: &mut Context<Self>) {
         match event {
             InputEvent::Submitted => self.save(cx),
             InputEvent::Changed => {
-                let Some(form) = &mut self.form else {
-                    return;
-                };
-                if input == form.username {
-                    let username = form.username.read(cx).text().trim().to_owned();
-                    form.name
-                        .update(cx, |name, cx| name.set_placeholder(username, cx));
-                }
-                if form.error.take().is_some() {
+                if let Some(form) = &mut self.form
+                    && form.error.take().is_some()
+                {
                     cx.notify();
                 }
             }
@@ -1640,7 +1635,9 @@ impl Manager {
                         Problem::Username(message)
                     }
                     SaveError::Invalid(Invalid::NoPassword) => Problem::Password(message),
-                    SaveError::Io(_) => Problem::Other(message),
+                    SaveError::Invalid(Invalid::Missing) | SaveError::Io(_) => {
+                        Problem::Other(message)
+                    }
                 });
             }
         }
@@ -1700,12 +1697,23 @@ impl Manager {
     }
 
     fn add_to_setup(&mut self, id: SetupId, targets: Vec<Account>, cx: &mut Context<Self>) {
-        let members = targets.iter().map(Account::id);
-        match AccountsStore::edit_setup(id, |setup| setup.add(members), cx) {
-            Ok(()) => self.settle(Topic::Edits),
-            Err(error) => self.warn(Topic::Edits, SetupError::from(error).to_string()),
-        }
-        cx.notify();
+        let members = targets.iter().map(Account::id).collect();
+        cx.spawn(async move |this, cx| {
+            let result = commands::add_to_setup(id, members, cx).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.settle(Topic::Edits),
+                    Err(error) => {
+                        this.notice = Some(Notice {
+                            topic: Topic::Edits,
+                            says: error.into(),
+                        })
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn duplicate_setup(&mut self, id: SetupId, cx: &mut Context<Self>) {
@@ -1761,7 +1769,7 @@ impl Manager {
     }
 
     fn keep_clock(&mut self, ticking: bool, cx: &mut Context<Self>) {
-        clock::keep(&mut self.clock, ticking, cx);
+        clock::keep(&mut self.clock, ticking, |_, cx| cx.notify(), cx);
     }
 }
 

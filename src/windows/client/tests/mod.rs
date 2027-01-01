@@ -6,6 +6,7 @@ mod replacement;
 mod shutdown;
 mod sidebar;
 mod snapshots;
+mod switching;
 mod tabs;
 
 use super::*;
@@ -47,12 +48,7 @@ fn app_folder(name: &str, cx: &mut gpui::TestAppContext) -> PathBuf {
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(folder.join("settings.json"), cx);
-        init(
-            folder.clone(),
-            reqwest::header::HeaderValue::from_static("test"),
-            Armies::new(folder.join("armies")),
-            cx,
-        );
+        init(folder.clone(), Armies::new(folder.join("armies")), cx);
     });
     folder
 }
@@ -76,7 +72,7 @@ fn session(view: Entity<PlayerView>) -> GameTab<PlayerView> {
 
 fn account(name: &str) -> Account {
     Account {
-        name: name.into(),
+        custom_name: None,
         username: name.into(),
         password: "hunter2".into(),
         server: None,
@@ -94,10 +90,10 @@ fn launching<'a>(
         cx.default_global::<TabRegistry>().detached = true;
         crate::accounts::install_from(&folder, cx);
         account_settings::init(folder.join("characters"), cx);
-        script_inputs::init(folder.join("inputs.json"), cx);
+        script_inputs::init(folder.join("inputs"), cx);
     });
     client.update(cx, |client, _| {
-        client.data = folder.clone();
+        client.resources.data = folder.clone();
         client.group.launches.pacing = Some(Task::ready(()));
     });
     (client, cx, folder)
@@ -214,7 +210,7 @@ fn hold_player(
 ) -> Entity<PlayerView> {
     let tab = cx.new(|cx| {
         let mut view = PlayerView::detached(window, cx);
-        view.session = runtime;
+        view.session = runtime.into();
         view
     });
     client.hold(tab.clone(), window, cx);

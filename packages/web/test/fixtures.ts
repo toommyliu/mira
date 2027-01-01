@@ -1,12 +1,23 @@
 import * as Schema from "effect/Schema";
 
-import { API, type Entry, type Fleet, ScriptId, StreamId, Token, decodeFleet } from "../src/api.ts";
+import {
+  API,
+  type Entry,
+  type Fleet,
+  MiraTime,
+  ScriptId,
+  StreamId,
+  Token,
+  decodeFleet,
+} from "../src/api.ts";
 
 export const token = Schema.decodeSync(Token)("token");
 export const live = {
   kind: "live" as const,
   instance: fleet().instance,
   streamId: Schema.decodeSync(StreamId)("stream"),
+  time: () => MiraTime.make(40),
+  lost: new AbortController().signal,
 };
 
 export function row(over: Record<string, unknown> = {}) {
@@ -39,7 +50,18 @@ export function row(over: Record<string, unknown> = {}) {
 }
 
 export function account(id: string, over: Record<string, unknown> = {}) {
-  return { ...row(over), id, name: id, username: id, preferredServer: null };
+  const state = row(over);
+  const runEffect =
+    state.tabId === null ? "opens" : state.actions.includes("run") ? "starts" : "stops";
+  return {
+    runEffect,
+    launchJob: null,
+    ...state,
+    id,
+    name: id,
+    username: id,
+    preferredServer: null,
+  };
 }
 
 export const FARM = "6f9619ff-8b86-4d01-b42d-00cf4fc964ff";
@@ -74,7 +96,8 @@ export function fleet(over: Record<string, unknown> = {}): Fleet {
       revision: 1,
       accountsRevision: 3,
       scriptsRevision: 1,
-      clock: { zone: "America/Los_Angeles", refresh: "21:00" },
+      recentScript: "farm",
+      clock: { zone: "America/Los_Angeles", refresh: "21:00", defaultStart: "21:05:00" },
       accounts: [],
       tabs: [],
       setups: [],

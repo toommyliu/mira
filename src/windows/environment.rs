@@ -37,7 +37,7 @@ use crate::{
     },
     bridge::BridgeError,
     domain::{inventory::ItemQuery, player::Boost, positive_id},
-    ruffle::Command,
+    session::Command,
 };
 
 const WIDTH: f32 = 800.0;
@@ -1723,7 +1723,7 @@ mod tests {
         let (session, player) = Runtime::observed();
         let tab = cx.update(|window, cx| {
             let tab = cx.new(|cx| super::super::PlayerView::detached(window, cx));
-            tab.update(cx, |tab, _| tab.session = session);
+            tab.update(cx, |tab, _| tab.session = session.into());
             environment.update(cx, |environment, cx| {
                 environment
                     .client
@@ -1742,7 +1742,7 @@ mod tests {
             .expect("the player was asked about quest pickups");
         tab.update(cx, |tab, _| {
             reply.try_send(Ok(Vec::new())).unwrap();
-            tab.session.exit.fail("Player stopped");
+            tab.session.exit().fail("Player stopped");
         });
         cx.run_until_parked();
         assert!(environment.read_with(cx, |env, _| matches!(env.pickup, Pickup::Idle)));

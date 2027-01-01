@@ -14,7 +14,7 @@ use super::{
 use crate::bridge::{
     self, BridgeError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
     Value,
-    packets::{disconnected, wire},
+    packets::{SENT_STR_PREFIX, disconnected, wire},
 };
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
@@ -302,9 +302,11 @@ pub(crate) fn departure<'a, S: From<&'a str>>(event: &'a Event) -> Option<Depart
     let Event::SmartFoxDebug { line } = event else {
         return None;
     };
-    let (command, rest) = line
-        .strip_prefix("[Sending - STR]: %xt%zm%")?
-        .split_once('%')?;
+    packet_departure(line.strip_prefix(SENT_STR_PREFIX)?)
+}
+
+pub(crate) fn packet_departure<'a, S: From<&'a str>>(packet: &'a str) -> Option<Departure<S>> {
+    let (command, rest) = packet.strip_prefix("%xt%zm%")?.split_once('%')?;
     if !matches!(command, "moveToCell" | "cmd" | "house") {
         return None;
     }
@@ -1280,8 +1282,10 @@ mod tests {
         assert_eq!(leaves("%xt%zm%house%1%player1%"), "map");
         assert_eq!(leaves("%xt%zm%cmd%1%uopref%bGoto%true%"), "stays");
         assert_eq!(leaves("%xt%zm%mv%1%223%446%10%"), "stays");
-        let received = line("[ RECEIVED ]: %xt%moveToCell%-1%r2%Left%, (len: 28)");
-        assert!(departure::<&str>(&received).is_none());
+        for prefix in ["[ RECEIVED ]", "[Sending - JSON]", "[Sending]"] {
+            let other = line(&format!("{prefix}: %xt%zm%moveToCell%1%r2%Left%"));
+            assert!(departure::<&str>(&other).is_none(), "{prefix}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1297,7 +1301,7 @@ mod tests {
         let current = place.clone();
         let loader = Rc::new(FakeLoader::new(move |callback, _| {
             Ok(match callback {
-                "flash.getGameObjectS" => Value::String(json!("player1").to_string()),
+                "auth.getUsername" => Value::from("player1"),
                 "world.getLocation" => value(current.borrow().clone()),
                 other => panic!("unexpected call {other}"),
             })

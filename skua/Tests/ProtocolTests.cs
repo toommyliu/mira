@@ -22,6 +22,22 @@ public class ProtocolTests
         Assert.True(JsonNode.DeepEquals(expected, actual), $"Expected {expected}, received {actual}");
 
     [Fact]
+    public void Replies_reuse_only_returned_buffers_within_the_limit()
+    {
+        var replies = new Protocol.ReplyBuffer();
+        var inventory = replies.Copy(new byte[8192]);
+        replies.Return(inventory);
+        var first = replies.Copy("1"u8);
+        Assert.Same(inventory.Array, first.Array);
+        Assert.NotSame(first.Array, replies.Copy("2"u8).Array);
+        Assert.Equal("1"u8, first.AsSpan());
+
+        var huge = replies.Copy(new byte[(256 << 10) + 1]);
+        replies.Return(huge);
+        Assert.NotSame(huge.Array, replies.Copy("3"u8).Array);
+    }
+
+    [Fact]
     public async Task Protocol_v1_carries_options_requests_events_and_outcomes()
     {
         using var home = new ScriptHome();
@@ -56,8 +72,9 @@ public class ProtocolTests
                     switch (bot.Config.Get<string>("Note"))
                     {
                         case "stop":
-                            var (replied, warned) = ((ManualResetEventSlim, ManualResetEventSlim))
+                            var (replied, warned, script) = ((ManualResetEventSlim, ManualResetEventSlim, WeakReference))
                                 AppContext.GetData(bot.Manager.CompiledScript);
+                            script.Target = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(GetType().Assembly);
                             var token = ((IScriptManager)bot.Manager).ScriptCts!.Token;
                             token.Register(() =>
                             {
@@ -79,6 +96,8 @@ public class ProtocolTests
                     bot.Events.QuestAccepted += id => quest = id;
                     if (bot.ShowMessageBox("Continue?", CoreFarms.Title, true) != true)
                         throw new Exception("Declined");
+                    if (bot.Inventory.Items.Count != 1)
+                        throw new Exception("Missing inventory item");
                     var c = bot.Config;
                     var route = c.Get<Route>(Return_Trip[0]);
                     var inputs = FormattableString.Invariant($"{c.Get<int>("Count")} {c.Get<string>("Note")} {route} {c.Get<bool>("Enabled")} {c.Get<double>("Delay")}");
@@ -167,7 +186,8 @@ public class ProtocolTests
         using var replied = new ManualResetEventSlim();
         using var warned = new ManualResetEventSlim();
         var assembly = start["assembly"]!.ToString();
-        AppContext.SetData(assembly, (replied, warned));
+        var script = new WeakReference(null);
+        AppContext.SetData(assembly, (replied, warned, script));
         try
         {
             Check(Frame("ready"), Read());
@@ -201,7 +221,10 @@ public class ProtocolTests
                     {
                         var text = frame["text"]!.ToString();
                         if (text == "ready")
+                        {
+                            Assert.True(script.IsAlive);
                             Send(new JsonObject { ["type"] = "stop", ["run"] = 8 });
+                        }
                         else if (text == "stopping")
                             Send(Frame("subscribed"));
                         else
@@ -231,6 +254,10 @@ public class ProtocolTests
                     Assert.Contains("Missing item", message);
             }
 
+            for (var i = 0; script.IsAlive && i < 200; i++)
+                await Task.Delay(50, TestContext.Current.CancellationToken);
+            Assert.False(script.IsAlive, "The worker kept an ended script loaded while another was running.");
+
             Assert.NotNull(first);
             while (first["request"]?["domain"]?.ToString() is "dropRegistry" or "questRegistry" or "boostRegistry")
             {
@@ -245,6 +272,11 @@ public class ProtocolTests
             Check(Frame("warning"), Read());
             long waiting = Expect("next", Read());
             Send(Frame("answer", dialog));
+            var inventory = Read();
+            Assert.Equal("world.myAvatar.items", inventory["request"]!["args"]![0]!.ToString());
+            var items = Frame("reply", inventory["id"]!.GetValue<long>());
+            items["ok"] = JsonSerializer.Serialize(new[] { new { ItemID = 1, sDesc = new string('x', 8192) } });
+            Send(items);
             Send(Frame("reply", Expect("call", Read())));
             Check(Frame("log"), Read());
             Check(Frame("cancel", waiting), Read());

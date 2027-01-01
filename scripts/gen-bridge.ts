@@ -454,6 +454,83 @@ function renderRustEvents(events: readonly Entry[]): string {
   ].join("\n");
 }
 
+type RustExport = ReturnType<typeof rustExports>[number];
+
+function backendArgument(parameter: Parameter) {
+  if (parameter.kind === "rest") return { type: "Vec<Value>", read: "args.values.collect()" };
+  if (parameter.kind === "required" && parameter.rustType !== undefined) {
+    return { type: `crate::bridge::${parameter.rustType}`, read: "args.take()?" };
+  }
+  const type = parameter.type === "String" ? "String" : scalar(parameter.type).type;
+  if (parameter.kind === "required") return { type, read: "args.take()?" };
+  if (parameter.fallback.kind === "null") {
+    return { type: `Option<${type}>`, read: "args.nullable()?" };
+  }
+  const fallback = rustFallback(parameter.type, parameter.fallback);
+  return { type, read: `args.or_else(|| ${fallback}${type === "String" ? ".to_owned()" : ""})?` };
+}
+
+function backendMethod(entry: RustExport, trait: string) {
+  const args = entry.parameters.map(backendArgument);
+  const name = JSON.stringify(entry.name);
+  const types = args.map((arg) => arg.type);
+  const parameters = entry.parameters.map(
+    (p, i) => `${snakeCase(p.name, entry.location)}: ${types[i]}`,
+  );
+  const result = rustReturnType(entry.returnType);
+  const signature = `fn ${entry.rustName}(&self${parameters.map((p) => ", " + p).join("")}) -> Result<${result}, BridgeError>;`;
+  const call = `${trait}::${entry.rustName}(backend${args.map((arg) => ", " + arg.read).join("")})?`;
+  const reply =
+    result === "()"
+      ? `{ ${call}; Value::Undefined }`
+      : result === "Option<String>"
+        ? `${call}.map_or(Value::Null, Value::String)`
+        : scalar(entry.returnType).encode(call);
+  return {
+    signature,
+    arm: `${name} => ${reply},`,
+    mock: `        ${name} => ${entry.rustName}(${types.join(", ")}) -> ${result};`,
+  };
+}
+
+function renderBackend(namespaces: ReadonlyMap<string, RustExport[]>): string {
+  const traits = [];
+  const arms = [];
+  const mocks = [];
+  const names = [];
+  for (const [namespace, entries] of namespaces) {
+    if (namespace === "extras") {
+      arms.push(
+        `${entries.map((entry) => JSON.stringify(entry.name)).join(" | ")} => return Err(BridgeError::Unsupported(callback)),`,
+      );
+      continue;
+    }
+    const trait = `${namespace.split("_").map(pascalCase).join("")}Backend`;
+    const methods = entries.map((entry) => backendMethod(entry, trait));
+    names.push(trait);
+    traits.push(`pub(crate) trait ${trait} {\n${methods.map((m) => m.signature).join("\n")}\n}`);
+    arms.push(...methods.map((m) => m.arm));
+    mocks.push(`    ${trait} {\n${methods.map((m) => m.mock).join("\n")}\n    }`);
+  }
+  const bounds = names.join(" + ") || "Sized";
+  return [
+    ...traits,
+    `pub(crate) trait Backend: ${bounds} {}`,
+    `impl<T: ${bounds}> Backend for T {}`,
+    "pub(crate) fn dispatch(backend: &impl Backend, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {",
+    "let mut args = super::decode::Arguments::new(callback, args);",
+    "Ok(match callback {",
+    ...arms,
+    "_ => return Err(BridgeError::Unavailable(callback)),",
+    "})",
+    "}",
+    "#[cfg(test)]",
+    "super::backend_tests::mock! {",
+    ...mocks,
+    "}",
+  ].join("\n");
+}
+
 export function renderRust(bridge: Bridge): string {
   const namespaces = Map.groupBy(rustExports(bridge), (entry) => entry.module);
   const modules = [...namespaces].map(([namespace, entries]) =>
@@ -469,11 +546,13 @@ export function renderRust(bridge: Bridge): string {
     "// AUTO-GENERATED FILE. DO NOT EDIT.",
     "#![allow(dead_code)]",
     "",
-    "use super::{DecodeError, Value, arg, decode};",
+    "use super::{BridgeError, DecodeError, Value, arg, decode};",
     "",
     `pub(crate) const EXPORTS: &[&str] = &[${bridge.exports.map((entry) => JSON.stringify(entry.name)).join(", ")}];`,
     "",
     renderRustEvents(bridge.events),
+    "",
+    renderBackend(namespaces),
     "",
     modules.join("\n\n"),
     "",

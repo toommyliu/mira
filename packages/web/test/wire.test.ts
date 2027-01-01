@@ -10,7 +10,7 @@ import {
   API,
   decodeFleet,
   decodeLog,
-  library,
+  type Answered,
   type Created,
   type Fleet,
   type Hello,
@@ -19,7 +19,9 @@ import {
   type Paired,
   type Problem,
   type ScriptInputs,
+  type ScriptPresets,
   type Servers,
+  scripts,
 } from "../src/api.ts";
 import type {
   Answer,
@@ -57,7 +59,8 @@ test("fleet decoding keeps the projected script and blocker and rejects unknown 
 });
 
 test("the dashboard keeps the entire log page and the separate close event", () => {
-  for (const page of [{ reset: 1, gap: true, lines }, { repeat: lines[0] }, { closed: true }]) {
+  const repeat = { id: 1, at: 3000, repeats: 3 };
+  for (const page of [{ reset: 1, gap: true, lines }, { repeat }, { closed: true }]) {
     const body = { tabId: 3, ...page };
     const decoded = decodeLog(JSON.stringify(body));
     assert.equal(decoded._tag, "Success");
@@ -82,10 +85,12 @@ test("the dashboard reads all catalog fields and tolerates an omitted presets re
     const listing = {
       sources: [{ id: 0, name: "Scripts", kind: "folder" }],
       entries: [item],
-      recents: ["hunt"],
     };
     t.mock.method(globalThis, "fetch", async () => Response.json(listing));
-    assert.deepEqual(await library(token), { kind: "ok", value: listing });
+    assert.deepEqual(await scripts(token, null), {
+      kind: "ok",
+      value: { library: listing, etag: null, catalog: null },
+    });
   }
 });
 
@@ -108,19 +113,22 @@ type Catalog = Omit<typeof Library.Encoded, "entries"> & {
 type CloseEvent = Extract<typeof LogEvent.Encoded, { closed: true }>;
 
 export type WebContract = [
-  Expect<Same<Wire.API, typeof API>>,
-  Expect<Same<Wire.API, (typeof Fleet.Encoded)["api"]>>,
+  Expect<Same<typeof Wire.API, (typeof Fleet.Encoded)["api"]>>,
   Expect<Same<Wire.Fleet, Omit<typeof Fleet.Encoded, "api"> & { api: number }>>,
   Expect<Same<Wire.Hello, typeof Hello.Encoded>>,
   Expect<Same<Wire.LogEvent, Exclude<typeof LogEvent.Encoded, CloseEvent>>>,
   Expect<Same<Wire.Closed, Omit<CloseEvent, "closed"> & { closed: boolean }>>,
   Expect<Same<Wire.Library, Catalog>>,
+  Expect<Same<Wire.ScriptPresets, typeof ScriptPresets.Encoded>>,
   Expect<Same<Wire.ScriptInputs, typeof ScriptInputs.Encoded>>,
   Expect<Same<Wire.Servers, typeof Servers.Encoded>>,
   Expect<Same<Wire.Paired, typeof Paired.Encoded>>,
   Expect<Same<Wire.Created, typeof Created.Encoded>>,
-  Expect<Same<Wire.Problem & Partial<Wire.Conflicting>, typeof Problem.Encoded>>,
-  Expect<Same<Wire.Conflicting, Required<typeof Problem.Encoded>>>,
+  Expect<Same<Wire.Answered, typeof Answered.Encoded>>,
+  Expect<
+    Same<Wire.Problem & Partial<Wire.Conflicting & Wire.ScheduleConflict>, typeof Problem.Encoded>
+  >,
+  Expect<Same<Wire.Conflicting & Wire.ScheduleConflict, Required<typeof Problem.Encoded>>>,
   Expect<Same<Actions<Wire.Action>, Actions<Order>>>,
   Expect<Same<Wire.Target, Target>>,
   Expect<Same<Kinds<Wire.Inputs>, Kinds<RunInputs>>>,

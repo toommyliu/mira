@@ -1,20 +1,28 @@
+use futures::{
+    FutureExt as _,
+    future::{BoxFuture, Shared},
+};
 use gpui::{App, AppContext as _, AsyncApp, SharedString, Task};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     io,
     path::PathBuf,
+    sync::{Arc, OnceLock},
 };
 use uuid::Uuid;
 
-use super::servers::ServerDirectory;
+use super::{
+    run::{RunPlan, RunTarget},
+    servers::ServerDirectory,
+};
 use crate::{
     accounts::{
         Account, AccountId, AccountsStore,
         setups::{self, Setup, SetupError, SetupId, Step},
     },
     packages::is_skua_script,
-    schedules::{self, RunResult, ScheduleError},
+    schedules::{self, RunResult, ScheduleError, ScheduleOverlap},
     script_inputs::{self, Definition, Preset, Supplied, Values},
     scripting::{DialogId, Launch, RuntimeFailure},
     tabs::{
@@ -105,6 +113,12 @@ pub(crate) enum SetupUpdateError {
     Member,
     #[error(transparent)]
     Save(#[from] SetupError),
+    #[error(transparent)]
+    Overlap(#[from] ScheduleOverlap),
+    #[error(
+        "Mira can't check for schedule conflicts. Check that Mira is up to date and can read schedules.json, then try again."
+    )]
+    CheckSchedules(#[from] ScheduleError),
 }
 
 fn check_revision(expected: Option<u64>, cx: &App) -> Result<&AccountsStore, SetupUpdateError> {
@@ -129,6 +143,43 @@ fn check_members(members: &[AccountId], cx: &App) -> Result<(), SetupUpdateError
     } else {
         Err(SetupUpdateError::Member)
     }
+}
+
+fn check_additions(
+    id: SetupId,
+    members: &[AccountId],
+    cx: &mut App,
+) -> Result<(), SetupUpdateError> {
+    let store = AccountsStore::read(cx);
+    let saved = store.setup(id).ok_or(SetupUpdateError::Gone)?;
+    let newly_shared: Vec<_> = members
+        .iter()
+        .filter(|member| !saved.has(member))
+        .filter(|member| store.setups().iter().any(|other| other.has(member)))
+        .cloned()
+        .collect();
+    if !newly_shared.is_empty()
+        && let Some(trigger) = schedules::saved_trigger(id, cx)?
+        && let Some(overlap) = schedule_overlap(id, &newly_shared, trigger, cx)
+    {
+        return Err(overlap.into());
+    }
+    Ok(())
+}
+
+pub(crate) async fn add_to_setup(
+    id: SetupId,
+    members: Vec<AccountId>,
+    cx: &mut AsyncApp,
+) -> Result<(), SetupUpdateError> {
+    AccountsStore::sync(cx).await.map_err(SetupError::from)?;
+    cx.update(|cx| {
+        check_revision(None, cx)?;
+        check_members(&members, cx)?;
+        check_additions(id, &members, cx)?;
+        AccountsStore::edit_setup(id, |setup| setup.add(members), cx).map_err(SetupError::from)?;
+        Ok(())
+    })
 }
 
 pub(crate) async fn create_setup(
@@ -164,12 +215,13 @@ async fn save_setup(
     } = draft;
     let name = name.trim().to_owned();
     let mut checks = CatalogChecks::default();
-    let (generation, renamed, queue) = cx.update(|cx| {
+    let (generation, renamed, adding, queue) = cx.update(|cx| {
         let store = check_revision(expected_revision, cx)?;
         let previous = id
             .map(|id| store.setup(id).ok_or(SetupUpdateError::Gone))
             .transpose()?;
         let renamed = previous.is_some_and(|setup| setup.name != name);
+        let adding = previous.is_some_and(|setup| members.iter().any(|member| !setup.has(member)));
         check_members(&members, cx)?;
         let queue = queue
             .into_iter()
@@ -178,10 +230,13 @@ async fn save_setup(
                 Ok(Step { script, preset })
             })
             .collect::<Result<Vec<_>, SetupUpdateError>>()?;
-        Ok::<_, SetupUpdateError>((store.generation(), renamed, queue))
+        Ok::<_, SetupUpdateError>((store.generation(), renamed, adding, queue))
     })?;
     if !checks.verify(cx).await {
         return Err(SetupUpdateError::Script);
+    }
+    if adding {
+        AccountsStore::sync(cx).await.map_err(SetupError::from)?;
     }
     let (id, saved) = cx.update(|cx| {
         if !checks.current(cx) {
@@ -189,6 +244,9 @@ async fn save_setup(
         }
         check_revision(Some(generation), cx)?;
         check_members(&members, cx)?;
+        if let Some(id) = id {
+            check_additions(id, &members, cx)?;
+        }
         let (id, saved) = AccountsStore::save_setup(
             id,
             &name,
@@ -351,7 +409,7 @@ impl ScriptTarget {
 
 impl RunMode {
     fn check_closed(self, id: &AccountId, cx: &App) -> Result<(), TabRefusal> {
-        if matches!(self, Self::AnswerInputs(_)) {
+        if matches!(self, Self::AnswerInputs(_) | Self::Replace) {
             return Err(TabRefusal::NotNow);
         }
         if self == Self::Run
@@ -369,7 +427,9 @@ impl RunMode {
         match self {
             Self::Run if !tab.controls.run => Err(TabRefusal::NotNow),
             Self::Replace if !tab.controls.replace => Err(TabRefusal::NotNow),
-            Self::AnswerInputs(_) if !tab.controls.run && !tab.controls.replace => {
+            Self::AnswerInputs(_)
+                if !tab.switching && !tab.controls.run && !tab.controls.replace =>
+            {
                 Err(TabRefusal::NotNow)
             }
             _ => Ok(tab),
@@ -465,10 +525,9 @@ async fn check_and_run(
     }
     let read = cx
         .update(|cx| {
-            use futures::FutureExt as _;
             Ok::<_, TabRefusal>(match ticket.current(&checks, cx)? {
-                Some(view) => view.check_inputs(entry.clone(), cx).left_future(),
-                None => inspector::read_for_start(entry.clone(), cx)
+                Some(view) if !view.switching => view.check_inputs(entry.clone(), cx).left_future(),
+                _ => inspector::read_for_start(entry.clone(), cx)
                     .map(Some)
                     .right_future(),
             })
@@ -508,7 +567,7 @@ async fn check_and_run(
             script: launch.entry,
             values: values.into(),
             preset: None,
-            replace: mode == RunMode::Replace,
+            replace: false,
         };
         let target = Target::running(
             account(id, cx)?,
@@ -574,12 +633,133 @@ pub(crate) fn launch_account(
     Ok(launch_accounts(vec![account(id, cx)?], attention, cx))
 }
 
+impl RunTarget {
+    fn check(&self, cx: &App) -> Result<(), TabRefusal> {
+        let id = &self.account_id;
+        if AccountsStore::read(cx).generation() != self.accounts_revision
+            || TabRegistry::account_tab(id, cx) != self.tab_id
+            || PendingRuns::pending_script(id, cx).is_some()
+        {
+            return Err(TabRefusal::Stale);
+        }
+        match (self.tab_id, self.revision) {
+            (Some(tab), Some(revision)) => {
+                check_tab(tab, revision, cx)?;
+            }
+            (None, None) => {}
+            _ => return Err(TabRefusal::Stale),
+        }
+        Ok(())
+    }
+}
+
+type Declaration = Shared<BoxFuture<'static, Arc<InputRead>>>;
+
+#[derive(Default)]
+pub(crate) struct BulkRead(OnceLock<((PathBuf, ScriptIdentity), Declaration)>);
+
+pub(crate) async fn run_account(
+    target: RunTarget,
+    script: ScriptRef,
+    inputs: RunInputs,
+    batch: Option<&BulkRead>,
+    cx: &mut AsyncApp,
+) -> Result<Task<DispatchOutcome>, TabRefusal> {
+    let id = &target.account_id;
+    let mut checks = CatalogChecks::default();
+    let (entry, validation) = cx.update(|cx| {
+        target.check(cx)?;
+        let entry = checks.resolve(script, cx).ok_or(TabRefusal::Script)?;
+        let pending = PendingRuns::edit(cx);
+        let accepted = pending.accept();
+        Ok::<_, TabRefusal>((entry, pending.validate(id, accepted)))
+    })?;
+    if !checks.verify(cx).await {
+        return Err(TabRefusal::Script);
+    }
+    let read = cx
+        .update(|cx| {
+            let inspect = || inspector::read_for_start(entry.clone(), cx).map(Arc::new);
+            if let Some(batch) = batch
+                && !is_skua_script(&entry)
+                && let Some(file) = checks.0.values().next()
+            {
+                let (seen, task) = batch
+                    .0
+                    .get_or_init(|| (file.clone(), inspect().boxed().shared()));
+                if seen == file {
+                    return task.clone().left_future();
+                }
+            }
+            inspect().right_future()
+        })
+        .await;
+    if !checks.verify(cx).await {
+        return Err(TabRefusal::Script);
+    }
+    cx.update(|cx| {
+        let accepted = validation.accepted;
+        drop(validation);
+        if PendingRuns::edit(cx).superseded_replace(id, accepted) {
+            return Err(TabRefusal::Stale);
+        }
+        target.check(cx)?;
+        if !checks.current(cx) {
+            return Err(TabRefusal::Script);
+        }
+        let account = account(id, cx)?;
+        let presences = TabRegistry::presences([id.clone()], cx);
+        let presence = &presences[id];
+        if presence.broken() || presence.launch_job() != target.launch_job {
+            return Err(TabRefusal::Stale);
+        }
+        let Launch { entry, inputs } = inputs.resolve(entry, &read, cx)?;
+        let Supplied::Values(values) = inputs else {
+            return Err(TabRefusal::Inputs);
+        };
+        if script_inputs::revision(&entry, cx) != target.inputs_revision {
+            return Err(TabRefusal::Stale);
+        }
+        let plan = RunPlan::of(
+            &account,
+            presence,
+            &entry,
+            Some(&values),
+            target.same,
+            accepted,
+            cx,
+        );
+        if plan.effect(presence) != target.effect {
+            return Err(TabRefusal::Stale);
+        }
+        let step = ResolvedStep {
+            script: entry,
+            values: values.into(),
+            preset: None,
+        };
+        Ok(match plan {
+            RunPlan::Leave => Task::ready(DispatchOutcome::Reached),
+            RunPlan::LogIn => launch_accounts(vec![account], Attention::Background, cx),
+            RunPlan::Start(_) => run_accounts(
+                vec![account],
+                vec![],
+                &presences,
+                accepted,
+                step,
+                Attention::Background,
+                cx,
+            ),
+        })
+    })
+}
+
 pub(crate) fn run_accounts(
     runs: Vec<Account>,
     logins: Vec<Account>,
     presences: &HashMap<AccountId, Presence>,
     accepted: Accepted,
     step: ResolvedStep,
+    attention: Attention,
     cx: &mut App,
 ) -> Task<DispatchOutcome> {
     let pending = PendingRuns::edit(cx);
@@ -595,7 +775,7 @@ pub(crate) fn run_accounts(
         targets.push(Target::running(
             account,
             pending.start_accepted(&id, accepted),
-            Queue::of_steps(std::slice::from_ref(&step)),
+            Queue::of_steps(mode, std::slice::from_ref(&step)),
         ));
         modes.insert(id, mode);
     }
@@ -603,7 +783,7 @@ pub(crate) fn run_accounts(
     TabRegistry::account_command(
         targets,
         AccountCommand::RunBatch { modes, step },
-        Attention::Front,
+        attention,
         cx,
     )
 }
@@ -773,41 +953,24 @@ pub(crate) fn select_server(
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ScheduleOverlap {
-    pub(crate) account: AccountId,
-    pub(crate) account_name: String,
-    pub(crate) setup: SetupId,
-    pub(crate) setup_name: String,
-}
-
-impl ScheduleOverlap {
-    pub(crate) fn message(&self) -> String {
-        format!(
-            "{} is also in {}, which is scheduled to start at the same time.",
-            self.account_name, self.setup_name
-        )
-    }
-}
-
 pub(crate) fn schedule_overlap(
-    setup: &Setup,
+    id: SetupId,
+    members: &[AccountId],
     trigger: schedules::ScheduleTrigger,
     cx: &App,
 ) -> Option<ScheduleOverlap> {
     let store = AccountsStore::read(cx);
-    schedules::sharing_a_start(setup.id(), trigger, cx)
+    schedules::sharing_a_start(id, trigger, cx)
         .into_iter()
         .filter_map(|other| store.setup(other))
         .find_map(|other| {
-            let account = setup
-                .members
+            let account = members
                 .iter()
                 .filter(|member| other.has(member))
                 .find_map(|member| store.account(member))?;
             Some(ScheduleOverlap {
                 account: account.id(),
-                account_name: account.name.clone(),
+                account_name: account.display_name().to_owned(),
                 setup: other.id(),
                 setup_name: other.name.clone(),
             })
@@ -837,8 +1000,7 @@ pub(crate) async fn set_schedule(
                 Some(saved) if saved != checked => return Err(ScheduleError::SetupChanged),
                 Some(_) => {}
             }
-            let overlap =
-                |cx: &App| schedule_overlap(checked, trigger, cx).map(|overlap| overlap.message());
+            let overlap = |cx: &App| schedule_overlap(checked.id(), &checked.members, trigger, cx);
             schedules::try_save_checked(checked.id(), trigger, overlap, cx)
         })?;
         if saved {
@@ -1014,14 +1176,25 @@ async fn check_and_start(
 }
 
 pub(crate) fn stop_setup(setup: &Setup, cx: &mut App) {
-    stop_accounts(&setup.members, cx);
+    let accounts = TabRegistry::presences(setup.members.iter().cloned(), cx);
+    let targets: Vec<_> = setup
+        .members
+        .iter()
+        .filter(|id| setup::can_stop(id, &accounts[*id], cx))
+        .cloned()
+        .collect();
+    stop_accounts(&targets, cx);
 }
 
 pub(crate) async fn start_scheduled(due: &schedules::Due, cx: &mut AsyncApp) -> Option<RunResult> {
     let started = start_setup(
         SetupLaunchRequest {
             setup: SavedSetup::Id(due.setup),
-            conflicts: Conflicts::Replace,
+            conflicts: if due.restart_interrupted {
+                Conflicts::Interrupt
+            } else {
+                Conflicts::Replace
+            },
             attention: Attention::Background,
         },
         |cx| due.wanted(cx),
@@ -1044,7 +1217,7 @@ pub(crate) async fn start_scheduled(due: &schedules::Due, cx: &mut AsyncApp) -> 
         Err(Unstarted::NeedsInputs(_)) => RunResult::NeedsInputs,
         Err(Unstarted::InputsUnreadable(_)) => RunResult::InputsUnreadable,
         Err(Unstarted::Conflicts(_)) => {
-            unreachable!("a start that replaces conflicts never refuses over them")
+            unreachable!("scheduled starts never ask about conflicts")
         }
     })
 }
@@ -1058,6 +1231,20 @@ pub(crate) enum TabRefusal {
     Broken,
     DotnetUnavailable,
     Inputs,
+}
+
+impl TabRefusal {
+    pub(crate) fn message(&self) -> &'static str {
+        match self {
+            Self::Gone => "This tab closed. Open the account again.",
+            Self::NotNow => "The tab can't do that now. Check the current script and queue.",
+            Self::Stale => "The run changed. Check the latest status and try again.",
+            Self::Script => "The script changed or moved. Choose it again from the library.",
+            Self::Broken => "Mira couldn't read the script. Check it in Scripts.",
+            Self::DotnetUnavailable => ".NET isn't ready yet. Try again in a moment.",
+            Self::Inputs => "Check the script inputs or choose another preset.",
+        }
+    }
 }
 
 impl From<StartBlocker> for TabRefusal {
@@ -1110,7 +1297,6 @@ mod tests {
             setup::Dispatch,
         },
     };
-    use futures::FutureExt as _;
     use gpui::{Entity, Global, Task, TestAppContext};
     use std::{fs, path::Path};
 
@@ -1172,6 +1358,8 @@ mod tests {
         fs::write(
             dir.join("accounts.json"),
             serde_json::json!({
+                "version": 2,
+                "setups": [],
                 "accounts": [{ "name": "Main", "username": "main", "password": "saved" }],
             })
             .to_string(),
@@ -1180,7 +1368,7 @@ mod tests {
         let id = write_setup(dir, vec![Step::of(script)]);
         cx.update(|cx| {
             install(cx);
-            script_inputs::init(dir.join("inputs.json"), cx);
+            script_inputs::init(dir.join("inputs"), cx);
             accounts::install_from(dir, cx);
             cx.set_global(ScheduleDriver::open(
                 dir.join("schedules.json"),
@@ -1738,11 +1926,36 @@ mod tests {
         id
     }
 
+    #[gpui::test]
+    fn stopping_a_setup_leaves_a_login_without_a_script_alone(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let key = squad(dir.path(), cx);
+        cx.update(|cx| {
+            TabRegistry::supply_presences(
+                |id| {
+                    let waiting = if *id == AccountId::of("main") {
+                        Waits::to_open(ScriptState::test("daily.ts", ScriptPhase::Queued, None))
+                    } else {
+                        Waits::ToOpen(None)
+                    };
+                    Presence::Waiting(waiting)
+                },
+                cx,
+            );
+            stop_setup(&setup(key, cx).clone(), cx);
+            assert_eq!(cx.global::<Client>().stopped, [AccountId::of("main")]);
+        });
+    }
+
     fn sent_to(cx: &mut TestAppContext) -> Option<Vec<String>> {
         cx.update(|cx| {
             let sent = cx.global_mut::<Client>().setup.take()?;
             let targets = sent.targets.iter().filter(|target| target.wanted(cx));
-            Some(targets.map(|target| target.account.name.clone()).collect())
+            Some(
+                targets
+                    .map(|target| target.account.display_name().to_owned())
+                    .collect(),
+            )
         })
     }
 
@@ -2056,6 +2269,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_due_schedule_uses_its_saved_restart_choice(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = library(dir.path(), cx);
+        let path = dir.path().join("schedules.json");
+        for (restart, mode) in [(false, BatchMode::Replace), (true, BatchMode::Interrupt)] {
+            let trigger = ScheduleTrigger {
+                restart_interrupted: restart,
+                ..midnight()
+            };
+            let data = serde_json::json!({"setups": {
+                (serde_json::to_value(id).unwrap().as_str().unwrap()): {
+                    "trigger": trigger,
+                    "through": "2026-12-07T00:00:00Z"
+                }
+            }});
+            crate::data_file::write_json(&path, &data).unwrap();
+            cx.update(|cx| {
+                ScheduleDriver::open(path.clone(), || "2026-12-09T09:00:00Z".parse().unwrap())
+                    .start(start_scheduled, cx);
+            });
+            cx.run_until_parked();
+            let dispatch = cx.update(|cx| cx.global_mut::<Client>().setup.take().unwrap());
+            assert_eq!(dispatch.mode, mode);
+            assert_eq!(dispatch.attention, Attention::Background);
+        }
+    }
+
+    #[gpui::test]
     async fn a_schedule_is_saved_only_with_the_setup_it_was_checked_against(
         cx: &mut TestAppContext,
     ) {
@@ -2092,6 +2333,53 @@ mod tests {
         let current = cx.read(|cx| setup(id, cx).clone());
         set_schedule(&current, midnight(), &mut app).await.unwrap();
         assert!(planned(cx));
+    }
+
+    #[gpui::test]
+    async fn adding_a_member_checks_the_latest_schedules_before_saving(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second] = [1, 2].map(SetupId::numbered);
+        let jobs = [
+            (first, &["main"][..], "daily.ts"),
+            (second, &["alt"][..], "daily.ts"),
+        ];
+        squad_with(dir.path(), &jobs, cx).await;
+        let mut app = cx.to_async();
+        for id in [first, second] {
+            let current = cx.read(|cx| setup(id, cx).clone());
+            set_schedule(&current, midnight(), &mut app).await.unwrap();
+        }
+        let accounts = dir.path().join("accounts.json");
+        let schedules = dir.path().join("schedules.json");
+        let saved = fs::read(&accounts).unwrap();
+        let both = fs::read(&schedules).unwrap();
+        cx.update(|cx| clear_schedule(first, cx)).unwrap();
+        let one = fs::read(&schedules).unwrap();
+        fs::write(&schedules, &both).unwrap();
+        let draft = || SetupDraft {
+            name: "Later".into(),
+            members: ["main", "alt"].map(AccountId::of).to_vec(),
+            queue: vec![(ScriptRef::Path(dir.path().join("daily.ts")), None)],
+            launch: Default::default(),
+        };
+        let before = cx.read(|cx| setup(second, cx).clone());
+        let result = update_setup(second, draft(), None, &mut app).await;
+        assert!(matches!(result, Err(SetupUpdateError::Overlap(overlap))
+                if overlap.setup == first && overlap.account == AccountId::of("main")));
+        assert_eq!(cx.read(|cx| setup(second, cx).clone()), before);
+        assert_eq!(fs::read(&accounts).unwrap(), saved);
+        assert_eq!(fs::read(&schedules).unwrap(), both);
+        let revision = cx.read(|cx| AccountsStore::read(cx).generation());
+        save_queues(dir.path(), &[(first, &[], "daily.ts"), jobs[1]]);
+        assert!(matches!(
+            update_setup(second, draft(), Some(revision), &mut app).await,
+            Err(SetupUpdateError::Stale)
+        ));
+        assert!(cx.read(|cx| setup(first, cx).members.is_empty()));
+        save_queues(dir.path(), &jobs);
+        cx.update(AccountsStore::reload);
+        fs::write(&schedules, one).unwrap();
+        update_setup(second, draft(), None, &mut app).await.unwrap();
     }
 
     #[gpui::test]
@@ -2144,7 +2432,7 @@ mod tests {
         let mut app = cx.to_async();
         assert!(matches!(
             set_schedule(&checked, midnight(), &mut app).await,
-            Err(ScheduleError::Overlap(message)) if message.contains("Farm")
+            Err(ScheduleError::Overlap(overlap)) if overlap.setup == other
         ));
         assert!(injected.get());
         assert!(cx.read(|cx| schedules::planned(id, cx).is_none()));

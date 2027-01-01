@@ -15,12 +15,13 @@ use crate::{
         account_settings::AccountSettingsStore,
         setups::{Setup, SetupId, Step},
     },
+    app::startup,
     army::Armies,
     automation::{
         auto_relogin::tests::published_while_a_script_switches_servers, sign_in::ConnectionStatus,
     },
     domain::player::Identity,
-    packages, script_inputs,
+    packages,
     script_inputs::{Supplied, Values},
     scripting::Launch,
     settings::Settings,
@@ -37,7 +38,6 @@ use crate::{
     windows::{
         PlayerView,
         driver::{self, ClientWindow},
-        migrations,
     },
 };
 
@@ -74,7 +74,7 @@ fn accounts_file(accounts: &[(&str, &str)]) -> String {
         .iter()
         .map(|(name, password)| json!({ "name": name, "username": name, "password": password }))
         .collect();
-    json!({ "accounts": accounts }).to_string()
+    json!({ "version": 2, "accounts": accounts, "setups": [] }).to_string()
 }
 
 impl Data {
@@ -158,11 +158,11 @@ impl Data {
             cx.set_reduce_motion(true);
             settings::load(data.join("settings.json"), |_, _| {}, cx);
             windows::bind_keys(cx);
-            migrations::start(
+            startup::start(
                 data.clone(),
                 data.join("inputs"),
-                move |stores, cx| {
-                    let opening = open(&data, stores, cx);
+                move |schedules, cx| {
+                    let opening = open(&data, schedules, cx);
                     opened(cx);
                     opening
                 },
@@ -182,22 +182,19 @@ impl Data {
     }
 }
 
-fn open(data: &Path, stores: migrations::Stores, cx: &mut App) -> Task<bool> {
+fn open(data: &Path, schedules: ScheduleDriver, cx: &mut App) -> Task<bool> {
     packages::init_against(String::new(), data.join("packages"), data.join("skua"), cx);
     AccountSettingsStore::open(data.join("characters")).install(cx);
     cx.set_global(ScriptCatalog::new(data.join("scripts")));
-    script_inputs::install(stores.inputs, cx);
-    stores.accounts.install(cx);
     let mut tabs = TabRegistry::new(
         data.to_owned(),
-        reqwest::header::HeaderValue::from_static("test"),
         Armies::new(data.join("armies")),
         Default::default(),
         cx,
     );
     tabs.detached = true;
     windows::register_client(tabs, cx);
-    Restart::prepare(data, stores.schedules, cx).open(cx)
+    Restart::prepare(data, schedules, cx).open(cx)
 }
 
 struct Mira {
@@ -604,7 +601,7 @@ fn a_player_that_fails_as_mira_quits_does_not_come_back() {
     mira.until_logged("main", "20 kills to go");
     let main = mira.tab("main");
     mira.cx
-        .read(|cx| main.read(cx).runtime().exit.fail("Renderer failed"));
+        .read(|cx| main.read(cx).runtime().exit().fail("Renderer failed"));
     let mira = mira.relaunch(&data);
     assert_eq!(mira.opened(), [None]);
     mira.quit();
@@ -1037,7 +1034,7 @@ fn one_file_restarts_scripts_in_one_launch_only() {
 }
 
 #[test]
-fn quitting_during_a_migration_leaves_the_file_alone() {
+fn quitting_during_startup_leaves_the_restart_file_alone() {
     let data = Data::new(Start::Client);
     let saved = data.save(&[data.plan("main", Some(("hunt.ts", 20)), &[])]);
     data.start(|_| panic!("launched after quitting")).quit();
@@ -1076,14 +1073,14 @@ fn nothing_restarts_while_the_accounts_cannot_be_read() {
 }
 
 #[test]
-fn nothing_restarts_when_a_converted_schedules_file_left_out_an_entry() {
+fn nothing_restarts_until_an_unreadable_schedule_is_repaired() {
     let data = Data::new(Start::Client);
-    let [damaged, legacy] =
+    let [damaged, valid] =
         [1, 2].map(|setup| json!(SetupId::numbered(setup)).as_str().unwrap().to_owned());
     let through = chrono::Utc::now();
     let schedules = json!({ "setups": {
         damaged: { "trigger": { "at": "invalid", "days": ["Mon"] }, "through": through },
-        legacy: { "trigger": { "kind": "reset" }, "through": through },
+        valid: { "trigger": { "at": "03:00:00", "days": ["Mon"] }, "through": through },
     } });
     data.write("schedules.json", &schedules.to_string());
     data.save(&[data.plan("main", Some(("hunt.ts", 20)), &[])]);
@@ -1091,10 +1088,16 @@ fn nothing_restarts_when_a_converted_schedules_file_left_out_an_entry() {
     let text = mira.text();
     assert!(text.contains("Mira didn't restart your scripts"), "{text}");
     assert_eq!(mira.opened(), [None]);
-    let converted = fs::read_to_string(data.path().join("schedules.json")).unwrap();
-    assert!(!converted.contains("reset"), "{converted}");
+    assert_eq!(
+        fs::read_to_string(data.path().join("schedules.json")).unwrap(),
+        schedules.to_string()
+    );
     mira.quit();
 
+    data.write(
+        "schedules.json",
+        &schedules.to_string().replace("invalid", "03:00:00"),
+    );
     data.save(&[data.plan("main", Some(("hunt.ts", 20)), &[])]);
     let mira = data.launch();
     assert_eq!(mira.opened(), [Some(id("main"))]);

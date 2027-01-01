@@ -1,7 +1,8 @@
 import * as Schema from "effect/Schema";
+import { API } from "./wire.generated.ts";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 7;
+export { API };
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -152,11 +153,11 @@ const QueuedJob = Schema.Struct({
 });
 export type QueuedJob = typeof QueuedJob.Type;
 
+const Place = Schema.Struct({ server: Text, area: Text, cell: Text });
 const rowFields = {
   presence: Presence,
   status: Status,
   statusLabel: Schema.String,
-  step: Schema.optionalKey(Schema.String),
   login: Login,
   percent: Schema.NullOr(Schema.Finite),
   attempt: Schema.NullOr(Schema.Tuple([Schema.Int, Schema.Int])),
@@ -164,7 +165,7 @@ const rowFields = {
   revision: Schema.NullOr(Schema.Int),
   title: Text,
   setup: Text,
-  place: Schema.NullOr(Schema.Struct({ server: Text, area: Text, cell: Text })),
+  place: Schema.NullOr(Place),
   character: Schema.NullOr(Schema.Struct({ class: Text, level: Schema.NullOr(Schema.Int) })),
   script: Schema.NullOr(
     Schema.Struct({
@@ -186,7 +187,12 @@ const rowFields = {
 const Row = Schema.Struct(rowFields);
 export type Row = typeof Row.Type;
 
+const RunEffect = Schema.Literals(["starts", "opens", "logsIn", "stops", "clears", "stays"]);
+export type RunEffect = typeof RunEffect.Type;
+
 const Account = Schema.Struct({
+  runEffect: RunEffect,
+  launchJob: Schema.NullOr(JobId),
   ...rowFields,
   id: AccountId,
   name: Schema.String,
@@ -206,26 +212,18 @@ export type SetupStep = typeof SetupStep.Type;
 export const Day = Schema.Literals(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
 export type Day = typeof Day.Type;
 
-const Trigger = Schema.Struct({ at: Schema.String, days: Schema.Array(Day) });
+const Trigger = Schema.Struct({
+  at: Schema.String,
+  days: Schema.Array(Day),
+  restartInterrupted: Schema.optionalKey(Schema.Literal(true)),
+});
 export type Trigger = typeof Trigger.Type;
-
-export const RunResult = Schema.Literals([
-  "started",
-  "noSetup",
-  "accountsUnreadable",
-  "noScript",
-  "noMembers",
-  "scriptBroken",
-  "dotnetUnavailable",
-  "needsInputs",
-  "inputsUnreadable",
-  "unavailable",
-]);
-export type RunResult = typeof RunResult.Type;
 
 const Planned = Schema.Struct({
   trigger: Trigger,
-  last: Schema.NullOr(Schema.Struct({ at: Schema.String, result: RunResult })),
+  last: Schema.NullOr(
+    Schema.Struct({ at: Schema.String, label: Schema.String, started: Schema.Boolean }),
+  ),
   next: Schema.NullOr(
     Schema.Union([
       Schema.Struct({ kind: Schema.Literal("at"), at: Schema.String }),
@@ -250,20 +248,47 @@ const Setup = Schema.Struct({
 });
 export type Setup = typeof Setup.Type;
 
-export const Fleet = Schema.Struct({
+const head = {
   api: Schema.Literal(API),
   instance: Instance,
   revision: Schema.Int,
   accountsRevision: Schema.Int,
   scriptsRevision: Schema.Int,
-  clock: Schema.Struct({ zone: Text, refresh: Schema.String }),
+  recentScript: Schema.NullOr(ScriptId),
+  clock: Schema.Struct({ zone: Text, refresh: Schema.String, defaultStart: Schema.String }),
+};
+
+export const Fleet = Schema.Struct({
+  ...head,
   accounts: Schema.Array(Account),
   tabs: Schema.Array(Row),
   setups: Schema.Array(Setup),
 });
 export type Fleet = typeof Fleet.Type;
 
-export const Hello = Schema.Struct({ api: Schema.Finite, instance: Instance, streamId: StreamId });
+const changedRows = <S extends Schema.Top, Change extends Schema.Top>(row: S, change: Change) =>
+  Schema.Union([
+    Schema.Array(Schema.Tuple([Schema.Int, change])),
+    Schema.Struct({ from: Schema.Int, to: Schema.Int, rows: Schema.Array(row) }),
+  ]);
+
+export const Changes = Schema.Struct({
+  ...head,
+  accounts: changedRows(Account, Schema.Union([Text, Account, Place])),
+  tabs: changedRows(Row, Schema.Union([Text, Row, Place])),
+  setups: changedRows(Setup, Setup),
+});
+export type Changes = typeof Changes.Type;
+
+export const MiraTime = Schema.Int.pipe(Schema.brand("MiraTime"));
+export type MiraTime = typeof MiraTime.Type;
+
+export const Hello = Schema.Struct({
+  api: Schema.Finite,
+  instance: Instance,
+  streamId: StreamId,
+  time: MiraTime,
+});
 export type Hello = typeof Hello.Type;
 
 const Level = Schema.Literals(["debug", "info", "warn", "error"]);
@@ -284,7 +309,7 @@ export const LogEvent = Schema.Union([
     tabId: TabId,
     reset: Schema.optionalKey(Schema.Int),
     gap: Schema.optionalKey(Schema.Literal(true)),
-    repeat: Schema.optionalKey(LogLine),
+    repeat: Schema.optionalKey(Schema.Struct({ id: Schema.Int, at: Millis, repeats: Schema.Int })),
     lines: Schema.optionalKey(Schema.Array(LogLine)),
   }),
 ]);
@@ -314,11 +339,16 @@ export const Library = Schema.Struct({
       presetsRevision: Schema.optionalKey(Schema.Int),
     }),
   ),
-  recents: Schema.Array(ScriptId),
 });
 export type Library = typeof Library.Type;
 export type Entry = Library["entries"][number];
 export type Source = Library["sources"][number];
+
+export const ScriptPresets = Schema.Struct({
+  id: ScriptId,
+  presets: Schema.Array(Preset),
+  presetsRevision: Schema.Int,
+});
 
 const fieldBase = {
   key: Schema.String,
@@ -365,12 +395,14 @@ const InputField = Schema.Union([
 export type InputField = typeof InputField.Type;
 
 const Values = Schema.Record(Schema.String, Schema.Unknown);
+const Replaced = Schema.optionalKey(Schema.Array(Schema.String));
 
 export const ScriptInputs = Schema.Struct({
   fields: Schema.Array(InputField),
   unread: Schema.Boolean,
-  presets: Schema.Array(Schema.Struct({ ...Preset.fields, values: Values })),
+  presets: Schema.Array(Schema.Struct({ ...Preset.fields, values: Values, replaced: Replaced })),
   current: Values,
+  replaced: Replaced,
   defaults: Values,
 });
 export type ScriptInputs = typeof ScriptInputs.Type;
@@ -393,20 +425,30 @@ export type Servers = typeof Servers.Type;
 export type Server = Servers["servers"][number];
 
 export const Problem = Schema.Struct({
+  overlap: Schema.optionalKey(Schema.Boolean),
   error: Schema.String,
   names: Schema.optionalKey(Schema.Array(Schema.String)),
   confirm: Schema.optionalKey(Schema.String),
 });
-export const Created = Schema.Struct({ setupId: Schema.optionalKey(SetupId) });
+export const Created = Schema.Struct({
+  setupId: Schema.optionalKey(SetupId),
+  effects: Schema.optionalKey(Schema.Array(RunEffect)),
+});
+export const Answered = Schema.Struct({ status: Schema.Int, body: Schema.Unknown });
 
 export const decodeFleet = Schema.decodeUnknownExit(Schema.fromJsonString(Fleet));
+export const decodeChanges = Schema.decodeUnknownExit(Schema.fromJsonString(Changes));
 export const decodeHello = Schema.decodeUnknownExit(Schema.fromJsonString(Hello));
+export const decodeBeat = Schema.decodeUnknownExit(Schema.fromJsonString(MiraTime));
 export const decodeLog = Schema.decodeUnknownExit(Schema.fromJsonString(LogEvent));
-const decodeLibrary = Schema.decodeUnknownExit(Library);
+const decodeLibrary = Schema.decodeUnknownExit(
+  Schema.Union([Library, Schema.Array(ScriptPresets)]),
+);
 const decodeInputs = Schema.decodeUnknownExit(ScriptInputs);
 export const decodeServers = Schema.decodeUnknownExit(Schema.fromJsonString(Servers));
 const decodeProblem = Schema.decodeUnknownExit(Problem);
 const decodeCreated = Schema.decodeUnknownExit(Created);
+const decodeAnswers = Schema.decodeUnknownExit(Schema.Array(Answered));
 
 export const Token = Schema.String.pipe(Schema.brand("Token"));
 export type Token = typeof Token.Type;
@@ -466,48 +508,85 @@ export const UNREACHABLE = "Couldn't reach Mira. Check that it's open on your Ma
 const UNREADABLE = "Mira sent something this page can't read. Reload the page.";
 const REFUSED = "Mira refused the request. Reload the page and try again.";
 
-type Refusal = { error: string; names: readonly string[]; confirm: string | null };
+type Refusal = {
+  error: string;
+  overlap?: boolean;
+  names: readonly string[];
+  confirm: string | null;
+};
 
-async function problem(response: Response): Promise<Refusal> {
-  const decoded = decodeProblem(await response.json().catch(() => null));
-  if (decoded._tag === "Failure") return { error: REFUSED, names: [], confirm: null };
-  const { error, names = [], confirm = null } = decoded.value;
-  return { error, names, confirm };
+async function bodyOf(response: Response): Promise<{ body: unknown } | null> {
+  try {
+    return { body: await response.json() };
+  } catch (error) {
+    return error instanceof SyntaxError ? { body: null } : null;
+  }
 }
 
-async function read<T>(
-  token: Token,
-  path: string,
-  decode: (input: unknown) => { _tag: "Success"; value: T } | { _tag: "Failure" },
-  signal?: AbortSignal,
-): Promise<Fetched<T>> {
-  const response = await fetch(path, {
-    headers: { Authorization: `Bearer ${token}` },
+function refusal(body: unknown): Refusal {
+  const decoded = decodeProblem(body);
+  if (decoded._tag === "Failure") return { error: REFUSED, names: [], confirm: null };
+  return { names: [], confirm: null, ...decoded.value };
+}
+
+type Decode<T> = (input: unknown) => { _tag: "Success"; value: T } | { _tag: "Failure" };
+
+const get = (token: Token, path: string, signal?: AbortSignal, headers?: Record<string, string>) =>
+  fetch(path, {
+    headers: { Authorization: `Bearer ${token}`, ...headers },
     cache: "no-store",
     signal: signal ?? null,
   }).catch(() => null);
+
+async function received<T>(response: Response | null, decode: Decode<T>): Promise<Fetched<T>> {
   if (response === null) return { kind: "unreachable" };
   if (response.status === 401) return { kind: "signedOut" };
-  if (!response.ok) return { kind: "refused", error: (await problem(response)).error };
-  let body: unknown = null;
-  try {
-    body = await response.json();
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) return { kind: "unreachable" };
-  }
-  const decoded = decode(body);
+  const answer = await bodyOf(response);
+  if (answer === null) return { kind: "unreachable" };
+  if (!response.ok) return { kind: "refused", error: refusal(answer.body).error };
+  const decoded = decode(answer.body);
   return decoded._tag === "Success"
     ? { kind: "ok", value: decoded.value }
     : { kind: "refused", error: UNREADABLE };
 }
 
-export const library = (token: Token, signal?: AbortSignal) =>
-  read(token, "/api/v1/scripts", decodeLibrary, signal);
+const read = async <T>(token: Token, path: string, decode: Decode<T>, signal?: AbortSignal) =>
+  received(await get(token, path, signal), decode);
+
+export type Listing = { library: Library; etag: string | null; catalog: string | null };
+
+export async function scripts(
+  token: Token,
+  held: Listing | null,
+  signal?: AbortSignal,
+): Promise<Fetched<Listing>> {
+  const response = await get(token, "/api/v1/scripts", signal, {
+    ...(held?.etag ? { "If-None-Match": held.etag } : {}),
+    ...(held?.catalog ? { "Mira-Catalog": held.catalog } : {}),
+  });
+  if (held !== null && response?.status === 304) return { kind: "ok", value: held };
+  const answer = await received(response, decodeLibrary);
+  if (answer.kind !== "ok") return answer;
+  const catalog = response?.headers.get("Mira-Catalog") ?? null;
+  const etag = response?.headers.get("ETag") ?? null;
+  if ("sources" in answer.value)
+    return { kind: "ok", value: { library: answer.value, etag, catalog } };
+  if (catalog === null || held?.catalog !== catalog) return { kind: "refused", error: UNREADABLE };
+  const byId = new Map(answer.value.map((row) => [row.id, row]));
+  const entries = held.library.entries.map((entry) => {
+    const update = byId.get(entry.id);
+    if (update) return { ...entry, ...update };
+    if (entry.presets.length === 0 && !entry.presetsRevision) return entry;
+    return { ...entry, presets: [], presetsRevision: 0 };
+  });
+  return { kind: "ok", value: { library: { ...held.library, entries }, catalog, etag } };
+}
+
 export const inputs = (token: Token, id: ScriptId, signal: AbortSignal) =>
   read(token, `/api/v1/scripts/${encodeURIComponent(id)}/inputs`, decodeInputs, signal);
 
 export type Posted =
-  | { kind: "ok"; setupId: SetupId | null }
+  | { kind: "ok"; setupId: SetupId | null; effects?: readonly RunEffect[] }
   | ({ kind: "refused"; status: number } & Refusal)
   | { kind: "signedOut" }
   | { kind: "unreachable" };
@@ -517,28 +596,52 @@ type Requests = {
   "/api/v1/events/follow": Wire.Follow;
 };
 
+async function request(
+  token: Token,
+  path: string,
+  sending: unknown,
+  signal?: AbortSignal,
+): Promise<{ status: number; body: unknown } | null> {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(sending),
+    signal: signal ?? null,
+  }).catch(() => null);
+  const answer = response === null ? null : await bodyOf(response);
+  return response === null || answer === null ? null : { status: response.status, ...answer };
+}
+
+function posted(status: number, body: unknown): Posted {
+  if (status === 401) return { kind: "signedOut" };
+  if (status < 200 || status > 299) return { kind: "refused", status, ...refusal(body) };
+  const created = decodeCreated(body);
+  return {
+    kind: "ok",
+    ...(created._tag === "Success" ? created.value : {}),
+    setupId: created._tag === "Success" ? (created.value.setupId ?? null) : null,
+  };
+}
+
 export async function post<Path extends keyof Requests>(
   token: Token,
   path: Path,
   body: Requests[Path],
   signal?: AbortSignal,
 ): Promise<Posted> {
-  const response = await fetch(path, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: signal ?? null,
-  }).catch(() => null);
-  if (response === null) return { kind: "unreachable" };
-  if (response.status === 401) return { kind: "signedOut" };
-  if (response.status === 204) return { kind: "ok", setupId: null };
-  if (!response.ok)
-    return { kind: "refused", status: response.status, ...(await problem(response)) };
-  const created = decodeCreated(await response.json().catch(() => null));
-  return {
-    kind: "ok",
-    setupId: created._tag === "Success" ? (created.value.setupId ?? null) : null,
-  };
+  const answer = await request(token, path, body, signal);
+  return answer === null ? { kind: "unreachable" } : posted(answer.status, answer.body);
+}
+
+export async function postBulk(token: Token, bulk: Wire.Bulk): Promise<readonly Posted[]> {
+  const all = (each: Posted) => bulk.commands.map(() => each);
+  const answer = await request(token, "/api/v1/commands/bulk", bulk);
+  if (answer === null) return all({ kind: "unreachable" });
+  if (answer.status !== 200) return all(posted(answer.status, answer.body));
+  const answers = decodeAnswers(answer.body);
+  return answers._tag === "Success"
+    ? answers.value.map((answer) => posted(answer.status, answer.body))
+    : all({ kind: "unreachable" });
 }
 
 export const isAccountId = Schema.is(AccountId);

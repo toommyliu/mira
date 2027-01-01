@@ -68,7 +68,7 @@ struct Walk {
 
 struct LastRun {
     outcome: Outcome,
-    at: ScriptTimestamp,
+    at: Moment,
     inputs: Option<Supplied>,
 }
 
@@ -116,7 +116,7 @@ impl World {
         let mut world = Self {
             jobs: Jobs::default(),
             tab: Tab {
-                now: ScriptTimestamp::now(),
+                now: Moment::now(),
                 online: false,
                 safe: seed.is_multiple_of(2),
             },
@@ -195,7 +195,7 @@ impl World {
     }
 
     fn planned(&self) -> impl PartialEq + use<> {
-        let rows: Vec<_> = self.jobs.summaries().collect();
+        let rows = self.jobs.entries();
         (rows, self.jobs.upcoming().cloned())
     }
 
@@ -619,9 +619,9 @@ impl World {
                 self.reach("a batch replaced a script");
             }
             self.removed.extend(&before);
-            self.jobs.replace_batch(&steps, &self.tab)
+            self.jobs.batch(BatchMode::Replace, &steps, &self.tab)
         } else {
-            self.jobs.enqueue_batch(&steps, &self.tab)
+            self.jobs.batch(BatchMode::Enqueue, &steps, &self.tab)
         };
         self.published();
         let current = self.jobs.current.as_ref().and_then(JobState::job);
@@ -733,8 +733,7 @@ impl World {
     }
 
     fn step(&mut self) {
-        self.tab.now.instant += Duration::from_secs(1);
-        self.tab.now.unix_ms += 1_000;
+        self.tab.now.pass(Duration::from_secs(1), Duration::ZERO);
         (self.ran, self.unlaunched, self.offered) = (None, false, None);
         self.steps += 1;
         if self.steps.is_multiple_of(5) {
@@ -803,9 +802,9 @@ impl World {
             23..=25 => {
                 let run = match &self.jobs.current {
                     Some(JobState::Running { since, .. }) if self.dice.chance(3, 4) => {
-                        since.instant
+                        since.awake()
                     }
-                    _ => self.tab.now.instant,
+                    _ => self.tab.now.awake(),
                 };
                 let action = if self.dice.chance(1, 2) {
                     WatchdogAction::Restart
@@ -972,6 +971,7 @@ impl World {
             Some(JobState::Stopping { why, .. }) => match why {
                 StopReason::User => "stopping for the person",
                 StopReason::Skipped => "stopping to skip",
+                StopReason::Schedule => "stopping for a schedule",
                 StopReason::Replaced { .. } => "stopping for another file",
                 StopReason::Watchdog(_) => "stopping for the watchdog",
                 StopReason::ConnectionLost => "stopping for a lost connection",
@@ -980,6 +980,7 @@ impl World {
             Some(JobState::Held { until, .. }) => match until {
                 ResumeCondition::Online => "held until online",
                 ResumeCondition::Dropped => "held until the relog drops",
+                ResumeCondition::Switching(_) => "held until the player reopens",
             },
             Some(JobState::Ended(_)) if self.jobs.leaving.is_some() => "retreating after the run",
             Some(JobState::Ended(_)) => "ended",
@@ -1087,6 +1088,27 @@ impl World {
                 );
                 self.fail(fault);
             }
+        }
+
+        let entries = self.jobs.entries();
+        let ids = (0..).map_while(|index| self.jobs.id_at(index));
+        if !ids.eq(entries.iter().map(|job| job.id)) {
+            self.fail("queue navigation and displayed rows disagree on job order");
+        }
+        let unfinished = entries
+            .iter()
+            .filter(|job| !matches!(job.state, QueueState::Ended { .. }))
+            .count();
+        if self.jobs.unfinished_count() != unfinished {
+            self.fail("queue badge disagrees with the unfinished rows");
+        }
+        let waiting = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, job)| job.waiting())
+            .map(|(index, job)| (index, job.id, job.script.as_path()));
+        if !self.jobs.waiting_rows().eq(waiting) {
+            self.fail("waiting jobs disagree with their positions in the queue");
         }
 
         let waiting: Vec<QueuedJobId> = self.jobs.queue.waiting.iter().map(|job| job.id).collect();

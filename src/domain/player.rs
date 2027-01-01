@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use mira_protocol::encode::Boost as ProtocolBoost;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use tokio::time::{Instant, sleep, timeout_at};
 
@@ -40,6 +41,25 @@ pub(crate) enum Boost {
     ClassPoints,
 }
 
+impl Boost {
+    // Player.hasActiveBoost checks substrings in this order.
+    pub(crate) const KINDS: [(Self, ProtocolBoost); ProtocolBoost::COUNT] = [
+        (Self::Gold, ProtocolBoost::Gold),
+        (Self::Xp, ProtocolBoost::Experience),
+        (Self::Rep, ProtocolBoost::Reputation),
+        (Self::ClassPoints, ProtocolBoost::ClassPoints),
+    ];
+
+    pub(crate) fn bridge_name(self) -> &'static str {
+        match self {
+            Self::Gold => "gold",
+            Self::Xp => "xp",
+            Self::Rep => "rep",
+            Self::ClassPoints => "class",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum FactionQuery {
@@ -66,6 +86,15 @@ pub(crate) struct Faction {
     name: String,
     rank: i32,
     rep: i32,
+}
+
+pub(crate) const RANK_POINTS: [u32; 10] = [
+    0, 900, 3_600, 10_000, 22_500, 44_100, 78_400, 129_600, 202_500, 302_500,
+];
+pub(crate) const MAX_RANK_POINTS: u32 = RANK_POINTS[RANK_POINTS.len() - 1];
+
+pub(crate) fn rank(points: u32) -> i32 {
+    RANK_POINTS.partition_point(|&threshold| threshold <= points) as i32
 }
 
 pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, BridgeError> {
@@ -113,13 +142,7 @@ pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, Bridg
 }
 
 pub(crate) fn has_boost(loader: &impl Loader, boost: Boost) -> Result<bool, BridgeError> {
-    let kind = match boost {
-        Boost::Gold => "gold",
-        Boost::Xp => "xp",
-        Boost::Rep => "rep",
-        Boost::ClassPoints => "class",
-    };
-    bridge::player::has_active_boost(loader, kind)
+    bridge::player::has_active_boost(loader, boost.bridge_name())
 }
 
 fn faction_from(value: Value) -> Option<Faction> {
@@ -681,10 +704,7 @@ async fn move_and_correct(
     if !move_to(loader, cell, pad, client_only).await? {
         return Ok(false);
     }
-    if !auto_correct
-        || pad.eq_ignore_ascii_case("none")
-        || !bridge::flash::is_null(loader, &format!("world.map.{pad}"))?
-    {
+    if !auto_correct || pad.eq_ignore_ascii_case("none") || bridge::world::has_pad(loader, pad)? {
         return Ok(true);
     }
     match corrected_pad(pad, &world::cell_pads(loader)?) {
@@ -723,7 +743,7 @@ async fn move_to(
     let before = loader.moves().departed();
     #[expect(clippy::disallowed_methods, reason = "waits for the landing itself")]
     if client_only {
-        bridge::skua::jump_correct_room(loader, cell, pad, Some(false), Some(true))?;
+        bridge::player::jump_local(loader, cell, pad)?;
     } else {
         bridge::player::jump(loader, cell, Some(pad))?;
     }
@@ -926,7 +946,9 @@ mod tests {
     };
     use crate::domain::testing::{FakeLoader, debug_logs, packet, readiness, text};
 
-    fn player(hp: i32) -> (FakeLoader, Rc<RefCell<Vec<(f64, f64)>>>) {
+    type Walks = Rc<RefCell<Vec<(f64, f64)>>>;
+
+    fn player(hp: i32) -> (FakeLoader, Walks) {
         let walks = Rc::new(RefCell::new(Vec::new()));
         let seen = walks.clone();
         let loader = FakeLoader::new(move |callback, args| {
@@ -1071,10 +1093,9 @@ mod tests {
                     State::Combat => 2.0,
                 }),
                 "player.isAlive" => Value::Bool(place.logged_in && place.state != State::Dead),
-                "flash.isNull" => match text(&args[0]).strip_prefix("world.map.") {
-                    Some(child) => Value::Bool(!children(&place.cell).contains(&child)),
-                    None => Value::Bool(false),
-                },
+                "world.hasPad" => {
+                    Value::Bool(children(&place.cell).contains(&text(&args[0]).as_str()))
+                }
                 "world.getMonsters" => Value::List(Vec::new()),
                 "combat.cancelAutoAttack" | "combat.cancelTarget" => Value::Null,
                 "player.getPad" => Value::String(place.pad.clone()),
@@ -1601,7 +1622,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_auto_corrected_jump_lands_on_a_cell_and_pad_the_map_has() {
-        let cases: [(&str, Option<&str>, bool, &[[&str; 2]]); 11] = [
+        type JumpCase = (
+            &'static str,
+            Option<&'static str>,
+            bool,
+            &'static [[&'static str; 2]],
+        );
+        let cases: [JumpCase; _] = [
             ("\tENTER ", Some("Right"), true, &[["Enter", "Right"]]),
             ("enter", Some("Right"), true, &[["Enter", "Right"]]),
             (
@@ -2181,7 +2208,7 @@ mod tests {
         let loader = FakeLoader::new(move |callback, _| {
             Ok(match callback {
                 "player.isAlive" => Value::Bool(state.get()),
-                "flash.getGameObjectS" => Value::String(r#""Hero""#.into()),
+                "auth.getUsername" => Value::String("Hero".into()),
                 other => panic!("unexpected call {other}"),
             })
         });
@@ -2226,7 +2253,7 @@ mod tests {
                 "player.getReadiness" => readiness(true, true, true),
                 "world.isActionAvailable" | "player.rest" => Value::Bool(true),
                 "player.isFullyRested" => Value::Bool(state.get() == 100),
-                "flash.getGameObjectS" => Value::String(r#""Hero""#.into()),
+                "auth.getUsername" => Value::String("Hero".into()),
                 other => panic!("unexpected call {other}"),
             })
         });

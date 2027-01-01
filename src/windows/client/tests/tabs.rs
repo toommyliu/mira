@@ -126,12 +126,7 @@ async fn cmd_shift_t_skips_an_account_launching_in_another_window(cx: &mut gpui:
     let (client, cx, folder) = launching("reopen-elsewhere", cx);
     app.update(|cx| {
         bind_keys(cx);
-        init(
-            folder.clone(),
-            reqwest::header::HeaderValue::from_static("test"),
-            Armies::new(folder.join("armies")),
-            cx,
-        );
+        init(folder.clone(), Armies::new(folder.join("armies")), cx);
     });
     let main = account("main");
     signed_out_tab(&client, &main, cx);
@@ -340,13 +335,8 @@ pub(super) fn init_tool_windows(cx: &mut gpui::TestAppContext) -> PathBuf {
             folder.join("github-token"),
             cx,
         );
-        crate::script_inputs::init(folder.join("inputs.json"), cx);
-        init(
-            folder.clone(),
-            reqwest::header::HeaderValue::from_static("test"),
-            Armies::new(folder.join("armies")),
-            cx,
-        );
+        crate::script_inputs::init(folder.join("inputs"), cx);
+        init(folder.clone(), Armies::new(folder.join("armies")), cx);
         init_tools(folder.join("scripts"), folder.join("types"), cx);
     });
     folder

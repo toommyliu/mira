@@ -83,7 +83,10 @@ function Bar(props: BarProps) {
         {(action) => (
           <Act variant="ghost" onPress={() => press(action)}>
             <Icon name={BULK[action].icon} />
-            {BULK[action].label}
+            {action === "close" &&
+            !props.picked.some(({ row }) => row.tabId !== null && canBulk(row, "close"))
+              ? "Cancel launch"
+              : BULK[action].label}
           </Act>
         )}
       </For>
@@ -101,7 +104,7 @@ function Bar(props: BarProps) {
       </div>
       <Actions of={["login"]} />
       <Show when={props.picked.some(eligible)}>
-        <Act variant="ghost" onPress={() => props.onRun()}>
+        <Act variant="ghost" onPress={() => props.onRun()} opensScripts>
           <Icon name="play" />
           Run…
         </Act>

@@ -278,7 +278,7 @@ fn request(entry: &Path, stopped: impl FnOnce() -> bool) -> Result<cache::Reques
     let cache = setup.cache.join("compiled");
     let runner = Runner {
         bundle: &setup.runtime.bundle,
-        dotnet: &setup.runtime.executable,
+        dotnet_root: &setup.runtime.runtime_dir,
         home: &setup.home,
         identity,
     };
@@ -969,7 +969,7 @@ mod tests {
         };
         let root = PathBuf::from(root);
         let resources = root.join("Resources");
-        let bundle = resources.join("skua");
+        let bundle = resources.join(crate::packages::dotnet::RUNNER_DIR);
         fake_skua_runner(
             &resources,
             r#"#!/bin/sh
@@ -1102,7 +1102,7 @@ JSON
         check(6, 3);
         fs::write(compiled.assembly, "damaged").unwrap();
         check(7, 3);
-        let finder = bundle.join(".DS_Store");
+        let finder = bundle.join("Resources/.DS_Store");
         fs::write(&finder, "created").unwrap();
         check(7, 3);
         fs::remove_file(finder).unwrap();
@@ -1118,7 +1118,7 @@ JSON
         .into_iter()
         .enumerate()
         {
-            fs::write(bundle.join(file), "updated").unwrap();
+            fs::write(bundle.join("Resources").join(file), "updated").unwrap();
             check(8 + index, 3);
             check(8 + index, 3);
         }
@@ -1163,7 +1163,7 @@ JSON
         );
         check(20, 8);
         check(20, 8);
-        let host = bundle.join("Mira.Skua.dll");
+        let host = bundle.join(super::super::HOST);
         let script = fs::read_to_string(&host).unwrap();
         fs::write(
             host,

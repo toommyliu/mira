@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from package_mira import runtime_archive
+from package_mira import SKUA_CONTENTS, runtime_archive
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,7 +44,7 @@ public class Private { public void ScriptMain(IScriptInterface bot) { } }
 """
 
 
-def exercise(channel, compiled):
+def exercise(channel, compiled, pid):
     deadline = time.monotonic() + 20
     reader = channel.makefile("rb")
 
@@ -59,6 +59,8 @@ def exercise(channel, compiled):
         channel.sendall(len(data).to_bytes(4, "big") + data)
 
     assert receive() == {"type": "ready", "protocol": 1}
+    name = subprocess.check_output(["/bin/ps", "-p", str(pid), "-o", "ucomm="], text=True).strip()
+    assert name == "Mira.Skua", name
     for run, expected in [(1, "completed"), (2, "stopped")]:
         send({
             "type": "start", "run": run, "script": "Smoke.cs",
@@ -91,31 +93,32 @@ def exercise(channel, compiled):
     reader.close()
 
 
-def smoke(root, runner, archive):
+def smoke(root, bundle, archive):
+    contents = bundle / SKUA_CONTENTS
+    runner = contents / "MacOS/Mira.Skua"
     pin = json.loads((ROOT / "skua/runtime.json").read_text())
-    assert json.loads((runner.parent / "runtime.json").read_text()) == pin
+    assert json.loads((bundle / "runtime.json").read_text()) == pin
     assert archive.stat().st_size == pin["size"]
     assert hashlib.sha512(archive.read_bytes()).hexdigest() == pin["sha512"]
     private = root / "Private runtime"
     private.mkdir()
     subprocess.run(["/usr/bin/tar", "-xzf", archive, "-C", private], check=True)
-    dotnet = private / "dotnet"
     for name in ["LICENSE.txt", "ThirdPartyNotices.txt"]:
         assert (private / name).stat().st_size, name
-    for name in ["Mira.Skua", "libcoreclr.dylib", "System.Private.CoreLib.dll"]:
-        assert not (runner.parent / name).exists(), name
+    for name in ["dotnet", "libcoreclr.dylib", "System.Private.CoreLib.dll"]:
+        assert not (contents / "Resources" / name).exists(), name
     env = {
         "EXPECTED_FRAMEWORK": str(private / "shared/Microsoft.NETCore.App" / pin["version"]),
         "HOME": str(root), "TMPDIR": str(root), "PATH": "",
-        "DOTNET_ROOT": "/missing", "DOTNET_ROOT_ARM64": "/missing",
+        "DOTNET_ROOT": "/missing", "DOTNET_ROOT_ARM64": str(private),
     }
 
     def invoke(*args, timeout=20):
-        output = subprocess.check_output([dotnet, runner, *args], cwd=root, env=env, timeout=timeout)
+        output = subprocess.check_output([runner, *args], cwd=root, env=env, timeout=timeout)
         return json.loads(output)
 
     for name in ["README.txt", "Mira.txt"]:
-        assert (runner.parent / "notices" / name).stat().st_size, name
+        assert (bundle / "notices" / name).stat().st_size, name
     identity = invoke("identity", timeout=5)
     assert identity["name"] == "Mira.Skua" and identity["build"], identity
     assert identity["rid"] == "osx-arm64" and identity["protocol"] == 1, identity
@@ -137,12 +140,12 @@ def smoke(root, runner, archive):
 
     parent, child = socket.socketpair()
     with parent, child, subprocess.Popen(
-        ["/bin/sh", "-c", 'exec "$1" "$2" worker 3<&0 </dev/null', "worker", dotnet, runner],
+        ["/bin/sh", "-c", 'exec "$1" worker 3<&0 </dev/null', "worker", runner],
         stdin=child, stdout=subprocess.DEVNULL, cwd=root, env=env,
     ) as worker:
         child.close()
         try:
-            exercise(parent, compiled)
+            exercise(parent, compiled, worker.pid)
             parent.close()
             assert worker.wait(timeout=5) == 0, worker.returncode
         finally:
@@ -155,4 +158,4 @@ if not __debug__ or len(sys.argv) not in (2, 3):
     sys.exit("Usage: scripts/smoke-skua <runner-directory> [runtime-archive] (Python assertions required)")
 with tempfile.TemporaryDirectory() as folder:
     archive = Path(sys.argv[2]) if len(sys.argv) == 3 else runtime_archive(ROOT)
-    print(json.dumps(smoke(Path(folder).resolve(), Path(sys.argv[1]).resolve() / "Mira.Skua.dll", archive)))
+    print(json.dumps(smoke(Path(folder).resolve(), Path(sys.argv[1]).resolve(), archive)))

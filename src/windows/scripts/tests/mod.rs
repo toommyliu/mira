@@ -29,7 +29,7 @@ fn init_stores(folder: &Path, cx: &mut App) {
         folder.join("github-token"),
         cx,
     );
-    script_inputs::init(folder.join("inputs.json"), cx);
+    script_inputs::init(folder.join("inputs"), cx);
 }
 
 fn scripts_window(
@@ -293,7 +293,7 @@ fn open_skua<'a>(
 
 fn skua_fixture<'a>(
     cx: &'a mut gpui::TestAppContext,
-    saved: &str,
+    damaged: bool,
 ) -> (
     PathBuf,
     PathBuf,
@@ -304,7 +304,9 @@ fn skua_fixture<'a>(
     let script = temp.join("scripts/daily.cs");
     fs::create_dir_all(temp.join("scripts")).unwrap();
     fs::write(&script, "// ScriptMain(").unwrap();
-    fs::write(temp.join("inputs.json"), saved).unwrap();
+    if damaged {
+        inputs::damage_inputs(&temp, &script);
+    }
     let (scripts, cx) = open_skua(&temp, &script, cx);
     (temp, script, scripts, cx)
 }

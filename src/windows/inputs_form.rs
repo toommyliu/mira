@@ -733,28 +733,47 @@ pub(super) fn needs_script_recovery(script: &Path, cx: &App) -> bool {
         && script_inputs::unreadable(script, cx)
 }
 
+fn io_message(error: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::PermissionDenied => "Allow access to your Mira folder.",
+        ErrorKind::StorageFull => "Free up disk space and try again.",
+        _ => "Check the files in your Mira folder.",
+    }
+}
+
 pub(super) fn global_alert(cx: &App) -> Option<Alert> {
-    let path = cx
-        .global::<script_inputs::ScriptInputStore>()
-        .recovery_path()?;
-    Some(unreadable_alert(path.to_owned(), path, cx))
+    let store = cx.global::<script_inputs::ScriptInputStore>();
+    let mut message = io_message(store.open_error()?).to_owned();
+    if let Some(missed) = crate::schedules::missed_runs(cx) {
+        message.push(' ');
+        message.push_str(missed);
+    }
+    Some(
+        Alert::new("inputs-unreadable", Tone::Warning, UNREADABLE)
+            .body(message)
+            .action(
+                Button::new("inputs-retry", "Try again")
+                    .size(Size::Small)
+                    .busy(store.recovering())
+                    .on_click(|_, _, cx| script_inputs::ScriptInputStore::retry(cx)),
+            ),
+    )
 }
 
 pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert {
+    if let Some(alert) = global_alert(cx) {
+        return alert;
+    }
     let recovery = script_inputs::Recovery::shown(shown, cx);
     use script_inputs::RecoveryProblem;
-    use std::io::ErrorKind;
-    let (mut message, button) = match recovery.problem() {
+    let (message, button) = match recovery.problem() {
         RecoveryProblem::Unsupported => {
             return Alert::new("inputs-unreadable", Tone::Warning, UNREADABLE)
                 .body("Update Mira to read these inputs.");
         }
         RecoveryProblem::Io(error) | RecoveryProblem::Adoption(_, error) => (
-            match error.kind() {
-                ErrorKind::PermissionDenied => "Allow access to your Mira folder.".into(),
-                ErrorKind::StorageFull => "Free up disk space and try again.".into(),
-                _ => "Check the files in your Mira folder.".into(),
-            },
+            io_message(error).to_owned(),
             Button::new("inputs-retry", "Try again"),
         ),
         RecoveryProblem::Package(root) => (
@@ -767,28 +786,16 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
             ),
             Button::new("inputs-retry", "Try again"),
         ),
-        RecoveryProblem::Record(path) => (
-            format!(
-                "Restore {} from a backup.",
-                path.file_name().unwrap().display()
-            ),
-            Button::new("inputs-retry", "Try again"),
-        ),
         RecoveryProblem::Corrupt(_) => (
             "Start fresh keeps a backup of the damaged file.".into(),
             Button::new("inputs-start-fresh", "Start fresh"),
         ),
     };
-    if let Some(missed) = crate::schedules::missed_runs(cx) {
-        message.push(' ');
-        message.push_str(missed);
-    }
     Alert::new("inputs-unreadable", Tone::Warning, UNREADABLE)
         .body(message)
         .action(
             button
                 .size(Size::Small)
-                .busy(cx.global::<script_inputs::ScriptInputStore>().recovering())
                 .on_click(move |_, _, cx| recovery.run(&entry, cx)),
         )
 }

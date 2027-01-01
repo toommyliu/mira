@@ -206,6 +206,42 @@ fn editing_a_setup_saves_each_change_and_leaves_the_rest_alone(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn the_editor_keeps_the_draft_on_a_new_conflict_and_allows_removing_a_shared_account(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_editor(
+        "setup-overlap",
+        Some("Warlord farm"),
+        |_, cx| {
+            let midnight = ScheduleTrigger::every_day(chrono::NaiveTime::MIN);
+            for name in ["Daily", "Warlord farm"] {
+                crate::schedules::save(id_of(name, cx), midnight, cx).unwrap();
+            }
+        },
+        cx,
+    );
+    let before = saved(&dir);
+    type_name("Bosses", cx);
+    click("target-alt1", cx);
+    press("Save", cx);
+    assert!(says("alt1 is also in Daily", cx));
+    assert_eq!(saved(&dir), before);
+    cx.update(|_, cx| crate::settings::set_redact(true, cx));
+    cx.run_until_parked();
+    assert!(says("Account 2 is also in Setup 1", cx));
+    cx.update(|_, cx| crate::settings::set_redact(false, cx));
+    cx.run_until_parked();
+    click("target-alt1", cx);
+    click("target-alt2", cx);
+    press("Save", cx);
+    assert!(!manager.read_with(cx, |manager, _| manager.dialog_open()));
+    let farm = &saved(&dir)[1];
+    assert_eq!(farm.name, "Bosses");
+    assert_eq!(farm.members, [id("main")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn saving_after_the_setups_changed_elsewhere_keeps_the_form_open_with_the_error(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -219,7 +255,7 @@ fn saving_after_the_setups_changed_elsewhere_keeps_the_form_open_with_the_error(
         assert!(form.open);
         assert_eq!(form.name.read(cx).text(), "Daily bosses");
         assert_eq!(
-            form.error.as_deref(),
+            form.error(cx).as_deref(),
             Some("Accounts or setups changed. Close this and open it again.")
         );
     });
@@ -235,7 +271,7 @@ fn a_save_after_the_file_changed_outside_mira_says_so(cx: &mut gpui::TestAppCont
     let outside = std::fs::read_to_string(&path).unwrap() + "\n";
     std::fs::write(&path, &outside).unwrap();
     save(&manager, cx);
-    let error = form(&manager, cx, |form, _| form.error.clone());
+    let error = form(&manager, cx, |form, cx| form.error(cx));
     assert_eq!(
         error.as_deref(),
         Some("accounts.json changed outside Mira, so this change wasn't saved. Try again.")
@@ -273,7 +309,7 @@ fn a_setup_lists_its_accounts_in_account_order_however_they_were_picked(
     let listed = |cx: &mut gpui::VisualTestContext| {
         manager.read_with(cx, |manager, cx| {
             let accounts = manager.scope_accounts(cx);
-            accounts.iter().map(Account::id).collect::<Vec<_>>()
+            accounts.map(Account::id).collect::<Vec<_>>()
         })
     };
     let before = listed(cx);
@@ -293,14 +329,14 @@ fn a_name_another_setup_has_is_refused_until_it_changes(cx: &mut gpui::TestAppCo
     let (manager, cx, dir) = open_editor("setup-taken-name", None, |_, _| {}, cx);
     cx.simulate_input("Daily");
     keystroke("enter", cx);
-    let error = form(&manager, cx, |form, _| form.error.clone());
+    let error = form(&manager, cx, |form, cx| form.error(cx));
     assert_eq!(
         error.as_deref(),
         Some("Another setup has this name. Choose a different name.")
     );
     cx.simulate_input(" 2");
     cx.run_until_parked();
-    assert_eq!(form(&manager, cx, |form, _| form.error.clone()), None);
+    assert_eq!(form(&manager, cx, |form, cx| form.error(cx)), None);
     keystroke("enter", cx);
     assert_eq!(saved(&dir)[2].name, "Daily 2");
     std::fs::remove_dir_all(dir).unwrap();
@@ -444,6 +480,23 @@ fn a_single_step_cannot_be_moved(cx: &mut gpui::TestAppContext) {
     tab_to("Step 1 script", cx);
     keystroke("alt-down", cx);
     assert_eq!(file_names(&manager, cx), ["daily"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn focus_rings_clear_the_neighboring_script_rows(cx: &mut gpui::TestAppContext) {
+    let arrange = |dir: &std::path::Path, cx: &mut gpui::App| {
+        change_setup(id_of("Daily", cx), cx, |setup| {
+            setup.queue = ["daily.ts", "hunt.ts"]
+                .map(|file| Step::of(dir.join(file)))
+                .into();
+        });
+    };
+    let (_, cx, dir) = open_editor("setup-ring-room", Some("Daily"), arrange, cx);
+    let [first, second, add] =
+        ["setup-step-1", "setup-step-2", "setup-add"].map(|row| cx.debug_bounds(row).unwrap());
+    assert!(second.top() - first.bottom() >= mira_ui::theme::RING_ROOM);
+    assert!(add.top() - second.bottom() >= mira_ui::theme::RING_ROOM);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -898,7 +951,7 @@ fn snapshot_the_setup_editor_answering() {
         opening(),
         Scene::MidRun,
         daily,
-        click_at(200.0, 184.0),
+        click_at(200.0, 192.0),
         edit(|_| {}),
     );
     shoot_with(
@@ -906,7 +959,7 @@ fn snapshot_the_setup_editor_answering() {
         opening(),
         Scene::MidRun,
         daily,
-        click_at(200.0, 304.0),
+        click_at(200.0, 328.0),
         edit(repeat_steps::<2>),
     );
     shoot_with(
@@ -922,7 +975,7 @@ fn snapshot_the_setup_editor_answering() {
         smallest(),
         Scene::MidRun,
         daily,
-        click_at(80.0, 210.0),
+        click_at(80.0, 222.0),
         edit(repeat_steps::<2>),
     );
     shoot_with(
@@ -934,12 +987,36 @@ fn snapshot_the_setup_editor_answering() {
         edit(|_| {}),
     );
     shoot_with(
+        "manager-setup-script-focus",
+        opening(),
+        Scene::MidRun,
+        daily,
+        |cx, owner| {
+            click_at(200.0, 430.0)(cx, owner);
+            mira_ui::press_keys(cx, owner, &["escape"]);
+            hover_at(700.0, 500.0)(cx, owner);
+        },
+        edit(repeat_steps::<6>),
+    );
+    shoot_with(
         "manager-setup-step-hover",
         opening(),
         Scene::MidRun,
         daily,
         hover_at(300.0, 124.0),
         edit(|setup| setup.name = "Void Aura".into()),
+    );
+    shoot_with(
+        "manager-setup-add-focus",
+        opening(),
+        Scene::MidRun,
+        daily,
+        |cx, owner| {
+            click_at(200.0, 156.0)(cx, owner);
+            mira_ui::press_keys(cx, owner, &["escape"]);
+            hover_at(300.0, 124.0)(cx, owner);
+        },
+        edit(|setup| setup.queue.truncate(1)),
     );
     shoot_with(
         "manager-setup-drag",
@@ -979,7 +1056,10 @@ fn snapshot_the_setup_editor_answering() {
 fn snapshot_a_schedule_popover() {
     let daily_at_three = |cx: &mut gpui::App| {
         supply_catalog(cx);
-        let trigger = ScheduleTrigger::every_day("03:00:00".parse().unwrap());
+        let trigger = ScheduleTrigger {
+            restart_interrupted: true,
+            ..ScheduleTrigger::every_day("03:00:00".parse().unwrap())
+        };
         crate::schedules::save(id_of("Daily", cx), trigger, cx).unwrap();
     };
     for (suffix, size) in [("", opening()), ("-min", smallest())] {
@@ -1022,6 +1102,30 @@ fn snapshot_a_schedule_popover() {
 }
 
 #[test]
+fn snapshot_schedule_refresh_info() {
+    let new_schedule = |manager: &mut Manager, _: &mut Window, cx: &mut Context<Manager>| {
+        supply_catalog(cx);
+        manager.edit_schedule(id_of("Daily", cx), cx);
+    };
+    shoot_with(
+        "manager-schedule-refresh",
+        smallest(),
+        Scene::MidRun,
+        Some("Daily"),
+        hover_at(289.0, 233.0),
+        new_schedule,
+    );
+    shoot_with(
+        "manager-schedule-refresh-pinned",
+        smallest(),
+        Scene::MidRun,
+        Some("Daily"),
+        click_at(289.0, 233.0),
+        new_schedule,
+    );
+}
+
+#[test]
 fn snapshot_a_schedule_whose_last_run_did_not_start() {
     for (suffix, size) in [("", opening()), ("-min", smallest())] {
         let dir = tempfile::tempdir().unwrap();
@@ -1044,7 +1148,7 @@ fn snapshot_a_schedule_whose_last_run_did_not_start() {
                 manager.edit_schedule(daily, cx);
                 manager.refuse_schedule(
                     schedule::Part::Time,
-                    schedule::Refusal::Says(
+                    Says::Text(
                         "main is also in Warlord farm, which is scheduled to start at the same time."
                             .into(),
                     ),

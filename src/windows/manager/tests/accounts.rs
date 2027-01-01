@@ -20,7 +20,7 @@ fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
     let title = manager.update(cx, |manager, cx| {
         let targets = accounts(cx, &["main"]);
         manager.stop(targets, HashSet::new(), cx);
-        match &manager.confirm.as_ref().unwrap().ask {
+        match manager.confirm.active().unwrap() {
             Ask::Stop { prompt, .. } => prompt.title(cx),
             _ => panic!("stopping asks first"),
         }
@@ -34,13 +34,10 @@ fn closing_a_running_account_asks_only_while_the_setting_is_on(cx: &mut gpui::Te
     let (manager, cx, dir) = open_manager("close-running", None, cx);
     let asks = |cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
-            manager.confirm = None;
+            manager.dismiss(cx);
             let targets = accounts(cx, &["alt2"]);
             manager.close(targets, HashSet::new(), cx);
-            manager
-                .confirm
-                .as_ref()
-                .is_some_and(|confirm| matches!(confirm.ask, Ask::Close { .. }))
+            matches!(manager.confirm.active(), Some(Ask::Close { .. }))
         })
     };
     assert!(asks(cx));
@@ -101,7 +98,7 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
     );
     cx.run_until_parked();
     cx.dispatch_action(crate::windows::manager::OpenSearch);
-    assert!(manager.read_with(cx, |manager, _| manager.search.as_ref().unwrap().open));
+    assert!(manager.read_with(cx, |manager, _| manager.search.active().is_some()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -139,14 +136,26 @@ fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpu
     });
     assert!(run_focusable(cx));
     manager.update(cx, |manager, cx| {
-        manager.run(manager.picked(cx), dir.join("hunt.ts"), cx);
+        let picked = AccountsStore::read(cx).named(&manager.picked(cx));
+        manager.run(picked, dir.join("hunt.ts"), cx);
     });
     cx.run_until_parked();
-    manager.read_with(cx, |manager, _| {
-        let Ask::Run { targets, .. } = &manager.confirm.as_ref().unwrap().ask else {
+    manager.update(cx, |manager, cx| {
+        let pending = manager.answer(cx).unwrap();
+        let Ask::Run {
+            targets, values, ..
+        } = &pending
+        else {
             panic!("replacing the healthy account's script should ask first");
         };
         assert_eq!(targets, &[id("alt2")]);
+        assert!(manager.answer(cx).is_none());
+        let inputs = Arc::downgrade(values);
+        assert_eq!(inputs.strong_count(), 1);
+
+        manager.ask(pending, cx);
+        manager.dismiss(cx);
+        assert!(inputs.upgrade().is_none());
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -195,7 +204,7 @@ fn computer_use_reaches_setup_and_account_actions_without_hover(cx: &mut gpui::T
     );
     keystroke("escape", cx);
     manager.update(cx, |manager, cx| manager.open_page(id("main"), cx));
-    activate("Edit account", cx);
+    activate("Edit login", cx);
     manager.read_with(cx, |manager, _| {
         let form = manager.form.as_ref().filter(|form| form.open).unwrap();
         assert_eq!(form.editing, Some(id("main")));
@@ -228,8 +237,8 @@ fn a_screen_reader_hears_only_the_tab_strip_that_holds_focus(cx: &mut gpui::Test
 #[gpui::test]
 fn an_action_that_finishes_fine_keeps_an_error_shown_while_it_ran(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("notice-while-acting", None, cx);
-    std::fs::write(dir.join("broken-inputs.json"), "{ not json").unwrap();
-    cx.update(|_, cx| crate::script_inputs::init(dir.join("broken-inputs.json"), cx));
+    std::fs::write(dir.join("blocked-inputs"), "blocked").unwrap();
+    cx.update(|_, cx| crate::script_inputs::init(dir.join("blocked-inputs"), cx));
     manager.update(cx, |manager, cx| {
         manager.launch(Vec::new(), cx);
         let alt8 = accounts(cx, &["alt8"]);
@@ -282,7 +291,7 @@ fn the_login_server_can_be_changed_while_redact_is_on(cx: &mut gpui::TestAppCont
     cx.update(|_, cx| {
         crate::settings::set_redact(true, cx);
         cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
-            crate::ruffle::net::Server::sample("Safiria", 42, 100, 20),
+            crate::net::Server::sample("Safiria", 42, 100, 20),
         ]));
     });
     manager.update(cx, |manager, cx| {
@@ -443,7 +452,7 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
     cx.update(|_, cx| {
         account_settings::init(root.clone(), cx);
         let folder = storage.clone();
-        TabRegistry::track(
+        drop(TabRegistry::track(
             Worker::spawn("player", move || {
                 pending.recv_timeout(Duration::from_secs(5)).unwrap();
                 fs::create_dir_all(&folder).unwrap();
@@ -453,7 +462,7 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
             released,
             Some((storage, tokio::sync::watch::channel(()).1)),
             cx,
-        );
+        ));
     });
     manager.update(cx, |manager, cx| {
         let account = accounts(cx, &["alt8"]).remove(0);
@@ -475,4 +484,323 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
     cx.run_until_parked();
     assert!(!root.join("renamed").exists());
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_server_picker_checks_old_counts_on_open_and_fresh_ones_only_on_request(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::{fleet::servers::ServerDirectory, moment::Moment, test_support::screen};
+
+    let (manager, cx, dir) = open_manager("server-picker-refresh", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    manager.update(cx, |manager, cx| {
+        cx.set_reduce_motion(true);
+        manager.edit(None, cx);
+    });
+    let checked = |seconds| {
+        ServerDirectory::sample_at(
+            vec![crate::net::Server::sample("Safiria", 42, 100, 20)],
+            Moment::ago(Duration::from_secs(seconds)),
+        )
+    };
+    cx.update(|_, cx| cx.set_global(checked(10)));
+    cx.run_until_parked();
+    press("Server", cx);
+    assert!(screen(cx).contains("Safiria"));
+    let panel = cx.debug_bounds("menu-panel").unwrap();
+    let refresh = cx.debug_bounds("menu-item-2").unwrap().center();
+    cx.simulate_click(
+        gpui::point(panel.left() + px(40.0), refresh.y),
+        gpui::Modifiers::none(),
+    );
+    assert!(screen(cx).contains("Safiria"));
+    cx.simulate_click(refresh, gpui::Modifiers::none());
+    assert!(screen(cx).contains("No servers found"));
+    keystroke("escape", cx);
+
+    cx.update(|_, cx| cx.set_global(checked(61)));
+    cx.run_until_parked();
+    press("Server", cx);
+    assert!(screen(cx).contains("No servers found"));
+    keystroke("tab", cx);
+    assert!(cx.debug_bounds("menu-panel").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_failed_server_check_can_be_retried_without_leaving_the_picker(cx: &mut gpui::TestAppContext) {
+    use crate::fleet::servers::{ServerCheckStatus, ServerDirectory};
+
+    let (manager, cx, dir) = open_manager("retry-server-picker", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    manager.update(cx, |manager, cx| {
+        cx.set_reduce_motion(true);
+        manager.edit(Some(&accounts(cx, &["alt7"])[0]), cx);
+        cx.set_global(ServerDirectory::sample_after_failure(vec![
+            crate::net::Server::sample("Safiria", 42, 100, 20),
+            crate::net::Server::sample("Twig", 51, 100, 30),
+            crate::net::Server::sample("Artix", 78, 100, 40),
+        ]));
+    });
+    cx.run_until_parked();
+    press("Server", cx);
+    let failed = crate::test_support::screen(cx);
+    assert!(failed.contains("Couldn't check servers"));
+    assert!(!failed.contains("No servers found"));
+    keystroke("space", cx);
+    cx.update(|_, cx| {
+        assert!(matches!(
+            ServerDirectory::status(cx),
+            ServerCheckStatus::Running
+        ))
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    keystroke("enter", cx);
+    assert!(cx.debug_bounds("menu-panel").is_some());
+    keystroke("down", cx);
+    keystroke("enter", cx);
+    press("Save", cx);
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    assert_eq!(
+        saved.get(&id("alt7")).unwrap().server.as_deref(),
+        Some("Safiria")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_failed_server_check_says_how_old_the_listed_counts_are(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        fleet::servers::ServerDirectory, moment::Moment, net::Server, test_support::screen,
+    };
+
+    let (manager, cx, dir) = open_manager("failed-server-check", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let after_failing = |checked: u64, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            cx.set_global(ServerDirectory::sample_at(
+                vec![Server::sample("Safiria", 42, 100, 20)],
+                Moment::ago(Duration::from_secs(checked)),
+            ));
+            ServerDirectory::fail(cx);
+        });
+        screen(cx)
+    };
+    let says_the_age = |cx: &mut gpui::VisualTestContext| {
+        let just_now = after_failing(20, cx);
+        assert!(just_now.contains("Couldn't check servers"));
+        assert!(!just_now.contains("Last checked"));
+        after_failing(12 * 60, cx).contains("Couldn't check servers. Last checked 12m ago.")
+    };
+    let says_only_that_it_failed = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| cx.set_global(ServerDirectory::sample_after_failure(Vec::new())));
+        let shown = screen(cx);
+        shown.contains("Couldn't check servers") && !shown.contains("Last checked")
+    };
+
+    manager.update(cx, |manager, cx| manager.edit(None, cx));
+    cx.run_until_parked();
+    press("Server", cx);
+    assert!(says_the_age(cx));
+    assert!(says_only_that_it_failed(cx));
+    keystroke("escape", cx);
+
+    manager.update(cx, |manager, cx| {
+        manager.close_form(cx);
+        manager.move_servers(vec![id("main")], HashSet::new(), cx);
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(says_the_age(cx));
+    assert!(says_only_that_it_failed(cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn clearing_a_display_name_restores_the_username(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("account-display-name", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let saved_name = || {
+        let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+        saved.get(&id("player")).unwrap().display_name().to_owned()
+    };
+
+    manager.update(cx, |manager, cx| manager.edit(None, cx));
+    assert_eq!(focused(cx), "Username");
+    cx.simulate_input("Player");
+    tab_to("Password", cx);
+    cx.simulate_input("secret");
+    assert!(!crate::test_support::screen(cx).contains("Display name"));
+    keystroke("enter", cx);
+    assert_eq!(saved_name(), "Player");
+
+    manager.update(cx, |manager, cx| manager.open_page(id("player"), cx));
+    cx.run_until_parked();
+    press("Change display name", cx);
+    assert_eq!(focused(cx), "Display name");
+    cx.simulate_input("Daily quests");
+    keystroke("enter", cx);
+    assert_eq!(saved_name(), "Daily quests");
+    assert_eq!(focused(cx), "Change display name");
+
+    press("Edit login", cx);
+    assert!(!crate::test_support::screen(cx).contains("Display name"));
+    press("Save", cx);
+    assert_eq!(saved_name(), "Daily quests");
+
+    press("Change display name", cx);
+    keystroke("backspace", cx);
+    keystroke("enter", cx);
+    assert_eq!(saved_name(), "Player");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn editing_the_title_saves_on_leaving_the_field_but_not_the_window(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("title-focus", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    manager.update(cx, |manager, cx| manager.open_page(id("alt8"), cx));
+    cx.run_until_parked();
+    let saved_name = || {
+        let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+        saved.get(&id("alt8")).unwrap().display_name().to_owned()
+    };
+
+    click("account-name", cx);
+    assert_eq!(focused(cx), "Display name");
+    cx.simulate_input("Unfinished");
+    cx.deactivate_window();
+    cx.run_until_parked();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(focused(cx), "Display name");
+    assert_eq!(saved_name(), "alt8");
+    keystroke("escape", cx);
+    assert_eq!(focused(cx), "Change display name");
+    assert_eq!(saved_name(), "alt8");
+
+    click("account-name", cx);
+    cx.simulate_input("Daily quests");
+    keystroke("tab", cx);
+    assert_eq!(saved_name(), "Daily quests");
+    click("account-name", cx);
+    cx.simulate_input("Weekend");
+    click("back-link", cx);
+    assert_eq!(saved_name(), "Weekend");
+    assert!(manager.read_with(cx, |manager, _| manager.page.account().is_none()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_failed_display_name_save_keeps_the_latest_name_for_retry(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("retry-display-name", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let blocked = block_replacement(dir.join("accounts.json"));
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| manager.open_page(id("alt8"), cx));
+    cx.run_until_parked();
+    press("Change display name", cx);
+    cx.simulate_input("Daily quests");
+    // Submit and reopen the editor without letting the first write finish.
+    cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.rename_account(window, cx)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("w e e k e n d enter");
+    assert!(notice(&manager, cx).is_some());
+    assert!(crate::test_support::screen(cx).contains("weekend"));
+    cx.update(|_, cx| assert_eq!(accounts(cx, &["alt8"])[0].display_name(), "alt8"));
+    drop(blocked);
+    cx.simulate_click(gpui::point(px(430.0), px(200.0)), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("account-name-editor").is_some());
+    tab_to("Display name", cx);
+    keystroke("enter", cx);
+    let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    assert_eq!(saved.get(&id("alt8")).unwrap().display_name(), "weekend");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_account_form_saves_its_mode_with_a_new_username(cx: &mut gpui::TestAppContext) {
+    use account_settings::ClientMode;
+
+    let (manager, cx, dir) = open_manager("rename-with-mode", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        account_settings::change(&id("alt8"), cx, |settings| {
+            settings.options.game.anti_afk = true
+        });
+    });
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| {
+        manager.edit(Some(&accounts(cx, &["alt8"])[0]), cx);
+        set_text(&manager.form.as_ref().unwrap().username, "renamed", cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_accessibility_activation();
+    assert!(!crate::test_support::screen(cx).contains("Tab mode"));
+    cx.update(|_, cx| crate::settings::enable_lite_tabs(cx));
+    cx.run_until_parked();
+    tab_to("Tab mode", cx);
+    keystroke("right", cx);
+    manager.update(cx, |manager, cx| manager.save(cx));
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| {
+        let saved = account_settings::get(&id("renamed"), cx);
+        assert_eq!(saved.client_mode, ClientMode::Lite);
+        assert!(saved.options.game.anti_afk);
+        let renamed = &accounts(cx, &["renamed"])[0];
+        assert_eq!(renamed.display_name(), "renamed");
+        manager.edit(Some(renamed), cx);
+        assert_eq!(
+            manager.form.as_ref().unwrap().client_mode(),
+            ClientMode::Lite
+        );
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn opening_an_account_from_the_menu_preserves_the_selection(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("selection-account", None, cx);
+    cx.simulate_resize(snapshots::opening());
+    cx.simulate_accessibility_activation();
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let picked = ["main", "alt2"].map(id);
+    manager.update(cx, |manager, cx| {
+        manager.set_filter(Some(Standing::Running), cx);
+        manager.pick(id("main"), false, cx);
+        manager.pick(id("alt2"), false, cx);
+    });
+    cx.run_until_parked();
+    let at = cx.debug_bounds("account-alt2").unwrap().center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(crate::test_support::screen(cx).contains("View account"));
+    cx.simulate_keystrokes("v i e w enter");
+    cx.run_until_parked();
+    manager.read_with(cx, |m, _| assert_eq!(m.page.account(), Some(&id("alt2"))));
+    keystroke("escape", cx);
+    manager.read_with(cx, |m, _| {
+        assert!(m.page.account().is_none());
+        assert_eq!(m.checked, HashSet::from(picked));
+        assert_eq!(m.filter, Some(Standing::Running));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }

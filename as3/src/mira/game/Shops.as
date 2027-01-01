@@ -93,7 +93,18 @@ package mira.game {
     [BridgeExport]
     public static function getMaxBuyQuantity(selector:Object):int {
       var item:Object = Player.hasAvatar() ? find(selector) : null;
-      return item ? Main.Game.world.maximumShopBuys(item) : 0;
+      return item ? maximum(item) : 0;
+    }
+
+    private static function maximum(item:Object):int {
+      var world:Object = Main.Game.world;
+      var units:int = world.maximumShopBuys(item);
+      // The client multiplies its merge limit by the bundle size, but charges per unit.
+      if (item.sES != "ar" && item.iCost > 0 && item.iQty > 1 && item.turnin != null) {
+        var data:Object = world.myAvatar.objData;
+        units = Math.min(units, Math.floor((item.bCoins == 1 ? data.intCoins : data.intGold) / item.iCost));
+      }
+      return units;
     }
 
     [BridgeExport]
@@ -195,92 +206,70 @@ package mira.game {
     }
 
     private static function validateArmor(item:Object):Boolean {
-      var game:Object = Main.Game;
-
-      var index:uint = 0;
-      var classIndex:uint = 0;
-      var classIds:Array = [];
-      var valid:Boolean = true;
-      var requiresAll:Boolean = false;
-      var requiresAny:Boolean = false;
-      var itemId:int = int(item.ItemID);
-      switch (itemId) {
+      var avatar:Object = Main.Game.world.myAvatar;
+      var required:int = int(item.iReqCP);
+      var classIds:Array;
+      switch (int(item.ItemID)) {
         case 319:
         case 2083:
-          requiresAll = true;
-          classIds = [16, 15654, 407, 20, 15651, 409];
+          // Only the last group determines the result of Game.validateArmor.
+          classIds = [20, 15651, 409];
+          required = 302500;
           break;
         case 409:
-          requiresAny = true;
           classIds = [20, 15651];
           break;
         case 408:
-          requiresAny = true;
           classIds = [17, 15653];
           break;
         case 410:
-          requiresAny = true;
           classIds = [18, 15652];
           break;
         case 407:
-          requiresAny = true;
           classIds = [16, 15654];
+          break;
+        default:
+          return !(Number(item.iClass) > 0 && avatar.getCPByID(item.iClass) < item.iReqCP);
       }
 
-      if (requiresAll) {
-        index = 0;
-        while (index < classIds.length) {
-          if (game.world.myAvatar.getCPByID(classIds[index]) < 302500) {
-            valid = false;
-          }
-          else {
-            valid = true;
-            if (index < 2) {
-              index = 2;
-            }
-            if (index < 5 && index > 2) {
-              break;
-            }
-          }
-          index++;
+      for each (var id:int in classIds) {
+        if (avatar.getCPByID(id) >= required) {
+          return true;
         }
-        return valid;
       }
+      return false;
+    }
 
-      if (requiresAny) {
-        classIndex = 0;
-        while (classIndex < classIds.length) {
-          if (game.world.myAvatar.getCPByID(classIds[classIndex]) >= item.iReqCP) {
-            return true;
-          }
-          classIndex++;
-        }
-        return false;
+    private static function purchaseUnits(item:Object, quantity:int):int {
+      if (!item || quantity <= 0) {
+        return 0;
       }
-
-      return !(Number(item.iClass) > 0 && game.world.myAvatar.getCPByID(item.iClass) < item.iReqCP);
+      var bundle:int = Math.max(1, int(item.iQty));
+      var units:int = quantity == 1 ? bundle : quantity;
+      if (units % bundle != 0 ||
+          (info().bLimited == 1 && item.iQtyRemain != null && item.iQtyRemain >= 0 && item.iQtyRemain < units)) {
+        return 0;
+      }
+      return canBuyShopItem(item, units) && maximum(item) >= units ? units : 0;
     }
 
     [BridgeExport]
     public static function canBuyItem(selector:Object, quantity:int = 1):Boolean {
-      var item:Object = Player.hasAvatar() ? find(selector) : null;
-      return item != null &&
-        quantity > 0 &&
-        canBuyShopItem(item, quantity) &&
-        Main.Game.world.maximumShopBuys(item) >= quantity;
+      return Player.hasAvatar() && purchaseUnits(find(selector), quantity) > 0;
     }
 
     [BridgeExport]
     public static function buy(selector:Object, quantity:int = 1):Boolean {
-      var item:Object = find(selector);
+      var item:Object = Player.hasAvatar() ? find(selector) : null;
+      var units:int = purchaseUnits(item, quantity);
       var world:Object = Main.Game.world;
-      if (!canBuyItem(selector, quantity) || !world.coolDown("buyItem")) {
+      if (!units || !world.coolDown("buyItem")) {
         return false;
       }
 
       var args:Array = [item.ItemID, info().ShopID, item.ShopItemID];
-      if (quantity != 1) {
-        args.push(quantity);
+      if (units != 1) {
+        args.push(units);
       }
 
       world.shopBuyItem = item;

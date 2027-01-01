@@ -769,8 +769,6 @@ const moveEach = (
   });
 
 export const Bank = {
-  /** @deprecated Since 0.6.0. Use {@link Bank.open} before removal in 0.8.0. */
-  load: () => bank("load"),
   getItems: () => bank("items"),
   getItem: (query: ItemQuery) => bank("item", { query }),
   getQuantity: (query: ItemQuery) => bank("quantity", { query }),
@@ -883,8 +881,6 @@ export const Quests = {
   /** @returns `false` if the quest isn't available or hasn't been loaded with {@link Quests.get}. */
   isAvailable: (questId: number) => quests("available", { questId }),
   canComplete: (questId: number) => quests("canComplete", { questId }),
-  /** @deprecated Since 0.6.0. Use {@link Quests.canComplete} before removal in 0.8.0. */
-  getMaxTurnIns: (questId: number) => quests("maxTurnIns", { questId }),
   /** @returns `true` if accepted or already in progress. */
   accept: (questId: number, options: QuestLoadOptions = {}) =>
     quests("accept", { questId, silent: options.silent }),

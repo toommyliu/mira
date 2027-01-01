@@ -12,7 +12,7 @@ use crate::{
     scripting::{self, catalog::file_name},
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum InputError {
     Script(&'static str, String),
     DotnetUnavailable(scripting::RuntimeFailure),
@@ -44,7 +44,7 @@ fn read_skua(
 
 pub(crate) fn read_for_tab(
     script: PathBuf,
-    exit: crate::ruffle::PlayerExit,
+    exit: crate::session::PlayerExit,
     discovery: scripting::SkuaDiscovery,
     cx: &mut App,
 ) -> impl Future<Output = Option<Inspected>> + use<> {
@@ -80,7 +80,7 @@ fn read_until<S: Future<Output = ()> + Send + 'static>(
         });
         let _ = send.send(read);
     })
-    .map(|worker| TabRegistry::track(worker, (), None, cx));
+    .map(|worker| drop(TabRegistry::track(worker, (), None, cx)));
     async move {
         if let Err(error) = started {
             return Some(skua_read(Err(error.to_string())));
@@ -118,7 +118,14 @@ fn stopping(cx: &App) -> impl Future<Output = ()> + Send + use<> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static START_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn read_for_start(script: PathBuf, cx: &App) -> Task<InputRead> {
+    #[cfg(test)]
+    START_READS.set(START_READS.get() + 1);
     if !crate::packages::is_skua_script(&script) {
         return read_static(script, cx);
     }

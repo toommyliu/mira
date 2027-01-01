@@ -1,9 +1,12 @@
+#[cfg(test)]
+use crate::army::Armies;
+#[cfg(test)]
+use std::path::PathBuf;
+
 use mira_ui::StyledExt as _;
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -30,7 +33,7 @@ use self::{
     tab_row::{TabRow, Tally},
 };
 use super::{
-    PlayerView, TabRequest, Tool, ToolTarget, clock,
+    PlayerView, Region, TabRequest, Tool, ToolTarget, clock,
     display::FrameRequest,
     file_panel::{self, Pick},
     glance::Glance,
@@ -49,10 +52,10 @@ use mira_ui::{
 };
 
 use crate::{
-    accounts::{Account, AccountId, account_settings},
-    army::Armies,
-    domain::roster::Roster,
-    ruffle::{extras::ExtrasStore, net::PlayerNetwork, shared_objects},
+    accounts::{
+        Account, AccountId, AccountsStore,
+        account_settings::{self, ClientMode},
+    },
     settings,
     tabs::{
         access::PendingRuns,
@@ -89,6 +92,13 @@ actions!(
 #[action(namespace = mira, no_json)]
 struct SelectSession(usize);
 
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = mira, no_json)]
+pub(super) struct SwitchMode {
+    pub(super) view: EntityId,
+    pub(super) to: ClientMode,
+}
+
 const BAR_PADDING: Pixels = px(6.0);
 pub(super) const TRAFFIC_LIGHTS_WIDTH: Pixels = px(78.0);
 const SHORTCUT_HINT_DELAY: Duration = Duration::from_millis(400);
@@ -122,12 +132,8 @@ pub struct Client {
     dotnet: Option<super::dotnet::Notice>,
     notices: super::notices::Notices,
     save_toast: Option<ToastId>,
-    data: PathBuf,
+    resources: TabResources,
     group: WindowTabs,
-    network: Arc<PlayerNetwork>,
-    armies: Armies,
-    roster: Roster,
-    extras: Rc<ExtrasStore>,
     sessions: Vec<GameTab<PlayerView>>,
     last_closed: Option<AccountId>,
     active: usize,
@@ -148,6 +154,9 @@ pub struct Client {
     status: Option<Status>,
     closing: Option<Closing>,
     clock: Option<Task<()>>,
+    sidebar_view: Entity<Region<Self>>,
+    tab_controls: Entity<Region<Self>>,
+    timed_rows: Option<Rc<[TabRow]>>,
     #[cfg(test)]
     renders: usize,
     _activation: Subscription,
@@ -161,6 +170,11 @@ struct Closing {
 }
 
 enum CloseTarget {
+    Switch {
+        views: Vec<EntityId>,
+        to: ClientMode,
+        running: usize,
+    },
     Tabs {
         views: Vec<EntityId>,
         description: SharedString,
@@ -236,6 +250,52 @@ fn tool_menu(client: &WeakEntity<Client>, view: EntityId, title: &SharedString) 
         .collect()
 }
 
+fn mode_menu(client: &WeakEntity<Client>, tabs: &[EntityId], cx: &App) -> Vec<MenuItem> {
+    let Some(owner) = client.upgrade() else {
+        return Vec::new();
+    };
+    let targets: Vec<_> = owner
+        .read(cx)
+        .switch_targets(tabs, cx)
+        .map(|(tab, _)| (tab.view.entity_id(), tab.view.read(cx).session.mode()))
+        .collect();
+    let switch = |views: Vec<EntityId>, to| {
+        on_client(client, move |client, _, cx| {
+            client.request_switch(&views, to, false, cx);
+        })
+    };
+    let lite = settings::lite_tabs(cx);
+    if lite
+        && tabs.len() == 1
+        && let &[(view, current)] = targets.as_slice()
+    {
+        let choices = ClientMode::ALL
+            .map(|mode| MenuItem::radio(mode.label(), mode == current, switch(vec![view], mode)));
+        return vec![MenuItem::submenu("Tab mode", choices.into())];
+    }
+    let mut items = Vec::new();
+    for to in ClientMode::ALL {
+        if to == ClientMode::Lite && !lite {
+            continue;
+        }
+        let views: Vec<_> = targets
+            .iter()
+            .filter_map(|&(id, mode)| (mode != to).then_some(id))
+            .collect();
+        let label = match (tabs.len(), views.len()) {
+            (_, 0) => continue,
+            (1, _) => to.switch_label().to_owned(),
+            (_, 1) => format!("Switch 1 tab to {}", to.label()),
+            (_, count) => format!("Switch {count} tabs to {}", to.label()),
+        };
+        items.push(MenuItem::action(label, switch(views, to)));
+    }
+    if tabs.len() > 1 && !items.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    items
+}
+
 fn row_menu(
     client: &WeakEntity<Client>,
     view: EntityId,
@@ -256,6 +316,7 @@ fn row_menu(
     } else {
         Vec::new()
     };
+    items.extend(mode_menu(client, &tabs, cx));
     items.extend(carry::move_menu(client, &tabs, cx));
     let close = MenuItem::action(
         label,
@@ -359,17 +420,18 @@ impl Tile {
 }
 
 #[cfg(test)]
-pub(crate) fn init(
-    data: PathBuf,
-    device: reqwest::header::HeaderValue,
-    armies: Armies,
-    cx: &mut App,
-) {
+pub(crate) fn init(data: PathBuf, armies: Armies, cx: &mut App) {
     cx.set_global(ScriptCatalog::new(data.join("scripts")));
     if !cx.has_global::<crate::accounts::AccountsStore>() {
         crate::accounts::install_from(&data, cx);
     }
-    let tabs = TabRegistry::new(data, device, armies, Default::default(), cx);
+    if !cx.has_global::<account_settings::AccountSettingsStore>() {
+        account_settings::init(data.join("characters"), cx);
+    }
+    if !cx.has_global::<super::CombatProfileStore>() {
+        crate::accounts::combat_profiles::init(data.join("combat-profiles.json"), cx);
+    }
+    let tabs = TabRegistry::new(data, armies, Default::default(), cx);
     register(tabs, cx);
 }
 
@@ -472,7 +534,7 @@ impl TabWindow for Client {
         if view.read(cx).closing() {
             return;
         }
-        if view.update(cx, PlayerView::defer_close) {
+        if view.update(cx, PlayerView::close_tab) {
             self.release_account(index, cx);
         } else {
             self.close_session(index, window, cx);
@@ -602,13 +664,6 @@ impl Client {
         cx: &mut App,
     ) -> anyhow::Result<Entity<Client>> {
         super::redacted::init(cx);
-        let TabResources {
-            data,
-            network,
-            armies,
-            roster,
-            extras,
-        } = shared;
         let client = cx.new(|cx| {
             cx.on_release(|client: &mut Self, cx| client.shutdown(cx))
                 .detach();
@@ -620,12 +675,8 @@ impl Client {
                 dotnet: None,
                 notices: Default::default(),
                 save_toast: None,
-                extras,
-                data,
+                resources: shared,
                 group: WindowTabs::new(cx),
-                network,
-                armies,
-                roster,
                 sessions: Vec::new(),
                 last_closed: None,
                 active: 0,
@@ -646,6 +697,9 @@ impl Client {
                 status: None,
                 closing: None,
                 clock: None,
+                sidebar_view: Region::new(cx, Self::render_sidebar),
+                tab_controls: Region::new(cx, Self::render_tab_controls),
+                timed_rows: None,
                 #[cfg(test)]
                 renders: 0,
                 _visibility: Self::watch_visibility(window, cx),
@@ -726,15 +780,13 @@ impl Client {
                 dotnet: None,
                 notices: Default::default(),
                 save_toast: None,
-                extras: Rc::new(ExtrasStore::new(Default::default())),
-                data: folder.to_path_buf(),
+                resources: TabResources::new(
+                    folder.to_path_buf(),
+                    Armies::new(folder.join("armies")),
+                    Default::default(),
+                    Default::default(),
+                ),
                 group: WindowTabs::new(cx),
-                network: Arc::new(PlayerNetwork::new(
-                    Arc::default(),
-                    reqwest::header::HeaderValue::from_static("test"),
-                )),
-                armies: Armies::new(folder.join("armies")),
-                roster: Roster::default(),
                 sessions: Vec::new(),
                 last_closed: None,
                 active: 0,
@@ -758,6 +810,9 @@ impl Client {
                 status: None,
                 closing: None,
                 clock: None,
+                sidebar_view: Region::new(cx, Self::render_sidebar),
+                tab_controls: Region::new(cx, Self::render_tab_controls),
+                timed_rows: None,
                 #[cfg(test)]
                 renders: 0,
                 _activation: Subscription::new(|| {}),
@@ -774,7 +829,7 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        view.update(cx, |view, _| view.seat = self.roster.seat());
+        view.update(cx, |view, _| view.seat = self.resources.roster.seat());
         self.add_session(view, window, cx);
     }
 
@@ -819,6 +874,9 @@ impl Client {
                             TabRequest::Select => this.select(index, window, cx),
                             TabRequest::ShowSingle => this.show_single(index, window, cx),
                             TabRequest::Close => this.close_session(index, window, cx),
+                            TabRequest::Reopen => {
+                                view.update(cx, |view, cx| view.reopen(&this.resources, cx))
+                            }
                             TabRequest::CancelLogin => {
                                 if let Some(account) = this.sessions[index].account(cx) {
                                     this.cancel_launch(&account, cx);
@@ -861,26 +919,12 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<Entity<PlayerView>> {
-        let character = account
-            .filter(|_| settings::separate_aqw_settings(cx))
-            .map(|account| account_settings::folder(&account.id(), cx))
-            .transpose()?;
-        let storage = TabRegistry::storage(shared_objects::seed(&self.data), character, cx);
-        let view = PlayerView::new(
-            storage,
-            self.network.clone(),
-            self.armies.clone(),
-            &self.roster,
-            Rc::clone(&self.extras),
-            window,
-            cx,
-        );
-        #[cfg(test)]
-        let view = match cx.default_global::<TabRegistry>().detached {
-            true => Ok(cx.new(|cx| PlayerView::detached(window, cx))),
-            false => view,
-        };
-        let view = view?;
+        let mode = account
+            .filter(|account| settings::lite_tabs(cx) && account.has_credentials())
+            .map_or(ClientMode::Standard, |account| {
+                account_settings::client_mode(&account.id(), cx)
+            });
+        let view = PlayerView::new(mode, account.map(Account::id), &self.resources, window, cx)?;
         let player = self.games_area(window, cx);
         let bar = bar_layout(window, self.sidebar, cx.theme());
         view.update(cx, |view, _| {
@@ -998,7 +1042,7 @@ impl Client {
         self.cancel_pending_runs(cx);
         let mut waiting = 0;
         for session in &self.sessions {
-            if session.view.update(cx, PlayerView::defer_close) {
+            if session.view.update(cx, PlayerView::close_tab) {
                 waiting += 1;
             }
         }
@@ -1033,6 +1077,62 @@ impl Client {
             self.group.ended.insert(account.clone(), last);
         }
         self.last_closed = Some(account);
+    }
+
+    fn switch_targets<'a>(
+        &'a self,
+        views: &[EntityId],
+        cx: &'a App,
+    ) -> impl Iterator<Item = (&'a GameTab<PlayerView>, &'a Account)> {
+        let selected: HashSet<_> = views.iter().copied().collect();
+        self.sessions.iter().filter_map(move |tab| {
+            if !selected.contains(&tab.view.entity_id()) || tab.view.read(cx).switching() {
+                return None;
+            }
+            let id = tab.account(cx)?;
+            let account = AccountsStore::read(cx).account(&id)?;
+            (account.has_credentials() && !account_settings::move_failed(&id, cx))
+                .then_some((tab, account))
+        })
+    }
+
+    fn request_switch(
+        &mut self,
+        views: &[EntityId],
+        to: ClientMode,
+        confirmed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.asking() || (to == ClientMode::Lite && !settings::lite_tabs(cx)) {
+            return;
+        }
+        let mut targets = Vec::new();
+        let mut running = 0;
+        let ask = !confirmed && settings::confirm_close(cx);
+        for (tab, account) in self.switch_targets(views, cx) {
+            let player = tab.view.read(cx);
+            if player.session.mode() == to && player.player_running() {
+                continue;
+            }
+            if ask && tab.running_script(cx) {
+                running += 1;
+            }
+            targets.push((tab.view.clone(), account.id(), account.server.clone()));
+        }
+        if running > 0 {
+            let views = targets.iter().map(|(view, ..)| view.entity_id()).collect();
+            self.closing = Some(Closing {
+                open: true,
+                target: CloseTarget::Switch { views, to, running },
+            });
+            cx.notify();
+            return;
+        }
+        for (view, id, server) in targets {
+            account_settings::change(&id, cx, move |settings| settings.client_mode = to);
+            self.cancel_launch(&id, cx);
+            view.update(cx, |view, cx| view.switch_mode(to, id, server, cx));
+        }
     }
 
     fn request_close(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1074,6 +1174,10 @@ impl Client {
         closing.open = false;
         cx.notify();
         match &closing.target {
+            CloseTarget::Switch { views, to, .. } => {
+                let (views, to) = (views.clone(), *to);
+                self.request_switch(&views, to, true, cx);
+            }
             CloseTarget::Tabs { views, .. } => {
                 let views = views.clone();
                 self.close_tabs(&views, window, cx);
@@ -1093,22 +1197,37 @@ impl Client {
         }
     }
 
-    fn close_title(&self, views: &[EntityId], cx: &App) -> SharedString {
-        let [view] = views else {
-            return format!("Close {} tabs?", views.len()).into();
-        };
+    fn tab_name(&self, view: EntityId, cx: &App) -> SharedString {
         self.sessions
             .iter()
-            .find(|session| session.view.entity_id() == *view)
-            .map_or("Close tab?".into(), |session| {
-                let name = super::redacted::tab(session.view.read(cx), cx);
-                format!("Close {name}?").into()
-            })
+            .find(|session| session.view.entity_id() == view)
+            .map_or_else(
+                || "tab".into(),
+                |session| super::redacted::tab(session.view.read(cx), cx),
+            )
+    }
+
+    fn close_title(&self, views: &[EntityId], cx: &App) -> SharedString {
+        match views {
+            [view] => format!("Close {}?", self.tab_name(*view, cx)).into(),
+            _ => format!("Close {} tabs?", views.len()).into(),
+        }
     }
 
     fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
         let closing = self.closing.as_ref()?;
         let (title, description, action) = match &closing.target {
+            CloseTarget::Switch { views, to, running } => {
+                let title = match views.as_slice() {
+                    [view] => format!("Switch {} to {}?", self.tab_name(*view, cx), to.label()),
+                    _ => format!("Switch {} tabs to {}?", views.len(), to.label()),
+                };
+                let description = match running {
+                    1 => "Mira logs you back in and starts the script over.".into(),
+                    _ => format!("Mira logs you back in and starts {running} scripts over.").into(),
+                };
+                (title.into(), description, to.switch_label())
+            }
             CloseTarget::Tabs { views, description } => {
                 let action = if views.len() == 1 {
                     "Close tab"
@@ -1150,14 +1269,16 @@ impl Client {
         }
         let session = self.sessions.remove(index);
         cx.emit(TabsChanged);
-        if let Some(Closing {
-            target: CloseTarget::Tabs { views, .. },
-            ..
-        }) = &self.closing
-            && !self
-                .sessions
-                .iter()
-                .any(|session| views.contains(&session.view.entity_id()))
+        if self
+            .closing
+            .as_ref()
+            .is_some_and(|closing| match &closing.target {
+                CloseTarget::Switch { views, .. } | CloseTarget::Tabs { views, .. } => !self
+                    .sessions
+                    .iter()
+                    .any(|tab| views.contains(&tab.view.entity_id())),
+                CloseTarget::Window { .. } => false,
+            })
         {
             self.dismiss_close(cx);
         }
@@ -1239,7 +1360,9 @@ impl Client {
         let from = self.shown();
         let can_hold = self.sessions.get(from.active).is_some_and(|tab| {
             let view = tab.view.read(cx);
-            view.picture().is_some() || view.covering_minimal
+            view.picture().is_some()
+                || view.covering_minimal
+                || view.session.mode() == ClientMode::Lite
         });
         let focusing_tile =
             from.layout == Layout::Grid && to.layout == Layout::Grid && from.sidebar == to.sidebar;
@@ -1574,10 +1697,30 @@ impl Client {
     }
 
     fn rows(&self, cx: &App) -> Rc<[TabRow]> {
-        let now = Instant::now();
+        self.rows_at(Instant::now(), cx)
+    }
+
+    fn rows_at(&self, now: Instant, cx: &App) -> Rc<[TabRow]> {
         (0..self.sessions.len())
             .map(|index| self.row(index, now, cx))
             .collect()
+    }
+
+    fn tick_sidebar(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if let Some(rows) = &self.timed_rows
+            && rows.iter().any(|row| row.glance.time_changed(now))
+        {
+            App::notify(cx, self.sidebar_view.entity_id());
+        }
+    }
+
+    fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.rows_at(cx.background_executor().now(), cx);
+        let ticking = window.is_visible() && rows.iter().any(|row| row.glance.time.is_some());
+        self.timed_rows = ticking.then(|| rows.clone());
+        clock::keep(&mut self.clock, ticking, Self::tick_sidebar, cx);
+        self.sidebar(rows, window, cx).into_any_element()
     }
 
     fn row(&self, index: usize, now: Instant, cx: &App) -> TabRow {
@@ -1740,6 +1883,22 @@ impl Client {
             )
     }
 
+    fn render_tab_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let tally = if self.sidebar.open || self.peek.is_some() {
+            None
+        } else {
+            Tally::of(
+                self.sessions
+                    .iter()
+                    .map(|session| (self.standing(session, cx), session.unseen)),
+            )
+        };
+        div()
+            .size_full()
+            .child(self.bar_start(tally, window, cx))
+            .into_any_element()
+    }
+
     fn bar_start(
         &mut self,
         tally: Option<Tally>,
@@ -1852,7 +2011,14 @@ impl Client {
                         .border_r(border.right)
                         .border_t(border.top)
                         .border_b(border.bottom)
-                        .child(session.view.clone()),
+                        .child(
+                            session
+                                .view
+                                .read(cx)
+                                .game
+                                .clone()
+                                .cached(gpui::StyleRefinement::default().size_full()),
+                        ),
                 )
                 .when(index == self.active, |cell| cell.children(status.take()))
             }))
@@ -2150,10 +2316,13 @@ impl Render for Client {
             self.prepare_players(window, cx);
         }
         let bar = bar_layout(window, self.sidebar, cx.theme());
-        for session in &self.sessions {
-            if session.view.read(cx).bar_layout != bar {
-                session.view.update(cx, |view, _| view.bar_layout = bar);
-            }
+        if let Some(active) = self.sessions.get(self.active)
+            && active.view.read(cx).bar_layout != bar
+        {
+            active.view.update(cx, |view, cx| {
+                view.bar_layout = bar;
+                App::notify(cx, view.toolbar.entity_id());
+            });
         }
         let tiled = self.layout == Layout::Grid && !self.sessions.is_empty();
         let status_top = if tiled {
@@ -2167,9 +2336,7 @@ impl Render for Client {
         let body = if self.sessions.is_empty() {
             self.empty(cx).into_any_element()
         } else if tiled {
-            let bar = self.sessions[self.active]
-                .view
-                .update(cx, |view, cx| view.bar(cx));
+            let bar = self.sessions[self.active].view.read(cx).toolbar(cx);
             div()
                 .flex()
                 .flex_col()
@@ -2207,23 +2374,20 @@ impl Client {
             cx.stop_active_drag(window);
             self.put_down(cx);
         }
-        let rows = shown.then(|| self.rows(cx));
-        let ticking = window.is_visible()
-            && rows
-                .as_ref()
-                .is_some_and(|rows| rows.iter().any(|row| row.glance.time.is_some()));
-        clock::keep(&mut self.clock, ticking, cx);
-        let tally = if shown {
-            None
-        } else {
-            Tally::of(
-                self.sessions
-                    .iter()
-                    .map(|session| (self.standing(session, cx), session.unseen)),
-            )
-        };
+        if !shown {
+            self.clock = None;
+            self.timed_rows = None;
+        }
         let edge = self.sidebar.open.then(|| self.sidebar_edge(window, cx));
-        let sidebar = rows.map(|rows| self.sidebar(rows, window, cx).into_any_element());
+        let sidebar = shown.then(|| {
+            let width = self.sidebar.full_width(window, cx.theme());
+            self.sidebar_view.clone().cached(
+                gpui::StyleRefinement::default()
+                    .flex_none()
+                    .w(width)
+                    .h_full(),
+            )
+        });
         let (beside, over) = match peeked {
             Some(shown) => (None, sidebar.map(|sidebar| (sidebar, shown))),
             None => (sidebar, None),
@@ -2319,6 +2483,9 @@ impl Client {
                 let can_edit = view.read(cx).can_edit_inputs(cx);
                 super::game_bar::on_actions(root, view, can_edit, cx.weak_entity())
             })
+            .on_action(cx.listener(|this, action: &SwitchMode, _, cx| {
+                this.request_switch(&[action.view], action.to, false, cx)
+            }))
             .on_action(cx.listener(|this, action: &SelectSession, window, cx| {
                 this.select(action.0, window, cx)
             }))
@@ -2326,7 +2493,16 @@ impl Client {
             .child(stage)
             .children(edge)
             .children(over)
-            .child(self.bar_start(tally, window, cx))
+            .child(
+                self.tab_controls.clone().cached(
+                    gpui::StyleRefinement::default()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(theme.layout.chrome),
+                ),
+            )
             .children(self.sidebar_drag(cx))
             .children(self.notices.layer(window, cx))
             .children(dialogs)

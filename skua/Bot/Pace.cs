@@ -33,7 +33,7 @@ internal sealed class Pace(TimeProvider time)
         }
     }
 
-    internal void Answered(byte[] request, byte[]? reply)
+    internal void Answered(byte[] request, ReadOnlySpan<byte> reply)
     {
         var question = new HashCode();
         question.AddBytes(request);

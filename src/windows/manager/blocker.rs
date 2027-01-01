@@ -1,16 +1,17 @@
-use std::{collections::HashSet, path::PathBuf, rc::Rc, sync::Arc};
+use std::{collections::HashSet, path::PathBuf, rc::Rc};
 
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, NoAction,
-    ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, Theme, h_flex,
     nav::{self, Axis, Step},
     primitives::{
-        Button, Input,
+        Button, Icon, Input, Scrollbar,
         button::{Size, Variant},
     },
     v_flex,
@@ -19,9 +20,9 @@ use mira_ui::{
 use super::{
     INPUTS_UNREADABLE, Manager, dotnet_refusal,
     overview::small,
-    refusal,
     run::fitting,
-    schedule::loading,
+    schedule::{loading, note, problem as problem_note},
+    server_note,
     view::{members_only, server_load, server_players},
     with,
 };
@@ -35,43 +36,25 @@ use crate::{
         },
         servers::{ServerCheckStatus, ServerDirectory},
     },
-    ruffle::net::Server,
+    net::Server,
     script_inputs::{self, Declared, Definition, Meta, Values},
     scripting::{DialogId, DialogRequest},
     tabs::{
         access::TabSummary,
         dialogs::{ActiveDialog, DialogReply},
-        jobs::ScriptPhase,
-        presence::{Login, Presence},
+        presence::{Presence, Problem},
         queue::QueuedJobId,
     },
     windows::{
-        capitalized, glance,
+        capitalized,
         inputs_form::{self, FormState, InputsForm, ScriptFile, Submitted},
         script_form,
     },
 };
 
-#[derive(Clone, PartialEq)]
-pub(super) enum Blocker {
-    Dialog {
-        tab: u64,
-        dialog: Arc<ActiveDialog>,
-    },
-    MissingInput,
-    ChooseServer {
-        tab: u64,
-    },
-    LoginFailed(SharedString),
-    Disconnected(Relogin),
-    LoggedOut,
-    GameFailed(SharedString),
-    OpenFailed(SharedString),
-    ScriptError {
-        error: SharedString,
-        script: PathBuf,
-        restarts: bool,
-    },
+pub(super) enum Blocker<'a> {
+    Dialog { tab: u64, dialog: &'a ActiveDialog },
+    Account(Problem<'a>),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -112,6 +95,8 @@ pub(super) enum Quick {
 const QUICK_CHOICES: usize = 2;
 const FORM_WIDTH: Pixels = px(420.0);
 pub(super) const SERVER_ROW: Pixels = px(32.0);
+pub(super) const SERVER_STATUS: Pixels = px(36.0);
+pub(super) const FOCUS_RING: Pixels = px(2.0);
 const ERROR_LINES: usize = 4;
 const PROMPT: &str = "ManagerPrompt";
 
@@ -120,43 +105,22 @@ pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("enter", NoAction, Some(&input))]);
 }
 
-impl Blocker {
-    pub(super) fn of(presence: &Presence, tab: Option<&TabSummary>) -> Option<Self> {
-        let summary = match presence {
-            Presence::Unopened(error) => return Some(Self::OpenFailed(error.clone())),
-            Presence::Open(summary) if summary.standing().needs_you() => summary,
-            _ => return None,
-        };
-        if let Some(tab) = tab
+impl<'a> Blocker<'a> {
+    pub(super) fn of(presence: &'a Presence, tab: Option<&'a TabSummary>) -> Option<Self> {
+        let problem = presence.problem()?;
+        if matches!(presence, Presence::Open(_))
+            && let Some(tab) = tab
             && let Some(dialog) = &tab.active_dialog
         {
             return Some(Self::Dialog {
                 tab: tab.id.number(),
-                dialog: dialog.clone(),
+                dialog,
             });
         }
-        match &summary.login {
-            Login::ChooseServer => {
-                return Some(Self::ChooseServer {
-                    tab: tab?.id.number(),
-                });
-            }
-            Login::Disconnected(relogin) => return Some(Self::Disconnected(relogin.clone())),
-            Login::Failed(error) => return Some(Self::LoginFailed(error.clone())),
-            Login::Broken(error) => return Some(Self::GameFailed(error.clone())),
-            Login::LoggedOut if summary.asking() => return Some(Self::LoggedOut),
-            _ => {}
+        if tab.is_none() && matches!(problem, Problem::ChooseServer | Problem::MissingInput) {
+            return None;
         }
-        let script = summary.leading_script()?;
-        match &script.phase {
-            ScriptPhase::NeedsInput => tab.map(|_| Self::MissingInput),
-            ScriptPhase::Failed(error) => Some(Self::ScriptError {
-                error: error.clone().into(),
-                script: script.entry.clone(),
-                restarts: summary.script.can_retry,
-            }),
-            _ => None,
-        }
+        Some(Self::Account(problem))
     }
 
     pub(super) fn heading(&self, script: Option<&SharedString>) -> SharedString {
@@ -165,30 +129,25 @@ impl Blocker {
                 Some(script) => format!("{script} is waiting for you").into(),
                 None => "The script is waiting for you".into(),
             },
-            Self::MissingInput => "Missing input".into(),
-            Self::ChooseServer { .. } => "Choose server".into(),
-            Self::LoginFailed(_) => glance::LOGIN_FAILED.into(),
-            Self::Disconnected(_) => "Disconnected".into(),
-            Self::LoggedOut => "Not logged in".into(),
-            Self::GameFailed(_) => glance::GAME_FAILED.into(),
-            Self::OpenFailed(_) => glance::OPEN_FAILED.into(),
-            Self::ScriptError { .. } => glance::SCRIPT_FAILED.into(),
+            Self::Account(problem) => problem.label().into(),
         }
     }
 
     pub(super) fn message(&self) -> Option<SharedString> {
-        match self {
-            Self::LoginFailed(error)
-            | Self::GameFailed(error)
-            | Self::OpenFailed(error)
-            | Self::ScriptError { error, .. } => Some(capitalized(error).into()),
-            Self::Disconnected(Relogin::GaveUp(_)) => Some("Auto relogin gave up".into()),
-            Self::Disconnected(Relogin::Off) => Some("Auto relogin is off".into()),
-            Self::Dialog { .. }
-            | Self::MissingInput
-            | Self::ChooseServer { .. }
-            | Self::Disconnected(Relogin::On)
-            | Self::LoggedOut => None,
+        let Self::Account(problem) = self else {
+            return None;
+        };
+        match problem {
+            Problem::LoginFailed(error)
+            | Problem::GameFailed(error)
+            | Problem::OpenFailed(error)
+            | Problem::ScriptError { error, .. } => Some(capitalized(error).into()),
+            Problem::Disconnected(Relogin::GaveUp(_)) => Some("Auto relogin gave up".into()),
+            Problem::Disconnected(Relogin::Off) => Some("Auto relogin is off".into()),
+            Problem::MissingInput
+            | Problem::ChooseServer
+            | Problem::Disconnected(Relogin::On)
+            | Problem::LoggedOut => None,
         }
     }
 
@@ -216,14 +175,16 @@ impl Blocker {
                     Quick::Open("Answer…")
                 }
             },
-            Self::MissingInput => Quick::Open("Set inputs…"),
-            Self::ChooseServer { .. } => Quick::Open("Choose…"),
-            Self::LoginFailed(_) => Quick::LogIn { edit: true },
-            Self::Disconnected(_) | Self::LoggedOut => Quick::LogIn { edit: false },
-            Self::GameFailed(_) => Quick::Close,
-            Self::OpenFailed(_) => Quick::Launch,
-            Self::ScriptError { restarts: true, .. } => Quick::Restart,
-            Self::ScriptError { script, .. } => Quick::RunAgain(script.clone()),
+            Self::Account(problem) => match problem {
+                Problem::MissingInput => Quick::Open("Set inputs…"),
+                Problem::ChooseServer => Quick::Open("Choose…"),
+                Problem::LoginFailed(_) => Quick::LogIn { edit: true },
+                Problem::Disconnected(_) | Problem::LoggedOut => Quick::LogIn { edit: false },
+                Problem::GameFailed(_) => Quick::Close,
+                Problem::OpenFailed(_) => Quick::Launch,
+                Problem::ScriptError { restarts: true, .. } => Quick::Restart,
+                Problem::ScriptError { script, .. } => Quick::RunAgain(script.to_path_buf()),
+            },
         }
     }
 }
@@ -306,7 +267,7 @@ impl MissingInputs {
         if let Some(shown) = shown.filter(|shown| shown.asking == asking) {
             return Some(shown);
         }
-        if !matches!(blocker, Some(Blocker::MissingInput)) {
+        if !matches!(blocker, Some(Blocker::Account(Problem::MissingInput))) {
             return None;
         }
         Some(Self {
@@ -371,6 +332,7 @@ type Choose = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub(super) struct ServerList {
     id: &'static str,
     here: Vec<Option<SharedString>>,
+    scroll: Option<ScrollHandle>,
     choose: Choose,
 }
 
@@ -383,8 +345,64 @@ impl ServerList {
         Self {
             id,
             here,
+            scroll: None,
             choose: Rc::new(choose),
         }
+    }
+
+    pub(super) fn scroll(mut self, scroll: ScrollHandle) -> Self {
+        self.scroll = Some(scroll);
+        self
+    }
+
+    fn empty(&self, theme: &Theme, focus: FocusHandle, cx: &App) -> Div {
+        let status = ServerDirectory::status(cx);
+        let said = match status {
+            ServerCheckStatus::Idle | ServerCheckStatus::Running => {
+                return loading(theme, self.id, "Checking servers…")
+                    .track_focus(&focus.tab_stop(true));
+            }
+            ServerCheckStatus::Failed(_) => problem_note(theme, self.id, server_note(cx)),
+            ServerCheckStatus::Done(_) => note(theme, self.id, "No servers found"),
+        };
+        h_flex()
+            .gap(theme.space(1.5))
+            .child(said.min_w_0().text_size(small(theme)))
+            .child(
+                Button::new((self.id, 1_usize), "Check again")
+                    .flex_none()
+                    .focus(focus.clone())
+                    .variant(Variant::Ghost)
+                    .size(Size::Small)
+                    .disabled(!ServerDirectory::ready(cx))
+                    .on_click(move |_, window, cx| {
+                        window.focus(&focus, cx);
+                        ServerDirectory::refresh(cx)
+                    }),
+            )
+    }
+
+    fn status(&self, theme: &Theme, recheck: FocusHandle, cx: &App) -> Div {
+        let status = ServerDirectory::status(cx);
+        let checking = matches!(status, ServerCheckStatus::Running);
+        h_flex()
+            .flex_none()
+            .justify_between()
+            .gap(theme.space(1.5))
+            .min_h(SERVER_STATUS)
+            .py(theme.space(0.75))
+            .border_color(theme.border.opacity(0.5))
+            .child(note(theme, self.id, server_note(cx)).min_w_0())
+            .child(
+                Button::icon((self.id, 1_usize), Icon::RefreshCw, "Check again")
+                    .flex_none()
+                    .focus(recheck)
+                    .mr(-(theme.layout.control_sm - Size::Medium.icon_size()) / 2.0)
+                    .size(Size::Small)
+                    .busy(checking)
+                    .disabled(!checking && !ServerDirectory::ready(cx))
+                    .on_click(|_, _, cx| ServerDirectory::refresh(cx)),
+            )
     }
 
     fn on(&self, server: &Server) -> usize {
@@ -465,75 +483,44 @@ impl RenderOnce for ServerList {
             .into_iter()
             .map(|id| nav::focus_handle(SharedString::from(id), window, cx))
             .collect();
-        let [list, loading_note] = ["list", "loading"].map(|part| {
+        let [list, arrival, recheck] = ["list", "arrival", "recheck"].map(|part| {
             nav::focus_handle(
                 SharedString::from(format!("{}-{part}", self.id)),
                 window,
                 cx,
             )
         });
-        let arriving = loading_note.is_focused(window);
-        let status = ServerDirectory::status(cx);
+        let arriving = arrival.is_focused(window);
         let servers = ServerDirectory::servers(cx);
         let offered: Vec<bool> = servers.iter().map(|server| self.offers(server)).collect();
         let first = offered.iter().position(|offered| *offered);
-        let recheck = loading_note.clone();
         let rows: Vec<Button> = servers
             .iter()
             .zip(&focuses)
             .map(|(server, focus)| self.row(&theme, server, focus))
             .collect();
-        let note = |text: &'static str| {
-            div()
-                .text_size(small(&theme))
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
-        let checked = match status {
-            ServerCheckStatus::Idle | ServerCheckStatus::Running => {
-                let note = loading(&theme, self.id, "Checking servers…");
-                Some(note.track_focus(&loading_note.tab_stop(servers.is_empty())))
-            }
-            ServerCheckStatus::Failed(_) => Some(
-                h_flex()
-                    .flex_wrap()
-                    .gap(theme.space(1.5))
-                    .child(
-                        note(if servers.is_empty() {
-                            "Couldn't check servers."
-                        } else {
-                            "Couldn't check servers. These counts may be old."
-                        })
-                        .text_color(theme.destructive),
-                    )
-                    .child(
-                        Button::new((self.id, 1_usize), "Check again")
-                            .variant(Variant::Ghost)
-                            .size(Size::Small)
-                            .disabled(!ServerDirectory::ready(cx))
-                            .on_click(move |_, window, cx| {
-                                window.focus(&recheck, cx);
-                                ServerDirectory::refresh(cx)
-                            }),
-                    ),
-            ),
-            ServerCheckStatus::Done(_) if servers.is_empty() => {
-                Some(div().child(note("No servers found.")))
-            }
-            ServerCheckStatus::Done(_) => None,
+        let (empty, status) = if servers.is_empty() {
+            let held = recheck.is_focused(window);
+            let focus = if held { recheck } else { arrival };
+            (Some(self.empty(&theme, focus, cx)), None)
+        } else {
+            (None, Some(self.status(&theme, recheck, cx)))
         };
         if let Some(first) = first.filter(|_| arriving) {
             let first = focuses[first].clone();
             window.defer(cx, move |window, cx| window.focus(&first, cx));
         }
-        v_flex()
+        let row_inset = theme.space(2.5);
+        let rows = v_flex()
+            .children(empty)
+            .child(v_flex().mx(-row_inset).children(rows));
+        let panel = v_flex()
             .id(SharedString::from(format!("{}-servers", self.id)))
             .role(Role::Group)
             .aria_label("Servers")
             .track_focus(&list)
             .w_full()
             .max_w(FORM_WIDTH)
-            .gap(theme.space(1.0))
             .on_key_down(move |event, window, cx| {
                 let Some(step) = Step::from_key(event, Axis::Vertical) else {
                     return;
@@ -545,9 +532,38 @@ impl RenderOnce for ServerList {
                     window.focus(&focuses[to], cx);
                     cx.stop_propagation();
                 }
-            })
-            .children(checked)
-            .child(v_flex().mx(-theme.space(2.5)).children(rows))
+            });
+        let Some(scroll) = self.scroll else {
+            return panel
+                .children(status.map(|status| status.border_b_1().mb(theme.space(1.0))))
+                .child(rows);
+        };
+        let inset = row_inset + FOCUS_RING;
+        panel
+            .min_h_0()
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .mx(-inset)
+                    .child(
+                        div()
+                            .id((self.id, 2_usize))
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .scrollbar_width(Scrollbar::GUTTER)
+                            .track_scroll(&scroll)
+                            .px(inset)
+                            .py(FOCUS_RING)
+                            .child(nav::pane_start(scroll.clone()))
+                            .child(rows)
+                            .child(nav::pane_end()),
+                    )
+                    .child(Scrollbar::new((self.id, 3_usize), scroll)),
+            )
+            .children(status.map(|status| status.border_t_1().mr(Scrollbar::GUTTER)))
     }
 }
 
@@ -620,12 +636,15 @@ impl Manager {
         };
         let body = match blocker {
             Blocker::Dialog { tab, dialog } => self.dialog_reply(theme, *tab, dialog, cx),
-            Blocker::MissingInput => self.missing_inputs(theme, cx),
-            Blocker::ChooseServer { .. } => div().mt(theme.space(1.5)).children(tab.map(|tab| {
-                let number = tab.id.number();
-                let connect = with(cx, move |this, server, cx| this.connect(number, server, cx));
-                ServerList::new("server", vec![server_of(tab)], connect)
-            })),
+            Blocker::Account(Problem::MissingInput) => self.missing_inputs(theme, cx),
+            Blocker::Account(Problem::ChooseServer) => {
+                div().mt(theme.space(1.5)).children(tab.map(|tab| {
+                    let number = tab.id.number();
+                    let connect =
+                        with(cx, move |this, server, cx| this.connect(number, server, cx));
+                    ServerList::new("server", vec![server_of(tab)], connect)
+                }))
+            }
             _ => {
                 let mut fixes = self.quick_fix(account, blocker, cx).into_iter();
                 actions()
@@ -878,7 +897,7 @@ impl Manager {
                 }
             }
             ScriptInputsSnapshot::Broken(_) => {
-                MissingState::Unread(refusal(&TabRefusal::Broken).into())
+                MissingState::Unread(TabRefusal::Broken.message().into())
             }
             ScriptInputsSnapshot::DotnetUnavailable(failure) => {
                 MissingState::Unread(dotnet_refusal(failure))
@@ -955,19 +974,17 @@ pub(super) fn server_of(tab: &TabSummary) -> Option<SharedString> {
 pub(super) fn change_server(tab: u64, server: String, cx: &mut App) -> Result<(), &'static str> {
     let selection = ServerSelection::Connect { tab, server };
     commands::select_server(selection, cx).map_err(|error| match error {
-        ServerSelectionError::Gone => refusal(&TabRefusal::Gone),
+        ServerSelectionError::Gone => TabRefusal::Gone.message(),
         ServerSelectionError::UnknownServer => {
             ServerDirectory::refresh(cx);
             "Choose a server from the latest list."
         }
-        _ => refusal(&TabRefusal::NotNow),
+        _ => TabRefusal::NotNow.message(),
     })
 }
 
 fn label(label: Option<&str>, fallback: &'static str) -> SharedString {
-    label
-        .filter(|label| !label.trim().is_empty())
-        .map_or_else(|| fallback.into(), |label| label.to_owned().into())
+    label.map_or_else(|| fallback.into(), |label| label.to_owned().into())
 }
 
 #[cfg(test)]
@@ -976,8 +993,9 @@ mod tests {
 
     use super::*;
     use crate::{
+        tabs::jobs::ScriptPhase,
         tabs::presence::{
-            ScriptState, Summary, Waits,
+            Login, ScriptState, Summary, Waits,
             fixtures::{online, signing_in},
         },
         windows::glance::Glance,

@@ -26,7 +26,7 @@ fn queue_selection_follows_the_entry_and_moves_to_its_neighbor_on_removal() {
     let previous: Vec<_> = queue.iter().map(|entry| entry.id).collect();
     navigation.pick(Some(1), &queue);
     queue.drain(..2);
-    navigation.after_removal(&previous, 1, &queue);
+    navigation.after_removal(&previous, 1, queue.iter().map(|row| row.id));
     assert_eq!(selected(&navigation, &queue), Some(previous[2]));
 }
 
@@ -70,7 +70,7 @@ fn skua_queue_rejects_defaults_and_edits_from_a_retargeted_form(cx: &mut gpui::T
 fn skua_unread_queue_options_keep_the_draft_until_defaults_are_accepted(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+    let (temp, path, scripts, cx) = skua_fixture(cx, false);
     scripts.update(cx, |scripts, cx| {
         scripts.edit_queue(cx, |queue| {
             queue.add(path.clone(), Values::new());
@@ -121,7 +121,7 @@ fn skua_unread_queue_options_keep_the_draft_until_defaults_are_accepted(
 fn reopening_the_queue_requires_accepting_defaults_for_an_incomplete_entry(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+    let (temp, path, scripts, cx) = skua_fixture(cx, false);
     let saved =
         serde_json::from_value::<Values>(serde_json::json!({"Count":7,"Other":true})).unwrap();
     scripts.update(cx, |scripts, cx| {
@@ -166,7 +166,7 @@ fn reopening_the_queue_requires_accepting_defaults_for_an_incomplete_entry(
 fn empty_queue_values_distinguish_skua_defaults_from_scripts_with_no_inputs(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+    let (temp, path, scripts, cx) = skua_fixture(cx, false);
     let plain = path.with_extension("ts");
     fs::write(&plain, "export default function* () {}").unwrap();
     let entries = scripts.update(cx, |scripts, cx| {
@@ -174,8 +174,10 @@ fn empty_queue_values_distinguish_skua_defaults_from_scripts_with_no_inputs(
             queue.add(path, Values::new());
             queue.add(plain, Values::new());
         });
+        scripts.set_page(Page::Queue, cx);
         scripts.queue(cx)
     });
+    cx.run_until_parked();
     let (page, cx) = cx.add_window_view(|_, _| QueuePage {
         scripts: scripts.clone(),
         entries,
@@ -208,7 +210,7 @@ fn empty_queue_values_distinguish_skua_defaults_from_scripts_with_no_inputs(
 fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
+    let (temp, path, scripts, cx) = skua_fixture(cx, false);
     let (page, cx) = cx.add_window_view(|_, _| QueuePage {
         scripts: scripts.clone(),
         entries: vec![QueuedJob {
@@ -267,30 +269,100 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
     fs::remove_dir_all(temp).unwrap();
 }
 
+const COUNT_SCRIPT: &str = r#"
+export const inputs = { count: { type: "number", label: "Count", default: 1 } };
+export default function* () {}
+"#;
+
+#[gpui::test]
+fn queued_inputs_survive_a_tab_switch_and_navigation_ends_with_the_tab(
+    cx: &mut gpui::TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("scripts/count.ts");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, COUNT_SCRIPT).unwrap();
+    let (scripts, cx) = open_skua(temp.path(), &path, cx);
+    let (first, second) = cx.update(|window, cx| {
+        let first = scripts.read(cx).view().unwrap().entity_id();
+        let second = cx.new(|cx| PlayerView::detached(window, cx));
+        let client = (*scripts.read(cx).client).clone();
+        client.update(cx, |client, cx| client.hold(second.clone(), window, cx));
+        (first, second.entity_id())
+    });
+    let entries = scripts.update(cx, |scripts, cx| {
+        scripts.edit_queue(cx, |queue| {
+            for count in [23, 7] {
+                queue.add(
+                    path.clone(),
+                    [("count".into(), count.into())].into_iter().collect(),
+                );
+            }
+        });
+        scripts.set_page(Page::Queue, cx);
+        let entries = scripts.queue(cx);
+        for entry in &entries {
+            scripts.load_form(Load::Queued(entry), cx);
+        }
+        assert_eq!(scripts.loading.len(), 1);
+        scripts
+            .queue_navigation(&scripts.view().unwrap(), cx)
+            .select(Some((entries[1].id, 1)));
+        scripts.retarget(ToolTarget::Pinned(second), cx);
+        entries
+    });
+    cx.run_until_parked();
+    scripts.update(cx, |scripts, cx| {
+        scripts.retarget(ToolTarget::Pinned(first), cx)
+    });
+    cx.run_until_parked();
+    scripts.read_with(cx, |scripts, cx| {
+        assert_eq!(scripts.queues[&first].selected, Some((entries[1].id, 1)));
+        for entry in entries {
+            let form = scripts
+                .inputs_form(&FormKey::Entry(entry.id))
+                .unwrap()
+                .read(cx);
+            assert_eq!(form.current_values(cx).as_ref(), entry.values.as_deref());
+        }
+    });
+
+    cx.update(|window, cx| {
+        use crate::tabs::registry::TabWindow as _;
+        let client = (*scripts.read(cx).client).clone();
+        client.update(cx, |client, cx| client.close_tab(0, window, cx));
+    });
+    cx.run_until_parked();
+    scripts.read_with(cx, |scripts, _| assert!(scripts.queues.is_empty()));
+}
+
 #[gpui::test]
 fn a_playing_queue_waits_on_a_missing_first_row_until_it_is_fixed_or_removed(
     cx: &mut gpui::TestAppContext,
 ) {
-    const DECLARES: &str = r#"
-export const inputs = { count: { type: "number", label: "Count", default: 1 } };
-export default function* () {}
-"#;
     for (name, removes) in [("fixed.ts", false), ("removed.ts", true)] {
         let temp = crate::test_support::scratch("queue-inputs");
         fs::create_dir_all(temp.join("scripts")).unwrap();
         let script = temp.join("scripts").join(name);
-        fs::write(&script, DECLARES).unwrap();
+        fs::write(&script, COUNT_SCRIPT).unwrap();
         let (scripts, cx) = open_skua(&temp, &script, cx);
         scripts.update(cx, |scripts, cx| {
             scripts.edit_queue(cx, |queue| {
                 let first = queue.add(script.clone(), Values::new());
                 queue.set_values(first, None);
                 queue.add(script.clone(), Values::new());
+                queue.add(script, [("count".into(), 7.into())].into_iter().collect());
                 queue.play();
             });
             scripts.set_page(Page::Queue, cx);
         });
+        let view = scripts.read_with(cx, |scripts, _| scripts.view().unwrap());
+        let revision =
+            |cx: &gpui::VisualTestContext| view.read_with(cx, |view, _| view.control_revision);
+        let before = revision(cx);
         cx.run_until_parked();
+        let loaded = revision(cx);
+        assert_eq!(loaded, before + 1, "only the default needs saving");
         let queue = |cx: &mut gpui::VisualTestContext| {
             scripts.read_with(cx, |scripts, cx| {
                 let playing = scripts.view().unwrap().read(cx).script.status().playing;
@@ -299,8 +371,10 @@ export default function* () {}
         };
         let (playing, rows) = queue(cx);
         assert!(playing);
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert!(rows[0].values.is_none(), "opening the editor filled it in");
+        assert_eq!(rows[1].values.as_ref().unwrap()["count"], 1);
+        assert_eq!(rows[2].values.as_ref().unwrap()["count"], 7);
         let shown = tree(cx).to_string();
         assert!(shown.contains("Queued inputs are missing"), "{shown}");
 
@@ -312,8 +386,9 @@ export default function* () {}
         press(cx, "enter");
         let (playing, rows) = queue(cx);
         assert!(playing);
+        assert!(revision(cx) > loaded);
         if removes {
-            assert_eq!(rows.len(), 1);
+            assert_eq!(rows.len(), 2);
         } else {
             assert_eq!(rows[0].values.as_ref().unwrap()["count"], 1);
         }

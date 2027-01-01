@@ -1,0 +1,258 @@
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use mira_protocol::{
+    Message, WorldEvent, parse,
+    session::{DisconnectReason, Packet, Phase, SessionEvent, SessionEvents, SessionHandle},
+    world::CellMove,
+};
+
+use super::{ProtocolBackend, Result, Session, auth::Login, client::ClientState};
+use crate::{
+    bridge::{Event, Format, PacketsBackend, Response, packets::SENT_STR_PREFIX},
+    domain::{Readiness, world},
+};
+
+pub(super) struct Connection {
+    pub client: ClientState,
+    pub handle: SessionHandle,
+    pub server: String,
+    pub readiness: Cell<Readiness>,
+    ready: Cell<bool>,
+    map_loaded: Cell<bool>,
+    departures: RefCell<Vec<Rc<str>>>,
+}
+
+impl Connection {
+    pub fn new(handle: SessionHandle, server: String) -> Self {
+        Self {
+            client: ClientState::default(),
+            handle,
+            server,
+            readiness: Cell::new(Readiness::Offline),
+            ready: Cell::default(),
+            map_loaded: Cell::default(),
+            departures: RefCell::default(),
+        }
+    }
+
+    fn loaded(&self) {
+        if self.ready.get() && self.map_loaded.get() {
+            self.readiness.set(Readiness::Ready);
+        }
+    }
+
+    fn area_changed(&self) {
+        self.client.reset_area();
+        self.map_loaded
+            .set(self.handle.with_world(|w| w.room.filename.is_empty()));
+        self.readiness.set(Readiness::InWorld);
+        self.loaded();
+    }
+
+    fn suppress(&self, text: &str) -> bool {
+        let mut departures = self.departures.borrow_mut();
+        let Some(i) = departures.iter().position(|s| &**s == text) else {
+            return false;
+        };
+        departures.remove(i);
+        true
+    }
+}
+
+impl Session {
+    pub(super) fn status(&self, status: &str) {
+        self.deliver(Event::Connection {
+            status: status.into(),
+        });
+    }
+
+    pub(super) fn readiness(&self) -> Readiness {
+        self.connection
+            .borrow()
+            .as_ref()
+            .map_or(Readiness::Offline, |link| link.readiness.get())
+    }
+
+    fn on_phase(&self, link: &Connection, phase: Phase) {
+        match phase {
+            Phase::Handshaking => {
+                if link.readiness.replace(Readiness::Connected) == Readiness::Offline {
+                    self.status("OnConnection");
+                }
+            }
+            Phase::Connecting | Phase::LoggingIn | Phase::Loading => {}
+            Phase::Ready => {
+                link.ready.set(true);
+                link.loaded();
+            }
+            Phase::Closed(reason) => {
+                self.login.replace(match reason {
+                    DisconnectReason::Kicked { secs } => Login::Kicked {
+                        until: self.now().saturating_add(i64::from(secs) * 1000),
+                    },
+                    _ => Login::Offline,
+                });
+            }
+        }
+    }
+
+    pub(super) async fn pump(self: &Rc<Self>, link: Rc<Connection>, mut events: SessionEvents) {
+        let mut processed = 0;
+        while let Some(event) = events.recv().await {
+            match event {
+                SessionEvent::Phase(phase) => {
+                    let closed = matches!(phase, Phase::Closed(_));
+                    self.on_phase(&link, phase);
+                    if closed {
+                        break;
+                    }
+                }
+                SessionEvent::Inbound(packet, movement) => {
+                    if self.server_lines.get() {
+                        self.deliver(Event::SmartFoxDebug {
+                            line: format!("[ RECEIVED ]: {}", packet.text),
+                        });
+                    }
+                    self.response(&link, packet, movement);
+                }
+                SessionEvent::Injected(packet, movement) => self.response(&link, packet, movement),
+                SessionEvent::Outbound(text) => {
+                    if !link.suppress(&text) {
+                        self.deliver(sent(&text));
+                    }
+                }
+                SessionEvent::World(event) => match event {
+                    WorldEvent::AreaChanged => link.area_changed(),
+                    WorldEvent::Moved(movement) => self.server_move(&link, movement),
+                    WorldEvent::BoostChanged(boost) => self.boost_changed(&link, boost),
+                    WorldEvent::MonsterRespawned(id) => self.respawn_monster(&link, id),
+                    _ => {}
+                },
+                SessionEvent::MapLoaded | SessionEvent::MapFailed => {
+                    link.map_loaded.set(true);
+                    link.loaded();
+                }
+            }
+            processed += 1;
+            if processed == 64 {
+                processed = 0;
+                if !events.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            }
+        }
+        link.client.reset();
+        self.connection.take();
+        self.status(if link.readiness.get() == Readiness::Offline {
+            "OnConnectionFailed"
+        } else {
+            "OnConnectionLost"
+        });
+    }
+
+    fn server_move(self: &Rc<Self>, link: &Connection, movement: CellMove) {
+        let backend = ProtocolBackend {
+            session: self,
+            callback: "player.jump",
+        };
+        if let Err(error) = backend.server_move(link, &movement) {
+            tracing::debug!(%error, "server move failed");
+        }
+    }
+
+    fn response(
+        self: &Rc<Self>,
+        link: &Rc<Connection>,
+        packet: Packet,
+        movement: Option<CellMove>,
+    ) {
+        if let Some(movement) = movement {
+            self.server_move(link, movement);
+        }
+        let (format, command, text) = if let Some((command, body)) = packet.json {
+            (
+                Format::Json,
+                command,
+                format!(r#"{{"type":"json","dataObj":{}}}"#, &packet.text[body]),
+            )
+        } else if packet.text.starts_with('%')
+            && let Ok(Message::Xt(xt)) = parse(&packet.text)
+        {
+            let room = xt.room.to_string();
+            let fields: Vec<_> = [xt.cmd, &room].into_iter().chain(xt.args()).collect();
+            (
+                Format::Str,
+                xt.cmd.into(),
+                format!(
+                    r#"{{"type":"str","dataObj":{}}}"#,
+                    serde_json::to_string(&fields).unwrap()
+                ),
+            )
+        } else {
+            return;
+        };
+        self.observe(link, &command);
+        self.deliver(Event::ExtensionResponse {
+            packet: Response::from_parts(Some(format), Some(command), text),
+        });
+    }
+}
+
+fn sent(packet: &str) -> Event {
+    Event::SmartFoxDebug {
+        line: [SENT_STR_PREFIX, packet].concat(),
+    }
+}
+
+impl ProtocolBackend<'_> {
+    pub(super) fn packet(&self, packet: String) -> Result<()> {
+        let raw = packet.strip_suffix('\0').unwrap_or(&packet);
+        if world::packet_departure::<&str>(raw).is_none() {
+            return self.send(async move |h| h.send_raw(&packet).await);
+        }
+        let link = self.connection()?;
+        let text: Rc<str> = raw.into();
+        link.departures.borrow_mut().push(text.clone());
+        self.session
+            .submit(async move {
+                let result = link.handle.send_raw(&text).await;
+                if result.is_err() {
+                    link.departures
+                        .borrow_mut()
+                        .retain(|s| !Rc::ptr_eq(s, &text));
+                }
+                result
+            })
+            .map_err(|e| self.error(e))?;
+        self.connection()?.client.disengage();
+        self.session.deliver(sent(raw));
+        Ok(())
+    }
+}
+
+impl PacketsBackend for ProtocolBackend<'_> {
+    fn send_to_client(&self, packet: String, kind: String) -> Result<()> {
+        if !matches!(
+            (kind.as_str(), packet.as_bytes().first()),
+            ("json", Some(b'{')) | ("str", Some(b'%')) | ("xml", Some(b'<'))
+        ) {
+            return Err(self.error("invalid client packet type"));
+        }
+        self.connection()?
+            .handle
+            .inject_client_packet(&packet)
+            .map_err(|e| self.error(e))
+    }
+
+    fn send_to_server(&self, packet: String) -> Result<()> {
+        self.packet(packet)
+    }
+
+    fn set_server_lines(&self, enabled: bool) -> Result<()> {
+        self.session.server_lines.set(enabled);
+        Ok(())
+    }
+}

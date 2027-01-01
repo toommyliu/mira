@@ -6,7 +6,7 @@ import { Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup 
 import type { JSX } from "@solidjs/web";
 
 import type { Fleet, Session, SetupId, Status, Token } from "./api.ts";
-import { type Order, type Sent, blocked, send } from "./commands.ts";
+import { type Order, type Sent, blocked, send, sendAll } from "./commands.ts";
 import { needWords, span } from "./facts.ts";
 import {
   type MemberKey,
@@ -25,6 +25,7 @@ import { type Log, applyLog, emptyLog } from "./log.ts";
 import { AccountView } from "./account.tsx";
 import { Overview } from "./overview.tsx";
 import { RunDialog, type RunRequest } from "./run.tsx";
+import { createScriptList } from "./scripts.ts";
 import { Scroller } from "./scroller.tsx";
 import { SEARCH_KEYS, SearchDialog } from "./search.tsx";
 import { SetupDialog } from "./setup.tsx";
@@ -72,6 +73,10 @@ const page: Page = {
     document.addEventListener("visibilitychange", listener);
     return () => document.removeEventListener("visibilitychange", listener);
   },
+  onOnline: (listener) => {
+    window.addEventListener("online", listener);
+    return () => window.removeEventListener("online", listener);
+  },
 };
 
 type Section = "accounts" | "setups";
@@ -104,6 +109,7 @@ type Dialog =
 
 export function Dashboard(props: { session: Session; onSignedOut: (token: Token) => void }) {
   const token = props.session.token;
+  const scripts = createScriptList(token);
   const [link, setLink] = createSignal<Link>({ kind: "connecting" }, { ownedWrite: true });
   const [fleet, setFleet] = createSignal<Fleet | null>(null);
   const [servers, setServers] = createSignal<ServerDirectory | null>(null);
@@ -342,16 +348,15 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     return current.kind === "member" ? current.key : null;
   });
   const elsewhere = createMemo(() => {
-    const known = presented()?.shown ?? null;
     const here = scope();
+    if (here?.kind === "all") return 0;
     const key = opened();
-    const listed = known === null || here === null ? [] : inScope(all(), known, here);
-    return all().filter(
-      (member) =>
-        memberBlocked(member.row) &&
-        !listed.includes(member) &&
-        (key === null || !sameKey(member.key, key)),
-    ).length;
+    const waiting = all().filter(
+      (member) => memberBlocked(member.row) && (key === null || !sameKey(member.key, key)),
+    );
+    const known = presented()?.shown;
+    if (here === null || known === undefined || waiting.length === 0) return waiting.length;
+    return waiting.length - inScope(waiting, known, here).length;
   });
   const running = () => {
     const current = dialog();
@@ -505,6 +510,12 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
           now,
           blocked: () => blocked(link()),
           send: sendOrder,
+          sendAll: async (jobs) => {
+            const instance = fleet()?.instance ?? null;
+            const answered = await sendAll({ token, link: link(), instance }, jobs);
+            if (answered.some(({ sent }) => sent.kind === "signedOut")) props.onSignedOut(token);
+            return answered;
+          },
           act: async (order, instance) => {
             const sent = await sendOrder(order, instance);
             report(sent);
@@ -516,6 +527,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
           path,
           memberKey,
           signOut: () => props.onSignedOut(token),
+          scripts,
         };
         return (
           <RemoteContext value={remote}>

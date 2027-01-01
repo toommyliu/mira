@@ -3557,6 +3557,7 @@ dependencies = [
  "libc",
  "lru",
  "mira-platform",
+ "mira-protocol",
  "mira-ui",
  "notify",
  "objc2 0.6.5",
@@ -3583,6 +3584,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2",
+ "socket2",
  "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=e968671d2461b551f94605ba3a167ac87524efe8)",
  "tempfile",
  "thiserror 2.0.18",
@@ -3615,6 +3617,27 @@ dependencies = [
  "serde_json",
  "smallvec",
  "zed-font-kit",
+]
+
+[[package]]
+name = "mira-protocol"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "getrandom 0.2.17",
+ "lru",
+ "lzma-rs",
+ "quick-xml",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "socket2",
+ "swf 0.3.0 (git+https://github.com/toommyliu/ruffle?rev=e968671d2461b551f94605ba3a167ac87524efe8)",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

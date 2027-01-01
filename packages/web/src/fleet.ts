@@ -2,6 +2,7 @@ import type {
   Account,
   AccountId,
   Action,
+  Changes,
   DialogId,
   DialogRequest,
   Fleet,
@@ -14,6 +15,7 @@ import type {
 } from "./api.ts";
 import type { Order, RunInputs, Target } from "./commands.ts";
 import { character, place } from "./facts.ts";
+import { reuse } from "./reuse.ts";
 import { hasWords } from "./words.ts";
 
 export type MemberKey = { kind: "account"; id: AccountId } | { kind: "tab"; tabId: TabId };
@@ -27,28 +29,61 @@ export type Member = {
 
 export type Scope = { kind: "all" } | { kind: "setup"; id: SetupId };
 
-export function members(fleet: Fleet): Member[] {
-  return [
-    ...fleet.accounts.map((account) => ({
-      key: { kind: "account" as const, id: account.id },
-      name: account.name,
-      account,
-      row: account,
-    })),
-    ...fleet.tabs.flatMap((row) =>
-      row.tabId === null
-        ? []
-        : [
-            {
-              key: { kind: "tab" as const, tabId: row.tabId },
-              name: row.title ?? "",
-              account: null,
-              row,
-            },
-          ],
-    ),
-  ];
+function patched<T extends Row | Setup>(
+  rows: readonly T[],
+  changes:
+    | readonly (readonly [number, T | string | Row["place"]])[]
+    | { from: number; to: number; rows: readonly T[] },
+): readonly T[] {
+  if ("from" in changes) {
+    return rows.slice(0, changes.from).concat(changes.rows, rows.slice(changes.to));
+  }
+  if (changes.length === 0) return rows;
+  const next = [...rows];
+  for (const [at, row] of changes) {
+    const object = row !== null && typeof row === "object";
+    if (object && !("cell" in row)) {
+      next[at] = row;
+      continue;
+    }
+    const current = rows[at];
+    if (!current || !("script" in current)) throw new Error("Update without a tab or account");
+    if (object) {
+      next[at] = { ...current, place: row };
+      continue;
+    }
+    if (current.script === null) {
+      throw new Error("Activity update without a script");
+    }
+    next[at] = { ...current, script: { ...current.script, activity: row } };
+  }
+  return next;
 }
+
+export const applyChanges = (fleet: Fleet, changes: Changes): Fleet => ({
+  ...changes,
+  accounts: patched(fleet.accounts, changes.accounts),
+  tabs: patched(fleet.tabs, changes.tabs),
+  setups: patched(fleet.setups, changes.setups),
+});
+
+const accountMember = reuse((account: Account): Member => ({
+  key: { kind: "account", id: account.id },
+  name: account.name,
+  account,
+  row: account,
+}));
+
+const tabMember = reuse((row: Row): readonly Member[] =>
+  row.tabId === null
+    ? []
+    : [{ key: { kind: "tab", tabId: row.tabId }, name: row.title ?? "", account: null, row }],
+);
+
+export const members = (fleet: Fleet): Member[] => [
+  ...fleet.accounts.map(accountMember),
+  ...fleet.tabs.flatMap(tabMember),
+];
 
 export const sameKey = (a: MemberKey, b: MemberKey) =>
   a.kind === "account"
@@ -96,7 +131,12 @@ export const blocked = (row: Row) => row.status === "needsYou";
 
 export const can = (row: Row, action: Action) => row.actions.includes(action);
 
-export const serverOf = ({ row }: Member) => row.place?.server ?? null;
+export const serverKey = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
+export const currentServerKey = ({ row }: Member) => {
+  const name = row.place?.server;
+  return name == null ? null : serverKey(name);
+};
 
 export function target(member: Member, fleet: Fleet): Target | null {
   const { tabId, revision } = member.row;
@@ -111,11 +151,11 @@ export function tabTarget(row: Row): { tabId: TabId; revision: number } | null {
     : { tabId: row.tabId, revision: row.revision };
 }
 
-export type Repair = "launch" | "login" | "restart";
+export type Repair = "launch" | "login" | "restart" | "close";
 
 export type Fix =
   | { kind: "reply"; tabId: TabId; dialogId: DialogId; request: DialogRequest }
-  | { kind: "inputs"; scriptId: ScriptId; jobId: JobId | undefined }
+  | { kind: "inputs"; tabId: TabId; scriptId: ScriptId; jobId: JobId }
   | { kind: "server" }
   | { kind: "repair"; action: Repair }
   | { kind: "retry"; scriptId: ScriptId }
@@ -129,7 +169,7 @@ const REPAIRS: Readonly<
 > = {
   loginFailed: ["login"],
   disconnected: ["login"],
-  gameFailed: ["launch", "login"],
+  gameFailed: ["close"],
   openFailed: ["launch", "login"],
 };
 
@@ -144,8 +184,12 @@ export function fixOf(row: Row): Fix {
         ? none
         : { kind: "reply", tabId: row.tabId, dialogId: blocker.dialogId, request: blocker.request };
     case "missingInput":
-      return scriptId !== null && (can(row, "run") || can(row, "replace"))
-        ? { kind: "inputs", scriptId, jobId: blocker.jobId }
+      return row.tabId !== null &&
+        row.revision !== null &&
+        scriptId !== null &&
+        blocker.jobId !== undefined &&
+        (can(row, "run") || can(row, "replace"))
+        ? { kind: "inputs", tabId: row.tabId, scriptId, jobId: blocker.jobId }
         : none;
     case "chooseServer":
       return can(row, "select_server") ? { kind: "server" } : none;
@@ -164,7 +208,7 @@ export function fixOf(row: Row): Fix {
   }
 }
 
-export type Simple = Repair | "close" | "stop";
+export type Simple = Repair | "stop";
 
 export function simpleOrder(member: Member, fleet: Fleet, action: Simple): Order | null {
   switch (action) {
@@ -187,13 +231,6 @@ export function simpleOrder(member: Member, fleet: Fleet, action: Simple): Order
       return to === null ? null : { type: action, target: to };
     }
   }
-}
-
-export function ordersFor(all: readonly Member[], fleet: Fleet, action: Simple) {
-  return all.flatMap((member) => {
-    const order = can(member.row, action) ? simpleOrder(member, fleet, action) : null;
-    return order === null ? [] : [{ name: member.name, order }];
-  });
 }
 
 export function runOrder(

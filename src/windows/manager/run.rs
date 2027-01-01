@@ -22,14 +22,13 @@ use mira_ui::{
 use uuid::Uuid;
 
 use super::{
-    Manager, Noted, Notice, RunPlan, Says, Scope, Topic, blocker, dotnet_refusal,
+    DialogState, Manager, Noted, Notice, RunPlan, Says, Scope, Topic, blocker, dotnet_refusal,
     overview::small,
     picker::{About, Picker, tag},
     plural,
     presets::{self, PresetMenu},
-    refusal,
     schedule::loading,
-    targets::{Candidate, Effect, Picks, Roster, Targets, all_stay, effects_line},
+    targets::{Candidate, Picks, Roster, Targets, all_stay, effects_line},
     view::list_fade,
     with,
 };
@@ -39,6 +38,7 @@ use crate::{
         commands::{
             self, RunInputs, RunMode, ScriptInputsSnapshot, ScriptRef, ScriptTarget, TabRefusal,
         },
+        run::RunEffect as Effect,
         view::FleetSnapshot,
     },
     packages,
@@ -114,14 +114,13 @@ enum Supply {
 }
 
 pub(super) struct RunDialog {
-    pub(super) open: bool,
     pub(super) targets: Targets,
     pub(super) picker: Picker,
     choice: Choice,
     queueing: bool,
     pub(super) failures: HashMap<AccountId, &'static str>,
     detail_scroll: ScrollHandle,
-    changes: Vec<Subscription>,
+    _changes: [Subscription; 2],
 }
 
 #[derive(PartialEq)]
@@ -162,13 +161,11 @@ pub(super) fn fitting(definition: &Definition, sources: &[&Values]) -> Values {
 }
 
 impl Start {
-    fn of(definition: &Definition, values: Values) -> Self {
+    fn of(definition: &Definition, mut values: Values) -> Self {
+        let replaced = definition.recover_for_run(&mut values);
         Self {
-            drafts: script_form::drafts(definition, &fitting(definition, &[&values])),
-            replaced: definition.fields().iter().any(|field| {
-                let value = values.get(&field.key);
-                value.is_some_and(|value| field.check(value).is_err())
-            }),
+            drafts: script_form::drafts(definition, &values),
+            replaced: !replaced.is_empty(),
             values,
         }
     }
@@ -191,7 +188,8 @@ impl Fields {
             typed = fitting(&definition, &[&form.touched_values()]);
         }
         let start = Start::of(&definition, stored);
-        let values = fitting(&definition, &[&typed, &start.values]);
+        let mut values = start.values.clone();
+        values.extend(typed.clone());
         let file = ScriptFile::new(script, None);
         let read = Ok(Declared {
             meta: Meta::default(),
@@ -281,6 +279,11 @@ impl Chosen {
             Read::Ready(Some(fields)) => Some(fields),
             _ => self.kept.as_ref(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn input_form(&self) -> &Entity<InputsForm> {
+        &self.fields().unwrap().form
     }
 
     fn fields_mut(&mut self) -> Option<&mut Fields> {
@@ -396,7 +399,7 @@ impl RunDialog {
                 accepted,
                 cx,
             );
-            Effect::of(&plan, presence)
+            plan.effect(presence)
         };
         let effects: Vec<Effect> = self
             .chosen()
@@ -477,15 +480,14 @@ impl Manager {
                 Targets::Many(Picks::new(Scope::All, Vec::new(), cx))
             }
         };
-        self.run = Some(RunDialog {
-            open: true,
+        self.run = DialogState::Open(RunDialog {
             targets,
             picker: Picker::new(|search| search.shortcut("/"), Self::run_searched, cx),
             choice: Choice::Waiting,
             queueing: false,
             failures: HashMap::new(),
             detail_scroll: ScrollHandle::new(),
-            changes: vec![
+            _changes: [
                 cx.observe_global::<ScriptCatalog>(Self::sync_script),
                 cx.observe_global::<ScriptInputStore>(Self::follow_saved_inputs),
             ],
@@ -498,19 +500,14 @@ impl Manager {
     }
 
     fn close_run(&mut self, cx: &mut Context<Self>) {
-        if let Some(run) = self.run.as_mut().filter(|run| run.open) {
-            run.open = false;
-            run.changes.clear();
-            if let Some(chosen) = run.chosen_mut() {
-                chosen._reading = [Task::ready(()), Task::ready(())];
-            }
+        if self.run.close().is_some() {
             self.drag = None;
             cx.notify();
         }
     }
 
     fn sync_script(&mut self, cx: &mut Context<Self>) {
-        let Some(run) = &self.run else {
+        let Some(run) = self.run.active() else {
             return;
         };
         if ScriptCatalog::latest(cx).is_none() {
@@ -527,7 +524,8 @@ impl Manager {
                 match About::of(&chosen.script, &run.picker.listing(cx), cx) {
                     Some(about) => {
                         let touched = chosen.touched(cx);
-                        if let Some(chosen) = self.run.as_mut().and_then(RunDialog::chosen_mut) {
+                        if let Some(chosen) = self.run.active_mut().and_then(RunDialog::chosen_mut)
+                        {
                             chosen.about = about;
                         }
                         if !touched {
@@ -543,13 +541,13 @@ impl Manager {
     }
 
     fn set_choice(&mut self, choice: Choice) {
-        if let Some(run) = &mut self.run {
+        if let Some(run) = self.run.active_mut() {
             run.choice = choice;
         }
     }
 
     pub(super) fn choose_script(&mut self, script: PathBuf, cx: &mut Context<Self>) {
-        let Some(run) = &mut self.run else {
+        let Some(run) = self.run.active_mut() else {
             return;
         };
         cx.notify();
@@ -577,7 +575,7 @@ impl Manager {
     }
 
     pub(super) fn choose_script_file(&mut self, script: PathBuf, cx: &mut Context<Self>) {
-        let Some(run) = &self.run else {
+        let Some(run) = self.run.active() else {
             return;
         };
         let search = run.picker.search.clone();
@@ -586,14 +584,14 @@ impl Manager {
     }
 
     fn read_script_again(&mut self, cx: &mut Context<Self>) {
-        if let Some(chosen) = self.run.as_mut().and_then(RunDialog::chosen_mut) {
+        if let Some(chosen) = self.run.active_mut().and_then(RunDialog::chosen_mut) {
             chosen.start_over();
         }
         self.read_script_inputs(cx);
     }
 
     fn follow_saved_inputs(&mut self, cx: &mut Context<Self>) {
-        let Some(chosen) = self.run.as_mut().and_then(RunDialog::chosen_mut) else {
+        let Some(chosen) = self.run.active_mut().and_then(RunDialog::chosen_mut) else {
             return;
         };
         let readable = script_inputs::for_launch(&chosen.script, cx).is_some();
@@ -617,7 +615,7 @@ impl Manager {
 
     fn read_script_inputs(&mut self, cx: &mut Context<Self>) {
         self.settle_inputs(cx);
-        if let Some(chosen) = self.run.as_mut().and_then(RunDialog::chosen_mut) {
+        if let Some(chosen) = self.run.active_mut().and_then(RunDialog::chosen_mut) {
             let script = chosen.script.clone();
             let compiles = packages::is_skua_script(&script);
             let read = cx.spawn(async move |this, cx| {
@@ -630,7 +628,7 @@ impl Manager {
             let slow = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(LOADING_DELAY).await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(chosen) = this.run.as_mut().and_then(RunDialog::chosen_mut) {
+                    if let Some(chosen) = this.run.active_mut().and_then(RunDialog::chosen_mut) {
                         chosen.slow = true;
                         cx.notify();
                     }
@@ -641,7 +639,7 @@ impl Manager {
     }
 
     fn script_inputs_read(&mut self, snapshot: ScriptInputsSnapshot, cx: &mut Context<Self>) {
-        let Some(chosen) = self.run.as_mut().and_then(RunDialog::chosen_mut) else {
+        let Some(chosen) = self.run.active_mut().and_then(RunDialog::chosen_mut) else {
             return;
         };
         chosen.kept = chosen.take_fields();
@@ -677,14 +675,14 @@ impl Manager {
     }
 
     fn settle_inputs(&mut self, cx: &mut Context<Self>) {
-        if let Some(chosen) = self.run.as_mut().and_then(RunDialog::chosen_mut) {
+        if let Some(chosen) = self.run.active_mut().and_then(RunDialog::chosen_mut) {
             chosen.supply = chosen.supplied(cx);
             cx.notify();
         }
     }
 
     pub(super) fn pick_run_preset(&mut self, preset: Option<Uuid>, cx: &mut Context<Self>) {
-        let Some(chosen) = self.run.as_mut().and_then(RunDialog::chosen_mut) else {
+        let Some(chosen) = self.run.active_mut().and_then(RunDialog::chosen_mut) else {
             return;
         };
         let keeps_values = preset.is_none() && chosen.preset_gone(cx) && chosen.touched(cx);
@@ -708,7 +706,7 @@ impl Manager {
     }
 
     fn ready_run(&self, cx: &App) -> Option<(Vec<Account>, Outlook)> {
-        let run = self.run.as_ref().filter(|run| run.open && !run.queueing)?;
+        let run = self.run.active().filter(|run| !run.queueing)?;
         let presences = self.presences(cx);
         let candidates = run.targets.candidates(&presences, cx);
         let outlook = run.outlook(&candidates, cx);
@@ -724,7 +722,7 @@ impl Manager {
         let Some((targets, outlook)) = self.ready_run(cx) else {
             return;
         };
-        let Some(run) = &self.run else {
+        let Some(run) = self.run.active() else {
             return;
         };
         let Some(chosen) = run.chosen() else {
@@ -753,7 +751,7 @@ impl Manager {
         let Some((targets, _)) = self.ready_run(cx) else {
             return;
         };
-        let Some(run) = &mut self.run else {
+        let Some(run) = self.run.active_mut() else {
             return;
         };
         let Some(asked) = run.queued() else {
@@ -795,7 +793,7 @@ impl Manager {
         cx: &mut Context<Self>,
     ) {
         cx.notify();
-        let run = self.run.as_mut().filter(|run| run.open);
+        let run = self.run.active_mut();
         let run = run.filter(|run| run.picker.search.entity_id() == dialog);
         let unchanged = run.is_some_and(|run| {
             run.queueing = false;
@@ -819,10 +817,10 @@ impl Manager {
                 .any(|(_, refused)| matches!(refused, TabRefusal::Inputs));
             let failed: HashMap<_, _> = failures
                 .iter()
-                .map(|(account, refused)| (account.id(), refusal(refused)))
+                .map(|(account, refused)| (account.id(), refused.message()))
                 .collect();
             self.keep_failed(failed.keys().cloned().collect(), cx);
-            if let Some(run) = &mut self.run {
+            if let Some(run) = self.run.active_mut() {
                 run.failures = failed;
             }
             if unread {
@@ -832,7 +830,7 @@ impl Manager {
         }
         let accounts = failures
             .into_iter()
-            .map(|(account, refused)| (account, refusal(&refused)))
+            .map(|(account, refused)| (account, refused.message()))
             .collect();
         self.notice = Some(Notice {
             topic: Topic::Actions,
@@ -851,10 +849,7 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let dialog = Dialog::new("run-script", run.open, run.title(cx));
-        if !run.open {
-            return dialog;
-        }
+        let dialog = Dialog::new("run-script", true, run.title(cx));
         let candidates = run.targets.candidates(&fleet.accounts, cx);
         let outlook = run.outlook(&candidates, cx);
         let failed = run.failed(&candidates);

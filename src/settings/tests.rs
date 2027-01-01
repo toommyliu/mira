@@ -82,6 +82,7 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
         skip_update_checks: true,
         update_channel: Some(Channel::Nightly),
         separate_aqw_settings: true,
+        lite_tabs: true,
         start_replacements: true,
         collapsed_sources: CollapsedSources {
             folders: true,
@@ -107,6 +108,7 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
     assert_eq!(saved["colors"]["dark"]["accent"], "#3B82F6");
     assert_eq!(saved["textSize"], 15);
     assert_eq!(saved["separateAqwSettings"], true);
+    assert_eq!(saved["headlessTabs"], true);
     assert_eq!(saved["collapsedSources"]["folders"], true);
     assert_eq!(saved["player"]["smoothMotion"], true);
     assert_eq!(saved["remoteAccess"], true);

@@ -632,7 +632,7 @@ async fn syncing_a_store_that_stays_unreadable_changes_nothing(cx: &mut gpui::Te
     }
     assert_eq!(generation(cx), before);
 
-    fs::write(&path, r#"{"accounts":[]}"#).unwrap();
+    fs::write(&path, r#"{"version":2,"accounts":[],"setups":[]}"#).unwrap();
     AccountsStore::sync(&mut cx.to_async()).await.unwrap();
     cx.read(|cx| assert_eq!(AccountsStore::read(cx).open_error(), None));
 }
@@ -683,4 +683,47 @@ async fn sync_keeps_a_flush_failure_when_another_sync_reloads_first(cx: &mut gpu
     let mut app = cx.to_async();
     assert!(AccountsStore::sync(&mut app).await.is_err());
     assert_held(dir.path(), &["main"], "External", &["main"], cx);
+}
+
+#[gpui::test]
+fn saving_a_mode_with_a_rename_preserves_the_character_settings(cx: &mut gpui::TestAppContext) {
+    use account_settings::{AccountSettings, ClientMode};
+
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["main", "alt"], dir.path(), cx);
+    cx.update(|cx| {
+        for (name, fps) in [("main", 24), ("alt", 30), ("existing", 48)] {
+            account_settings::change(&AccountId::of(name), cx, move |s| {
+                s.options.frame_rate = Some(fps)
+            });
+        }
+        for (from, to) in [("main", "renamed"), ("alt", "existing")] {
+            AccountsStore::save_account(
+                Some(&AccountId::of(from)),
+                Draft {
+                    client_mode: Some(ClientMode::Lite),
+                    ..draft(to)
+                },
+                cx,
+            )
+            .unwrap();
+        }
+    });
+    cx.run_until_parked();
+    for (name, fps, mode) in [
+        ("renamed", 24, ClientMode::Lite),
+        ("existing", 48, ClientMode::Lite),
+        ("alt", 30, ClientMode::Standard),
+    ] {
+        let path = dir
+            .path()
+            .join("characters")
+            .join(name)
+            .join("settings.json");
+        let saved = data_file::read_json::<AccountSettings>(&path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.client_mode, mode);
+        assert_eq!(saved.options.frame_rate, Some(fps));
+    }
 }

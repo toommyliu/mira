@@ -21,7 +21,7 @@ const named = (...names: string[]) => POOL.filter(({ name }) => names.includes(n
 test("stopping says who stays logged in and who won't open", () => {
   const ask = (...names: string[]) => bulkQuestion("stop", named(...names));
   assert.deepEqual(ask("Ruby"), {
-    title: "Stop 1 script?",
+    title: "Stop Hunt on Ruby?",
     body: "Ruby stays logged in.",
     confirm: "Stop script",
   });
@@ -33,16 +33,33 @@ test("stopping says who stays logged in and who won't open", () => {
   assert.equal(ask("Bo").body, "1 account won't open.");
 });
 
+test("stopping counts only playing queues with scripts left to run", () => {
+  const waiting = [{ id: 1, index: 0, scriptId: null, name: "Hunt" }];
+  const list = members(
+    fleet({
+      accounts: [
+        account("Ruby", { queue: { paused: false, waiting } }),
+        account("Onyx", { queue: { paused: true, waiting } }),
+      ],
+    }),
+  );
+  assert.equal(bulkQuestion("stop", list).body, "Ruby and Onyx stay logged in. 1 queue pauses.");
+});
+
 test("closing names a few accounts, counts many, and says what stops", () => {
   const ask = (...names: string[]) => bulkQuestion("close", named(...names));
   assert.deepEqual(ask("Jade"), {
     title: "Close Jade?",
     body: "The game closes.",
-    confirm: "Close account",
+    confirm: "Close tab",
   });
   assert.equal(ask("Ruby").body, "The game closes and its script stops.");
   assert.equal(ask("Jade", "Opal").body, "The games close.");
-  assert.equal(ask("Bo").body, "1 account won't open.");
+  assert.deepEqual(ask("Bo"), {
+    title: "Cancel launch for Bo?",
+    body: "Bo won't open.",
+    confirm: "Cancel launch",
+  });
   assert.deepEqual(ask("Ruby", "Jade", "Opal"), {
     title: "Close Ruby, Jade and Opal?",
     body: "The games close and 1 script stops.",

@@ -40,7 +40,7 @@ export const takePending = (id: number) => {
 
 const stringify = JSON.stringify;
 
-const encodeRequest = (request: object): string => {
+export const encodeRequest = (request: object): string => {
   const json = stringify("toJSON" in request ? { ...request, toJSON: undefined } : request);
   if (!json.includes("\\u")) return json;
   // Preserve escaped backslashes and pairs written verbatim by JSON.rawJSON.
@@ -50,15 +50,17 @@ const encodeRequest = (request: object): string => {
 
 export const send = (
   channel: Channel,
-  request: object,
+  request: object | string,
   settle: (reply: Settled<unknown>) => void,
 ): (() => void) => {
   const host = connected();
   if (channel === "ask" && dialogs.size >= MAX_OPEN_DIALOGS)
     throw new Error(`A script can have at most ${MAX_OPEN_DIALOGS} dialogs open at once`);
   const id = ++lastId;
-  // Escaping an 8 MiB file into a JSON request can exceed the script heap.
-  if (
+  if (typeof request === "string") {
+    host[channel](id, request);
+  } else if (
+    // Escaping an 8 MiB file into a JSON request can exceed the script heap.
     channel === "call" &&
     "domain" in request &&
     request.domain === "fs" &&

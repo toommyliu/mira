@@ -37,11 +37,12 @@ export async function generateWeb(read = rust) {
     .join("")
     .match(/constAPI:u32=(\d+);/)?.[1];
   if (!api) throw new Error("Missing remote API version");
-  const declarations = [`export type API = ${api};`];
+  const declarations = [`export const API = ${api};`];
   const types = new Map([
     ["String", "string"],
     ["gpui::SharedString", "string"],
     ["uuid::Uuid", "string"],
+    ["serde_json::Value", "unknown"],
     ["chrono::NaiveTime", "string"],
     ["bool", "boolean"],
   ]);
@@ -89,6 +90,7 @@ export async function generateWeb(read = rust) {
     const flattened: string[] = [];
     for (const member of members) {
       const { key, type, rule } = rustField(member, name, camelCase);
+      if (rule === "skip") continue;
       const context = `${name}.${key}`;
       if (rule === "flatten") {
         flattened.push(resolve(owner, type, context));
@@ -125,7 +127,8 @@ export async function generateWeb(read = rust) {
 
   function literals(owner: RustModule, name: string, casing: Casing) {
     const variants = owner.members("enum", name, [`rename_all="${casing}"`]);
-    const values = variants.map((variant) => {
+    const values = variants.map((member) => {
+      const variant = member.replace(/^#\[default\]/, "");
       if (!/^[A-Z]\w*$/.test(variant)) throw new Error(`Unsupported ${name}::${variant}`);
       return JSON.stringify(rename(variant, casing));
     });
@@ -197,9 +200,10 @@ export async function generateWeb(read = rust) {
   if (days.join() !== "WeekdaySet" || schedule.resolve("Weekday") !== "chrono::Weekday")
     throw new Error("Unsupported schedule days");
   define(schedule, "Days", 'ReadonlyArray<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun">');
-  structure(schedule, "ScheduleTrigger");
-  literals(schedule, "RunResult", "camelCase");
-  structure(schedule, "ScheduleOutcome", [camel]);
+  structure(schedule, "ScheduleTrigger", [camel]);
+  literals(module("fleet/run"), "RunEffect", "camelCase");
+  literals(module("fleet/run"), "Same", "camelCase");
+  structure(module("fleet/run"), "RunTarget", [camel, strict], true);
   literals(presence, "Standing", "camelCase");
   structure(presence, "Place");
   structure(presence, "Character");
@@ -209,16 +213,19 @@ export async function generateWeb(read = rust) {
   variants(tabs, "Next", "kind", [camel]);
   variants(tabs, "Time", "kind", [camel]);
   structure(tabs, "QueuedJob", [camel]);
-  for (const name of ["Queue", "TabScript", "FleetClock", "Plan"]) structure(tabs, name);
-  for (const name of ["Row", "AccountRow", "SetupStep", "LaunchOptions", "SetupRow", "Fleet"])
+  for (const name of ["Queue", "TabScript", "LastRun", "Plan"]) structure(tabs, name);
+  for (const name of ["Row", "AccountRow", "SetupStep", "LaunchOptions", "SetupRow"])
     structure(tabs, name, [camel]);
+  for (const name of ["FleetClock", "Head", "Fleet"]) structure(tabs, name, [camel]);
   literals(tabs, "ServerState", "lowercase");
   structure(tabs, "Server", [camel]);
   structure(tabs, "Servers", [camel]);
   literals(module("scripting/runtime"), "Level", "lowercase");
   structure(server, "LineJson");
+  structure(server, "Repeat");
   for (const name of ["Hello", "LogEvent", "Closed"]) structure(server, name, [camel]);
-  for (const name of ["Paired", "Problem", "Conflicting"]) structure(server, name);
+  for (const name of ["Paired", "Problem", "Conflicting", "ScheduleConflict", "Answered"])
+    structure(server, name);
   structure(commands, "Created", [camel]);
   structure(module("fleet/commands"), "PresetSummary");
   literals(catalog, "SourceType", "lowercase");
@@ -226,7 +233,8 @@ export async function generateWeb(read = rust) {
   variants(inputs, "InputKind", "kind", [camel]);
   structure(inputs, "InputField");
   structure(module("script_inputs/mod"), "Preset");
-  for (const name of ["Source", "Entry", "Library", "ScriptInputs"]) structure(catalog, name);
+  for (const name of ["Source", "Entry", "Library", "ScriptPresets", "RunPreset", "ScriptInputs"])
+    structure(catalog, name);
 
   structure(server, "Pairing", [], true);
   structure(server, "Follow", [camel, strict], true);
@@ -239,6 +247,7 @@ export async function generateWeb(read = rust) {
     structure(commands, name, [camel, strict], true);
   variants(commands, "Action", "type", ['rename_all="snake_case"', camelFields, strict], true);
   structure(commands, "Command", [], true);
+  structure(commands, "Bulk", [strict], true);
 
   const { code, errors } = await format(output.pathname, declarations.join("\n"));
   if (errors.length) throw new Error(errors.map((e) => e.message).join("\n"));

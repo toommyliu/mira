@@ -11,18 +11,34 @@ use serde::{
 
 use crate::accounts::setups::SetupId;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Schedule {
     pub(super) trigger: ScheduleTrigger,
     pub(super) through: DateTime<Utc>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) last: Option<ScheduleOutcome>,
 }
 
+fn readable<'de, D: Deserializer<'de>>(saved: D) -> Result<Option<ScheduleOutcome>, D::Error> {
+    Ok(ScheduleOutcome::deserialize(serde_json::Value::deserialize(saved)?).ok())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ScheduleTrigger {
     pub(crate) at: NaiveTime,
     pub(crate) days: Days,
+    #[serde(skip_serializing_if = "is_false")]
+    pub(crate) restart_interrupted: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn parse_clock_seconds(text: &str) -> Option<NaiveTime> {
@@ -49,17 +65,26 @@ impl<'de> Deserialize<'de> for ScheduleTrigger {
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
+                #[serde(deny_unknown_fields, rename_all = "camelCase")]
                 struct Fields {
                     at: String,
                     days: Days,
+                    #[serde(default)]
+                    restart_interrupted: bool,
                 }
 
-                let Fields { at, days } =
-                    Fields::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                let Fields {
+                    at,
+                    days,
+                    restart_interrupted,
+                } = Fields::deserialize(de::value::MapAccessDeserializer::new(map))?;
                 let at = parse_clock_seconds(&at)
                     .ok_or_else(|| de::Error::custom("a schedule time must be HH:MM:SS"))?;
-                Ok(ScheduleTrigger { at, days })
+                Ok(ScheduleTrigger {
+                    at,
+                    days,
+                    restart_interrupted,
+                })
             }
         }
 
@@ -127,15 +152,33 @@ pub(crate) enum RunResult {
     Unavailable,
 }
 
+impl RunResult {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Started => "Started",
+            Self::NoSetup => "Setup not found",
+            Self::AccountsUnreadable => "Accounts unreadable",
+            Self::NoScript => "No script",
+            Self::NoMembers => "No accounts",
+            Self::DotnetUnavailable => ".NET unavailable",
+            Self::ScriptBroken => "Script broken",
+            Self::NeedsInputs => "Needs inputs",
+            Self::InputsUnreadable => "Inputs unreadable",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+}
+
 impl ScheduleTrigger {
     pub(crate) fn every_day(at: NaiveTime) -> Self {
         Self {
             at,
             days: Days::default(),
+            restart_interrupted: false,
         }
     }
 
-    pub(super) fn on(self, day: NaiveDate, local: &impl TimeZone) -> Option<DateTime<Utc>> {
+    fn on(self, day: NaiveDate, local: &impl TimeZone) -> Option<DateTime<Utc>> {
         if !self.days.0.contains(day.weekday()) {
             return None;
         }
@@ -143,7 +186,7 @@ impl ScheduleTrigger {
     }
 
     // A local date can differ from UTC by one day.
-    pub(super) fn latest(self, now: DateTime<Utc>, local: &impl TimeZone) -> Option<DateTime<Utc>> {
+    fn latest(self, now: DateTime<Utc>, local: &impl TimeZone) -> Option<DateTime<Utc>> {
         let day = now.date_naive();
         iter::successors(Some(day.succ_opt().unwrap_or(day)), NaiveDate::pred_opt)
             .filter_map(|day| self.on(day, local))
@@ -181,14 +224,22 @@ pub(super) fn first_shared(
     one: ScheduleTrigger,
     other: ScheduleTrigger,
     from: DateTime<Utc>,
-    within: TimeDelta,
     local: &impl TimeZone,
 ) -> Option<DateTime<Utc>> {
+    // A shared weekday always recurs, even if today's time already ran in
+    // the first copy of a repeated hour.
+    if one.at == other.at
+        && let Some(days) = Days::of(one.days.0.intersection(other.days.0))
+    {
+        return ScheduleTrigger { days, ..one }.after(from, local);
+    }
+
+    // Different wall times can still coincide when the clock skips ahead.
     let runs = |trigger: ScheduleTrigger| {
         iter::successors(trigger.after(from, local), move |at| {
             trigger.after(*at, local)
         })
-        .take_while(move |at| *at - from <= within)
+        .take_while(move |at| *at - from <= TimeDelta::days(7))
     };
     let others: Vec<_> = runs(other).collect();
     runs(one).find(|at| others.contains(at))
@@ -197,6 +248,7 @@ pub(super) fn first_shared(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Due {
     pub(crate) setup: SetupId,
+    pub(crate) restart_interrupted: bool,
     pub(super) at: DateTime<Utc>,
 }
 
@@ -225,7 +277,11 @@ pub(super) fn step(
         {
             schedule.through = at;
             step.changed = true;
-            step.due.push(Due { setup: *setup, at });
+            step.due.push(Due {
+                setup: *setup,
+                at,
+                restart_interrupted: trigger.restart_interrupted,
+            });
         }
         step.wake = step
             .wake
@@ -241,6 +297,7 @@ mod tests {
     use chrono::Weekday::*;
     use chrono_tz::{
         America::{Bogota, Los_Angeles},
+        Australia::Lord_Howe,
         Europe::London,
         Tz,
     };
@@ -281,6 +338,7 @@ mod tests {
         ScheduleTrigger {
             at: NaiveTime::parse_from_str(time, "%H:%M").unwrap(),
             days: days(on),
+            restart_interrupted: false,
         }
     }
 
@@ -327,6 +385,48 @@ mod tests {
     }
 
     #[test]
+    fn weekly_conflicts_include_the_next_start_after_a_clock_change() {
+        let monday = daily_at("09:00", &[Mon]);
+        let weekdays = daily_at("09:00", &[Mon, Tue, Wed, Thu, Fri]);
+        for (zone, from, next) in [
+            (Los_Angeles, "2026-10-26 09:30", "2026-11-02 09:00"),
+            (Lord_Howe, "2026-03-30 09:15", "2026-04-06 09:00"),
+            (Bogota, "2026-10-26 09:00", "2026-11-02 09:00"),
+        ] {
+            let (from, next) = (at(&zone, from), at(&zone, next));
+            assert_eq!(
+                first_shared(monday, weekdays, from, &zone),
+                Some(next),
+                "{zone}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_weekly_conflict_in_the_repeated_hour_is_next_week() {
+        let sunday = daily_at("01:30", &[Sun]);
+        let second = Los_Angeles
+            .from_local_datetime(&wall("2026-11-01 01:15"))
+            .latest()
+            .unwrap()
+            .to_utc();
+        assert_eq!(
+            first_shared(sunday, sunday, second, &Los_Angeles),
+            Some(at(&Los_Angeles, "2026-11-08 01:30"))
+        );
+    }
+
+    #[test]
+    fn different_sunday_times_coincide_only_when_the_clock_skips_them() {
+        let early = daily_at("02:10", &[Sun]);
+        let late = daily_at("02:50", &[Sun]);
+        let shared = |from| first_shared(early, late, from, &Los_Angeles);
+        let resumed = at(&Los_Angeles, "2026-03-08 03:00");
+        assert_eq!(shared(at(&Los_Angeles, "2026-03-01 02:30")), Some(resumed));
+        assert_eq!(shared(resumed), None);
+    }
+
+    #[test]
     fn occurrence_search_stops_at_the_limits_of_utc() {
         let first = DateTime::<Utc>::MIN_UTC;
         let last = DateTime::<Utc>::MAX_UTC;
@@ -334,13 +434,7 @@ mod tests {
         assert_eq!(daily.latest(first, &Bogota), None);
         assert_eq!(daily.after(last, &Bogota), None);
         assert_eq!(
-            first_shared(
-                daily,
-                daily,
-                last - TimeDelta::days(1),
-                TimeDelta::days(7),
-                &Bogota
-            ),
+            first_shared(daily, daily, last - TimeDelta::days(1), &Bogota),
             daily.latest(last, &Bogota)
         );
 
@@ -351,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn triggers_only_accept_a_time_and_nonempty_days() {
+    fn triggers_require_a_time_and_nonempty_days() {
         let trigger = daily_at("03:00", &[Mon, Fri]);
         let json = serde_json::json!({"at":"03:00:00","days":["Mon","Fri"]});
         assert_eq!(serde_json::to_value(trigger).unwrap(), json);

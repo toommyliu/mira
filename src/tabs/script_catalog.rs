@@ -15,6 +15,7 @@ use gpui::{App, Global, SharedString, Task};
 
 use crate::{
     packages::{self, COLLECTIONS},
+    script_inputs::{Definition, Values},
     scripting::catalog::{CatalogEntry, ScriptSource, SourceKind, file_name, read_name, scan_all},
     settings,
 };
@@ -130,8 +131,12 @@ pub(crate) struct LibrarySnapshot {
 }
 
 impl LibrarySnapshot {
+    pub(crate) fn entry(&self, path: &Path) -> Option<&LibraryEntry> {
+        Some(&self.entries[*self.by_path.get(path)?])
+    }
+
     pub(crate) fn id_for(&self, path: &Path) -> Option<&str> {
-        Some(&self.entries[*self.by_path.get(path)?].remote.as_ref()?.id)
+        Some(&self.entry(path)?.remote.as_ref()?.id)
     }
 
     pub(crate) fn type_folders(&self) -> impl Iterator<Item = &Path> {
@@ -175,12 +180,12 @@ impl LibrarySnapshot {
             .enumerate()
             .map(|(index, entry)| {
                 let mut entry = LibraryEntry::from(entry);
+                by_path.entry(entry.path.clone()).or_insert(index);
                 if fs::canonicalize(&entry.path)
                     .is_ok_and(|path| real.iter().any(|root| path.starts_with(root)))
                     && let Some(identity) = script_identity(&entry.path)
                 {
                     let id = format!("{:016x}", key.hash_one((&entry.path, identity)));
-                    by_path.insert(entry.path.clone(), index);
                     by_id.insert(id.clone(), index);
                     entry.remote = Some(RemoteScriptId { id, identity });
                 }
@@ -221,6 +226,7 @@ pub(crate) struct ScriptCatalog {
     names: RefCell<HashMap<PathBuf, CachedName>>,
     names_generation: Cell<u64>,
     listing_generation: Cell<u64>,
+    inspected: RefCell<HashMap<String, Option<Definition>>>,
 }
 
 impl Global for ScriptCatalog {}
@@ -267,6 +273,22 @@ impl ScriptCatalog {
         Some((entry.path.clone(), entry.remote.as_ref()?.identity))
     }
 
+    pub(crate) fn remember_inputs(id: &str, definition: Option<Definition>, cx: &App) {
+        cx.global::<Self>()
+            .inspected
+            .borrow_mut()
+            .insert(id.to_owned(), definition);
+    }
+
+    // A preview can run on every edit. Only inspect the script when loading the form or starting it.
+    pub(crate) fn preview_values(id: &str, values: Values, cx: &App) -> Option<Values> {
+        let inspected = cx.global::<Self>().inspected.borrow();
+        match inspected.get(id)? {
+            Some(definition) => definition.resolve(&values).ok(),
+            None => Some(values),
+        }
+    }
+
     pub(crate) fn invalidate(cx: &App) {
         let invalidation = &cx.global::<Self>().invalidation;
         invalidation.set(invalidation.get() + 1);
@@ -304,6 +326,10 @@ impl ScriptCatalog {
                         if !reused {
                             catalog.latest.replace(Some(snapshot.clone()));
                             if changed {
+                                catalog
+                                    .inspected
+                                    .borrow_mut()
+                                    .retain(|id, _| snapshot.by_id.contains_key(id));
                                 catalog
                                     .listing_generation
                                     .set(catalog.listing_generation.get() + 1);
@@ -400,9 +426,14 @@ impl ScriptCatalog {
 
     #[cfg(test)]
     pub(crate) fn supply(sources: Vec<ScriptSource>, entries: Vec<CatalogEntry>, cx: &mut App) {
+        let mut by_path = HashMap::new();
         let names: Vec<_> = entries
             .iter()
-            .map(|entry| (entry.path.clone(), entry.name.clone().into()))
+            .enumerate()
+            .map(|(index, entry)| {
+                by_path.entry(entry.path.clone()).or_insert(index);
+                (entry.path.clone(), entry.name.clone().into())
+            })
             .collect();
         let empty = PathBuf::new;
         let snapshot = Arc::new(LibrarySnapshot {
@@ -419,7 +450,7 @@ impl ScriptCatalog {
             entries: entries.into_iter().map(LibraryEntry::from).collect(),
             importable: vec![],
             by_id: HashMap::new(),
-            by_path: HashMap::new(),
+            by_path,
         });
         let catalog = cx.global_mut::<Self>();
         catalog.latest.replace(Some(snapshot.clone()));

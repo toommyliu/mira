@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet, VecDeque},
     io::{self, BufRead, BufReader, Read, Write},
     mem::MaybeUninit,
@@ -17,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use tokio::sync::{Mutex as AsyncMutex, Notify, futures::Notified};
 
@@ -32,6 +33,8 @@ use crate::ids::RunId;
 
 const PROTOCOL: u32 = 1;
 const MAX_FRAME: usize = 16 << 20;
+const SEND_BUFFER: usize = 128 << 10;
+const MAX_RETAINED: usize = 256 << 10;
 const BUDGET: u64 = 512 << 20;
 const HANDSHAKE: Duration = Duration::from_secs(30);
 const EXIT_WAIT: Duration = Duration::from_secs(10);
@@ -116,7 +119,7 @@ pub(crate) enum Ended {
 pub(super) struct Worker {
     runner: Runner,
     child: Mutex<Option<Child>>,
-    writer: Mutex<UnixStream>,
+    writer: Mutex<Writer<UnixStream>>,
     state: Mutex<State>,
 }
 
@@ -244,6 +247,10 @@ fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>
         ))
     };
     let (ours, theirs) = UnixStream::pair().map_err(channel_error)?;
+    // A single reply can fill the default 8 KiB send buffer many times.
+    if let Err(error) = socket2::SockRef::from(&ours).set_send_buffer_size(SEND_BUFFER) {
+        tracing::debug!(%error, "using the default Skua send buffer");
+    }
     let mut process = runner.command();
     process
         .arg("worker")
@@ -282,7 +289,7 @@ fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>
     let worker = Arc::new(Worker {
         runner,
         child: Mutex::new(Some(child)),
-        writer: Mutex::new(ours),
+        writer: Mutex::new(Writer::new(ours)),
         state: Mutex::default(),
     });
     let listening = worker.clone();
@@ -385,12 +392,12 @@ impl Worker {
         let worker = Arc::new(Self {
             runner: Runner {
                 bundle: std::path::Path::new(""),
-                dotnet: std::path::Path::new(""),
+                dotnet_root: std::path::Path::new(""),
                 identity: Default::default(),
                 home: std::path::Path::new(""),
             },
             child: Mutex::new(None),
-            writer: Mutex::new(stream.try_clone().unwrap()),
+            writer: Mutex::new(Writer::new(stream.try_clone().unwrap())),
             state: Mutex::default(),
         });
         let listening = worker.clone();
@@ -410,14 +417,14 @@ impl Worker {
         true
     }
 
-    pub(super) fn send(&self, frame: &Json) -> io::Result<()> {
+    pub(super) fn send(&self, frame: &impl Serialize) -> io::Result<()> {
         let mut writer = lock(&self.writer);
-        let written = write(&mut *writer, frame);
+        let written = writer.write(frame);
         if let Err(error) = &written
             && error.kind() != io::ErrorKind::InvalidInput
         {
             tracing::warn!(%error, "lost the channel to the Skua runner");
-            let _ = writer.shutdown(Shutdown::Both);
+            let _ = writer.stream.shutdown(Shutdown::Both);
         }
         written
     }
@@ -481,7 +488,7 @@ impl Worker {
             return;
         }
         if state.stopping.is_empty() {
-            let _ = lock(&self.writer).shutdown(Shutdown::Both);
+            let _ = lock(&self.writer).stream.shutdown(Shutdown::Both);
         } else if let Some(child) = lock(&self.child).as_mut() {
             let _ = child.kill();
         }
@@ -520,8 +527,14 @@ impl Worker {
     }
 
     fn forward(&self, reader: &mut UnixStream) -> io::Result<()> {
-        while let Some(frame) = read(reader)? {
-            match serde_json::from_value::<Inbound>(frame) {
+        let mut reader = BufReader::new(reader);
+        let mut scratch = [0; 256];
+        while let Some(body) = read_body(&mut reader, &mut scratch)? {
+            let decoded = match serde_json::from_slice(&body) {
+                Ok(frame) => Ok(frame),
+                Err(_) => serde_json::from_value(parse_json(&body)?),
+            };
+            match decoded {
                 Ok(frame) => self.route(frame),
                 Err(error) => {
                     tracing::warn!(%error, "the Skua runner sent a frame Mira can't read")
@@ -588,6 +601,20 @@ fn footprint(pid: libc::pid_t) -> Option<u64> {
 }
 
 pub(super) fn read(stream: &mut impl Read) -> io::Result<Option<Json>> {
+    read_body(stream, &mut [])?
+        .as_deref()
+        .map(parse_json)
+        .transpose()
+}
+
+fn parse_json(body: &[u8]) -> io::Result<Json> {
+    serde_json::from_slice(body).map_err(io::Error::other)
+}
+
+fn read_body<'a>(
+    stream: &mut impl Read,
+    scratch: &'a mut [u8],
+) -> io::Result<Option<Cow<'a, [u8]>>> {
     let mut length = [0; 4];
     match stream.read_exact(&mut length) {
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
@@ -600,21 +627,49 @@ pub(super) fn read(stream: &mut impl Read) -> io::Result<Option<Json>> {
             "a frame was larger than 16 MiB",
         ));
     }
+    if let Some(body) = scratch.get_mut(..length) {
+        stream.read_exact(body)?;
+        return Ok(Some(Cow::Borrowed(body)));
+    }
     let mut body = vec![0; length];
     stream.read_exact(&mut body)?;
-    serde_json::from_slice(&body)
-        .map(Some)
-        .map_err(io::Error::other)
+    Ok(Some(Cow::Owned(body)))
 }
 
+struct Writer<W> {
+    stream: W,
+    buffer: Vec<u8>,
+}
+
+impl<W: Write> Writer<W> {
+    fn new(stream: W) -> Self {
+        Self {
+            stream,
+            buffer: Vec::new(),
+        }
+    }
+
+    fn write(&mut self, frame: &impl Serialize) -> io::Result<()> {
+        let mut buffer = std::mem::take(&mut self.buffer);
+        buffer.clear();
+        buffer.extend_from_slice(&[0; 4]);
+        serde_json::to_writer(&mut buffer, frame)?;
+        let length = u32::try_from(buffer.len() - 4)
+            .ok()
+            .filter(|length| *length as usize <= MAX_FRAME)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a frame over 16 MiB"))?;
+        buffer[..4].copy_from_slice(&length.to_be_bytes());
+        self.stream.write_all(&buffer)?;
+        if buffer.capacity() <= MAX_RETAINED {
+            self.buffer = buffer;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 pub(super) fn write(stream: &mut impl Write, frame: &Json) -> io::Result<()> {
-    let body = serde_json::to_vec(frame)?;
-    let length = u32::try_from(body.len())
-        .ok()
-        .filter(|length| *length as usize <= MAX_FRAME)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a frame over 16 MiB"))?;
-    stream.write_all(&length.to_be_bytes())?;
-    stream.write_all(&body)
+    Writer::new(stream).write(frame)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -648,6 +703,24 @@ mod tests {
         ready["protocol"] = json!(2);
         write(&mut runner, &ready).unwrap();
         assert!(greet(&mut socket).is_err());
+    }
+
+    #[test]
+    fn an_unknown_message_is_skipped_but_invalid_json_disconnects_the_runner() {
+        let (socket, mut runner) = UnixStream::pair().unwrap();
+        let worker = Worker::connected(socket);
+        let (inbox, events) = mpsc::channel();
+        assert!(worker.admit(RunId(1), &inbox));
+        write(&mut runner, &json!({"type": "unknown"})).unwrap();
+        write(&mut runner, &json!({"type": "cancel", "run": 1, "id": 2})).unwrap();
+        runner.write_all(b"\0\0\0\x01{").unwrap();
+
+        let receive = || events.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            receive(),
+            Command::Skua(Event::Frame(Inbound::Cancel { run: 1, id: 2 }))
+        ));
+        assert!(matches!(receive(), Command::Skua(Event::Lost(_))));
     }
 
     #[test]

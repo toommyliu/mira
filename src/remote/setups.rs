@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     rc::{Rc, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use gpui::{App, AsyncApp, Task};
@@ -11,6 +11,7 @@ use super::{RemoteService, commands::Refusal, devices::DeviceId};
 use crate::{
     accounts::{AccountsStore, setups::SetupId},
     fleet::commands::{self, Attention, SavedSetup, SetupLaunchRequest, Unstarted},
+    moment::Moment,
     tabs::setup::{BusyMembers, DispatchOutcome},
 };
 
@@ -22,7 +23,7 @@ struct Confirmation {
     device: DeviceId,
     setup: SetupId,
     busy: BusyMembers,
-    at: Instant,
+    at: Moment,
     claim: Weak<()>,
 }
 
@@ -36,14 +37,8 @@ struct Claim {
 pub(super) struct Confirmations(VecDeque<Confirmation>);
 
 impl Confirmations {
-    fn issue(
-        &mut self,
-        device: DeviceId,
-        setup: SetupId,
-        busy: BusyMembers,
-        now: Instant,
-    ) -> String {
-        self.expire(now);
+    fn issue(&mut self, device: DeviceId, setup: SetupId, busy: BusyMembers) -> String {
+        self.expire();
         if self.0.len() == MAX_CONFIRMATIONS {
             self.0.pop_front();
         }
@@ -53,20 +48,14 @@ impl Confirmations {
             device,
             setup,
             busy,
-            at: now,
+            at: Moment::now(),
             claim: Weak::new(),
         });
         token
     }
 
-    fn claim(
-        &mut self,
-        token: String,
-        device: &DeviceId,
-        setup: SetupId,
-        now: Instant,
-    ) -> Option<Claim> {
-        self.expire(now);
+    fn claim(&mut self, token: String, device: &DeviceId, setup: SetupId) -> Option<Claim> {
+        self.expire();
         let confirmation = self.0.iter_mut().find(|pending| {
             pending.claim.strong_count() == 0
                 && pending.token == token
@@ -86,9 +75,9 @@ impl Confirmations {
         self.0.retain(|pending| pending.token != claim.token);
     }
 
-    fn expire(&mut self, now: Instant) {
+    fn expire(&mut self) {
         self.0
-            .retain(|pending| now.duration_since(pending.at) < CONFIRMATION_LIFETIME);
+            .retain(|pending| pending.at.elapsed() < CONFIRMATION_LIFETIME);
     }
 }
 
@@ -119,9 +108,8 @@ pub(super) fn refuse(
         Unstarted::InputsUnreadable(_) => Refusal::InputsUnreadable,
         Unstarted::Conflicts(busy) => {
             let names = busy.names();
-            let now = cx.background_executor().now();
             let confirmations = &mut cx.global_mut::<RemoteService>().confirmations;
-            let confirm = confirmations.issue(device.clone(), id, busy, now);
+            let confirm = confirmations.issue(device.clone(), id, busy);
             Refusal::Conflicts { names, confirm }
         }
     }
@@ -139,9 +127,8 @@ pub(super) async fn start(
         .filter(|_| conflicts == Some(Conflicts::Replace))
         .and_then(|token| {
             cx.update(|cx| {
-                let now = cx.background_executor().now();
                 let confirmations = &mut cx.global_mut::<RemoteService>().confirmations;
-                confirmations.claim(token, device, id, now)
+                confirmations.claim(token, device, id)
             })
         });
     let started = commands::start_setup(
@@ -287,7 +274,7 @@ export default function* () {}"#;
                     },
                     cx,
                 );
-                crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+                crate::script_inputs::init(folder.join("inputs"), cx);
                 let paired = [PHONE[0], ("Tablet", "https://tablet.test", 0)];
                 remote::fake(&folder, &paired, None, None, cx);
             });
@@ -433,16 +420,18 @@ export default function* () {}"#;
     }
 
     #[gpui::test]
-    fn a_confirmation_expires_after_ten_minutes(cx: &mut TestAppContext) {
+    fn a_confirmation_expires_after_ten_minutes_even_if_the_mac_slept(cx: &mut TestAppContext) {
         let mut farm = Farm::open(cx);
         farm.runs("main", "/s/other.ts");
-        for (seconds, accepted) in [(599, true), (600, false)] {
+        for (minutes, accepted) in [(9, true), (10, false)] {
             let (_, confirm) = farm.asks();
-            farm.cx
-                .executor()
-                .advance_clock(Duration::from_secs(seconds));
+            farm.cx.update(|cx| {
+                let Confirmations(prompts) = &mut cx.global_mut::<RemoteService>().confirmations;
+                let prompt = prompts.back_mut().unwrap();
+                prompt.at = prompt.at.before_sleep(Duration::from_secs(minutes * 60));
+            });
             let reply = farm.replaces(&confirm);
-            assert_eq!(reply.is_ok(), accepted, "{seconds}: {reply:?}");
+            assert_eq!(reply.is_ok(), accepted, "{minutes}: {reply:?}");
             assert_eq!(!farm.dispatched().is_empty(), accepted);
         }
     }
@@ -656,7 +645,7 @@ export default function* () {}"#;
             ],
         );
         cx.update(|cx| {
-            crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+            crate::script_inputs::init(folder.join("inputs"), cx);
             remote::fake(&folder, &PHONE, None, None, cx);
         });
         let start = |id, name: &str, cx: &mut TestAppContext| {
@@ -697,7 +686,7 @@ export default function* () {}"#;
             std::fs::write(&hunt, "export default function* () {}").unwrap();
             save_setups(&folder, &[(1, "Hunt", vec![hunt])]);
             let mut sent = cx.update(|cx| {
-                crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+                crate::script_inputs::init(folder.join("inputs"), cx);
                 remote::fake(&folder, &PHONE, None, None, cx);
                 start_setup(SetupId::numbered(1), "Hunt", cx)
             });

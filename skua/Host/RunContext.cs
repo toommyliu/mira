@@ -14,11 +14,11 @@ sealed class RunContext(string name, string? core) : AssemblyLoadContext(name, i
 
     public const string Core = "SkuaCore";
 
-    // JSON and TypeDescriptor cache script types. Resolve their dependencies and type
-    // forwarders together so, for example, Color gets the script's own ColorConverter.
+    // JSON, TypeDescriptor and dynamic binding cache script types. Resolve their dependencies
+    // and type forwarders together so, for example, Color gets the script's own ColorConverter.
     private static readonly HashSet<string> Framework = new(StringComparer.OrdinalIgnoreCase)
     {
-        "System.Text.Json", "System.Net.Http.Json",
+        "Microsoft.CSharp", "System.Text.Json", "System.Net.Http.Json",
         "System.ComponentModel.TypeConverter", "System", "System.Drawing", "netstandard",
         "System.Data.Common", "System.Data", "System.Data.DataSetExtensions",
         "System.ComponentModel.Annotations", "System.ComponentModel.DataAnnotations"

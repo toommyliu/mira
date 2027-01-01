@@ -79,6 +79,28 @@ impl Definition {
         &self.0
     }
 
+    // Only interactive forms can use defaults in place of stale saved fields.
+    pub(crate) fn recover_for_run(&self, values: &mut Values) -> Vec<String> {
+        let mut replaced = Vec::new();
+        for field in &self.0 {
+            let Some(value) = values.get_mut(&field.key) else {
+                continue;
+            };
+            match field.check(value) {
+                Ok(checked) => *value = checked,
+                Err(_) => {
+                    replaced.push(field.key.clone());
+                    if let Ok(default) = field.resolve(None) {
+                        *value = default;
+                    } else {
+                        values.remove(&field.key);
+                    }
+                }
+            }
+        }
+        replaced
+    }
+
     pub(crate) fn resolve(&self, supplied: &Values) -> Result<Values, Vec<InputProblem>> {
         let mut values = Values::new();
         let mut problems = Vec::new();

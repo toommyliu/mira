@@ -5,7 +5,7 @@ import { Show, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { AccountView } from "../src/account.tsx";
-import { API, type Entry, type Fleet, type Servers, library } from "../src/api.ts";
+import { API, type Entry, type Fleet, type Servers, scripts } from "../src/api.ts";
 import { DAYS } from "../src/facts.ts";
 import { ServerPicker } from "../src/blocker.tsx";
 import { type Order, type Sent, blocked } from "../src/commands.ts";
@@ -23,6 +23,7 @@ import {
   savedAliases,
 } from "../src/redact.ts";
 import { RunDialog } from "../src/run.tsx";
+import { createScriptList } from "../src/scripts.ts";
 import { SetupDialog } from "../src/setup.tsx";
 import { Dashboard } from "../src/shell.tsx";
 import type { Link, ServerDirectory } from "../src/stream.ts";
@@ -45,7 +46,6 @@ const agent = createAgent();
 
 const LIBRARY = {
   sources: [],
-  recents: ["farm"],
   entries: ["hunt", "farm"].map((id) => ({
     id,
     source: null,
@@ -132,11 +132,23 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
   const [current, setCurrent] = createSignal(start);
   const [servers, setServers] = createSignal<ServerDirectory | null>(null);
   const orders: Order[] = [];
+  const previews: Extract<Order, { type: "plan_run" }>[] = [];
+  const plans: (Sent | Promise<Sent>)[] = [];
   const replies: (Sent | Promise<Sent>)[] = [];
   const reported: Sent[] = [];
   const failed: string[] = [];
   const list = () => members(current());
   const send = (order: Order) => {
+    if (order.type === "plan_run") {
+      previews.push(order);
+      return Promise.resolve(
+        plans.shift() ?? {
+          kind: "ok" as const,
+          setupId: null,
+          effects: order.accounts.map(() => "stops" as const),
+        },
+      );
+    }
     orders.push(order);
     return Promise.resolve(replies.shift() ?? { kind: "ok" as const, setupId: null });
   };
@@ -151,6 +163,8 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
     now: () => 0,
     blocked: () => blocked(link()),
     send,
+    sendAll: (jobs) =>
+      Promise.all(jobs.map(async (job) => ({ ...job, sent: await send(job.order) }))),
     act: send,
     report: (sent) => {
       reported.push(sent);
@@ -162,10 +176,21 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
     path: (to) => pathOf(to, null),
     memberKey: keyText,
     signOut() {},
+    scripts: createScriptList(token),
   };
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <RemoteContext value={remote}>{view(list)}</RemoteContext>, root);
-  return { orders, replies, reported, failed, update: setCurrent, connect: setLink, setServers };
+  return {
+    orders,
+    previews,
+    plans,
+    replies,
+    reported,
+    failed,
+    update: setCurrent,
+    connect: setLink,
+    setServers,
+  };
 }
 
 function find<T extends HTMLElement>(selector: string, name?: string): T {
@@ -271,7 +296,7 @@ test("an agent can fill in and send a run", async () => {
   );
   expect(orders).toEqual([
     expect.objectContaining({
-      type: "replace",
+      type: "run_account",
       scriptId: "hunt",
       inputs: {
         kind: "overrides",
@@ -366,6 +391,40 @@ test("a preset fills in the fields, and edits to it go with the run", async () =
   await act(["Kills", "setValue", "11"], ["Run on 1 account", "press"]);
   expect(orders).toMatchObject([
     { inputs: { kind: "overrides", values: { boss: "Ultra Engineer", kills: 11 } } },
+  ]);
+});
+
+test("Run overrides only the saved inputs or presets with recovered fields", async () => {
+  serve(() => ({
+    ...INPUTS,
+    current: { boss: "Binky", kills: 5, drops: ["Gems"] },
+    replaced: ["kills"],
+    presets: [
+      { ...ENGINEER, values: { ...ENGINEER.values, drops: ["Gold"] }, replaced: ["drops"] },
+      { ...ENGINEER, id: "daily", name: "Daily" },
+    ],
+  }));
+  const { orders } = show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
+  await settle();
+  await pickScript("hunt");
+  expect(fieldValue("Kills")).toBe("5");
+  await act(["Run on 1 account", "press"]);
+  await choosePreset("Daily");
+  await act(["Run on 1 account", "press"]);
+  await choosePreset("Engineer");
+  await act(["Run on 1 account", "press"]);
+  await act(["Kills", "setValue", "101"]);
+  expect(why()).toBe("Kills needs 100 or less");
+  await act(["Kills", "setValue", "7"], ["Run on 1 account", "press"]);
+  expect(orders).toMatchObject([
+    { inputs: { kind: "overrides", values: { boss: "Binky", kills: 5, drops: ["Gems"] } } },
+    { inputs: { kind: "preset", id: "daily" } },
+    {
+      inputs: { kind: "overrides", values: { boss: "Ultra Engineer", kills: 9, drops: ["Gold"] } },
+    },
+    {
+      inputs: { kind: "overrides", values: { boss: "Ultra Engineer", kills: 7, drops: ["Gold"] } },
+    },
   ]);
 });
 
@@ -540,6 +599,159 @@ const dragRows = (from: string, to: readonly string[], end?: "drop" | "escape") 
     end,
   );
 
+test("a saved run skips paused queues until picked and warns before clearing them", async () => {
+  const paused = account("opal", {
+    ...FREE,
+    tabId: 2,
+    runEffect: "clears",
+    queue: { paused: true, waiting: [{ id: 9, index: 0, name: "Hunt", scriptId: "hunt" }] },
+  });
+  const { orders } = show(fleet({ accounts: [account("jade", FREE), paused] }), dialog);
+  await settle();
+  expect(pickedNames()).toEqual(["jade"]);
+  await act(["Accounts", "setValue", ["account:opal"]]);
+  expect(targetRow("opal").textContent).toContain("Clears its queue");
+  expect(why()).toBe("Running now clears its queue.");
+  await press("Run on 1 account");
+  expect(orders).toMatchObject([
+    {
+      type: "run_account",
+      target: { accountId: "opal", tabId: 2, revision: 7, effect: "clears", same: "leave" },
+    },
+  ]);
+});
+
+test("a signed-out saved account logs in and a waiting launch replaces the displayed queue", async () => {
+  const signedOut = account("jade", {
+    ...FREE,
+    login: "loggedOut",
+    actions: ["enqueue", "login"],
+    runEffect: "logsIn",
+  });
+  const waiting = account("opal", {
+    tabId: null,
+    revision: null,
+    login: "offline",
+    presence: "waitingToOpen",
+    runEffect: "clears",
+    launchJob: 11,
+  });
+  const { orders } = show(fleet({ accounts: [signedOut, waiting] }), dialog);
+  await settle();
+  await act(["Accounts", "setValue", ["account:jade", "account:opal"]]);
+  expect(why()).toBe("Running now clears 1 queue and logs in 1 account first.");
+  await press("Run on 2 accounts");
+  expect(orders).toMatchObject([
+    { type: "run_account", target: { accountId: "jade", effect: "logsIn" } },
+    { type: "run_account", target: { accountId: "opal", effect: "clears", launchJob: 11 } },
+  ]);
+});
+
+test("a bulk run leaves identical work alone and checks again when inputs change", async () => {
+  const { orders, previews, plans, update } = show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  await pickScript("hunt");
+  await choosePreset("Engineer");
+  plans.push({ kind: "ok", setupId: null, effects: ["stays"] });
+  await act(["Accounts", "setValue", ["account:ruby", "account:jade"]]);
+  expect(previews).toMatchObject([{ accounts: ["ruby"], values: { kills: 9 }, same: "leave" }]);
+  expect(targetRow("ruby").textContent).toContain("Already running");
+  expect(why()).toBe("1 account is already running this script.");
+  update(fleet({ accounts: FOUR, revision: 2 }));
+  await settle();
+  expect(previews).toHaveLength(1);
+  await press("Run on 2 accounts");
+  expect(orders).toMatchObject([{ type: "run_account", target: { accountId: "jade" } }]);
+  await act(["Kills", "setValue", "11"]);
+  expect(previews.at(-1)?.values.kills).toBe(11);
+  expect(why()).toBe("Running now stops 1 script.");
+});
+
+test("the preview keeps saved and preset lines intact and cleans only overrides", async () => {
+  const current = { boss: "Binky", names: ["  Aura  "] };
+  const preset = { ...ENGINEER.values, names: [" Gem "] };
+  serve(() => ({ ...INPUTS, current, presets: [{ ...ENGINEER, values: preset }] }));
+  const { orders, previews } = show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  await pickScript("hunt");
+  await act(["Accounts", "setValue", ["account:ruby"]]);
+  expect(previews.at(-1)?.values.names).toEqual(current.names);
+  await press("Run on 1 account");
+  expect(orders.at(-1)).toMatchObject({ inputs: { kind: "current" } });
+  await choosePreset("Engineer");
+  expect(previews.at(-1)?.values.names).toEqual(preset.names);
+  await press("Run on 1 account");
+  expect(orders.at(-1)).toMatchObject({ inputs: { kind: "preset", id: "engineer" } });
+  await act(["Item names", "setValue", " Bone "]);
+  expect(previews.at(-1)?.values.names).toEqual(["Bone"]);
+  await press("Run on 1 account");
+  expect(orders.at(-1)).toMatchObject({
+    inputs: { kind: "overrides", values: previews.at(-1)?.values },
+  });
+});
+
+test("a stale bulk run keeps matching accounts selected for the new input preview", async () => {
+  const { orders, plans, replies } = show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  await pickScript("hunt");
+  await choosePreset("Engineer");
+  plans.push({ kind: "ok", setupId: null, effects: ["stays"] });
+  await act(["Accounts", "setValue", ["account:ruby", "account:jade", "account:opal"]]);
+  replies.push({ ...REFUSED, status: 412, error: "The inputs changed." });
+  await press("Run on 3 accounts");
+  expect(orders).toMatchObject([
+    { target: { accountId: "jade" } },
+    { target: { accountId: "opal" } },
+  ]);
+  expect(pickedNames()).toEqual(["ruby", "jade"]);
+});
+
+test("changing saved inputs on the Mac replans an open bulk run around local edits", async () => {
+  const accounts = [account("ruby"), account("jade", FREE)];
+  const saved = (boss: string, kills: number, presetsRevision: number) =>
+    serve(() => ({ ...INPUTS, current: { boss, kills } }), {
+      ...LIBRARY,
+      entries: LIBRARY.entries.map((each) =>
+        each.id === "hunt" ? { ...each, presetsRevision, presets: [] } : each,
+      ),
+    });
+  saved("Binky", 3, 0);
+  const { orders, previews, plans, update } = show(fleet({ accounts }), dialog);
+  await settle();
+  await pickScript("hunt");
+  plans.push({ kind: "ok", setupId: null, effects: ["stays"] });
+  await act(["Accounts", "setValue", ["account:ruby", "account:jade"]]);
+  expect(why()).toContain("already running");
+  saved("Binky", 4, 1);
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(why()).toBe("Running now stops 1 script."));
+  expect(previews.at(-1)?.values.kills).toBe(4);
+  await press("Run on 2 accounts");
+  expect(orders).toMatchObject([
+    {
+      type: "run_account",
+      target: { accountId: "ruby", inputsRevision: 1, effect: "stops" },
+      inputs: { kind: "current" },
+    },
+    {
+      type: "run_account",
+      target: { accountId: "jade", inputsRevision: 1 },
+      inputs: { kind: "current" },
+    },
+  ]);
+  await act(["Kills", "setValue", "7"]);
+  saved("Nulgath", 5, 2);
+  update(fleet({ accounts, scriptsRevision: 3 }));
+  await vi.waitFor(() =>
+    expect(previews.at(-1)?.values).toMatchObject({ boss: "Nulgath", kills: 7 }),
+  );
+  await press("Run on 2 accounts");
+  expect(orders.at(-1)).toMatchObject({
+    target: { inputsRevision: 2 },
+    inputs: { kind: "overrides", values: previews.at(-1)?.values },
+  });
+});
+
 test("a run starts with the accounts that are ready, and can pick all or none", async () => {
   show(fleet({ accounts: FOUR }), dialog);
   await settle();
@@ -593,7 +805,6 @@ test("scripts outside a folder come first, and the chosen one shows its folder",
     Promise.resolve(
       Response.json({
         sources: [],
-        recents: [],
         entries: [
           script("daily", { folder: "Bosses" }),
           script("tidy", {}),
@@ -615,7 +826,6 @@ test("scripts with the same name and folder show the package they come from", as
   const twin = { name: "Hunt Ultra", folder: "Bosses" };
   serve(() => INPUTS, {
     sources: [{ id: 1, name: "boss-pack", kind: "package" }],
-    recents: [],
     entries: [
       { ...entry("hunt"), ...twin },
       { ...entry("hunt-pack"), ...twin, source: 1 },
@@ -688,8 +898,8 @@ for (const [place, from] of [
     target.focus();
     await key(target, { key: "Enter", ctrlKey: true });
     expect(orders).toMatchObject([
-      { type: "run", scriptId: "farm" },
-      { type: "run", scriptId: "farm" },
+      { type: "run_account", scriptId: "farm" },
+      { type: "run_account", scriptId: "farm" },
     ]);
   });
 }
@@ -781,6 +991,60 @@ test("a queued script's button is named after the script, and its tooltip after 
   await vi.waitFor(() => expect(find('[role="tooltip"][data-open]').textContent).toBe("Remove"));
 });
 
+test("a launch without a script can be canceled without offering Stop", async () => {
+  const current = fleet({
+    accounts: [
+      account("ruby", {
+        presence: "waitingToOpen",
+        tabId: null,
+        revision: null,
+        login: "offline",
+        script: null,
+        actions: ["close", "enqueue", "replace"],
+      }),
+    ],
+  });
+  const { orders } = show(current, page);
+  await settle();
+  expect(find(".account-actions").textContent).not.toMatch(/Stop|Close/);
+  await act(["Cancel launch", "press"]);
+  expect(find('[role="alertdialog"]').textContent).toContain("ruby won't open.");
+  expect(orders).toEqual([]);
+  await pressIn('[role="alertdialog"]', "Cancel launch");
+  expect(orders).toEqual([
+    { type: "close", target: { accountId: "ruby", accountsRevision: current.accountsRevision } },
+  ]);
+});
+
+test("the last listed script can pause, resume and skip without a successor", async () => {
+  const last = (paused: boolean) =>
+    fleet({
+      accounts: [
+        account("ruby", {
+          queue: { paused, waiting: [] },
+          actions: paused ? ["resume_queue"] : ["skip_current", "pause_queue"],
+        }),
+      ],
+    });
+  const { orders, update } = show(last(false), page);
+  await settle();
+  expect(document.querySelector('.queue-actions [aria-label="Clear"]')).toBeNull();
+  await act(["Pause", "press"]);
+  update(last(true));
+  await settle();
+  await act(["Resume", "press"]);
+  update(last(false));
+  await settle();
+  await act(["Skip", "press"]);
+  expect(find('[role="alertdialog"]').textContent).toContain("Nothing else is queued.");
+  await press("Skip script");
+  expect(orders.map((order) => order.type)).toEqual([
+    "pause_queue",
+    "resume_queue",
+    "skip_current",
+  ]);
+});
+
 test("skipping asks first", async () => {
   const { orders } = show(queued("#1"), page);
   await settle();
@@ -826,7 +1090,7 @@ test("the queue's buttons and focus stay put when it pauses and shrinks", async 
   expect(orders).toMatchObject([{ type: "pause_queue" }, { type: "resume_queue" }]);
 });
 
-test("a queued script gets only the inputs entered for its own turn", async () => {
+test.each(["direct", "queued"])("a %s start gets only its own inputs", async (start) => {
   serve(() => ({ ...INPUTS, fields: INPUTS.fields.slice(0, 1) }));
   const waiting = (jobId: number, revision: number) =>
     fleet({
@@ -839,9 +1103,10 @@ test("a queued script gets only the inputs entered for its own turn", async () =
           blocker: { kind: "missingInput", label: "Missing input", jobId },
           queue: {
             paused: false,
-            waiting: [{ id: jobId, index: 0, scriptId: "hunt", name: "Hunt" }],
+            waiting:
+              start === "queued" ? [{ id: jobId, index: 0, scriptId: "hunt", name: "Hunt" }] : [],
           },
-          actions: ["run", "stop", "remove_queued"],
+          actions: start === "queued" ? ["run", "stop", "remove_queued"] : ["replace", "stop"],
         }),
       ],
     });
@@ -854,12 +1119,15 @@ test("a queued script gets only the inputs entered for its own turn", async () =
   expect(boss().value).toBe("Binky");
   update(waiting(1, 3));
   await vi.waitFor(() => expect(boss().value).toBe(""));
-  await act(["Boss", "setValue", "Nulgath"], ["Run with these inputs", "press"]);
+  await act(["Boss", "setValue", "Nulgath"]);
+  update(waiting(1, 4));
+  await settle();
+  await press("Run with these inputs");
   expect(orders).toEqual([
     {
       type: "answer_inputs",
       tabId: 1,
-      revision: 3,
+      revision: 4,
       jobId: 1,
       scriptId: "hunt",
       values: { boss: "Nulgath" },
@@ -1326,7 +1594,9 @@ test("the setup editor says why its actions are disabled while Mira is disconnec
 });
 
 test("only the run buttons say why they're disabled while Mira is disconnected", async () => {
-  const { orders } = show(fleet({ accounts: [account("ruby")] }), dialog, { kind: "retrying" });
+  const { orders, connect } = show(fleet({ accounts: [account("ruby")] }), dialog);
+  await settle();
+  connect({ kind: "retrying" });
   await settle();
   targetRow("ruby").click();
   await settle();
@@ -1394,9 +1664,9 @@ test("a reply that cuts off counts as losing Mira, and an unreadable one doesn't
       },
     }),
   );
-  expect((await library(token)).kind).toBe("unreachable");
+  expect((await scripts(token, null)).kind).toBe("unreachable");
   reply("<html>");
-  expect((await library(token)).kind).toBe("refused");
+  expect((await scripts(token, null)).kind).toBe("refused");
 });
 
 const BOOST = {
@@ -1457,12 +1727,12 @@ test("scripts installed on the Mac join the open Run dialog without losing the s
 
 test("the first scripts installed on the Mac are picked in an open Run dialog", async () => {
   const accounts = [account("ruby", FREE)];
-  serve(() => INPUTS, { sources: [], recents: [], entries: [] });
+  serve(() => INPUTS, { sources: [], entries: [] });
   const { update } = show(fleet({ accounts }), dialog);
   await settle();
   expect(why()).toContain("Choose a script");
 
-  serve(() => INPUTS, { ...WITH_SKUA, recents: [], entries: [BOOST] });
+  serve(() => INPUTS, { ...WITH_SKUA, entries: [BOOST] });
   update(fleet({ accounts, scriptsRevision: 2 }));
   await vi.waitFor(() => expect(scriptName()).toBe("Daily Boost"));
 });
@@ -1943,6 +2213,201 @@ test("a script refresh leaves the list where the person scrolled it", async () =
   expect(scrolled).toContain("Hunt Ultra");
 });
 
+test("a long library draws only the scripts near the view and the chosen one", async () => {
+  const names = Array.from({ length: 1000 }, (_, i) => `Script ${String(i).padStart(3, "0")}`);
+  serve(() => INPUTS, {
+    sources: [],
+    entries: names.map((name, i) => entry(`s${i}`, { name, folder: i < 500 ? "Bosses" : "Farms" })),
+  });
+  show(fleet({ accounts: FOUR, recentScript: "s700" }), dialog);
+  await settle();
+  expect(scriptName()).toBe("Script 700");
+  const chosen = find(".script", "Script 700");
+  expect([chosen.ariaSelected, chosen.ariaPosInSet, chosen.ariaSetSize]).toEqual([
+    "true",
+    "701",
+    "1000",
+  ]);
+  expect(chosen.style.top).toBe(`${2 * 28 + 700 * 30}px`);
+  expect(described(chosen.parentElement ?? chosen)).toEqual([undefined]);
+  expect(document.querySelectorAll(".script").length).toBeLessThan(40);
+
+  chosen.focus();
+  await keys(chosen, { key: "End" });
+  expect(document.activeElement).toBe(find(".script", "Script 999"));
+  await keys(find(".script", "Script 999"), { key: "Home" });
+  expect(document.activeElement).toBe(find(".script", "Script 000"));
+  expect(scriptName()).toBe("Script 000");
+  expect(document.querySelectorAll(".script").length).toBeLessThan(40);
+
+  await act(["Search scripts", "setValue", "100"]);
+  expect(listedScripts()).toEqual(["Script 100"]);
+});
+
+test.each([
+  {
+    list: "the Run dialog",
+    rowPx: 30,
+    options: ".library-list [role=option]",
+    open: async () => {
+      show(fleet({ accounts: FOUR, recentScript: "s0" }), dialog);
+      await settle();
+    },
+  },
+  {
+    list: "the setup editor",
+    rowPx: 28,
+    options: ".script-list [role=option]",
+    open: async () => {
+      show(daily(), editor(null));
+      await settle();
+      await press("Add script");
+    },
+  },
+])(
+  "scrolling or resizing the scripts in $list draws the ones that come into view",
+  async (view) => {
+    const watching: { target: Element; resized: ResizeObserverCallback; by: ResizeObserver }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        resized: ResizeObserverCallback;
+        constructor(resized: ResizeObserverCallback) {
+          this.resized = resized;
+        }
+        observe(target: Element) {
+          watching.push({ target, resized: this.resized, by: this });
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(300);
+    serve(() => INPUTS, {
+      sources: [],
+      entries: Array.from({ length: 1000 }, (_, i) =>
+        entry(`s${i}`, { name: `${i}`, folder: null }),
+      ),
+    });
+    await view.open();
+    const rows = () => [...document.querySelectorAll<HTMLElement>(view.options)];
+    const scroller = only(rows().slice(0, 1)).closest<HTMLElement>(".scroller-view");
+    if (scroller === null) throw new Error("the scripts don't scroll");
+    const resize = async (px: number) => {
+      height.mockReturnValue(px);
+      for (const { target, resized, by } of watching) if (target === scroller) resized([], by);
+      await settle();
+    };
+    const drawn = () => rows().map(({ textContent }) => Number(textContent));
+
+    expect(drawn()).toEqual(expect.arrayContaining([0, 9]));
+    expect(drawn()).not.toContain(500);
+
+    scroller.scrollTop = 500 * view.rowPx;
+    scroller.dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(drawn()).toEqual(expect.arrayContaining([0, 500, 509]));
+    expect(drawn()).not.toContain(9);
+    expect(drawn()).not.toContain(529);
+    expect(rows().find(({ textContent }) => textContent === "500")?.style.top).toBe(
+      `${500 * view.rowPx}px`,
+    );
+
+    await resize(900);
+    expect(drawn()).toEqual(expect.arrayContaining([500, 529]));
+
+    scroller.scrollTop = 0;
+    await resize(300);
+    expect(drawn()).toEqual(expect.arrayContaining([0, 9]));
+    expect(drawn()).not.toContain(500);
+  },
+);
+
+test("pointing at Run loads the scripts, and opening it again shows them while it checks", async () => {
+  const [open, setOpen] = createSignal(false);
+  let loads = 0;
+  let answer = () => Promise.resolve(Response.json(LIBRARY, { headers: { ETag: '"one"' } }));
+  vi.stubGlobal("fetch", (path: string) => {
+    if (path.endsWith("/inputs")) return Promise.resolve(Response.json(INPUTS));
+    loads += 1;
+    return answer();
+  });
+  show(fleet({ accounts: FOUR }), () => (
+    <>
+      <Act onPress={() => setOpen(true)} opensScripts>
+        Run…
+      </Act>
+      <Show when={open()}>{dialog()}</Show>
+    </>
+  ));
+  await settle();
+  expect(loads).toBe(0);
+  const run = find("button", "Run…");
+  run.dispatchEvent(new PointerEvent("pointerenter"));
+  run.focus();
+  await settle();
+  expect(loads).toBe(1);
+
+  let finish = () => {};
+  answer = () =>
+    new Promise((resolve) => {
+      finish = () => resolve(new Response(null, { status: 304 }));
+    });
+  run.click();
+  await settle();
+  expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold"]);
+  expect(loads).toBe(2);
+  finish();
+  await settle();
+  expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold"]);
+});
+
+test("a dialog waits for the current scripts instead of showing an older list", async () => {
+  const [open, setOpen] = createSignal(false);
+  const { update } = show(fleet({ accounts: FOUR }), () => (
+    <>
+      <Act onPress={() => setOpen(true)} opensScripts>
+        Run…
+      </Act>
+      <Show when={open()}>{dialog()}</Show>
+    </>
+  ));
+  const run = find("button", "Run…");
+  run.focus();
+  await settle();
+  let finish = () => {};
+  vi.stubGlobal("fetch", (path: string) =>
+    path.endsWith("/inputs")
+      ? Promise.resolve(Response.json(INPUTS))
+      : new Promise((resolve) => {
+          finish = () => resolve(Response.json(WITH_SKUA));
+        }),
+  );
+  update(fleet({ accounts: FOUR, scriptsRevision: 2, recentScript: "boost" }));
+  await settle();
+  run.click();
+  await settle();
+  expect(listedScripts()).toEqual([]);
+  finish();
+  await vi.waitFor(() => expect(scriptName()).toBe("Daily Boost"));
+});
+
+test("a dialog opened without Mira asks for the scripts once it's back", async () => {
+  let loads = 0;
+  const answer = fetch;
+  vi.stubGlobal("fetch", (path: string) => {
+    if (path === "/api/v1/scripts") loads += 1;
+    return answer(path);
+  });
+  const { connect } = show(fleet({ accounts: FOUR }), dialog, { kind: "retrying" });
+  await settle();
+  expect(loads).toBe(0);
+  expect(find(".library").textContent).toContain("Waiting for Mira to reconnect…");
+  connect(live);
+  await vi.waitFor(() => expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold"]));
+  expect(loads).toBe(1);
+});
+
 test("a script refresh that fails after Mira is already back runs again", async () => {
   const accounts = [account("ruby", FREE)];
   const { update, connect } = show(fleet({ accounts }), dialog);
@@ -1969,9 +2434,10 @@ test("a script refresh that fails after Mira is already back runs again", async 
 
 test("only the current server and offline servers can't be picked", async () => {
   const server = { players: 5, capacity: 10, online: true, members: false, pingMs: null };
-  const { orders, setServers } = show(fleet({ accounts: [account("ruby")] }), (list) => (
-    <ServerPicker members={list()} />
-  ));
+  const current = fleet({
+    accounts: [account("ruby", { place: { server: "artix", area: null, cell: null } })],
+  });
+  const { orders, setServers } = show(current, (list) => <ServerPicker members={list()} />);
   setServers({
     stream: live,
     status: "done",
@@ -1993,6 +2459,7 @@ test("only the current server and offline servers can't be picked", async () => 
     ["Yokai5", null],
     ["YorumiOffline", "true"],
   ]);
+  expect(rows[0]?.ariaCurrent).toBe("true");
   const bars = [...document.querySelectorAll<HTMLElement>(".signal")];
   expect(bars.map((bar) => bar.dataset["level"])).toEqual(["3", "2", "1", "0", "0"]);
 
@@ -2405,6 +2872,17 @@ async function openDashboard(
   directory: Servers = SERVERS,
 ) {
   const commands: { body: unknown; answer: (response: Response) => Promise<void> }[] = [];
+  let requests = 0;
+  const receive = (body: unknown) =>
+    new Promise<Response>((resolve) => {
+      commands.push({
+        body,
+        answer: async (response) => {
+          resolve(response);
+          await settle();
+        },
+      });
+    });
   let events = new TransformStream<string, string>();
   let writer = events.writable.getWriter();
   const emit = (event: string, data: unknown) =>
@@ -2423,26 +2901,32 @@ async function openDashboard(
       return Promise.resolve(new Response(events.readable.pipeThrough(new TextEncoderStream())));
     }
     if (path === "/api/v1/events/follow") return Promise.resolve(accepted());
-    if (path !== "/api/v1/commands") {
+    if (!path.startsWith("/api/v1/commands")) {
       const current = libraries[Math.min(libraryIndex, libraries.length - 1)] ?? LIBRARY;
       libraryIndex += 1;
       return Promise.resolve(Response.json(current));
     }
-    return new Promise<Response>((resolve) => {
-      commands.push({
-        body: JSON.parse(String(init?.body)),
-        answer: async (response) => {
-          resolve(response);
-          await settle();
-        },
-      });
-    });
+    requests += 1;
+    const body = JSON.parse(String(init?.body));
+    if (path === "/api/v1/commands") return receive(body);
+    const { instance, commands: orders }: { instance: string; commands: object[] } = body;
+    return Promise.all(orders.map((order) => receive({ instance, ...order }))).then(
+      async (answers) =>
+        Response.json(
+          await Promise.all(
+            answers.map(async (each) => ({
+              status: each.status,
+              body: each.status === 204 ? null : await each.json(),
+            })),
+          ),
+        ),
+    );
   };
   vi.stubGlobal("fetch", serve);
   history.replaceState(null, "", path);
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <Dashboard session={{ token }} onSignedOut={() => {}} />, root);
-  void emit("hello", { api: API, instance: start.instance, streamId: live.streamId });
+  void emit("hello", { api: API, instance: start.instance, streamId: live.streamId, time: 40 });
   void emit("servers", directory);
   const update = async (next: Fleet) => {
     void emit("fleet", next);
@@ -2459,9 +2943,9 @@ async function openDashboard(
     events = new TransformStream<string, string>();
     writer = events.writable.getWriter();
     vi.stubGlobal("fetch", serve);
-    void emit("hello", { api: API, instance, streamId: "restored" });
+    void emit("hello", { api: API, instance, streamId: "restored", time: 40 });
   };
-  return { commands, update, emit, drop, restore };
+  return { commands, requests: () => requests, update, emit, drop, restore };
 }
 
 const heading = () => find("h1").textContent;
@@ -2500,6 +2984,7 @@ test("new schedules start five minutes after refresh and save any chosen time as
     const { body, answer } = commands.at(-1) ?? only([]);
     expect(body).toEqual({
       instance: "instance",
+      sentAt: expect.any(Number),
       type: "set_schedule",
       setupId: DAILY,
       accountsRevision: 3,
@@ -2509,11 +2994,44 @@ test("new schedules start five minutes after refresh and save any chosen time as
   }
 });
 
+test("a schedule can restart interrupted scripts and switch back to replacing them", async () => {
+  const { commands, update } = await openDashboard(`/setup/${BOSS}`);
+  await openSchedule();
+  const checkbox = () => find(".schedule [role=checkbox]");
+  expect(checkbox().getAttribute("aria-checked")).toBe("false");
+  await act(["Restart interrupted scripts afterward", "setChecked", true]);
+  await press("Save");
+  const saved = { ...evening.trigger, restartInterrupted: true };
+  expect(only(commands).body).toMatchObject({ trigger: saved });
+  await only(commands).answer(accepted());
+  await update(
+    twoSetups({
+      setups: [
+        setup({
+          id: BOSS,
+          name: "Boss",
+          members: ["ruby"],
+          planned: { ...evening, trigger: saved },
+        }),
+      ],
+    }),
+  );
+  await openSchedule();
+  expect(checkbox().getAttribute("aria-checked")).toBe("true");
+  checkbox().click();
+  await settle();
+  expect(checkbox().getAttribute("aria-checked")).toBe("false");
+  await press("Save");
+  expect(commands.at(-1)?.body).toHaveProperty("trigger", evening.trigger);
+});
+
 test("a change in refresh time updates the hint and leaves the open start time alone", async () => {
   const { commands, update } = await openDashboard(`/setup/${DAILY}`);
   await openSchedule();
-  await update(twoSetups({ clock: { zone: "Europe/London", refresh: "04:00" } }));
-  expect(find(".refresh").textContent).toContain("4:00 AM");
+  await update(
+    twoSetups({ clock: { zone: "Europe/London", refresh: "04:00", defaultStart: "04:05:00" } }),
+  );
+  expect(find(".start [role=tooltip]").textContent).toContain("4:00 AM");
   expect(startsAt()).toBe("09:05 PM");
   await press("Save");
   const { body, answer } = only(commands);
@@ -2523,24 +3041,25 @@ test("a change in refresh time updates the hint and leaves the open start time a
   expect(startsAt()).toBe("04:05 AM");
 });
 
-test("adding a schedule says when dailies refresh, and pressing the time shows the server's", async () => {
+test("the refresh info button shows local and server times on new and saved schedules", async () => {
   const { commands, update } = await openDashboard(`/setup/${DAILY}`);
+  const hint = () => find(".start [role=tooltip][data-open]");
   await openSchedule();
-  const refresh = () => schedule()?.querySelector(".refresh");
-  expect(refresh()?.textContent).toMatch(/^Dailies refresh at 9:00 PM P[SD]T$/);
-
-  refresh()?.querySelector("button")?.click();
-  await settle();
-  expect(find(".hint").textContent).toMatch(/^12:00 AM server time \(E[SD]T\)$/);
+  expect(schedule()?.querySelector("[role=tooltip][data-open]")).toBeNull();
+  await act(["Daily refresh time", "press"]);
+  expect(hint().textContent).toMatch(/^Dailies refresh at 9:00 PM P[SD]T/);
+  expect(hint().textContent).toMatch(/12:00 AM server time \(E[SD]T\)$/);
   expect(commands).toEqual([]);
 
-  await update(twoSetups({ clock: { zone: "America/New_York", refresh: "00:00" } }));
-  expect(refresh()?.textContent).toMatch(/^Dailies refresh at 12:00 AM E[SD]T$/);
-  expect(refresh()?.querySelector("button")).toBeNull();
+  await update(
+    twoSetups({ clock: { zone: "America/New_York", refresh: "00:00", defaultStart: "00:05:00" } }),
+  );
+  expect(hint().textContent).toMatch(/^Dailies refresh at 12:00 AM E[SD]T$/);
 
   await goTo("Boss");
   await openSchedule();
-  expect(refresh()).toBeNull();
+  await act(["Daily refresh time", "press"]);
+  expect(hint().textContent).toMatch(/^Dailies refresh at 12:00 AM E[SD]T$/);
 });
 
 test("clearing the days turns Save off until one is chosen", async () => {
@@ -2627,6 +3146,7 @@ test("going back to another setup closes the schedule without touching either on
   expect(commands.map(({ body }) => body)).toEqual([
     {
       instance: "instance",
+      sentAt: expect.any(Number),
       type: "set_schedule",
       setupId: BOSS,
       accountsRevision: 3,
@@ -2670,6 +3190,7 @@ test("removing a schedule clears only the setup it was opened on", async () => {
   const { body, answer } = only(commands);
   expect(body).toEqual({
     instance: "instance",
+    sentAt: expect.any(Number),
     type: "clear_schedule",
     setupId: BOSS,
     accountsRevision: 3,
@@ -2862,18 +3383,18 @@ test("closing from an account's page says what stops", async () => {
     ],
   });
   await openDashboard("/account/ruby", start);
-  const ask = async (name: string) => {
+  const ask = async (name: string, action = "Close") => {
     history.pushState(null, "", `/account/${name}`);
     window.dispatchEvent(new PopStateEvent("popstate"));
     await settle();
-    await pressIn(".account-actions", "Close");
+    await pressIn(".account-actions", action);
     const said = find('[role="alertdialog"] .dialog-body').textContent;
     await pressIn('[role="alertdialog"]', "Cancel");
     return said;
   };
   expect(await ask("ruby")).toBe("The game closes and its script stops.");
   expect(await ask("opal")).toBe("The game closes.");
-  expect(await ask("bo")).toBe("1 account won't open.");
+  expect(await ask("bo", "Cancel launch")).toBe("bo won't open.");
 });
 
 test("closing the selected account keeps its visible log until another account or new tab opens", async () => {
@@ -3187,6 +3708,30 @@ test("a count under the title shows only its accounts until it's pressed again",
 const fixes = () =>
   [...document.querySelectorAll(".accounts .btn")].map((button) => button.textContent);
 
+test("a game that couldn't start offers to close its tab from both views", async () => {
+  const ruby = account("ruby", {
+    ...failedLogin,
+    login: "broken",
+    blocker: { kind: "gameFailed", label: "Couldn't start" },
+    actions: ["close"],
+  });
+  const { commands } = await openDashboard("/", fleet({ accounts: [ruby] }));
+  await press("1 needs you");
+  const close = only(
+    agent.snapshot().filter((item) => item.component === "button" && item.label === "Close tab"),
+  );
+  await act([close.ref, "press"]);
+  expect(asking()?.textContent).toContain("Close ruby?");
+  await press("Cancel");
+  expect(commands).toHaveLength(0);
+
+  await follow(find(".accounts [href='/account/ruby']"), "ruby");
+  expect(find(".account-actions").textContent).toBe("");
+  await pressIn(".blocker", "Close tab");
+  await pressIn('[role="alertdialog"]', "Close tab");
+  expect(only(commands).body).toMatchObject({ type: "close", target: { tabId: 1, revision: 7 } });
+});
+
 test("showing the accounts that need you adds their fixes, and lasts until none are left", async () => {
   const fixed = account("bo");
   const { update } = await openDashboard(
@@ -3274,7 +3819,6 @@ test("the account title shows one status while logging in", () => {
   const ruby = account("ruby", {
     status: "starting",
     statusLabel: "Starting",
-    step: "Logging in",
     login: "loggingIn",
     attempt: [1, 3],
     script: null,
@@ -3440,7 +3984,7 @@ test("on a phone, the header says when Mira is offline", async () => {
 
 test("an updated Mira fades the page and asks for a reload right away", async () => {
   const { emit } = await openDashboard("/");
-  void emit("hello", { api: API + 1, instance: "instance", streamId: live.streamId });
+  void emit("hello", { api: API + 1, instance: "instance", streamId: live.streamId, time: 40 });
   await vi.waitFor(() => find("button", "Reload to update"));
   expect(faded()).toBe(true);
   expect(status()).toBe("Reload to update");
@@ -3888,6 +4432,7 @@ for (const [where, path] of [
     const { body, answer } = only(commands);
     expect(body).toEqual({
       instance: "instance",
+      sentAt: expect.any(Number),
       type: "delete_setup",
       setupId: BOSS,
       accountsRevision: 3,
@@ -3914,6 +4459,7 @@ test("duplicating a setup from its menu shows the copy once it's listed", async 
   const { body, answer } = only(commands);
   expect(body).toEqual({
     instance: "instance",
+    sentAt: expect.any(Number),
     type: "duplicate_setup",
     setupId: BOSS,
     accountsRevision: 3,
@@ -4321,7 +4867,9 @@ test("the picker follows desktop server checks without loading over the list or 
   expect(serverRows().map((row) => row.textContent)).toEqual(["ArtixCurrent542 ms", "Yokai542 ms"]);
   expect(document.body.textContent).not.toContain("Checking servers");
   const focused = document.activeElement;
-  await pass(15_000);
+  await pass(10_000);
+  await emit("beat", 50);
+  await pass(5_000);
   await emit("servers", serversNamed("Artix", "Yokai", "Galanoth"));
   await settle();
   expect(serverRows()).toHaveLength(3);
@@ -4383,7 +4931,11 @@ test("an open picker keeps its rows across reconnects and checks the new desktop
   expect(serverRows()).toHaveLength(0);
   await emit("servers", { status: "idle", canCheck: true, servers: [] });
   await settle();
-  expect(only(commands).body).toEqual({ type: "check_servers", instance: "restarted" });
+  expect(only(commands).body).toEqual({
+    type: "check_servers",
+    instance: "restarted",
+    sentAt: expect.any(Number),
+  });
   await emit("servers", serversNamed("Safiria"));
   await settle();
   expect(only(serverRows()).textContent).toContain("Safiria");
@@ -4537,6 +5089,16 @@ test("with Redact on, a setup starts and saves under its real name", async () =>
     accountsRevision: 4,
     setup: { name: "Canary renamed", members: ["canary"] },
   });
+  await only(commands).answer(
+    Response.json(
+      { error: "Canary Main is also in Canary Setup.", overlap: true },
+      { status: 409 },
+    ),
+  );
+  expect(find(".setup-dialog [role=alert]").textContent).toContain(
+    "scheduled to start at the same time",
+  );
+  expect(leaks()).toBe(false);
 });
 
 test("with Redact on, an exported log is named after the account's alias", async () => {
@@ -4683,24 +5245,35 @@ test("with Redact on, schedule validation 409s stay readable while overlap 409s 
   localStorage.setItem("mira.redact", "on");
   const { commands } = await openDashboard(`/setup/${BOSS}`, exposed());
   await openSchedule();
-  await press("Save");
-  await only(commands).answer(
-    Response.json({ error: "Choose a script for this setup." }, { status: 409 }),
-  );
-  expect(schedule()?.textContent).toContain("Choose a script for this setup.");
+  const refuse = async (body: { error: string; overlap?: boolean }) => {
+    await press("Save");
+    await only(commands).answer(Response.json(body, { status: 409 }));
+    commands.length = 0;
+  };
+  const validation = "Choose a script for this setup.";
+  await refuse({ error: validation });
+  expect(schedule()?.textContent).toContain(validation);
 
-  commands.length = 0;
-  await press("Save");
-  await only(commands).answer(
-    Response.json(
-      { error: "Canary Setup already starts at the same time on Canary Main." },
-      { status: 409 },
-    ),
-  );
+  expect(find(".start-time").getAttribute("aria-invalid")).toBe("false");
+
+  const unsupported =
+    "Mira can't read this version of schedules.json. Update Mira to change schedules.";
+  await refuse({ error: unsupported, overlap: false });
+  expect(schedule()?.textContent).toContain(unsupported);
+
+  const error =
+    "Canary Main is also in Canary Setup, which is scheduled to start at the same time.";
+  await refuse({ error, overlap: true });
   expect(schedule()?.textContent).toContain(
     "Another setup with one of these accounts is scheduled to start at the same time.",
   );
+  expect(find(".start-time").getAttribute("aria-invalid")).toBe("true");
   expect(leaks()).toBe(false);
+
+  await press("Redact");
+  await openSchedule();
+  await refuse({ error, overlap: true });
+  expect(schedule()?.textContent).toContain(error);
 });
 
 test("a paused tab does not overwrite a newer desktop instance's saved aliases on storage events", async () => {
@@ -4837,8 +5410,8 @@ test("on a phone the bar holds Select all and Clear and the header keeps its but
   expect(headerActions()).toEqual(["Stop all", "Run…"]);
 });
 
-test("Log in opens the closed accounts and signs the open ones back in", async () => {
-  const { commands } = await openDashboard(
+test("Log in opens the closed accounts and signs the open ones back in with one request", async () => {
+  const { commands, requests } = await openDashboard(
     "/",
     fleet({
       accounts: [
@@ -4854,6 +5427,7 @@ test("Log in opens the closed accounts and signs the open ones back in", async (
     { type: "login", tabId: 2 },
     { type: "launch", accountId: "jade" },
   ]);
+  expect(requests()).toBe(1);
   for (const { answer } of commands) await answer(accepted());
   expect(barText()).toBeNull();
 });
@@ -5018,6 +5592,7 @@ test("closing sends only what the question described", async () => {
   );
   await tickOn("opal");
   await pressIn(".bulk-bar", "Close");
+  expect(asking()?.textContent).toContain("The game closes.");
   expect(asking()?.textContent).not.toContain("script stops");
   await update(
     fleet({
@@ -5025,8 +5600,49 @@ test("closing sends only what the question described", async () => {
       accounts: [account("opal", { revision: 8, actions: ["close", "stop"] })],
     }),
   );
-  await pressIn('[role="alertdialog"]', "Close account");
+  await pressIn('[role="alertdialog"]', "Close tab");
   expect(only(commands).body).toMatchObject({ type: "close", target: { tabId: 1, revision: 7 } });
+});
+
+test("closing one account asks the same question from its page and the bulk bar", async () => {
+  const snapshotDialog = () => ({
+    title: find('[role="alertdialog"] .dialog-title').textContent,
+    body: find('[role="alertdialog"] .dialog-body').textContent,
+    buttons: [...document.querySelectorAll('[role="alertdialog"] button')].map(
+      (button) => button.textContent,
+    ),
+  });
+  const current = fleet({
+    accounts: [
+      account("ruby", { tabId: 1, actions: ["close", "stop"] }),
+      account("jade", { ...FREE, tabId: 2, actions: ["close"] }),
+    ],
+  });
+  await openDashboard("/", current);
+
+  for (const [name, body] of [
+    ["ruby", "The game closes and its script stops."],
+    ["jade", "The game closes."],
+  ] as const) {
+    await tickOn(name);
+    await pressIn(".bulk-bar", "Close");
+    const fromBulk = snapshotDialog();
+    await pressIn('[role="alertdialog"]', "Cancel");
+    await press("Clear");
+
+    await follow(find(`.accounts [href='/account/${name}']`), name);
+    await pressIn(".account-actions", "Close");
+    const fromPage = snapshotDialog();
+    await pressIn('[role="alertdialog"]', "Cancel");
+    await goBack("Overview");
+
+    expect(fromBulk).toEqual({
+      title: `Close ${name}?`,
+      body,
+      buttons: ["Cancel", "Close tab"],
+    });
+    expect(fromBulk).toEqual(fromPage);
+  }
 });
 
 test("changing server moves only the ticked accounts that are somewhere else", async () => {
@@ -5040,7 +5656,7 @@ test("changing server moves only the ticked accounts that are somewhere else", a
     fleet({
       accounts: [
         account("ruby", on("Artix", 1)),
-        account("opal", on("Yorumi", 2)),
+        account("opal", on("yorumi", 2)),
         account("pearl", on(null, 3)),
         account("onyx", on("Artix", 4)),
       ],
@@ -5166,7 +5782,7 @@ test("ticking works on hidden names while Redact is on", async () => {
   await pressIn(".bulk-bar", "Close");
   expect(asking()?.textContent).toContain("Close Account 1?");
   expect(leaks()).toBe(false);
-  await pressIn('[role="alertdialog"]', "Close account");
+  await pressIn('[role="alertdialog"]', "Close tab");
   expect(only(commands).body).toMatchObject({ type: "close", target: { tabId: 1 } });
   await only(commands).answer(refused());
   expect(find(".toast-title").textContent).toBe("Couldn't close Account 1. Accounts changed.");

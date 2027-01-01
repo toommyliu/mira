@@ -27,7 +27,7 @@ sealed class Offline(Func<string, JsonObject, CancellationToken, JsonNode?> answ
 
     public CancellationToken Stopping => CancellationToken.None;
 
-    public byte[]? Call(byte[] json, CancellationToken cancel)
+    public ArraySegment<byte> Call(byte[] json, CancellationToken cancel, ReplyBuffer? buffer)
     {
         cancel.ThrowIfCancellationRequested();
         var request = JsonNode.Parse(json)!.AsObject();

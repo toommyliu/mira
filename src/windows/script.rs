@@ -12,13 +12,13 @@ use super::{
     script_dialog::ScriptDialogs,
 };
 use crate::{
-    ruffle::Runtime,
     script_inputs::Supplied,
-    scripting::{Launch, Outcome, ToDialogs},
+    scripting::{Launch, Outcome, Run, ToDialogs},
     tabs::{
+        Runtime,
         dialogs::{DialogQueue, DialogQueueChanged},
         inspector,
-        jobs::{JobEvent, ScriptPhase, ScriptTimestamp, Tab},
+        jobs::{JobEvent, Jobs, ScriptPhase, Tab},
         script::{Finished, Purpose, Script, ScriptHost},
         script_log::ScriptLog,
     },
@@ -93,11 +93,19 @@ pub(super) fn failure(outcome: &Outcome) -> Option<SharedString> {
 }
 
 impl ScriptHost for PlayerView {
+    fn held_jobs(&self) -> Option<&Jobs<Run>> {
+        self.switch.as_ref().map(|switch| switch.held.as_ref())
+    }
+
+    fn held_jobs_mut(&mut self) -> Option<&mut Jobs<Run>> {
+        self.switch.as_mut().map(|switch| switch.held.as_mut())
+    }
+
     fn ensure_player(&mut self, cx: &mut Context<Self>) -> bool {
         if self.session.closing() || self.status.is_err() {
             return false;
         }
-        if let Some(error) = self.session.exit.failure() {
+        if let Some(error) = self.session.exit().failure() {
             self.player_failed(error.to_owned(), cx);
             return false;
         }
@@ -182,7 +190,7 @@ impl ScriptHost for PlayerView {
 
     fn tab(&self) -> Tab {
         Tab {
-            now: ScriptTimestamp::now(),
+            now: crate::moment::Moment::now(),
             online: self.online(),
             safe: self.automation.scripts().safe_start_stop,
         }
@@ -196,13 +204,18 @@ impl ScriptHost for PlayerView {
         cx: &mut Context<Self>,
     ) {
         if let Some(inputs) = &self.script_ui.inputs {
-            let view = inputs.view.clone();
-            let shown = view.read_with(cx, |view, _| view.open() && *view.script() == entry);
-            if shown {
-                if purpose == Purpose::Start {
-                    view.update(cx, |view, cx| view.ask_to_start(cx));
+            let dialog = inputs.view.read(cx);
+            if dialog.open() && *dialog.script() == entry {
+                match (purpose, dialog.job()) {
+                    (Purpose::Start(job), Some(current)) if job != current => {}
+                    (Purpose::Start(job), None) => {
+                        inputs
+                            .view
+                            .update(cx, |view, cx| view.ask_to_start(job, cx));
+                        return;
+                    }
+                    _ => return,
                 }
-                return;
             }
         }
         let view = cx.new(|cx| {
@@ -211,15 +224,18 @@ impl ScriptHost for PlayerView {
             dialog
         });
         let events = cx.subscribe(&view, |this, view, event: &InputsEvent, cx| {
-            let entry = view.read(cx).script().clone();
-            match event {
-                InputsEvent::Start(values) if this.script.entry() == Some(&entry) => {
+            let dialog = view.read(cx);
+            match (event, dialog.job()) {
+                (InputsEvent::Start(values), Some(job)) => {
+                    let entry = dialog.script().clone();
                     let inputs = Supplied::Values(values.clone());
-                    this.start_script(Launch { entry, inputs }, cx);
+                    this.answer_inputs(job, Launch { entry, inputs }, cx);
                 }
-                InputsEvent::Start(_) => {}
-                InputsEvent::Closed => {
-                    this.script_event(JobEvent::Unasked(entry), cx);
+                (InputsEvent::Start(_), None) => {}
+                (InputsEvent::Closed, job) => {
+                    if job.is_some() && job == this.script.jobs.input_job() {
+                        this.script_event(JobEvent::Unasked(dialog.script().clone()), cx);
+                    }
                     this.changed(cx);
                 }
             }
@@ -386,11 +402,13 @@ mod tests {
             watchdog::{Fired, WatchdogAction, WatchdogTrigger},
         },
         bridge::BridgeError,
+        domain::auth::Request as AuthRequest,
         domain::player::Identity,
         packages,
-        ruffle::{Command, Msg},
+        ruffle::Msg,
         script_inputs::{self, Values},
         scripting::{self, SkuaDiscovery},
+        session::Command,
         tabs::{
             access::PendingRuns,
             jobs::{JobRequest, Queue, ScriptStatus},
@@ -444,7 +462,7 @@ export default function* () {
         cx.update(|cx| {
             mira_ui::init(cx);
             account_settings::init(folder.join("characters"), cx);
-            script_inputs::init(folder.join("inputs.json"), cx);
+            script_inputs::init(folder.join("inputs"), cx);
             packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
         });
         let (tab, cx) = cx.add_window_view(PlayerView::detached);
@@ -453,7 +471,7 @@ export default function* () {
 
     fn account(username: &str) -> Account {
         Account {
-            name: username.into(),
+            custom_name: None,
             username: username.into(),
             password: "hunter2".into(),
             server: None,
@@ -553,7 +571,7 @@ export default function* () {
     ) -> std::sync::mpsc::Receiver<Msg> {
         let (session, player) = crate::ruffle::Runtime::observed();
         tab.update(cx, |tab, _| {
-            tab.session = session;
+            tab.session = session.into();
             tab.automation
                 .update_scripts(|scripts| scripts.safe_start_stop = true);
         });
@@ -580,8 +598,8 @@ export default function* () {
         cx.executor().allow_parking();
         let (tab, folder, cx) = tab(cx);
         let read = tab.update(cx, |tab, cx| {
-            let exit = tab.session.exit.clone();
-            tab.session.exit.fail("Renderer failed");
+            let exit = tab.session.exit().clone();
+            tab.session.exit().fail("Renderer failed");
             inspector::read_for_tab(folder.join("hunt.cs"), exit, SkuaDiscovery::Automatic, cx)
         });
         assert!(read.await.is_none());
@@ -593,7 +611,7 @@ export default function* () {
         cx.executor().allow_parking();
         let (tab, folder, cx) = tab(cx);
         let read = tab.update(cx, |tab, cx| {
-            let exit = tab.session.exit.clone();
+            let exit = tab.session.exit().clone();
             tab.shutdown();
             inspector::read_for_tab(folder.join("hunt.cs"), exit, SkuaDiscovery::Automatic, cx)
         });
@@ -611,7 +629,7 @@ export default function* () {
         std::fs::write(&entry, FOREVER).unwrap();
         let (runtime, player) = crate::ruffle::Runtime::observed();
         tab.update(cx, |tab, cx| {
-            tab.session = runtime;
+            tab.session = runtime.into();
             tab.start_script(with_no_inputs(entry), cx);
         });
         assert!(tab.read_with(cx, |tab, _| tab.script.status().live));
@@ -723,7 +741,7 @@ export default function* () { yield* Player.getMap(); }"#,
         .unwrap();
         std::fs::write(&farm, FOREVER).unwrap();
         tab.update(cx, |tab, cx| {
-            tab.session = session;
+            tab.session = session.into();
             tab.queue_script(hunt, Values::new(), false, cx);
             tab.queue_script(farm, Values::new(), false, cx);
         });
@@ -736,6 +754,8 @@ export default function* () { yield* Player.getMap(); }"#,
         };
         tab.read_with(cx, |tab, _| {
             tab.session
+                .standard()
+                .unwrap()
                 .fail_with_pending_call(call, anyhow::anyhow!("Renderer failed"))
         });
         settle(&tab, cx, |tab, _| {
@@ -783,7 +803,7 @@ export default function* () { yield* Player.getMap(); }"#,
             tab.queue_script(hunt, kills(7), false, cx);
             tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
             walks(&player).pop().unwrap().try_send(Ok(true)).unwrap();
-            tab.session.exit.fail("Renderer failed");
+            tab.session.exit().fail("Renderer failed");
         });
         cx.run_until_parked();
         tab.read_with(cx, |tab, cx| {
@@ -859,7 +879,7 @@ export default function* () { yield* Player.getMap(); }"#,
         let hunt = folder.join("hunt.ts");
         std::fs::write(&hunt, FOREVER).unwrap();
         tab.update(cx, |tab, cx| {
-            tab.session = session;
+            tab.session = session.into();
             tab.queue_script(hunt, Values::new(), false, cx);
             tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
             let late = fired(tab, WatchdogAction::Restart);
@@ -1090,6 +1110,28 @@ export default function* () { yield* Player.getMap(); }"#,
     }
 
     #[gpui::test]
+    fn a_late_script_result_cannot_end_the_new_players_run(cx: &mut gpui::TestAppContext) {
+        let (tab, folder, cx) = running_tab(cx);
+        let entry = folder.join("forever.ts");
+        std::fs::write(&entry, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            let previous = tab.session.exit().clone();
+            tab.session = crate::ruffle::Runtime::detached().into();
+            tab.queue_script(entry, Values::new(), false, cx);
+            tab.script_ended(previous, Outcome::Completed, cx);
+            assert_eq!(
+                shown(tab, cx),
+                Some(("forever.ts".into(), ScriptPhase::Running))
+            );
+        });
+        end_runs(&tab, cx);
+        assert_eq!(
+            tab.read_with(cx, shown),
+            Some(("forever.ts".into(), ScriptPhase::Stopped))
+        );
+    }
+
+    #[gpui::test]
     fn a_run_that_exits_while_a_restart_is_planned_does_not_restart(cx: &mut gpui::TestAppContext) {
         let (tab, _, cx) = running_tab(cx);
         tab.update(cx, |tab, cx| {
@@ -1099,7 +1141,7 @@ export default function* () { yield* Player.getMap(); }"#,
                 logout: false,
                 close_tab: false,
             };
-            tab.script_ended(exited, cx);
+            tab.script_ended(tab.session.exit().clone(), exited, cx);
             tab.signed_in(online_as("main"), cx);
             assert_eq!(
                 shown(tab, cx),
@@ -1238,7 +1280,7 @@ export default function* () {
         )
         .unwrap();
         tab.update(cx, |tab, cx| {
-            tab.session = session;
+            tab.session = session.into();
             tab.start_script(with_no_inputs(hunt.clone()), cx);
         });
         let next_call = || loop {
@@ -1543,7 +1585,7 @@ export default function* () {
             assert!(offers_stop(&readers.dashboard));
             tab.signed_in(ConnectionStatus::Joining { server: None }, cx);
             let joining = crate::remote::sent(tab, cx);
-            assert_eq!(joining["step"], "Logging in");
+            assert_eq!(joining["statusLabel"], "Starting");
             assert!(joining["blocker"].is_null());
         });
     }
@@ -1639,11 +1681,10 @@ export default function* () {
             mira_ui::init(cx);
             crate::settings::init(folder.join("settings.json"), cx);
             account_settings::init(folder.join("characters"), cx);
-            script_inputs::init(folder.join("inputs.json"), cx);
+            script_inputs::init(folder.join("inputs"), cx);
             packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
             client::init(
                 folder.clone(),
-                reqwest::header::HeaderValue::from_static("test"),
                 crate::army::Armies::new(folder.join("armies")),
                 cx,
             );
@@ -1725,12 +1766,12 @@ export default function* () {
             );
         });
         assert!(player.try_iter().any(
-            |message| matches!(message, Msg::SignIn {server: Some(name), ..} if name == "Twig")
+            |message| matches!(message, Msg::Login(AuthRequest::SignIn {server: Some(name), ..}) if name == "Twig")
         ));
         tab.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
         cx.update(|cx| {
             cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
-                crate::ruffle::net::Server::sample("Twig", 42, 100, 20),
+                crate::net::Server::sample("Twig", 42, 100, 20),
             ]));
             assert!(matches!(
                 commands::select_server(
@@ -1744,7 +1785,7 @@ export default function* () {
             ));
             commands::select_server(connect(), cx).unwrap();
         });
-        assert!(player.try_iter().any(|message| matches!(message, Msg::SignIn { credentials, server: Some(name) } if credentials.username == "main" && name == "Twig")));
+        assert!(player.try_iter().any(|message| matches!(message, Msg::Login(AuthRequest::SignIn { credentials, server: Some(name) }) if credentials.username == "main" && name == "Twig")));
         for status in [
             ConnectionStatus::Reconnecting(Recovery::Attempt { attempt: 1, of: 4 }),
             ConnectionStatus::Joining { server: None },
@@ -1756,7 +1797,7 @@ export default function* () {
             cx.update(|cx| commands::select_server(connect(), cx))
                 .unwrap();
             assert!(player.try_iter().any(
-                |message| matches!(message, Msg::SignIn {server: Some(name), ..} if name == "Twig")
+                |message| matches!(message, Msg::Login(AuthRequest::SignIn {server: Some(name), ..}) if name == "Twig")
             ));
         }
         AccountsStore::flush(&mut cx.to_async()).await.unwrap();
@@ -1989,6 +2030,149 @@ export default function* () {
     }
 
     #[gpui::test]
+    async fn saved_account_runs_clear_paused_work_and_request_login(cx: &mut gpui::TestAppContext) {
+        use crate::fleet::{
+            commands::{self, RunInputs, ScriptRef, TabRefusal},
+            run::{RunEffect, RunTarget, Same},
+        };
+        let (game, folder) = live_client(cx).await;
+        save_accounts(&["main"], cx);
+        let tab = held_tab(
+            game,
+            "main",
+            ConnectionStatus::Disconnected(Relogin::Off),
+            cx,
+        );
+        let path = folder.join("new.ts");
+        std::fs::write(&path, QUICK).unwrap();
+        let shown = |cx: &gpui::TestAppContext| {
+            tab.read_with(cx, |tab, cx| {
+                let presence = Presence::Open(tab.summary(cx));
+                RunTarget {
+                    inputs_revision: script_inputs::revision(&path, cx),
+                    account_id: AccountId::of("main"),
+                    accounts_revision: AccountsStore::read(cx).generation(),
+                    tab_id: Some(tab.tab_id().number()),
+                    revision: Some(tab.control_revision()),
+                    launch_job: None,
+                    same: Same::Restart,
+                    effect: RunEffect::for_account(&presence),
+                }
+            })
+        };
+        let idle = shown(cx);
+        assert_eq!(idle.effect, RunEffect::LogsIn);
+        tab.update(cx, |tab, cx| {
+            tab.edit_queue(cx, |queue| {
+                queue.add(folder.join("old.ts"), Values::default());
+            })
+        });
+        let paused = shown(cx);
+        assert_eq!(paused.effect, RunEffect::Clears);
+        let mut app = cx.to_async();
+        let script = ScriptRef::Path(path.clone());
+        let inputs = RunInputs::Current;
+        let stale =
+            commands::run_account(idle, script.clone(), inputs.clone(), None, &mut app).await;
+        assert!(matches!(stale, Err(TabRefusal::Stale)));
+        cx.update(|cx| script_inputs::save(&path, kills(2), cx));
+        let stale =
+            commands::run_account(paused, script.clone(), inputs.clone(), None, &mut app).await;
+        assert!(matches!(stale, Err(TabRefusal::Stale)));
+        let run = commands::run_account(shown(cx), script, inputs, None, &mut app)
+            .await
+            .unwrap();
+        assert_eq!(run.await, DispatchOutcome::Reached);
+        tab.read_with(cx, |tab, _| {
+            let entries = tab.script.entries();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].script, path);
+            assert!(tab.script.status().playing);
+        });
+        assert!(
+            waits_for_a_launch(game, &tab, cx) || !tab.read_with(cx, |tab, _| tab.signed_out())
+        );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_saved_account_run_replaces_only_the_launch_queue_it_saw(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::fleet::{
+            commands::{self, RunInputs, ScriptRef, TabRefusal},
+            run::{RunEffect, RunTarget, Same},
+        };
+        let (game, folder) = live_client(cx).await;
+        save_accounts(&["first", "main"], cx);
+        cx.update(|cx| cx.global_mut::<TabRegistry>().detached = true);
+        let id = AccountId::of("main");
+        let new = folder.join("new.ts");
+        std::fs::write(&new, QUICK).unwrap();
+        game.update(cx, |client, window, cx| {
+            client.launch(&account("first"), Attention::Background, window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let append = |cx: &mut gpui::TestAppContext| {
+            game.update(cx, |client, window, cx| {
+                let request = JobRequest {
+                    script: folder.join("old.ts"),
+                    values: Default::default(),
+                    preset: None,
+                    replace: false,
+                };
+                client.run_script(&account("main"), request, Attention::Background, window, cx);
+            })
+            .unwrap();
+        };
+        let shown = |cx: &gpui::TestAppContext| {
+            cx.read(|cx| {
+                let presence = &TabRegistry::presences([id.clone()], cx)[&id];
+                assert_eq!(RunEffect::for_account(presence), RunEffect::Clears);
+                RunTarget {
+                    inputs_revision: script_inputs::revision(&new, cx),
+                    account_id: id.clone(),
+                    accounts_revision: AccountsStore::read(cx).generation(),
+                    tab_id: None,
+                    revision: None,
+                    launch_job: presence.launch_job(),
+                    same: Same::Restart,
+                    effect: RunEffect::Clears,
+                }
+            })
+        };
+        append(cx);
+        let old = shown(cx);
+        append(cx);
+        let run = |target, cx: &gpui::TestAppContext| {
+            let mut app = cx.to_async();
+            let script = ScriptRef::Path(new.clone());
+            async move {
+                commands::run_account(target, script, RunInputs::Current, None, &mut app).await
+            }
+        };
+        assert!(matches!(run(old, cx).await, Err(TabRefusal::Stale)));
+        assert_eq!(
+            run(shown(cx), cx).await.unwrap().await,
+            DispatchOutcome::Reached
+        );
+        game.update(cx, |client, window, cx| client.take_turn(window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        game.read_with(cx, |client, cx| {
+            let tab = &client.sessions()[client.session_of(&id, cx).unwrap()].view;
+            let jobs = tab.read(cx).script.entries();
+            assert_eq!(
+                jobs.into_iter().map(|job| job.script).collect::<Vec<_>>(),
+                [new]
+            );
+        })
+        .unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     async fn fleet_dialogs_update_without_waiting_for_a_tab_status_change(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2121,12 +2305,19 @@ export default function* () {
         tab.update(cx, |tab, cx| tab.changed(cx));
         let refreshed = read(cx);
         assert_ne!(paused.controls.revision, refreshed.controls.revision);
-        assert!(std::sync::Arc::ptr_eq(&paused.queue, &refreshed.queue));
+        assert!(std::sync::Arc::ptr_eq(
+            &paused.waiting_jobs,
+            &refreshed.waiting_jobs
+        ));
         assert!(read(cx).queue_paused);
         cx.update(|cx| commands::resume_queue(number, cx).unwrap());
         let running = read(cx);
         assert!(!running.queue_paused);
-        let [a, b, c] = &*running.queue else { panic!() };
+        let entries = |cx: &gpui::TestAppContext| tab.read_with(cx, |tab, _| tab.script.entries());
+        let [a, b, c] = &*paused.waiting_jobs else {
+            panic!()
+        };
+        assert_eq!(running.waiting_jobs.len(), 2);
         let web = tab.read_with(cx, crate::remote::sent);
         let waiting = web["queue"]["waiting"].as_array().unwrap();
         assert_eq!(waiting.len(), 2);
@@ -2135,6 +2326,7 @@ export default function* () {
             json!({ "id": b.id, "index": 1, "scriptId": null, "name": "b.ts" })
         );
         assert_eq!(waiting[1]["id"], json!(c.id));
+        assert_eq!(waiting[1]["index"], 2);
         assert!(!web.to_string().contains(folder.to_str().unwrap()));
         cx.update(|cx| commands::pause_queue(number, cx).unwrap());
         add("d.ts", account(), cx).await;
@@ -2142,23 +2334,25 @@ export default function* () {
             assert!(commands::move_queued(number, b.id, 0, cx).is_err());
             commands::move_queued(number, b.id, 2, cx).unwrap();
         });
-        assert_eq!(read(cx).queue[1].id, c.id);
+        assert_eq!(read(cx).waiting_jobs[0].id, c.id);
         cx.update(|cx| {
             commands::remove_queued(number, c.id, cx).unwrap();
         });
         let paused = read(cx);
         assert!(paused.queue_paused);
-        assert_eq!(paused.queue[0].id, a.id);
-        assert_eq!(paused.queue[1].id, b.id);
-        assert_eq!(paused.queue[2].script, folder.join("d.ts"));
+        assert_eq!(entries(cx)[0].id, a.id);
+        assert_eq!(paused.waiting_jobs[0].id, b.id);
+        assert_eq!(paused.waiting_jobs[1].script, folder.join("d.ts"));
         cx.update(|cx| {
             commands::resume_queue(number, cx).unwrap();
             commands::skip_current(number, cx).unwrap();
             commands::clear_queue(number, cx).unwrap();
         });
         let after = read(cx);
-        assert_eq!(after.queue.len(), 1);
-        assert_eq!(after.queue[0].id, b.id);
+        assert!(after.waiting_jobs.is_empty());
+        let remaining = entries(cx);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, b.id);
         cx.update(|cx| commands::pause_queue(number, cx).unwrap());
         assert!(read(cx).queue_paused);
         cx.update(|cx| commands::resume_queue(number, cx).unwrap());
@@ -2481,7 +2675,7 @@ export default function* () {
         let tab = held_tab(game, "main", online_as("main"), cx);
         let sent = cx.update(|cx| {
             let sent = crate::remote::send(&tab, "run", Some(&hunt), cx);
-            tab.read(cx).session.exit.fail("Renderer failed");
+            tab.read(cx).session.exit().fail("Renderer failed");
             sent
         });
         assert_eq!(answered(sent, cx), Err("NotNow".into()));
@@ -2506,7 +2700,7 @@ export default function* () {
         waiting.update(cx, |tab, cx| {
             tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
             assert!(tab.signed_out() && tab.can_stop());
-            tab.session.exit.fail("Player stopped");
+            tab.session.exit().fail("Player stopped");
             assert_eq!(
                 crate::remote::sent(tab, cx)["actions"],
                 serde_json::json!(["close"])
@@ -2828,7 +3022,7 @@ export default function* () {
 
         assert_eq!(
             start_setup(setup, Conflicts::Ask, cx).await,
-            Err(vec![account("main").name])
+            Err(vec!["main".to_owned()])
         );
         start_setup(setup, Conflicts::Skip, cx).await.unwrap();
         assert_eq!(queued_scripts(&tab, cx), std::slice::from_ref(&manual));
@@ -2917,10 +3111,16 @@ export default function* () {
         let ask = |cx: &mut gpui::TestAppContext| {
             tab.update(cx, |tab, cx| tab.load_script(hunt.clone(), true, cx));
             cx.run_until_parked();
-            tab.read_with(cx, |tab, _| tab.script.jobs.input_job().unwrap())
+            tab.read_with(cx, |tab, cx| {
+                let job = tab.script.jobs.input_job().unwrap();
+                assert_eq!(crate::remote::sent(tab, cx)["blocker"]["jobId"], json!(job));
+                assert_eq!(tab.script_ui.inputs().unwrap().read(cx).job(), Some(job));
+                job
+            })
         };
         let previous = ask(cx);
         let current = ask(cx);
+        assert_ne!(previous, current);
         let request = SetupLaunchRequest {
             setup: SavedSetup::Id(setup),
             conflicts: Conflicts::Replace,
@@ -3154,7 +3354,7 @@ export default function* () {
         let (hunt, farm) = (folder.join("hunt.ts"), folder.join("farm.ts"));
         let accounts = ["first", "main", "alt"]
             .map(|name| json!({ "name": name, "username": name, "password": "hunter2" }));
-        let saved = json!({ "accounts": accounts });
+        let saved = json!({ "version": 2, "accounts": accounts, "setups": [] });
         std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
         cx.update(crate::accounts::AccountsStore::reload);
         let tabs = ["main", "alt"].map(|name| {
@@ -3321,13 +3521,13 @@ export default function* () {
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             tab.watchdog_fired(fired(tab, WatchdogAction::Restart), cx);
             let restarting = readers(tab, cx);
-            assert!(restarting.manager.ends_with(" · Stopping"));
+            assert_eq!(restarting.dashboard["script"]["phase"], "stopping");
             assert!(restarting.stops);
             assert_eq!(stoppable(tab, cx), Some("hunt.ts".into()));
             tab.stop_script(cx);
             assert!(!readers(tab, cx).stops);
             assert_eq!(stoppable(tab, cx), None);
-            tab.script_ended(Outcome::Stopped, cx);
+            tab.script_ended(tab.session.exit().clone(), Outcome::Stopped, cx);
             let stopped = Some(("hunt.ts".into(), ScriptPhase::Stopped));
             assert_eq!(shown(tab, cx), stopped, "the watchdog restarted it");
         });
@@ -3396,7 +3596,7 @@ export default function* () {
             let stopping = Some(("hunt.ts".into(), ScriptPhase::Stopping));
             assert_eq!(shown(tab, cx), stopping);
             assert_eq!(busy_with(tab, cx), Some("hunt.ts".into()));
-            tab.script_ended(Outcome::Stopped, cx);
+            tab.script_ended(tab.session.exit().clone(), Outcome::Stopped, cx);
             let held = Some(("hunt.ts".into(), ScriptPhase::Held));
             assert_eq!(shown(tab, cx), held);
             assert_eq!(busy_with(tab, cx), Some("hunt.ts".into()));
@@ -3466,7 +3666,7 @@ export default function* () {
     }
 
     #[gpui::test]
-    fn every_reader_shows_a_run_as_stopping_until_it_ends(cx: &mut gpui::TestAppContext) {
+    fn the_script_controls_show_a_run_as_stopping_until_it_ends(cx: &mut gpui::TestAppContext) {
         let (tab, folder, cx) = running_tab(cx);
         let forever = folder.join("forever.ts");
         std::fs::write(&forever, FOREVER).unwrap();
@@ -3478,8 +3678,8 @@ export default function* () {
             assert_eq!(readers(tab, cx).queue, [Some("Running".to_owned())]);
             tab.stop_script(cx);
             let readers = readers(tab, cx);
-            assert_eq!(readers.sidebar, "Running <1m · forever.ts · Stopping");
-            assert_eq!(readers.manager, "Running <1m · forever.ts · Stopping");
+            assert_eq!(readers.sidebar, "Running <1m · forever.ts");
+            assert_eq!(readers.manager, "Running <1m · forever.ts");
             assert!(!readers.stops);
             assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
             assert_eq!(readers.bar, "Stopping forever.ts");
@@ -3510,8 +3710,8 @@ export default function* () {
         let can_run = tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
             assert!(!walk.is_closed(), "the player has arrived");
-            assert_eq!(readers.sidebar, "Running <1m · forever.ts · Stopping");
-            assert_eq!(readers.manager, "Running <1m · forever.ts · Stopping");
+            assert_eq!(readers.sidebar, "Running <1m · forever.ts");
+            assert_eq!(readers.manager, "Running <1m · forever.ts");
             assert!(!readers.stops);
             assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
             assert_eq!(readers.dashboard["script"]["phase"], "stopping");
@@ -3632,11 +3832,11 @@ export default function* () {
                 let dashboard = readers(tab, cx).dashboard;
                 assert_eq!(dashboard["script"]["phase"], "needsInput", "{label}");
                 assert_eq!(dashboard["status"], "needsYou", "{label}");
-                assert_eq!(
-                    dashboard["blocker"],
-                    json!({"kind": kind, "label": label}),
-                    "{label}"
-                );
+                let mut blocker = json!({"kind": kind, "label": label});
+                if kind == "missingInput" {
+                    blocker["jobId"] = json!(tab.script.jobs.input_job().unwrap());
+                }
+                assert_eq!(dashboard["blocker"], blocker, "{label}");
                 assert_eq!(offers(&dashboard, "login"), login, "{label}");
             });
         }

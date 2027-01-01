@@ -1,0 +1,57 @@
+--- quickjs.c
++++ quickjs.c
+@@ -8427,4 +8427,13 @@
+ #define JS_BACKTRACE_FLAG_FILTER_FUNC      (1 << 2)
+
++static void put_source_position(DynBuf *s, int line, int column)
++{
++    char buf[32];
++    dbuf_putc(s, ':');
++    dbuf_put(s, buf, i32toa(buf, line));
++    dbuf_putc(s, ':');
++    dbuf_put(s, buf, i32toa(buf, column));
++}
++
+ /* if filename != NULL, an additional level is added with the filename
+    and line number information (used for parse error). */
+@@ -8494,7 +8503,8 @@
+         if (filename) {
+             i++;
+-            dbuf_printf(&dbuf, "    at %s", filename);
++            dbuf_putstr(&dbuf, "    at ");
++            dbuf_putstr(&dbuf, filename);
+             if (line_num != -1)
+-                dbuf_printf(&dbuf, ":%d:%d", line_num, col_num);
++                put_source_position(&dbuf, line_num, col_num);
+             dbuf_putc(&dbuf, '\n');
+         }
+@@ -8541,5 +8551,6 @@
+             else
+                 str1 = func_name_str;
+-            dbuf_printf(&dbuf, "    at %s", str1);
++            dbuf_putstr(&dbuf, "    at ");
++            dbuf_putstr(&dbuf, str1);
+             JS_FreeCString(ctx, func_name_str);
+
+@@ -8552,8 +8563,9 @@
+                 line_num1 = find_line_num(ctx, b, pc, &col_num1);
+                 atom_str = b->filename ? JS_AtomToCString(ctx, b->filename) : NULL;
+-                dbuf_printf(&dbuf, " (%s", atom_str ? atom_str : "<null>");
++                dbuf_putstr(&dbuf, " (");
++                dbuf_putstr(&dbuf, atom_str ? atom_str : "<null>");
+                 JS_FreeCString(ctx, atom_str);
+                 if (line_num1 != -1)
+-                    dbuf_printf(&dbuf, ":%d:%d", line_num1, col_num1);
++                    put_source_position(&dbuf, line_num1, col_num1);
+                 dbuf_putc(&dbuf, ')');
+             } else if (b) {
+@@ -8561,7 +8573,7 @@
+                 // handler in JS_CallInternal. Almost never user observable
+                 // except with intercepting JS proxies that throw exceptions.
+-                dbuf_printf(&dbuf, " (missing)");
++                dbuf_putstr(&dbuf, " (missing)");
+             } else {
+-                dbuf_printf(&dbuf, " (native)");
++                dbuf_putstr(&dbuf, " (native)");
+             }
+             dbuf_putc(&dbuf, '\n');

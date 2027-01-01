@@ -1,4 +1,4 @@
-use gpui::{App, Bounds, Context, Pixels, Subscription, Window};
+use gpui::{App, Bounds, Context, EntityId, Pixels, Subscription, Window};
 
 use super::{Loading, PlayerView, UNFOCUSED_FRAME, input};
 use crate::ruffle::{
@@ -21,6 +21,10 @@ pub(super) struct Display {
 }
 
 impl Display {
+    pub(super) fn is_hidden(&self) -> bool {
+        matches!(self.source, Source::Hidden)
+    }
+
     pub(super) fn unavailable(&self) -> bool {
         self.picture.is_none() && matches!(self.source, Source::Unavailable(_))
     }
@@ -46,6 +50,7 @@ enum FrameState {
 }
 
 struct Stream {
+    game: EntityId,
     slot: Viewport,
     frames: async_channel::Receiver<Surface>,
     next: Option<Surface>,
@@ -58,39 +63,35 @@ impl Stream {
         slot: Viewport,
         frames: async_channel::Receiver<Surface>,
         state: FrameState,
-        window: &Window,
+        game: EntityId,
         cx: &mut Context<PlayerView>,
     ) -> Self {
         let incoming = frames.clone();
-        let task = cx.spawn_in(window, async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             loop {
                 let received = incoming.recv().await;
-                let update = cx.update(|window, cx| {
-                    this.update(cx, |view, cx| {
-                        let Source::Streaming(stream) = &mut view.display.source else {
-                            return false;
-                        };
-                        if !stream.frames.same_channel(&incoming) {
-                            return false;
-                        }
-                        let Ok(frame) = received else {
-                            view.display.source = Source::Unavailable(slot);
-                            window.refresh();
-                            return false;
-                        };
-                        // Refresh just the window. Other tools observe this tab.
-                        if stream.accept(frame, cx) {
-                            window.refresh();
-                        }
-                        true
-                    })
+                let update = this.update(cx, |view, cx| {
+                    let Source::Streaming(stream) = &mut view.display.source else {
+                        return false;
+                    };
+                    if !stream.frames.same_channel(&incoming) {
+                        return false;
+                    }
+                    let Ok(frame) = received else {
+                        view.display.source = Source::Unavailable(slot);
+                        App::notify(cx, game);
+                        return false;
+                    };
+                    stream.accept(frame, cx);
+                    true
                 });
-                if !matches!(update, Ok(Ok(true))) {
+                if !matches!(update, Ok(true)) {
                     break;
                 }
             }
         });
         Self {
+            game,
             slot,
             frames,
             next: None,
@@ -99,16 +100,17 @@ impl Stream {
         }
     }
 
-    fn accept(&mut self, frame: Surface, cx: &App) -> bool {
+    fn accept(&mut self, frame: Surface, cx: &mut App) -> bool {
         debug_assert_eq!(frame.layout.slot, self.slot);
         if !presentable(&frame, cx) {
             return false;
         }
         self.next = Some(frame);
+        cx.notify(self.game);
         true
     }
 
-    fn ready(&mut self, cx: &App) -> bool {
+    fn ready(&mut self, cx: &mut App) -> bool {
         // AppKit can deliver an entire zoom through synchronous draws before
         // the foreground executor runs. Pick up the first frame here too.
         self.state == FrameState::Presented
@@ -179,18 +181,23 @@ impl PlayerView {
     }
 
     pub(super) fn throttle(&self, window: &Window) {
+        let Some(player) = self.session.standard() else {
+            return;
+        };
         let focused = self.selected && window.is_window_active();
         self.automation.set_unfocused(!focused);
-        self.session
-            .send(ViewEvent::Throttle((!focused).then_some(UNFOCUSED_FRAME)));
+        player.send(ViewEvent::Throttle((!focused).then_some(UNFOCUSED_FRAME)));
     }
 
     pub(super) fn hide(&mut self) {
         if !matches!(self.display.source, Source::Hidden) {
             self.display.source = Source::Hidden;
-            self.session.hide();
+            let Some(player) = self.session.standard() else {
+                return;
+            };
+            player.hide();
             if self.hovered {
-                self.session.send(ViewEvent::MouseLeave);
+                player.send(ViewEvent::MouseLeave);
                 self.hovered = false;
             }
         }
@@ -202,6 +209,9 @@ impl PlayerView {
     }
 
     pub(super) fn sync_minimal_state(&mut self) {
+        if self.session.standard().is_none() {
+            return;
+        }
         if self.automation.minimal_rendering() {
             self.clear_display();
             self.covering_minimal = true;
@@ -238,16 +248,25 @@ impl PlayerView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.session.standard().is_none() {
+            return true;
+        }
         let Some(slot) = input::viewport(area, window.scale_factor()) else {
             self.hide();
             return true;
         };
         if !self.can_draw() {
             self.clear_display();
-            self.session.resize(slot);
+            if let Some(player) = self.session.standard_mut() {
+                player.resize(slot);
+            }
             return true;
         }
         let current = request == FrameRequest::Current;
+        if !current {
+            // Listen for the incoming tile before it joins the visible layout.
+            self.game.read(cx);
+        }
         // Inactive tiles may show their own exact-size preview until the
         // first fresh frame. It cannot receive game input.
         let preview = matches!(request, FrameRequest::Pending { selected: false })
@@ -296,15 +315,21 @@ impl PlayerView {
         } else {
             FrameState::Waiting
         };
-        let frames = self.session.prepare_frame(slot);
-        self.display.source = Source::Streaming(Stream::new(slot, frames, state, window, cx));
+        let Some(player) = self.session.standard_mut() else {
+            return true;
+        };
+        let frames = player.prepare_frame(slot);
+        self.display.source =
+            Source::Streaming(Stream::new(slot, frames, state, self.game.entity_id(), cx));
         preview
     }
 
     pub(super) fn seed_layout(&mut self, area: Bounds<Pixels>, window: &Window) {
         self.layout(area, window);
-        if let Some(slot) = input::viewport(area, window.scale_factor()) {
-            self.session.resize(slot);
+        if let Some(player) = self.session.standard_mut()
+            && let Some(slot) = input::viewport(area, window.scale_factor())
+        {
+            player.resize(slot);
         }
     }
 

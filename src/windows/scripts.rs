@@ -1,6 +1,6 @@
 use mira_ui::StyledExt as _;
 use std::{
-    cell::Cell,
+    cell::{Cell, LazyCell, OnceCell},
     collections::{HashMap, HashSet},
     fs,
     hash::BuildHasher as _,
@@ -141,7 +141,14 @@ enum Row {
     Script(Entry),
 }
 
-fn script_paths(rows: &[Row]) -> impl Iterator<Item = &Path> {
+struct Listing {
+    scope: Scope,
+    query: String,
+    rows: Rc<[Row]>,
+    selected: OnceCell<Option<usize>>,
+}
+
+fn script_paths(rows: &[Row]) -> impl Iterator<Item = &Path> + Clone {
     rows.iter().filter_map(|row| match row {
         Row::Script(entry) => Some(entry.path.as_path()),
         Row::Source(_) => None,
@@ -155,32 +162,47 @@ enum Scope {
     Source(usize),
 }
 
+impl Scope {
+    fn entries(self, entries: &[LibraryEntry]) -> &[LibraryEntry] {
+        let source = match self {
+            Self::All => return entries,
+            Self::BuiltIn => None,
+            Self::Source(index) => Some(index),
+        };
+        // The catalog appends each source in order after the built-in scripts.
+        let start = entries.partition_point(|entry| entry.source < source);
+        let end = entries.partition_point(|entry| entry.source <= source);
+        &entries[start..end]
+    }
+}
+
 fn library_rows(
     entries: &[LibraryEntry],
     sources: &[ScriptSource],
     query: &str,
     scope: Scope,
 ) -> Vec<Row> {
-    let scripts = |source: Option<usize>, query: &str| -> Vec<Row> {
-        entries
-            .iter()
-            .filter(|entry| entry.source == source && entry.matches(query))
-            .map(Entry::from)
-            .map(Row::Script)
-            .collect()
-    };
-    match scope {
-        Scope::BuiltIn => return scripts(None, query),
-        Scope::Source(index) => return scripts(Some(index), query),
-        Scope::All => {}
+    let entries = scope.entries(entries);
+    let mut rows = Vec::new();
+    if query.is_empty() {
+        let headers = if scope == Scope::All {
+            sources.len().min(entries.len())
+        } else {
+            0
+        };
+        rows.reserve(entries.len() + headers);
     }
-    let mut rows = scripts(None, query);
-    for (index, source) in sources.iter().enumerate() {
-        let named = source.name.to_lowercase().contains(query);
-        let listed = scripts(Some(index), if named { "" } else { query });
-        if !listed.is_empty() {
-            rows.push(Row::Source(index));
-            rows.extend(listed);
+    for group in entries.chunk_by(|a, b| a.source == b.source) {
+        let header = group[0].source.filter(|_| scope == Scope::All);
+        let all = query.is_empty()
+            || header.is_some_and(|i| sources[i].name.to_lowercase().contains(query));
+        let mut listed = group
+            .iter()
+            .filter(|entry| all || entry.matches(query))
+            .peekable();
+        if listed.peek().is_some() {
+            rows.extend(header.map(Row::Source));
+            rows.extend(listed.map(Entry::from).map(Row::Script));
         }
     }
     rows
@@ -386,6 +408,7 @@ pub(super) struct ScriptsWindow {
     skua: PathBuf,
     types: PathBuf,
     library: Option<Arc<LibrarySnapshot>>,
+    listing: Cell<Option<Listing>>,
     scanning: Option<Task<()>>,
     search: Entity<Input>,
     room: Entity<Input>,
@@ -401,7 +424,8 @@ pub(super) struct ScriptsWindow {
     chosen: Option<(Option<PathBuf>, PathBuf)>,
     forms: HashMap<FormKey, Form>,
     generation: u64,
-    loading: HashMap<FormKey, Task<()>>,
+    loading: HashMap<PathBuf, Task<()>>,
+    declarations: HashMap<PathBuf, InputRead>,
     skua_options: HashMap<PathBuf, Arc<SkuaOptions>>,
     unfinished: HashMap<FormKey, inputs_form::Unfinished>,
     retry_button: Option<(FormKey, FocusHandle)>,
@@ -460,24 +484,30 @@ fn pick_rank(
 
 fn remember_neighbor<'a>(
     navigation: &mut LibraryNavigation,
-    previous: impl Iterator<Item = &'a Path>,
+    previous: impl Iterator<Item = &'a Path> + Clone,
     picks: &HashMap<PathBuf, u64>,
-    present: &HashSet<&Path>,
+    present: impl Fn(&Path) -> bool,
 ) {
-    let previous: Vec<_> = previous.collect();
-    let Some((index, order)) = previous
-        .iter()
+    let Some((index, path, order)) = previous
+        .clone()
         .enumerate()
-        .map(|(index, path)| (index, pick_rank(path, picks, navigation.fallback.as_ref())))
-        .max_by_key(|(index, order)| (*order, std::cmp::Reverse(*index)))
+        .map(|(index, path)| {
+            (
+                index,
+                path,
+                pick_rank(path, picks, navigation.fallback.as_ref()),
+            )
+        })
+        .max_by_key(|(index, _, order)| (*order, std::cmp::Reverse(*index)))
     else {
         return;
     };
-    if !present.contains(previous[index]) {
+    if !present(path) {
+        let previous: Vec<_> = previous.collect();
         navigation.fallback = previous[index + 1..]
             .iter()
             .chain(previous[..index].iter().rev())
-            .find(|path| present.contains(*path))
+            .find(|path| present(path))
             .map(|path| (path.to_path_buf(), order.unwrap_or(0)));
     }
 }
@@ -487,39 +517,58 @@ struct QueueNavigation {
     selected: Option<(QueuedJobId, usize)>,
     list: ScrollHandle,
     detail: ScrollHandle,
+    _release: Option<Subscription>,
 }
 
 impl QueueNavigation {
-    fn index(&self, queue: &[QueuedJob]) -> Option<usize> {
-        if queue.is_empty() {
-            return None;
+    fn locate(&self, at: impl Fn(usize) -> Option<QueuedJobId>) -> Option<(QueuedJobId, usize)> {
+        let Some((wanted, previous)) = self.selected else {
+            return at(0).map(|id| (id, 0));
+        };
+        if at(previous) == Some(wanted) {
+            return self.selected;
         }
-        Some(self.selected.map_or(0, |(id, previous)| {
-            if queue.get(previous).is_some_and(|entry| entry.id == id) {
-                previous
-            } else {
-                queue
-                    .iter()
-                    .position(|entry| entry.id == id)
-                    .unwrap_or(previous.min(queue.len() - 1))
+        let mut fallback = None;
+        for (index, id) in (0..).map_while(at).enumerate() {
+            if id == wanted {
+                return Some((id, index));
             }
-        }))
+            if index <= previous {
+                fallback = Some((id, index));
+            }
+        }
+        fallback
     }
 
+    fn index(&self, queue: &[QueuedJob]) -> Option<usize> {
+        self.locate(|i| queue.get(i).map(|job| job.id))
+            .map(|(_, index)| index)
+    }
+
+    #[cfg(test)]
     fn pick(&mut self, index: Option<usize>, queue: &[QueuedJob]) {
-        let selection = index.and_then(|index| Some((queue.get(index)?.id, index)));
+        self.select(index.and_then(|index| Some((queue.get(index)?.id, index))));
+    }
+
+    fn select(&mut self, selection: Option<(QueuedJobId, usize)>) {
         if self.selected.map(|(id, _)| id) != selection.map(|(id, _)| id) {
             self.detail = ScrollHandle::new();
         }
         self.selected = selection;
     }
 
-    fn after_removal(&mut self, previous: &[QueuedJobId], selected: usize, queue: &[QueuedJob]) {
-        let index = previous[selected..]
+    fn after_removal(
+        &mut self,
+        previous: &[QueuedJobId],
+        selected: usize,
+        remaining: impl Iterator<Item = QueuedJobId>,
+    ) {
+        let positions: HashMap<_, _> = remaining.enumerate().map(|(i, id)| (id, i)).collect();
+        let neighbor = previous[selected..]
             .iter()
             .chain(previous[..selected].iter().rev())
-            .find_map(|id| queue.iter().position(|entry| entry.id == *id));
-        self.pick(index, queue);
+            .find_map(|id| positions.get(id).map(|&index| (*id, index)));
+        self.select(neighbor);
     }
 }
 
@@ -629,6 +678,7 @@ impl ScriptsWindow {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Changed => {
                         this.search_view = LibraryNavigation::default();
+                        this.forget_selection();
                         cx.notify();
                     }
                     InputEvent::Submitted => {
@@ -637,8 +687,8 @@ impl ScriptsWindow {
                         {
                             return;
                         }
-                        let rows = this.rows(cx);
-                        if let Some(index) = this.selection(&rows, cx)
+                        let (rows, selected) = this.listed(cx);
+                        if let Some(index) = selected
                             && let Row::Script(entry) = &rows[index]
                             && let Some(navigation) = this.library_navigation(cx)
                         {
@@ -714,6 +764,7 @@ impl ScriptsWindow {
             folder,
             types,
             library: None,
+            listing: Cell::new(None),
             scanning: None,
             search,
             room,
@@ -730,6 +781,7 @@ impl ScriptsWindow {
             forms: HashMap::new(),
             generation: 0,
             loading: HashMap::new(),
+            declarations: HashMap::new(),
             skua_options: HashMap::new(),
             unfinished: HashMap::new(),
             retry_button: None,
@@ -752,6 +804,12 @@ impl ScriptsWindow {
     }
 
     fn switched(&mut self, cx: &mut Context<Self>) {
+        if let Some(load) = &self.inspecting
+            && load.entry.is_some()
+        {
+            self.inspecting = None;
+            self.retry_button = None;
+        }
         self._view_changes = self.view().map(|view| {
             vec![
                 cx.subscribe(&view, |this, _, change: &TabSummaryChanged, cx| {
@@ -944,6 +1002,8 @@ impl ScriptsWindow {
             let _ = this.update(cx, |this, cx| {
                 this.scanning = None;
                 this.generation += 1;
+                this.loading.clear();
+                this.declarations.clear();
                 crate::script_inputs::refresh_paths(retargeted, cx);
                 if !changed.is_empty() {
                     for previous in changed {
@@ -985,32 +1045,31 @@ impl ScriptsWindow {
         {
             return;
         }
+        let present = |path: &Path| scanned.entry(path).is_some();
         if let Some(old) = &self.library {
-            let present: HashSet<_> = scanned
-                .entries
-                .iter()
-                .map(|entry| entry.path.as_path())
-                .collect();
             for (source, navigation) in &mut self.library_views {
                 let Some(scope) = scope(old, source.as_deref(), &self.folder) else {
                     continue;
                 };
-                let previous = library_rows(&old.entries, &old.sources, "", scope);
-                remember_neighbor(navigation, script_paths(&previous), &self.picks, &present);
+                let previous = scope
+                    .entries(&old.entries)
+                    .iter()
+                    .map(|entry| entry.path.as_path());
+                remember_neighbor(navigation, previous, &self.picks, present);
             }
             if self.searching(cx) {
                 let previous = self.rows(cx);
                 let query = self.search.read(cx).text().trim().to_lowercase();
                 let current = library_rows(&scanned.entries, &scanned.sources, &query, Scope::All);
+                let matches: HashSet<_> = script_paths(&current).collect();
                 remember_neighbor(
                     &mut self.search_view,
                     script_paths(&previous),
                     &self.picks,
-                    &script_paths(&current).collect(),
+                    |path| matches.contains(path),
                 );
             }
-            self.picks
-                .retain(|path, _| present.contains(path.as_path()));
+            self.picks.retain(|path, _| present(path));
         }
         let missing = match &self.page {
             Page::Library(root) => scope(&scanned, root.as_deref(), &self.folder).is_none(),
@@ -1027,13 +1086,14 @@ impl ScriptsWindow {
             && let Some(path) = self
                 .view()
                 .and_then(|view| view.read(cx).script.entry().cloned())
-                .filter(|path| scanned.entries.iter().any(|entry| &entry.path == path))
+                .filter(|path| present(path))
         {
             self.picks.insert(path, 0);
         }
         if checked.is_none_or(|library| !Arc::ptr_eq(library, &scanned)) {
             self.refresh_forms(None, cx);
         }
+        self.listing.take();
         self.library = Some(scanned);
     }
 
@@ -1051,15 +1111,26 @@ impl ScriptsWindow {
             .map(|(index, _)| index)
     }
 
+    fn forget_selection(&mut self) {
+        if let Some(listing) = self.listing.get_mut() {
+            listing.selected.take();
+        }
+    }
+
     fn pick(&mut self, path: PathBuf) {
+        self.forget_selection();
         self.pick_order += 1;
         self.picks.insert(path, self.pick_order);
         self.chosen = None;
     }
 
     fn rows(&self, cx: &App) -> Rc<[Row]> {
+        self.listed(cx).0
+    }
+
+    fn listed(&self, cx: &App) -> (Rc<[Row]>, Option<usize>) {
         let Some(library) = &self.library else {
-            return Rc::new([]);
+            return Default::default();
         };
         let page = self.shown_page(cx);
         let root = match &page {
@@ -1067,10 +1138,25 @@ impl ScriptsWindow {
             _ => None,
         };
         let Some(scope) = scope(library, root, &self.folder) else {
-            return Rc::new([]);
+            return Default::default();
         };
         let query = self.search.read(cx).text().trim().to_lowercase();
-        library_rows(&library.entries, &library.sources, &query, scope).into()
+        let listing = self
+            .listing
+            .take()
+            .filter(|listing| listing.scope == scope && listing.query == query)
+            .unwrap_or_else(|| Listing {
+                rows: library_rows(&library.entries, &library.sources, &query, scope).into(),
+                selected: OnceCell::new(),
+                scope,
+                query,
+            });
+        let selected = *listing
+            .selected
+            .get_or_init(|| self.selection(&listing.rows, cx));
+        let rows = listing.rows.clone();
+        self.listing.set(Some(listing));
+        (rows, selected)
     }
 
     fn searching(&self, cx: &App) -> bool {
@@ -1101,6 +1187,7 @@ impl ScriptsWindow {
         if searching {
             self.search.update(cx, |search, cx| search.set_text("", cx));
         }
+        self.listing.take();
         self.page = page;
         if self.page == Page::CoreBots {
             self.show_core_bots(cx);
@@ -1137,8 +1224,8 @@ impl ScriptsWindow {
         if !matches!(self.shown_page(cx), Page::Library(_)) {
             return;
         }
-        let rows = self.rows(cx);
-        let Some(mut index) = self.selection(&rows, cx) else {
+        let (rows, selected) = self.listed(cx);
+        let Some(mut index) = selected else {
             return;
         };
         while let Some(next) = index
@@ -1809,7 +1896,8 @@ impl ScriptsWindow {
     }
 
     fn target(&self, cx: &App) -> Option<Entry> {
-        self.target_in(&self.rows(cx), cx)
+        let (rows, selected) = self.listed(cx);
+        self.target_in(&rows, selected, cx)
     }
 
     fn chosen_file(&self, cx: &App) -> Option<&Path> {
@@ -1820,7 +1908,7 @@ impl ScriptsWindow {
         }
     }
 
-    fn target_in(&self, rows: &[Row], cx: &App) -> Option<Entry> {
+    fn target_in(&self, rows: &[Row], selected: Option<usize>, cx: &App) -> Option<Entry> {
         if let Some(path) = self.chosen_file(cx) {
             return Some(Entry {
                 source: None,
@@ -1829,7 +1917,7 @@ impl ScriptsWindow {
                 folder: None,
             });
         }
-        match &rows[self.selection(rows, cx)?] {
+        match &rows[selected?] {
             Row::Script(entry) => Some(entry.clone()),
             _ => None,
         }
@@ -1892,7 +1980,7 @@ impl ScriptsWindow {
                 *generation == self.generation && !self.skua_options.contains_key(path)
             }
         });
-        if current || self.loading.contains_key(&key) {
+        if current || self.loading.contains_key(path) {
             return;
         }
         if packages::is_skua_script(path) {
@@ -1919,28 +2007,29 @@ impl ScriptsWindow {
             }
             return;
         }
+        let declared = match queued {
+            Some(_) => self.declarations.get(path).cloned(),
+            None => self.declarations.remove(path),
+        };
+        if let Some(read) = declared {
+            self.loaded(
+                key,
+                FormSource::Static(self.generation),
+                read,
+                None,
+                queued,
+                cx,
+            );
+            return;
+        }
         let read = inspector::read_static(path.to_owned(), cx);
-        let generation = self.generation;
         let task = cx.spawn({
-            let key = key.clone();
+            let path = path.to_owned();
             async move |this, cx| {
                 let read = read.await;
                 let _ = this.update(cx, |this, cx| {
-                    this.loading.remove(&key);
-                    let entry = match key {
-                        FormKey::Entry(id) => {
-                            this.queue(cx).into_iter().find(|entry| entry.id == id)
-                        }
-                        FormKey::Script(_) => None,
-                    };
-                    this.loaded(
-                        key,
-                        FormSource::Static(generation),
-                        read,
-                        None,
-                        entry.as_ref(),
-                        cx,
-                    );
+                    this.loading.remove(&path);
+                    this.declarations.insert(path, read);
                     cx.notify();
                 });
             }
@@ -1954,7 +2043,7 @@ impl ScriptsWindow {
             });
             self.waiting = Some((path.to_owned(), Instant::now(), wake));
         }
-        self.loading.insert(key, task);
+        self.loading.insert(path.to_owned(), task);
     }
 
     fn load_options(&mut self, key: FormKey, script: PathBuf, cx: &mut Context<Self>) {
@@ -2144,14 +2233,16 @@ impl ScriptsWindow {
                 let values = values.clone();
                 this.edit_queue(cx, |queue| queue.set_values(id, values));
             }));
-            if queued.is_some_and(|entry| {
-                entry.waiting()
-                    && entry.values.is_some()
-                    && !packages::is_skua_script(&entry.script)
-            }) && inputs.read(cx).definition().is_some()
+            if let Some(entry) = queued
+                && entry.waiting()
+                && let Some(saved) = entry.values.as_deref()
+                && !packages::is_skua_script(&entry.script)
+                && inputs.read(cx).definition().is_some()
             {
                 let values = inputs.read(cx).edited();
-                self.edit_queue(cx, |queue| queue.set_values(id, values));
+                if values.as_ref() != Some(saved) {
+                    self.edit_queue(cx, |queue| queue.set_values(id, values));
+                }
             }
         }
         self.forms.insert(
@@ -2202,16 +2293,23 @@ impl ScriptsWindow {
         }
     }
 
+    fn queue_navigation(
+        &mut self,
+        view: &Entity<PlayerView>,
+        cx: &Context<Self>,
+    ) -> &mut QueueNavigation {
+        let id = view.entity_id();
+        self.queues.entry(id).or_insert_with(|| QueueNavigation {
+            _release: Some(cx.observe_release(view, move |this, _, _| {
+                this.queues.remove(&id);
+            })),
+            ..Default::default()
+        })
+    }
+
     fn queue(&self, cx: &App) -> Vec<QueuedJob> {
         self.view()
             .map_or_else(Vec::new, |view| view.read(cx).script.entries())
-    }
-
-    fn offers(&self, cx: &App) -> (bool, bool) {
-        self.view().map_or((false, false), |view| {
-            let status = view.read(cx).script.status();
-            (status.can_skip, status.can_stop_queue)
-        })
     }
 
     fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
@@ -2222,19 +2320,15 @@ impl ScriptsWindow {
     }
 
     fn remove_queue_entries(&mut self, cx: &mut Context<Self>, remove: impl FnOnce(&mut Queue)) {
-        let Some(shown) = &self.shown else {
+        let Some(view) = self.view() else {
             return;
         };
-        let Some(view) = shown.view.upgrade() else {
-            return;
-        };
-        let queue = view.read(cx).script.entries();
-        let navigation = self.queues.entry(shown.id).or_default();
-        let selected = navigation.index(&queue);
-        let previous: Vec<_> = queue.iter().map(|entry| entry.id).collect();
+        let previous: Vec<_> = view.read(cx).script.entry_ids().collect();
+        let navigation = self.queue_navigation(&view, cx);
+        let selected = navigation.locate(|i| previous.get(i).copied());
         view.update(cx, |view, cx| view.edit_queue(cx, remove));
-        if let Some(selected) = selected {
-            navigation.after_removal(&previous, selected, &view.read(cx).script.entries());
+        if let Some((_, index)) = selected {
+            navigation.after_removal(&previous, index, view.read(cx).script.entry_ids());
         }
         cx.notify();
     }
@@ -2246,6 +2340,19 @@ impl ScriptsWindow {
         self.edit_queue(cx, |queue| {
             queue.add(script, values);
         });
+    }
+
+    fn queue_ready(&self, queue: &[QueuedJob], cx: &App) -> bool {
+        let mut waiting = queue.iter().filter(|entry| entry.waiting()).peekable();
+        waiting.peek().is_some()
+            && waiting.all(|entry| {
+                self.ready(
+                    &FormKey::Entry(entry.id),
+                    &entry.script,
+                    entry.values.is_some(),
+                    cx,
+                )
+            })
     }
 
     fn start_queue(&mut self, cx: &mut Context<Self>) {
@@ -2274,17 +2381,21 @@ impl ScriptsWindow {
     }
 
     fn move_queued(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        let queue = self.queue(cx);
-        let (Some(moved), Some(target)) = (queue.get(from), queue.get(to)) else {
+        let Some(view) = self.view() else {
             return;
         };
-        let (id, to) = (moved.id, target.id);
-        self.edit_queue(cx, |queue| queue.move_entry(id, to));
-        let queue = self.queue(cx);
-        if let Some(shown) = &self.shown {
-            let index = queue.iter().position(|entry| entry.id == id);
-            self.queues.entry(shown.id).or_default().pick(index, &queue);
-        }
+        let jobs = &view.read(cx).script.jobs;
+        let (Some(id), Some(target)) = (jobs.id_at(from), jobs.id_at(to)) else {
+            return;
+        };
+        self.edit_queue(cx, |queue| queue.move_entry(id, target));
+        let index = view
+            .read(cx)
+            .script
+            .entry_ids()
+            .position(|entry| entry == id);
+        self.queue_navigation(&view, cx)
+            .select(index.map(|i| (id, i)));
     }
 
     fn act_on_tab(
@@ -2459,9 +2570,8 @@ impl ScriptsWindow {
         let meta = self.inputs_form(key).map(|form| &form.read(cx).meta);
         let listed = self
             .library
-            .iter()
-            .flat_map(|library| &library.entries)
-            .find(|entry| entry.path == path);
+            .as_ref()
+            .and_then(|library| library.entry(path));
         About {
             name: meta
                 .and_then(|meta| meta.name.clone())
@@ -2710,13 +2820,10 @@ impl ScriptsWindow {
         .flush()
         .on_select(move |index, _, cx| {
             let _ = this.update(cx, |this, cx| {
-                if let Some(shown) = &this.shown
-                    && let Some(view) = shown.view.upgrade()
-                {
-                    this.queues
-                        .entry(shown.id)
-                        .or_default()
-                        .pick(Some(index), &view.read(cx).script.entries());
+                if let Some(view) = this.view() {
+                    let id = view.read(cx).script.jobs.id_at(index);
+                    this.queue_navigation(&view, cx)
+                        .select(id.map(|id| (id, index)));
                     cx.notify();
                 }
             });
@@ -2809,18 +2916,14 @@ impl ScriptsWindow {
     fn library(
         &self,
         headings: Rc<[(SharedString, Option<SharedString>)]>,
-        rows: Rc<[Row]>,
+        (rows, selected): (Rc<[Row]>, Option<usize>),
         folder_width: Pixels,
         list: &VirtualListState,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let count = rows.len();
-        let selected = if self.chosen_file(cx).is_some() {
-            None
-        } else {
-            self.selection(&rows, cx)
-        };
+        let selected = selected.filter(|_| self.chosen_file(cx).is_none());
         let picks = rows.clone();
         let opens = rows.clone();
         let this = cx.entity().downgrade();
@@ -2949,28 +3052,54 @@ impl Render for ScriptsWindow {
         let has_tab = self.shown.is_some();
         let available = self.available();
         let page = self.shown_page(cx);
-        let (rows, chosen, target) = if let Page::Library(source) = &page {
-            let rows = self.rows(cx);
-            let target = self.target_in(&rows, cx);
+        let (rows, picked, chosen, target) = if let Page::Library(source) = &page {
+            let (rows, picked) = self.listed(cx);
+            let target = self.target_in(&rows, picked, cx);
             let path = target.as_ref().map(|target| target.path.clone());
             let chosen = target.map(|target| {
                 self.load_form(Load::Shown(&target.path), cx);
                 self.detail_entry(source, self.searching(cx), target)
             });
-            (rows, chosen, path)
+            (rows, picked, chosen, path)
         } else {
-            (Rc::new([]) as Rc<[Row]>, None, None)
+            Default::default()
         };
         let open_file = self.chosen_file(cx).is_some();
-        let queue = self.queue(cx);
-        let (can_skip, can_stop_queue) = self.offers(cx);
-        let queued: HashSet<QueuedJobId> = self
-            .client
-            .read(cx)
-            .views()
-            .iter()
-            .flat_map(|view| view.read(cx).script.entry_ids())
-            .collect();
+        let view = self.view();
+        let script = view.as_ref().map(|view| &view.read(cx).script);
+        let selected = view.as_ref().and_then(|view| {
+            let jobs = &view.read(cx).script.jobs;
+            let navigation = match self.queues.get_mut(&view.entity_id()) {
+                Some(navigation) => navigation,
+                None => {
+                    jobs.id_at(0)?;
+                    self.queue_navigation(view, cx)
+                }
+            };
+            let selection = navigation.locate(|i| jobs.id_at(i));
+            navigation.select(selection);
+            selection.map(|(_, index)| index)
+        });
+        let queue = match script {
+            Some(script) if page == Page::Queue => script.entries(),
+            _ => Vec::new(),
+        };
+        let (unfinished, can_skip, can_stop_queue) = script.map_or((0, false, false), |script| {
+            let status = script.status();
+            (
+                script.jobs.unfinished_count(),
+                status.can_skip,
+                status.can_stop_queue,
+            )
+        });
+        let queued = LazyCell::new(|| {
+            self.client
+                .read(cx)
+                .views()
+                .iter()
+                .flat_map(|view| view.read(cx).script.entry_ids())
+                .collect::<HashSet<_>>()
+        });
         let kept = |key: &FormKey| match key {
             FormKey::Script(_) => true,
             FormKey::Entry(id) => queued.contains(id),
@@ -2986,12 +3115,8 @@ impl Render for ScriptsWindow {
             self.preload(&rows, cx);
             self.evict(&rows, target.as_deref(), cx);
         }
-        let selected = self.shown.as_ref().and_then(|shown| {
-            let navigation = self.queues.entry(shown.id).or_default();
-            let index = navigation.index(&queue);
-            navigation.pick(index, &queue);
-            index
-        });
+        // Discard completed reads only after every visible form has had a chance to use them.
+        self.declarations.clear();
         if let Some(load) = &self.inspecting {
             let keep = match load.entry {
                 None => chosen
@@ -3020,21 +3145,6 @@ impl Render for ScriptsWindow {
             )
         });
         let can_run = self.can_run(cx);
-        let unfinished = queue
-            .iter()
-            .filter(|entry| !matches!(entry.state, QueueState::Ended { .. }))
-            .count();
-        let waiting = queue.iter().find(|entry| entry.waiting());
-        let startable = queue.iter().filter(|entry| entry.waiting()).all(|entry| {
-            self.ready(
-                &FormKey::Entry(entry.id),
-                &entry.script,
-                entry.values.is_some(),
-                cx,
-            )
-        });
-        let finished = queue.len() > unfinished;
-        let underway = queue.iter().any(QueuedJob::underway);
         let tab_id = self.shown.as_ref().map_or(0, |shown| shown.id.as_u64());
         let status = self.run_status(cx);
         let private = matches!(
@@ -3168,7 +3278,7 @@ impl Render for ScriptsWindow {
                         .map(|(library, navigation)| {
                             self.library(
                                 source_headings(library, (&folders, &installed)),
-                                rows,
+                                (rows, picked),
                                 list_width * 0.45,
                                 &navigation.list,
                                 window,
@@ -3247,7 +3357,7 @@ impl Render for ScriptsWindow {
                     .child(
                         Button::new("queue-clear-finished", "Clear finished")
                             .variant(Variant::Ghost)
-                            .disabled(!available || !finished)
+                            .disabled(!available || queue.len() == unfinished)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.remove_queue_entries(cx, Queue::clear_finished);
                             })),
@@ -3255,7 +3365,7 @@ impl Render for ScriptsWindow {
                     .child(
                         Button::new("queue-clear", "Clear queue")
                             .variant(Variant::Ghost)
-                            .disabled(!available || queue.len() == usize::from(underway))
+                            .disabled(!available || queue.iter().all(QueuedJob::underway))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.remove_queue_entries(cx, Queue::clear);
                             })),
@@ -3277,7 +3387,7 @@ impl Render for ScriptsWindow {
                             } else {
                                 Button::new("queue-start", "Start queue")
                                     .variant(Variant::Primary)
-                                    .disabled(!available || waiting.is_none() || !startable)
+                                    .disabled(!available || !self.queue_ready(&queue, cx))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.start_queue(cx);
                                     }))

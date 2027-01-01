@@ -19,12 +19,11 @@ use mira_ui::{
 };
 
 use super::{
-    Ask, Manager, Scope,
+    Manager, Scope,
     account::Action,
     blocker::{Blocker, Quick},
     drag::{Over, Rows},
     run::RunRequest,
-    tab_of,
     view::{Items, back_link, list_fade, targets_item, title},
 };
 use crate::{
@@ -34,7 +33,7 @@ use crate::{
     tabs::{
         dialogs::DialogReply,
         presence::{Presence, Standing},
-        setup::{Conflicts, stoppable},
+        setup::{Conflicts, can_stop},
     },
     windows::{
         glance::{Glance, Ink, dot},
@@ -82,42 +81,76 @@ fn columns(pane: Pixels, theme: &Theme) -> usize {
     ((inner + gap) / (ROW_MIN + gap)).floor().clamp(1.0, 6.0) as usize
 }
 
-pub(super) struct Row {
-    pub(super) account: Account,
+struct Row<'a> {
+    id: AccountId,
+    account: Account,
     glance: Glance,
-    blocker: Option<Blocker>,
+    blocker: Option<Blocker<'a>>,
 }
 
 impl Manager {
-    pub(super) fn rows(&self, fleet: &FleetSnapshot, now: Instant, cx: &App) -> Vec<Row> {
-        let mut rows: Vec<Row> = self
+    fn ordered<'a, 'b>(
+        &self,
+        fleet: &'a FleetSnapshot,
+        cx: &'b App,
+    ) -> Vec<(AccountId, &'b Account, &'a Presence)> {
+        let mut accounts: Vec<_> = self
             .scope_accounts(cx)
-            .into_iter()
             .map(|account| {
                 let id = account.id();
                 let presence = fleet.presence(&id).unwrap_or(&Presence::Closed(None));
-                let tab = presence
-                    .standing()
-                    .needs_you()
-                    .then(|| tab_of(fleet, &id))
-                    .flatten();
+                (id, account, presence)
+            })
+            .collect();
+        accounts.sort_by_key(|(_, _, presence)| !presence.standing().needs_you());
+        accounts
+    }
+
+    pub(super) fn shown(&self, cx: &App) -> Vec<AccountId> {
+        self.ordered(self.fleet.read(cx).snapshot(), cx)
+            .into_iter()
+            .filter(|(_, _, presence)| self.shows(presence.standing()))
+            .map(|(id, _, _)| id)
+            .collect()
+    }
+
+    fn rows<'a>(&self, fleet: &'a FleetSnapshot, cx: &App) -> Vec<Row<'a>> {
+        let now = Instant::now();
+        let fixes = self.filter == Some(Standing::NeedsYou);
+        let mut linked = None;
+        self.ordered(fleet, cx)
+            .into_iter()
+            .map(|(id, account, presence)| {
+                let tab = match presence {
+                    Presence::Open(summary)
+                        if summary.asking() || (fixes && summary.standing().needs_you()) =>
+                    {
+                        linked
+                            .get_or_insert_with(|| fleet.linked_tabs())
+                            .get(&id)
+                            .copied()
+                    }
+                    _ => None,
+                };
                 let question = tab
                     .and_then(|tab| tab.active_dialog.as_ref())
                     .map(|dialog| dialog.request.message());
                 Row {
+                    id,
                     glance: Glance::of(presence, question, now),
-                    blocker: Blocker::of(presence, tab),
-                    account,
+                    blocker: if fixes {
+                        Blocker::of(presence, tab)
+                    } else {
+                        None
+                    },
+                    account: account.clone(),
                 }
             })
-            .collect();
-        rows.sort_by_key(|row| !row.glance.standing.needs_you());
-        rows
+            .collect()
     }
 
-    pub(super) fn shows(&self, row: &Row) -> bool {
-        self.filter
-            .is_none_or(|filter| row.glance.standing == filter)
+    fn shows(&self, standing: Standing) -> bool {
+        self.filter.is_none_or(|filter| standing == filter)
     }
 
     pub(super) fn overview(
@@ -130,7 +163,7 @@ impl Manager {
         let pane = window.viewport_size().width - self.sidebar_width(theme, cx);
         self.columns = columns(pane, theme);
         nav::set_scroll_root(&self.grid_scroll, window, cx);
-        let rows = self.rows(fleet, Instant::now(), cx);
+        let mut rows = self.rows(fleet, cx);
         if self
             .filter
             .is_some_and(|filter| !rows.iter().any(|row| row.glance.standing == filter))
@@ -142,24 +175,24 @@ impl Manager {
             Scope::Setup(id) => fleet.setup(id),
         };
         let empty = rows.is_empty();
-        let order: Vec<Account> = rows
+        let status = self.status_line(theme, &rows, window, cx);
+        rows.retain(|row| self.shows(row.glance.standing));
+        let picked: Vec<_> = rows
             .iter()
-            .filter(|row| self.shows(row))
+            .filter(|row| self.checked.contains(&row.id))
             .map(|row| row.account.clone())
             .collect();
-        let mut picked = order.clone();
-        picked.retain(|account| self.checked.contains(&account.id()));
         let picking = !picked.is_empty();
         let actions = if picking {
-            self.pick_tools(picked.len() < order.len(), cx)
+            self.pick_tools(picked.len() < rows.len(), cx)
         } else {
             match setup {
                 Some(view) => self.setup_actions(theme, view, cx),
-                None => self.fleet_actions(&order, fleet, cx),
+                None => self.fleet_actions(&rows, fleet, cx),
             }
         };
         let actions = self.header_actions(theme, actions, picking);
-        let header = self.overview_header(theme, setup, &rows, actions, window, cx);
+        let header = self.overview_header(theme, setup, status, actions, window, cx);
         let schedulable =
             setup.filter(|view| view.planned.is_some() || start_blocked(view).is_none());
         let schedule = schedulable.map(|view| {
@@ -170,23 +203,22 @@ impl Manager {
                 .pb(theme.space(2.0))
                 .child(self.schedule_control(theme, view, window, cx))
         });
-        let shown: Vec<Row> = rows.into_iter().filter(|row| self.shows(row)).collect();
         let dragged = self.dragging_grid().then(|| {
             let rows = Rows {
                 scroll: self.grid_scroll.clone(),
-                ids: order.iter().map(Account::id).collect(),
+                ids: rows.iter().map(|row| row.id.clone()).collect(),
                 first: 0,
             };
             self.drag_layer(rows, cx)
         });
-        let centered: Vec<bool> = shown
+        let centered: Vec<bool> = rows
             .chunks(self.columns)
             .flat_map(|line| {
                 let one_line = !line.iter().any(|row| row.glance.has_line());
                 std::iter::repeat_n(one_line, line.len())
             })
             .collect();
-        let shown: Vec<AnyElement> = shown
+        let shown: Vec<AnyElement> = rows
             .into_iter()
             .zip(centered)
             .map(|(row, centered)| self.account_row(theme, row, centered, picking, window, cx))
@@ -216,7 +248,7 @@ impl Manager {
                                 let scroll = this.grid_scroll.clone();
                                 let rows = Rows {
                                     scroll: scroll.clone(),
-                                    ids: this.shown(cx).iter().map(Account::id).collect(),
+                                    ids: this.shown(cx),
                                     first: 0,
                                 };
                                 let from = rows.at(event.position);
@@ -283,12 +315,11 @@ impl Manager {
         &self,
         theme: &Theme,
         setup: Option<&SetupView>,
-        rows: &[Row],
+        status: Div,
         actions: Div,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let status = self.status_line(theme, rows, window, cx);
         let about = v_flex()
             .flex_1()
             .min_w(TITLE_MIN)
@@ -436,23 +467,26 @@ impl Manager {
 
     fn fleet_actions(
         &self,
-        order: &[Account],
+        rows: &[Row],
         fleet: &FleetSnapshot,
         cx: &mut Context<Self>,
     ) -> Vec<Button> {
-        let mut working = order.to_vec();
-        working.retain(|account| {
-            let id = account.id();
-            fleet
-                .presence(&id)
-                .is_some_and(|presence| busy(&id, presence, cx))
-        });
+        let mut working = Vec::new();
+        let mut shown = Vec::with_capacity(rows.len());
+        for row in rows {
+            if fleet
+                .presence(&row.id)
+                .is_some_and(|presence| can_stop(&row.id, presence, cx))
+            {
+                working.push(row.account.clone());
+            }
+            shown.push(row.id.clone());
+        }
         let stop = (!working.is_empty()).then(|| {
             Button::new("stop-all", "Stop all").on_click(
                 cx.listener(move |this, _, _, cx| this.stop(working.clone(), HashSet::new(), cx)),
             )
         });
-        let shown: Vec<AccountId> = order.iter().map(Account::id).collect();
         let run = Button::new("run", "Run…")
             .variant(Variant::Primary)
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -512,11 +546,11 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Row {
+            id,
             account,
             glance,
             blocker,
         } = row;
-        let id = account.id();
         let username = account.username.clone();
         let name = redacted::account(&account, cx);
         let ink = Ink::of(theme, glance.standing, false);
@@ -527,18 +561,16 @@ impl Manager {
         let bleed = theme.space(2.0);
         let box_gap = theme.space(2.5);
         let has_line = glance.has_line();
-        let fixes = blocker
-            .filter(|_| self.filter == Some(Standing::NeedsYou))
-            .map(|blocker| {
-                h_flex()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .flex_wrap()
-                    .gap(theme.space(1.5))
-                    .pl(theme.layout.check + box_gap)
-                    .pb(theme.space(2.5))
-                    .children(self.quick_fix(&account, &blocker, cx))
-            });
-        let items = account_menu(cx.weak_entity(), account.clone());
+        let fixes = blocker.map(|blocker| {
+            h_flex()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .flex_wrap()
+                .gap(theme.space(1.5))
+                .pl(theme.layout.check + box_gap)
+                .pb(theme.space(2.5))
+                .children(self.quick_fix(&account, &blocker, cx))
+        });
+        let items = account_menu(cx.weak_entity(), account, picking);
         let state = if checked {
             CheckedState::Checked
         } else {
@@ -719,7 +751,7 @@ impl Manager {
                 if edit && self.page.account().is_none() {
                     fixes.push(act(
                         1,
-                        "Edit account",
+                        "Edit login",
                         |this, account, cx| this.edit(Some(&account), cx),
                         cx,
                     ));
@@ -827,11 +859,7 @@ pub(super) fn small(theme: &Theme) -> Pixels {
     theme.typography.body - px(1.0)
 }
 
-fn busy(id: &AccountId, presence: &Presence, cx: &App) -> bool {
-    !stoppable([(id.clone(), presence)], cx).is_empty()
-}
-
-fn account_menu(this: WeakEntity<Manager>, account: Account) -> Items {
+fn account_menu(this: WeakEntity<Manager>, account: Account, picking: bool) -> Items {
     Rc::new(move |_, cx| {
         let Some(manager) = this.upgrade() else {
             return Vec::new();
@@ -839,7 +867,6 @@ fn account_menu(this: WeakEntity<Manager>, account: Account) -> Items {
         let id = account.id();
         let manager = manager.read(cx);
         let fleet = manager.fleet.read(cx).snapshot().clone();
-        let checked = manager.checked.contains(&id);
         let mut items: Vec<MenuItem> = Action::in_menu(&id, &fleet, cx)
             .into_iter()
             .map(|action| {
@@ -849,38 +876,16 @@ fn account_menu(this: WeakEntity<Manager>, account: Account) -> Items {
                 })
             })
             .collect();
-        let select = if checked { "Deselect" } else { "Select" };
-        items.extend([
-            MenuItem::separator(),
-            targets_item(&this, &[], select, move |manager, _, _, cx| {
-                manager.pick(id.clone(), false, cx)
-            }),
-            edit_item(&this, &account),
-            remove_item(&this, &account, cx),
-        ]);
+        if picking {
+            items.extend([
+                MenuItem::separator(),
+                targets_item(&this, &[], "View account", move |manager, _, _, cx| {
+                    manager.open_page(id.clone(), cx)
+                }),
+            ]);
+        }
         items
     })
-}
-
-fn edit_item(this: &WeakEntity<Manager>, account: &Account) -> MenuItem {
-    let edited = account.clone();
-    targets_item(this, &[], "Edit account", move |manager, _, _, cx| {
-        manager.edit(Some(&edited), cx)
-    })
-}
-
-fn remove_item(this: &WeakEntity<Manager>, account: &Account, cx: &App) -> MenuItem {
-    let ask = Ask::Remove {
-        account: account.clone(),
-    };
-    let remove = targets_item(this, &[], "Remove account…", move |manager, _, _, cx| {
-        manager.ask(ask.clone(), cx)
-    })
-    .danger();
-    match super::busy(&account.id(), cx) {
-        Some(blocked) => remove.disabled(true).description(blocked),
-        None => remove,
-    }
 }
 
 #[cfg(test)]

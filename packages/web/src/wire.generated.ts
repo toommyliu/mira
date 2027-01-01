@@ -1,4 +1,4 @@
-export type API = 7;
+export const API = 17;
 export type Values = Readonly<Record<string, unknown>>;
 export type AccountId = string;
 export type SetupId = string;
@@ -24,19 +24,23 @@ export type Request =
       readonly choices: ReadonlyArray<string>;
     });
 export type Days = ReadonlyArray<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun">;
-export type ScheduleTrigger = { readonly at: string; readonly days: Days };
-export type RunResult =
-  | "started"
-  | "noSetup"
-  | "accountsUnreadable"
-  | "noScript"
-  | "noMembers"
-  | "scriptBroken"
-  | "dotnetUnavailable"
-  | "needsInputs"
-  | "inputsUnreadable"
-  | "unavailable";
-export type ScheduleOutcome = { readonly at: string; readonly result: RunResult };
+export type ScheduleTrigger = {
+  readonly at: string;
+  readonly days: Days;
+  readonly restartInterrupted?: true;
+};
+export type RunEffect = "starts" | "opens" | "logsIn" | "stops" | "clears" | "stays";
+export type Same = "leave" | "restart";
+export type RunTarget = {
+  readonly accountId: AccountId;
+  readonly accountsRevision: number;
+  readonly inputsRevision: number;
+  readonly tabId?: number | null;
+  readonly revision?: number | null;
+  readonly launchJob?: QueuedJobId | null;
+  readonly same: Same;
+  readonly effect: RunEffect;
+};
 export type Standing = "needsYou" | "starting" | "running" | "done" | "idle" | "offline";
 export type Place = {
   readonly server: string | null;
@@ -118,17 +122,16 @@ export type TabScript = {
   readonly activity: string | null;
   readonly time: Time | null;
 };
-export type FleetClock = { readonly zone: string | null; readonly refresh: string };
+export type LastRun = { readonly at: string; readonly label: string; readonly started: boolean };
 export type Plan = {
   readonly trigger: ScheduleTrigger;
-  readonly last: ScheduleOutcome | null;
+  readonly last: LastRun | null;
   readonly next: Next | null;
 };
 export type Row = {
   readonly presence: PresenceName;
   readonly status: Standing;
   readonly statusLabel: string;
-  readonly step?: string;
   readonly login: LoginState;
   readonly percent: number | null;
   readonly attempt: readonly [number, number] | null;
@@ -148,6 +151,8 @@ export type AccountRow = {
   readonly name: string;
   readonly username: string;
   readonly preferredServer: string | null;
+  readonly runEffect: RunEffect;
+  readonly launchJob: QueuedJobId | null;
 } & Row;
 export type SetupStep = {
   readonly scriptId: string | null;
@@ -169,17 +174,25 @@ export type SetupRow = {
   readonly stoppable: boolean;
   readonly planned: Plan | null;
 };
-export type Fleet = {
+export type FleetClock = {
+  readonly zone: string | null;
+  readonly refresh: string;
+  readonly defaultStart: string;
+};
+export type Head = {
   readonly api: number;
   readonly instance: string;
   readonly revision: number;
   readonly accountsRevision: number;
   readonly scriptsRevision: number;
+  readonly recentScript: string | null;
   readonly clock: FleetClock;
+};
+export type Fleet = {
   readonly accounts: ReadonlyArray<AccountRow>;
   readonly tabs: ReadonlyArray<Row>;
   readonly setups: ReadonlyArray<SetupRow>;
-};
+} & Head;
 export type ServerState = "idle" | "running" | "done" | "failed";
 export type Server = {
   readonly name: string;
@@ -204,12 +217,18 @@ export type LineJson = {
   readonly run?: true;
   readonly repeats?: number;
 };
-export type Hello = { readonly api: number; readonly instance: string; readonly streamId: string };
+export type Repeat = { readonly id: number; readonly at: number; readonly repeats: number };
+export type Hello = {
+  readonly api: number;
+  readonly instance: string;
+  readonly streamId: string;
+  readonly time: number;
+};
 export type LogEvent = {
   readonly tabId: number;
   readonly reset?: number;
   readonly gap?: true;
-  readonly repeat?: LineJson;
+  readonly repeat?: Repeat;
   readonly lines?: ReadonlyArray<LineJson>;
 };
 export type Closed = { readonly tabId: number; readonly closed: boolean };
@@ -220,7 +239,9 @@ export type Conflicting = {
   readonly names: ReadonlyArray<string>;
   readonly confirm: string;
 };
-export type Created = { readonly setupId?: SetupId };
+export type ScheduleConflict = { readonly error: string; readonly overlap: boolean };
+export type Answered = { readonly status: number; readonly body: unknown };
+export type Created = { readonly effects?: ReadonlyArray<RunEffect>; readonly setupId?: SetupId };
 export type PresetSummary = { readonly id: string; readonly name: string };
 export type SourceType = "folder" | "package" | "skua";
 export type ScriptKind = "typescript" | "skua";
@@ -267,13 +288,19 @@ export type Entry = {
 export type Library = {
   readonly sources: ReadonlyArray<Source>;
   readonly entries: ReadonlyArray<Entry>;
-  readonly recents: ReadonlyArray<string>;
 };
+export type ScriptPresets = {
+  readonly id: string;
+  readonly presets: ReadonlyArray<PresetSummary>;
+  readonly presetsRevision: number;
+};
+export type RunPreset = { readonly replaced?: ReadonlyArray<string> } & Preset;
 export type ScriptInputs = {
   readonly fields: ReadonlyArray<InputField>;
   readonly unread: boolean;
-  readonly presets: ReadonlyArray<Preset>;
+  readonly presets: ReadonlyArray<RunPreset>;
   readonly current: Values;
+  readonly replaced?: ReadonlyArray<string>;
   readonly defaults: Values;
 };
 export type Pairing = { readonly grant: string };
@@ -318,6 +345,17 @@ export type Action =
         | "skip_current"
         | "clear_queue";
     } & { readonly tabId: number; readonly revision: number })
+  | ({ readonly type: "plan_run" } & {
+      readonly accounts: ReadonlyArray<AccountId>;
+      readonly scriptId: string;
+      readonly values: Values;
+      readonly same: Same;
+    })
+  | ({ readonly type: "run_account" } & {
+      readonly target: RunTarget;
+      readonly scriptId: string;
+      readonly inputs: Inputs;
+    })
   | ({ readonly type: "run" | "replace" | "enqueue" } & Script)
   | ({ readonly type: "answer_inputs" } & {
       readonly tabId: number;
@@ -373,4 +411,9 @@ export type Action =
       readonly setupId: SetupId;
       readonly trigger: ScheduleTrigger;
     });
-export type Command = { readonly instance: string } & Action;
+export type Command = { readonly instance: string; readonly sentAt: number } & Action;
+export type Bulk = {
+  readonly instance: string;
+  readonly sentAt: number;
+  readonly commands: ReadonlyArray<Action>;
+};

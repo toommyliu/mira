@@ -1,12 +1,8 @@
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
 use gpui::{App, AppContext as _, Global, Task};
-use reqwest::header::HeaderValue;
 
-use crate::{ruffle::net, worker::AppIoRuntime};
+use crate::{moment::Moment, net, worker::AppIoRuntime};
 
 const SERVERS_FRESH_FOR: Duration = Duration::from_secs(60);
 const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
@@ -15,27 +11,27 @@ const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
 pub(crate) enum ServerCheckStatus {
     Idle,
     Running,
-    Done(Instant),
-    Failed(Instant),
+    Done(Moment),
+    Failed(Moment),
 }
 
 impl ServerCheckStatus {
-    pub(crate) fn fresh_for(self, now: Instant) -> Duration {
+    fn fresh_for(self, now: Moment) -> Duration {
         match self {
-            Self::Done(at) => (at + SERVERS_FRESH_FOR).saturating_duration_since(now),
+            Self::Done(at) => SERVERS_FRESH_FOR.saturating_sub(now.since(at)),
             _ => Duration::ZERO,
         }
     }
 
-    pub(crate) fn needs_check(self, now: Instant) -> bool {
+    fn needs_check(self, now: Moment) -> bool {
         self.ready(now) && self.fresh_for(now).is_zero()
     }
 
-    fn ready(self, now: Instant) -> bool {
+    fn ready(self, now: Moment) -> bool {
         match self {
             Self::Idle => true,
             Self::Running => false,
-            Self::Done(at) | Self::Failed(at) => now >= at + SERVERS_RECHECK_AFTER,
+            Self::Done(at) | Self::Failed(at) => now.since(at) >= SERVERS_RECHECK_AFTER,
         }
     }
 }
@@ -44,7 +40,7 @@ type ServerFetch = Box<dyn Fn(&App) -> Task<anyhow::Result<Vec<net::Server>>>>;
 
 pub(crate) struct ServerDirectory {
     list: Vec<net::Server>,
-    fetched_at: Option<Instant>,
+    fetched_at: Option<Moment>,
     status: ServerCheckStatus,
     fetch: ServerFetch,
 }
@@ -52,11 +48,10 @@ pub(crate) struct ServerDirectory {
 impl Global for ServerDirectory {}
 
 impl ServerDirectory {
-    pub(crate) fn new(io: Arc<AppIoRuntime>, device: HeaderValue) -> Self {
+    pub(crate) fn new(io: Arc<AppIoRuntime>) -> Self {
         Self::with_fetch(Box::new(move |cx| {
             let io = io.clone();
-            let device = device.clone();
-            cx.background_spawn(async move { io.handle()?.block_on(net::servers(device)) })
+            cx.background_spawn(async move { io.handle()?.block_on(net::servers()) })
         }))
     }
 
@@ -71,21 +66,23 @@ impl ServerDirectory {
 
     #[cfg(test)]
     pub(crate) fn sample(list: Vec<net::Server>) -> Self {
-        let now = Instant::now();
+        Self::sample_at(list, Moment::now())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sample_at(list: Vec<net::Server>, checked: Moment) -> Self {
         Self {
             list,
-            fetched_at: Some(now),
-            status: ServerCheckStatus::Done(now),
+            fetched_at: Some(checked),
+            status: ServerCheckStatus::Done(checked),
             fetch: Box::new(|_| Task::ready(Ok(vec![]))),
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn sample_after_failure(list: Vec<net::Server>, cx: &App) -> Self {
+    pub(crate) fn sample_after_failure(list: Vec<net::Server>) -> Self {
         Self {
-            status: ServerCheckStatus::Failed(
-                cx.background_executor().now() - SERVERS_RECHECK_AFTER,
-            ),
+            status: ServerCheckStatus::Failed(Moment::ago(SERVERS_RECHECK_AFTER)),
             ..Self::with_fetch(Box::new(move |cx| {
                 let list = list.clone();
                 let executor = cx.background_executor().clone();
@@ -95,6 +92,16 @@ impl ServerDirectory {
                 })
             }))
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail(cx: &mut App) {
+        cx.global_mut::<Self>().status =
+            ServerCheckStatus::Failed(Moment::ago(SERVERS_RECHECK_AFTER));
+    }
+
+    pub(crate) fn fetched_at(cx: &App) -> Option<Moment> {
+        cx.try_global::<Self>()?.fetched_at
     }
 
     pub(crate) fn servers(cx: &App) -> &[net::Server] {
@@ -107,7 +114,7 @@ impl ServerDirectory {
             .filter(|directory| {
                 directory
                     .fetched_at
-                    .is_some_and(|at| cx.background_executor().now() < at + SERVERS_FRESH_FOR)
+                    .is_some_and(|at| Moment::now_in(cx).since(at) < SERVERS_FRESH_FOR)
             })
             .map_or(&[], |directory| &directory.list)
     }
@@ -118,11 +125,19 @@ impl ServerDirectory {
     }
 
     pub(crate) fn ready(cx: &App) -> bool {
-        Self::status(cx).ready(cx.background_executor().now())
+        Self::status(cx).ready(Moment::now_in(cx))
+    }
+
+    pub(crate) fn needs_check(cx: &App) -> bool {
+        Self::status(cx).needs_check(Moment::now_in(cx))
+    }
+
+    pub(crate) fn fresh_for(cx: &App) -> Duration {
+        Self::status(cx).fresh_for(Moment::now_in(cx))
     }
 
     pub(crate) fn refresh_if_stale(cx: &mut App) {
-        if Self::status(cx).needs_check(cx.background_executor().now()) {
+        if Self::needs_check(cx) {
             Self::refresh(cx);
         }
     }
@@ -130,7 +145,7 @@ impl ServerDirectory {
     pub(crate) fn refresh(cx: &mut App) {
         let Some(directory) = cx
             .try_global::<Self>()
-            .filter(|directory| directory.status.ready(cx.background_executor().now()))
+            .filter(|directory| directory.status.ready(Moment::now_in(cx)))
         else {
             return;
         };
@@ -139,7 +154,7 @@ impl ServerDirectory {
         cx.spawn(async move |cx| {
             let checked = checked.await;
             cx.update(|cx| {
-                let now = cx.background_executor().now();
+                let now = Moment::now_in(cx);
                 let directory = cx.global_mut::<Self>();
                 directory.status = match checked {
                     Ok(list) => {
@@ -174,7 +189,7 @@ mod tests {
         cx.update(|cx| {
             let mut directory =
                 ServerDirectory::sample(vec![net::Server::sample("Twig", 42, 100, 20)]);
-            let checked = cx.background_executor().now() - SERVERS_RECHECK_AFTER;
+            let checked = Moment::ago(SERVERS_RECHECK_AFTER);
             directory.status = ServerCheckStatus::Done(checked);
             directory.fetched_at = Some(checked);
             cx.set_global(directory);
@@ -184,8 +199,23 @@ mod tests {
                 ServerCheckStatus::Running
             ));
             assert_eq!(ServerDirectory::fresh_servers(cx)[0].name, "Twig");
-            cx.global_mut::<ServerDirectory>().fetched_at =
-                Some(cx.background_executor().now() - SERVERS_FRESH_FOR);
+            cx.global_mut::<ServerDirectory>().fetched_at = Some(Moment::ago(SERVERS_FRESH_FOR));
+            assert!(ServerDirectory::fresh_servers(cx).is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_list_from_before_the_mac_slept_needs_checking_again(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut directory =
+                ServerDirectory::sample(vec![net::Server::sample("Twig", 42, 100, 20)]);
+            let checked = Moment::now();
+            assert!(!ServerCheckStatus::Done(checked).needs_check(Moment::now()));
+            let checked = checked.before_sleep(SERVERS_FRESH_FOR);
+            directory.status = ServerCheckStatus::Done(checked);
+            directory.fetched_at = Some(checked);
+            cx.set_global(directory);
+            assert!(ServerDirectory::needs_check(cx));
             assert!(ServerDirectory::fresh_servers(cx).is_empty());
         });
     }
@@ -210,7 +240,7 @@ mod tests {
         cx.update(|cx| {
             ServerDirectory::refresh(cx);
             assert_eq!(ServerDirectory::servers(cx)[0].name, "Twig");
-            assert!(!ServerDirectory::status(cx).needs_check(cx.background_executor().now()));
+            assert!(!ServerDirectory::needs_check(cx));
         });
         assert_eq!(calls.get(), 1);
     }

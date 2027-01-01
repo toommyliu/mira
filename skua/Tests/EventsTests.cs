@@ -281,20 +281,55 @@ public class EventsTests
     }
 
     [Fact]
-    public void A_sent_packet_reaches_scripts_without_the_debug_length()
+    public void Extension_packets_reach_scripts_with_or_without_a_raw_listener()
+    {
+        var bot = Offline.Bot();
+        var received = new List<string>();
+        bot.Events.ExtensionPacketReceived += _ => received.Add("event");
+        var item = new JsonObject { ["event"] = "extensionResponse", ["packet"] = """{ "type": "str", "dataObj": ["chatm","hi"] }""" };
+
+        Runner.Deliver(bot, (Flash)bot.Flash, item);
+        bot.Flash.FlashCall += (function, args) => received.Add($"{function} {args[0]}");
+        Runner.Deliver(bot, (Flash)bot.Flash, item);
+
+        Assert.Equal(["event", """pext {"params":{"type":"str","dataObj":["chatm","hi"]}}""", "event"], received);
+    }
+
+    [Fact]
+    public void Extension_packets_stay_separate_after_a_large_or_malformed_message()
+    {
+        var bot = Offline.Bot();
+        var received = new List<string>();
+        bot.Events.ExtensionPacketReceived += packet => received.Add((string)packet["params"]["text"]);
+        void Deliver(string packet) => Runner.Deliver(bot, (Flash)bot.Flash, new JsonObject { ["event"] = "extensionResponse", ["packet"] = packet });
+        var text = new string('x', 8192);
+        var large = $$"""{"text":"{{text}}"}""";
+
+        Assert.Throws<Newtonsoft.Json.JsonReaderException>(() => Deliver(large + "{}"));
+        Assert.Throws<Newtonsoft.Json.JsonReaderException>(() => Deliver(large[..^1]));
+        Deliver(large);
+        Deliver("""{"text":"ok"}""");
+
+        Assert.Equal([text, "ok"], received);
+    }
+
+    [Fact]
+    public void Raw_packets_reach_listeners_without_the_debug_length()
     {
         var bot = Offline.Bot();
         var cells = new List<(string Cell, string Pad)>();
         var packets = new List<string>();
         bot.Events.CellChanged += (_, cell, pad) => cells.Add((cell, pad));
-        bot.Flash.FlashCall += (function, args) => { if (function == "packet") packets.Add((string)args[0]); };
-        void Send(string line) => Runner.Deliver(bot, (Flash)bot.Flash, new JsonObject { ["event"] = "smartFoxDebug", ["line"] = line });
+        void Deliver(string line) => Runner.Deliver(bot, (Flash)bot.Flash, new JsonObject { ["event"] = "smartFoxDebug", ["line"] = line });
 
-        Send("[Sending - STR]: %xt%zm%moveToCell%1%Enter%Spawn%, (len: 33)");
-        Send("[Sending - STR]: %xt%zm%moveToCell%1%Enter%, (len: 27)");
+        Deliver("[Sending - STR]: %xt%zm%moveToCell%1%Start%Left%");
+        bot.Flash.FlashCall += (function, args) => packets.Add($"{function} {args[0]}");
+        Deliver("[Sending - STR]: %xt%zm%moveToCell%1%Enter%Spawn%, (len: 33)");
+        Deliver("[Sending - STR]: %xt%zm%moveToCell%1%Enter%, (len: 27)");
+        Deliver("[ RECEIVED ]: %xt%pong%, (len: 9)");
 
-        Assert.Equal([("Enter", "Spawn")], cells);
-        Assert.Equal(["%xt%zm%moveToCell%1%Enter%Spawn%", "%xt%zm%moveToCell%1%Enter%"], packets);
+        Assert.Equal([("Start", "Left"), ("Enter", "Spawn")], cells);
+        Assert.Equal(["packet %xt%zm%moveToCell%1%Enter%Spawn%", "packet %xt%zm%moveToCell%1%Enter%", "packetFromServer %xt%pong%"], packets);
     }
 
     [Fact]
@@ -309,6 +344,18 @@ public class EventsTests
         bot.EventSource.Sent("%xt%zm%acceptQuest%1%42%");
 
         Assert.Equal(1, accepted);
+    }
+
+    [Fact]
+    public void The_quantity_after_a_shop_item_does_not_change_its_id()
+    {
+        var bot = Offline.Bot();
+        var purchases = new List<(int Shop, int Item, int Listing)>();
+        bot.Events.TryBuyItem += (shop, item, listing) => purchases.Add((shop, item, listing));
+
+        bot.EventSource.Sent("%xt%zm%buyItem%42%12%8%37%6%");
+
+        Assert.Equal([(8, 12, 37)], purchases);
     }
 
     [Fact]

@@ -532,7 +532,7 @@ mod tests {
             mira_ui::init(cx);
             crate::settings::init(folder.join("settings.json"), cx);
             accounts::install_from(&folder, cx);
-            script_inputs::init(folder.join("script-inputs.json"), cx);
+            script_inputs::init(folder.join("inputs"), cx);
             let read = Ok(script_inputs::extract(
                 "farm.ts",
                 &path,

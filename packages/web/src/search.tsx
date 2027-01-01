@@ -14,12 +14,12 @@ import { For, Show, createMemo, createSignal, untrack } from "solid-js";
 
 import type { Row, Setup } from "./api.ts";
 import { blockerText } from "./facts.ts";
-import { type Member, blocked, can, keyText, matches, ordersFor } from "./fleet.ts";
+import { type Member, blocked, can, keyText, matches } from "./fleet.ts";
 import { pageTitle, returnFocus } from "./focus.ts";
 import type { View } from "./route.ts";
 import type { RunRequest } from "./run.tsx";
 import { Scroller } from "./scroller.tsx";
-import { Icon, StatusWord, useRemote } from "./ui.tsx";
+import { Icon, StatusWord, sendBulk, useRemote } from "./ui.tsx";
 import { hasWords } from "./words.ts";
 
 export const SEARCH_KEYS = "mod+k";
@@ -123,10 +123,10 @@ export function SearchDialog(props: {
         row: null,
         disabled: offline !== null || !remote.members().some(({ row }) => can(row, "launch")),
         choose: () =>
-          Promise.all(
-            ordersFor(remote.members(), remote.fleet(), "launch").map(({ order }) =>
-              remote.act(order),
-            ),
+          sendBulk(
+            remote,
+            { action: "login" },
+            remote.members().filter(({ row }) => can(row, "launch")),
           ),
       },
     ];

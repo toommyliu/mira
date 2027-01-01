@@ -33,6 +33,13 @@ function parse(text: string | undefined): Build {
 
 export const { source, base, versions, releases, unreleased } = parse(process.env[BUILD_ENV]);
 
+export function menuVersions(newestFirst: readonly Version[], current: string): Version[] {
+  const minors = newestFirst.map(({ label }) => label.split(".", 2).join("."));
+  return newestFirst.filter(
+    (version, index) => version.base === current || minors.indexOf(minors[index]) === index,
+  );
+}
+
 export function url(path: string): string {
   return `${base}${path.slice(1)}`;
 }

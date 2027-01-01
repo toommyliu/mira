@@ -12,7 +12,6 @@ use crate::{
         jobs::ScriptPhase,
         presence::{Home, Presence, Summary, Waits},
         registry::TabPlayer,
-        script::QueuedJobSummary,
     },
 };
 
@@ -87,7 +86,7 @@ pub(crate) fn account_name(
 }
 
 pub(crate) fn account(account: &Account, cx: &App) -> SharedString {
-    account_name(&account.id(), account.name.clone(), cx)
+    account_name(&account.id(), account.display_name().to_owned(), cx)
 }
 
 pub(crate) fn tab(tab: &impl TabPlayer, cx: &App) -> SharedString {
@@ -175,11 +174,6 @@ pub(crate) fn fleet(fleet: &Arc<FleetSnapshot>, cx: &App) -> Arc<FleetSnapshot> 
                 tab.title = named(cx, |names| names.tab(tab.id, tab.account.as_ref())).into();
                 tab.setup = None;
                 tab.status = summary(tab.status, cx);
-                let failed = |job: &QueuedJobSummary| matches!(job.phase, ScriptPhase::Failed(_));
-                if tab.queue.iter().any(failed) {
-                    let jobs = Arc::make_mut(&mut tab.queue);
-                    jobs.iter_mut().for_each(|job| redact_phase(&mut job.phase));
-                }
                 tab
             })
             .collect(),

@@ -2,7 +2,7 @@ use gpui::Size;
 
 use super::{account_page::servers, *};
 use crate::fleet::servers::ServerDirectory;
-use crate::ruffle::net::Server;
+use crate::net::Server;
 
 fn waiting(name: &str) -> ScriptState {
     ScriptState::test(script(name).to_str().unwrap(), ScriptPhase::Queued, None)
@@ -45,19 +45,27 @@ pub(super) fn click_at(
     x: f32,
     y: f32,
 ) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
+    click_button_at(x, y, gpui::MouseButton::Left)
+}
+
+fn click_button_at(
+    x: f32,
+    y: f32,
+    button: gpui::MouseButton,
+) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
     move |cx, owner| {
         let position = gpui::point(px(x), px(y));
         cx.update_window(owner, |_, window, cx| {
             for event in [
                 gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
                     position,
-                    button: gpui::MouseButton::Left,
+                    button,
                     click_count: 1,
                     ..Default::default()
                 }),
                 gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
                     position,
-                    button: gpui::MouseButton::Left,
+                    button,
                     click_count: 1,
                     ..Default::default()
                 }),
@@ -87,8 +95,9 @@ pub(super) fn shoot_with(
         |window, cx| {
             write_accounts(&dir, &shown_scripts());
             crate::settings::init(dir.join("settings.json"), cx);
-            crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+            crate::script_inputs::init(dir.join("inputs"), cx);
             crate::accounts::install_from(&dir, cx);
+            account_settings::init(dir.join("characters"), cx);
             init_schedules(&dir, fixed_now, cx);
             let presences = scene_presences(scene, Instant::now(), &shown_scripts());
             cx.new(|cx| {
@@ -332,6 +341,89 @@ fn snapshot_a_selection_at_opening_and_minimum_size() {
 }
 
 #[test]
+fn snapshot_manager_display_name() {
+    shoot_with(
+        "manager-account-name-focus",
+        opening(),
+        Scene::MidRun,
+        None,
+        |cx, owner| mira_ui::press_keys(cx, owner, &["escape"]),
+        |manager, window, cx| {
+            let account = id("alt8");
+            AccountsStore::set_display_name(&account, "Daily quests", cx).unwrap();
+            manager.open_page(account, cx);
+            manager.rename_account(window, cx);
+        },
+    );
+    for (name, scene, y, picking) in [
+        (
+            "manager-account-menu-offline",
+            Scene::NotStarted,
+            73.0,
+            false,
+        ),
+        ("manager-account-menu", Scene::MidRun, 166.0, false),
+        (
+            "manager-account-menu-selection",
+            Scene::NotStarted,
+            73.0,
+            true,
+        ),
+    ] {
+        shoot_with(
+            name,
+            opening(),
+            scene,
+            None,
+            click_button_at(300.0, y, gpui::MouseButton::Right),
+            move |manager, _, _| {
+                if picking {
+                    manager.checked.extend(["main", "alt2"].map(id));
+                }
+            },
+        );
+    }
+    for (name, window, custom_name, rename) in [
+        ("manager-account-rename", opening(), None, true),
+        (
+            "manager-account-rename-min",
+            size(px(720.0), px(420.0)),
+            Some("Daily quests"),
+            true,
+        ),
+        (
+            "manager-account-rename-long-min",
+            size(px(720.0), px(420.0)),
+            Some("The account whose display name nobody ever thought to shorten"),
+            true,
+        ),
+        (
+            "manager-account-named",
+            opening(),
+            Some("Daily quests"),
+            false,
+        ),
+    ] {
+        shoot(
+            name,
+            window,
+            Scene::MidRun,
+            None,
+            move |manager, window, cx| {
+                let account = id("alt8");
+                if let Some(name) = custom_name {
+                    AccountsStore::set_display_name(&account, name, cx).unwrap();
+                }
+                manager.open_page(account, cx);
+                if rename {
+                    manager.rename_account(window, cx);
+                }
+            },
+        );
+    }
+}
+
+#[test]
 fn snapshot_every_confirmation() {
     shoot(
         "manager-dialog-stop",
@@ -405,6 +497,16 @@ fn snapshot_every_confirmation() {
         |manager, _, cx| manager.ask_delete(id_of("Daily", cx), cx),
     );
     shoot(
+        "manager-add-account",
+        opening(),
+        Scene::MidRun,
+        None,
+        |manager, _, cx| {
+            cx.set_global(ServerDirectory::sample(servers()));
+            manager.edit(None, cx);
+        },
+    );
+    shoot(
         "manager-dialog-account",
         opening(),
         Scene::MidRun,
@@ -413,7 +515,7 @@ fn snapshot_every_confirmation() {
             let alt2 = accounts(cx, &["alt2"]).remove(0);
             cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
                 Server::sample("Twilly", 846, 1000, 59),
-                Server::sample("Twig", 451, 1000, 57),
+                Server::sample("Twig", 1000, 1000, 57),
                 Server::sample("Swordhaven (EU)", 172, 1000, 161),
             ]));
             manager.edit(Some(&alt2), cx)
@@ -424,7 +526,7 @@ fn snapshot_every_confirmation() {
         opening(),
         Scene::MidRun,
         None,
-        click_at(500.0, 373.0),
+        click_at(555.0, 339.0),
         |manager, _, cx| {
             let alt2 = accounts(cx, &["alt2"]).remove(0);
             let mut members = Server::sample("Sir Ver", 1000, 1000, 240);
@@ -432,22 +534,134 @@ fn snapshot_every_confirmation() {
             let mut offline = Server::sample("Galanoth", 0, 1000, 0);
             offline.online = false;
             offline.ping = None;
-            cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
-                Server::sample("Twilly", 846, 1000, 59),
-                Server::sample("Twig", 451, 1000, 57),
-                Server::sample("Swordhaven (EU)", 172, 1000, 161),
-                members,
-                offline,
-                Server::sample("Artix", 990, 1000, 61),
-                Server::sample("Alteon", 8, 1000, 63),
-                Server::sample("Espada", 54, 1000, 60),
-                Server::sample("Gravelyn", 120, 1000, 64),
-                Server::sample("Safiria", 77, 1000, 58),
-                Server::sample("Sepulchure", 301, 1000, 62),
-                Server::sample("Yorumi", 412, 1000, 1204),
-            ]));
+            cx.set_global(ServerDirectory::sample_at(
+                vec![
+                    Server::sample("Twilly", 846, 1000, 59),
+                    Server::sample("Twig", 451, 1000, 57),
+                    Server::sample("Swordhaven (EU)", 172, 1000, 161),
+                    members,
+                    offline,
+                    Server::sample("Artix", 990, 1000, 61),
+                    Server::sample("Alteon", 8, 1000, 63),
+                    Server::sample("Espada", 54, 1000, 60),
+                    Server::sample("Gravelyn", 120, 1000, 64),
+                    Server::sample("Safiria", 77, 1000, 58),
+                    Server::sample("Sepulchure", 301, 1000, 62),
+                    Server::sample("Yorumi", 412, 1000, 1204),
+                ],
+                crate::moment::Moment::ago(Duration::from_secs(10)),
+            ));
             manager.edit(Some(&alt2), cx)
         },
+    );
+}
+
+#[test]
+fn snapshot_retrying_the_server_picker() {
+    for (name, retry) in [
+        ("manager-server-failed", false),
+        ("manager-server-checking", true),
+    ] {
+        shoot_with(
+            name,
+            opening(),
+            Scene::MidRun,
+            None,
+            move |cx, owner| {
+                click_at(555.0, 339.0)(cx, owner);
+                mira_ui::press_keys(cx, owner, &["up"]);
+                if retry {
+                    mira_ui::press_keys(cx, owner, &["enter"]);
+                }
+            },
+            |manager, _, cx| {
+                manager.edit(None, cx);
+                cx.set_global(ServerDirectory::sample_after_failure(servers()));
+            },
+        );
+    }
+}
+
+#[test]
+fn snapshot_failed_server_checks() {
+    fn fail(list: &[Server], cx: &mut gpui::HeadlessAppContext) {
+        cx.update(|cx| {
+            if list.is_empty() {
+                cx.set_global(ServerDirectory::sample_after_failure(Vec::new()));
+            } else {
+                let checked = crate::moment::Moment::ago(Duration::from_secs(12 * 60));
+                cx.set_global(ServerDirectory::sample_at(list.to_vec(), checked));
+                ServerDirectory::fail(cx);
+            }
+        });
+    }
+    fn open_mover(manager: &mut Manager, _: &mut Window, cx: &mut Context<Manager>) {
+        cx.set_global(ServerDirectory::sample(servers()));
+        manager.checked.extend(["main", "alt2"].map(id));
+        manager.move_servers(["main", "alt2"].map(id).into(), HashSet::new(), cx);
+    }
+    for (listed, list) in [("empty", Vec::new()), ("listed", servers())] {
+        shoot_with(
+            &format!("manager-servers-failed-menu-{listed}"),
+            opening(),
+            Scene::MidRun,
+            None,
+            |cx, owner| {
+                fail(&list, cx);
+                click_at(555.0, 339.0)(cx, owner);
+            },
+            |manager, _, cx| {
+                cx.set_global(ServerDirectory::sample(servers()));
+                manager.edit(None, cx);
+            },
+        );
+        shoot_with(
+            &format!("manager-servers-failed-mover-{listed}"),
+            opening(),
+            Scene::MidRun,
+            None,
+            |cx, _| fail(&list, cx),
+            open_mover,
+        );
+        shoot_with(
+            &format!("manager-servers-failed-page-{listed}"),
+            opening(),
+            Scene::MidRun,
+            None,
+            |cx, _| fail(&list, cx),
+            |manager, _, cx| {
+                cx.set_global(ServerDirectory::sample(servers()));
+                let presence = signing_in(Login::ChooseServer);
+                TabRegistry::supply_tabs(vec![tab_for("alt1", &presence)], cx);
+                set_presence(id("alt1"), presence, cx);
+                manager.open_page(id("alt1"), cx);
+            },
+        );
+    }
+    let many: Vec<Server> = (1..=12)
+        .map(|n| Server::sample(&format!("Server {n}"), 100 * n, 2000, 50))
+        .collect();
+    shoot_with(
+        "manager-servers-failed-mover-short",
+        super::account_page::minimum(),
+        Scene::MidRun,
+        None,
+        |cx, _| fail(&many, cx),
+        open_mover,
+    );
+    shoot_with(
+        "manager-servers-failed-mover-large-text",
+        opening(),
+        Scene::MidRun,
+        None,
+        |cx, _| {
+            fail(&servers(), cx);
+            cx.update(|cx| {
+                cx.global_mut::<mira_ui::Theme>().typography =
+                    mira_ui::theme::Typography::sized(16.0);
+            })
+        },
+        open_mover,
     );
 }
 
@@ -582,7 +796,7 @@ fn shoot_states(name: &str, window_size: Size<gpui::Pixels>, states: &[(&str, Pr
         .collect();
     std::fs::write(
         dir.join("accounts.json"),
-        serde_json::json!({ "accounts": accounts }).to_string(),
+        serde_json::json!({ "version": 2, "accounts": accounts, "setups": [] }).to_string(),
     )
     .unwrap();
     let every_state = Setup::new(
@@ -721,7 +935,7 @@ fn snapshot_accounts_that_fail_to_load() {
         size(px(720.0), px(420.0)),
         |_, cx| {
             crate::settings::init(dir.join("settings.json"), cx);
-            crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+            crate::script_inputs::init(dir.join("inputs"), cx);
             crate::accounts::install_from(path.parent().unwrap(), cx);
             init_schedules(&dir, fixed_now, cx);
             cx.new(Manager::new)
@@ -821,7 +1035,7 @@ fn snapshot_stress() {
         .collect();
     std::fs::write(
         dir.join("accounts.json"),
-        serde_json::json!({ "accounts": accounts }).to_string(),
+        serde_json::json!({ "version": 2, "accounts": accounts, "setups": [] }).to_string(),
     )
     .unwrap();
     let long_setup = "Daily quests, weekly bosses and the seasonal event farm";
@@ -882,7 +1096,7 @@ fn snapshot_stress() {
         let view = view.map(str::to_owned);
         for written in mira_ui::snapshot(name, size(px(w), px(h)), |window, cx| {
             crate::settings::init(dir.join("settings.json"), cx);
-            crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+            crate::script_inputs::init(dir.join("inputs"), cx);
             crate::accounts::install_from(&dir, cx);
             init_schedules(&dir, fixed_now, cx);
             let presences = states
@@ -901,4 +1115,34 @@ fn snapshot_stress() {
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn snapshot_manager_account_mode() {
+    for (name, username, lite) in [
+        ("manager-account-mode-standard", Some("alt8"), false),
+        ("manager-account-mode-lite", Some("alt8"), true),
+        ("manager-account-mode-closed", Some("alt4"), false),
+        ("manager-account-mode-add", None, false),
+    ] {
+        shoot_with(
+            name,
+            opening(),
+            Scene::MidRun,
+            None,
+            |cx, owner| {
+                if lite {
+                    click_at(615.0, 335.0)(cx, owner);
+                }
+            },
+            move |manager, _, cx| {
+                crate::settings::enable_lite_tabs(cx);
+                cx.set_global(ServerDirectory::sample(vec![Server::sample(
+                    "Twig", 451, 1000, 57,
+                )]));
+                let account = username.map(|name| accounts(cx, &[name]).remove(0));
+                manager.edit(account.as_ref(), cx);
+            },
+        );
+    }
 }

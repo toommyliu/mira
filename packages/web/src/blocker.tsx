@@ -28,14 +28,16 @@ import {
   type TabId,
   inputs,
 } from "./api.ts";
+import { bulkQuestion } from "./bulk.ts";
 import type { Answer, Values } from "./commands.ts";
 import {
   type Fix,
   type Member,
   type Repair,
+  currentServerKey,
   fixOf,
   runOrder,
-  serverOf,
+  serverKey,
   simpleOrder,
   tabTarget,
 } from "./fleet.ts";
@@ -43,13 +45,24 @@ import { recoverFocus } from "./focus.ts";
 import { InputFields } from "./inputs.tsx";
 import { Scroller } from "./scroller.tsx";
 import type { Keys } from "./targets.ts";
-import { Act, Blocked, Icon, LoadProblem, createLoad, sendBulk, useRemote } from "./ui.tsx";
+import {
+  Act,
+  Blocked,
+  type Confirmation,
+  ConfirmOrders,
+  Icon,
+  LoadProblem,
+  createLoad,
+  sendBulk,
+  useRemote,
+} from "./ui.tsx";
 import { cleanValues, firstInvalid, missingForm } from "./values.ts";
 
 export const REPAIR_LABEL: Record<Repair, string> = {
   launch: "Launch",
   login: "Log in",
   restart: "Restart",
+  close: "Close tab",
 };
 
 function useReply(tabId: () => TabId, dialogId: () => DialogId) {
@@ -58,17 +71,38 @@ function useReply(tabId: () => TabId, dialogId: () => DialogId) {
     remote.act({ type: "reply_dialog", tabId: tabId(), dialogId: dialogId(), reply });
 }
 
-function useFix(member: () => Member) {
+function RepairButton(props: { member: Member; action: Repair; variant: "primary" | "secondary" }) {
   const remote = useRemote();
-  const repair = (action: Repair) => {
-    const order = simpleOrder(member(), remote.fleet(), action);
-    return order === null ? undefined : remote.act(order);
+  const [confirming, setConfirming] = createSignal<Confirmation | null>(null);
+  const repair = () => {
+    const fleet = remote.fleet();
+    const order = simpleOrder(props.member, fleet, props.action);
+    if (order === null) return;
+    if (order.type !== "close") return remote.act(order);
+    setConfirming({
+      instance: fleet.instance,
+      orders: [order],
+      ...bulkQuestion("close", [props.member]),
+    });
   };
-  const retry = (scriptId: ScriptId) => {
+  return (
+    <>
+      <Act variant={props.variant} onPress={repair}>
+        {REPAIR_LABEL[props.action]}
+      </Act>
+      <Show when={props.action === "close"}>
+        <ConfirmOrders confirmation={confirming()} onClose={() => setConfirming(null)} />
+      </Show>
+    </>
+  );
+}
+
+function useRetry(member: () => Member) {
+  const remote = useRemote();
+  return (scriptId: ScriptId) => {
     const order = runOrder(member(), remote.fleet(), scriptId, { kind: "current" });
     return order === null ? undefined : remote.act(order);
   };
-  return { repair, retry };
 }
 
 export function QuickFix(props: { member: Member; choices: number }) {
@@ -87,15 +121,15 @@ export function QuickFix(props: { member: Member; choices: number }) {
     return current.kind === "retry" ? current.scriptId : null;
   };
   const open = () => remote.go({ kind: "member", key: props.member.key });
-  const { repair: runRepair, retry: runRetry } = useFix(() => props.member);
+  const runRetry = useRetry(() => props.member);
   return (
     <div class="quick-fix">
       <Switch>
         <Match when={reply()}>
           {(current) => <QuickReply fix={current()} choices={props.choices} onOpen={open} />}
         </Match>
-        <Match when={repair()}>
-          {(action) => <Act onPress={() => runRepair(action())}>{REPAIR_LABEL[action()]}</Act>}
+        <Match when={repair()} keyed>
+          {(action) => <RepairButton member={props.member} action={action} variant="secondary" />}
         </Match>
         <Match when={retry()}>
           {(scriptId) => <Act onPress={() => runRetry(scriptId())}>Run again</Act>}
@@ -188,9 +222,12 @@ export function BlockerCard(props: { member: Member }) {
       const current = fix();
       return current.kind === "inputs" ? current : null;
     },
-    { equals: (a, b) => a?.scriptId === b?.scriptId && a?.jobId === b?.jobId },
+    {
+      equals: (a, b) =>
+        a?.tabId === b?.tabId && a?.scriptId === b?.scriptId && a?.jobId === b?.jobId,
+    },
   );
-  const { repair: runRepair, retry: runRetry } = useFix(() => props.member);
+  const runRetry = useRetry(() => props.member);
   const heading = (current: Blocker) =>
     current.kind === "dialog"
       ? `${props.member.row.script?.name ?? "The script"} is waiting for you`
@@ -210,12 +247,10 @@ export function BlockerCard(props: { member: Member }) {
             <Match when={fix().kind === "server"}>
               <ServerPicker members={[props.member]} />
             </Match>
-            <Match when={repair()}>
+            <Match when={repair()} keyed>
               {(action) => (
                 <div class="blocker-actions">
-                  <Act variant="primary" onPress={() => runRepair(action())}>
-                    {REPAIR_LABEL[action()]}
-                  </Act>
+                  <RepairButton member={props.member} action={action} variant="primary" />
                 </div>
               )}
             </Match>
@@ -324,7 +359,7 @@ function PromptReply(props: {
 
 function MissingInputs(props: { member: Member; request: Extract<Fix, { kind: "inputs" }> }) {
   const remote = useRemote();
-  const { scriptId, jobId } = props.request;
+  const { tabId, scriptId, jobId } = props.request;
   const load = createLoad(
     () => scriptId,
     (id, signal) => inputs(remote.token, id, signal),
@@ -344,18 +379,15 @@ function MissingInputs(props: { member: Member; request: Extract<Fix, { kind: "i
   };
   const run = () => {
     const current = form();
-    if (current === null) return undefined;
-    const edited = cleanValues(current.fields, values());
-    if (jobId !== undefined) {
-      const tab = tabTarget(props.member.row);
-      if (tab === null) return undefined;
-      return remote.act({ type: "answer_inputs", ...tab, jobId, scriptId, values: edited });
-    }
-    const order = runOrder(props.member, remote.fleet(), scriptId, {
-      kind: "overrides",
-      values: edited,
+    const tab = tabTarget(props.member.row);
+    if (current === null || tab?.tabId !== tabId) return undefined;
+    return remote.act({
+      type: "answer_inputs",
+      ...tab,
+      jobId,
+      scriptId,
+      values: cleanValues(current.fields, values()),
     });
-    return order === null ? undefined : remote.act(order);
   };
   return (
     <div class="blocker-inputs" ref={recoverFocus()}>
@@ -416,12 +448,20 @@ export function ServerPicker(props: {
   });
   const failed = () =>
     request() === "failed" || (request() !== "pending" && directory()?.status === "failed");
-  const on = (server: string) =>
-    props.members.filter((member) => serverOf(member) === server).length;
-  const current = () => {
-    const [first, ...rest] = new Set(props.members.map(serverOf));
-    return rest.length === 0 ? (first ?? null) : null;
-  };
+  const counts = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const member of props.members) {
+      const key = currentServerKey(member);
+      if (key !== null) counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  });
+  const on = (server: string) => counts().get(serverKey(server)) ?? 0;
+  const current = createMemo(() =>
+    props.members.length === 0
+      ? null
+      : (rows().find(({ name }) => on(name) === props.members.length)?.name ?? null),
+  );
   const [sending, setSending] = createSignal<string | null>(null);
   let shown = true;
   onCleanup(() => {

@@ -19,7 +19,6 @@ mod loader_grabber;
 mod log_page;
 mod manager;
 mod menu;
-pub(crate) mod migrations;
 mod notices;
 mod package_dialogs;
 mod packet_lines;
@@ -38,7 +37,9 @@ pub(crate) mod settings;
 pub(crate) mod shortcuts;
 mod shown_tab;
 mod single_window;
+pub(crate) mod startup;
 mod stats;
+mod switch;
 mod text_input;
 mod tools;
 mod updates;
@@ -56,30 +57,36 @@ use std::{
 
 use crate::{
     accounts::{
-        AccountId,
-        account_settings::{self, GameOptions},
+        AccountId, AccountsStore,
+        account_settings::{self, ClientMode, GameOptions},
         combat_profiles::{self, CombatProfileStore},
     },
     automation::{
         auto_attack, auto_relogin, game_settings, scripts::Settings as ScriptOptions,
-        settings::Automation,
+        settings::Automation, sign_in::ConnectionStatus,
     },
-    domain::roster::{Roster, Seat},
+    domain::roster::Seat,
+    lite,
     ruffle::{
-        Msg, Output, PlayerLaunch, Runtime,
+        self, Msg, Output, PlayerLaunch,
         context_menu::{ContextMenu, MenuSelection},
         extras::ExtrasStore,
-        shared_objects::PlayerStorage,
+        shared_objects,
         view::{Edit, ViewEvent},
     },
+    session,
     tabs::{
+        Runtime,
         jobs::RunEvent,
         presence::PresenceChanged,
-        registry::TabRegistry,
+        registry::{TabPlayer as _, TabRegistry, TabResources, TabWindow as _},
         script::{Script, ScriptHost, TabRequest},
         script_log::ScriptLog,
     },
 };
+#[cfg(test)]
+use futures::FutureExt as _;
+use futures::future::Shared;
 use glance::Glance;
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, CursorStyle, DispatchPhase, Entity,
@@ -92,7 +99,7 @@ use gpui::{
 use mira_ui::{
     ActiveTheme as _, StyledExt as _, Theme, h_flex,
     primitives::{
-        Button, Spinner,
+        Align, Button, DropdownMenu, MenuItem, Spinner,
         button::{self, Variant},
         text_field,
     },
@@ -105,10 +112,11 @@ use ruffle_core::backend::ui::MouseCursor;
 pub(crate) use client::driver;
 use client::{
     Client, CloseSession, MoveToNewWindow, ToggleGrid, ToggleSidebar, bar_title, drag_area,
-    open_launch_window, window_bar,
+    window_bar,
 };
 pub(crate) use client::{
-    OpenClient, bind_keys, open_initial_window, register as register_client, show as show_client,
+    OpenClient, bind_keys, open_initial_window, open_launch_window, register as register_client,
+    show as show_client,
 };
 use display::Display;
 #[cfg(test)]
@@ -119,12 +127,47 @@ pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
 use scripts::LoadScript;
-use shown_tab::{ToolTarget, on_change, watch_changes};
+use shown_tab::{ToolTarget, on_change};
 pub(crate) use tools::init as init_tools;
 use tools::{OpenTool, Tool};
 
 const UNFOCUSED_FRAME: std::time::Duration =
     std::time::Duration::from_millis(1000 / game_settings::BACKGROUND_FPS as u64);
+
+/// A separately invalidated part of a view that shares its owner's state and actions.
+struct Region<T: 'static> {
+    #[cfg(test)]
+    renders: usize,
+    owner: gpui::WeakEntity<T>,
+    draw: fn(&mut T, &mut Window, &mut Context<T>) -> gpui::AnyElement,
+}
+
+impl<T: 'static> Region<T> {
+    fn new(
+        cx: &mut Context<T>,
+        draw: fn(&mut T, &mut Window, &mut Context<T>) -> gpui::AnyElement,
+    ) -> Entity<Self> {
+        let owner = cx.weak_entity();
+        cx.new(|_| Self {
+            owner,
+            draw,
+            #[cfg(test)]
+            renders: 0,
+        })
+    }
+}
+
+impl<T: 'static> Render for Region<T> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
+        self.owner
+            .update(cx, |owner, cx| (self.draw)(owner, window, cx))
+            .unwrap_or_else(|_| gpui::Empty.into_any_element())
+    }
+}
 
 impl gpui::EventEmitter<TabRequest> for PlayerView {}
 
@@ -132,7 +175,7 @@ impl gpui::EventEmitter<TabRequest> for PlayerView {}
 // closed channel even if the exit notification hasn't reached GPUI yet.
 struct PlayerReply<T> {
     receiver: async_channel::Receiver<T>,
-    exit: crate::ruffle::PlayerExit,
+    exit: session::PlayerExit,
 }
 
 impl<T> PlayerReply<T> {
@@ -146,7 +189,11 @@ impl<T> PlayerReply<T> {
 }
 
 pub struct PlayerView {
+    game: Entity<Region<Self>>,
+    toolbar: Entity<Region<Self>>,
     session: Runtime,
+    worker: Shared<gpui::Task<()>>,
+    switch: Option<switch::Switch>,
     span: tracing::Span,
     loading: Loading,
     tiled: bool,
@@ -158,7 +205,7 @@ pub struct PlayerView {
     dialog_area: Option<script::DialogArea>,
     display: Display,
     covering_minimal: bool,
-    native: NativeView,
+    native: Option<NativeView>,
     focus: FocusHandle,
     hovered: bool,
     mouse: input::Mouse,
@@ -172,7 +219,7 @@ pub struct PlayerView {
     script_options: ScriptOptions,
     extras: Rc<ExtrasStore>,
     login_captured: bool,
-    servers: Vec<String>,
+    servers: Entity<Vec<String>>,
     bar: game_bar::BarState,
     bar_layout: client::BarLayout,
     script: Script,
@@ -185,102 +232,178 @@ pub struct PlayerView {
     full_screen: bool,
     control_revision: u64,
     window: AnyWindowHandle,
-    _window_events: [Subscription; 4],
+    _window_events: Option<[Subscription; 4]>,
     _profiles: Subscription,
     _quit: Subscription,
     _redact: Subscription,
     outputs: Option<gpui::Task<()>>,
 }
 
+type Exited = tokio::sync::oneshot::Receiver<anyhow::Result<session::Shutdown>>;
+type Stats = tokio::sync::watch::Receiver<Option<ruffle::stats::Report>>;
+
+#[cfg(test)]
+struct TestMount(fn(ClientMode, &Window, &mut App) -> anyhow::Result<Mounted>);
+
+#[cfg(test)]
+impl gpui::Global for TestMount {}
+
+struct Mounted {
+    session: Runtime,
+    native: Option<NativeView>,
+    worker: Shared<gpui::Task<()>>,
+    span: tracing::Span,
+    captured: crate::automation::packets::PacketInbox,
+    exited: Exited,
+    outputs: Outputs,
+}
+
+enum Outputs {
+    Standard(async_channel::Receiver<Output>, Stats),
+    Lite(async_channel::Receiver<session::Output>),
+}
+
 impl PlayerView {
-    pub fn new(
-        storage: PlayerStorage,
-        network: std::sync::Arc<crate::ruffle::net::PlayerNetwork>,
-        armies: crate::army::Armies,
-        roster: &Roster,
-        extras: Rc<ExtrasStore>,
-        window: &mut Window,
+    fn mount(
+        mode: ClientMode,
+        account: Option<AccountId>,
+        resources: &TabResources,
+        automation: &Automation,
+        seat: &Seat,
+        window: &Window,
         cx: &mut App,
-    ) -> anyhow::Result<Entity<PlayerView>> {
-        let mut native = NativeView::attach(window)?;
-        let (exit, exited) = tokio::sync::oneshot::channel();
-        let (outputs_tx, outputs) = async_channel::unbounded();
-        let (captured_tx, captured) = crate::automation::packets::pending();
-        let (stats_tx, stats) = tokio::sync::watch::channel(None);
-        let automation = Automation::default();
-        let seat = roster.seat();
+    ) -> anyhow::Result<Mounted> {
+        #[cfg(test)]
+        if let Some(mount) = cx.try_global::<TestMount>() {
+            return (mount.0)(mode, window, cx);
+        }
         static SESSIONS: AtomicU64 = AtomicU64::new(1);
         // At error level the span stays enabled under any filter, so every event names its session.
-        let span = tracing::error_span!("session", id = SESSIONS.fetch_add(1, Ordering::Relaxed));
-        let preferences = crate::settings::player(cx);
-        let folder = storage.folder.clone();
-        let launch = PlayerLaunch {
-            preferences,
-            storage,
-            network,
-            outputs: outputs_tx,
+        let span = tracing::error_span!(
+            "session",
+            id = SESSIONS.fetch_add(1, Ordering::Relaxed),
+            mode = ?mode
+        );
+        let (captured_tx, captured) = crate::automation::packets::pending();
+        let (exit, exited) = tokio::sync::oneshot::channel();
+        let launch = session::Launch {
             captured: captured_tx,
-            stats: stats_tx,
-            automation: Automation::clone(&automation),
-            extras: extras.watch(),
+            automation: automation.clone(),
             profiles: combat_profiles::watch(cx),
-            armies,
+            armies: resources.armies.clone(),
             roster: seat.viewer(),
             span: span.clone(),
         };
-        let (session, worker) = Runtime::spawn(launch, exit)?;
-        TabRegistry::track(
+        let (session, worker, native, storage, outputs) = match mode {
+            ClientMode::Lite => {
+                let (send, outputs) = async_channel::unbounded();
+                let (session, worker) =
+                    lite::Runtime::spawn(resources.lite.clone(), launch, send, exit)?;
+                (
+                    Runtime::Lite(session),
+                    worker,
+                    None,
+                    None,
+                    Outputs::Lite(outputs),
+                )
+            }
+            ClientMode::Standard => {
+                let character = account
+                    .filter(|_| crate::settings::separate_aqw_settings(cx))
+                    .map(|id| account_settings::folder(&id, cx))
+                    .transpose()?;
+                let storage =
+                    TabRegistry::storage(shared_objects::seed(&resources.data), character, cx);
+                let mut native = NativeView::attach(window)?;
+                let (outputs_tx, outputs) = async_channel::unbounded();
+                let (stats_tx, stats) = tokio::sync::watch::channel(None);
+                let folder = storage.folder.clone();
+                let launch = PlayerLaunch {
+                    network: resources.network.clone(),
+                    session: launch,
+                    preferences: crate::settings::player(cx),
+                    storage,
+                    outputs: outputs_tx,
+                    stats: stats_tx,
+                    extras: resources.extras.watch(),
+                };
+                let (player, worker) = ruffle::Runtime::spawn(launch, exit)?;
+                let inbox = player.inbox();
+                let watched = player.inbox();
+                let occlusion = automation.clone();
+                native.connect(
+                    move |shown_at| inbox.request_frame(shown_at),
+                    move |visible| {
+                        occlusion.set_occluded(!visible);
+                        watched.post(Msg::View(ViewEvent::Visible(visible)));
+                    },
+                );
+                let session = Runtime::from(player);
+                let storage = session.until_stop().map(|running| (folder, running));
+                (
+                    session,
+                    worker,
+                    Some(native),
+                    storage,
+                    Outputs::Standard(outputs, stats),
+                )
+            }
+        };
+        let worker = TabRegistry::track(worker, (), storage, cx);
+        Ok(Mounted {
+            session,
+            native,
             worker,
-            (),
-            session.until_stop().map(|running| (folder, running)),
-            cx,
-        );
-        let inbox = session.inbox();
-        let watched = session.inbox();
-        let occlusion = Automation::clone(&automation);
-        native.connect(
-            move |shown_at| inbox.request_frame(shown_at),
-            move |visible| {
-                occlusion.set_occluded(!visible);
-                watched.post(Msg::View(ViewEvent::Visible(visible)));
-            },
-        );
+            span,
+            captured,
+            exited,
+            outputs,
+        })
+    }
+
+    fn new(
+        mode: ClientMode,
+        account: Option<AccountId>,
+        resources: &TabResources,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> anyhow::Result<Entity<PlayerView>> {
+        #[cfg(test)]
+        if mode == ClientMode::Standard && cx.default_global::<TabRegistry>().detached {
+            return Ok(cx.new(|cx| Self::detached(window, cx)));
+        }
+        let automation = Automation::default();
+        let seat = resources.roster.seat();
+        let Mounted {
+            session,
+            native,
+            worker,
+            span,
+            captured,
+            exited,
+            outputs,
+        } = Self::mount(mode, account, resources, &automation, &seat, window, cx)?;
         Ok(cx.new(|cx| {
-            watch_changes(automation.watch_quests(), cx).detach();
-            watch_changes(automation.watch_drops(), cx).detach();
-            watch_changes(automation.watch_boosts(), cx).detach();
-            watch_changes(automation.watch_auto_relogin(), cx).detach();
-            on_change(
-                automation.watch_game_settings(),
-                cx,
-                |this: &mut Self, cx| {
-                    this.sync_minimal_state();
-                    cx.notify();
-                },
-            )
-            .detach();
-            watch_changes(automation.watch_frame_rate(), cx).detach();
             Self::watch_script_options(&automation, cx);
             let packets =
-                cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
-            let outputs = Self::watch_player(
-                session.exit.clone(),
-                exited,
-                outputs,
-                stats,
-                Self::present_menu,
-                cx,
-            );
+                cx.new(|cx| packet_log::PacketLog::new(captured, session.exit().clone(), cx));
+            let exit = session.exit().clone();
+            let outputs = Self::watch_outputs(outputs, exit, exited, &automation, cx);
             let full_screen = window.is_fullscreen();
-            session.set_full_screen(full_screen);
+            if let Some(player) = session.standard() {
+                player.set_full_screen(full_screen);
+            }
             let focus = cx.focus_handle();
-            let observers = Self::watch_window(&focus, window, cx);
-            let profiles = cx.observe_global::<CombatProfileStore>(|this: &mut Self, cx| {
-                this.follow_moved_profile(cx);
-                cx.notify();
-            });
+            let observers = session
+                .standard()
+                .map(|_| Self::watch_window(&focus, window, cx));
+            let profiles = cx.observe_global::<CombatProfileStore>(Self::follow_moved_profile);
             Self {
+                game: Region::new(cx, Self::game),
+                toolbar: Region::new(cx, game_bar::bar),
                 session,
+                worker,
+                switch: None,
                 span,
                 loading: Loading::Started,
                 tiled: false,
@@ -304,9 +427,9 @@ impl PlayerView {
                 packets,
                 settings_account: None,
                 script_options: ScriptOptions::default(),
-                extras,
+                extras: resources.extras.clone(),
                 login_captured: false,
-                servers: Vec::new(),
+                servers: cx.new(|_| Vec::new()),
                 bar: game_bar::BarState::new(window, cx),
                 bar_layout: client::BarLayout::default(),
                 script: Script::default(),
@@ -335,15 +458,17 @@ impl PlayerView {
     ) -> [Subscription; 4] {
         [
             cx.on_focus(focus, window, |this: &mut Self, window, _| {
-                this.session
-                    .send(ViewEvent::Focus(window.is_window_active()));
+                let Some(player) = this.session.standard() else {
+                    return;
+                };
+                player.send(ViewEvent::Focus(window.is_window_active()));
                 let held = if window.is_window_active() {
                     menu::modifiers()
                 } else {
                     Default::default()
                 };
                 for event in input::modifier_keys(this.modifiers, held) {
-                    this.session.send(event);
+                    player.send(event);
                 }
                 this.modifiers = held;
             }),
@@ -352,7 +477,7 @@ impl PlayerView {
                 this.match_full_screen(window)
             }),
             cx.observe_window_activation(window, |this: &mut Self, window, _| {
-                this.session.send(ViewEvent::Focus(
+                this.send_view_event(ViewEvent::Focus(
                     window.is_window_active() && this.focus.is_focused(window),
                 ));
                 this.throttle(window);
@@ -364,8 +489,10 @@ impl PlayerView {
     }
 
     fn lose_focus(&mut self) {
-        self.session.send(ViewEvent::Focus(false));
-        self.session.release_keys();
+        if let Some(player) = self.session.standard() {
+            player.send(ViewEvent::Focus(false));
+            player.release_keys();
+        }
         self.modifiers = Default::default();
     }
 
@@ -373,7 +500,9 @@ impl PlayerView {
         let full = window.is_fullscreen();
         if self.full_screen != full {
             self.full_screen = full;
-            self.session.set_full_screen(full);
+            if let Some(player) = self.session.standard() {
+                player.set_full_screen(full);
+            }
         }
     }
 
@@ -381,23 +510,72 @@ impl PlayerView {
         self.hide();
         self.lose_focus();
         self.mouse = input::Mouse::default();
-        if let Err(error) = self.native.move_to(window) {
+        if let Some(native) = &mut self.native
+            && let Err(error) = native.move_to(window)
+        {
             tracing::error!(%error, "couldn't draw the player in its new window");
         }
         self.window = window.window_handle();
-        self._window_events = Self::watch_window(&self.focus, window, cx);
+        self._window_events = self
+            .native
+            .as_ref()
+            .map(|_| Self::watch_window(&self.focus, window, cx));
         self.bar.move_to(window, cx);
         self.match_full_screen(window);
     }
 
+    fn watch_outputs(
+        outputs: Outputs,
+        exit: session::PlayerExit,
+        exited: Exited,
+        automation: &Automation,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<()> {
+        match outputs {
+            Outputs::Standard(outputs, stats) => Self::watch_player(
+                exit,
+                exited,
+                outputs,
+                stats,
+                automation,
+                Self::present_menu,
+                cx,
+            ),
+            Outputs::Lite(outputs) => cx.spawn(async move |this, cx| {
+                Self::listen(
+                    &this,
+                    cx,
+                    exit,
+                    exited,
+                    outputs,
+                    Self::handle_session_output,
+                )
+                .await;
+            }),
+        }
+    }
+
     fn watch_player(
-        exit: crate::ruffle::PlayerExit,
-        mut exited: tokio::sync::oneshot::Receiver<anyhow::Result<crate::ruffle::Shutdown>>,
+        exit: session::PlayerExit,
+        exited: Exited,
         outputs: async_channel::Receiver<Output>,
-        mut stats: tokio::sync::watch::Receiver<Option<crate::ruffle::stats::Report>>,
+        mut stats: Stats,
+        automation: &Automation,
         present_menu: fn(&Self, ContextMenu, &mut Context<Self>) -> gpui::Task<()>,
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {
+        let minimal = on_change(
+            automation.watch_game_settings(),
+            cx,
+            |this: &mut Self, cx| {
+                let minimal = this.automation.minimal_rendering();
+                let covered = this.covering_minimal && this.display.is_hidden();
+                if minimal != covered && (minimal || this.selected || this.tiled) {
+                    this.sync_minimal_state();
+                    App::notify(cx, this.game.entity_id());
+                }
+            },
+        );
         let stats_exit = exit.clone();
         let stats = cx.spawn(async move |this, cx| {
             while stats.changed().await.is_ok() {
@@ -408,9 +586,7 @@ impl PlayerView {
                 if this
                     .update(cx, |this: &mut Self, cx| {
                         this.stats = report;
-                        if this.selected || this.tiled {
-                            cx.notify();
-                        }
+                        App::notify(cx, this.game.entity_id());
                     })
                     .is_err()
                 {
@@ -420,99 +596,135 @@ impl PlayerView {
         });
         cx.spawn(async move |this, cx| {
             let mut menu_task = None;
-            let listen = async {
-                while let Ok(output) = outputs.recv().await {
-                    if exit.stopped() {
-                        break;
+            Self::listen(
+                &this,
+                cx,
+                exit,
+                exited,
+                outputs,
+                |this, output, cx| match output {
+                    Output::Menu(menu) => this.update(cx, |this: &mut Self, cx| {
+                        menu_task = Some(present_menu(this, menu, cx));
+                    }),
+                    Output::Session(output) => Self::handle_session_output(this, output, cx),
+                    Output::Link(url) => {
+                        this.update(cx, |_: &mut Self, cx| cx.open_url(url.as_str()))
                     }
-                    let updated = match output {
-                        Output::Menu(menu) => this.update(cx, |this: &mut Self, cx| {
-                            menu_task = Some(present_menu(this, menu, cx));
-                        }),
-                        Output::Beep => {
-                            objc2_app_kit::NSBeep();
-                            Ok(())
+                    Output::FrameClock(enabled) => this.update(cx, |this: &mut Self, _| {
+                        if let Some(native) = &this.native {
+                            native.set_frame_clock(enabled);
                         }
-                        Output::Link(url) => {
-                            this.update(cx, |_: &mut Self, cx| cx.open_url(url.as_str()))
-                        }
-                        Output::FrameClock(enabled) => this.update(cx, |this: &mut Self, _| {
-                            this.native.set_frame_clock(enabled)
-                        }),
-                        Output::AutoRelogin(report) => this.update(cx, |this: &mut Self, cx| {
-                            match report {
-                                auto_relogin::Report::Servers(servers) => this.servers = servers,
-                                auto_relogin::Report::LoginCaptured => this.login_captured = true,
-                            }
-                            cx.notify();
-                        }),
-                        Output::Loading(_) | Output::Loaded => {
-                            this.update(cx, |this: &mut Self, cx| {
-                                this.loading = match output {
-                                    Output::Loading(percent) => Loading::Percent(percent),
-                                    _ => Loading::Done,
-                                };
-                                this.changed(cx);
-                            })
-                        }
-                        Output::Location(arrival) => this.update(cx, |this: &mut Self, cx| {
-                            let identity = this.bar.located(arrival);
-                            cx.emit(PresenceChanged);
-                            if this.identified(identity, cx) {
-                                this.changed(cx);
-                            } else {
-                                this.publish_status(cx);
-                                cx.notify();
-                            }
-                        }),
-                        Output::Connection(status) => {
-                            this.update(cx, |this: &mut Self, cx| this.signed_in(status, cx))
-                        }
-                        Output::Watchdog(fired) => {
-                            this.update(cx, |this: &mut Self, cx| this.watchdog_fired(fired, cx))
-                        }
-                        Output::Cursor(cursor) => this.update(cx, |this: &mut Self, cx| {
+                    }),
+                    Output::Cursor(cursor) => this.update(cx, |this: &mut Self, cx| {
+                        if this.cursor != cursor {
                             this.cursor = cursor;
-                            cx.notify();
-                        }),
-                        Output::TextFieldFocused(focused) => this.update(cx, |this, cx| {
-                            this.text_field_focused = focused;
-                            cx.notify();
-                        }),
-                        Output::FullScreen(full) => {
-                            let Ok(window) = this.read_with(cx, |this, _| this.window) else {
-                                break;
-                            };
-                            window.update(cx, |_, window, _| {
-                                if window.is_fullscreen() != full {
-                                    window.toggle_fullscreen();
-                                }
-                            })
+                            App::notify(cx, this.game.entity_id());
                         }
-                    };
-                    if updated.is_err() {
-                        break;
+                    }),
+                    Output::TextFieldFocused(focused) => this.update(cx, |this, cx| {
+                        this.text_field_focused = focused;
+                        App::notify(cx, this.game.entity_id());
+                    }),
+                    Output::FullScreen(full) => {
+                        let window = this.read_with(cx, |this, _| this.window)?;
+                        window.update(cx, |_, window, _| {
+                            if window.is_fullscreen() != full {
+                                window.toggle_fullscreen();
+                            }
+                        })
                     }
-                }
-            };
-            let result = tokio::select! {
-                biased;
-                exit = &mut exited => exit,
-                () = listen => exited.await,
-            };
-            drop(stats);
-            let error = match result {
-                Ok(Ok(_)) => return,
-                Ok(Err(error)) => error.to_string(),
-                Err(_) => crate::ruffle::UNEXPECTED_EXIT.into(),
-            };
-            let _ = this.update(cx, |this, cx| this.player_failed(error, cx));
+                },
+            )
+            .await;
+            drop((stats, minimal));
         })
     }
 
+    async fn listen<T>(
+        this: &gpui::WeakEntity<Self>,
+        cx: &mut gpui::AsyncApp,
+        exit: session::PlayerExit,
+        mut exited: Exited,
+        outputs: async_channel::Receiver<T>,
+        mut handle: impl FnMut(&gpui::WeakEntity<Self>, T, &mut gpui::AsyncApp) -> anyhow::Result<()>,
+    ) {
+        let listen = async {
+            while let Ok(output) = outputs.recv().await {
+                if exit.stopped() || handle(this, output, cx).is_err() {
+                    break;
+                }
+            }
+        };
+        let result = tokio::select! {
+            biased;
+            exit = &mut exited => exit,
+            () = listen => exited.await,
+        };
+        let error = match result {
+            Ok(Ok(_)) => return,
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => session::UNEXPECTED_EXIT.into(),
+        };
+        let _ = this.update(cx, |this, cx| this.player_failed(error, cx));
+    }
+
+    fn handle_session_output(
+        this: &gpui::WeakEntity<Self>,
+        output: session::Output,
+        cx: &mut gpui::AsyncApp,
+    ) -> anyhow::Result<()> {
+        match output {
+            session::Output::Beep => {
+                objc2_app_kit::NSBeep();
+                Ok(())
+            }
+            session::Output::AutoRelogin(report) => {
+                this.update(cx, |this: &mut Self, cx| match report {
+                    auto_relogin::Report::Servers(servers) => {
+                        if this.servers.read(cx) != &servers {
+                            this.servers.write(cx, servers);
+                        }
+                    }
+                    auto_relogin::Report::LoginCaptured => {
+                        if !std::mem::replace(&mut this.login_captured, true) {
+                            App::notify(cx, this.toolbar.entity_id());
+                        }
+                    }
+                })
+            }
+            session::Output::Loading(_) | session::Output::Loaded => {
+                this.update(cx, |this: &mut Self, cx| {
+                    this.loading = match output {
+                        session::Output::Loading(percent) => Loading::Percent(percent),
+                        _ => Loading::Done,
+                    };
+                    this.changed(cx);
+                })
+            }
+            session::Output::Location(arrival) => this.update(cx, |this: &mut Self, cx| {
+                let identity = this.bar.located(arrival);
+                cx.emit(PresenceChanged);
+                if this.identified(identity, cx) {
+                    this.changed(cx);
+                } else {
+                    this.publish_status(cx);
+                }
+            }),
+            session::Output::Connection(status) => {
+                this.update(cx, |this: &mut Self, cx| this.signed_in(status, cx))
+            }
+            session::Output::Watchdog(fired) => {
+                this.update(cx, |this: &mut Self, cx| this.watchdog_fired(fired, cx))
+            }
+        }
+    }
+
     fn present_menu(&self, menu: ContextMenu, cx: &mut Context<Self>) -> gpui::Task<()> {
-        let view = self.native.input_view();
-        let exit = self.session.exit.clone();
+        let Some(native) = &self.native else {
+            return gpui::Task::ready(());
+        };
+        let view = native.input_view();
+        let exit = self.session.exit().clone();
         let (smooth_motion, stats) = (menu.smooth_motion, menu.stats);
         let selection = menu::show(view.clone(), self.player_bounds, menu, self.extras.get());
         cx.spawn(async move |this, cx| {
@@ -542,7 +754,9 @@ impl PlayerView {
                         }
                         _ => {}
                     }
-                    this.session.close_menu(selection);
+                    if let Some(player) = this.session.standard() {
+                        player.close_menu(selection);
+                    }
                     this.restore_modifiers(window);
                 });
             });
@@ -550,17 +764,21 @@ impl PlayerView {
     }
 
     pub(crate) fn player_running(&self) -> bool {
-        !self.session.exit.stopped()
+        !self.session.exit().stopped()
     }
 
     fn player_failed(&mut self, error: String, cx: &mut Context<Self>) {
         if self.status.is_err() {
             return;
         }
-        self.session.exit.fail(error);
-        let Some(error) = self.session.exit.failure().map(str::to_owned) else {
+        self.session.exit().fail(error);
+        let Some(error) = self.session.exit().failure().map(str::to_owned) else {
             return;
         };
+        if self.retreating() {
+            self.finish_departure(cx);
+            return;
+        }
         if let Some(entry) = self.disable_script(cx) {
             self.log_run(&entry, RunEvent::PlayerFailed(error.clone()), cx);
         }
@@ -568,25 +786,22 @@ impl PlayerView {
         self.bar.located(None);
         self.bar.identified(None);
         self.login_captured = false;
-        self.automation.set_online(false);
+        self.reset_automation();
         self.automation.set_capture(false);
         self.packets.update(cx, |log, _| log.stop_capture());
-        self.automation
-            .update_spammer(|settings| settings.enabled = false);
-        self.automation.report_spammer(Default::default());
-        self.native.set_frame_clock(false);
+        if let Some(native) = &self.native {
+            native.set_frame_clock(false);
+        }
         self.display = Display::default();
         self.stats = None;
         self.cursor = MouseCursor::Arrow;
         self.text_field_focused = false;
         cx.emit(TabRequest::CancelLogin);
-        if self.closing() {
-            cx.emit(TabRequest::Close);
-        }
+        self.finish_departure(cx);
         self.changed(cx);
     }
 
-    fn command(&self, command: crate::ruffle::Command) {
+    fn command(&self, command: session::Command) {
         if self.player_running() {
             self.session.command(command);
         }
@@ -594,13 +809,13 @@ impl PlayerView {
 
     fn request<T>(
         &self,
-        build: impl FnOnce(async_channel::Sender<T>) -> crate::ruffle::Command,
+        build: impl FnOnce(async_channel::Sender<T>) -> session::Command,
     ) -> PlayerReply<T> {
         let (reply, receiver) = async_channel::bounded(1);
         self.command(build(reply));
         PlayerReply {
             receiver,
-            exit: self.session.exit.clone(),
+            exit: self.session.exit().clone(),
         }
     }
 
@@ -611,10 +826,14 @@ impl PlayerView {
             crate::settings::preview(path, Default::default(), cx);
         }
         let (_, captured) = crate::automation::packets::pending();
-        let session = Runtime::detached();
-        let packets = cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
+        let session = Runtime::from(ruffle::Runtime::detached());
+        let packets = cx.new(|cx| packet_log::PacketLog::new(captured, session.exit().clone(), cx));
         Self {
+            game: Region::new(cx, Self::game),
+            toolbar: Region::new(cx, game_bar::bar),
             session,
+            worker: gpui::Task::ready(()).shared(),
+            switch: None,
             span: tracing::Span::none(),
             loading: Loading::Done,
             tiled: false,
@@ -626,7 +845,7 @@ impl PlayerView {
             dialog_area: None,
             display: Display::default(),
             covering_minimal: false,
-            native: NativeView::detached(),
+            native: Some(NativeView::detached()),
             focus: cx.focus_handle(),
             hovered: false,
             mouse: input::Mouse::default(),
@@ -640,7 +859,7 @@ impl PlayerView {
             script_options: ScriptOptions::default(),
             extras: Rc::new(ExtrasStore::new(Default::default())),
             login_captured: false,
-            servers: Vec::new(),
+            servers: cx.new(|_| Vec::new()),
             bar: game_bar::BarState::new(window, cx),
             bar_layout: client::BarLayout::default(),
             script: Script::default(),
@@ -649,11 +868,11 @@ impl PlayerView {
             script_log: cx.new(ScriptLog::new),
             account: None,
             status: Ok(None),
-            seat: Roster::default().seat(),
+            seat: crate::domain::roster::Roster::default().seat(),
             full_screen: false,
             control_revision: 0,
             window: window.window_handle(),
-            _window_events: std::array::from_fn(|_| Subscription::new(|| {})),
+            _window_events: None,
             _profiles: Subscription::new(|| {}),
             _quit: Self::stop_on_quit(cx),
             _redact: Self::follow_redact(cx),
@@ -669,21 +888,40 @@ impl PlayerView {
     }
 
     fn shutdown(&mut self) {
+        self.switch = None;
         if self.session.closing() {
             return;
         }
-        self.outputs = None;
         self.settings_account = None;
+        self.stop_player();
+    }
+
+    fn stop_player(&mut self) {
+        self.outputs = None;
+        self._window_events = None;
         self.script = Script::default();
         self.script_ui = script::ScriptUi::default();
         self.session.stop();
         self.seat.publish(None);
         self.display = Display::default();
-        self.native.detach();
+        self.native = None;
     }
 
-    pub(super) fn bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        game_bar::bar(self, cx).into_any_element()
+    fn reset_automation(&self) {
+        self.automation.set_online(false);
+        self.automation.set_script_run(None);
+        self.automation
+            .update_spammer(|settings| settings.enabled = false);
+        self.automation.report_spammer(Default::default());
+    }
+
+    fn toolbar(&self, cx: &App) -> impl IntoElement + use<> {
+        self.toolbar.clone().cached(
+            gpui::StyleRefinement::default()
+                .flex_none()
+                .w_full()
+                .h(cx.theme().layout.chrome),
+        )
     }
 
     fn watch_script_options(automation: &Automation, cx: &mut Context<Self>) {
@@ -750,7 +988,12 @@ impl PlayerView {
             },
             cx,
         );
-        cx.notify();
+    }
+
+    fn send_view_event(&self, event: ViewEvent) {
+        if let Some(player) = self.session.standard() {
+            player.send(event);
+        }
     }
 
     fn restore_modifiers(&mut self, window: &mut Window) {
@@ -760,7 +1003,7 @@ impl PlayerView {
             Default::default()
         };
         for event in input::modifier_keys(Default::default(), self.modifiers) {
-            self.session.send(event);
+            self.send_view_event(event);
         }
         window.refresh();
     }
@@ -775,7 +1018,6 @@ impl PlayerView {
         if attack.profile != previous {
             self.save_options(|options| options.auto_attack_profile = attack.profile, cx);
         }
-        cx.notify();
     }
 
     fn follow_moved_profile(&mut self, cx: &mut Context<Self>) {
@@ -793,7 +1035,11 @@ impl PlayerView {
         change: impl FnOnce(&mut game_settings::Settings) + Clone + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        let minimal = self.automation.minimal_rendering();
         self.automation.update_game_settings(change.clone());
+        if self.session.standard().is_some() && minimal != self.automation.minimal_rendering() {
+            App::notify(cx, self.game.entity_id());
+        }
         self.save_options(
             |options| {
                 change(&mut options.game);
@@ -801,14 +1047,12 @@ impl PlayerView {
             },
             cx,
         );
-        cx.notify();
     }
 
     fn change_frame_rate(&mut self, fps: u32, cx: &mut Context<Self>) {
         if let Some(fps) = self.automation.set_frame_rate(fps) {
             self.save_options(move |options| options.frame_rate = Some(fps), cx);
         }
-        cx.notify();
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -819,17 +1063,17 @@ impl PlayerView {
             {
                 cx.stop_propagation();
             }
-            self.session.send(ViewEvent::KeyDown(key));
+            self.send_view_event(ViewEvent::KeyDown(key));
         }
     }
 
     fn edit(&mut self, edit: Edit) {
-        self.session.send(ViewEvent::Edit(edit));
+        self.send_view_event(ViewEvent::Edit(edit));
     }
 
     fn key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
         if let Some(key) = input::key(&event.keystroke) {
-            self.session.send(ViewEvent::KeyUp(key));
+            self.send_view_event(ViewEvent::KeyUp(key));
         }
     }
 
@@ -840,7 +1084,7 @@ impl PlayerView {
         _cx: &mut Context<Self>,
     ) {
         for event in input::modifier_keys(self.modifiers, event.modifiers) {
-            self.session.send(event);
+            self.send_view_event(event);
         }
         self.modifiers = event.modifiers;
     }
@@ -881,7 +1125,7 @@ fn paint(this: Entity<PlayerView>, hitbox: Hitbox, window: &mut Window, cx: &mut
                 window.focus(&this.focus, cx);
                 this.hovered = true;
                 match this.mouse.down(event, down_hitbox.bounds) {
-                    input::Press::Game(event) => this.session.send(event),
+                    input::Press::Game(event) => this.send_view_event(event),
                     input::Press::ShowSingle => cx.emit(TabRequest::ShowSingle),
                 }
             });
@@ -895,7 +1139,7 @@ fn paint(this: Entity<PlayerView>, hitbox: Hitbox, window: &mut Window, cx: &mut
             up_view.update(cx, |this, _| {
                 let over_game = up_hitbox.is_hovered(window) && !dragging && this.pointer_ready();
                 if let Some(event) = this.mouse.up(event, up_hitbox.bounds, over_game) {
-                    this.session.send(event);
+                    this.send_view_event(event);
                 }
             });
         }
@@ -911,12 +1155,12 @@ fn paint(this: Entity<PlayerView>, hitbox: Hitbox, window: &mut Window, cx: &mut
             let captured = this.mouse.dragging(event.pressed_button);
             let hovered = hovered && this.pointer_ready();
             if hovered || captured {
-                this.session.send(ViewEvent::MouseMove(input::stage_point(
+                this.send_view_event(ViewEvent::MouseMove(input::stage_point(
                     event.position,
                     move_hitbox.bounds,
                 )));
             } else if this.hovered {
-                this.session.send(ViewEvent::MouseLeave);
+                this.send_view_event(ViewEvent::MouseLeave);
             }
             this.hovered = hovered || captured;
         });
@@ -925,7 +1169,7 @@ fn paint(this: Entity<PlayerView>, hitbox: Hitbox, window: &mut Window, cx: &mut
         if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
             this.update(cx, |this, _| {
                 if this.pointer_ready() {
-                    this.session.send(ViewEvent::Wheel(input::wheel(
+                    this.send_view_event(ViewEvent::Wheel(input::wheel(
                         event.delta,
                         window.scale_factor(),
                     )));
@@ -943,6 +1187,7 @@ enum Loading {
 }
 
 const LOADING_SPINNER: Pixels = px(24.0);
+const SWITCHING_SPINNER: Pixels = px(14.0);
 
 fn loading(
     loading: Loading,
@@ -991,29 +1236,127 @@ fn loading(
         })
 }
 
-fn minimal_rendering(
-    title: SharedString,
-    glance: &Glance,
-    area: Size<Pixels>,
-    window: &Window,
-    theme: &Theme,
-    resume: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::Div {
-    let typography = theme.typography;
-    let label: SharedString = "Show game".into();
-    let button_gap = theme.space(3.0);
-    let lines = typography.body_line + typography.secondary_line;
-    let shows_status = lines <= area.height;
-    let button_height = button_gap + theme.layout.control_xs;
-    let shows_button = lines + button_height <= area.height
-        && text_width(
-            &label,
-            typography.secondary,
-            gpui::FontWeight::MEDIUM,
-            window,
-            theme,
-        ) + theme.space(4.0)
-            <= area.width;
+struct PanelAction {
+    label: &'static str,
+    control: gpui::AnyElement,
+    extra_width: Pixels,
+}
+
+impl PanelAction {
+    fn trigger(label: &'static str) -> Button {
+        Button::new("panel-trigger", label)
+            .variant(Variant::Secondary)
+            .size(button::Size::XSmall)
+    }
+
+    fn button(
+        label: &'static str,
+        click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            label,
+            control: Self::trigger(label).on_click(click).into_any_element(),
+            extra_width: Pixels::ZERO,
+        }
+    }
+
+    fn servers(view: gpui::WeakEntity<PlayerView>, theme: &Theme) -> Self {
+        let label = "Choose server";
+        let menu = DropdownMenu::new("panel-servers")
+            .trigger(Self::trigger(label).shows_value())
+            .align(Align::Center)
+            .items(move |_, cx| {
+                let Some(view) = view.upgrade() else {
+                    return Vec::new();
+                };
+                view.read(cx)
+                    .servers
+                    .read(cx)
+                    .iter()
+                    .map(|server| {
+                        let view = view.downgrade();
+                        let server = server.clone();
+                        MenuItem::action(server.clone(), move |_, cx| {
+                            let _ = view.read_with(cx, |view, cx| view.choose_server(&server, cx));
+                        })
+                    })
+                    .collect()
+            });
+        Self {
+            label,
+            control: menu.into_any_element(),
+            extra_width: button::Size::XSmall.icon_size() + theme.space(1.0),
+        }
+    }
+}
+
+impl PlayerView {
+    fn choose_server(&self, server: &str, cx: &App) {
+        if !self.switching()
+            && self.session.mode() == ClientMode::Lite
+            && matches!(
+                self.login_status(),
+                Ok(Some(ConnectionStatus::ChooseServer))
+            )
+            && let Some(id) = self.account_id()
+            && let Some(account) = AccountsStore::read(cx)
+                .account(&id)
+                .filter(|a| a.has_credentials())
+        {
+            self.session
+                .sign_in(account.credentials(), Some(server.to_owned()));
+        }
+    }
+
+    fn panel_action(&self, cx: &Context<Self>) -> Option<PanelAction> {
+        if self.session.mode() == ClientMode::Standard {
+            return Some(PanelAction::button(
+                "Show game",
+                cx.listener(|this, _, _, cx| {
+                    let mut rendering = this.automation.game_settings().rendering;
+                    rendering.resume();
+                    this.change_game_settings(
+                        move |settings| settings.rendering.set(rendering.mode()),
+                        cx,
+                    )
+                }),
+            ));
+        }
+        self.account.as_ref()?;
+        let view = cx.weak_entity();
+        match self.login_status().ok()?? {
+            ConnectionStatus::ChooseServer => Some(PanelAction::servers(view, cx.theme())),
+            ConnectionStatus::LoggedOut
+            | ConnectionStatus::Disconnected(_)
+            | ConnectionStatus::Failed(_) => {
+                Some(PanelAction::button("Log in", move |_, _, cx| {
+                    if let Some(view) = view.upgrade() {
+                        cx.defer(move |cx| {
+                            Client::log_in(&view, cx);
+                        });
+                    }
+                }))
+            }
+            ConnectionStatus::Online { .. } => {
+                let action = client::SwitchMode {
+                    view: view.entity_id(),
+                    to: ClientMode::Standard,
+                };
+                Some(PanelAction::button(
+                    action.to.switch_label(),
+                    move |_, window, cx| {
+                        window.dispatch_action(Box::new(action.clone()), cx);
+                    },
+                ))
+            }
+            ConnectionStatus::LoggingIn { .. }
+            | ConnectionStatus::Joining { .. }
+            | ConnectionStatus::Reconnecting(_) => None,
+        }
+    }
+}
+
+fn panel(title: SharedString, theme: &Theme) -> gpui::Div {
     v_flex()
         .size_full()
         .items_center()
@@ -1026,10 +1369,79 @@ fn minimal_rendering(
                 .px(theme.space(2.0))
                 .text_center()
                 .truncate()
-                .text_title(typography)
+                .text_title(theme.typography)
                 .text_color(theme.foreground)
                 .child(title),
         )
+}
+
+fn switching_panel(
+    title: SharedString,
+    to: ClientMode,
+    area: Size<Pixels>,
+    window: &Window,
+    theme: &Theme,
+) -> gpui::Div {
+    let typography = theme.typography;
+    let label = to.switching_label();
+    let gap = theme.space(1.5);
+    let text_size = typography.body - px(1.0);
+    let label_width = text_width(label, text_size, gpui::FontWeight::NORMAL, window, theme);
+    let labeled = SWITCHING_SPINNER + gap + label_width + theme.space(4.0) <= area.width;
+    panel(title, theme).when(
+        typography.body_line + typography.secondary_line <= area.height,
+        |panel| {
+            panel.child(
+                h_flex()
+                    .h(typography.secondary_line)
+                    .gap(gap)
+                    .child(
+                        Spinner::new("switching-spinner")
+                            .label(label)
+                            .color(theme.muted_foreground)
+                            .size(SWITCHING_SPINNER),
+                    )
+                    .when(labeled, |row| {
+                        row.child(
+                            div()
+                                .debug_selector(|| "switching-label".into())
+                                .text_caption(typography)
+                                .text_size(text_size)
+                                .text_color(theme.muted_foreground)
+                                .child(label),
+                        )
+                    }),
+            )
+        },
+    )
+}
+
+fn minimal_rendering(
+    title: SharedString,
+    glance: &Glance,
+    area: Size<Pixels>,
+    window: &Window,
+    theme: &Theme,
+    action: Option<PanelAction>,
+) -> gpui::Div {
+    let typography = theme.typography;
+    let button_gap = theme.space(3.0);
+    let lines = typography.body_line + typography.secondary_line;
+    let shows_status = lines <= area.height;
+    let button_height = button_gap + theme.layout.control_xs;
+    let action = action.filter(|action| {
+        lines + button_height <= area.height
+            && text_width(
+                action.label,
+                typography.secondary,
+                gpui::FontWeight::MEDIUM,
+                window,
+                theme,
+            ) + theme.space(4.0)
+                + action.extra_width
+                <= area.width
+    });
+    panel(title, theme)
         .when(shows_status, |panel| {
             panel.child(
                 h_flex()
@@ -1040,13 +1452,14 @@ fn minimal_rendering(
             )
         })
         .when_some(
-            glance.first_detail_line().filter(|_| {
-                let reserved = if shows_button {
+            glance.first_detail_line().filter(|detail| {
+                let reserved = if action.is_some() {
                     button_height
                 } else {
                     Pixels::ZERO
                 };
-                lines + reserved + typography.secondary_line <= area.height
+                action.as_ref().is_none_or(|a| a.label != detail.as_str())
+                    && lines + reserved + typography.secondary_line <= area.height
             }),
             |panel, detail| {
                 panel.child(
@@ -1061,17 +1474,12 @@ fn minimal_rendering(
                 )
             },
         )
-        .when(shows_button, |panel| {
+        .when_some(action, |panel, action| {
             panel.child(
                 div()
-                    .debug_selector(|| "show-game".into())
+                    .debug_selector(|| "panel-action".into())
                     .mt(button_gap)
-                    .child(
-                        Button::new("resume-rendering", label)
-                            .variant(Variant::Secondary)
-                            .size(button::Size::XSmall)
-                            .on_click(resume),
-                    ),
+                    .child(action.control),
             )
         })
 }
@@ -1102,122 +1510,155 @@ fn player_cover(
         })
 }
 
-impl Render for PlayerView {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Flash letterboxes the stage in black"
-    )]
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl PlayerView {
+    fn game_canvas(
+        &self,
+        game: gpui::Stateful<gpui::Div>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let this = cx.entity();
-        self.sync_minimal_state();
         let picture = self.picture().map(|frame| frame.layout);
         let expected = self.dialog_area.as_ref().map(|area| area.tile);
         let bounds = self.player_bounds;
         let unavailable = self.display.unavailable();
         let waiting = self.display.waiting();
         let cover_minimal = self.covering_minimal && !unavailable;
+        game.when_some(self.status.as_ref().err().cloned(), |view, error| {
+            let theme = cx.theme();
+            view.bg(theme.background)
+                .text_color(theme.foreground)
+                .child(format!("Couldn't start AQW: {error}"))
+        })
+        .when(self.text_field_focused, |game| {
+            game.key_context(shortcuts::GAME_TEXT)
+        })
+        .on_key_down(cx.listener(Self::key_down))
+        .on_action(cx.listener(|this, _: &text_field::Copy, _, _| this.edit(Edit::Copy)))
+        .on_action(cx.listener(|this, _: &text_field::Cut, _, _| this.edit(Edit::Cut)))
+        .on_action(cx.listener(|this, _: &text_field::Paste, _, _| this.edit(Edit::Paste)))
+        .on_action(cx.listener(|this, _: &text_field::SelectAll, _, _| this.edit(Edit::SelectAll)))
+        .on_key_up(cx.listener(Self::key_up))
+        .on_modifiers_changed(cx.listener(Self::modifiers_changed))
+        .child(
+            canvas(
+                move |area, window, _| {
+                    let bounds = if expected == Some(area) {
+                        bounds
+                    } else {
+                        picture.map_or(area, |layout| {
+                            input::frame_bounds(area, layout, window.scale_factor())
+                        })
+                    };
+                    window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                },
+                move |_, hitbox, window, cx| paint(this, hitbox, window, cx),
+            )
+            .size_full(),
+        )
+        .when(
+            (!matches!(self.loading, Loading::Done) || waiting && !cover_minimal)
+                && self.status.is_ok(),
+            |view| view.child(loading(self.loading, self.game_size, window, cx.theme())),
+        )
+        .when(unavailable, |view| {
+            view.child(
+                v_flex()
+                    .debug_selector(|| "retry-display".into())
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .bg(cx.theme().background)
+                    .child(
+                        Button::new("retry-frame", "Retry display").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.hide();
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+        })
+        .when_some(
+            self.stats
+                .filter(|_| !cover_minimal && !unavailable && !waiting),
+            |view, stats| {
+                view.child(stats::overlay(
+                    stats,
+                    &self.stats_placement,
+                    self.player_bounds,
+                    cx.entity(),
+                    cx.theme(),
+                ))
+            },
+        )
+    }
+}
+
+impl Render for PlayerView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .when(!self.tiled, |root| root.child(self.toolbar(cx)))
+            .child(
+                self.game
+                    .clone()
+                    .cached(gpui::StyleRefinement::default().flex_1().w_full().min_h_0()),
+            )
+    }
+}
+
+impl PlayerView {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Flash letterboxes the stage in black"
+    )]
+    fn game(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.sync_minimal_state();
+        let lite = self.session.mode() == ClientMode::Lite;
+        let show_panel = lite
+            || self.switching()
+            || (self.covering_minimal
+                && !self.display.unavailable()
+                && matches!(self.loading, Loading::Done)
+                && self.status.is_ok());
         let inactive_tile = self.tiled && !self.selected;
-        let player = div()
+        div()
             .id("game")
             .role(Role::Application)
             .aria_label("Game")
             .bg(gpui::black())
             .overflow_hidden()
             .relative()
-            .flex_1()
-            .w_full()
-            .when_some(self.status.as_ref().err().cloned(), |view, error| {
-                let theme = cx.theme();
-                view.bg(theme.background)
-                    .text_color(theme.foreground)
-                    .child(format!("Couldn't start AQW: {error}"))
-            })
+            .size_full()
             .track_focus(&self.focus)
-            .when(self.text_field_focused, |game| {
-                game.key_context(shortcuts::GAME_TEXT)
+            .when(!lite && !self.switching(), |game| {
+                self.game_canvas(game, window, cx)
             })
-            .on_key_down(cx.listener(Self::key_down))
-            .on_action(cx.listener(|this, _: &text_field::Copy, _, _| this.edit(Edit::Copy)))
-            .on_action(cx.listener(|this, _: &text_field::Cut, _, _| this.edit(Edit::Cut)))
-            .on_action(cx.listener(|this, _: &text_field::Paste, _, _| this.edit(Edit::Paste)))
-            .on_action(
-                cx.listener(|this, _: &text_field::SelectAll, _, _| this.edit(Edit::SelectAll)),
-            )
-            .on_key_up(cx.listener(Self::key_up))
-            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
-            .child(
-                canvas(
-                    move |area, window, _| {
-                        let bounds = if expected == Some(area) {
-                            bounds
-                        } else {
-                            picture.map_or(area, |layout| {
-                                input::frame_bounds(area, layout, window.scale_factor())
-                            })
-                        };
-                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
-                    },
-                    move |_, hitbox, window, cx| paint(this, hitbox, window, cx),
-                )
-                .size_full(),
-            )
-            .when(
-                (!matches!(self.loading, Loading::Done) || waiting && !cover_minimal)
-                    && self.status.is_ok(),
-                |view| view.child(loading(self.loading, self.game_size, window, cx.theme())),
-            )
-            .when(unavailable, |view| {
-                view.child(
-                    v_flex()
-                        .debug_selector(|| "retry-display".into())
-                        .absolute()
-                        .inset_0()
-                        .items_center()
-                        .justify_center()
-                        .bg(cx.theme().background)
-                        .child(
-                            Button::new("retry-frame", "Retry display").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.hide();
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                )
-            })
-            .when_some(
-                self.stats
-                    .filter(|_| !cover_minimal && !unavailable && !waiting),
-                |view, stats| {
-                    view.child(stats::overlay(
-                        stats,
-                        &self.stats_placement,
-                        self.player_bounds,
-                        cx.entity(),
+            .when(show_panel || inactive_tile, |view| {
+                let panel = show_panel.then(|| {
+                    let title = redacted::tab(self, cx);
+                    if let Some(switch) = &self.switch {
+                        return switching_panel(
+                            title,
+                            switch.to,
+                            self.game_size,
+                            window,
+                            cx.theme(),
+                        );
+                    }
+                    minimal_rendering(
+                        title,
+                        &self.glance(Instant::now(), cx),
+                        self.game_size,
+                        window,
                         cx.theme(),
-                    ))
-                },
-            )
-            .when(cover_minimal || inactive_tile, |view| {
-                let panel =
-                    (cover_minimal && matches!(self.loading, Loading::Done) && self.status.is_ok())
-                        .then(|| {
-                            minimal_rendering(
-                                redacted::tab(self, cx),
-                                &self.glance(Instant::now(), cx),
-                                self.game_size,
-                                window,
-                                cx.theme(),
-                                cx.listener(|this, _, _, cx| {
-                                    let mut rendering = this.automation.game_settings().rendering;
-                                    rendering.resume();
-                                    this.change_game_settings(
-                                        move |settings| settings.rendering.set(rendering.mode()),
-                                        cx,
-                                    )
-                                }),
-                            )
-                        });
+                        self.panel_action(cx),
+                    )
+                });
                 let this = cx.weak_entity();
                 view.child(player_cover(inactive_tile, panel, move |event, _, cx| {
                     this.update(cx, |this, cx| {
@@ -1227,7 +1668,7 @@ impl Render for PlayerView {
                         if event.standard_click() && event.click_count() == 2 {
                             cx.emit(TabRequest::ShowSingle);
                         } else if !this.selected {
-                            if !this.covering_minimal {
+                            if !lite && !this.covering_minimal {
                                 this.mouse.select_tile();
                             }
                             cx.emit(TabRequest::Select);
@@ -1235,13 +1676,8 @@ impl Render for PlayerView {
                     })
                     .ok();
                 }))
-            });
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .when(!self.tiled, |root| root.child(self.bar(cx)))
-            .child(player)
+            })
+            .into_any_element()
     }
 }
 
@@ -1379,10 +1815,13 @@ mod tests {
                                 size(px(420.0), px(240.0)),
                                 window,
                                 cx.theme(),
-                                cx.listener(|grid, _, _, cx| {
-                                    grid.resumed = true;
-                                    cx.notify();
-                                }),
+                                Some(PanelAction::button(
+                                    "Show game",
+                                    cx.listener(|grid, _, _, cx| {
+                                        grid.resumed = true;
+                                        cx.notify();
+                                    }),
+                                )),
                             )
                         });
                         let grid = cx.entity();
@@ -1396,6 +1835,16 @@ mod tests {
             }))
         }
     }
+
+    pub(super) const TILE_SIZES: [(f32, f32); 7] = [
+        (376.0, 275.0),
+        (188.0, 137.0),
+        (125.0, 91.0),
+        (94.0, 69.0),
+        (80.0, 53.0),
+        (60.0, 40.0),
+        (48.0, 32.0),
+    ];
 
     struct MinimalTiles;
 
@@ -1412,22 +1861,13 @@ mod tests {
             let glance = |phase| Glance::open(&summary(phase), None, Instant::now());
             let running = glance(ScriptPhase::Running);
             let waiting = glance(ScriptPhase::NeedsInput);
-            let tiles = [
-                (376.0, 275.0),
-                (188.0, 137.0),
-                (125.0, 91.0),
-                (94.0, 69.0),
-                (80.0, 53.0),
-                (60.0, 40.0),
-                (48.0, 32.0),
-            ];
             div()
                 .size_full()
                 .flex()
                 .flex_wrap()
                 .gap(px(4.0))
                 .bg(theme.border)
-                .children(tiles.into_iter().flat_map(|(width, height)| {
+                .children(TILE_SIZES.into_iter().flat_map(|(width, height)| {
                     let area = size(px(width), px(height));
                     [("Artix", &running), ("Legion Revenant Farmer 02", &waiting)]
                         .map(|(title, glance)| {
@@ -1437,7 +1877,7 @@ mod tests {
                                 area,
                                 window,
                                 &theme,
-                                |_, _, _| {},
+                                Some(PanelAction::button("Show game", |_, _, _| {})),
                             )
                         })
                         .map(|panel| {
@@ -1540,7 +1980,7 @@ mod tests {
     fn show_game_appears_only_where_it_fits(cx: &mut gpui::TestAppContext) {
         appears_only_where_it_fits(
             cx,
-            "show-game",
+            "panel-action",
             size(px(80.0), px(53.0)),
             |area, window, cx| {
                 minimal_rendering(
@@ -1549,7 +1989,26 @@ mod tests {
                     area,
                     window,
                     cx.theme(),
-                    |_, _, _| {},
+                    Some(PanelAction::button("Show game", |_, _, _| {})),
+                )
+                .into_any_element()
+            },
+        );
+    }
+
+    #[gpui::test]
+    fn the_switching_label_shows_only_where_it_fits(cx: &mut gpui::TestAppContext) {
+        appears_only_where_it_fits(
+            cx,
+            "switching-label",
+            size(px(94.0), px(69.0)),
+            |area, window, cx| {
+                switching_panel(
+                    "Artix".into(),
+                    ClientMode::Standard,
+                    area,
+                    window,
+                    cx.theme(),
                 )
                 .into_any_element()
             },

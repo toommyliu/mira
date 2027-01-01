@@ -5,8 +5,8 @@ use super::{
     *,
 };
 use crate::{
-    fleet::servers::ServerDirectory, ruffle::net::Server, scripting::Level,
-    tabs::dialogs::DialogReply,
+    fleet::servers::ServerDirectory, moment::Moment, net::Server, scripting::Level,
+    tabs::dialogs::DialogReply, windows::manager::blocker::SERVER_STATUS,
 };
 
 fn running(minutes: u64) -> ScriptState {
@@ -28,7 +28,7 @@ fn with_jobs(tab: &mut TabSummary, jobs: Vec<QueuedJobSummary>) {
     script.waiting = jobs.len();
     script.can_skip = true;
     tab.status.script = Arc::new(script);
-    tab.queue = jobs.into();
+    tab.waiting_jobs = jobs.into();
 }
 
 fn write_log(lines: usize, cx: &mut gpui::App) {
@@ -66,7 +66,7 @@ fn show(manager: &mut Manager, username: &str, cx: &mut Context<Manager>) {
     manager.open_page(id(username), cx);
 }
 
-fn minimum() -> gpui::Size<gpui::Pixels> {
+pub(super) fn minimum() -> gpui::Size<gpui::Pixels> {
     size(px(720.0), px(420.0))
 }
 
@@ -93,16 +93,16 @@ fn show_running(manager: &mut Manager, paused: bool, cx: &mut Context<Manager>) 
     summary.script = Arc::new(script);
     let presence = Presence::Open(summary);
     let mut tab = tab_for("main", &presence);
-    let job = |file: &str, name: &'static str| QueuedJobSummary {
+    let job = |index, file: &str, name: &'static str| QueuedJobSummary {
         script_name: name.into(),
-        ..waiting_job(file)
+        ..waiting_job(index, file)
     };
     with_jobs(
         &mut tab,
         vec![
-            job("gold.ts", "Farm gold"),
-            job("rep.ts", "Farm every faction reputation to rank 10"),
-            job("bank.ts", "Tidy the bank"),
+            job(1, "gold.ts", "Farm gold"),
+            job(2, "rep.ts", "Farm every faction reputation to rank 10"),
+            job(3, "bank.ts", "Tidy the bank"),
         ],
     );
     tab.queue_paused = paused;
@@ -395,10 +395,12 @@ fn snapshot_long_names() {
     let long = "a script with a name long enough to run past the edge of a narrow window";
     at_both_sizes("manager-account-long", move |manager, _, cx| {
         let username = "accountwithalongname";
-        let who = AccountsStore::read(cx).account(&id(username)).unwrap();
-        let mut draft = crate::accounts::Draft::of(who);
-        draft.name = "The account whose display name nobody ever thought to shorten".into();
-        AccountsStore::save_account(Some(&id(username)), draft, cx).unwrap();
+        AccountsStore::set_display_name(
+            &id(username),
+            "The account whose display name nobody ever thought to shorten",
+            cx,
+        )
+        .unwrap();
         let choose = DialogRequest::Choose {
             message: "Which of these rewards should this account take when the quest hands them out?".into(),
             title: Some("Choose a reward for the long quest".into()),
@@ -414,7 +416,7 @@ fn snapshot_long_names() {
             &mut tab,
             vec![QueuedJobSummary {
                 script_name: long.into(),
-                ..waiting_job("long.ts")
+                ..waiting_job(0, "long.ts")
             }],
         );
         let presence = Presence::Open(tab.status.clone());
@@ -703,7 +705,8 @@ fn escape_closes_what_is_open_on_the_page_before_it_leaves_the_page(cx: &mut gpu
     };
     assert!(!shows("More", cx));
     for (action, dialog) in [
-        ("Edit account", "Save"),
+        ("Change display name", "Display name"),
+        ("Edit login", "Save"),
         ("Remove account…", "Remove alt4?"),
     ] {
         press(action, cx);
@@ -746,16 +749,12 @@ fn show_queue(
     paused: bool,
     cx: &mut VisualTestContext,
 ) -> [QueuedJobId; 2] {
-    let jobs = ["done.ts", "gold.ts", "bank.ts"].map(waiting_job);
-    let [_, gold, bank] = &jobs;
-    let waiting = [gold.id, bank.id];
+    let jobs = [waiting_job(1, "gold.ts"), waiting_job(2, "bank.ts")];
+    let waiting = jobs.each_ref().map(|job| job.id);
     manager.update(cx, |manager, cx| {
         let presence = online("main", "battleon", "Enter", Some(running(5)));
         let mut tab = tab_for("main", &presence);
         with_jobs(&mut tab, jobs.into());
-        let mut script = (*tab.status.script).clone();
-        script.waiting = waiting.len();
-        tab.status.script = Arc::new(script);
         tab.queue_paused = paused;
         supply_tab("main", presence, tab, cx);
         show(manager, "main", cx);
@@ -765,10 +764,73 @@ fn show_queue(
 }
 
 #[gpui::test]
+fn a_launch_cancellation_cannot_close_a_tab_that_has_since_opened(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-cancel", cx);
+    manager.update(cx, |manager, cx| {
+        set_presence(id("main"), Presence::Waiting(Waits::ToOpen(None)), cx);
+        show(manager, "main", cx);
+    });
+    cx.run_until_parked();
+    assert!(!shows("Stop", cx) && !shows("Close tab", cx) && !shows("Show tab", cx));
+    press("Cancel launch", cx);
+    cx.update(|_, cx| set_presence(id("main"), online("main", "battleon", "Enter", None), cx));
+    manager.update(cx, |manager, cx| manager.confirm(cx));
+    assert!(notice(&manager, cx).is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_last_job_keeps_its_queue_controls(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-last-job", cx);
+    let show_last = |paused: bool, cx: &mut VisualTestContext| {
+        manager.update(cx, |manager, cx| {
+            let presence = online("main", "battleon", "Enter", Some(running(5)));
+            let mut tab = tab_for("main", &presence);
+            let script = Arc::make_mut(&mut tab.status.script);
+            script.can_stop_queue = true;
+            script.can_skip = !paused;
+            script.playing = !paused;
+            tab.queue_paused = paused;
+            supply_tab("main", presence, tab, cx);
+            show(manager, "main", cx);
+        });
+        cx.run_until_parked();
+    };
+    show_last(false, cx);
+    assert!(!shows("Clear", cx) && !shows("Up next", cx));
+    press("Pause", cx);
+    assert!(matches!(only(sent(cx)), TabCommand::PauseQueue));
+    show_last(true, cx);
+    press("Resume", cx);
+    assert!(matches!(only(sent(cx)), TabCommand::ResumeQueue));
+    show_last(false, cx);
+    press("Skip", cx);
+    press("Skip script", cx);
+    assert!(matches!(only(sent(cx)), TabCommand::SkipCurrent));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_failed_player_keeps_its_waiting_scripts_visible(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-failed-queue", cx);
+    manager.update(cx, |manager, cx| {
+        let presence = signing_in(Login::Broken("the renderer stopped".into()));
+        let mut tab = tab_for("main", &presence);
+        with_jobs(&mut tab, vec![waiting_job(0, "gold.ts")]);
+        tab.queue_paused = true;
+        supply_tab("main", presence, tab, cx);
+        show(manager, "main", cx);
+    });
+    cx.run_until_parked();
+    assert!(shows("gold.ts", cx));
+    assert!(!shows("Remove gold.ts from the queue", cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn the_queue_controls_change_the_scripts_that_wait(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_page("account-queue", cx);
     let [gold, bank] = show_queue(&manager, false, cx);
-    assert!(!shows("done.ts", cx));
 
     press("Pause", cx);
     assert!(matches!(only(sent(cx)), TabCommand::PauseQueue));
@@ -1119,7 +1181,7 @@ fn choosing_a_server_connects_this_tab_to_it(cx: &mut gpui::TestAppContext) {
 fn the_server_menu_keeps_focus_while_it_checks_servers(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_page("account-server-check", cx);
     let unchecked = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| cx.set_global(ServerDirectory::sample_after_failure(servers(), cx)));
+        cx.update(|_, cx| cx.set_global(ServerDirectory::sample_after_failure(servers())));
         cx.run_until_parked();
     };
     let list_arrives = |cx: &mut VisualTestContext| {
@@ -1138,6 +1200,96 @@ fn the_server_menu_keeps_focus_while_it_checks_servers(cx: &mut gpui::TestAppCon
     unchecked(cx);
     press("Check again", cx);
     list_arrives(cx);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn checking_servers_again_keeps_the_listed_servers_and_focus(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-server-recheck", cx);
+    manager.update(cx, |manager, cx| {
+        cx.set_global(ServerDirectory::sample_after_failure(servers()));
+        show_running(manager, false, cx);
+    });
+    cx.run_until_parked();
+    press("Server: Twig", cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|_, cx| ServerDirectory::fail(cx));
+    press("Check again", cx);
+    for says in ["Checking servers…", "Checked just now"] {
+        assert!(menu_open(cx) && shows(says, cx), "{says}");
+        assert!(shows("Artix", cx));
+        assert_eq!(focused(cx), "Check again");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    cx.simulate_keystrokes("up");
+    assert_eq!(focused(cx), "Yokai");
+    cx.update(|_, cx| ServerDirectory::fail(cx));
+    cx.run_until_parked();
+    assert!(tab_to("Check again", cx));
+    cx.simulate_keystrokes("down");
+    assert_eq!(focused(cx), "Artix");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn an_empty_server_list_can_be_checked_again(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-server-none", cx);
+    let checked = Moment::ago(Duration::from_secs(30));
+    manager.update(cx, |manager, cx| {
+        cx.set_global(ServerDirectory::sample_at(servers(), checked));
+        show_running(manager, false, cx);
+    });
+    cx.run_until_parked();
+    press("Server: Twig", cx);
+    press("Check again", cx);
+    assert!(menu_open(cx) && shows("No servers found", cx));
+    assert_eq!(focused(cx), "Check again");
+
+    cx.update(|_, cx| cx.set_global(ServerDirectory::sample_at(Vec::new(), checked)));
+    press("Check again", cx);
+    assert!(menu_open(cx) && shows("No servers found", cx));
+    assert_eq!(focused(cx), "Check again");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_clock_runs_while_a_server_picker_shows_when_it_checked(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-server-clock", cx);
+    let ticks = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        manager.read_with(cx, |manager, _| manager.clock.is_some())
+    };
+    manager.update(cx, |manager, cx| {
+        cx.set_global(ServerDirectory::sample(servers()));
+        supply(HashMap::new(), cx);
+        let presence = online("main", "battleon", "Enter", None);
+        supply_tab("main", presence.clone(), tab_for("main", &presence), cx);
+        show(manager, "main", cx);
+    });
+    assert!(!ticks(cx));
+    press("Server: Twig", cx);
+    assert!(ticks(cx), "the account page's menu");
+    cx.simulate_keystrokes("escape");
+    assert!(!ticks(cx));
+
+    manager.update(cx, |manager, cx| manager.edit(None, cx));
+    assert!(ticks(cx), "the account form");
+    manager.update(cx, |manager, cx| manager.close_form(cx));
+    assert!(!ticks(cx));
+
+    manager.update(cx, |manager, cx| {
+        manager.move_servers(vec![id("main")], HashSet::new(), cx)
+    });
+    assert!(ticks(cx), "the server mover");
+    cx.simulate_keystrokes("escape");
+    assert!(!ticks(cx));
+
+    manager.update(cx, |manager, cx| {
+        show_login(Login::ChooseServer, manager, cx)
+    });
+    assert!(ticks(cx), "the account page's list");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1167,7 +1319,8 @@ fn arrow_keys_scroll_the_server_menu_to_the_focused_server(cx: &mut gpui::TestAp
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert_eq!(menu(cx), opened);
-    let last = gpui::point(opened.center().x, opened.bottom() - row);
+    let list_bottom = opened.bottom() - SERVER_STATUS;
+    let last = gpui::point(opened.center().x, list_bottom - row);
     assert_eq!(chosen(last, cx), "Server 19");
 
     press("Server: Twig", cx);
@@ -1194,7 +1347,7 @@ fn a_failed_script_restarts_and_a_failed_login_tries_again(cx: &mut gpui::TestAp
     });
     cx.run_until_parked();
     assert!(shows("Log in", cx));
-    press("Edit account", cx);
+    press("Edit login", cx);
     assert!(manager.read_with(cx, |manager, _| {
         manager
             .form
@@ -1287,9 +1440,7 @@ fn a_second_click_that_lands_on_the_queue_changes_nothing(cx: &mut gpui::TestApp
 fn find_searches_the_log_on_an_account_and_every_account_elsewhere(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_page("account-find", cx);
     let searching = |cx: &mut VisualTestContext| {
-        manager.read_with(cx, |manager, _| {
-            manager.search.as_ref().is_some_and(|search| search.open)
-        })
+        manager.read_with(cx, |manager, _| manager.search.active().is_some())
     };
     manager.update(cx, |manager, cx| show_running(manager, false, cx));
     cx.run_until_parked();

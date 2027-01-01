@@ -17,7 +17,8 @@ export function applyLog(log: Log, event: LogEvent): Log {
   const repeat = event.repeat;
   if (repeat !== undefined) {
     const at = items.findLastIndex((item) => item.kind === "line" && item.line.id === repeat.id);
-    if (at >= 0) items[at] = { kind: "line", line: repeat };
+    const item = items[at];
+    if (item?.kind === "line") items[at] = { kind: "line", line: { ...item.line, ...repeat } };
   }
   const last = items.at(-1);
   if (event.gap === true && last?.kind === "line") {

@@ -1,3 +1,4 @@
+using System.IO.MemoryMappedFiles;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mira.Skua.Protocol;
@@ -12,6 +13,7 @@ public sealed class Game
     private readonly Pace pooled = new(TimeProvider.System);
     private CancellationToken scriptCalls;
     private int warned;
+    private readonly ReplyBuffer replies = new();
 
     public Game(IConnection connection, CancellationToken stopping)
     {
@@ -133,7 +135,14 @@ public sealed class Game
         }
     }
 
-    internal T? Send<T>(Request request) => (T?)Json.Convert(Send(request), typeof(T));
+    internal T? Send<T>(Request request)
+    {
+        var reply = Send(request);
+        if (typeof(T) == typeof(bool) && reply is JsonValue value && value.TryGetValue<T>(out var flag)
+            && Newtonsoft.Json.JsonConvert.DefaultSettings is null)
+            return flag;
+        return (T?)Json.Convert(reply, typeof(T));
+    }
 
     internal JsonNode? Send(Request request, CancellationToken? cancel = null)
     {
@@ -141,7 +150,7 @@ public sealed class Game
         call.Token.ThrowIfCancellationRequested();
         byte[] asked = request.Encode();
         if (calls.Value.Worker is not null)
-            return Json.Parse(connection.Call(asked, call.Token));
+            return Json.ParseReply(connection.Call(asked, call.Token, null));
 
         var pace = Thread.CurrentThread.IsThreadPoolThread ? pooled : threads.Value!;
         var delay = pace.Delay();
@@ -152,14 +161,16 @@ public sealed class Game
             if (call.Token.WaitHandle.WaitOne(delay))
                 throw new OperationCanceledException(call.Token);
         }
-        byte[]? reply = null;
+        ArraySegment<byte> reply = default;
         try
         {
-            return Json.Parse(reply = connection.Call(asked, call.Token));
+            reply = connection.Call(asked, call.Token, replies);
+            return Json.ParseReply(reply);
         }
         finally
         {
             pace.Answered(asked, reply);
+            replies.Return(reply);
         }
     }
 
@@ -185,6 +196,50 @@ public static class Json
     internal static byte[] Bytes(JsonNode node) => JsonSerializer.SerializeToUtf8Bytes(node, Options);
 
     internal static JsonNode? Parse(byte[]? json) => json is null ? null : JsonNode.Parse(json);
+
+    // JsonNode.Parse would copy the entire UTF-8 string before we read its text.
+    internal static JsonNode? ParseReply(ReadOnlySpan<byte> json) => json switch
+    {
+        [] => null,
+        [(byte)'"', ..] => JsonValue.Create(JsonSerializer.Deserialize<string>(json)),
+        _ => JsonNode.Parse(json),
+    };
+
+    public static T? DeserializeObject<T>(Stream value)
+    {
+        using var text = new StreamReader(value);
+        if (Newtonsoft.Json.JsonConvert.DefaultSettings is not null)
+            return Newtonsoft.Json.JsonConvert.DeserializeObject<T>(text.ReadToEnd());
+        return new Newtonsoft.Json.JsonSerializer { CheckAdditionalContent = true }
+            .Deserialize<T>(new Newtonsoft.Json.JsonTextReader(text));
+    }
+
+    // Scripts load 20 MB files when they start. Several of those on the GC heap at once make the GC
+    // grow bookkeeping tables that it never shrinks.
+    public static Stream Read(string path)
+    {
+        using var file = File.OpenRead(path);
+        Stream copy = file.CanSeek && file.Length > 0 ? Unmanaged(file.Length) : new MemoryStream();
+        try
+        {
+            file.CopyTo(copy);
+        }
+        catch
+        {
+            copy.Dispose();
+            throw;
+        }
+        copy.Position = 0;
+        return copy;
+    }
+
+    private static MemoryMappedViewStream Unmanaged(long size)
+    {
+        // On macOS a writable shared mapping needs a temporary file. A private view of a
+        // read-only mapping keeps the copy anonymous and charged to the worker.
+        using var memory = MemoryMappedFile.CreateNew(null, size, MemoryMappedFileAccess.Read);
+        return memory.CreateViewStream(0, size, MemoryMappedFileAccess.CopyOnWrite);
+    }
 
     public static string? Text(JsonNode? node) => node switch
     {

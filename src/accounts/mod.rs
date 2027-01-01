@@ -1,14 +1,12 @@
 pub(crate) mod account_settings;
 pub(crate) mod combat_profiles;
 pub(crate) mod core_bots;
-mod migration;
 pub(crate) mod setups;
 mod store;
 
-pub(crate) use migration::{read_schedules, with_migrated_schedules, with_schedule_lock};
 #[cfg(test)]
 pub(crate) use store::READS;
-pub(crate) use store::{AccountsStore, Loaded as LoadedAccounts};
+pub(crate) use store::{AccountsStore, load};
 
 #[cfg(test)]
 use std::path::Path;
@@ -17,17 +15,21 @@ use std::{
     fmt, io,
 };
 
-use gpui::App;
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use gpui::{App, SharedString};
+use serde::{Deserialize, Serialize};
 
 use self::setups::{Setup, Setups};
 use crate::domain::auth::Credentials;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+
+fn supported(version: u32) -> bool {
+    matches!(version, 2 | VERSION)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String")]
-pub(crate) struct AccountId(String);
+pub(crate) struct AccountId(SharedString);
 
 impl From<String> for AccountId {
     fn from(username: String) -> Self {
@@ -38,7 +40,8 @@ impl From<String> for AccountId {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Account {
-    pub(crate) name: String,
+    #[serde(rename = "name", skip_serializing_if = "Option::is_none")]
+    pub(crate) custom_name: Option<String>,
     pub(crate) username: String,
     pub(crate) password: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,7 +50,13 @@ pub(crate) struct Account {
 
 impl AccountId {
     pub(crate) fn of(username: &str) -> Self {
-        Self(username.to_lowercase())
+        if username
+            .bytes()
+            .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+        {
+            return Self(username.into());
+        }
+        Self(username.to_lowercase().into())
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -56,6 +65,18 @@ impl AccountId {
 }
 
 impl Account {
+    pub(crate) fn display_name(&self) -> &str {
+        self.custom_name.as_deref().unwrap_or(&self.username)
+    }
+
+    fn normalize_name(&mut self) {
+        if let Some(name) = &self.custom_name
+            && (name.trim().is_empty() || name == &self.username)
+        {
+            self.custom_name = None;
+        }
+    }
+
     pub(crate) fn id(&self) -> AccountId {
         AccountId::of(&self.username)
     }
@@ -74,16 +95,16 @@ impl Account {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Draft {
-    pub(crate) name: String,
     pub(crate) username: String,
     pub(crate) password: String,
     pub(crate) server: Option<String>,
+    pub(crate) client_mode: Option<account_settings::ClientMode>,
 }
 
 impl fmt::Debug for Account {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Account")
-            .field("name", &self.name)
+            .field("custom_name", &self.custom_name)
             .field("username", &self.username)
             .field("server", &self.server)
             .finish_non_exhaustive()
@@ -93,16 +114,18 @@ impl fmt::Debug for Account {
 impl Draft {
     pub(crate) fn of(account: &Account) -> Self {
         Self {
-            name: account.name.clone(),
             username: account.username.clone(),
             password: account.password.clone(),
             server: account.server.clone(),
+            client_mode: None,
         }
     }
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Invalid {
+    #[error("This account no longer exists.")]
+    Missing,
     #[error("Enter a username.")]
     NoUsername,
     #[error("Enter a password.")]
@@ -120,27 +143,10 @@ pub(crate) enum SaveError {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Format {
-    version: Option<u32>,
-    #[serde(default)]
-    setups: Vec<IgnoredAny>,
-    next_setup_id: Option<IgnoredAny>,
-}
-
-impl Format {
-    fn is_old(&self) -> bool {
-        self.version.is_none() && (!self.setups.is_empty() || self.next_setup_id.is_some())
-    }
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
-    #[serde(default, rename = "version")]
-    _version: IgnoredAny,
+    version: u32,
     accounts: Vec<Account>,
-    #[serde(default)]
     setups: Vec<Setup>,
 }
 
@@ -153,8 +159,8 @@ struct File<'a> {
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 enum Unparsed {
-    #[error("its version is {0}, and this Mira reads version {VERSION}")]
-    OtherVersion(u32),
+    #[error("unsupported accounts format: {0}")]
+    Unsupported(String),
     #[error("{0}")]
     Damaged(String),
 }
@@ -183,17 +189,26 @@ impl Accounts {
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, Unparsed> {
-        let invalid = |error: serde_json::Error| Unparsed::Damaged(error.to_string());
-        let format: Format = serde_json::from_slice(bytes).map_err(invalid)?;
-        if let Some(version) = format.version.filter(|version| *version != VERSION) {
-            return Err(Unparsed::OtherVersion(version));
+        let mut saved: Saved = serde_json::from_slice(bytes).map_err(|error| {
+            #[derive(Deserialize)]
+            struct Header {
+                version: Option<u32>,
+            }
+            if error.is_data()
+                && serde_json::from_slice::<Header>(bytes)
+                    .is_ok_and(|header| !header.version.is_some_and(supported))
+            {
+                Unparsed::Unsupported(error.to_string())
+            } else {
+                Unparsed::Damaged(error.to_string())
+            }
+        })?;
+        if !supported(saved.version) {
+            return Err(Unparsed::Unsupported(format!("version {}", saved.version)));
         }
-        if format.is_old() {
-            return Err(Unparsed::Damaged(
-                "it still has setups from an older Mira".into(),
-            ));
+        for account in &mut saved.accounts {
+            account.normalize_name();
         }
-        let saved: Saved = serde_json::from_slice(bytes).map_err(invalid)?;
         let setups = Setups::parse(saved.setups).map_err(Unparsed::Damaged)?;
         Ok(Self::new(saved.accounts, setups))
     }
@@ -243,18 +258,17 @@ impl Accounts {
         self.check(editing, &draft)?;
         let username = draft.username.trim().to_owned();
         let id = AccountId::of(&username);
-        let name = draft.name.trim();
-        let account = Account {
-            name: if name.is_empty() {
-                username.clone()
-            } else {
-                name.to_owned()
-            },
+        let previous = editing
+            .map(|old| self.by_id.get(old).copied().ok_or(Invalid::Missing))
+            .transpose()?;
+        let mut account = Account {
+            custom_name: previous.and_then(|index| self.list[index].custom_name.take()),
             username,
             password: draft.password,
             server: server_name(draft.server),
         };
-        match editing.and_then(|editing| self.by_id.get(editing).copied()) {
+        account.normalize_name();
+        match previous {
             Some(index) => self.list[index] = account,
             None => self.list.push(account),
         }
@@ -263,6 +277,14 @@ impl Accounts {
             self.setups.rename_member(old, &id);
         }
         Ok(id)
+    }
+
+    fn set_display_name(&mut self, id: &AccountId, name: &str) -> Result<(), Invalid> {
+        let index = self.by_id.get(id).ok_or(Invalid::Missing)?;
+        let account = &mut self.list[*index];
+        account.custom_name = Some(name.trim().to_owned());
+        account.normalize_name();
+        Ok(())
     }
 
     fn set_server(&mut self, ids: &HashSet<AccountId>, server: Option<String>) {
@@ -315,6 +337,7 @@ impl AccountsStore {
         draft: Draft,
         cx: &mut App,
     ) -> Result<AccountId, SaveError> {
+        let mode = draft.client_mode;
         let id = Self::edit(cx, |accounts| {
             Ok::<_, SaveError>(accounts.save(editing, draft)?)
         })?;
@@ -322,7 +345,21 @@ impl AccountsStore {
             let (old, new) = (old.clone(), id.clone());
             Self::after_save(cx, move |cx| account_settings::rename(&old, &new, cx));
         }
+        if let Some(mode) = mode {
+            let saved = id.clone();
+            Self::after_save(cx, move |cx| {
+                account_settings::change(&saved, cx, move |settings| settings.client_mode = mode);
+            });
+        }
         Ok(id)
+    }
+
+    pub(crate) fn set_display_name(
+        id: &AccountId,
+        name: &str,
+        cx: &mut App,
+    ) -> Result<(), SaveError> {
+        Self::edit(cx, |accounts| Ok(accounts.set_display_name(id, name)?))
     }
 
     pub(crate) fn remove_account(id: &AccountId, cx: &mut App) -> Result<(), SaveError> {
@@ -360,9 +397,9 @@ pub(crate) fn install_from(folder: &Path, cx: &mut App) {
 pub(crate) fn write_accounts(folder: &Path, usernames: &[&str]) {
     let accounts: Vec<_> = usernames
         .iter()
-        .map(|name| serde_json::json!({ "name": name, "username": name, "password": "hunter2" }))
+        .map(|name| serde_json::json!({ "username": name, "password": "hunter2" }))
         .collect();
-    let saved = serde_json::json!({ "accounts": accounts });
+    let saved = serde_json::json!({ "version": VERSION, "accounts": accounts, "setups": [] });
     std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
 }
 

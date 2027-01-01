@@ -33,9 +33,6 @@ pub(crate) enum Request {
     CanComplete {
         quest_id: i32,
     },
-    MaxTurnIns {
-        quest_id: i32,
-    },
     Accept {
         quest_id: i32,
         silent: Option<bool>,
@@ -112,9 +109,6 @@ pub(super) async fn serve(
         }
         Request::CanComplete { quest_id } => {
             reply!(bool, bridge::quests::can_complete(loader, quest_id)?)
-        }
-        Request::MaxTurnIns { quest_id } => {
-            reply!(i32, bridge::quests::get_max_turn_ins(loader, quest_id)?)
         }
         Request::Abandon { quest_id } => reply!(
             bool,
@@ -252,7 +246,6 @@ mod tests {
             "quests.isAvailable" | "quests.canComplete" | "quests.isInProgress" => {
                 Ok(Value::Bool(false))
             }
-            "quests.getMaxTurnIns" => Ok(Value::Number(0.0)),
             other => panic!("{other} was called while out of game"),
         });
         let events = Events::default();
@@ -282,7 +275,6 @@ mod tests {
             (Request::InProgress { quest_id: 1 }, json!(false)),
             (Request::Available { quest_id: 1 }, json!(false)),
             (Request::CanComplete { quest_id: 1 }, json!(false)),
-            (Request::MaxTurnIns { quest_id: 1 }, json!(0)),
             (
                 Request::Accept {
                     quest_id: 1,

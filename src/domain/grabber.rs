@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::{
     CombatCooldown, State,
@@ -14,8 +14,7 @@ use super::{
     world::{self, Drop, MonMapId, Monster, MonsterDropsPacket, MonsterQuery},
 };
 use crate::bridge::{
-    self, BridgeError, Event, Loader, Packets, Subscription, Value,
-    packets::{Format, wire},
+    self, BridgeError, Event, Loader, Packets, Subscription, Value, packets::Format,
 };
 
 const MAX_QUESTS: usize = 100;
@@ -816,17 +815,10 @@ fn json(value: &impl Serialize) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }
 
-const RANKS: [i32; 10] = [
-    0, 900, 3_600, 10_000, 22_500, 44_100, 78_400, 129_600, 202_500, 302_500,
-];
-
 fn reputation(faction: &str, points: i32) -> String {
-    let reached = RANKS
-        .iter()
-        .rposition(|start| points >= *start)
-        .unwrap_or_default();
-    let rank = reached + 1;
-    match points - RANKS[reached] {
+    let rank = player::rank(points.max(0) as u32);
+    let floor = player::RANK_POINTS[rank as usize - 1] as i32;
+    match points - floor {
         0 => format!("Rank {rank} {faction}"),
         extra => format!("Rank {rank} {faction} + {} rep", grouped(extra)),
     }
@@ -1031,23 +1023,20 @@ fn quest_entry(quest: &Quest, held: &Holdings) -> Entry {
 #[derive(Default)]
 struct Patterns(HashMap<i32, String>);
 
-#[derive(Deserialize)]
-struct Pattern {
-    #[serde(rename = "ID", default, deserialize_with = "wire::integer")]
-    id: Option<i32>,
-    #[serde(rename = "sName", default, deserialize_with = "wire::text")]
-    name: String,
-}
-
 impl Patterns {
     fn read(loader: &impl Loader) -> Result<Self, BridgeError> {
-        let patterns: Vec<Pattern> = bridge::flash::get_game_object(loader, "world.enhp")?
-            .and_then(|json| serde_json::from_str(&json).ok())
-            .unwrap_or_default();
+        let Value::Object(names) = bridge::items::get_enhancement_patterns(loader)? else {
+            return Ok(Self::default());
+        };
         Ok(Self(
-            patterns
+            names
                 .into_iter()
-                .filter_map(|pattern| Some((pattern.id?, pattern.name)))
+                .filter_map(|(id, name)| {
+                    let Value::String(name) = name else {
+                        return None;
+                    };
+                    Some((id.parse().ok()?, name))
+                })
                 .collect(),
         ))
     }
@@ -1245,12 +1234,7 @@ mod tests {
                       "category": "Sword", "enhId": 6, "enhLevel": 100, "enhPatternId": 10,
                       "enhProcId": 9 }
                 ])),
-                "flash.getGameObject" if args == [Value::String("world.enhp".into())] => {
-                    Value::String(
-                        json!([{ "ID": 9, "sName": "Lucky" }, { "ID": 10, "sName": "Forge" }])
-                            .to_string(),
-                    )
-                }
+                "items.getEnhancementPatterns" => value(json!({"9":"Lucky","10":"Forge"})),
                 "tempInventory.getItems" => value(json!([
                     { "itemId": 2, "name": "Slime Sample", "quantity": 5, "maxStack": 5 }
                 ])),

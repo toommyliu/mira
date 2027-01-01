@@ -240,15 +240,48 @@ impl<L: Loader> World<L> {
     }
 }
 
+pub(crate) enum Policy {
+    Flash(Box<dyn Fn() -> Option<u32>>),
+    Protocol,
+}
+
 pub(crate) async fn run(
     world: Rc<World<impl Loader>>,
     mut settings: watch::Receiver<Settings>,
-    stage_frame_rate: impl Fn() -> Option<u32>,
+    policy: Policy,
     mut stage_frame_rate_changes: watch::Receiver<Option<u32>>,
     mut frame_rate_requests: watch::Receiver<Option<u32>>,
     mut presentation: watch::Receiver<Presentation>,
     settle: impl Fn(u32),
 ) {
+    let Policy::Flash(stage_frame_rate) = policy else {
+        let mut speed = Settings::default().walk_speed;
+        let mut was_online = false;
+        let mut next_tick = None;
+        loop {
+            let (walk_speed, provoke) = {
+                let desired = settings.borrow_and_update();
+                (desired.walk_speed, desired.provoke_cell)
+            };
+            let online = presentation.borrow_and_update().online;
+            sync(&walk_speed, &mut speed, online && !was_online, |speed| {
+                settings::set_walk_speed(&world.loader, whole(*speed))
+            });
+            was_online = online;
+            let needs_tick = online && provoke;
+            next_tick = needs_tick.then(|| next_tick.unwrap_or_else(|| Instant::now() + TICK));
+            tokio::select! {
+                changed = settings.changed() => if changed.is_err() { return },
+                changed = presentation.changed() => if changed.is_err() { return },
+                () = sleep_until(next_tick.unwrap_or_else(Instant::now)), if needs_tick => {
+                    next_tick = None;
+                    if let Err(error) = settings::provoke_cell(&world.loader) {
+                        tracing::debug!(%error, "couldn't provoke the cell");
+                    }
+                }
+            }
+        }
+    };
     let mut desired = settings.borrow_and_update().for_loader();
     let mut applied = Settings::default();
     let mut stage = Stage {
@@ -561,7 +594,7 @@ pub(crate) mod tests {
         let running = run(
             world.clone(),
             receiver,
-            move || *live.borrow(),
+            Policy::Flash(Box::new(move || *live.borrow())),
             reports,
             requested,
             presentation,
@@ -626,7 +659,7 @@ pub(crate) mod tests {
         tokio::task::spawn_local(run(
             World::new(loader),
             automation.watch_game_settings(),
-            move || unsampled.get().or(*live.borrow()),
+            Policy::Flash(Box::new(move || unsampled.get().or(*live.borrow()))),
             automation.watch_stage_frame_rate(),
             automation.watch_frame_rate_requests(),
             automation.watch_presentation(),
@@ -661,6 +694,51 @@ pub(crate) mod tests {
                 Value::Bool(magnet),
             ],
         )
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn protocol_provokes_once_per_online_tick_and_reapplies_speed_once_per_login() {
+        let loader = Rc::new(FakeLoader::new(|callback, _| {
+            assert!(matches!(
+                callback,
+                "settings.setWalkSpeed" | "settings.provokeCell"
+            ));
+            Ok(Value::Null)
+        }));
+        let automation = Automation::default();
+        automation.update_game_settings(|s| {
+            s.walk_speed = 21;
+            s.provoke_cell = true;
+            s.enemy_magnet = true;
+        });
+        tokio::task::spawn_local(run(
+            World::new(loader.clone()),
+            automation.watch_game_settings(),
+            Policy::Protocol,
+            automation.watch_stage_frame_rate(),
+            automation.watch_frame_rate_requests(),
+            automation.watch_presentation(),
+            |_| panic!("protocol has no frame rate"),
+        ));
+        ticks(2).await;
+        assert_eq!(loader.count("settings.setWalkSpeed"), 1);
+        assert_eq!(loader.total_calls(), 1);
+        automation.set_online(true);
+        ticks(3).await;
+        assert_eq!(loader.count("settings.setWalkSpeed"), 2);
+        assert_eq!(loader.count("settings.provokeCell"), 3);
+        assert_eq!(loader.total_calls(), 5);
+        automation.update_game_settings(|s| s.provoke_cell = false);
+        automation.set_unfocused(true);
+        ticks(2).await;
+        assert_eq!(loader.total_calls(), 5);
+        automation.set_online(false);
+        ticks(1).await;
+        assert_eq!(loader.total_calls(), 5);
+        automation.set_online(true);
+        ticks(2).await;
+        assert_eq!(loader.count("settings.setWalkSpeed"), 3);
+        assert_eq!(loader.total_calls(), 6);
     }
 
     #[test]
