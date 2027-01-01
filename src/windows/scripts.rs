@@ -2363,17 +2363,23 @@ impl ScriptsWindow {
     }
 
     fn move_queued(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        let queue = self.queue(cx);
-        let (Some(moved), Some(target)) = (queue.get(from), queue.get(to)) else {
+        let Some(view) = self.view() else {
             return;
         };
-        let (id, to) = (moved.id, target.id);
-        self.edit_queue(cx, |queue| queue.move_entry(id, to));
-        let queue = self.queue(cx);
-        if let Some(shown) = &self.shown {
-            let index = queue.iter().position(|entry| entry.id == id);
-            self.queues.entry(shown.id).or_default().pick(index, &queue);
-        }
+        let jobs = &view.read(cx).script.jobs;
+        let (Some(id), Some(target)) = (jobs.id_at(from), jobs.id_at(to)) else {
+            return;
+        };
+        self.edit_queue(cx, |queue| queue.move_entry(id, target));
+        let index = view
+            .read(cx)
+            .script
+            .entry_ids()
+            .position(|entry| entry == id);
+        self.queues
+            .entry(view.entity_id())
+            .or_default()
+            .select(index.map(|i| (id, i)));
     }
 
     fn act_on_tab(
@@ -2798,13 +2804,12 @@ impl ScriptsWindow {
         .flush()
         .on_select(move |index, _, cx| {
             let _ = this.update(cx, |this, cx| {
-                if let Some(shown) = &this.shown
-                    && let Some(view) = shown.view.upgrade()
-                {
+                if let Some(view) = this.view() {
+                    let id = view.read(cx).script.jobs.id_at(index);
                     this.queues
-                        .entry(shown.id)
+                        .entry(view.entity_id())
                         .or_default()
-                        .pick(Some(index), &view.read(cx).script.entries());
+                        .select(id.map(|id| (id, index)));
                     cx.notify();
                 }
             });
