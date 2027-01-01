@@ -42,25 +42,17 @@ static partial class Worker
     private sealed class Host(int channel)
     {
         private static readonly TimeSpan Closing = TimeSpan.FromSeconds(5);
-        private const int BusyCollectionInterval = 8;
 
         [ThreadStatic]
         private static (ArrayBufferWriter<byte>? Buffer, Utf8JsonWriter? Writer) spare;
 
         private readonly object writing = new();
         private readonly ConcurrentDictionary<long, Session> runs = new();
+        public readonly Unloads Unloads = new();
         private long calls;
-        private int unloaded;
         private bool closed;
 
         public long NextCall() => Interlocked.Increment(ref calls);
-
-        public void CollectUnloaded()
-        {
-            // A full collection frees unloaded code. Batch it while another script is running.
-            if (Interlocked.Increment(ref unloaded) % BusyCollectionInterval == 0 || runs.IsEmpty)
-                GC.Collect();
-        }
 
         public void Send(Action<Utf8JsonWriter> write)
         {
@@ -215,6 +207,42 @@ static partial class Worker
         }
     }
 
+    private sealed class Unloads
+    {
+        // The script thread and finalizers can keep the context alive after Unload.
+        private const int IntervalMs = 250;
+        // A script can leave a thread running indefinitely.
+        private const int MaxPasses = 12;
+        private readonly List<(WeakReference Context, int Until)> pending = [];
+        private readonly Timer timer;
+        private int pass;
+
+        public Unloads() => timer = new Timer(Collect);
+
+        public void Track(RunContext context)
+        {
+            lock (pending)
+            {
+                pending.Add((new WeakReference(context), pass + MaxPasses));
+                if (pending.Count == 1)
+                    timer.Change(IntervalMs, Timeout.Infinite);
+            }
+        }
+
+        private void Collect(object? state)
+        {
+            lock (pending)
+            {
+                pending.RemoveAll(run => run.Until == pass || !run.Context.IsAlive);
+                if (pending.Count == 0)
+                    return;
+                pass++;
+            }
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false);
+            timer.Change(IntervalMs, Timeout.Infinite);
+        }
+    }
+
     private sealed class Session(Host host, Start start) : IConnection
     {
         private readonly CancellationTokenSource stopping = new();
@@ -261,7 +289,7 @@ static partial class Worker
                 call.Cancel();
             host.Ended(this, outcome);
             context.Unload();
-            host.CollectUnloaded();
+            host.Unloads.Track(context);
         }
 
         public byte[]? Call(byte[] request, CancellationToken cancel) => Wait("call", request, cancel);
