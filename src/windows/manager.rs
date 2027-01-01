@@ -188,7 +188,7 @@ pub(crate) struct Manager {
     run: Option<RunDialog>,
     search: Option<Search>,
     confirm: DialogState<Ask>,
-    moving: Option<Moving>,
+    moving: DialogState<Moving>,
     actions_room: Rc<Cell<Pixels>>,
     notice: Option<Notice>,
     grid_scroll: ScrollHandle,
@@ -643,7 +643,7 @@ impl Manager {
             run: None,
             search: None,
             confirm: DialogState::Unused,
-            moving: None,
+            moving: DialogState::Unused,
             actions_room: Rc::default(),
             notice: AccountsStore::read(cx).save_error().map(|text| Notice {
                 topic: Topic::Edits,
@@ -1339,7 +1339,7 @@ impl Manager {
             || self.run.as_ref().is_some_and(|run| run.open)
             || self.search.as_ref().is_some_and(|search| search.open)
             || self.confirm.active().is_some()
-            || self.moving.as_ref().is_some_and(|moving| moving.open)
+            || self.moving.active().is_some()
     }
 
     fn ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
