@@ -8,7 +8,7 @@ import { StatusDot, useRemote } from "./ui.tsx";
 export function TabRowLink(props: { member: Member }) {
   const remote = useRemote();
   const row = () => props.member.row;
-  const line = createMemo(() => sidebarLine(row(), remote.now()));
+  const line = createMemo(() => sidebarLine(row(), remote.now));
   return (
     <a
       class="nav tab-row"
@@ -19,7 +19,7 @@ export function TabRowLink(props: { member: Member }) {
     >
       <StatusDot row={row()} />
       <span class="nav-name">{props.member.name}</span>
-      <span class="tab-label tnum">{sidebarLabel(row(), remote.now())}</span>
+      <span class="tab-label tnum">{sidebarLabel(row(), remote.now)}</span>
       <span class="tab-about tnum">
         <Show when={line().script}>{(script) => <span class="tab-script">{script()}</span>}</Show>
         <Show when={line().script !== null && line().detail !== null}>

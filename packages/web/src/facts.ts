@@ -40,10 +40,10 @@ export const exactClock = logClock({
   fractionalSecondDigits: 3,
 });
 
-function scriptTime({ script }: Row, now: number): string | null {
+function scriptTime({ script }: Row, now: () => number): string | null {
   const time = script?.time;
   if (!time) return null;
-  const elapsed = now - time.at;
+  const elapsed = now() - time.at;
   return time.kind === "running" ? span(elapsed) : ago(elapsed);
 }
 
@@ -51,7 +51,7 @@ const stopped = (row: Row) => row.status === "idle" && row.script?.phase === "st
 const withTime = (label: string, time: string | null) =>
   time === null ? label : `${label} ${time}`;
 
-export function scriptNote(row: Row, now: number): string | null {
+export function scriptNote(row: Row, now: () => number): string | null {
   const { script } = row;
   if (script === null) return null;
   const time = scriptTime(row, now);
@@ -59,7 +59,7 @@ export function scriptNote(row: Row, now: number): string | null {
   return [time, script.activity].filter(Boolean).join(" · ") || null;
 }
 
-export function sidebarLabel(row: Row, now: number): string {
+export function sidebarLabel(row: Row, now: () => number): string {
   const timed = row.status === "running" || row.status === "done";
   return timed ? withTime(row.statusLabel, scriptTime(row, now)) : row.statusLabel;
 }
@@ -69,7 +69,7 @@ export const blockerText = ({ blocker }: Row) =>
 
 export function sidebarLine(
   row: Row,
-  now: number,
+  now: () => number,
 ): { script: string | null; detail: string | null } {
   if (row.presence === "closed") {
     const detail = [row.script?.name, scriptNote(row, now)].filter(Boolean).join(" ");
