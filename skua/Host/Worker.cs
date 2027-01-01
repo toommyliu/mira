@@ -44,6 +44,9 @@ static partial class Worker
         private static readonly TimeSpan Closing = TimeSpan.FromSeconds(5);
         private const int BusyCollectionInterval = 8;
 
+        [ThreadStatic]
+        private static (ArrayBufferWriter<byte>? Buffer, Utf8JsonWriter? Writer) spare;
+
         private readonly object writing = new();
         private readonly ConcurrentDictionary<long, Session> runs = new();
         private long calls;
@@ -61,13 +64,14 @@ static partial class Worker
 
         public void Send(Action<Utf8JsonWriter> write)
         {
-            var body = new ArrayBufferWriter<byte>();
-            using (var json = new Utf8JsonWriter(body))
-            {
-                json.WriteStartObject();
-                write(json);
-                json.WriteEndObject();
-            }
+            var (body, json) = spare;
+            spare = default;
+            body ??= new ArrayBufferWriter<byte>();
+            json ??= new Utf8JsonWriter(body);
+            json.WriteStartObject();
+            write(json);
+            json.WriteEndObject();
+            json.Flush();
             if (body.WrittenCount > MaxFrame)
                 throw new MiraException("The script sent a message larger than 16 MiB.");
             // Most requests fit in 256 bytes with their header.
@@ -91,6 +95,12 @@ static partial class Worker
                 {
                     closed = true;
                 }
+            }
+            if (body.Capacity <= frame.Length)
+            {
+                body.Clear();
+                json.Reset();
+                spare = (body, json);
             }
         }
 
