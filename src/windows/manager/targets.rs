@@ -415,7 +415,7 @@ impl Manager {
         if let Some(form) = self.setup_form.as_ref().filter(|form| form.open) {
             return Some(&form.members);
         }
-        match &self.run.as_ref()?.targets {
+        match &self.run.active()?.targets {
             Targets::Many(picks) => Some(picks),
             Targets::One(_) => None,
         }
@@ -426,7 +426,7 @@ impl Manager {
             form.error = None;
             return Some(&mut form.members);
         }
-        match &mut self.run.as_mut()?.targets {
+        match &mut self.run.active_mut()?.targets {
             Targets::Many(picks) => Some(picks),
             Targets::One(_) => None,
         }
@@ -457,7 +457,7 @@ impl Manager {
 
     pub(super) fn pick_free(&mut self, shown: &[AccountId], cx: &mut Context<Self>) {
         let presences = self.presences(cx);
-        let Some(run) = &self.run else {
+        let Some(run) = self.run.active() else {
             return;
         };
         let everyone = run.targets.candidates(&presences, cx);
@@ -486,7 +486,7 @@ impl Manager {
             return accounts.iter().map(Account::id).collect();
         }
         let presences = self.presences(cx);
-        let Some(run) = &self.run else {
+        let Some(run) = self.run.active() else {
             return Vec::new();
         };
         let candidates = run.targets.candidates(&presences, cx).into_iter();
