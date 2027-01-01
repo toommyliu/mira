@@ -338,11 +338,25 @@ impl ScriptLog {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let (wake, woken) = async_channel::bounded(1);
         let drain = cx.spawn(async move |this, cx| {
-            while woken.recv().await.is_ok() {
+            let mut next = cx.background_executor().now();
+            loop {
+                let mut queued = woken.try_recv().is_ok();
+                if !queued && woken.recv().await.is_err() {
+                    break;
+                }
+                let now = cx.background_executor().now();
+                if now < next {
+                    cx.background_executor().timer(next - now).await;
+                    queued = woken.try_recv().is_ok();
+                }
                 if this.update(cx, |this, cx| this.take(cx)).is_err() {
                     break;
                 }
-                cx.background_executor().timer(FRAME).await;
+                next = cx.background_executor().now() + FRAME;
+                // During a burst, let more lines queue without waking the task twice per frame.
+                if queued {
+                    cx.background_executor().timer(FRAME).await;
+                }
             }
         });
         Self {
@@ -513,6 +527,23 @@ mod tests {
                 })
                 .collect()
         })
+    }
+
+    #[gpui::test]
+    fn a_quiet_log_waits_for_more_output_before_scheduling_another_frame(cx: &mut TestAppContext) {
+        let log = cx.new(ScriptLog::new);
+        let sink = log.read_with(cx, |log, _| log.sink());
+        cx.run_until_parked();
+
+        sink.push(Level::Info, "started");
+        cx.run_until_parked();
+        assert!(!cx.dispatcher.advance_clock_to_next_timer());
+
+        sink.push(Level::Info, "finished");
+        cx.run_until_parked();
+        assert_eq!(texts(&log, cx).len(), 1);
+        settle(cx);
+        assert_eq!(texts(&log, cx).len(), 2);
     }
 
     #[gpui::test]
