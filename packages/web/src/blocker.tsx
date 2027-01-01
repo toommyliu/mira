@@ -28,12 +28,12 @@ import {
   inputs,
   servers,
 } from "./api.ts";
+import { bulkQuestion } from "./bulk.ts";
 import type { Answer, Values } from "./commands.ts";
 import {
   type Fix,
   type Member,
   type Repair,
-  can,
   currentServerKey,
   fixOf,
   runOrder,
@@ -71,12 +71,6 @@ function useReply(tabId: () => TabId, dialogId: () => DialogId) {
     remote.act({ type: "reply_dialog", tabId: tabId(), dialogId: dialogId(), reply });
 }
 
-export const closeQuestion = ({ name, row }: Member) => ({
-  title: `Close ${name}?`,
-  body: can(row, "stop") ? "The game closes and its script stops." : "The game closes.",
-  confirm: "Close tab",
-});
-
 function RepairButton(props: { member: Member; action: Repair; variant: "primary" | "secondary" }) {
   const remote = useRemote();
   const [confirming, setConfirming] = createSignal<Confirmation | null>(null);
@@ -85,7 +79,11 @@ function RepairButton(props: { member: Member; action: Repair; variant: "primary
     const order = simpleOrder(props.member, fleet, props.action);
     if (order === null) return;
     if (order.type !== "close") return remote.act(order);
-    setConfirming({ instance: fleet.instance, orders: [order], ...closeQuestion(props.member) });
+    setConfirming({
+      instance: fleet.instance,
+      orders: [order],
+      ...bulkQuestion("close", [props.member]),
+    });
   };
   return (
     <>
