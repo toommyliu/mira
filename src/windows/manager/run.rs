@@ -281,6 +281,11 @@ impl Chosen {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn input_form(&self) -> &Entity<InputsForm> {
+        &self.fields().unwrap().form
+    }
+
     fn fields_mut(&mut self) -> Option<&mut Fields> {
         match &mut self.read {
             Read::Ready(Some(fields)) => Some(fields),

@@ -770,6 +770,21 @@ fn a_script_waiting_for_its_inputs_can_be_run_with_some(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
+fn closing_run_releases_the_search_and_input_form(cx: &mut gpui::TestAppContext) {
+    let request = RunRequest::Account(id("alt8"));
+    let (manager, cx, dir) = open_run("release", request, "warlord.ts", cx);
+    let (search, form) = manager.read_with(cx, |manager, _| {
+        let run = manager.run.active().unwrap();
+        let form = run.chosen().unwrap().input_form();
+        (run.picker.search.downgrade(), form.downgrade())
+    });
+    keys("escape", cx);
+    assert!(search.upgrade().is_none());
+    assert!(form.upgrade().is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn escape_still_closes_the_dialog_after_the_focused_control_disappears(
     cx: &mut gpui::TestAppContext,
 ) {
