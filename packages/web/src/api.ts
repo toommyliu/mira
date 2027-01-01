@@ -1,7 +1,8 @@
 import * as Schema from "effect/Schema";
+import { API } from "./wire.generated.ts";
 import type * as Wire from "./wire.generated.ts";
 
-export const API = 16;
+export { API };
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
