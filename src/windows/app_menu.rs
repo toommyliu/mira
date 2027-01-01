@@ -73,6 +73,7 @@ pub(crate) fn set_menus(cx: &mut App) {
 }
 
 fn menus(cx: &App) -> Vec<Menu> {
+    let tool = |tool: Tool| MenuItem::action(tool.label(), OpenTool(tool));
     vec![
         Menu::new("Mira").items([
             MenuItem::action("About Mira", About),
@@ -104,16 +105,16 @@ fn menus(cx: &App) -> Vec<Menu> {
             super::settings::appearance_menu(cx),
             MenuItem::separator(),
             MenuItem::action("Sidebar", super::ToggleSidebar),
-            MenuItem::action("Grid View", super::ToggleGrid),
+            MenuItem::action("Grid view", super::ToggleGrid),
             MenuItem::separator(),
             MenuItem::action("Client", super::OpenClient),
             MenuItem::action("Manager", super::OpenManager),
             MenuItem::action("Combat profiles", super::OpenCombatProfiles),
             MenuItem::separator(),
-            MenuItem::action("Scripts", OpenTool(Tool::Scripts)),
-            MenuItem::action("Environment", OpenTool(Tool::Environment)),
-            MenuItem::action("Loader/Grabber", OpenTool(Tool::LoaderGrabber)),
-            MenuItem::action("Packets", OpenTool(Tool::Packets)),
+            tool(Tool::Scripts),
+            tool(Tool::Environment),
+            tool(Tool::LoaderGrabber),
+            tool(Tool::Packets),
             MenuItem::separator(),
             MenuItem::action("Toggle Full Screen", ToggleFullScreen),
         ]),
@@ -168,7 +169,7 @@ mod tests {
                     "Appearance >",
                     "-",
                     "Sidebar ⌃⌘S",
-                    "Grid View ⌃⌘G",
+                    "Grid view ⌃⌘G",
                     "-",
                     "Client",
                     "Manager ⌃⌥M",
@@ -176,7 +177,7 @@ mod tests {
                     "-",
                     "Scripts ⌃⌥S",
                     "Environment ⌃⌥E",
-                    "Loader/Grabber ⌃⌥L",
+                    "Loader/grabber ⌃⌥L",
                     "Packets ⌃⌥P",
                     "-",
                     "Toggle Full Screen",
