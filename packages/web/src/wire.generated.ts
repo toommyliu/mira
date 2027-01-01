@@ -1,4 +1,4 @@
-export type API = 16;
+export const API = 16;
 export type Values = Readonly<Record<string, unknown>>;
 export type AccountId = string;
 export type SetupId = string;

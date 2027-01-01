@@ -37,7 +37,7 @@ export async function generateWeb(read = rust) {
     .join("")
     .match(/constAPI:u32=(\d+);/)?.[1];
   if (!api) throw new Error("Missing remote API version");
-  const declarations = [`export type API = ${api};`];
+  const declarations = [`export const API = ${api};`];
   const types = new Map([
     ["String", "string"],
     ["gpui::SharedString", "string"],

@@ -113,8 +113,7 @@ type Catalog = Omit<typeof Library.Encoded, "entries"> & {
 type CloseEvent = Extract<typeof LogEvent.Encoded, { closed: true }>;
 
 export type WebContract = [
-  Expect<Same<Wire.API, typeof API>>,
-  Expect<Same<Wire.API, (typeof Fleet.Encoded)["api"]>>,
+  Expect<Same<typeof Wire.API, (typeof Fleet.Encoded)["api"]>>,
   Expect<Same<Wire.Fleet, Omit<typeof Fleet.Encoded, "api"> & { api: number }>>,
   Expect<Same<Wire.Hello, typeof Hello.Encoded>>,
   Expect<Same<Wire.LogEvent, Exclude<typeof LogEvent.Encoded, CloseEvent>>>,
