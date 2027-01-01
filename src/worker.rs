@@ -1,3 +1,4 @@
+use futures::FutureExt as _;
 use once_cell::sync::OnceCell;
 use std::{
     io, panic,
@@ -67,13 +68,9 @@ impl LocalTasks {
     ) -> (async_task::Runnable, async_task::Task<()>) {
         let active = self.active.clone();
         let schedule = self.schedule.clone();
-        async_task::spawn_local(
-            async move {
-                let _active = active;
-                future.await
-            },
-            move |runnable| schedule(runnable),
-        )
+        async_task::spawn_local(future.map(move |()| drop(active)), move |runnable| {
+            schedule(runnable)
+        })
     }
 
     pub(crate) fn spawn(&self, future: impl Future<Output = ()> + 'static) -> async_task::Task<()> {
