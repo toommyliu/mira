@@ -97,12 +97,23 @@ impl PendingPurchase {
     }
 }
 
+#[derive(Default, serde::Deserialize)]
+pub struct Party {
+    #[serde(rename = "pid", default, deserialize_with = "flex::opt_int")]
+    pub id: Option<i32>,
+    #[serde(default)]
+    pub owner: String,
+    #[serde(rename = "ul")]
+    pub members: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct World {
     pub uid: Option<EntityId>,
     pub char_id: Option<i64>,
     pub username: String,
     pub server_time: String,
+    pub party: Party,
     pub room: Room,
     pub target: Option<Target>,
     pub(crate) next_action: crate::encode::ActionId,
@@ -261,6 +272,46 @@ impl World {
                 Ok(())
             }
             "loadPrefs" => self.load_preferences(data()?),
+            "pa" => {
+                let mut added: Party = serde_json::from_str(raw).map_err(|_| "pa")?;
+                if self.party.id.is_none() && (added.id.is_none() || added.owner.is_empty()) {
+                    return Err("pa");
+                }
+                added.members.retain_mut(|name| {
+                    name.make_ascii_lowercase();
+                    *name != self.username
+                });
+                self.party.id = self.party.id.or(added.id);
+                if self.party.owner.is_empty() {
+                    self.party.owner = added.owner;
+                }
+                self.party.members.extend(added.members);
+                Ok(())
+            }
+            "pp" | "pr" => {
+                let data = data()?;
+                let removed = match cmd {
+                    "pr" => Some(data["unm"].as_str().ok_or("unm")?),
+                    _ => None,
+                };
+                if removed.is_some_and(|name| name.eq_ignore_ascii_case(&self.username)) {
+                    self.party = Party::default();
+                    return Ok(());
+                }
+                let owner = data["owner"].as_str().ok_or("owner")?;
+                owner.clone_into(&mut self.party.owner);
+                let members = &mut self.party.members;
+                if let Some(name) = removed
+                    && let Some(i) = members.iter().position(|m| m.eq_ignore_ascii_case(name))
+                {
+                    members.remove(i);
+                }
+                Ok(())
+            }
+            "pc" => {
+                self.party = Party::default();
+                Ok(())
+            }
             "moveToArea" | "ga" | "gr" | "uotls" | "mtls" | "initUserData" | "initUserDatas"
             | "updateClass" => self.room_update(cmd, &data()?, now_ms, out),
             "sAct" | "stu" | "seia" => self.skills.update(cmd, &data()?, now_ms, out),

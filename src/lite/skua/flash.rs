@@ -32,6 +32,9 @@ enum Root {
     Scale,
     Names,
     Players,
+    PartyMembers,
+    PartyOwner,
+    PartyId,
     Quests,
     Inventory,
     Bank,
@@ -72,6 +75,9 @@ impl Root {
                 "SCALE" => Self::Scale,
                 "areaUsers" => Self::Names,
                 "uoTree" => Self::Players,
+                "partyMembers" => Self::PartyMembers,
+                "partyOwner" => Self::PartyOwner,
+                "partyID" => Self::PartyId,
                 "questTree" => Self::Quests,
                 "invTree" => Self::Inventory,
                 "bankinfo" if matches!(parts.next()?, "items" | "BankArray") => Self::Bank,
@@ -314,6 +320,12 @@ impl ProtocolBackend<'_> {
             Root::WalkSpeed => leaf(self.session.walk_speed.get(), parts),
             Root::Scale => leaf(1, parts),
             Root::Names => array(w.room.players.keys(), std::convert::identity, parts),
+            Root::PartyMembers | Root::PartyOwner | Root::PartyId if w.uid.is_none() => {
+                Ok("null".into())
+            }
+            Root::PartyMembers => array(w.party.members.iter(), std::convert::identity, parts),
+            Root::PartyOwner => leaf(&w.party.owner, parts),
+            Root::PartyId => leaf(w.party.id.unwrap_or(-1), parts),
             Root::Players => match parts.next() {
                 Some(name) => leaf(
                     w.room
