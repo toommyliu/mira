@@ -135,9 +135,10 @@ public sealed class Runner : IRunner
     private static void Listen(MiraBot bot, Game game)
     {
         var flash = (Flash)bot.Flash;
+        var read = Request.FeedsNext(EventFeed).Prepare();
         while (!game.Stopping.IsCancellationRequested)
         {
-            var next = game.Send(Request.FeedsNext(EventFeed), game.Stopping);
+            var next = game.Send(read, game.Stopping);
             if (next?["lagged"]?.GetValue<bool>() == true)
             {
                 game.Warn("Mira fell behind on game packets and dropped some, so this script may miss one it's waiting for.");
