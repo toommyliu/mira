@@ -292,12 +292,12 @@ h1[tabindex]:focus-visible,
 }
 
 .btn[data-variant="danger"] {
-  background: var(--destructive);
-  color: var(--primary-foreground);
+  background: var(--destructive-fill);
+  color: var(--destructive);
 }
 
 .btn[data-variant="danger"]:hover {
-  opacity: 0.88;
+  background: var(--destructive-fill-hover);
 }
 
 .btn[data-variant="outline"] {
@@ -338,6 +338,10 @@ h1[tabindex]:focus-visible,
 
 .btn[data-variant="ghost"]:is(:disabled, [aria-disabled="true"], [data-disabled]):hover {
   background: transparent;
+}
+
+.btn[data-variant="danger"]:is(:disabled, [aria-disabled="true"], [data-disabled]):hover {
+  background: var(--destructive-fill);
 }
 
 .btn[data-variant="primary"]:is(:disabled, [aria-disabled="true"], [data-disabled]):hover {
