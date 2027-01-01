@@ -161,7 +161,7 @@ fn install(name: &str, dir: &Path, cx: &mut TestWindow) {
 
 fn search(text: &str, manager: &gpui::Entity<Manager>, cx: &mut TestWindow) {
     manager.update(cx, |manager, cx| {
-        let search = manager.run.as_ref().unwrap().picker.search.clone();
+        let search = manager.run.active().unwrap().picker.search.clone();
         search.update(cx, |search, cx| search.set_text(text.to_owned(), cx));
     });
     cx.run_until_parked();
@@ -286,7 +286,7 @@ fn snapshot_inputs_for_one_run() {
                     .unwrap()
                     .unwrap();
                 cx.update(|cx| {
-                    let run = manager.read(cx).run.as_ref().unwrap();
+                    let run = manager.read(cx).run.active().unwrap();
                     let warlord = run.script().unwrap().to_owned();
                     script_inputs::edit(&warlord, cx, |saved| {
                         saved.create("Short", kills(9));
@@ -324,7 +324,7 @@ fn snapshot_scripts_that_share_a_name_and_folder() {
                 .unwrap()
                 .unwrap();
             cx.update(|cx| {
-                let hunt = manager.read(cx).run.as_ref().unwrap().script().unwrap();
+                let hunt = manager.read(cx).run.active().unwrap().script().unwrap();
                 let dir = hunt.parent().unwrap().to_owned();
                 let twin = supply_twin(&dir, cx);
                 manager.update(cx, |manager, cx| manager.choose_script(twin, cx));
@@ -369,7 +369,7 @@ fn snapshot_a_skua_script() {
                 until(|| {
                     cx.run_until_parked();
                     cx.update(|cx| {
-                        let run = manager.read(cx).run.as_ref().unwrap();
+                        let run = manager.read(cx).run.active().unwrap();
                         run.chosen().is_some_and(|chosen| !chosen.reading())
                     })
                 });
@@ -543,9 +543,7 @@ fn choose(manager: &gpui::Entity<Manager>, script: PathBuf, cx: &mut TestWindow)
 }
 
 fn is_open(manager: &gpui::Entity<Manager>, cx: &mut TestWindow) -> bool {
-    manager.read_with(cx, |manager, _| {
-        manager.run.as_ref().is_some_and(|run| run.open)
-    })
+    manager.read_with(cx, |manager, _| manager.run.active().is_some())
 }
 
 #[gpui::test]
@@ -772,6 +770,21 @@ fn a_script_waiting_for_its_inputs_can_be_run_with_some(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
+fn closing_run_releases_the_search_and_input_form(cx: &mut gpui::TestAppContext) {
+    let request = RunRequest::Account(id("alt8"));
+    let (manager, cx, dir) = open_run("release", request, "warlord.ts", cx);
+    let (search, form) = manager.read_with(cx, |manager, _| {
+        let run = manager.run.active().unwrap();
+        let form = run.chosen().unwrap().input_form();
+        (run.picker.search.downgrade(), form.downgrade())
+    });
+    keys("escape", cx);
+    assert!(search.upgrade().is_none());
+    assert!(form.upgrade().is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn escape_still_closes_the_dialog_after_the_focused_control_disappears(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -935,7 +948,7 @@ fn choosing_a_preset_replaces_what_was_typed(cx: &mut gpui::TestAppContext) {
     let warlord = dir.join("warlord.ts");
     let sent = |cx: &mut TestWindow| {
         manager.read_with(cx, |manager, _| {
-            let chosen = manager.run.as_ref().unwrap().chosen().unwrap();
+            let chosen = manager.run.active().unwrap().chosen().unwrap();
             chosen.values().cloned()
         })
     };
@@ -1311,7 +1324,7 @@ fn a_script_from_outside_the_library_stays_until_a_search_finds_another(
     std::fs::write(&outside, PLAIN).unwrap();
     let chosen = |cx: &mut TestWindow| {
         manager.read_with(cx, |manager, _| {
-            let run = manager.run.as_ref().unwrap();
+            let run = manager.run.active().unwrap();
             run.script().map(Path::to_owned)
         })
     };
@@ -1357,7 +1370,7 @@ fn a_library_that_changes_during_a_search_keeps_the_choice_among_its_matches(
     };
     let chosen = |cx: &mut TestWindow| {
         manager.read_with(cx, |manager, _| {
-            let run = manager.run.as_ref().unwrap();
+            let run = manager.run.active().unwrap();
             run.script().map(Path::to_owned)
         })
     };
@@ -1427,7 +1440,7 @@ fn a_search_typed_while_the_library_loads_decides_the_script(cx: &mut gpui::Test
         ScriptCatalog::keep_loading(cx);
         manager.update(cx, |manager, cx| {
             manager.open_run(RunRequest::Account(id("alt8")), window, cx);
-            let search = manager.run.as_ref().unwrap().picker.search.clone();
+            let search = manager.run.active().unwrap().picker.search.clone();
             search.update(cx, |search, cx| search.set_text("hunt".to_owned(), cx));
         });
     });
@@ -1458,7 +1471,7 @@ export default function* () {}"#;
 
 fn sent(manager: &gpui::Entity<Manager>, cx: &mut TestWindow) -> Option<serde_json::Value> {
     manager.read_with(cx, |manager, _| {
-        let chosen = manager.run.as_ref().unwrap().chosen().unwrap();
+        let chosen = manager.run.active().unwrap().chosen().unwrap();
         let values = chosen.values()?;
         Some(serde_json::to_value(values).unwrap())
     })
@@ -1627,7 +1640,7 @@ fn a_file_chosen_while_the_library_loads_stays_chosen(cx: &mut gpui::TestAppCont
     cx.simulate_accessibility_activation();
     let chosen = |cx: &mut TestWindow| {
         manager.read_with(cx, |manager, _| {
-            let run = manager.run.as_ref().unwrap();
+            let run = manager.run.active().unwrap();
             run.script().map(Path::to_owned)
         })
     };
@@ -1658,7 +1671,7 @@ fn scripts_that_share_a_name_and_folder_show_where_they_come_from(cx: &mut gpui:
     assert_eq!(sources(cx), [None, Some("Skua".to_owned())]);
     let place = |script: &Path, cx: &mut TestWindow| {
         manager.read_with(cx, |manager, cx| {
-            let listing = manager.run.as_ref().unwrap().picker.listing(cx);
+            let listing = manager.run.active().unwrap().picker.listing(cx);
             About::of(script, &listing, cx).unwrap().place
         })
     };
@@ -1674,7 +1687,7 @@ fn slash_goes_to_the_script_search(cx: &mut gpui::TestAppContext) {
     focus_on("accounts-list", cx);
     keys("/ d a i l y", cx);
     let query = manager.read_with(cx, |manager, cx| {
-        let search = &manager.run.as_ref().unwrap().picker.search;
+        let search = &manager.run.active().unwrap().picker.search;
         search.read(cx).text().to_owned()
     });
     assert_eq!(query, "daily");
@@ -2223,7 +2236,7 @@ fn the_script_list_is_rebuilt_only_when_it_would_change(cx: &mut gpui::TestAppCo
     let (manager, cx, dir) = open_run("listing", EVERYONE, "hunt.ts", cx);
     let listing = |cx: &mut TestWindow| {
         manager.read_with(cx, |manager, cx| {
-            manager.run.as_ref().unwrap().picker.listing(cx)
+            manager.run.active().unwrap().picker.listing(cx)
         })
     };
     let first = listing(cx);

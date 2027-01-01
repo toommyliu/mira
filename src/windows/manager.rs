@@ -127,7 +127,7 @@ pub(crate) fn open(cx: &mut App) -> Task<Option<WindowHandle<Manager>>> {
                 }));
                 cx.observe_window_activation(window, |manager, window, cx| {
                     if window.is_window_active() {
-                        if manager.run.as_ref().is_some_and(|run| run.open) {
+                        if manager.run.active().is_some() {
                             drop(ScriptCatalog::refresh(cx));
                         }
                         manager.refresh_setup_scripts(cx);
@@ -185,7 +185,7 @@ pub(crate) struct Manager {
     form: Option<Form>,
     schedule: Option<ScheduleForm>,
     setup_form: Option<SetupForm>,
-    run: Option<RunDialog>,
+    run: DialogState<RunDialog>,
     search: DialogState<Search>,
     confirm: DialogState<Ask>,
     moving: DialogState<Moving>,
@@ -647,7 +647,7 @@ impl Manager {
             form: None,
             schedule: None,
             setup_form: None,
-            run: None,
+            run: DialogState::Unused,
             search: DialogState::Unused,
             confirm: DialogState::Unused,
             moving: DialogState::Unused,
@@ -1257,7 +1257,7 @@ impl Manager {
     }
 
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
-        let search = match self.run.as_ref().filter(|run| run.open) {
+        let search = match self.run.active() {
             Some(run) => Some(run.picker.search.clone()),
             None if self.dialog_open() => None,
             None => self.log_search(cx),
@@ -1269,7 +1269,7 @@ impl Manager {
     }
 
     fn start_key(&mut self, cx: &mut Context<Self>) {
-        if self.run.as_ref().is_some_and(|run| run.open) {
+        if self.run.active().is_some() {
             self.start_run(cx);
         } else if !self.dialog_open() {
             self.start_current(cx);
@@ -1343,7 +1343,7 @@ impl Manager {
         self.form.as_ref().is_some_and(|form| form.open)
             || self.schedule.is_some()
             || self.setup_form.as_ref().is_some_and(|form| form.open)
-            || self.run.as_ref().is_some_and(|run| run.open)
+            || self.run.active().is_some()
             || self.search.active().is_some()
             || self.confirm.active().is_some()
             || self.moving.active().is_some()

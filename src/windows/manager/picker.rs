@@ -412,7 +412,7 @@ impl Manager {
     pub(super) fn run_searched(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
         let Some(run) = self
             .run
-            .as_ref()
+            .active()
             .filter(|_| matches!(event, InputEvent::Changed))
         else {
             return;
@@ -425,7 +425,7 @@ impl Manager {
     }
 
     pub(super) fn choose_a_match(&mut self, cx: &mut Context<Self>) {
-        let Some(run) = &self.run else {
+        let Some(run) = self.run.active() else {
             return;
         };
         let listing = run.picker.listing(cx);
@@ -439,8 +439,8 @@ impl Manager {
     fn picker_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(run) = self
             .run
-            .as_ref()
-            .filter(|run| run.open && run.picker.holds_focus(window, cx))
+            .active()
+            .filter(|run| run.picker.holds_focus(window, cx))
         else {
             return;
         };
