@@ -15,7 +15,9 @@ internal partial class Request
 
     private Request(object payload) => this.payload = payload;
 
-    internal byte[] Encode() => JsonSerializer.SerializeToUtf8Bytes(payload, Options);
+    internal Request Prepare() => new(Encode());
+
+    internal byte[] Encode() => payload as byte[] ?? JsonSerializer.SerializeToUtf8Bytes(payload, Options);
 
     // Skua uses 8 to request the player's current walk speed.
     internal static Request Walk(int x, int y, int speed) => PlayerWalkTo(x, y, speed == 8 ? null : speed);
