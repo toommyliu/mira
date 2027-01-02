@@ -5,14 +5,19 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
+use serde_json::json;
 
 use super::Startup;
-use crate::{data_file, settings::Settings};
+use crate::{
+    data_file, script_inputs,
+    settings::{Settings, Start},
+};
 
 const HELP: &str = "\
 cargo run -- [--profile NAME] [--no-seed] [--reset]
 
   --profile NAME   Use a persistent profile in this worktree (default: default).
+                   demo starts with sample accounts and scripts.
                    clean starts empty and is discarded on exit.
   --no-seed        Skip copying appearance and shortcuts on first use.
   --reset          Delete the selected profile and recreate it.";
@@ -141,9 +146,66 @@ impl Options {
                 ..Settings::default()
             };
         }
+        if name == "demo" {
+            settings.start = Start::Manager;
+            demo(&startup)?;
+        }
         data_file::write_json(&startup.data.join("settings.json"), &settings)?;
         Ok((profile, startup))
     }
+}
+
+fn demo(startup: &Startup) -> Result<()> {
+    let names = [
+        "Ember", "Rowan", "Juniper", "Aster", "Quartz", "Finch", "Fern", "Orion", "Maple",
+        "Kestrel", "Indigo", "Briar", "Jade", "Flint", "Clover", "Sage",
+    ];
+    let accounts: Vec<_> = names
+        .iter()
+        .map(|name| {
+            json!({
+                "username": name, "password": "", "server": "Twilly"
+            })
+        })
+        .collect();
+    let scripts = startup.files.join("scripts");
+    let hunt = scripts.join("Farming/hunt.ts");
+    data_file::write(&hunt, include_bytes!("../../examples/hunt.ts"))?;
+    data_file::write(
+        &scripts.join("inputs.ts"),
+        include_bytes!("../../examples/inputs.ts"),
+    )?;
+    script_inputs::seed(
+        &startup.files.join("inputs"),
+        &hunt,
+        json!({"monster":"Frogzard", "kills":25}),
+    )?;
+    let setups: Vec<_> = ["Daily quests", "Boss farming", "Weekend group", "Reputation farming"]
+        .iter().zip(names.chunks(4)).map(|(name, members)| json!({
+            "id": uuid::Uuid::new_v4(), "name": name, "members": members, "queue": [{"script": hunt}]
+        })).collect();
+    data_file::write_json(
+        &startup.data.join("accounts.json"),
+        &json!({
+            "version": 3, "accounts": accounts, "setups": setups
+        }),
+    )?;
+    data_file::write_json(
+        &startup.data.join("combat-profiles.json"),
+        &json!({
+            "version": 1, "profiles": {
+                "Boss rotation": {"onCooldown":"wait", "steps":[{"skill":2},{"skill":1},{"skill":3}]},
+                "Farming": {"onCooldown":"skip", "steps":[{"skill":1},{"skill":2}]}
+            }
+        }),
+    )?;
+    data_file::write_json(
+        &startup.files.join("armies/Dailies.yaml"),
+        &json!({
+            "players": &names[..4], "room": "4217"
+        }),
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -201,5 +263,31 @@ mod tests {
             };
             assert!(options.open(dir.path(), None).is_err());
         }
+    }
+
+    #[test]
+    fn demo_opens_with_setups_but_no_credentials_or_schedules() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options {
+            name: Some("demo".into()),
+            ..Default::default()
+        };
+        let (_guard, startup) = options.open(dir.path(), None).unwrap();
+        let accounts = crate::accounts::Accounts::open(startup.data.join("accounts.json")).unwrap();
+        assert!(accounts.list().iter().all(|a| !a.has_credentials()));
+        assert!(!accounts.setups().list().is_empty());
+        for setup in accounts.setups().list() {
+            assert!(
+                setup
+                    .members
+                    .iter()
+                    .all(|member| accounts.get(member).is_some())
+            );
+            assert!(setup.queue[0].script.is_file());
+        }
+        assert!(!startup.data.join("schedules.json").exists());
+        let bytes = fs::read(startup.data.join("combat-profiles.json")).unwrap();
+        let (_, issues) = crate::domain::profiles::ProfileLibrary::parse(&bytes).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
     }
 }

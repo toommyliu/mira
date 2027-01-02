@@ -864,13 +864,22 @@ pub(crate) fn init(folder: PathBuf, cx: &mut App) {
 
 #[cfg(test)]
 pub(crate) fn write_inputs(folder: &Path, script: &Path, current: serde_json::Value) -> PathBuf {
+    seed(folder, script, current).unwrap()
+}
+
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn seed(
+    folder: &Path,
+    script: &Path,
+    current: serde_json::Value,
+) -> io::Result<PathBuf> {
     let script = Packages::read(folder.parent().unwrap())
         .identify(script)
-        .unwrap();
-    let path = folder.join(script.filename().unwrap());
+        .map_err(|_| io::Error::other("Unreadable script package"))?;
+    let path = folder.join(script.filename()?);
     let saved = serde_json::json!({ "version": 1, "script": script, "current": current });
-    data_file::write_json(&path, &saved).unwrap();
-    path
+    data_file::write_json(&path, &saved)?;
+    Ok(path)
 }
 
 pub(crate) fn inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a ScriptInputs> {
