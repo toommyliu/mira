@@ -88,14 +88,14 @@ fn startup_error(error: &anyhow::Error) {
     };
     NSApplication::sharedApplication(main);
     let detail = if error.is::<std::io::Error>() {
-        "Check the free space on your Mac and your access to the Mira folder in Application Support. Then try again.".to_owned()
+        "Mira couldn't create its data folder in Application Support. Check free disk space and folder permissions, then try again.".to_owned()
     } else {
         error.to_string()
     };
     crate::native_alert::alert(
         main,
         NSAlertStyle::Critical,
-        "Mira couldn’t start",
+        "Mira couldn't start",
         Some(&detail),
         &["Quit"],
     );

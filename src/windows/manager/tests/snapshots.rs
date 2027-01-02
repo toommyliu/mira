@@ -150,8 +150,9 @@ fn snapshot_restarting_scripts() {
         None,
         Notice::measure,
         |manager, window, cx| {
-            let title = "Mira couldn't read the list of scripts to restart.";
-            LaunchNotice::failed(title, None, cx);
+            let title = "Couldn't restart your scripts";
+            let body = "Mira couldn't read the saved list of scripts to restart.";
+            LaunchNotice::failed(title, Some(body), cx);
             manager.dotnet = Some(Notice::watch(window, cx, |manager| &mut manager.dotnet));
         },
     );

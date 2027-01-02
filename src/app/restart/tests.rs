@@ -618,7 +618,7 @@ fn an_account_without_a_saved_password_does_not_come_back() {
     let text = mira.text();
     assert!(text.contains("No scripts restarted"), "{text}");
     assert!(
-        text.contains("1 account has no saved username or password."),
+        text.contains("1 account is missing a saved username or password."),
         "{text}"
     );
 
@@ -1049,7 +1049,8 @@ fn an_unreadable_file_is_reported_and_deleted() {
         let mira = data.launch();
         let text = mira.text();
         assert!(
-            text.contains("Mira couldn't read the list of scripts to restart."),
+            text.contains("Couldn't restart your scripts")
+                && text.contains("Mira couldn't read the saved list of scripts to restart."),
             "{text}"
         );
         assert_eq!(mira.opened(), [None]);
@@ -1066,7 +1067,7 @@ fn nothing_restarts_while_the_accounts_cannot_be_read() {
     fs::create_dir(data.path().join("accounts.json")).unwrap();
     let mira = data.launch();
     let text = mira.text();
-    assert!(text.contains("Mira didn't restart your scripts"), "{text}");
+    assert!(text.contains("Couldn't restart your scripts"), "{text}");
     assert_eq!(mira.opened(), [None]);
     assert_eq!(data.saved(), None);
     mira.quit();
@@ -1086,7 +1087,7 @@ fn nothing_restarts_until_an_unreadable_schedule_is_repaired() {
     data.save(&[data.plan("main", Some(("hunt.ts", 20)), &[])]);
     let mira = data.launch();
     let text = mira.text();
-    assert!(text.contains("Mira didn't restart your scripts"), "{text}");
+    assert!(text.contains("Couldn't restart your scripts"), "{text}");
     assert_eq!(mira.opened(), [None]);
     assert_eq!(
         fs::read_to_string(data.path().join("schedules.json")).unwrap(),

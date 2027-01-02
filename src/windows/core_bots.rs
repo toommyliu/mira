@@ -32,7 +32,7 @@ use crate::{
 };
 
 const NONE: &str = "None";
-const PRECEDENCE: &str = "Skua scripts read these when they start. Where one covers the same thing as Mira's script options, this one wins.";
+const PRECEDENCE: &str = "Skua scripts read these options when they start. When a CoreBots option overlaps with Mira's script options, CoreBots takes priority.";
 const WIDE: gpui::Pixels = px(200.0);
 const NARROW: gpui::Pixels = px(96.0);
 
@@ -537,7 +537,7 @@ impl Render for CoreBotsPage {
                 .items_center()
                 .child(Empty::new(
                     "Not logged in",
-                    "Log in to change this account's CoreBots options.",
+                    "Log in to change CoreBots options.",
                 ))
                 .into_any_element();
         }
@@ -553,7 +553,7 @@ impl Render for CoreBotsPage {
             .into_any_element()
         }));
         let inventory = match &self.wardrobe {
-            Reading::Waiting { .. } => Some("Reading your inventory…"),
+            Reading::Waiting { .. } => Some("Loading inventory…"),
             Reading::Done(Some(_)) => None,
             Reading::Failed => Some("Couldn't read your inventory. Reopen CoreBots to try again."),
             Reading::Done(None) => Some("Log in to pick classes and gear from your inventory."),

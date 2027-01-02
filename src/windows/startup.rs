@@ -253,7 +253,7 @@ pub(crate) fn show_failure(details: String, cx: &mut App) {
             let store = cx.global::<ScriptInputStore>();
             *state = if store.recovering() {
                 State::Working {
-                    step: "Loading saved inputs".into(),
+                    step: "Loading saved inputs…".into(),
                     counts: None,
                 }
             } else if let Some(details) = store.open_error_details() {

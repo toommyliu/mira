@@ -133,8 +133,8 @@ pub(crate) const GENERAL: &[CoreBotField] = &[
     ),
     number(
         ROOM,
-        "Room",
-        Some("Above 99999 picks a random room."),
+        "Private room number",
+        Some("Enter a number above 99999 to pick a random room."),
         100_000,
     ),
     switch(
@@ -146,25 +146,27 @@ pub(crate) const GENERAL: &[CoreBotField] = &[
     CoreBotField {
         key: "StopLocationSelect",
         label: "Map after stopping",
-        description: Some("Home or house goes to your house."),
+        description: Some(
+            "Map to join when a script stops. Enter home or house to go to your house.",
+        ),
         kind: CoreBotFieldKind::Text("whitemap"),
     },
     switch(
         "BankMiscAC",
         "Bank misc. AC items",
-        Some("Bank misc. AC items before the bot starts."),
+        Some("Move miscellaneous AC items to the bank before a script starts."),
         false,
     ),
     switch(
         "BankUnenhancedACGear",
         "Bank unenhanced AC gear",
-        Some("Bank AC gear that isn't enhanced before the bot starts."),
+        Some("Move unenhanced AC gear to the bank before a script starts."),
         false,
     ),
     switch(
         "LoggerInChat",
         "Log in chat",
-        Some("Also write the bot's log to the game's chat."),
+        Some("Also write script log messages to the game's chat."),
         true,
     ),
     switch(
@@ -239,8 +241,10 @@ pub(crate) const OTHER: &[CoreBotField] = &[
     ),
     switch(
         "Nation_ReturnPolicyDuringSupplies",
-        "Swindles Return during Supplies",
-        None,
+        "Swindle's Return during Supplies",
+        Some(
+            "Also turn in Swindle's Return Policy while farming Supplies to Spin the Wheel of Chance.",
+        ),
         false,
     ),
     switch(
@@ -251,14 +255,14 @@ pub(crate) const OTHER: &[CoreBotField] = &[
     ),
     switch(
         "PvP_SoloPvPBoss",
-        "Kill Bludrut Brawl ads first",
+        "Kill ads before Bludrut Brawl boss",
         Some("Kill the brawlers and restorers before the boss."),
         false,
     ),
     switch(
         "BCO_Story_TestBot",
         "Story test mode",
-        Some("For bot creators. Skips the completed-quest checks except on one-time quests."),
+        Some("For script authors. Skips completed-quest checks except on one-time quests."),
         false,
     ),
 ];

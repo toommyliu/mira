@@ -96,7 +96,7 @@ impl FormTrigger {
     pub(super) fn summary(&self) -> String {
         match self.includes.trim() {
             "" => "When a message appears".into(),
-            text => format!("When \u{201c}{text}\u{201d} appears"),
+            text => format!("When \"{text}\" appears"),
         }
     }
 
@@ -443,10 +443,7 @@ mod tests {
         }));
         let form = Form::of(&saved);
         assert_eq!(form.parse(), Ok(saved));
-        assert_eq!(
-            form.triggers[0].summary(),
-            "When \u{201c}prepares\u{201d} appears"
-        );
+        assert_eq!(form.triggers[0].summary(), "When \"prepares\" appears");
         assert_eq!(form.priority[1].summary(), "Ally HP ≤ 6000");
         assert_eq!(
             form.steps[1].summary(),
