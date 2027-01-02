@@ -307,9 +307,10 @@ impl Tally {
 
     pub(super) fn says(self) -> SharedString {
         match self {
-            Self::NeedYou(1) => "1 needs you".into(),
-            Self::NeedYou(tabs) => format!("{tabs} need you").into(),
-            Self::Finished(tabs) => format!("{tabs} done").into(),
+            Self::NeedYou(1) => "1 tab needs you".into(),
+            Self::NeedYou(tabs) => format!("{tabs} tabs need you").into(),
+            Self::Finished(1) => "1 tab done".into(),
+            Self::Finished(tabs) => format!("{tabs} tabs done").into(),
         }
     }
 

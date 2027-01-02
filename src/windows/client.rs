@@ -184,12 +184,56 @@ enum CloseTarget {
     },
 }
 
+fn running_scripts(running: usize) -> String {
+    match running {
+        1 => "1 running script".to_owned(),
+        _ => format!("{running} running scripts"),
+    }
+}
+
 pub(super) fn games_close(tabs: usize, running: usize) -> SharedString {
     match (tabs, running) {
-        (1, _) => "The game closes and its script stops.".into(),
-        (_, 1) => "The games close and 1 running script stops.".into(),
-        _ => format!("The games close and {running} running scripts stop.").into(),
+        (1, 0) => "Closing this tab logs out its account.".into(),
+        (1, 1) => "Closing this tab stops its running script and logs out its account.".into(),
+        (1, _) => format!(
+            "Closing this tab stops {} and logs out its account.",
+            running_scripts(running)
+        )
+        .into(),
+        (_, 0) => "Closing these tabs logs out their accounts.".into(),
+        _ => format!(
+            "Closing these tabs stops {} and logs out their accounts.",
+            running_scripts(running)
+        )
+        .into(),
     }
+}
+
+fn window_closes(tabs: usize, running: usize) -> SharedString {
+    match (tabs, running) {
+        (1, 0) => "Closing this window logs out the account.".into(),
+        (1, _) => "Closing this window stops the running script and logs out the account.".into(),
+        (_, 0) => "Closing this window logs out all accounts in this window.".into(),
+        _ => format!(
+            "Closing this window stops {} and logs out all accounts in this window.",
+            running_scripts(running)
+        )
+        .into(),
+    }
+}
+
+fn switch_restarts(tabs: usize, running: usize) -> SharedString {
+    let (tabs_back, accounts) = if tabs == 1 {
+        ("this tab", "This account keeps")
+    } else {
+        ("these tabs", "These accounts keep")
+    };
+    let restarts = match running {
+        0 => String::new(),
+        1 if tabs == 1 => " and restarts its running script".to_owned(),
+        _ => format!(" and restarts {}", running_scripts(running)),
+    };
+    format!("Switching logs {tabs_back} back in{restarts}. {accounts} the new mode.").into()
 }
 
 impl Closing {
@@ -213,15 +257,11 @@ impl Closing {
         }
     }
 
-    fn window(running: usize) -> Self {
-        let scripts = if running == 1 { "script" } else { "scripts" };
-        let description = format!(
-            "This stops {running} running {scripts} and logs out all accounts in this window."
-        );
+    fn window(tabs: usize, running: usize) -> Self {
         Self {
             open: true,
             target: CloseTarget::Window {
-                description: description.into(),
+                description: window_closes(tabs, running),
             },
         }
     }
@@ -1014,7 +1054,7 @@ impl Client {
                 .count();
             if running != 0 {
                 if !self.asking() {
-                    self.closing = Some(Closing::window(running));
+                    self.closing = Some(Closing::window(self.sessions.len(), running));
                     cx.notify();
                 }
                 return false;
@@ -1202,7 +1242,7 @@ impl Client {
             .iter()
             .find(|session| session.view.entity_id() == view)
             .map_or_else(
-                || "tab".into(),
+                || "this tab".into(),
                 |session| super::redacted::tab(session.view.read(cx), cx),
             )
     }
@@ -1222,23 +1262,21 @@ impl Client {
                     [view] => format!("Switch {} to {}?", self.tab_name(*view, cx), to.label()),
                     _ => format!("Switch {} tabs to {}?", views.len(), to.label()),
                 };
-                let description = match running {
-                    1 => "Mira logs you back in and starts the script over.".into(),
-                    _ => format!("Mira logs you back in and starts {running} scripts over.").into(),
-                };
-                (title.into(), description, to.switch_label())
+                let description = switch_restarts(views.len(), *running);
+                (title.into(), description, to.switch_label().into())
             }
             CloseTarget::Tabs { views, description } => {
-                let action = if views.len() == 1 {
-                    "Close tab"
-                } else {
-                    "Close tabs"
+                let action: SharedString = match views.len() {
+                    1 => "Close tab".into(),
+                    count => format!("Close {count} tabs").into(),
                 };
                 (self.close_title(views, cx), description.clone(), action)
             }
-            CloseTarget::Window { description } => {
-                ("Close window?".into(), description.clone(), "Close window")
-            }
+            CloseTarget::Window { description } => (
+                "Close window?".into(),
+                description.clone(),
+                "Close window".into(),
+            ),
         };
         let dismiss = cx.weak_entity();
         Some(
@@ -1965,8 +2003,8 @@ impl Client {
 
     fn grid_toggle(&self, cx: &mut Context<Self>) -> Button {
         let (label, glyph) = match self.toggled_layout() {
-            Layout::Grid => ("Grid view", Icon::LayoutGrid),
-            Layout::Single => ("Single view", Icon::Square),
+            Layout::Grid => ("Show grid view", Icon::LayoutGrid),
+            Layout::Single => ("Show single view", Icon::Square),
         };
         bar_icon_button("grid", glyph, label)
             .when_some(keys_for(&ToggleGrid, cx), Button::shortcut)

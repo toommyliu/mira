@@ -710,9 +710,14 @@ impl PlayerView {
                     this.publish_status(cx);
                 }
             }),
-            session::Output::Connection(status) => {
-                this.update(cx, |this: &mut Self, cx| this.signed_in(status, cx))
-            }
+            session::Output::Connection(status) => this.update(cx, |this: &mut Self, cx| {
+                if let ConnectionStatus::Failed(error)
+                | ConnectionStatus::Disconnected(auto_relogin::Relogin::GaveUp(error)) = &status
+                {
+                    tracing::warn!(%error, "login failed");
+                }
+                this.signed_in(status, cx)
+            }),
             session::Output::Watchdog(fired) => {
                 this.update(cx, |this: &mut Self, cx| this.watchdog_fired(fired, cx))
             }
@@ -782,7 +787,8 @@ impl PlayerView {
         if let Some(entry) = self.disable_script(cx) {
             self.log_run(&entry, RunEvent::PlayerFailed(error.clone()), cx);
         }
-        self.status = Err(error);
+        tracing::error!(%error, "the player failed");
+        self.status = Err(StartError::MountFailed.body().into());
         self.bar.located(None);
         self.bar.identified(None);
         self.login_captured = false;
@@ -1199,7 +1205,7 @@ fn loading(
     let gap = theme.space(4.0);
     let label: gpui::SharedString = match loading {
         Loading::Percent(percent) => format!("Loading {percent}%").into(),
-        Loading::Started | Loading::Done => "Loading".into(),
+        Loading::Started | Loading::Done => "Loading…".into(),
     };
     let labeled = LOADING_SPINNER + gap + typography.secondary_line <= area.height
         && text_width(
@@ -1528,7 +1534,7 @@ impl PlayerView {
             let theme = cx.theme();
             view.bg(theme.background)
                 .text_color(theme.foreground)
-                .child(format!("Couldn't start AQW: {error}"))
+                .child(mira_ui::components::Empty::new("Couldn't start AQW", error))
         })
         .when(self.text_field_focused, |game| {
             game.key_context(shortcuts::GAME_TEXT)
@@ -1686,6 +1692,28 @@ impl Focusable for PlayerView {
         self.open_dialog(cx)
             .and_then(|dialog| dialog.last())
             .unwrap_or_else(|| self.focus.clone())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{}", self.body())]
+enum StartError {
+    MissingCredentials,
+    MountFailed,
+}
+
+impl StartError {
+    fn body(self) -> &'static str {
+        match self {
+            Self::MissingCredentials => {
+                "Save a username and password for this account before logging in."
+            }
+            Self::MountFailed => "Close this tab and open a new one.",
+        }
+    }
+
+    fn of(error: &anyhow::Error) -> Self {
+        error.downcast_ref().copied().unwrap_or(Self::MountFailed)
     }
 }
 

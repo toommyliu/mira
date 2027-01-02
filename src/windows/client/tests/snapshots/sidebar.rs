@@ -682,7 +682,7 @@ fn snapshot_hidden_sidebar() {
         "sidebar-hidden-disabled",
         38.0,
         None,
-        |client| client.closing = Some(Closing::window(2)),
+        |client| client.closing = Some(Closing::window(3, 2)),
         Box::new(|_, _| {}),
     );
     shoot(

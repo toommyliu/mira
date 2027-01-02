@@ -174,14 +174,17 @@ pub(super) fn next_text(next: NextRun, now: DateTime<Utc>) -> String {
 }
 
 pub(super) fn last_text(last: ScheduleOutcome, now: DateTime<Utc>, hours: Hours) -> String {
-    let result = last.result.label();
     let at = schedules::local(last.at);
     let day = if at.date() == schedules::local(now).date() {
         "today".to_owned()
     } else {
         at.format("%a, %b %-d").to_string()
     };
-    format!("Last run: {result} {day} at {}", hours.time(at.time()))
+    let ran = format!("Last run {day} at {}", hours.time(at.time()));
+    match last.result {
+        RunResult::Started => ran,
+        result => format!("{ran} · {}", result.label()),
+    }
 }
 
 pub(super) fn field_label(theme: &Theme, text: impl Into<SharedString>) -> Div {
@@ -408,7 +411,7 @@ impl Manager {
         });
         let restart = Checkbox::new(
             "schedule-restart",
-            "Restart interrupted scripts afterward",
+            "Restart stopped scripts when done",
             if form.restart_interrupted {
                 CheckedState::Checked
             } else {

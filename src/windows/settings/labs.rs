@@ -13,8 +13,7 @@ pub(super) fn sections(cx: &App) -> Vec<Section> {
                 Row::new(
                     LABEL,
                     Some(
-                        "Lite connects directly to the server without running Ruffle. \
-                         To set Tab mode, choose Edit login on the account page or right-click the tab.",
+                        "Let tabs connect directly to AQW without running Ruffle. You can switch each account or tab between Standard and Lite.",
                     ),
                     Switch::new("lite-tabs", LABEL, settings::lite_tabs(cx))
                         .hide_label()

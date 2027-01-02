@@ -19,7 +19,7 @@
     "activity": null,
     "time": null
   },
-  "blocker": { "kind": "missingInput", "label": "Missing input" },
+  "blocker": { "kind": "missingInput", "label": "Missing inputs" },
   "queue": { "paused": false, "waiting": [] },
   "actions": ["close", "stop", "enqueue", "replace"]
 }

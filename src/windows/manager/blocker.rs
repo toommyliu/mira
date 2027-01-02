@@ -142,8 +142,8 @@ impl<'a> Blocker<'a> {
             | Problem::GameFailed(error)
             | Problem::OpenFailed(error)
             | Problem::ScriptError { error, .. } => Some(capitalized(error).into()),
-            Problem::Disconnected(Relogin::GaveUp(_)) => Some("Auto relogin gave up".into()),
-            Problem::Disconnected(Relogin::Off) => Some("Auto relogin is off".into()),
+            Problem::Disconnected(Relogin::GaveUp(_)) => Some("Auto-relogin gave up".into()),
+            Problem::Disconnected(Relogin::Off) => Some("Auto-relogin is off".into()),
             Problem::MissingInput
             | Problem::ChooseServer
             | Problem::Disconnected(Relogin::On)
@@ -1013,13 +1013,13 @@ mod tests {
             (
                 disconnected,
                 "Disconnected",
-                Some("Auto relogin gave up"),
+                Some("Auto-relogin gave up"),
                 Quick::LogIn { edit: false },
             ),
             (
                 held(Relogin::Off),
                 "Disconnected",
-                Some("Auto relogin is off"),
+                Some("Auto-relogin is off"),
                 Quick::LogIn { edit: false },
             ),
             (
@@ -1068,11 +1068,11 @@ mod tests {
             (
                 Login::Failed("wrong password".into()),
                 Some("Login failed"),
-                "Wrong password",
+                "Wrong username or password.",
             ),
             (Login::LoggedOut, Some("Not logged in"), "Not logged in"),
-            (Login::Reconnecting, None, "Missing input"),
-            (Login::Online, None, "Missing input"),
+            (Login::Reconnecting, None, "Missing inputs"),
+            (Login::Online, None, "Missing inputs"),
         ];
         for (login, heading, detail) in cases {
             let script = ScriptState::test("/s/daily.ts", ScriptPhase::NeedsInput, None);

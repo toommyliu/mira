@@ -1563,7 +1563,7 @@ export default function* () {
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
             assert_eq!(readers.dashboard["statusLabel"], "Needs you");
-            assert_eq!(readers.sidebar, "Needs you · kills.ts · Missing input");
+            assert_eq!(readers.sidebar, "Needs you · kills.ts · Missing inputs");
             assert_eq!(tab.glance(Instant::now(), cx).behind, 0);
             assert_eq!(readers.manager, readers.sidebar);
             assert!(readers.stops);
@@ -1601,7 +1601,7 @@ export default function* () {
         blocked_list(&tab, &kills, cx);
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
-            assert_eq!(readers.sidebar, "Needs you · kills.ts · Missing input");
+            assert_eq!(readers.sidebar, "Needs you · kills.ts · Missing inputs");
             assert!(offers(&readers.dashboard, "run"), "the dashboard refuses");
             assert!(offers_stop(&readers.dashboard));
             assert_eq!(readers.bar, "Stop kills.ts");
@@ -3510,7 +3510,7 @@ export default function* () {
                 queue.play();
             });
             let queued = readers(tab, cx);
-            assert_eq!(queued.manager, "Needs you · kills.ts · Missing input");
+            assert_eq!(queued.manager, "Needs you · kills.ts · Missing inputs");
             assert!(queued.stops);
             assert_eq!(stoppable(tab, cx), Some(kills));
             tab.stop_script(cx);
@@ -3658,7 +3658,7 @@ export default function* () {
                 queue.play();
             });
             let queued = readers(tab, cx);
-            assert_eq!(queued.manager, "Needs you · kills.ts · Missing input");
+            assert_eq!(queued.manager, "Needs you · kills.ts · Missing inputs");
             assert!(queued.stops && !restarts(tab));
             tab.retry_script(cx);
             assert_eq!(logged(tab, cx, "broken.ts started"), 2, "it ran again");
@@ -3682,7 +3682,7 @@ export default function* () {
             assert_eq!(readers.manager, "Running <1m · forever.ts");
             assert!(!readers.stops);
             assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
-            assert_eq!(readers.bar, "Stopping forever.ts");
+            assert_eq!(readers.bar, "Stopping forever.ts…");
             assert_eq!(readers.queue, [Some("Stopping".to_owned())]);
             assert_eq!(readers.dashboard["script"]["phase"], "stopping");
             assert!(!offers_stop(&readers.dashboard));
@@ -3745,7 +3745,7 @@ export default function* () {
             let readers = readers(tab, cx);
             assert_eq!(
                 readers.sidebar,
-                "Needs you · forever.ts · Disconnected · Auto relogin is off"
+                "Needs you · forever.ts · Disconnected · Auto-relogin is off"
             );
             assert_eq!(readers.manager, readers.sidebar);
             assert!(readers.stops);
@@ -3774,7 +3774,7 @@ export default function* () {
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
             assert_eq!(readers.roster, None);
-            assert_eq!(readers.sidebar, "Needs you · kills.ts · Missing input");
+            assert_eq!(readers.sidebar, "Needs you · kills.ts · Missing inputs");
             assert_eq!(
                 readers.header,
                 Some((
@@ -3784,7 +3784,7 @@ export default function* () {
             );
             assert_eq!(readers.bar, "Stop kills.ts");
             assert_eq!(readers.dashboard["script"]["phase"], "needsInput");
-            assert_eq!(readers.dashboard["blocker"]["label"], "Missing input");
+            assert_eq!(readers.dashboard["blocker"]["label"], "Missing inputs");
         });
     }
 
@@ -3821,10 +3821,10 @@ export default function* () {
             (
                 ConnectionStatus::Joining { server: None },
                 "missingInput",
-                "Missing input",
+                "Missing inputs",
                 false,
             ),
-            (online_as("main"), "missingInput", "Missing input", false),
+            (online_as("main"), "missingInput", "Missing inputs", false),
         ];
         for (status, kind, label, login) in cases {
             tab.update(cx, |tab, cx| {

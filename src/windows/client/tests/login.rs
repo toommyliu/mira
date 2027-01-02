@@ -292,7 +292,7 @@ fn a_tab_that_cannot_be_logged_in_says_why_and_leaves_no_error_behind(
     let Login::Failed(error) = login_of(&tab, cx) else {
         panic!("the tab shows {:?}", login_of(&tab, cx));
     };
-    assert!(error.contains("accounts.json is damaged"), "{error}");
+    assert!(error.contains("Couldn't read your saved accounts."), "{error}");
     assert_eq!(
         cx.update(|_, cx| TabRegistry::unopened(&main.id(), cx)),
         None
@@ -319,7 +319,7 @@ fn an_error_opening_an_account_lasts_until_it_is_asked_for_again_or_a_tab_holds_
         std::fs::write(folder.join("accounts.json"), &valid).unwrap();
         cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
         let error = cx.update(|_, cx| TabRegistry::unopened(&main.id(), cx));
-        assert!(error.is_some_and(|error| error.contains("accounts.json is damaged")));
+        assert!(error.is_some_and(|error| error.contains("Couldn't read your saved accounts.")));
     };
     let error =
         |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| TabRegistry::unopened(&main.id(), cx));

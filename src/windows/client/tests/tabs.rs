@@ -614,9 +614,9 @@ fn the_hidden_sidebar_counts_what_needs_you_then_what_finished() {
     assert_eq!(says(&[]), None);
     assert_eq!(says(&[(&running, true), (&finished, false)]), None);
     for (tabs, expected) in [
-        ([(&running, false), (&finished, true)], "1 done"),
-        ([(&finished, true), (&failed, false)], "1 needs you"),
-        ([(&choosing, false), (&failed, false)], "2 need you"),
+        ([(&running, false), (&finished, true)], "1 tab done"),
+        ([(&finished, true), (&failed, false)], "1 tab needs you"),
+        ([(&choosing, false), (&failed, false)], "2 tabs need you"),
     ] {
         assert_eq!(says(&tabs).as_deref(), Some(expected));
     }

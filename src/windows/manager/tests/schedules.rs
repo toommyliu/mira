@@ -704,7 +704,7 @@ fn a_new_schedule_starts_five_minutes_after_refresh_and_saves_what_was_entered(
             .into_iter()
             .collect();
     });
-    tab_to("Restart interrupted scripts afterward", cx);
+    tab_to("Restart stopped scripts when done", cx);
     keystroke("space", cx);
     manager.update(cx, |manager, cx| manager.save_schedule(cx));
     cx.run_until_parked();
@@ -1611,7 +1611,7 @@ fn a_scheduled_run_updates_the_setup_page_on_its_own(cx: &mut gpui::TestAppConte
     cx.run_until_parked();
     assert!(shown(cx).contains(&format!("Daily at {time} · Next run tomorrow")));
     click("schedule-control", cx);
-    assert!(shown(cx).contains(&format!("Last run: Unavailable today at {time}")));
+    assert!(shown(cx).contains(&format!("Last run today at {time} · Unavailable")));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1658,11 +1658,11 @@ fn a_schedule_names_its_days_and_runs_in_words() {
     assert_eq!(next_text(NextRun::Overdue, noon(9)), "Overdue");
 
     for (day, result, words) in [
-        (9, RunResult::Started, "Last run: Started today at 12:00 PM"),
+        (9, RunResult::Started, "Last run today at 12:00 PM"),
         (
             8,
             RunResult::NoMembers,
-            "Last run: No accounts Tue, Dec 8 at 12:00 PM",
+            "Last run Tue, Dec 8 at 12:00 PM · No accounts",
         ),
     ] {
         let last = ScheduleOutcome {

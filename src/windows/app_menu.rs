@@ -77,7 +77,7 @@ fn menus(cx: &App) -> Vec<Menu> {
     vec![
         Menu::new("Mira").items([
             MenuItem::action("About Mira", About),
-            MenuItem::action("Check for Updates…", crate::updates::CheckForUpdates),
+            MenuItem::action("Check for updates…", crate::updates::CheckForUpdates),
             MenuItem::separator(),
             MenuItem::action("Settings…", super::settings::OpenSettings),
             MenuItem::separator(),
@@ -89,7 +89,7 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Quit Mira", Quit),
         ]),
-        Menu::new("File").items([MenuItem::action("Close Window", super::CloseSession)]),
+        Menu::new("File").items([MenuItem::action("Close window", super::CloseSession)]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", text_field::Undo, OsAction::Undo),
             MenuItem::os_action("Redo", text_field::Redo, OsAction::Redo),
@@ -104,8 +104,8 @@ fn menus(cx: &App) -> Vec<Menu> {
         Menu::new("View").items([
             super::settings::appearance_menu(cx),
             MenuItem::separator(),
-            MenuItem::action("Sidebar", super::ToggleSidebar),
-            MenuItem::action("Grid view", super::ToggleGrid),
+            MenuItem::action("Toggle sidebar", super::ToggleSidebar),
+            MenuItem::action("Toggle grid view", super::ToggleGrid),
             MenuItem::separator(),
             MenuItem::action("Client", super::OpenClient),
             MenuItem::action("Manager", super::OpenManager),
@@ -116,13 +116,13 @@ fn menus(cx: &App) -> Vec<Menu> {
             tool(Tool::LoaderGrabber),
             tool(Tool::Packets),
             MenuItem::separator(),
-            MenuItem::action("Toggle Full Screen", ToggleFullScreen),
+            MenuItem::action("Toggle full screen", ToggleFullScreen),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
             MenuItem::separator(),
-            MenuItem::action("Move Tab to New Window", super::MoveToNewWindow),
+            MenuItem::action("Move tab to new window", super::MoveToNewWindow),
         ]),
     ]
 }
@@ -168,8 +168,8 @@ mod tests {
                 [
                     "Appearance >",
                     "-",
-                    "Sidebar ⌃⌘S",
-                    "Grid view ⌃⌘G",
+                    "Toggle sidebar ⌃⌘S",
+                    "Toggle grid view ⌃⌘G",
                     "-",
                     "Client",
                     "Manager ⌃⌥M",
@@ -180,7 +180,7 @@ mod tests {
                     "Loader/grabber ⌃⌥L",
                     "Packets ⌃⌥P",
                     "-",
-                    "Toggle Full Screen",
+                    "Toggle full screen",
                 ]
             );
         });

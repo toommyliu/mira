@@ -785,12 +785,12 @@ async fn redact_hides_names_when_moving_or_closing_a_tab(cx: &mut TestAppContext
     };
     assert_eq!(
         shown(true),
-        ["Account 1 and 1 more", "Setup 1", "Close Account 1?"]
+        ["Account 1 and 1 other tab", "Setup 1", "Close Account 1?"]
     );
     assert_eq!(
         shown(false),
         [
-            "Canary Main and 1 more",
+            "Canary Main and 1 other tab",
             "Canary Setup",
             "Close Canary Main?"
         ]

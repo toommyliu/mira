@@ -124,7 +124,7 @@ fn track(
         {
             add(
                 extra.label(),
-                extras.enabled(extra),
+                extras.checked(extra),
                 Some(extra.tooltip()),
                 MenuSelection::Extra(extra),
             );
