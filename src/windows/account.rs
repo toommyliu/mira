@@ -154,10 +154,8 @@ impl PlayerView {
     }
 
     pub(super) fn login_status(&self) -> Result<Option<&ConnectionStatus>, &str> {
-        if let Some(error) = self.session.exit().failure()
-            && !self.session.closing()
-        {
-            return Err(error);
+        if self.session.exit().failure().is_some() && !self.session.closing() {
+            return Err(super::StartError::MountFailed.body());
         }
         self.status
             .as_ref()

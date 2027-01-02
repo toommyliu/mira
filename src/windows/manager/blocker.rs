@@ -1068,7 +1068,7 @@ mod tests {
             (
                 Login::Failed("wrong password".into()),
                 Some("Login failed"),
-                "Wrong password",
+                "Wrong username or password.",
             ),
             (Login::LoggedOut, Some("Not logged in"), "Not logged in"),
             (Login::Reconnecting, None, "Missing inputs"),

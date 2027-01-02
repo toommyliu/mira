@@ -888,7 +888,7 @@ fn a_failed_mount_keeps_the_account_and_held_queue(cx: &mut TestAppContext) {
         view.read_with(cx, |view, cx| {
             assert_eq!(
                 view.summary(cx).login,
-                Login::Broken("Player could not start".into())
+                Login::Broken("Close this tab and open a new one.".into())
             );
             assert_eq!(view.account_id(), Some(AccountId::of(name)));
             let jobs = view.script.entries();

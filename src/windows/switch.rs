@@ -1,7 +1,7 @@
 use gpui::{Context, Task, Window};
 use ruffle_core::backend::ui::MouseCursor;
 
-use super::{ClientMode, Loading, Mounted, PlayerView, TabResources};
+use super::{ClientMode, Loading, Mounted, PlayerView, StartError, TabResources};
 use crate::{
     accounts::{Account, AccountId, AccountsStore},
     automation::sign_in::ConnectionStatus,
@@ -136,7 +136,8 @@ impl PlayerView {
                 self.sign_in(&account, Queue::default(), cx);
             }
             Err(error) => {
-                self.status = Err(error.to_string());
+                tracing::error!(error = %format!("{error:#}"), "couldn't reopen the tab");
+                self.status = Err(StartError::of(&error).body().into());
                 self.signing_in(switch.account, Queue::default(), cx);
                 self.disable_script(cx);
                 self.changed(cx);
@@ -157,7 +158,7 @@ impl PlayerView {
             .filter(|account| account.has_credentials())
             .cloned()
         else {
-            anyhow::bail!("Save the account and password before logging in.");
+            return Err(StartError::MissingCredentials.into());
         };
         let Mounted {
             session,

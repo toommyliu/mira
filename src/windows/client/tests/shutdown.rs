@@ -247,13 +247,19 @@ fn review_player_failure(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     tab.read_with(cx, |tab, cx| {
         let summary = tab.summary(cx);
-        assert_eq!(summary.login, Login::Broken("Renderer failed".into()));
+        assert_eq!(
+            summary.login,
+            Login::Broken("Close this tab and open a new one.".into())
+        );
         assert!(summary.place.is_none() && summary.character.is_none());
         assert!(!tab.online() && !tab.can_run() && !tab.signed_out());
         assert!(!summary.script.can_run && !summary.script.can_stop);
         let glance = tab.glance(Instant::now(), cx);
         assert!(glance.standing.needs_you());
-        assert_eq!(glance.detail.as_deref(), Some("Renderer failed"));
+        assert_eq!(
+            glance.detail.as_deref(),
+            Some("Close this tab and open a new one.")
+        );
         assert_eq!(tab.account_id(), Some(account("main").id()));
         assert!(tab.seat.viewer().get("main").is_none());
         assert!(tab.seat.viewer().get("alt").is_none());

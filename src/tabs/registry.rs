@@ -39,6 +39,10 @@ use std::{
 
 pub(crate) struct TabsChanged;
 
+pub(crate) const SETTINGS_NOT_SAVED: &str =
+    "Account settings didn't save. Save them again before logging in.";
+pub(crate) const LAUNCH_FAILED: &str = "Couldn't open this tab. Check the log for details.";
+
 pub(crate) struct GameTab<V: 'static> {
     pub(crate) number: usize,
     pub(crate) view: Entity<V>,
@@ -929,17 +933,14 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         }
         let library = AccountsStore::read(cx);
         if let Some(error) = library.open_error() {
+            tracing::error!(%error, "couldn't read saved accounts");
             return self.could_not_launch(id, error.to_string(), cx);
         }
         let Some(account) = library.account(&id).cloned() else {
             return self.launch_dropped(window, cx);
         };
         if account_settings::move_failed(&id, cx) {
-            return self.could_not_launch(
-                id,
-                "Account settings didn't save. Save them again before logging in.".into(),
-                cx,
-            );
+            return self.could_not_launch(id, SETTINGS_NOT_SAVED.into(), cx);
         }
         match session {
             Some(index) => self.sessions()[index]
@@ -949,7 +950,8 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                 let opened =
                     self.open_account(&account, pending_jobs, restored, attention, window, cx);
                 if let Err(error) = opened {
-                    self.could_not_launch(id, format!("{error:#}"), cx);
+                    tracing::error!(error = %format!("{error:#}"), "couldn't open a tab");
+                    self.could_not_launch(id, LAUNCH_FAILED.into(), cx);
                 }
             }
         }

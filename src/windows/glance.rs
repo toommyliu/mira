@@ -9,9 +9,11 @@ use mira_ui::{StyledExt as _, Theme, h_flex, theme::tabular};
 use super::{capitalized, scripts::home_relative};
 use crate::{
     automation::auto_relogin::Relogin,
+    domain::auth::{ConnectError, LoginError},
     tabs::{
         jobs::{ScriptPhase, ScriptSummary, ScriptTime},
         presence::{Login, Presence, Standing, Summary, Waits, labels},
+        registry::{LAUNCH_FAILED, SETTINGS_NOT_SAVED},
     },
 };
 
@@ -22,12 +24,66 @@ pub(super) struct Glance {
     pub(super) script: Option<SharedString>,
     pub(super) path: Option<SharedString>,
     pub(super) detail: Option<SharedString>,
+    explained: bool,
     pub(super) problem: Option<&'static str>,
     pub(super) relogin: Option<&'static str>,
     open: bool,
     pub(super) behind: usize,
     pub(super) playing: bool,
     pub(super) server: Option<SharedString>,
+}
+
+pub(super) fn login_cause(error: &str) -> Option<&'static str> {
+    let lower = error.to_lowercase();
+    let timed_out = [
+        LoginError::NoServerSelection.to_string(),
+        ConnectError::SelectionNotReady.to_string(),
+        ConnectError::PlayerUnready.to_string(),
+    ];
+    if timed_out.iter().any(|known| known == error) {
+        Some("Logging in timed out.")
+    } else if error == ConnectError::WrongServer.to_string() {
+        Some("The game connected to a different server.")
+    } else if error == LoginError::StillKicked.to_string() {
+        Some("The login screen stayed locked by a temporary kick.")
+    } else if lower.contains("password") {
+        Some("Wrong username or password.")
+    } else if lower.contains("full") {
+        Some("That server is full.")
+    } else if lower.contains("offline") {
+        Some("That server is offline.")
+    } else {
+        None
+    }
+}
+
+fn login_failure(error: &SharedString) -> Option<SharedString> {
+    if [SETTINGS_NOT_SAVED, LAUNCH_FAILED].contains(&error.as_ref()) {
+        Some(error.clone())
+    } else {
+        login_cause(error).map(Into::into)
+    }
+}
+
+fn script_failure(message: &str) -> Option<SharedString> {
+    const INTERNAL: [&str; 9] = [
+        "TypeError:",
+        "ReferenceError:",
+        "SyntaxError:",
+        "RangeError:",
+        "InternalError:",
+        "\n    at ",
+        " threw: ",
+        "the loader",
+        "the player has stopped",
+    ];
+    if message.trim().is_empty() || INTERNAL.iter().any(|marker| message.contains(marker)) {
+        Some("Script stopped with an error".into())
+    } else {
+        Some(capitalized(message))
+            .filter(|message| message != labels::SCRIPT_FAILED)
+            .map(Into::into)
+    }
 }
 
 impl Glance {
@@ -38,6 +94,7 @@ impl Glance {
             script: None,
             path: None,
             detail: None,
+            explained: false,
             problem: None,
             relogin: None,
             open: true,
@@ -68,6 +125,7 @@ impl Glance {
             }
             Presence::Unopened(error) => Self {
                 detail: Some(capitalized(error).into()),
+                explained: true,
                 problem: Some(labels::OPEN_FAILED),
                 ..blank()
             },
@@ -92,7 +150,7 @@ impl Glance {
         let question = question.filter(|_| summary.asking());
         let detail = match (question, leading) {
             (Some(question), _) => Some(question.to_owned().into()),
-            (None, Some(ScriptPhase::Failed(message))) => Some(capitalized(message).into()),
+            (None, Some(ScriptPhase::Failed(message))) => script_failure(message),
             (None, Some(ScriptPhase::NeedsInput)) => Some(match summary.login {
                 Login::LoggedOut => labels::LOGGED_OUT.into(),
                 _ => labels::MISSING_INPUT.into(),
@@ -101,7 +159,8 @@ impl Glance {
             (None, None) => match &summary.login {
                 Login::ChooseServer => Some(labels::CHOOSE_SERVER.into()),
                 Login::Disconnected(_) => Some(labels::DISCONNECTED.into()),
-                Login::Failed(error) | Login::Broken(error) => Some(capitalized(error).into()),
+                Login::Failed(error) => login_failure(error),
+                Login::Broken(error) => Some(error.clone()),
                 _ => None,
             },
         };
@@ -127,6 +186,8 @@ impl Glance {
             script: script.map(|s| s.name.clone()),
             path: script.map(|s| home_relative(&s.shown.entry)),
             detail,
+            explained: leading.is_none()
+                && matches!(summary.login, Login::Failed(_) | Login::Broken(_)),
             behind: behind(summary.script.waiting, summary.script.queued.is_some()),
             playing: summary.script.playing,
             server: summary
@@ -152,10 +213,17 @@ impl Glance {
         timed(self.standing.label(), time)
     }
 
+    fn heading(&self) -> Option<&'static str> {
+        self.problem
+            .filter(|_| !(self.explained && self.detail.is_some()))
+    }
+
     pub(super) fn first_detail_line(&self) -> Option<SharedString> {
-        let detail = self.detail.as_ref()?;
+        let Some(detail) = self.detail.as_ref() else {
+            return self.heading().map(Into::into);
+        };
         let line = detail.lines().next().unwrap_or_default();
-        Some(match self.problem {
+        Some(match self.heading() {
             Some(problem) => format!("{problem} · {line}").into(),
             None if line.len() < detail.len() => line.to_owned().into(),
             None => detail.clone(),
@@ -170,7 +238,7 @@ impl Glance {
 
     pub(super) fn full_detail(&self) -> Option<SharedString> {
         let problem = self
-            .problem
+            .heading()
             .map(|problem| timed(problem, self.time_label()));
         joined([problem, self.detail.clone(), self.relogin.map(Into::into)])
     }
@@ -311,11 +379,10 @@ impl Glance {
     }
 
     pub(super) fn paragraph(&self, theme: &Theme, ink: &Ink) -> Div {
-        let detail = self.detail.as_deref().unwrap_or_default();
         let detail = self
-            .problem
+            .heading()
             .into_iter()
-            .chain([detail])
+            .chain(self.detail.as_deref())
             .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect::<Vec<_>>()
             .join(" · ");
@@ -600,16 +667,14 @@ pub(super) mod tests {
     #[test]
     fn an_account_that_could_not_open_says_why() {
         let row = Glance::of(
-            &Presence::Unopened("no window".into()),
+            &Presence::Unopened(LAUNCH_FAILED.into()),
             None,
             Instant::now(),
         );
         assert!(row.standing.needs_you());
-        assert_eq!(row.sentence(), "Needs you · Couldn't open · No window");
-        assert_eq!(
-            row.first_detail_line().as_deref(),
-            Some("Couldn't open · No window")
-        );
+        assert_eq!(row.sentence(), format!("Needs you · {LAUNCH_FAILED}"));
+        assert_eq!(row.line_detail().as_deref(), Some("Couldn't open"));
+        assert_eq!(row.full_detail().as_deref(), Some(LAUNCH_FAILED));
     }
 
     #[test]
@@ -748,7 +813,7 @@ pub(super) mod tests {
                 tab(Login::Failed("wrong password".into()), None),
                 "Needs you",
                 None,
-                Some("Login failed · Wrong password"),
+                Some("Wrong username or password."),
             ),
             (tab(DISCONNECTED, None), "Offline", None, None),
             (tab(Login::LoggedOut, None), "Offline", None, None),
@@ -858,18 +923,52 @@ pub(super) mod tests {
             (
                 Summary::test(Login::Failed("wrong password".into()), None),
                 "Login failed",
-                "Login failed · Wrong password",
+                "Wrong username or password.",
             ),
             (
-                Summary::test(Login::Broken("no player".into()), None),
+                Summary::test(
+                    Login::Broken("Close this tab and open a new one.".into()),
+                    None,
+                ),
                 "Couldn't start",
-                "Couldn't start · No player",
+                "Close this tab and open a new one.",
             ),
         ];
         for (summary, row, card) in cases {
             let glance = Glance::open(&summary, None, now);
             assert_eq!(glance.line_detail().as_deref(), Some(row));
             assert_eq!(glance.full_detail().as_deref(), Some(card));
+        }
+    }
+
+    #[test]
+    fn a_raw_error_is_not_shown_as_written() {
+        let shown = |login| {
+            let summary = Summary::test(login, None);
+            Glance::open(&summary, None, Instant::now()).full_detail()
+        };
+        let failed = |error: &str| shown(Login::Failed(error.to_owned().into()));
+        assert_eq!(
+            failed(&ConnectError::PlayerUnready.to_string()).as_deref(),
+            Some("Logging in timed out.")
+        );
+        assert_eq!(
+            failed("the loader hasn't registered login").as_deref(),
+            Some("Login failed")
+        );
+        assert_eq!(
+            failed(SETTINGS_NOT_SAVED).as_deref(),
+            Some(SETTINGS_NOT_SAVED)
+        );
+        for (raw, detail) in [
+            (
+                "TypeError: x is not a function",
+                Some("Script stopped with an error"),
+            ),
+            ("bank is full", Some("Bank is full")),
+            ("Script error", None),
+        ] {
+            assert_eq!(script_failure(raw).as_deref(), detail, "{raw}");
         }
     }
 

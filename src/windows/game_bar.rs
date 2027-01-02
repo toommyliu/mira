@@ -24,7 +24,7 @@ use mira_ui::{
 };
 
 use super::{
-    OpenTool, PlayerView, Tool, redacted, shortcuts,
+    OpenTool, PlayerView, Tool, glance, redacted, shortcuts,
     shown_tab::{on_change, watch_changes},
 };
 use crate::{
@@ -857,7 +857,10 @@ fn status(connection: &ConnectionStatus) -> Option<String> {
             }
         }),
         ConnectionStatus::Disconnected(auto_relogin::Relogin::GaveUp(reason)) => {
-            Some(format!("Stopped: {}", super::capitalized(reason)))
+            Some(match glance::login_cause(reason) {
+                Some(cause) => format!("Couldn't log back in. {cause}"),
+                None => "Couldn't log back in.".into(),
+            })
         }
         _ => None,
     }
