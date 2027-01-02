@@ -615,7 +615,7 @@ impl Manager {
             .pb(theme.space(1.0))
             .text_caption(theme.typography)
             .text_color(theme.muted_foreground)
-            .child("Drag down the list to pick several.");
+            .child("Drag to select multiple accounts.");
         let rows: Vec<_> = members
             .into_iter()
             .enumerate()

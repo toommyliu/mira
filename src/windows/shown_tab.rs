@@ -279,12 +279,9 @@ pub(super) fn refresh<W: TabTool>(
 
 pub(super) fn unavailable(shown: Option<&ShownTab>, hint: &'static str) -> Div {
     let message = if let Some(to) = shown.and_then(|shown| shown.switching) {
-        Empty::new(
-            to.switching_label(),
-            "The tab will log back in automatically.",
-        )
+        Empty::new(to.switching_label(), "This tab logs back in automatically.")
     } else if shown.is_some() {
-        Empty::new("Player stopped", "Close the tab and open a new one.")
+        Empty::new("Tab stopped", "Close this tab and open a new one.")
     } else {
         Empty::new("No tabs open", hint)
     };
@@ -346,7 +343,7 @@ pub(super) fn tab_menu(
     let theme = cx.theme();
     let roomy = window.viewport_size().width >= theme.layout.split_forms;
     let label = if follows {
-        format!("{title}, following the selected tab").into()
+        format!("{title}, following selected tab").into()
     } else {
         title.clone()
     };
@@ -535,10 +532,7 @@ mod tests {
                 .unwrap()
                 .contains(text)
         };
-        assert!(announces(
-            "New tab (1), following the selected tab",
-            &mut tool
-        ));
+        assert!(announces("New tab (1), following selected tab", &mut tool));
         tool.simulate_keystrokes("cmd-k");
         assert!(announces("Now on New tab (1)", &mut tool));
         assert!(announces("New tab (2)", &mut tool));
@@ -549,7 +543,7 @@ mod tests {
         .unwrap();
         assert!(!announces("New tab (1)", &mut tool));
         assert!(
-            !announces("following the selected tab", &mut tool),
+            !announces("following selected tab", &mut tool),
             "one tab has nothing to follow"
         );
 

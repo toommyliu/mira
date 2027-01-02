@@ -937,7 +937,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         if account_settings::move_failed(&id, cx) {
             return self.could_not_launch(
                 id,
-                "Retry saving account settings before signing in.".into(),
+                "Account settings didn't save. Save them again before logging in.".into(),
                 cx,
             );
         }

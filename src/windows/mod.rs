@@ -1199,7 +1199,7 @@ fn loading(
     let gap = theme.space(4.0);
     let label: gpui::SharedString = match loading {
         Loading::Percent(percent) => format!("Loading {percent}%").into(),
-        Loading::Started | Loading::Done => "Loading".into(),
+        Loading::Started | Loading::Done => "Loading…".into(),
     };
     let labeled = LOADING_SPINNER + gap + typography.secondary_line <= area.height
         && text_width(

@@ -408,7 +408,7 @@ fn a_launch_waits_for_the_character_folder_and_retry_moves_it_before_saving_edit
         assert!(
             TabRegistry::unopened(&new, cx)
                 .unwrap()
-                .contains("Retry saving account settings")
+                .contains("Account settings didn't save")
         );
         assert!(matches!(
             account_settings::save_state(cx),

@@ -604,7 +604,8 @@ impl Client {
                 let name = redacted::tab(tab.view.read(cx), cx);
                 match self.sessions.len() - 1 {
                     0 => name.into(),
-                    others => format!("{name} and {others} more"),
+                    1 => format!("{name} and 1 other tab"),
+                    others => format!("{name} and {others} other tabs"),
                 }
             }
         }

@@ -47,7 +47,7 @@ pub(crate) struct PresenceChanged;
 pub(crate) struct PlayerIdentified(pub(crate) String);
 
 pub(crate) mod labels {
-    pub(crate) const MISSING_INPUT: &str = "Missing input";
+    pub(crate) const MISSING_INPUT: &str = "Missing inputs";
     pub(crate) const CHOOSE_SERVER: &str = "Choose server";
     pub(crate) const LOGIN_FAILED: &str = "Login failed";
     pub(crate) const DISCONNECTED: &str = "Disconnected";

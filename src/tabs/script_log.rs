@@ -198,7 +198,7 @@ impl RunEvent {
                 ),
                 Outcome::Killed(Limit::Turn) => (
                     Level::Error,
-                    "was stopped for running too long without waiting".into(),
+                    "stopped after running too long without responding".into(),
                     None,
                 ),
                 Outcome::Killed(Limit::Memory) => (

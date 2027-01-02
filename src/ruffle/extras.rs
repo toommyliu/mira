@@ -85,13 +85,13 @@ impl Extra {
     pub(crate) fn tooltip(self) -> &'static str {
         match self {
             Extra::CopyMenus => {
-                "Adds contextual menus to monsters, items, shops, quests, and drops for more actions."
+                "Adds right-click menus to monsters, items, shops, quests, and drops."
             }
             Extra::ChatRecall => {
                 "Press Up and Down in the chat box to reuse what you've entered. Clears on disconnect."
             }
             Extra::BankSearch => {
-                "Search the bank by enhancement or boost, like forge or dmg undead."
+                "Search the bank by enhancement or boost, like \"forge\" or \"dmg undead\"."
             }
             Extra::Percentages => "Shows percentages on your and your target's HP and MP bars.",
             Extra::HideMusicButton => "Hides the Music On/Off button at the top of some maps.",

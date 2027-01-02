@@ -28,6 +28,17 @@ enum Edge {
 impl Edge {
     const BOTH: [Self; 2] = [Self::Top, Self::Bottom];
 
+    fn announces(self, tabs: usize) -> String {
+        let side = match self {
+            Self::Top => "above",
+            Self::Bottom => "below",
+        };
+        match tabs {
+            1 => format!("1 tab {side} needs you"),
+            _ => format!("{tabs} tabs {side} need you"),
+        }
+    }
+
     fn past(self, rows: &[(usize, Pixels)], view: &Range<Pixels>) -> Option<Past> {
         let hidden = |room: Pixels| {
             rows.iter().filter(move |(_, middle)| match self {
@@ -194,7 +205,8 @@ impl RenderOnce for EdgePills {
                     .block_mouse_except_scroll()
                     .debug_selector(move || id.into())
                     .child(
-                        Button::new(id, tally.says())
+                        Button::new(id, edge.announces(counts[edge as usize]))
+                            .child(tally.says())
                             .variant(Variant::Ghost)
                             .size(Size::Small)
                             .h(PILL_HEIGHT)

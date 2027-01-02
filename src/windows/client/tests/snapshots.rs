@@ -93,7 +93,7 @@ fn snapshot_close_running_scripts() {
             let client = Client::empty_for_tests(&folder, cx);
             client.update(cx, |client, cx| {
                 client.closing = Some(if window {
-                    Closing::window(12)
+                    Closing::window(13, 12)
                 } else {
                     Closing::tab(cx.entity_id())
                 });

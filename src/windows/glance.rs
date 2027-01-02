@@ -114,7 +114,7 @@ impl Glance {
         };
         let relogin = match &summary.login {
             _ if question.is_some() => None,
-            Login::Disconnected(Relogin::GaveUp(_)) => Some("Auto relogin gave up"),
+            Login::Disconnected(Relogin::GaveUp(_)) => Some("Auto-relogin gave up"),
             Login::Disconnected(Relogin::Off) => Some("Auto relogin is off"),
             _ => None,
         };
@@ -303,8 +303,10 @@ impl Glance {
     fn unnamed(&self) -> SharedString {
         match (self.behind, self.playing) {
             (0, _) => "No script".into(),
-            (queued, true) => format!("{queued} queued").into(),
-            (queued, false) => format!("{queued} queued · paused").into(),
+            (1, true) => "1 script queued".into(),
+            (queued, true) => format!("{queued} scripts queued").into(),
+            (1, false) => "Queue paused · 1 script".into(),
+            (queued, false) => format!("Queue paused · {queued} scripts").into(),
         }
     }
 
@@ -623,7 +625,7 @@ pub(super) mod tests {
             (Login::Joining, None),
             (
                 Login::Disconnected(Relogin::GaveUp("no server".into())),
-                Some("Disconnected · Auto relogin gave up"),
+                Some("Disconnected · Auto-relogin gave up"),
             ),
             (Login::Reconnecting, None),
             (Login::LoggingIn { attempt: 2, of: 3 }, None),
@@ -791,7 +793,7 @@ pub(super) mod tests {
         let asks_nothing = Glance::open(&online(ScriptPhase::NeedsInput, None), None, now);
         assert_eq!(
             asks_nothing.sentence(),
-            "Needs you · daily.ts · Missing input"
+            "Needs you · daily.ts · Missing inputs"
         );
     }
 
@@ -897,8 +899,10 @@ pub(super) mod tests {
             Glance::of(&presence, None, Instant::now()).unnamed()
         };
         assert_eq!(idle(0, true), "No script");
-        assert_eq!(idle(2, true), "2 queued");
-        assert_eq!(idle(2, false), "2 queued · paused");
+        assert_eq!(idle(1, true), "1 script queued");
+        assert_eq!(idle(2, true), "2 scripts queued");
+        assert_eq!(idle(1, false), "Queue paused · 1 script");
+        assert_eq!(idle(2, false), "Queue paused · 2 scripts");
     }
 
     #[test]

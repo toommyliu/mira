@@ -600,7 +600,10 @@ fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppCo
                 panic!("closing several tabs didn't ask");
             };
             assert_eq!(client.close_title(views, cx), "Close 3 tabs?");
-            assert_eq!(description, "The games close and 2 running scripts stop.");
+            assert_eq!(
+                description,
+                "Closing these tabs stops 2 running scripts and logs out their accounts."
+            );
             client.confirm_close(window, cx);
         })
     });
@@ -626,4 +629,37 @@ async fn cmd_w_closes_an_empty_client(cx: &mut gpui::TestAppContext) {
     assert!(!cx.windows().contains(&window.into()));
     assert!(cx.update(|cx| Client::clients(cx).is_empty()));
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn close_and_switch_dialogs_agree_with_their_counts() {
+    assert_eq!(games_close(1, 0), "Closing this tab logs out its account.");
+    assert_eq!(
+        games_close(1, 2),
+        "Closing this tab stops 2 running scripts and logs out its account."
+    );
+    assert_eq!(
+        games_close(3, 0),
+        "Closing these tabs logs out their accounts."
+    );
+    assert_eq!(
+        window_closes(1, 1),
+        "Closing this window stops the running script and logs out the account."
+    );
+    assert_eq!(
+        window_closes(2, 1),
+        "Closing this window stops 1 running script and logs out all accounts in this window."
+    );
+    assert_eq!(
+        switch_restarts(1, 1),
+        "Switching logs this tab back in and restarts its running script. This account keeps the new mode."
+    );
+    assert_eq!(
+        switch_restarts(2, 1),
+        "Switching logs these tabs back in and restarts 1 running script. These accounts keep the new mode."
+    );
+    assert_eq!(
+        switch_restarts(2, 0),
+        "Switching logs these tabs back in. These accounts keep the new mode."
+    );
 }

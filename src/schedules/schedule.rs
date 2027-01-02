@@ -156,7 +156,7 @@ impl RunResult {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Started => "Started",
-            Self::NoSetup => "Setup not found",
+            Self::NoSetup => "Setup deleted",
             Self::AccountsUnreadable => "Accounts unreadable",
             Self::NoScript => "No script",
             Self::NoMembers => "No accounts",

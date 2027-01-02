@@ -717,7 +717,7 @@ impl JumpMenu {
             return Err(if self.loading.is_some() {
                 "Loading cells…"
             } else {
-                "Couldn’t load cells"
+                "Couldn't load cells"
             });
         };
         Ok(JumpList {
@@ -839,7 +839,7 @@ fn relogin_value(view: &PlayerView, enabled: bool) -> Option<Detail> {
         }
         ConnectionStatus::Reconnecting(
             Recovery::Waiting(countdown) | Recovery::Backoff { countdown, .. },
-        ) => Some(Detail::Counting("Waiting".into(), *countdown)),
+        ) => Some(Detail::Counting("Waiting…".into(), *countdown)),
         ConnectionStatus::Disconnected(auto_relogin::Relogin::GaveUp(_)) => Some(Detail::Stopped),
         _ => None,
     }
@@ -848,12 +848,12 @@ fn relogin_value(view: &PlayerView, enabled: bool) -> Option<Detail> {
 fn status(connection: &ConnectionStatus) -> Option<String> {
     match connection {
         ConnectionStatus::Reconnecting(recovery) => Some(match recovery {
-            Recovery::Waiting(_) => "Connection lost, waiting to log in".into(),
+            Recovery::Waiting(_) => "Connection lost. Waiting to log in…".into(),
             Recovery::Attempt { attempt, of } => {
-                format!("Logging in, attempt {attempt} of {of}")
+                format!("Logging in, attempt {attempt} of {of}…")
             }
             Recovery::Backoff { attempt, of, .. } => {
-                format!("Attempt {attempt} of {of} failed, waiting to retry")
+                format!("Attempt {attempt} of {of} failed. Waiting to retry…")
             }
         }),
         ConnectionStatus::Disconnected(auto_relogin::Relogin::GaveUp(reason)) => {
@@ -883,9 +883,9 @@ fn trigger(
         None => "",
     };
     let label = match &value {
-        Some(Detail::Stopped) => format!("{title}{state}: Stopped"),
+        Some(Detail::Stopped) => format!("{title}: gave up"),
         Some(Detail::Working(value) | Detail::Counting(value, _)) => {
-            format!("{title}{state}: {value}")
+            format!("{title}: {value}")
         }
         None => format!("{title}{state}"),
     };
@@ -935,16 +935,17 @@ impl ScriptControl {
         match self {
             ScriptControl::Start(_) => "Run",
             ScriptControl::Stop(_) => "Stop",
-            ScriptControl::Stopping(_) => "Stopping",
+            ScriptControl::Stopping(_) => "Stopping…",
         }
     }
 
     pub(super) fn label(&self) -> String {
         match self {
             ScriptControl::Start(None) => self.verb().to_owned(),
-            ScriptControl::Start(Some(name))
-            | ScriptControl::Stop(name)
-            | ScriptControl::Stopping(name) => format!("{} {name}", self.verb()),
+            ScriptControl::Start(Some(name)) | ScriptControl::Stop(name) => {
+                format!("{} {name}", self.verb())
+            }
+            ScriptControl::Stopping(name) => format!("Stopping {name}…"),
         }
     }
 }
@@ -984,7 +985,7 @@ struct Bar {
 }
 
 pub(super) fn min_width(window: &Window, theme: &Theme) -> Pixels {
-    let labels = "WindowsOptionsAuto reloginOffAuto attackOffStoppingJumpBank";
+    let labels = "WindowsOptionsAuto reloginOffAuto attackOffStopping…JumpBank";
     let size = theme.typography.body;
     px(204.0) + super::text_width(labels, size, FontWeight::MEDIUM, window, theme).ceil()
 }
@@ -1184,7 +1185,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
             bar.child(
                 Spinner::new("loading-options")
                     .size(px(14.0))
-                    .label("Loading options"),
+                    .label("Loading options…"),
             )
         })
         .child(
@@ -1225,7 +1226,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
                         cx,
                     );
                     let Some(here) = here else {
-                        return note("Log in to travel", cx);
+                        return note("Log in to jump to a cell.", cx);
                     };
                     let menu =
                         window.use_keyed_state(("jump-menu", map), cx, |_, _| JumpMenu::default());
@@ -1765,7 +1766,7 @@ fn relogin_panel(
             .pb(layout.space(1.0))
             .text_caption(typography)
             .text_color(theme.muted_foreground)
-            .child("Log in to list the other servers")
+            .child("Log in to see all servers")
     });
     let number = |setting: Setting, window: &mut Window, cx: &mut App| {
         row()
