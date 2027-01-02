@@ -93,20 +93,29 @@ impl Options {
             skua_cache: root.join("cache/skua"),
         };
         let marker = root.join(".mira-profile");
-        if root.try_exists()? {
-            ensure!(
-                marker.is_file(),
-                "Unrecognized profile directory {}",
-                root.display()
-            );
+        // Keep the marker outside the trees being cleared so an interrupted
+        // reset or first launch can finish the next time this profile opens.
+        let resetting = root.join(".mira-resetting");
+        fs::create_dir_all(&root)?;
+        if marker.is_file() {
             if !self.reset && name != "clean" {
                 return Ok((lock, startup));
             }
-            fs::remove_dir_all(&root)?;
+            fs::rename(&marker, &resetting)?;
+        } else if !resetting.is_file() {
+            ensure!(
+                fs::read_dir(&root)?.next().is_none(),
+                "Unrecognized profile directory {}",
+                root.display()
+            );
+            File::create_new(&resetting)?;
+        }
+        for folder in [&startup.data, &startup.files, &root.join("cache")] {
+            if folder.try_exists()? {
+                fs::remove_dir_all(folder)?;
+            }
         }
 
-        fs::create_dir_all(&root)?;
-        File::create_new(marker)?;
         let mut settings = Settings::default();
         if !self.no_seed
             && name != "clean"
@@ -134,6 +143,7 @@ impl Options {
             demo(&startup)?;
         }
         data_file::write_json(&startup.data.join("settings.json"), &settings)?;
+        fs::rename(resetting, marker)?;
         Ok((lock, startup))
     }
 }
@@ -230,6 +240,29 @@ mod tests {
         drop(open(true).unwrap());
         assert_eq!(Settings::load(&path).unwrap(), seeded);
         assert_eq!(Settings::load(&source).unwrap(), saved);
+    }
+
+    #[test]
+    fn clean_discards_changes_and_recovers_an_interrupted_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options {
+            name: Some("clean".into()),
+            ..Default::default()
+        };
+        let open = || options.open(dir.path(), None).unwrap();
+        let (guard, startup) = open();
+        let leftover = startup.data.join("leftover");
+        File::create_new(&leftover).unwrap();
+        drop(guard);
+        drop(open());
+        assert!(!leftover.exists());
+
+        let root = startup.data.parent().unwrap();
+        fs::rename(root.join(".mira-profile"), root.join(".mira-resetting")).unwrap();
+        File::create_new(&leftover).unwrap();
+        drop(open());
+        assert!(!leftover.exists());
+        assert!(startup.data.join("settings.json").is_file());
     }
 
     #[test]
