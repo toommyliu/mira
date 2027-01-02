@@ -136,7 +136,7 @@ impl CoreBotsPage {
         for (_, fields) in core_bots::SECTIONS {
             for field in fields {
                 let input = match field.kind {
-                    CoreBotFieldKind::Switch(_) => continue,
+                    CoreBotFieldKind::Switch(_) | CoreBotFieldKind::InvertedSwitch(_) => continue,
                     CoreBotFieldKind::Number(default) => cx.new(|cx| {
                         Input::new(field.label, cx)
                             .placeholder(default.to_string())
@@ -341,21 +341,17 @@ impl CoreBotsPage {
             _ => true,
         };
         match field.kind {
-            CoreBotFieldKind::Switch(default) => {
+            CoreBotFieldKind::Switch(_) | CoreBotFieldKind::InvertedSwitch(_) => {
                 let this = cx.weak_entity();
-                Switch::new(
-                    field.key,
-                    field.label,
-                    self.options.switch(field.key, default),
-                )
-                .hide_label()
-                .disabled(!enabled)
-                .on_toggle(move |on, _, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.edit(cx, |options| options.set_switch(field.key, on))
-                    });
-                })
-                .into_any_element()
+                Switch::new(field.key, field.label, self.options.toggled(field))
+                    .hide_label()
+                    .disabled(!enabled)
+                    .on_toggle(move |on, _, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.edit(cx, |options| options.toggle(field, on))
+                        });
+                    })
+                    .into_any_element()
             }
             CoreBotFieldKind::Number(_) => {
                 let input = self.input(field);

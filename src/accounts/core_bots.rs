@@ -74,11 +74,25 @@ impl CoreBotOptions {
     pub(crate) fn set_switch(&mut self, key: &str, on: bool) {
         self.set(key, Some(if on { "True" } else { "False" }));
     }
+
+    pub(crate) fn toggled(&self, field: &CoreBotField) -> bool {
+        match field.kind {
+            CoreBotFieldKind::Switch(default) => self.switch(field.key, default),
+            CoreBotFieldKind::InvertedSwitch(default) => !self.switch(field.key, default),
+            CoreBotFieldKind::Number(_) | CoreBotFieldKind::Text(_) => false,
+        }
+    }
+
+    pub(crate) fn toggle(&mut self, field: &CoreBotField, on: bool) {
+        let inverted = matches!(field.kind, CoreBotFieldKind::InvertedSwitch(_));
+        self.set_switch(field.key, on != inverted);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CoreBotFieldKind {
     Switch(bool),
+    InvertedSwitch(bool),
     Number(i32),
     Text(&'static str),
 }
@@ -102,6 +116,19 @@ const fn switch(
         label,
         description,
         kind: CoreBotFieldKind::Switch(default),
+    }
+}
+
+const fn inverted_switch(
+    key: &'static str,
+    label: &'static str,
+    description: Option<&'static str>,
+) -> CoreBotField {
+    CoreBotField {
+        key,
+        label,
+        description,
+        kind: CoreBotFieldKind::InvertedSwitch(false),
     }
 }
 
@@ -169,11 +196,10 @@ pub(crate) const GENERAL: &[CoreBotField] = &[
         Some("Also write script log messages to the game's chat."),
         true,
     ),
-    switch(
+    inverted_switch(
         "MessageBoxCheck",
-        "Hide message boxes",
-        Some("Show a message box only when it's necessary."),
-        false,
+        "Show message boxes",
+        Some("Show all CoreBots prompts. Turn off to show only essential prompts."),
     ),
     switch(
         "RestCheck",
@@ -193,8 +219,8 @@ pub(crate) const GENERAL: &[CoreBotField] = &[
         Some("When Anti-lag is on, set Rendering to Minimal instead of Interface only."),
         false,
     ),
-    switch("DisableBestGear", "Disable best gear", None, false),
-    switch("DisableAutoEnhance", "Disable auto enhance", None, false),
+    inverted_switch("DisableBestGear", "Auto-equip best gear", None),
+    inverted_switch("DisableAutoEnhance", "Auto-enhance gear", None),
 ];
 
 pub(crate) const TIMING: &[CoreBotField] = &[
@@ -423,6 +449,21 @@ mod tests {
             options.text(),
             "HelmDodgeSelect: Old Helm\nPrivateRooms: False\nSomethingNew: 1\nGroundItem4Select: Blade of Awe\n"
         );
+    }
+
+    #[test]
+    fn a_toggle_saved_as_disabled_shows_the_opposite() {
+        let best_gear = GENERAL
+            .iter()
+            .find(|field| field.key == "DisableBestGear")
+            .unwrap();
+        let mut options = CoreBotOptions::default();
+        assert!(options.toggled(best_gear));
+        options.toggle(best_gear, false);
+        assert_eq!(options.text(), "DisableBestGear: True\n");
+        assert!(!options.toggled(best_gear));
+        options.toggle(best_gear, true);
+        assert_eq!(options.text(), "DisableBestGear: False\n");
     }
 
     #[test]
