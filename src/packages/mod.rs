@@ -1,7 +1,7 @@
 mod archive;
 mod bundled;
 pub(crate) mod dotnet;
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) mod fake;
 pub(crate) mod github;
 mod manifest;

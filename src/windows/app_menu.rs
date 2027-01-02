@@ -31,7 +31,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
     ]);
-    cx.on_action(|_: &About, _| show_about());
+    cx.on_action(|_: &About, cx| show_about(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -40,11 +40,11 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &ToggleFullScreen, cx| in_active_window(cx, Window::toggle_fullscreen));
 }
 
-fn show_about() {
+fn show_about(cx: &App) {
     let Some(main) = objc2::MainThreadMarker::new() else {
         return;
     };
-    let version = NSString::from_str(&crate::updates::about_version());
+    let version = NSString::from_str(&crate::updates::about_version(cx));
     let keys = unsafe {
         [
             NSAboutPanelOptionApplicationVersion,

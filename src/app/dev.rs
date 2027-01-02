@@ -2,6 +2,7 @@ use std::{
     fs::{self, File},
     os::unix::fs::OpenOptionsExt as _,
     path::Path,
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -9,8 +10,11 @@ use serde_json::json;
 
 use super::Startup;
 use crate::{
-    data_file, script_inputs,
+    data_file,
+    packages::fake::Conditions,
+    script_inputs,
     settings::{Settings, Start},
+    updates::mock::{Sandbox, Scenario},
 };
 
 const HELP: &str = "\
@@ -20,7 +24,14 @@ cargo run -- [--profile NAME] [--no-seed] [--reset]
                    demo starts with sample accounts and scripts.
                    clean starts empty on every launch.
   --no-seed        Skip copying appearance and shortcuts on first use.
-  --reset          Delete the selected profile and recreate it.";
+  --reset          Delete the selected profile and recreate it.
+
+  --mock-updates SCENARIO   Use local updates in the demo profile by default.
+                            current, app, packages, both, edited or partial
+                            Each launch recreates the app and package fixtures.
+  --mock-slow               Stream downloads over several seconds.
+  --mock-fail-once          Fail the first download, then allow retries.
+  --mock-offline            Fail all update requests.";
 
 #[derive(Default)]
 struct Options {
@@ -29,14 +40,31 @@ struct Options {
     no_seed: bool,
 }
 
-pub(super) fn open() -> Result<Option<(File, Startup)>> {
+pub(super) struct ProfileLock(File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // A concurrently forked child can hold a duplicate until exec.
+        let _ = self.0.unlock();
+    }
+}
+
+pub(super) fn open() -> Result<Option<(ProfileLock, Startup)>> {
     let mut options = Options::default();
+    let mut scenario = None;
+    let mut conditions = Conditions::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--profile" if options.name.is_none() => {
                 options.name = Some(args.next().context("Missing profile name")?)
             }
+            "--mock-updates" if scenario.is_none() => {
+                scenario = Some(args.next().context(HELP)?.parse::<Scenario>()?);
+            }
+            "--mock-slow" => conditions.chunk_delay = Duration::from_millis(100),
+            "--mock-fail-once" => conditions.fail_once = true,
+            "--mock-offline" => conditions.offline = true,
             "--reset" => options.reset = true,
             "--no-seed" => options.no_seed = true,
             "--help" | "-h" => {
@@ -47,13 +75,23 @@ pub(super) fn open() -> Result<Option<(File, Startup)>> {
         }
     }
     let settings = dirs::data_dir().map(|dir| dir.join("Mira/settings.json"));
-    options
-        .open(Path::new(env!("CARGO_MANIFEST_DIR")), settings.as_deref())
-        .map(Some)
+    ensure!(
+        scenario.is_some() || conditions == Conditions::default(),
+        "Mock conditions require --mock-updates\n{HELP}"
+    );
+    if scenario.is_some() && options.name.is_none() {
+        options.name = Some("demo".into());
+    }
+    let (lock, mut startup) =
+        options.open(Path::new(env!("CARGO_MANIFEST_DIR")), settings.as_deref())?;
+    if let Some(scenario) = scenario {
+        startup.sandbox = Some(sandbox(&startup, scenario, conditions)?);
+    }
+    Ok(Some((lock, startup)))
 }
 
 impl Options {
-    fn open(&self, worktree: &Path, source: Option<&Path>) -> Result<(File, Startup)> {
+    fn open(&self, worktree: &Path, source: Option<&Path>) -> Result<(ProfileLock, Startup)> {
         let name = self.name.as_deref().unwrap_or("default");
         ensure!(
             name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -87,10 +125,12 @@ impl Options {
             .open(root.with_extension("lock"))?;
         lock.try_lock()
             .with_context(|| format!("Profile {name} is in use"))?;
+        let lock = ProfileLock(lock);
         let startup = Startup {
             data: root.join("data"),
             files: root.join("files"),
             skua_cache: root.join("cache/skua"),
+            sandbox: None,
         };
         let marker = root.join(".mira-profile");
         // Keep the marker outside the trees being cleared so an interrupted
@@ -148,6 +188,37 @@ impl Options {
     }
 }
 
+fn sandbox(startup: &Startup, scenario: Scenario, conditions: Conditions) -> Result<Sandbox> {
+    let cache = startup.skua_cache.parent().unwrap();
+    ensure!(!cache.is_symlink(), "Refusing linked profile cache");
+    fs::create_dir_all(cache)?;
+    let home = cache.join("mock-updates");
+    ensure!(!home.is_symlink(), "Refusing linked mock update directory");
+    fs::create_dir_all(&home)?;
+    // Inputs identify packages by repository ID. Keep the fixture IDs and
+    // saved inputs separate from the profile's real package installations.
+    for name in ["packages", "skua", "trash", "Mira.app"] {
+        let path = home.join(name);
+        if path.try_exists()? || path.is_symlink() {
+            fs::remove_dir_all(path)?;
+        }
+    }
+    let hunt = startup.files.join("scripts/Farming/hunt.ts");
+    if !home.join("inputs").try_exists()? && hunt.is_file() {
+        seed_inputs(&home, &hunt)?;
+    }
+    Sandbox::new(home, scenario, conditions)
+}
+
+fn seed_inputs(home: &Path, hunt: &Path) -> Result<()> {
+    script_inputs::seed(
+        &home.join("inputs"),
+        hunt,
+        json!({"monster":"Frogzard", "kills":25}),
+    )?;
+    Ok(())
+}
+
 fn demo(startup: &Startup) -> Result<()> {
     let names = [
         "Ember", "Rowan", "Juniper", "Aster", "Quartz", "Finch", "Fern", "Orion", "Maple",
@@ -168,11 +239,7 @@ fn demo(startup: &Startup) -> Result<()> {
         &scripts.join("inputs.ts"),
         include_bytes!("../../examples/inputs.ts"),
     )?;
-    script_inputs::seed(
-        &startup.files.join("inputs"),
-        &hunt,
-        json!({"monster":"Frogzard", "kills":25}),
-    )?;
+    seed_inputs(&startup.files, &hunt)?;
     let setups: Vec<_> = ["Daily quests", "Boss farming", "Weekend group", "Reputation farming"]
         .iter().zip(names.chunks(4)).map(|(name, members)| json!({
             "id": uuid::Uuid::new_v4(), "name": name, "members": members, "queue": [{"script": hunt}]
@@ -234,6 +301,7 @@ mod tests {
         assert!(seeded.script_folders.is_empty());
         Settings::default().save(&path).unwrap();
         assert!(open(true).is_err());
+        let _inherited = guard.0.try_clone().unwrap();
         drop(guard);
         drop(open(false).unwrap());
         assert_eq!(Settings::load(&path).unwrap().font, None);
@@ -280,6 +348,25 @@ mod tests {
             };
             assert!(options.open(dir.path(), None).is_err());
         }
+    }
+
+    #[test]
+    fn replay_resets_only_the_mock_installations() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_guard, startup) = Options::default().open(dir.path(), None).unwrap();
+        let saved = startup.files.join("packages/Dailies/package.json");
+        data_file::write(&saved, b"personal").unwrap();
+        let open = || sandbox(&startup, Scenario::Both, Conditions::default()).unwrap();
+        let home = open().home;
+        let fixture = home.join("packages/Dailies/package.json");
+        let original = fs::read(&fixture).unwrap();
+        fs::write(&fixture, b"edited").unwrap();
+        let inputs = home.join("inputs/saved.json");
+        data_file::write(&inputs, b"saved").unwrap();
+        drop(open());
+        assert_eq!(fs::read(fixture).unwrap(), original);
+        assert_eq!(fs::read(inputs).unwrap(), b"saved");
+        assert_eq!(fs::read(saved).unwrap(), b"personal");
     }
 
     #[test]

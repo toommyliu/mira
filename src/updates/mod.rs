@@ -1,4 +1,6 @@
 mod bundle;
+#[cfg(debug_assertions)]
+pub(crate) mod mock;
 mod notes;
 mod release;
 mod relocate;
@@ -31,17 +33,32 @@ const COOLDOWN: Duration = Duration::from_secs(30);
 pub(crate) static CURRENT: LazyLock<Version> =
     LazyLock::new(|| Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version"));
 
+pub(crate) fn running_version(_cx: &App) -> &Version {
+    #[cfg(debug_assertions)]
+    if let Some(sandbox) = _cx.try_global::<mock::Sandbox>() {
+        return &sandbox.version;
+    }
+    &CURRENT
+}
+
+fn mock_target(_cx: &App) -> Option<std::path::PathBuf> {
+    #[cfg(debug_assertions)]
+    return _cx.try_global::<mock::Sandbox>().map(mock::Sandbox::target);
+    #[cfg(not(debug_assertions))]
+    None
+}
+
 pub(crate) fn channel(cx: &App) -> Channel {
     crate::settings::get(cx)
         .update_channel
-        .unwrap_or_else(Channel::running)
+        .unwrap_or_else(|| Channel::running(cx))
 }
 
 impl Channel {
     pub(crate) const ALL: [Self; 2] = [Self::Stable, Self::Nightly];
 
-    pub(crate) fn running() -> Self {
-        Self::of(&CURRENT).unwrap_or_default()
+    pub(crate) fn running(cx: &App) -> Self {
+        Self::of(running_version(cx)).unwrap_or_default()
     }
 
     pub(crate) fn label(self) -> &'static str {
@@ -86,8 +103,8 @@ pub(crate) fn version_label(version: &Version) -> impl fmt::Display + '_ {
     })
 }
 
-pub(crate) fn about_version() -> String {
-    dated_label(&CURRENT)
+pub(crate) fn about_version(cx: &App) -> String {
+    dated_label(running_version(cx))
 }
 
 fn dated_label(version: &Version) -> String {
@@ -140,8 +157,8 @@ pub(crate) struct UpdateController {
 impl Global for UpdateController {}
 
 impl UpdateController {
-    pub(crate) fn new(io: Arc<AppIoRuntime>) -> Self {
-        let state = match bundle::locate() {
+    pub(crate) fn new(io: Arc<AppIoRuntime>, cx: &App) -> Self {
+        let state = match mock_target(cx).map_or_else(bundle::locate, Ok) {
             Ok(_) => UpdateState::Idle,
             Err(reason) => UpdateState::Unavailable(reason.map(Into::into)),
         };
@@ -259,7 +276,7 @@ fn announce(cx: &AsyncApp) {
     let Some(state) = cx.update(|cx| UpdateController::state(cx).cloned()) else {
         return;
     };
-    let installed = version_label(&CURRENT);
+    let installed = cx.update(|cx| version_label(running_version(cx)).to_string());
     let (style, message, detail, buttons): (_, String, Option<String>, &[&str]) = match &state {
         UpdateState::Current(_) => (
             NSAlertStyle::Informational,
@@ -433,12 +450,13 @@ impl UpdateController {
         }
         let github = packages(cx).read(cx).github();
         let channel = channel(cx);
+        let current = running_version(cx).clone();
         let task = cx.background_spawn(async move {
             block_on(
                 &io,
                 release::latest(
                     &github.client()?,
-                    &CURRENT,
+                    &current,
                     channel,
                     bundle::packaged().as_deref(),
                 ),
@@ -502,6 +520,8 @@ impl UpdateController {
         );
         let (report, progress) = async_channel::unbounded();
         let mut fetching = update.clone();
+        let sandbox = mock_target(cx);
+        let prefetch = sandbox.is_none();
         let task = cx.background_spawn(async move {
             let mut shown = 0.0;
             let progress = move |fraction: f32| {
@@ -511,7 +531,7 @@ impl UpdateController {
                 }
             };
             let result = block_on(&io, async {
-                let target = bundle::locate().map_err(|reason| {
+                let target = sandbox.map_or_else(bundle::locate, Ok).map_err(|reason| {
                     anyhow::anyhow!(reason.unwrap_or_else(|| "Mira isn’t packaged".into()))
                 })?;
                 fetching.stage(&github.client()?, &target, progress).await
@@ -543,17 +563,19 @@ impl UpdateController {
                 }
                 let state = match result {
                     Ok(staged) => {
-                        let io = cx.global::<Self>().io.clone();
-                        let app = staged.app();
-                        let version = staged.version.clone();
-                        cx.background_spawn(async move {
-                            if let Err(error) =
-                                block_on(&io, crate::packages::dotnet::prefetch(&app, &version))
-                            {
-                                tracing::warn!(%error, "couldn’t prefetch .NET for the update");
-                            }
-                        })
-                        .detach();
+                        if prefetch {
+                            let io = cx.global::<Self>().io.clone();
+                            let app = staged.app();
+                            let version = staged.version.clone();
+                            cx.background_spawn(async move {
+                                if let Err(error) =
+                                    block_on(&io, crate::packages::dotnet::prefetch(&app, &version))
+                                {
+                                    tracing::warn!(%error, "couldn’t prefetch .NET for the update");
+                                }
+                            })
+                            .detach();
+                        }
                         UpdateState::Ready {
                             update,
                             staged,
@@ -578,9 +600,10 @@ impl UpdateController {
         let (update, staged) = (update.clone(), staged.clone());
         Self::set(cx, UpdateState::Restarting(staged.version.clone()));
         let installing = staged.clone();
+        let reopen = mock_target(cx).is_none();
         let task = cx.background_spawn(async move {
             installing.install()?;
-            if let Err(error) = bundle::reopen(&installing.target) {
+            if reopen && let Err(error) = bundle::reopen(&installing.target) {
                 tracing::warn!(%error, "couldn't reopen Mira after installing the update");
             }
             anyhow::Ok(())
@@ -588,6 +611,12 @@ impl UpdateController {
         cx.spawn(async move |cx| {
             let result = task.await;
             cx.update(|cx| match result {
+                #[cfg(debug_assertions)]
+                Ok(()) if !reopen => {
+                    cx.global_mut::<mock::Sandbox>().version = staged.version;
+                    Self::set(cx, UpdateState::Current(cx.background_executor().now()));
+                    cx.refresh_windows();
+                }
                 Ok(()) => cx.quit(),
                 Err(error) => Self::set(
                     cx,

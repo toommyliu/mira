@@ -30,6 +30,18 @@ struct Startup {
     data: PathBuf,
     files: PathBuf,
     skua_cache: PathBuf,
+    #[cfg(debug_assertions)]
+    sandbox: Option<updates::mock::Sandbox>,
+}
+
+impl Startup {
+    fn package_home(&self) -> &Path {
+        #[cfg(debug_assertions)]
+        if let Some(sandbox) = &self.sandbox {
+            return &sandbox.home;
+        }
+        &self.files
+    }
 }
 
 #[cfg(any(test, not(debug_assertions)))]
@@ -51,6 +63,8 @@ impl Startup {
             data,
             files,
             skua_cache,
+            #[cfg(debug_assertions)]
+            sandbox: None,
         })
     }
 }
@@ -130,7 +144,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
                     windows::bind_keys(cx);
                     startup::start(
                         startup.data.clone(),
-                        startup.files.join("inputs"),
+                        startup.package_home().join("inputs"),
                         move |schedules, cx| start(startup, schedules, cx),
                         cx,
                     );
@@ -142,18 +156,28 @@ pub(crate) fn run() -> anyhow::Result<()> {
 }
 
 fn start(startup: Startup, schedules: schedules::ScheduleDriver, cx: &mut App) -> Task<bool> {
+    let skua = startup.package_home().join("skua");
+    let installed = startup.package_home().join("packages");
     let Startup {
         data,
         files,
         skua_cache,
+        #[cfg(debug_assertions)]
+        sandbox,
     } = startup;
     let account_settings = AccountSettingsStore::open(data.join("characters"));
     let profiles = CombatProfileStore::open(data.join("combat-profiles.json"));
 
     let io = Arc::new(AppIoRuntime::default());
     let github = Account::new(data.join("github-token"));
-    let skua = files.join("skua");
-    let installed = files.join("packages");
+    #[cfg(debug_assertions)]
+    let github = if let Some(sandbox) = sandbox {
+        let github = sandbox.github();
+        cx.set_global(sandbox);
+        github
+    } else {
+        github
+    };
     let packages = PackageManager::new(
         installed.clone(),
         skua.clone(),
@@ -164,7 +188,7 @@ fn start(startup: Startup, schedules: schedules::ScheduleDriver, cx: &mut App) -
     );
     let dotnet = packages::resources().map(|resources| {
         let runtime = packages::dotnet::init(&resources, data.join("dotnet"), github, io.clone());
-        scripting::init_skua_runner(runtime.clone(), skua, installed, skua_cache);
+        scripting::init_skua_runner(runtime.clone(), skua.clone(), installed.clone(), skua_cache);
         runtime
     });
     let catalog = ScriptCatalog::new(files.join("scripts"));
@@ -176,7 +200,7 @@ fn start(startup: Startup, schedules: schedules::ScheduleDriver, cx: &mut App) -
         cx,
     );
     let remote = RemoteService::new(data.clone(), io.clone());
-    let updates = UpdateController::new(io);
+    let updates = UpdateController::new(io, cx);
 
     account_settings.install(cx);
     cx.set_global(profiles);
@@ -184,14 +208,13 @@ fn start(startup: Startup, schedules: schedules::ScheduleDriver, cx: &mut App) -
     windows::register_client(tabs, cx);
     scripting::init_files(files.join("data"));
     if let Some(runtime) = dotnet {
-        let home = files.join("skua");
-        cx.background_spawn(async move { runtime.startup(&home) })
+        cx.background_spawn(async move { runtime.startup(&skua) })
             .detach();
     }
     let scripts = files.join("scripts");
     let types = data.join("types");
     let prepared = packages.start(cx);
-    link_scripts(scripts.clone(), types.clone(), files.join("packages"), cx);
+    link_scripts(scripts.clone(), types.clone(), installed, cx);
     let restart = Restart::prepare(&data, schedules, cx);
     schedules::wake_on_system_changes(cx);
     remote.start(cx);
