@@ -1,3 +1,5 @@
+#[cfg(debug_assertions)]
+mod dev;
 mod logging;
 mod restart;
 mod startup;
@@ -8,10 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::Context as _;
 use gpui::{App, AppContext as _, Task};
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSAlertStyle, NSApplication};
 
 use self::restart::Restart;
 use crate::{
@@ -30,10 +29,14 @@ use crate::{
 struct Startup {
     data: PathBuf,
     files: PathBuf,
+    skua_cache: PathBuf,
 }
 
+#[cfg(any(test, not(debug_assertions)))]
 impl Startup {
     fn open() -> anyhow::Result<Self> {
+        use anyhow::Context as _;
+
         let data = dirs::data_dir()
             .ok_or_else(|| anyhow::anyhow!("No application data directory"))?
             .join("Mira");
@@ -42,7 +45,13 @@ impl Startup {
         let files = dirs::home_dir()
             .ok_or_else(|| anyhow::anyhow!("No home directory"))?
             .join("Mira");
-        Ok(Self { data, files })
+        let skua_cache =
+            dirs::cache_dir().map_or_else(|| data.join("skua"), |cache| cache.join("Mira/skua"));
+        Ok(Self {
+            data,
+            files,
+            skua_cache,
+        })
     }
 }
 
@@ -54,7 +63,11 @@ fn sweep_app_data(data: &Path) {
     data_file::sweep(data);
 }
 
+#[cfg(any(test, not(debug_assertions)))]
 fn startup_error(error: &anyhow::Error) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlertStyle, NSApplication};
+
     tracing::error!(error = %format_args!("{error:#}"), "Mira couldn’t start");
     let Some(main) = MainThreadMarker::new() else {
         return;
@@ -74,9 +87,21 @@ fn startup_error(error: &anyhow::Error) {
     );
 }
 
+#[cfg(any(test, not(debug_assertions)))]
+fn installed() -> anyhow::Result<(logging::Logging, Startup)> {
+    let logging = logging::init(None);
+    Ok((logging, Startup::open().inspect_err(startup_error)?))
+}
+
 pub(crate) fn run() -> anyhow::Result<()> {
-    let logging = logging::init();
-    let startup = Startup::open().inspect_err(startup_error)?;
+    #[cfg(not(debug_assertions))]
+    let (logging, startup) = installed()?;
+    #[cfg(debug_assertions)]
+    let Some((profile_lock, startup)) = dev::open()? else {
+        return Ok(());
+    };
+    #[cfg(debug_assertions)]
+    let logging = logging::init(Some(startup.data.join("logs")));
     let app = mira_platform::application();
     app.on_reopen(startup::reopen);
     app.with_quit_mode(gpui::QuitMode::Explicit)
@@ -86,6 +111,8 @@ pub(crate) fn run() -> anyhow::Result<()> {
             TabRegistry::on_quit(cx, move || {
                 scripting::drain_compiler();
                 drop(logging);
+                #[cfg(debug_assertions)]
+                drop(profile_lock);
             });
             let folder = startup.data.clone();
             cx.background_spawn(async move { sweep_app_data(&folder) })
@@ -115,7 +142,11 @@ pub(crate) fn run() -> anyhow::Result<()> {
 }
 
 fn start(startup: Startup, schedules: schedules::ScheduleDriver, cx: &mut App) -> Task<bool> {
-    let Startup { data, files } = startup;
+    let Startup {
+        data,
+        files,
+        skua_cache,
+    } = startup;
     let account_settings = AccountSettingsStore::open(data.join("characters"));
     let profiles = CombatProfileStore::open(data.join("combat-profiles.json"));
 
@@ -133,12 +164,7 @@ fn start(startup: Startup, schedules: schedules::ScheduleDriver, cx: &mut App) -
     );
     let dotnet = packages::resources().map(|resources| {
         let runtime = packages::dotnet::init(&resources, data.join("dotnet"), github, io.clone());
-        scripting::init_skua_runner(
-            runtime.clone(),
-            skua,
-            installed,
-            dirs::cache_dir().map_or_else(|| data.join("skua"), |cache| cache.join("Mira/skua")),
-        );
+        scripting::init_skua_runner(runtime.clone(), skua, installed, skua_cache);
         runtime
     });
     let catalog = ScriptCatalog::new(files.join("scripts"));
@@ -302,7 +328,7 @@ mod tests {
         if let Some(home) = env::var_os(CHILD) {
             assert_eq!(dirs::home_dir().unwrap().as_os_str(), home);
             assert!(dirs::data_dir().unwrap().starts_with(&home));
-            super::run().unwrap_err();
+            assert!(super::installed().is_err());
             return;
         }
         let dir = tempfile::tempdir().unwrap();

@@ -36,19 +36,25 @@ ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$resources/script-packages
         done
     fi
     if [ -z "$runner" ]; then
-        installed="${HOME:-}/Mira/skua/Scripts"
-        receipt="$installed/.mira-install.json"
-        if [ -f "$receipt" ] && [ ! -L "$installed" ] && [ ! -L "$receipt" ]; then
-            if command -v dotnet >/dev/null; then
-                trap 'exit 130' INT
-                echo "Building the Skua runner for this worktree..." >&2
-                (cd "$scripts/.." && python3 scripts/package_mira.py "$CARGO_PKG_VERSION" target/Resources/skua --dev) ||
-                    echo "Couldn't build the Skua runner. Starting Mira without C# support." >&2
-                trap - INT
-            else
-                echo "Install the .NET SDK to build the Skua runner for this worktree." >&2
+        case $1 in
+        */release/mira) set -- "${HOME:-}/Mira/skua/Scripts" ;;
+        *) set -- "$scripts"/../.mira/profiles/*/files/skua/Scripts ;;
+        esac
+        for installed do
+            receipt="$installed/.mira-install.json"
+            if [ -f "$receipt" ] && [ ! -L "$installed" ] && [ ! -L "$receipt" ]; then
+                if command -v dotnet >/dev/null; then
+                    trap 'exit 130' INT
+                    echo "Building the Skua runner for this worktree..." >&2
+                    (cd "$scripts/.." && python3 scripts/package_mira.py "$CARGO_PKG_VERSION" target/Resources/skua --dev) ||
+                        echo "Couldn't build the Skua runner. Starting Mira without C# support." >&2
+                    trap - INT
+                else
+                    echo "Install the .NET SDK to build the Skua runner for this worktree." >&2
+                fi
+                break
             fi
-        fi
+        done
         if [ ! -d "$local_runner" ] || compatible_runner "$local_runner"; then
             runner=$local_runner
         fi
