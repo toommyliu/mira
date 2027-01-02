@@ -93,7 +93,16 @@ impl PackageManager {
         io: Arc<AppIoRuntime>,
         cx: &mut App,
     ) -> Self {
+        #[cfg(not(debug_assertions))]
         let trash: store::Trash = Arc::new(store::move_to_trash);
+        #[cfg(debug_assertions)]
+        let trash: store::Trash = {
+            let bin = root.with_file_name("trash");
+            Arc::new(move |path| {
+                std::fs::create_dir_all(&bin)?;
+                std::fs::rename(path, bin.join(uuid::Uuid::new_v4().to_string()))
+            })
+        };
         let mira = PackageStore::new(root, trash.clone(), Kind::Mira);
         let skua = PackageStore::new(skua, trash, Kind::Skua);
         Self(cx.new(|_| Packages::new(github, mira, skua, hooks, io)))

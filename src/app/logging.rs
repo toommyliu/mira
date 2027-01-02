@@ -30,16 +30,15 @@ const CONSOLE_FILTER: &str = if cfg!(debug_assertions) {
 } else {
     "info,avm_trace=off,symphonia=off"
 };
-const LOG_FILE: &str = "~/Library/Logs/Mira/mira.log";
 const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
 
 pub(crate) struct Logging(Vec<Arc<Mutex<Output>>>);
 
-pub(crate) fn init() -> Logging {
+pub(crate) fn init(directory: Option<PathBuf>) -> Logging {
     let console = output(Box::new(io::stdout()));
     let console_filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(CONSOLE_FILTER));
-    let (opened, file) = match log_file() {
+    let (opened, file) = match log_file(directory.clone()) {
         Ok(file) => (Ok(()), Some(output(Box::new(file)))),
         Err(error) => (Err(error), None),
     };
@@ -49,7 +48,12 @@ pub(crate) fn init() -> Logging {
     subscriber(console, console_filter, file).init();
     panic::set_hook(Box::new(log_panic));
     match opened {
-        Ok(()) => tracing::info!("writing the log file to {LOG_FILE}"),
+        Ok(()) => match directory {
+            Some(dir) => {
+                tracing::info!("writing the log file to {}", dir.join("mira.log").display())
+            }
+            None => tracing::info!("writing the log file to ~/Library/Logs/Mira/mira.log"),
+        },
         Err(error) => tracing::warn!(%error, "couldn't open the log file"),
     }
     Logging(outputs)
@@ -103,10 +107,10 @@ fn log_panic(info: &PanicHookInfo) {
     );
 }
 
-fn log_file() -> io::Result<LogFile> {
-    let directory = dirs::home_dir()
-        .ok_or_else(|| io::Error::other("no home directory"))?
-        .join("Library/Logs/Mira");
+fn log_file(directory: Option<PathBuf>) -> io::Result<LogFile> {
+    let directory = directory
+        .or_else(|| dirs::home_dir().map(|home| home.join("Library/Logs/Mira")))
+        .ok_or_else(|| io::Error::other("no home directory"))?;
     LogFile::open(directory, MAX_LOG_BYTES)
 }
 

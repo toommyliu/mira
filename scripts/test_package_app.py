@@ -108,7 +108,7 @@ class PackageAppTest(unittest.TestCase):
         path.chmod(0o755)
 
     def install_skua(self):
-        scripts = Path("Mira/skua/Scripts")
+        scripts = Path(".mira/profiles/default/files/skua/Scripts")
         scripts.mkdir(parents=True)
         (scripts / ".mira-install.json").touch()
 
