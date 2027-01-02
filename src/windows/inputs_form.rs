@@ -187,7 +187,7 @@ impl InputsForm {
                 let (title, message) = match error {
                     InputError::Script(title, message) => (title, message),
                     InputError::DotnetUnavailable(error) => {
-                        (".NET unavailable", error.into_message())
+                        ("Couldn't load .NET", error.into_message())
                     }
                 };
                 FormState::Broken {
@@ -723,7 +723,7 @@ fn show_drafts(
     }
 }
 
-const UNREADABLE: &str = "Mira can't open your saved script inputs";
+const UNREADABLE: &str = "Couldn't open saved inputs";
 const COMMAS: &str = "Separate entries with commas";
 
 pub(super) fn needs_script_recovery(script: &Path, cx: &App) -> bool {
@@ -738,7 +738,7 @@ fn io_message(error: &std::io::Error) -> &'static str {
     match error.kind() {
         ErrorKind::PermissionDenied => "Allow access to your Mira folder.",
         ErrorKind::StorageFull => "Free up disk space and try again.",
-        _ => "Check the files in your Mira folder.",
+        _ => "Check your Mira folder and try again.",
     }
 }
 
@@ -770,7 +770,7 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
     let (message, button) = match recovery.problem() {
         RecoveryProblem::Unsupported => {
             return Alert::new("inputs-unreadable", Tone::Warning, UNREADABLE)
-                .body("Update Mira to read these inputs.");
+                .body("These saved inputs were created by a newer version of Mira. Update Mira to open them.");
         }
         RecoveryProblem::Io(error) | RecoveryProblem::Adoption(_, error) => (
             io_message(error).to_owned(),
@@ -787,7 +787,7 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
             Button::new("inputs-retry", "Try again"),
         ),
         RecoveryProblem::Corrupt(_) => (
-            "Start fresh keeps a backup of the damaged file.".into(),
+            "The file is damaged. Starting fresh resets this script's inputs and clears its presets.".into(),
             Button::new("inputs-start-fresh", "Start fresh"),
         ),
     };
@@ -912,16 +912,16 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
             use script_inputs::DiskChange;
             let (title, body) = match change {
                 DiskChange::Modified => (
-                    "Inputs changed on disk",
-                    "Reload discards unsaved inputs and preset changes.",
+                    "Saved inputs changed",
+                    "Reloading discards your unsaved input and preset changes.",
                 ),
                 DiskChange::Deleted => (
-                    "Saved inputs deleted",
-                    "Reload discards unsaved changes and restores defaults.",
+                    "Saved inputs were deleted",
+                    "Reloading discards your unsaved changes and restores default inputs.",
                 ),
                 DiskChange::Damaged => (
-                    "Unsaved changes",
-                    "Repair the damaged inputs before reloading.",
+                    "Saved inputs are damaged",
+                    "You have unsaved changes. Fix or restore the saved inputs file before reloading.",
                 ),
                 DiskChange::Newer => (
                     "Unsaved changes",
@@ -975,8 +975,8 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                         ),
                 )
         } else {
-            Alert::new("inputs-unsaved", Tone::Warning, "Inputs couldn't be saved")
-                .body("They apply until Mira quits. Your next change tries saving them again.")
+            Alert::new("inputs-unsaved", Tone::Warning, "Couldn't save inputs")
+                .body("Your changes stay active until Mira quits. Edit any input to try saving again.")
         }
     });
     let stale = stale.then(|| {
@@ -1164,7 +1164,7 @@ pub(super) fn no_inputs(theme: &Theme, unread: Option<&SharedString>) -> AnyElem
         Some(reason) => Alert::new(
             "options-unread",
             Tone::Warning,
-            "Couldn't read this script's inputs",
+            "Couldn't read script inputs",
         )
         .body(format!("It runs with saved values and defaults. {reason}"))
         .into_any_element(),

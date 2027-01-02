@@ -110,8 +110,8 @@ impl List {
 
     fn note(self) -> &'static str {
         match self {
-            List::Drops => "Click a bell to beep when that item drops.",
-            List::Quests => "Specify an item ID after a colon to choose a reward.",
+            List::Drops => "Turn on an item's bell to beep when it drops.",
+            List::Quests => "Add a colon and item ID to choose a reward.",
             List::Boosts => "First listed of each kind wins.",
         }
     }
@@ -1533,7 +1533,7 @@ impl Render for Environment {
             Some(automation) => self.body(&theme, automation, window, cx),
             None => shown_tab::unavailable(
                 self.shown.as_ref(),
-                "Open a tab to set its drops, quests and boosts.",
+                "Open a tab to manage drops, quests, and boosts.",
             ),
         };
         div()

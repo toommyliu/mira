@@ -1747,7 +1747,10 @@ impl Render for LoaderGrabber {
                         }),
                 )
         } else {
-            shown_tab::unavailable(self.shown.as_ref(), "Open a tab to load and grab from it.")
+            shown_tab::unavailable(
+                self.shown.as_ref(),
+                "Open a tab to load and grab game data.",
+            )
         };
         div()
             .flex()

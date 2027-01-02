@@ -486,7 +486,7 @@ impl InputsForm {
                     && external
                         .iter()
                         .any(|other| other.eq_ignore_ascii_case(target)));
-                duplicate.then_some("That preset name is taken.")
+                duplicate.then_some("A preset with that name already exists.")
             })
             .collect()
     }
@@ -552,7 +552,7 @@ fn dialog(form: &Entity<InputsForm>, cx: &App) -> Dialog {
     let (title, label, width) = match prompt {
         Some(Prompt::Update { id, .. }) => (about("Update", *id), "Update preset", px(340.0)),
         Some(Prompt::Edit { .. }) => ("Edit presets".into(), "Save", px(380.0)),
-        _ => ("Save as preset".into(), "Save", px(340.0)),
+        _ => ("Save preset".into(), "Save", px(340.0)),
     };
     let can_confirm = inputs.can_confirm(cx);
     let busy = matches!(
@@ -578,14 +578,14 @@ fn dialog(form: &Entity<InputsForm>, cx: &App) -> Dialog {
             let duplicate = !can_confirm && !text.trim().is_empty();
             let count = format!("{} / {MAX_PRESET_NAME}", text.chars().count());
             dialog = dialog
-                .description(
-                    "A preset keeps a copy of this script's saved inputs so you can use them again.",
-                )
+                .description("Save a copy of these inputs to reuse later.")
                 .body(name.clone())
                 .footer_start_slot(
                     note(count, true, cx.theme()).font_features(mira_ui::theme::tabular()),
                 )
-                .when(duplicate, |d| d.body("That preset name is taken."));
+                .when(duplicate, |d| {
+                    d.body("A preset with that name already exists.")
+                });
         }
         Some(Prompt::Update {
             used_by, blocked, ..
@@ -594,9 +594,9 @@ fn dialog(form: &Entity<InputsForm>, cx: &App) -> Dialog {
                 SETUP_CHECK_FAILED.to_owned()
             } else {
                 match format_setups(used_by, cx) {
-                    None => "This replaces the preset with the saved inputs.".to_owned(),
+                    None => "This updates the preset with your current saved inputs.".to_owned(),
                     Some(names) => format!(
-                        "This replaces the preset with the saved inputs and changes future runs of {names}."
+                        "This updates the preset with your current saved inputs and affects future runs of {names}."
                     ),
                 }
             };
@@ -760,7 +760,7 @@ pub(in crate::windows) fn control(
     let label = saved.selected().map_or_else(
         || {
             if saved.presets.is_empty() {
-                "Save as preset"
+                "Save preset…"
             } else {
                 "Presets"
             }

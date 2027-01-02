@@ -1104,7 +1104,11 @@ impl Render for Headers {
             .size_full()
             .window_surface(&theme)
             .children(self.statuses.iter().map(|(text, activity, stoppable)| {
-                let failure = text.strip_prefix("hunt failed: ").map(|message| Failure {
+                let (text, message) = match text.split_once(": ") {
+                    Some((text, message)) => (text, Some(message)),
+                    None => (text.as_str(), None),
+                };
+                let failure = message.map(|message| Failure {
                     title: "hunt failed".into(),
                     script: "~/Mira/scripts/hunt.ts".into(),
                     message: message.to_owned().into(),
@@ -1122,7 +1126,7 @@ impl Render for Headers {
                 )
                 .child(run_status(
                     RunStatus {
-                        text: text.clone().into(),
+                        text: text.to_owned().into(),
                         activity: *activity,
                         message: matches!(activity, Activity::Running)
                             .then(|| "18/50 Bone Dust".into()),

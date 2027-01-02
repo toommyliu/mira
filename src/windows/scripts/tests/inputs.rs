@@ -134,7 +134,7 @@ fn skua_reactivation_cannot_launch_queue_or_save_a_retargeted_form(cx: &mut gpui
 fn preset_names_stop_at_32_characters(cx: &mut gpui::TestAppContext) {
     let (temp, path, scripts, cx) = skua_fixture(cx, false);
     insert_options(&scripts, &path, count_options(&path), cx);
-    tab_to(&scripts, "Save as preset", cx);
+    tab_to(&scripts, "Save preset…", cx);
     press(cx, "enter");
     cx.simulate_input(&"雪".repeat(40));
     cx.simulate_keystrokes("backspace");
@@ -159,7 +159,7 @@ fn preset_names_stop_at_32_characters(cx: &mut gpui::TestAppContext) {
 fn deleting_the_last_preset_by_keyboard_moves_focus_to_save(cx: &mut gpui::TestAppContext) {
     let (temp, path, scripts, cx) = skua_fixture(cx, false);
     insert_options(&scripts, &path, count_options(&path), cx);
-    tab_to(&scripts, "Save as preset", cx);
+    tab_to(&scripts, "Save preset…", cx);
     press(cx, "enter");
     cx.simulate_input("Daily");
     press(cx, "enter");
@@ -186,7 +186,7 @@ fn skua_retargeting_while_editing_presets_does_not_apply_changes(cx: &mut gpui::
     let (temp, alias, a, b) = skua_alias();
     let (scripts, cx) = open_skua(&temp, &alias, cx);
     insert_options(&scripts, &alias, count_options(&alias), cx);
-    tab_to(&scripts, "Save as preset", cx);
+    tab_to(&scripts, "Save preset…", cx);
     press(cx, "enter");
     cx.simulate_input("Daily");
     press(cx, "enter");
@@ -214,7 +214,7 @@ fn skua_retargeting_while_naming_a_preset_does_not_save_it(cx: &mut gpui::TestAp
     let (temp, alias, a, b) = skua_alias();
     let (scripts, cx) = open_skua(&temp, &alias, cx);
     insert_options(&scripts, &alias, count_options(&alias), cx);
-    tab_to(&scripts, "Save as preset", cx);
+    tab_to(&scripts, "Save preset…", cx);
     press(cx, "enter");
     cx.simulate_input("Daily");
     cx.run_until_parked();
@@ -232,11 +232,7 @@ fn skua_retargeting_while_naming_a_preset_does_not_save_it(cx: &mut gpui::TestAp
 #[gpui::test]
 fn unreadable_skua_inputs_can_be_recovered_before_loading_options(cx: &mut gpui::TestAppContext) {
     let (temp, path, scripts, cx) = skua_fixture(cx, true);
-    assert!(
-        tree(cx)
-            .to_string()
-            .contains("Mira can't open your saved script inputs")
-    );
+    assert!(tree(cx).to_string().contains("Couldn't open saved inputs"));
     scripts.read_with(cx, |scripts, cx| assert!(scripts.launch(cx).is_none()));
     tab_to(&scripts, "Start fresh", cx);
     press(cx, "enter");
@@ -651,11 +647,7 @@ fn saved_inputs_can_be_recovered_without_a_working_input_form() {
         fs::remove_file(inputs).unwrap();
         tab_to(&scripts, "Try again", cx);
         press(cx, "enter");
-        assert!(
-            !tree(cx)
-                .to_string()
-                .contains("Mira can't open your saved script inputs")
-        );
+        assert!(!tree(cx).to_string().contains("Couldn't open saved inputs"));
         assert!(cx.read(|cx| script_inputs::values(&path, cx).unwrap().is_empty()));
     }
 }

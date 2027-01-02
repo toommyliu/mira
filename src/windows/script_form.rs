@@ -90,7 +90,7 @@ fn draft_of(field: &InputField, value: &Json) -> Draft {
 
 pub(super) fn value(field: &InputField, draft: &Draft) -> Result<Json, SharedString> {
     let label = &field.label;
-    let missing = || SharedString::from(format!("Enter {label}"));
+    let missing = || SharedString::from(format!("Enter {label}."));
     match (&field.kind, draft) {
         (InputKind::Text { required, .. }, Draft::Text(text)) => {
             if *required && text.trim().is_empty() {
@@ -109,7 +109,7 @@ pub(super) fn value(field: &InputField, draft: &Draft) -> Result<Json, SharedStr
                 SharedString::from(if *integer {
                     format!("{label} needs a whole number")
                 } else {
-                    format!("Enter a number for {label}")
+                    format!("{label} must be a number.")
                 })
             })?;
             check_number(parsed, *integer, *min, *max)
@@ -231,7 +231,7 @@ pub(super) fn rows(
         .collect()
 }
 
-pub(super) const ROOM_NOTE: &str = "1,001 to 99,999. Leave empty for a random room on each join.";
+pub(super) const ROOM_NOTE: &str = "Enter 1,001 to 99,999, or leave blank for a random room.";
 
 pub(super) fn room_text(rooms: Rooms) -> String {
     match rooms {
@@ -351,7 +351,7 @@ mod tests {
         drafts[0].draft = Draft::Text("  ".into());
         assert_eq!(
             error(&definition.fields()[0], &drafts[0]),
-            Some("Enter Monster".into())
+            Some("Enter Monster.".into())
         );
     }
 
@@ -399,7 +399,7 @@ mod tests {
         };
         let fresh = drafts(&definition, &Values::new());
         assert_eq!(fresh, vec![entries(&[], "")]);
-        assert_eq!(error(field, &fresh[0]), Some("Enter Maps".into()));
+        assert_eq!(error(field, &fresh[0]), Some("Enter Maps.".into()));
         assert_eq!(
             values(
                 &definition,
