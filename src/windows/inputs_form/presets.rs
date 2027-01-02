@@ -1,8 +1,8 @@
 use super::*;
-use crate::{accounts::AccountsStore, script_inputs::MAX_PRESET_NAME, windows::script_form::shown};
+use crate::{accounts::AccountsStore, script_inputs::MAX_PRESET_NAME};
 use mira_ui::{
     ActiveTheme as _,
-    primitives::{Dialog, DropdownMenu, MenuItem, icon, small_icon},
+    primitives::{Align, Dialog, DropdownMenu, MenuItem, icon, small_icon},
 };
 use uuid::Uuid;
 
@@ -43,9 +43,12 @@ impl InputsForm {
         let Some(saved) = script_inputs::inputs(script, cx) else {
             return;
         };
-        let Some(preset) = saved.preset(id) else {
+        let Some(preset) = saved.preset(id).cloned() else {
             return;
         };
+        let selected = saved.selected().cloned();
+        let previous_selection = saved.selected_preset_id;
+        let previous_current = saved.current.clone();
         let FormState::Fields {
             definition,
             drafts: fields,
@@ -55,15 +58,22 @@ impl InputsForm {
         else {
             return;
         };
+        let discarded = selected.is_none_or(|p| drafts(definition, &p.values) != *fields);
+        if previous_selection == Some(id) && !discarded {
+            return;
+        }
         let next = drafts(definition, &preset.values);
         let current = definition
             .resolve(&preset.values)
-            .unwrap_or_else(|_| saved.current.clone());
-        self.presets.undo = Some(Undo {
-            selection: saved.selected_preset_id,
-            current: saved.current.clone(),
-            drafts: std::mem::replace(fields, next),
-        });
+            .unwrap_or_else(|_| previous_current.clone());
+        let previous = std::mem::replace(fields, next);
+        if discarded {
+            self.presets.undo = Some(Undo {
+                selection: previous_selection,
+                current: previous_current,
+                drafts: previous,
+            });
+        }
         self.saved = Some(current.clone());
         show_drafts(definition, fields, texts, &self.visits, cx);
         script_inputs::edit(script, cx, |inputs| {
@@ -337,43 +347,6 @@ fn dialog(form: &Entity<InputsForm>, cx: &App) -> Dialog {
         .on_close(close)
 }
 
-fn preview(form: &WeakEntity<InputsForm>, id: Uuid, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let mut panel = v_flex().p(theme.space(2.0)).gap(theme.space(2.0));
-    if let Some(form) = form.upgrade() {
-        let form = form.read(cx);
-        if let (Some(definition), Some(preset)) = (
-            form.definition(),
-            form.source
-                .script()
-                .and_then(|s| script_inputs::inputs(s, cx))
-                .and_then(|i| i.preset(id)),
-        ) {
-            panel = panel.child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(preset.name.clone()),
-            );
-            for field in definition.fields() {
-                let value = preset
-                    .values
-                    .get(&field.key)
-                    .cloned()
-                    .or_else(|| field.initial());
-                let text = value
-                    .as_ref()
-                    .map_or_else(|| SharedString::from("Missing"), shown);
-                panel = panel.child(
-                    v_flex()
-                        .child(note(field.label.clone(), true, theme))
-                        .child(text),
-                );
-            }
-        }
-    }
-    panel.into_any_element()
-}
-
 fn menu(form: &Entity<InputsForm>, manage: bool, cx: &App) -> Vec<MenuItem> {
     let inputs = form.read(cx);
     let Some(saved) = inputs
@@ -392,13 +365,7 @@ fn menu(form: &Entity<InputsForm>, manage: bool, cx: &App) -> Vec<MenuItem> {
     let mut items = saved
         .presets
         .iter()
-        .map(|p| {
-            let id = p.id;
-            let this = form.downgrade();
-            load(p.name.clone().into(), id)
-                .checked(saved.selected_preset_id == Some(id))
-                .preview(move |cx| preview(&this, id, cx))
-        })
+        .map(|p| load(p.name.clone().into(), p.id).checked(saved.selected_preset_id == Some(p.id)))
         .collect::<Vec<_>>();
     if !manage {
         return items;
@@ -414,8 +381,7 @@ fn menu(form: &Entity<InputsForm>, manage: bool, cx: &App) -> Vec<MenuItem> {
     if let Some(p) = saved.selected()
         && edited(inputs, p, cx)
     {
-        items.push(action("Update preset", PresetAction::Update(p.id)).disabled(!valid));
-        items.push(load("Revert changes".into(), p.id));
+        items.push(action("Update preset…", PresetAction::Update(p.id)).disabled(!valid));
     }
     items.push(action("Save as new…", PresetAction::Save).disabled(!valid));
     if let Some(p) = saved.selected() {
@@ -475,7 +441,8 @@ pub(in crate::windows) fn control(
             .into_any_element()
     } else {
         DropdownMenu::new("script-presets")
-            .width(px(224.0))
+            .width(px(256.0))
+            .align(Align::End)
             .trigger(trigger.end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)))
             .items(move |_, cx| {
                 this.upgrade()
@@ -487,6 +454,7 @@ pub(in crate::windows) fn control(
     Some(
         h_flex()
             .min_w_0()
+            .when(!manage, |row| row.justify_end())
             .gap(theme.space(1.0))
             .child(
                 div()
@@ -551,7 +519,23 @@ mod tests {
             (form, presets[0].id, presets[1].id)
         });
         cx.run_until_parked();
-        form.update(cx, |form, cx| form.load_preset(daily, cx));
+        form.update(cx, |form, cx| {
+            script_inputs::edit(&path, cx, |i| i.selected_preset_id = None);
+            form.load_preset(daily, cx);
+            assert!(form.presets.undo.is_some());
+            form.load_preset(daily, cx);
+            assert!(form.presets.undo.is_some());
+            form.undo_switch(cx);
+            assert!(
+                script_inputs::inputs(&path, cx)
+                    .unwrap()
+                    .selected()
+                    .is_none()
+            );
+            assert!(form.presets.undo.is_none());
+            form.load_preset(daily, cx);
+            assert!(form.presets.undo.is_some());
+        });
         cx.run_until_parked();
         let quantity = form.read_with(cx, |form, _| {
             let index = form
@@ -563,6 +547,18 @@ mod tests {
                 .unwrap();
             form.text(index).unwrap()
         });
+        quantity.update(cx, |input, cx| input.set_text("600", cx));
+        cx.run_until_parked();
+        quantity.update(cx, |input, cx| input.set_text("500", cx));
+        cx.run_until_parked();
+        form.update(cx, |form, cx| {
+            assert!(form.presets.undo.is_none());
+            form.load_preset(stack, cx);
+            assert!(form.presets.undo.is_none());
+            form.load_preset(daily, cx);
+            assert!(form.presets.undo.is_none());
+        });
+        cx.run_until_parked();
         quantity.update(cx, |input, cx| input.set_text("750", cx));
         cx.run_until_parked();
         quantity.update(cx, |input, cx| input.set_text("", cx));
@@ -571,6 +567,9 @@ mod tests {
             assert!(form.ready_values(cx).is_none());
             form.load_preset(stack, cx);
             assert_eq!(form.ready_values(cx).unwrap()["quantity"], 1000);
+            form.load_preset(daily, cx);
+            assert_eq!(form.ready_values(cx).unwrap()["quantity"], 500);
+            assert!(form.presets.undo.is_some());
         });
         cx.run_until_parked();
         form.update(cx, |form, cx| form.undo_switch(cx));
@@ -581,8 +580,38 @@ mod tests {
             assert_eq!(saved.selected().unwrap().id, daily);
             assert_eq!(saved.selected().unwrap().values["quantity"], 500);
             assert!(form.ready_values(cx).is_none());
+            let mut outdated = saved.current.clone();
+            outdated.insert("quantity".into(), 0.into());
+            script_inputs::edit(&path, cx, |i| {
+                let prev = i.current.clone();
+                i.create("Outdated", outdated);
+                i.current = prev;
+                i.selected_preset_id = Some(daily);
+            });
+            let outdated = script_inputs::inputs(&path, cx)
+                .unwrap()
+                .presets
+                .last()
+                .unwrap()
+                .id;
+            form.load_preset(outdated, cx);
+            form.load_preset(outdated, cx);
+            form.load_preset(stack, cx);
+            form.undo_switch(cx);
+            let restored = script_inputs::inputs(&path, cx).unwrap();
+            assert_eq!(restored.selected().unwrap().id, daily);
+            assert_eq!(restored.current["quantity"], 750);
+            assert!(form.ready_values(cx).is_none());
+            form.load_preset(outdated, cx);
+            form.load_preset(outdated, cx);
+            form.undo_switch(cx);
+            let restored = script_inputs::inputs(&path, cx).unwrap();
+            assert_eq!(restored.selected().unwrap().id, daily);
+            assert_eq!(restored.current["quantity"], 750);
+            assert!(form.ready_values(cx).is_none());
             form.load_preset(daily, cx);
             assert_eq!(form.ready_values(cx).unwrap()["quantity"], 500);
+            script_inputs::edit(&path, cx, |i| i.delete(outdated));
             form.prompt(PresetAction::Rename(daily), cx);
             let name = form.presets.prompt.as_ref().unwrap().name.clone().unwrap();
             name.update(cx, |input, cx| input.set_text("Restock", cx));

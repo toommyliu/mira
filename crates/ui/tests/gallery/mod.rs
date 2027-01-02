@@ -490,46 +490,6 @@ fn snapshot_alert_tones() {
     });
 }
 
-#[test]
-fn snapshot_menu_preview_scrolled() {
-    mira_ui::snapshot_with(
-        "menu-preview-scrolled",
-        size(px(480.0), px(260.0)),
-        |window, cx| {
-            Scene::open(
-                |_, _| {
-                    DropdownMenu::new("presets")
-                        .width(px(200.0))
-                        .max_height(px(180.0))
-                        .trigger(Button::new("presets", "Presets").size(Size::Small))
-                        .items(|_, _| {
-                            ["Daily", "Weekly"]
-                                .map(|name| {
-                                    MenuItem::action(name, |_, _| {}).preview(move |_| {
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .p(px(8.0))
-                                            .gap(px(8.0))
-                                            .children((1..=12).map(|n| format!("{name} {n}")))
-                                            .into_any_element()
-                                    })
-                                })
-                                .into()
-                        })
-                        .into_any_element()
-                },
-                window,
-                cx,
-            )
-        },
-        |cx, owner| {
-            mira_ui::press_keys(cx, owner, &["tab", "enter"]);
-            scroll(cx, owner, 320.0, 120.0, -60.0);
-        },
-    );
-}
-
 fn trigger(id: &'static str, title: &'static str) -> Button {
     Button::new(id, title)
         .variant(Variant::Ghost)

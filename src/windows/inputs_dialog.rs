@@ -996,6 +996,90 @@ mod tests {
         assert_eq!(kills.read_with(cx, |input, _| input.text().to_owned()), "5");
     }
 
+    #[gpui::test]
+    fn preset_menu_stays_inside_the_dialog(cx: &mut TestAppContext) {
+        cx.update(mira_ui::init);
+        let dialog_width = cx.read(|cx| cx.theme().layout.overlay_max_width);
+        let window_width = px(920.0);
+        let dialog_left = (window_width - dialog_width) / 2.0;
+        let dialog_right = dialog_left + dialog_width;
+        for filename in ["hunt.ts", "farm-legion-tokens-daily.ts"] {
+            let folder = tempfile::tempdir().unwrap();
+            let script = folder.path().join(filename);
+            fs::write(&script, HUNT).unwrap();
+            let inputs = folder.path().join("inputs");
+            let window = cx.open_window(gpui::size(window_width, px(566.0)), |window, cx| {
+                script_inputs::init(inputs, cx);
+                script_inputs::edit(&script, cx, |i| {
+                    i.create("A", values(json!({"kills": 5, "monster": "Frogzard"})));
+                    i.create(
+                        "Daily restock",
+                        values(json!({"kills": 10, "monster": "Slime"})),
+                    );
+                    i.selected_preset_id = Some(i.presets[0].id);
+                });
+                window.activate_window();
+                shown(
+                    (read(&script), None),
+                    script.clone(),
+                    Purpose::Edit,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            let vcx = VisualTestContext::from_window(window.into(), cx).into_mut();
+            vcx.run_until_parked();
+            for key in ["shift-tab", "enter"] {
+                press(vcx, key);
+            }
+            let menu = vcx.debug_bounds("menu-panel").unwrap();
+            assert!(
+                menu.left() >= dialog_left && menu.right() <= dialog_right,
+                "{filename}: menu {menu:?} extended outside dialog [{dialog_left:?}, {dialog_right:?}]"
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_script_inputs_dialog_presets() {
+        let folder = tempfile::tempdir().unwrap();
+        let script = folder.path().join("hunt.ts");
+        fs::write(&script, HUNT).unwrap();
+        let inputs = folder.path().join("inputs");
+        mira_ui::snapshot_with(
+            "script-inputs-presets",
+            gpui::size(px(920.0), px(566.0)),
+            move |window, cx| {
+                script_inputs::init(inputs.clone(), cx);
+                script_inputs::edit(&script, cx, |i| {
+                    if !i.presets.is_empty() {
+                        return;
+                    }
+                    i.create("A", values(json!({"kills": 5, "monster": "Frogzard"})));
+                    i.create(
+                        "Daily restock",
+                        values(json!({"kills": 10, "monster": "Slime"})),
+                    );
+                    i.selected_preset_id = Some(i.presets[0].id);
+                });
+                cx.new(|cx| {
+                    shown(
+                        (read(&script), None),
+                        script.clone(),
+                        Purpose::Edit,
+                        false,
+                        window,
+                        cx,
+                    )
+                })
+            },
+            |cx, window| {
+                mira_ui::press_keys(cx, window, &["shift-tab", "enter"]);
+            },
+        );
+    }
+
     #[test]
     fn snapshot_script_inputs_dialog_reload() {
         let folder = tempfile::tempdir().unwrap();
