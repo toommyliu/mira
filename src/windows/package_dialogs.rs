@@ -129,8 +129,7 @@ impl PackageDialogs {
 
     fn show_install(&mut self, draft: Option<Draft>, window: &mut Window, cx: &mut Context<Self>) {
         let link = cx.new(|cx| {
-            let mut input =
-                Input::new("GitHub link", cx).placeholder("Repository, branch or folder link");
+            let mut input = Input::new("GitHub link", cx).placeholder("github.com/owner/repo");
             if let Some(draft) = &draft {
                 input.set_text(draft.link.clone(), cx);
             }
@@ -302,7 +301,7 @@ impl PackageDialogs {
             return;
         };
         let _ = cancel.send(());
-        let toast = Toast::new("Cancelling installation…").loading();
+        let toast = Toast::new("Cancelling install…").loading();
         installing.toast = Toaster::replace(&self.toasts, installing.toast, toast, cx);
     }
 
@@ -395,7 +394,7 @@ fn install_toast(result: Result<Installed, Failure>) -> Toast {
     match result {
         Ok(installed) => Toast::new(format!("Installed {}", installed.name)).tone(Tone::Success),
         Err(Failure::AlreadyInstalled(_)) => Toast::new("Already installed"),
-        Err(Failure::Cancelled) => Toast::new("Installation cancelled"),
+        Err(Failure::Cancelled) => Toast::new("Install cancelled"),
         Err(Failure::Other(message)) => Toast::new("Couldn't install package")
             .body(message)
             .tone(Tone::Danger),
@@ -448,7 +447,8 @@ impl Render for PackageDialogs {
                 })
                 .when_some(install.error.clone(), |body, error| {
                     body.child(
-                        Alert::new("install-error", Tone::Danger, "Couldn't install").body(error),
+                        Alert::new("install-error", Tone::Danger, "Couldn't install package")
+                            .body(error),
                     )
                 })
                 .when_some(linked, |body, description| {
@@ -538,7 +538,12 @@ impl Render for PackageDialogs {
             .as_ref()
             .and_then(|uninstall| uninstall.error.clone())
             .map(|error| {
-                Alert::new("uninstall-error", Tone::Danger, "Couldn't uninstall").body(error)
+                Alert::new(
+                    "uninstall-error",
+                    Tone::Danger,
+                    "Couldn't uninstall package",
+                )
+                .body(error)
             });
         let review_title = match self.review.as_deref() {
             Some([pending]) => format!("Update {}?", pending.name),
@@ -585,11 +590,11 @@ impl Render for PackageDialogs {
                             .on_click(cx.listener(|this, _, _, cx| this.close_install(cx))),
                     )
                     .action(
-                        Button::new("confirm-install", "Install")
+                        Button::new("confirm-install", "Install package")
                             .variant(Variant::Primary)
                             .when_some(linked, |button, description| button.description(description))
                             .disabled(busy || !has_link)
-                            .when(!busy && !has_link, |button| button.tooltip("Enter a GitHub link to install a package."))
+                            .when(!busy && !has_link, |button| button.tooltip("Use a link like github.com/owner/repo."))
                             .on_click(cx.listener(|this, _, _, cx| this.install_link(cx))),
                     )
                     .on_close({
@@ -603,7 +608,7 @@ impl Render for PackageDialogs {
                 Dialog::new("confirm-update", !self.confirmations.is_empty(), confirm_title)
                     .alert()
                     .description(
-                        "You changed these files since installing. Updating replaces them, and your copy goes to the Trash.",
+                        "You changed these files since installing. Updating replaces them and moves your version to the Trash.",
                     )
                     .when_some(confirm, |dialog, body| dialog.body(body))
                     .action(
@@ -632,7 +637,7 @@ impl Render for PackageDialogs {
                 Dialog::new("uninstall-package", self.uninstall.is_some(), uninstall_title)
                     .alert()
                     .description(
-                        "Mira stops listing and updating it, and its files go to the Trash.",
+                        "Mira will remove this package from Scripts and move its files to the Trash.",
                     )
                     .when_some(uninstall_error, |dialog, error| dialog.body(error))
                     .action(
@@ -643,7 +648,7 @@ impl Render for PackageDialogs {
                     .action(
                         Button::new(
                             "confirm-uninstall",
-                            if removing { "Uninstalling…" } else { "Uninstall" },
+                            if removing { "Uninstalling…" } else { "Uninstall package" },
                         )
                         .variant(Variant::Danger)
                             .disabled(busy)
@@ -751,7 +756,7 @@ mod tests {
         dialogs("install-package-error", |dialogs, window, cx| {
             dialogs.open_install(window, cx);
             let install = dialogs.install.as_mut().unwrap();
-            install.error = Some("This isn't a Mira script package.".into());
+            install.error = Some("This repository isn't a Mira package.".into());
         });
     }
 

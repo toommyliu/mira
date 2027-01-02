@@ -98,7 +98,7 @@ impl PlayerView {
                 "Replace script…",
             ),
             (None, _) => (
-                "Pause the queue?".to_owned(),
+                "Pause queue?".to_owned(),
                 "The queue pauses once you choose a file to load.".to_owned(),
                 "Choose a file…",
             ),

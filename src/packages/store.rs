@@ -50,7 +50,7 @@ impl Receipt {
     fn write(&self, package: &Path, kind: Kind) -> io::Result<()> {
         if kind == Kind::Skua && Collection::of(self).is_none() {
             return Err(io::Error::other(
-                "The download doesn't match the Skua install record",
+                "The downloaded files don't match this Skua package. Try again.",
             ));
         }
         File::create_new(package.join(RECEIPT))?.write_all(&serde_json::to_vec_pretty(self)?)
@@ -265,7 +265,7 @@ impl ScriptLock {
         dir.try_lock_shared().map_err(|error| match error {
             fs::TryLockError::WouldBlock => io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "Mira is changing the script files. Try again when it finishes.",
+                "Mira is updating script files. Try again once it finishes.",
             ),
             fs::TryLockError::Error(error) => error,
         })?;
@@ -276,7 +276,7 @@ impl ScriptLock {
         dir.try_lock().map_err(|error| match error {
             fs::TryLockError::WouldBlock => io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "This package is in use. Stop running C# scripts or wait for compilation to finish, then try again",
+                "This package is in use. Stop any running scripts from this package and try again.",
             ),
             fs::TryLockError::Error(error) => error,
         })?;
@@ -419,7 +419,7 @@ impl PackageStore {
         let verify = |path: &Path| -> Result<(), ReplaceError> {
             if Receipt::read(path).map_err(io::Error::other)?.as_ref() != Some(previous) {
                 return Err(
-                    io::Error::other("The installed package changed during the update.").into(),
+                    io::Error::other("This package changed while updating. Try again.").into(),
                 );
             }
             if !overwrite_edits {

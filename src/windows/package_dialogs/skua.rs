@@ -223,7 +223,7 @@ fn cancelling_from_the_toast_stops_a_pending_download(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(fixture.requests().is_empty());
-    assert!(cx.debug_bounds("toast: Installation cancelled").is_some());
+    assert!(cx.debug_bounds("toast: Install cancelled").is_some());
     cx.update(|_, cx| {
         let state = packages::packages(cx).read(cx);
         assert!(state.activity().is_none());
@@ -321,14 +321,14 @@ fn install_controls_describe_the_source(cx: &mut TestAppContext) {
     cx.run_until_parked();
     check(cx, "GitHub link");
     press(cx, "tab tab");
-    check(cx, "Install");
+    check(cx, "Install package");
     press(cx, "shift-tab shift-tab cmd-a");
     cx.simulate_input("github.com/l0newolf12/UltrasLW");
     cx.run_until_parked();
     let ultras = "Army scripts for ultra bosses and dungeons from l0newolf12/UltrasLW.";
     check_for(cx, "GitHub link", ultras);
     press(cx, "tab tab");
-    check_for(cx, "Install", ultras);
+    check_for(cx, "Install package", ultras);
     press(cx, "shift-tab shift-tab cmd-a");
     cx.simulate_input("github.com/auqw/Scripts/tree/main");
     cx.run_until_parked();

@@ -82,7 +82,10 @@ impl Locator {
             None => Vec::new(),
             Some("tree") => segments.map(decode).collect::<Result<_, _>>()?,
             Some("blob") => {
-                return Err("That's a link to a file. Link to the package's folder.".into());
+                return Err(
+                    "That link points to a file. Enter a link to the repository or package folder."
+                        .into(),
+                );
             }
             Some(_) => return Err(unusable()),
         };
@@ -93,9 +96,7 @@ impl Locator {
         if let Some(branch) = &branch
             && !valid_branch(branch)
         {
-            return Err(format!(
-                "\u{201c}{branch}\u{201d} isn't a valid branch name."
-            ));
+            return Err(format!("\"{branch}\" isn't a valid branch name."));
         }
         let path = PackagePath::parse(&path).ok_or("That link points outside the repository.")?;
         Ok(Self {
@@ -147,18 +148,18 @@ pub(crate) enum GitHubError {
     NoFolder,
     #[error("GitHub's rate limit was reached")]
     RateLimited { retry_at: SystemTime },
-    #[error("it's larger than {} MB", .0 / 1_000_000)]
+    #[error("Exceeds the {} MB download limit", .0 / 1_000_000)]
     TooLarge(u64),
     #[error("GitHub answered {0}")]
     Status(StatusCode),
-    #[error("GitHub sent a response Mira couldn't read")]
+    #[error("GitHub returned a response Mira couldn't read. Try again.")]
     Unexpected,
     #[error("{0}")]
     Network(String),
 }
 
 fn timed_out() -> GitHubError {
-    GitHubError::Network("GitHub took too long to answer".into())
+    GitHubError::Network("GitHub timed out. Try again.".into())
 }
 
 async fn metadata<T>(
@@ -769,7 +770,7 @@ mod tests {
             ),
             (
                 "github.com/a/b/blob/main/package.json",
-                "That's a link to a file. Link to the package's folder.",
+                "That link points to a file. Enter a link to the repository or package folder.",
             ),
             (
                 "github.com/a/b/tree/main/../x",
@@ -777,7 +778,7 @@ mod tests {
             ),
             (
                 "github.com/a/b/tree/bad..name",
-                "\u{201c}bad..name\u{201d} isn't a valid branch name.",
+                "\"bad..name\" isn't a valid branch name.",
             ),
         ] {
             assert_eq!(Locator::parse(link), Err(problem.into()), "{link}");

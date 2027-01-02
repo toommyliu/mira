@@ -400,14 +400,16 @@ async fn install(
                 }
             })
             .await
-            .context("Couldn't download .NET from GitHub. Check your connection")?;
+            .context(
+                "Couldn't download .NET from GitHub. Check your internet connection and try again.",
+            )?;
     }
     progress(RuntimeState::Verifying);
     let mut hash = Sha512::new();
     let size = io::copy(&mut File::open(&archive)?, &mut hash)?;
     ensure!(
         size == pin.size && hex::encode(hash.finalize()) == pin.sha512,
-        "The runtime download didn't match Mira's checksum"
+        "The .NET download didn't pass verification. Try again."
     );
     progress(RuntimeState::Extracting);
     let status = Command::new("/usr/bin/tar")
@@ -418,7 +420,7 @@ async fn install(
         .status()?;
     ensure!(
         status.success() && complete(work.path(), &pin.version),
-        "Couldn't unpack the runtime"
+        "Couldn't unpack .NET. Free up disk space or check your Mira folder, then try again."
     );
     fs::write(work.path().join(RUNTIME_RECEIPT), &pin.sha512)?;
     fs::remove_file(archive)?;
@@ -438,9 +440,9 @@ async fn install(
         dir.display()
     );
     let damaged = File::open(&dir)?;
-    damaged
-        .try_lock()
-        .context("Close other copies of Mira before repairing .NET")?;
+    damaged.try_lock().context(
+        "Another copy of Mira is installing .NET. Close other copies of Mira and try again.",
+    )?;
     rename(work.path(), &dir, libc::RENAME_SWAP)?;
     Ok(lease)
 }

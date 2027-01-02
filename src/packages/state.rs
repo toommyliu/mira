@@ -515,7 +515,7 @@ fn download<T, E: From<String>, Fut: Future<Output = Result<T, E>>>(
     })
 }
 
-const NOT_INSTALLED: &str = "This package isn't installed anymore.";
+const NOT_INSTALLED: &str = "This package is no longer installed.";
 
 #[cfg(test)]
 mod tests {

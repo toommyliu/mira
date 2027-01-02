@@ -734,12 +734,12 @@ mod tests {
                 (
                     packages.join("future").as_path(),
                     "future",
-                    Some("Needs Mira 999.0.0 or newer.")
+                    Some("This package requires Mira 999.0.0 or newer. Update Mira to install it.")
                 ),
                 (
                     packages.join("stripped").as_path(),
                     "stripped",
-                    Some("This isn't a Mira script package.")
+                    Some("This repository isn't a Mira package.")
                 ),
                 (skua.join("Scripts").as_path(), "Skua", None),
             ]

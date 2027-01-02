@@ -16,11 +16,11 @@ pub(crate) struct Manifest {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ManifestError {
-    #[error("This isn't a Mira script package.")]
+    #[error("This repository isn't a Mira package.")]
     NotAPackage,
     #[error("Its package.json isn't valid: {0}.")]
     Invalid(String),
-    #[error("Needs Mira {0} or newer.")]
+    #[error("This package requires Mira {0} or newer. Update Mira to install it.")]
     NeedsNewerMira(Version),
 }
 
