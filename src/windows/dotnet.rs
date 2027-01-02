@@ -350,19 +350,19 @@ mod tests {
         });
         let mut first = host(cx);
         let shown = screen(&mut first);
-        assert!(shown.contains("Restarting scripts on 2 accounts"));
+        assert!(shown.contains("Restarting 2 scripts on 2 accounts"));
         assert!(shown.contains("1 account is no longer saved.") && shown.contains("Stop"));
         let mut second = host(cx);
-        assert!(!screen(&mut second).contains("Restarting scripts"));
-        assert!(screen(&mut first).contains("Restarting scripts"));
+        assert!(!screen(&mut second).contains("Restarting "));
+        assert!(screen(&mut first).contains("Restarting "));
 
         first.update(|window, _| window.activate_window());
         press(&mut first, "f6 escape");
-        assert!(!screen(&mut first).contains("Restarting scripts"));
+        assert!(!screen(&mut first).contains("Restarting "));
         second.update(|window, _| window.activate_window());
-        assert!(!screen(&mut second).contains("Restarting scripts"));
+        assert!(!screen(&mut second).contains("Restarting "));
         first.update(|window, _| window.activate_window());
-        assert!(!screen(&mut first).contains("Restarting scripts"));
+        assert!(!screen(&mut first).contains("Restarting "));
     }
 
     #[gpui::test]
@@ -378,12 +378,12 @@ mod tests {
             first.update(|window, _| window.activate_window());
             first.run_until_parked();
             first.executor().advance_clock(Duration::from_secs(active));
-            assert_eq!(screen(&mut first).contains("Restarting scripts"), visible);
+            assert_eq!(screen(&mut first).contains("Restarting "), visible);
             second.update(|window, _| window.activate_window());
             second.run_until_parked();
             second.executor().advance_clock(Duration::from_secs(60));
-            assert!(!screen(&mut second).contains("Restarting scripts"));
-            assert_eq!(screen(&mut first).contains("Restarting scripts"), visible);
+            assert!(!screen(&mut second).contains("Restarting "));
+            assert_eq!(screen(&mut first).contains("Restarting "), visible);
         }
     }
 
@@ -397,11 +397,11 @@ mod tests {
         });
         let mut window = host(cx);
         let shown = screen(&mut window);
-        assert!(shown.contains("Restarting scripts on 1 account"));
+        assert!(shown.contains("Restarting 1 script on 1 account"));
         assert!(shown.contains("Verifying .NET"));
         progress.send_replace(RuntimeState::Ready);
         let shown = screen(&mut window);
-        assert!(shown.contains("Restarting scripts on 1 account"));
+        assert!(shown.contains("Restarting 1 script on 1 account"));
         assert!(!shown.contains("Verifying .NET"));
     }
 
@@ -435,9 +435,9 @@ mod tests {
         });
         let mut first = host(cx);
         let _second = host(cx);
-        assert!(screen(&mut first).contains("Restarting scripts"));
+        assert!(screen(&mut first).contains("Restarting "));
         cx.update(LaunchNotice::dismiss);
-        assert!(!screen(&mut first).contains("Restarting scripts"));
+        assert!(!screen(&mut first).contains("Restarting "));
     }
 
     #[gpui::test]

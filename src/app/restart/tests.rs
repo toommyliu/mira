@@ -343,7 +343,7 @@ impl Mira {
         assert!(self.text().contains("Stop"));
         let mut cx = VisualTestContext::from_window(self.front(), &self.cx);
         crate::test_support::press(&mut cx, "f6 tab enter");
-        assert!(!self.text().contains("Restarting scripts"));
+        assert!(!self.text().contains("Restarting "));
     }
 }
 
@@ -426,7 +426,7 @@ fn accounts_from_every_window_come_back_in_one_client_window() {
         }
         let windows = if start == Start::Client { 1 } else { 2 };
         assert_eq!(mira.cx.windows().len(), windows);
-        assert!(mira.text().contains("Restarting scripts on 3 accounts"));
+        assert!(mira.text().contains("Restarting 4 scripts on 3 accounts"));
 
         mira.online("main");
         let alt = mira.tab("alt");
@@ -670,7 +670,7 @@ fn clearing_a_password_before_the_window_opens_cancels_the_restart() {
     });
     mira.cx.run_until_parked();
     assert_eq!(mira.opened(), [None]);
-    assert!(!mira.text().contains("Restarting scripts"));
+    assert!(!mira.text().contains("Restarting "));
     mira.quit();
 }
 
@@ -685,7 +685,7 @@ fn clearing_a_password_before_the_manager_restarts_scripts_takes_the_notice_down
     });
     mira.cx.run_until_parked();
     assert_eq!(mira.clients(), []);
-    assert!(!mira.text().contains("Restarting scripts"));
+    assert!(!mira.text().contains("Restarting "));
     mira.quit();
 }
 
@@ -1003,7 +1003,7 @@ fn a_due_schedule_outranks_a_restart_even_when_its_script_is_gone() {
     ]);
     let mira = data.launch();
     let text = mira.text();
-    assert!(text.contains("Restarting scripts on 1 account"), "{text}");
+    assert!(text.contains("Restarting 1 script on 1 account"), "{text}");
     assert!(
         text.contains("A scheduled run took priority on 1 account. 1 account is no longer saved.")
     );
