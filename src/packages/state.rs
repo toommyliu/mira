@@ -100,7 +100,13 @@ impl PackageManager {
             let bin = root.with_file_name("trash");
             Arc::new(move |path| {
                 std::fs::create_dir_all(&bin)?;
-                std::fs::rename(path, bin.join(uuid::Uuid::new_v4().to_string()))
+                match std::fs::rename(path, bin.join(uuid::Uuid::new_v4().to_string())) {
+                    // The package root can link to a different volume.
+                    Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
+                        store::move_to_trash(path)
+                    }
+                    result => result,
+                }
             })
         };
         let mira = PackageStore::new(root, trash.clone(), Kind::Mira);
