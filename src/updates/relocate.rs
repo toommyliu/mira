@@ -95,11 +95,15 @@ pub(crate) fn offer(cx: &AsyncApp) -> bool {
             "Mira.app in your Applications folder changed while this alert was open."
         ))
     } else if moving {
-        place(&running, &target)
+        place(&running, &target).context(
+            "Check your permissions for Applications and free disk space, or move Mira in Finder.",
+        )
     } else {
         Ok(())
     };
-    let moved = ready.and_then(|()| bundle::reopen(&target));
+    let moved = ready.and_then(|()| {
+        bundle::reopen(&target).context("Try opening Mira directly from Applications.")
+    });
     if moved.is_ok()
         && let Some(original) = original.filter(|original| *original != target)
     {
@@ -113,7 +117,7 @@ pub(crate) fn offer(cx: &AsyncApp) -> bool {
                 main,
                 NSAlertStyle::Warning,
                 failure,
-                Some(&format!("{error:#}")),
+                Some(&error.to_string()),
                 &["Close"],
             );
             false
