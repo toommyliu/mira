@@ -117,11 +117,11 @@ impl Staged {
                     .arg(&staged.target)
                     .arg(&app)
                     .arg(patch))
-                .context("Couldn’t apply the update")?;
+                .context("Couldn't apply the update")?;
                 run(Command::new("/usr/bin/codesign")
                     .args(["--verify", "--deep", "--strict"])
                     .arg(&app))
-                .context("Couldn’t verify the patched app")?;
+                .context("Couldn't verify the patched app")?;
                 fs::remove_file(patch)?;
             }
         }
@@ -193,7 +193,7 @@ pub(super) fn reopen(app: &Path) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("Couldn’t schedule Mira to reopen")?;
+        .context("Couldn't schedule Mira to reopen")?;
     Ok(())
 }
 

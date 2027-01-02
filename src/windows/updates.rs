@@ -217,9 +217,9 @@ pub(super) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
                 .on_click(|_, _, cx| UpdateController::download(cx)),
             with_error(
                 card(if error.is_some() {
-                    "Download failed. Click to try again.".into()
+                    "Download failed".into()
                 } else {
-                    "Update available. Click to download.".into()
+                    "Update available".into()
                 }),
                 error,
             )
@@ -230,7 +230,7 @@ pub(super) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
             ),
         ),
         UpdateState::Downloading { progress, .. } => (
-            Button::icon("bar-update", Icon::Download, "Downloading update")
+            Button::icon("bar-update", Icon::Download, "Downloading update…")
                 .progress(*progress)
                 .cursor_not_allowed(),
             card(format!("Downloading… {:.0}%", progress * 100.0)),
@@ -241,13 +241,13 @@ pub(super) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
                 card(if error.is_some() {
                     "Install failed. Click to try again.".into()
                 } else {
-                    "Ready to install. Click to restart.".into()
+                    "Ready to restart".into()
                 }),
                 error,
             ),
         ),
         _ => (
-            Button::icon("bar-update", Icon::RotateCw, "Restarting").busy(true),
+            Button::icon("bar-update", Icon::RotateCw, "Restarting…").busy(true),
             card("Installing…".into()),
         ),
     };
@@ -320,8 +320,8 @@ impl RenderOnce for Restart {
                     (id, "dialog"),
                     open,
                     match version {
-                        Some(version) => format!("Install Mira {version} and restart?"),
-                        None => "Install the update and restart?".to_owned(),
+                        Some(version) => format!("Restart to install Mira {version}?"),
+                        None => "Restart to install the update?".to_owned(),
                     },
                 )
                 .alert()
@@ -332,7 +332,7 @@ impl RenderOnce for Restart {
                         .on_click(move |_, _, cx| cancel(cx)),
                 )
                 .action(
-                    Button::new("restart-accept", "Restart")
+                    Button::new("restart-accept", "Restart to update")
                         .variant(Variant::Primary)
                         .on_click(move |_, _, cx| {
                             accept(cx);

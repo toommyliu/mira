@@ -70,7 +70,7 @@ impl Channel {
 
     pub(crate) fn description(self) -> &'static str {
         match self {
-            Self::Stable => "Get new versions of Mira when they’re released.",
+            Self::Stable => "Get new versions of Mira when they're released.",
             Self::Nightly => "Get Mira changes early, up to a few times a day.",
         }
     }
@@ -252,11 +252,13 @@ impl UpdateController {
 
 const RUNNING_SCRIPTS_START_OVER: &str = "Running scripts on saved accounts will start over after the update. Scripts on other accounts will stop.";
 
+const RUNNING_SCRIPTS_STOP: &str = "Open tabs will close and their accounts will log out. Running scripts will stop and won't restart.";
+
 pub(crate) fn dialog_warning(cx: &App) -> &'static str {
     if crate::settings::restart_scripts_at_launch(cx) {
         RUNNING_SCRIPTS_START_OVER
     } else {
-        "Any running scripts will be interrupted. Make sure you're ready before continuing."
+        RUNNING_SCRIPTS_STOP
     }
 }
 
@@ -264,9 +266,9 @@ fn alert_warning(cx: &App) -> String {
     let scripts = if crate::settings::restart_scripts_at_launch(cx) {
         RUNNING_SCRIPTS_START_OVER
     } else {
-        "Any running scripts will be interrupted."
+        "Running scripts will stop."
     };
-    format!("Mira will restart to install it. {scripts}")
+    format!("Mira will restart to install the update. {scripts}")
 }
 
 fn announce(cx: &AsyncApp) {
@@ -281,34 +283,32 @@ fn announce(cx: &AsyncApp) {
         UpdateState::Current(_) => (
             NSAlertStyle::Informational,
             "You’re up to date!".into(),
-            Some(format!(
-                "Mira {installed} is currently the newest version available."
-            )),
-            &["OK"],
+            Some(format!("Mira {installed} is the newest version available.")),
+            &["Close"],
         ),
         UpdateState::Available { update, .. } => (
             NSAlertStyle::Informational,
-            format!("Mira {} is available.", version_label(&update.version)),
-            Some(format!("You’re running Mira {installed}.")),
+            format!("Mira {} is available", version_label(&update.version)),
+            Some(format!("You're running Mira {installed}.")),
             &["Download", "Later"],
         ),
         UpdateState::Downloading { update, .. } => (
             NSAlertStyle::Informational,
             format!(
-                "Mira {} is already downloading.",
+                "Mira {} is already downloading",
                 version_label(&update.version)
             ),
             None,
-            &["OK"],
+            &["Close"],
         ),
         UpdateState::Ready { update, .. } => (
             NSAlertStyle::Informational,
             format!(
-                "Mira {} is ready to install.",
+                "Mira {} is ready to install",
                 version_label(&update.version)
             ),
             Some(cx.update(|cx| alert_warning(cx))),
-            &["Restart", "Later"],
+            &["Restart to update", "Later"],
         ),
         UpdateState::Failed(error) => (
             NSAlertStyle::Warning,
@@ -318,13 +318,13 @@ fn announce(cx: &AsyncApp) {
         ),
         UpdateState::Unavailable(reason) => (
             NSAlertStyle::Informational,
-            "Automatic updates are not available right now.".into(),
+            "Updates aren't available".into(),
             Some(
                 reason
                     .as_ref()
                     .map_or("This is a development build.".into(), ToString::to_string),
             ),
-            &["OK"],
+            &["Close"],
         ),
         UpdateState::Idle | UpdateState::Checking | UpdateState::Restarting(_) => return,
     };
@@ -756,11 +756,11 @@ mod tests {
             crate::settings::init(folder.path().join("settings.json"), cx);
             assert_eq!(
                 dialog_warning(cx),
-                "Any running scripts will be interrupted. Make sure you're ready before continuing."
+                "Open tabs will close and their accounts will log out. Running scripts will stop and won't restart."
             );
             assert_eq!(
                 alert_warning(cx),
-                "Mira will restart to install it. Any running scripts will be interrupted."
+                "Mira will restart to install the update. Running scripts will stop."
             );
             crate::settings::set_restart_scripts_at_launch(true, cx);
             assert_eq!(
@@ -769,7 +769,7 @@ mod tests {
             );
             assert_eq!(
                 alert_warning(cx),
-                "Mira will restart to install it. Running scripts on saved accounts will start over after the update. Scripts on other accounts will stop."
+                "Mira will restart to install the update. Running scripts on saved accounts will start over after the update. Scripts on other accounts will stop."
             );
         });
     }
