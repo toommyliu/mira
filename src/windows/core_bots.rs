@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -81,18 +81,41 @@ impl Wardrobe {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Action {
+    Read,
+    Save,
+}
+
+impl Action {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Save => "save",
+        }
+    }
+}
+
 struct Problem {
-    action: &'static str,
+    action: Action,
     path: PathBuf,
-    error: std::io::Error,
+    error: io::Error,
 }
 
 impl Problem {
-    fn new(action: &'static str, path: PathBuf, error: std::io::Error) -> Self {
+    fn new(action: Action, path: PathBuf, error: io::Error) -> Self {
+        tracing::warn!(%error, path = %path.display(), "couldn't {} CoreBots options", action.verb());
         Self {
             action,
             path,
             error,
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self.action {
+            Action::Read => "Couldn't read CoreBots options",
+            Action::Save => "Couldn't save CoreBots options",
         }
     }
 
@@ -103,9 +126,16 @@ impl Problem {
             error,
         } = self;
         if redacted {
-            format!("Couldn't {action} this account's options file: {error}")
+            match error.kind() {
+                io::ErrorKind::PermissionDenied => {
+                    "Allow access to your Skua folder and try again."
+                }
+                io::ErrorKind::StorageFull => "Your disk is full. Free up space and try again.",
+                _ => "Check your Skua folder and try again.",
+            }
+            .to_owned()
         } else {
-            format!("Couldn't {action} {}: {error}", path.display())
+            format!("Couldn't {} {}: {error}", action.verb(), path.display())
         }
     }
 }
@@ -234,7 +264,7 @@ impl CoreBotsPage {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let loaded = match self.path() {
             Some(path) => {
-                CoreBotOptions::load(&path).map_err(|error| Problem::new("read", path, error))
+                CoreBotOptions::load(&path).map_err(|error| Problem::new(Action::Read, path, error))
             }
             None => Ok(CoreBotOptions::default()),
         };
@@ -304,7 +334,7 @@ impl CoreBotsPage {
         let mut options = match CoreBotOptions::load(&path) {
             Ok(options) => options,
             Err(error) => {
-                self.problem = Some(Problem::new("read", path, error));
+                self.problem = Some(Problem::new(Action::Read, path, error));
                 cx.notify();
                 return;
             }
@@ -321,7 +351,7 @@ impl CoreBotsPage {
             }
             Err(error) => {
                 self.show_options(self.options.clone(), cx);
-                self.problem = Some(Problem::new("save", path, error));
+                self.problem = Some(Problem::new(Action::Save, path, error));
             }
         }
         cx.notify();
@@ -542,13 +572,9 @@ impl Render for CoreBotsPage {
         let [general, timing, boosts, other] = core_bots::SECTIONS;
         let mut groups: Vec<AnyElement> = Vec::new();
         groups.extend(self.problem.as_ref().map(|problem| {
-            Alert::new(
-                "core-bots-problem",
-                Tone::Danger,
-                "Couldn't use the options file",
-            )
-            .body(problem.text(redacted::on(cx)))
-            .into_any_element()
+            Alert::new("core-bots-problem", Tone::Danger, problem.title())
+                .body(problem.text(redacted::on(cx)))
+                .into_any_element()
         }));
         let inventory = match &self.wardrobe {
             Reading::Waiting { .. } => Some("Loading inventory…"),
