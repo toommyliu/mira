@@ -97,7 +97,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
     #[cfg(not(debug_assertions))]
     let (logging, startup) = installed()?;
     #[cfg(debug_assertions)]
-    let Some((profile, startup)) = dev::open()? else {
+    let Some((profile_lock, startup)) = dev::open()? else {
         return Ok(());
     };
     #[cfg(debug_assertions)]
@@ -112,7 +112,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
                 scripting::drain_compiler();
                 drop(logging);
                 #[cfg(debug_assertions)]
-                drop(profile);
+                drop(profile_lock);
             });
             let folder = startup.data.clone();
             cx.background_spawn(async move { sweep_app_data(&folder) })

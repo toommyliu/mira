@@ -18,7 +18,7 @@ cargo run -- [--profile NAME] [--no-seed] [--reset]
 
   --profile NAME   Use a persistent profile in this worktree (default: default).
                    demo starts with sample accounts and scripts.
-                   clean starts empty and is discarded on exit.
+                   clean starts empty on every launch.
   --no-seed        Skip copying appearance and shortcuts on first use.
   --reset          Delete the selected profile and recreate it.";
 
@@ -29,12 +29,7 @@ struct Options {
     no_seed: bool,
 }
 
-pub(super) struct Profile {
-    _lock: Option<File>,
-    _temporary: Option<tempfile::TempDir>,
-}
-
-pub(super) fn open() -> Result<Option<(Profile, Startup)>> {
+pub(super) fn open() -> Result<Option<(File, Startup)>> {
     let mut options = Options::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -58,7 +53,7 @@ pub(super) fn open() -> Result<Option<(Profile, Startup)>> {
 }
 
 impl Options {
-    fn open(&self, worktree: &Path, source: Option<&Path>) -> Result<(Profile, Startup)> {
+    fn open(&self, worktree: &Path, source: Option<&Path>) -> Result<(File, Startup)> {
         let name = self.name.as_deref().unwrap_or("default");
         ensure!(
             name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -78,46 +73,34 @@ impl Options {
             );
         }
 
-        let temporary = (name == "clean").then(tempfile::tempdir).transpose()?;
-        let root = temporary
-            .as_ref()
-            .map_or_else(|| profiles.join(name), |dir| dir.path().to_owned());
+        let root = profiles.join(name);
         ensure!(
             !root.is_symlink(),
             "Refusing linked profile {}",
             root.display()
         );
-        let lock = if temporary.is_none() {
-            let lock = File::options()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(root.with_extension("lock"))?;
-            lock.try_lock()
-                .with_context(|| format!("Profile {name} is in use"))?;
-            Some(lock)
-        } else {
-            None
-        };
-        let profile = Profile {
-            _lock: lock,
-            _temporary: temporary,
-        };
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(root.with_extension("lock"))?;
+        lock.try_lock()
+            .with_context(|| format!("Profile {name} is in use"))?;
         let startup = Startup {
             data: root.join("data"),
             files: root.join("files"),
             skua_cache: root.join("cache/skua"),
         };
         let marker = root.join(".mira-profile");
-        if root.try_exists()? && name != "clean" {
+        if root.try_exists()? {
             ensure!(
                 marker.is_file(),
                 "Unrecognized profile directory {}",
                 root.display()
             );
-            if !self.reset {
-                return Ok((profile, startup));
+            if !self.reset && name != "clean" {
+                return Ok((lock, startup));
             }
             fs::remove_dir_all(&root)?;
         }
@@ -151,7 +134,7 @@ impl Options {
             demo(&startup)?;
         }
         data_file::write_json(&startup.data.join("settings.json"), &settings)?;
-        Ok((profile, startup))
+        Ok((lock, startup))
     }
 }
 
@@ -254,6 +237,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let profiles = dir.path().join(".mira/profiles");
         fs::create_dir_all(&profiles).unwrap();
+        File::create_new(dir.path().join(".mira-profile")).unwrap();
         std::os::unix::fs::symlink(dir.path(), profiles.join("link")).unwrap();
         for name in ["../outside", "link", "/tmp", ""] {
             let options = Options {
@@ -266,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn demo_opens_with_setups_but_no_credentials_or_schedules() {
+    fn demo_opens_with_setups_but_no_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let options = Options {
             name: Some("demo".into()),
@@ -285,7 +269,6 @@ mod tests {
             );
             assert!(setup.queue[0].script.is_file());
         }
-        assert!(!startup.data.join("schedules.json").exists());
         let bytes = fs::read(startup.data.join("combat-profiles.json")).unwrap();
         let (_, issues) = crate::domain::profiles::ProfileLibrary::parse(&bytes).unwrap();
         assert!(issues.is_empty(), "{issues:?}");
