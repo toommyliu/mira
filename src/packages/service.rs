@@ -30,7 +30,7 @@ pub(crate) enum Failure {
     #[error("Installation cancelled.")]
     Cancelled,
     #[error("This package is already installed.")]
-    AlreadyInstalled(PathBuf),
+    AlreadyInstalled { root: PathBuf, name: String },
     #[error("{0}")]
     Other(String),
 }
@@ -86,7 +86,10 @@ pub(crate) async fn install(
             let collection = Collection::at(locator).ok_or_else(|| NOT_A_COLLECTION.to_owned())?;
             if let Some(receipt) = collection.receipt(store)? {
                 verify_collection(store, &receipt)?;
-                return Err(Failure::AlreadyInstalled(store.package(collection.folder)));
+                return Err(Failure::AlreadyInstalled {
+                    root: store.package(collection.folder),
+                    name: collection.name.into(),
+                });
             }
             if let Some(needed) = collection.needs
                 && needed.receipt(store)?.is_none()
@@ -113,7 +116,14 @@ pub(crate) async fn install(
             .collect(),
         Kind::Skua => Vec::new(),
     };
-    let already = |(dir, _): &(String, Receipt)| Failure::AlreadyInstalled(store.package(dir));
+    let already = |(dir, receipt): &(String, Receipt)| {
+        let root = store.package(dir);
+        let name = fs::read(root.join("package.json"))
+            .ok()
+            .and_then(|bytes| Manifest::parse(&bytes).ok())
+            .map_or_else(|| receipt.repo.clone(), |manifest| manifest.name);
+        Failure::AlreadyInstalled { root, name }
+    };
     let source = Source {
         owner: repository.owner,
         repo: repository.name,
@@ -773,9 +783,10 @@ mod tests {
 
         assert_eq!(
             install(&github, &world.store, &dailies()).await,
-            Err(Failure::AlreadyInstalled(
-                world.store.package("o-r-dailies")
-            ))
+            Err(Failure::AlreadyInstalled {
+                root: world.store.package("o-r-dailies"),
+                name: "Dailies".into(),
+            })
         );
         assert_eq!(world.packages(), ["o-r-dailies"]);
         assert_eq!(world.downloads(), 1);
@@ -928,14 +939,20 @@ mod tests {
             .route("/repos/o/r/branches/feat/x", Reply::status(404));
         assert_eq!(
             install(&github, &world.store, &link).await,
-            Err(Failure::AlreadyInstalled(installed.clone()))
+            Err(Failure::AlreadyInstalled {
+                root: installed.clone(),
+                name: "Dailies".into(),
+            })
         );
         assert_eq!(branch_lookups(&world), lookups);
 
         let other = Locator::parse("github.com/o/r/tree/main/pkgs/dailies").unwrap();
         assert_eq!(
             install(&github, &world.store, &other).await,
-            Err(Failure::AlreadyInstalled(installed))
+            Err(Failure::AlreadyInstalled {
+                root: installed,
+                name: "Dailies".into(),
+            })
         );
 
         let world = World::new();
