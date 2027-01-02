@@ -464,6 +464,102 @@ fn snapshot_preset_menu() {
             },
         );
     }
+    snapshot_window_with(
+        "scripts-edit-presets",
+        (MIN_WIDTH, MIN_HEIGHT),
+        "Alt 1",
+        &[(
+            "scripts/farm.ts",
+            include_str!("../../../../examples/farm.ts"),
+        )],
+        |_| {},
+        |cx, window| {
+            update_scripts(cx, window, |scripts, cx| {
+                let path = scripts.folder.join("farm.ts");
+                crate::script_inputs::edit(&path, cx, |i| {
+                    if !i.presets.is_empty() {
+                        return;
+                    }
+                    let values = |quantity: u32| {
+                        serde_json::json!({
+                            "monster": "Skeleton Warrior",
+                            "item": "Bone Dust",
+                            "quantity": quantity
+                        })
+                        .as_object()
+                        .unwrap()
+                        .clone()
+                    };
+                    i.create("Weekly farm", values(1000));
+                    i.create("Daily restock", values(500));
+                });
+                let daily = crate::script_inputs::inputs(&path, cx).unwrap().presets[1].id;
+                if crate::accounts::AccountsStore::read(cx).setups().is_empty() {
+                    let _ = crate::accounts::AccountsStore::save_setup(
+                        None,
+                        "Morning",
+                        |setup| {
+                            setup.queue.push(crate::accounts::setups::Step {
+                                script: path.clone(),
+                                preset: Some(daily),
+                            });
+                        },
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+            pointer(
+                gpui::point(px(663.0), px(62.0)),
+                Some(gpui::MouseButton::Left),
+            )(cx, window);
+            mira_ui::press_keys(cx, window, &["e", "enter"]);
+        },
+    );
+    snapshot_window_with(
+        "scripts-edit-presets-scroll",
+        (MIN_WIDTH, MIN_HEIGHT),
+        "Alt 1",
+        &[(
+            "scripts/farm.ts",
+            include_str!("../../../../examples/farm.ts"),
+        )],
+        |_| {},
+        |cx, window| {
+            update_scripts(cx, window, |scripts, cx| {
+                let path = scripts.folder.join("farm.ts");
+                crate::script_inputs::edit(&path, cx, |i| {
+                    if !i.presets.is_empty() {
+                        return;
+                    }
+                    let values = |quantity: u32| {
+                        serde_json::json!({
+                            "monster": "Skeleton Warrior",
+                            "item": "Bone Dust",
+                            "quantity": quantity
+                        })
+                        .as_object()
+                        .unwrap()
+                        .clone()
+                    };
+                    for n in 1..=10 {
+                        i.create(&format!("Preset {n}"), values(n * 100));
+                    }
+                });
+                cx.notify();
+            });
+            pointer(
+                gpui::point(px(730.0), px(62.0)),
+                Some(gpui::MouseButton::Left),
+            )(cx, window);
+            mira_ui::press_keys(cx, window, &["e", "enter"]);
+            cx.update_window(window, |_, window, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("Preset 2".into()));
+                window.dispatch_keystroke(gpui::Keystroke::parse("cmd-v").unwrap(), cx);
+            })
+            .unwrap();
+        },
+    );
 }
 
 #[test]
