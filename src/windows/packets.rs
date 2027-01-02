@@ -861,7 +861,7 @@ impl Packets {
             drag.end();
             let (title, body) = match (empty, capturing) {
                 (true, _) if self.automation().is_none() => {
-                    ("Player stopped", "No packets were captured.")
+                    ("Tab stopped", "No packets were captured.")
                 }
                 (true, false) => (
                     "Capture is off",
@@ -1545,10 +1545,7 @@ impl Render for Packets {
             (Some(automation), Page::Send) if self.automation().is_some() => {
                 self.send_page(&theme, automation, cx)
             }
-            _ => shown_tab::unavailable(
-                self.shown.as_ref(),
-                "Open a tab to log and send its packets.",
-            ),
+            _ => shown_tab::unavailable(self.shown.as_ref(), "Open a tab to log and send packets."),
         };
         let this = cx.weak_entity();
         div()

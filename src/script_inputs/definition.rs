@@ -485,13 +485,13 @@ fn declared_meta(program: &Program) -> Result<Meta, DefinitionError> {
         if slot.is_some() {
             return Err(error(
                 property.key.span().start,
-                format!("{path} is declared twice"),
+                format!("{path} is declared more than once"),
             ));
         }
         let value = &property.value;
         let at = value.span().start;
         let Ok(Literal::Text(text)) = literal(value, &path) else {
-            return Err(error(at, format!("{path} must be written out as text")));
+            return Err(error(at, format!("{path} must be a string literal")));
         };
         if text.trim().is_empty() {
             return Err(error(at, format!("{path} can't be empty")));
@@ -555,13 +555,13 @@ fn properties<'a>(
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             return Err(error(
                 property.span().start,
-                format!("{path} can't use `...` spreads"),
+                format!("{path} can't use `...` spread syntax"),
             ));
         };
         if property.computed || property.method || property.shorthand {
             return Err(error(
                 property.span.start,
-                format!("{path} can only have plain `key: value` properties"),
+                format!("{path} can only contain static `key: value` properties"),
             ));
         }
         let name = match &property.key {
@@ -574,14 +574,14 @@ fn properties<'a>(
             key => {
                 return Err(error(
                     key.span().start,
-                    format!("{path} keys must be plain names"),
+                    format!("{path} keys must be identifiers or string literals"),
                 ));
             }
         };
         if seen.iter().any(|(seen, ..)| *seen == name) {
             return Err(error(
                 property.key.span().start,
-                format!("{path}.{name} is declared twice"),
+                format!("{path}.{name} is declared more than once"),
             ));
         }
         seen.push((name, property.key.span().start, &property.value));
@@ -596,7 +596,7 @@ fn definition(object: &ObjectExpression) -> Result<Definition, DefinitionError> 
         if !is_identifier(&key) || key == "__proto__" {
             return Err(error(
                 offset,
-                format!("inputs.{key} must be named like a JavaScript variable"),
+                format!("inputs.{key} must be a valid JavaScript identifier"),
             ));
         }
         let Expression::ObjectExpression(object) = value.get_inner_expression() else {
@@ -629,9 +629,7 @@ fn literal(value: &Expression, path: &str) -> Result<Literal, DefinitionError> {
     let unsupported = || {
         error(
             value.span().start,
-            format!(
-                "{path} must be written out as text, a number, true or false, or a list of text"
-            ),
+            format!("{path} must be a literal string, number, boolean, or array of strings"),
         )
     };
     match value {
@@ -666,7 +664,7 @@ fn literal(value: &Expression, path: &str) -> Result<Literal, DefinitionError> {
                     Literal::Text(text) => Ok(text),
                     _ => Err(error(
                         element.span().start,
-                        format!("{path} can only list text"),
+                        format!("{path} must be an array of string literals"),
                     )),
                 },
             })
@@ -686,13 +684,13 @@ fn field(
     let Some(kind) = find("type") else {
         return Err(error(
             offset,
-            format!("{path} needs a type: \"string\", \"number\", \"boolean\" or \"select\""),
+            format!("{path} requires a `type`: \"string\", \"number\", \"boolean\", or \"select\""),
         ));
     };
     let Literal::Text(kind_name) = &kind.value else {
         return Err(error(
             kind.value_offset,
-            format!("{path}.type must be text"),
+            format!("{path}.type must be a string literal"),
         ));
     };
     let allowed: &[&str] = match kind_name.as_str() {
@@ -704,7 +702,7 @@ fn field(
             return Err(error(
                 kind.value_offset,
                 format!(
-                    "{path}.type must be \"string\", \"number\", \"boolean\" or \"select\", not {kind_name:?}"
+                    "{path}.type must be \"string\", \"number\", \"boolean\", or \"select\", not \"{kind_name}\""
                 ),
             ));
         }
@@ -714,7 +712,7 @@ fn field(
         if !["type", "label", "description"].contains(&name) && !allowed.contains(&name) {
             return Err(error(
                 property.offset,
-                format!("{path}.{name} isn't a setting of a {kind_name} input"),
+                format!("{path}.{name} isn't a valid property for a \"{kind_name}\" input"),
             ));
         }
     }
@@ -774,7 +772,7 @@ fn field(
     let label = match text("label")? {
         Some((label, _)) if !label.trim().is_empty() => label.clone(),
         Some((_, at)) => return Err(error(at, format!("{path}.label can't be empty"))),
-        None => return Err(error(offset, format!("{path} needs a label"))),
+        None => return Err(error(offset, format!("{path} requires a `label`"))),
     };
     let description = text("description")?.map(|(text, _)| text.clone());
     let kind = match kind_name.as_str() {
@@ -828,7 +826,7 @@ fn field(
             {
                 return Err(error(
                     at,
-                    format!("{path}.max must be at least min ({min})"),
+                    format!("{path}.max can't be less than `min`, which is {min}"),
                 ));
             }
             let (min, max) = (min.map(|(min, _)| min), max.map(|(max, _)| max));
@@ -849,7 +847,7 @@ fn field(
         },
         _ => {
             let Some((options, at)) = texts("options")? else {
-                return Err(error(offset, format!("{path} needs options")));
+                return Err(error(offset, format!("{path} requires `options`")));
             };
             if options.is_empty() {
                 return Err(error(at, format!("{path}.options can't be empty")));
@@ -1066,7 +1064,7 @@ mod tests {
         assert_eq!(broken.meta.description.as_deref(), Some("Kills."));
         assert_eq!(
             broken.inputs,
-            Err("hunt.ts:2:32: inputs.kills needs a type: \"string\", \"number\", \"boolean\" or \"select\"".into())
+            Err("hunt.ts:2:32: inputs.kills requires a `type`: \"string\", \"number\", \"boolean\", or \"select\"".into())
         );
         assert!(matches!(
             extract(
@@ -1166,11 +1164,11 @@ mod tests {
             ),
             (
                 "export const inputs = { ...more };",
-                "hunt.ts:1:25: inputs can't use `...` spreads",
+                "hunt.ts:1:25: inputs can't use `...` spread syntax",
             ),
             (
                 "export const inputs = { [key]: {} };",
-                "hunt.ts:1:25: inputs can only have plain",
+                "hunt.ts:1:25: inputs can only contain static",
             ),
             (
                 "export const inputs = { kills: base };",
@@ -1178,19 +1176,19 @@ mod tests {
             ),
             (
                 "export const inputs = { \"bad key\": { type: \"boolean\", label: \"A\" } };",
-                "inputs.bad key must be named like a JavaScript variable",
+                "inputs.bad key must be a valid JavaScript identifier",
             ),
             (
                 "export const inputs = { kills: { label: \"Kills\" } };",
-                "inputs.kills needs a type",
+                "inputs.kills requires a `type`",
             ),
             (
                 "export const inputs = { kills: { type: \"integer\", label: \"Kills\" } };",
-                "inputs.kills.type must be \"string\", \"number\", \"boolean\" or \"select\", not \"integer\"",
+                "inputs.kills.type must be \"string\", \"number\", \"boolean\", or \"select\", not \"integer\"",
             ),
             (
                 "export const inputs = { kills: { type: \"number\" } };",
-                "inputs.kills needs a label",
+                "inputs.kills requires a `label`",
             ),
             (
                 "export const inputs = { kills: { type: \"number\", label: \" \" } };",
@@ -1198,11 +1196,11 @@ mod tests {
             ),
             (
                 "export const inputs = { kills: { type: \"number\", label: \"Карта 🌙\", defualt: 5 } };",
-                "hunt.ts:1:69: inputs.kills.defualt isn't a setting of a number input",
+                "hunt.ts:1:69: inputs.kills.defualt isn't a valid property for a \"number\" input",
             ),
             (
                 "export const inputs = { kills: { type: \"number\", label: \"Kills\", options: [] } };",
-                "inputs.kills.options isn't a setting of a number input",
+                "inputs.kills.options isn't a valid property for a \"number\" input",
             ),
             (
                 "export const inputs = { kills: { type: \"number\", label: \"Kills\", default: \"5\" } };",
@@ -1210,11 +1208,11 @@ mod tests {
             ),
             (
                 "export const inputs = { kills: { type: \"number\", label: \"Kills\", default: KILLS } };",
-                "inputs.kills.default must be written out",
+                "inputs.kills.default must be a literal",
             ),
             (
                 "export const inputs = { kills: { type: \"number\", label: `Kills ${n}` } };",
-                "inputs.kills.label must be written out",
+                "inputs.kills.label must be a literal",
             ),
             (
                 "export const inputs = { kills: { type: \"number\", label: \"Kills\", min: 1, default: 0 } };",
@@ -1230,7 +1228,7 @@ mod tests {
             ),
             (
                 "export const inputs = { kills: { type: \"number\", label: \"Kills\", min: 5, max: 1 } };",
-                "inputs.kills.max must be at least min (5)",
+                "inputs.kills.max can't be less than `min`, which is 5",
             ),
             (
                 "export const inputs = { kills: { type: \"number\", label: \"Kills\", max: 1e999 } };",
@@ -1238,7 +1236,7 @@ mod tests {
             ),
             (
                 "export const inputs = { kills: { type: \"number\", label: \"Kills\", label: \"Again\" } };",
-                "inputs.kills.label is declared twice",
+                "inputs.kills.label is declared more than once",
             ),
             (
                 "export const inputs = { name: { type: \"string\", label: \"Name\", required: true, default: \"\" } };",
@@ -1246,7 +1244,7 @@ mod tests {
             ),
             (
                 "export const inputs = { day: { type: \"select\", label: \"Day\" } };",
-                "inputs.day needs options",
+                "inputs.day requires `options`",
             ),
             (
                 "export const inputs = { day: { type: \"select\", label: \"Day\", options: [] } };",
@@ -1258,7 +1256,7 @@ mod tests {
             ),
             (
                 "export const inputs = { day: { type: \"select\", label: \"Day\", options: [\"A\", 1] } };",
-                "inputs.day.options can only list text",
+                "inputs.day.options must be an array of string literals",
             ),
             (
                 "export const inputs = { day: { type: \"select\", label: \"Day\", options: [\"A\"], default: \"B\" } };",
@@ -1307,7 +1305,7 @@ mod tests {
             ),
             (
                 "export const meta = { name: 5 };",
-                "hunt.ts:1:29: meta.name must be written out as text",
+                "hunt.ts:1:29: meta.name must be a string literal",
             ),
             (
                 "export const meta = { description: \" \" };",
@@ -1315,11 +1313,11 @@ mod tests {
             ),
             (
                 "const name = \"Hunt\";\nexport const meta = { name };",
-                "hunt.ts:2:23: meta.name must be written out as text",
+                "hunt.ts:2:23: meta.name must be a string literal",
             ),
             (
                 "export const meta = { name: \"A\", name: \"B\" };",
-                "meta.name is declared twice",
+                "meta.name is declared more than once",
             ),
         ];
         for (source, expected) in cases {

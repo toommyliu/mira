@@ -376,7 +376,7 @@ fn a_playing_queue_waits_on_a_missing_first_row_until_it_is_fixed_or_removed(
         assert_eq!(rows[1].values.as_ref().unwrap()["count"], 1);
         assert_eq!(rows[2].values.as_ref().unwrap()["count"], 7);
         let shown = tree(cx).to_string();
-        assert!(shown.contains("Queued inputs are missing"), "{shown}");
+        assert!(shown.contains("No inputs set"), "{shown}");
 
         tab_to(
             &scripts,

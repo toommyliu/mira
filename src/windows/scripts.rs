@@ -249,7 +249,7 @@ enum Page {
 
 const PAGES: [Page; 3] = [Page::Library(None), Page::Queue, Page::Log];
 const SKUA_PAGES: [&str; 2] = ["Scripts", "CoreBots"];
-const SKUA_ROOMS: &str = "Skua scripts take their rooms from CoreBots options.";
+const SKUA_ROOMS: &str = "Skua scripts use the room settings in CoreBots.";
 
 #[derive(Clone)]
 enum SourceState {
@@ -1623,7 +1623,7 @@ impl ScriptsWindow {
                 |sources, collapsed| sources.folders = collapsed,
             )
             .child(
-                Button::icon("add-folder", Icon::Plus, "Add folder")
+                Button::icon("add-folder", Icon::Plus, "Add folder…")
                     .size(Size::Small)
                     .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
             ),
@@ -1642,7 +1642,7 @@ impl ScriptsWindow {
                     .gap(layout.space(1.0))
                     .children(self.package_updates(cx))
                     .child(
-                        Button::icon("install-package", Icon::Plus, "Install package")
+                        Button::icon("install-package", Icon::Plus, "Install package…")
                             .size(Size::Small)
                             .busy(installing)
                             .disabled(busy)
@@ -2677,7 +2677,8 @@ impl ScriptsWindow {
             {
                 let id = queued.id;
                 body.push(
-                    Alert::new("queue-defaults", Tone::Warning, "Queued inputs are missing")
+                    Alert::new("queue-defaults", Tone::Warning, "No inputs set")
+                        .body("Fill in the inputs below or use defaults.")
                         .action(
                             Button::new("use-defaults", "Use defaults")
                                 .size(Size::Small)
@@ -2718,7 +2719,7 @@ impl ScriptsWindow {
                 .map(|message| {
                     Alert::new("queued-failed", Tone::Danger, "Failed")
                         .body(if super::redacted::on(cx) {
-                            "Script failed".into()
+                            "Details are hidden while Redact is on.".into()
                         } else {
                             message
                         })
@@ -2875,7 +2876,7 @@ impl ScriptsWindow {
         let folder_empty = |root: PathBuf, cx: &mut Context<Self>| {
             Empty::new(
                 "No scripts here",
-                format!("Put .ts or .js files in {}.", home_relative(&root)),
+                format!("Add .ts or .js files to {}.", home_relative(&root)),
             )
             .action(
                 Button::new("empty-source-show", "Show in Finder")
@@ -2895,8 +2896,8 @@ impl ScriptsWindow {
         Some(match (&source.problem, &source.kind) {
             (Some(problem), SourceKind::Folder) => {
                 let root = root.clone();
-                Empty::new(format!("Can't load {}", source.name), problem).action(
-                    Button::new("empty-source-locate", "Locate…")
+                Empty::new(format!("Couldn't load {}", source.name), problem).action(
+                    Button::new("empty-source-locate", "Locate folder…")
                         .size(Size::Small)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.locate_folder(root.clone(), window, cx)
@@ -2904,7 +2905,7 @@ impl ScriptsWindow {
                 )
             }
             (Some(problem), SourceKind::Package { .. } | SourceKind::Skua { .. }) => {
-                Empty::new(format!("Can't load {}", source.name), problem)
+                Empty::new(format!("Couldn't load {}", source.name), problem)
             }
             (None, SourceKind::Package { .. } | SourceKind::Skua { .. }) => {
                 Empty::new("No scripts here", "This package has no scripts.")
@@ -3290,10 +3291,10 @@ impl Render for ScriptsWindow {
                     .child(theme.column_rule())
                     .children(navigation.map(|navigation| inspected(detail, &navigation.detail)))
             }
-            Page::Queue if !has_tab => body.justify_center().items_center().child(Empty::new(
-                "No tabs open",
-                "Open a tab to queue scripts on it.",
-            )),
+            Page::Queue if !has_tab => body
+                .justify_center()
+                .items_center()
+                .child(Empty::new("No tabs open", "Open a tab to queue scripts.")),
             Page::Queue if queue.is_empty() => body.justify_center().items_center().child(
                 Empty::new("Nothing queued", "Pick a script and choose Add to queue."),
             ),
@@ -3308,7 +3309,7 @@ impl Render for ScriptsWindow {
             }
             Page::CoreBots if !has_tab => body.justify_center().items_center().child(Empty::new(
                 "No tabs open",
-                "Open a tab to change its CoreBots options.",
+                "Open a tab to change CoreBots options.",
             )),
             Page::CoreBots => body.child(div().flex_1().min_w_0().child(self.core_bots.clone())),
             Page::Log => body.child(self.log.clone()),
@@ -3471,14 +3472,13 @@ pub(super) fn status_of(view: &PlayerView, cx: &App) -> Option<RunStatus> {
         ScriptPhase::Stopping => (format!("Stopping {name}"), Activity::Waiting),
         ScriptPhase::Finished => (format!("{name} finished"), Activity::Idle),
         ScriptPhase::Stopped => (format!("{name} stopped"), Activity::Stopped),
-        ScriptPhase::Failed(_) if redact => (format!("{name} failed"), Activity::Failed),
-        ScriptPhase::Failed(message) => (format!("{name} failed: {message}"), Activity::Failed),
+        ScriptPhase::Failed(_) => (format!("{name} failed"), Activity::Failed),
     };
     let failure = shown.phase.failure().map(|message| Failure {
         title: format!("{name} failed").into(),
         script: home_relative(&shown.entry),
         message: if redact {
-            "Script failed".into()
+            "Details are hidden while Redact is on.".into()
         } else {
             message.to_owned().into()
         },
@@ -3499,7 +3499,7 @@ pub(super) fn progress(state: &QueueState) -> Option<SharedString> {
             ScriptPhase::Running => Some("Running".into()),
             ScriptPhase::NeedsInput => Some("Waiting for you".into()),
             ScriptPhase::Stopping => Some("Stopping".into()),
-            ScriptPhase::Held => Some("Waiting to restart".into()),
+            ScriptPhase::Held => Some("Waiting to reconnect".into()),
             ScriptPhase::Loaded
             | ScriptPhase::Queued
             | ScriptPhase::Finished
@@ -3796,7 +3796,7 @@ fn options_panel(
         .child(
             Switch::new("safe-start", "Safe start and stop", options.safe_start_stop)
                 .trailing()
-                .description("Best effort attempt to start or stop the script at your house.")
+                .description("Try to move to your house before starting or stopping the script.")
                 .disabled(!editable)
                 .on_toggle(toggle(|options, on| options.safe_start_stop = on)),
         )

@@ -3749,7 +3749,7 @@ export default function* () {
             );
             assert_eq!(readers.manager, readers.sidebar);
             assert!(readers.stops);
-            assert_eq!(readers.queue, [Some("Waiting to restart".to_owned())]);
+            assert_eq!(readers.queue, [Some("Waiting to reconnect".to_owned())]);
             assert_eq!(
                 readers.header,
                 Some((

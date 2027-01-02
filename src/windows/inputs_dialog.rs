@@ -195,10 +195,10 @@ impl InputsDialog {
             return Some("This script points to a different file. Close and reopen its inputs.");
         }
         match self.purpose {
-            Purpose::Fill => Some("Fill in its inputs before it runs."),
-            Purpose::Start(_) => Some("Fill in its inputs to run it."),
+            Purpose::Fill => Some("Fill in the inputs before this script runs."),
+            Purpose::Start(_) => Some("Fill in the inputs to run this script."),
             Purpose::Edit if self.running => {
-                Some("Edits change the saved inputs for the next run. Presets stay the same.")
+                Some("Changes apply to the next run. Presets stay the same.")
             }
             Purpose::Edit => None,
         }
