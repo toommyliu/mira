@@ -430,7 +430,9 @@ impl CoreBotsPage {
         let mode_select = Select::new(
             SharedString::from(format!("{}-mode", role.label())),
             format!("{} class mode", role.label()),
-            modes,
+            modes
+                .iter()
+                .map(|mode| SharedString::from(core_bots::mode_label(mode).to_owned())),
             picked_mode,
         )
         .width(NARROW)

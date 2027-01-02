@@ -402,6 +402,15 @@ pub(crate) const MODES: [&str; 8] = [
     "Base", "Atk", "Def", "Farm", "Solo", "Supp", "Dodge", "Ultra",
 ];
 
+pub(crate) fn mode_label(key: &str) -> &str {
+    match key {
+        "Atk" => "Attack",
+        "Def" => "Defense",
+        "Supp" => "Support",
+        key => key,
+    }
+}
+
 pub(crate) type ClassModes = HashMap<String, Vec<&'static str>>;
 
 pub(crate) fn class_modes(json: &str) -> serde_json::Result<ClassModes> {
@@ -485,10 +494,10 @@ mod tests {
     #[test]
     fn a_class_offers_only_the_modes_core_bots_can_read() {
         let modes = class_modes(
-            r#"{"ArchPaladin":{"Base":{},"Farm":{"skills":[]},"Custom":{}},"Rogue":{}}"#,
+            r#"{"ArchPaladin":{"Base":{},"Atk":{},"Farm":{"skills":[]},"Custom":{}},"Rogue":{}}"#,
         )
         .unwrap();
-        assert_eq!(modes["ArchPaladin"], ["Base", "Farm"]);
+        assert_eq!(modes["ArchPaladin"], ["Base", "Atk", "Farm"]);
         assert!(modes["Rogue"].is_empty());
     }
 }
