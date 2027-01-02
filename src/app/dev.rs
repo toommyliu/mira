@@ -40,7 +40,16 @@ struct Options {
     no_seed: bool,
 }
 
-pub(super) fn open() -> Result<Option<(File, Startup)>> {
+pub(super) struct ProfileLock(File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // A concurrently forked child can hold a duplicate until exec.
+        let _ = self.0.unlock();
+    }
+}
+
+pub(super) fn open() -> Result<Option<(ProfileLock, Startup)>> {
     let mut options = Options::default();
     let mut scenario = None;
     let mut conditions = Conditions::default();
@@ -82,7 +91,7 @@ pub(super) fn open() -> Result<Option<(File, Startup)>> {
 }
 
 impl Options {
-    fn open(&self, worktree: &Path, source: Option<&Path>) -> Result<(File, Startup)> {
+    fn open(&self, worktree: &Path, source: Option<&Path>) -> Result<(ProfileLock, Startup)> {
         let name = self.name.as_deref().unwrap_or("default");
         ensure!(
             name.starts_with(|c: char| c.is_ascii_lowercase())
@@ -116,6 +125,7 @@ impl Options {
             .open(root.with_extension("lock"))?;
         lock.try_lock()
             .with_context(|| format!("Profile {name} is in use"))?;
+        let lock = ProfileLock(lock);
         let startup = Startup {
             data: root.join("data"),
             files: root.join("files"),
@@ -291,6 +301,7 @@ mod tests {
         assert!(seeded.script_folders.is_empty());
         Settings::default().save(&path).unwrap();
         assert!(open(true).is_err());
+        let _inherited = guard.0.try_clone().unwrap();
         drop(guard);
         drop(open(false).unwrap());
         assert_eq!(Settings::load(&path).unwrap().font, None);
