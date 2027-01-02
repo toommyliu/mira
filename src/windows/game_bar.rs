@@ -2011,11 +2011,29 @@ fn jump_panel(
                 .child(heading(label, cx)),
         )
     };
+    let cell_column = (!cells.is_empty()).then(|| {
+        column("Cell").child(
+            div()
+                .relative()
+                .child(
+                    v_flex()
+                        .id("jump-cells")
+                        .max_h(layout.control * VISIBLE_CELLS)
+                        .when(location.cells.len() as f32 > VISIBLE_CELLS, |list| {
+                            list.pr(Scrollbar::GUTTER + SCROLLBAR_CLEARANCE)
+                        })
+                        .overflow_y_scroll()
+                        .track_scroll(&cells_scroll)
+                        .children(cells),
+                )
+                .child(Scrollbar::new("jump-cells-scrollbar", cells_scroll.clone()).persistent()),
+        )
+    });
     let (keys, next, previous) = (respond.clone(), respond.clone(), respond);
     h_flex()
         .id("jump")
         .items_start()
-        .w(px(300.0))
+        .w(px(if cell_column.is_some() { 300.0 } else { 150.0 }))
         .max_w_full()
         .track_focus(&focus)
         .on_key_down(move |event, window, cx| {
@@ -2031,35 +2049,16 @@ fn jump_panel(
         .on_action(move |_: &FocusPrevious, window, cx| {
             previous(&tab(), window, cx);
         })
-        .child(
-            column("Cell").child(
+        .when_some(cell_column, |panel, cells| {
+            panel.child(cells).child(
                 div()
-                    .relative()
-                    .child(
-                        v_flex()
-                            .id("jump-cells")
-                            .max_h(layout.control * VISIBLE_CELLS)
-                            .when(location.cells.len() as f32 > VISIBLE_CELLS, |list| {
-                                list.pr(Scrollbar::GUTTER + SCROLLBAR_CLEARANCE)
-                            })
-                            .overflow_y_scroll()
-                            .track_scroll(&cells_scroll)
-                            .when(cells.is_empty(), |list| list.child(note("No cells", cx)))
-                            .children(cells),
-                    )
-                    .child(
-                        Scrollbar::new("jump-cells-scrollbar", cells_scroll.clone()).persistent(),
-                    ),
-            ),
-        )
-        .child(
-            div()
-                .flex_none()
-                .self_stretch()
-                .w(px(1.0))
-                .mx(layout.space(1.5))
-                .bg(theme.border),
-        )
+                    .flex_none()
+                    .self_stretch()
+                    .w(px(1.0))
+                    .mx(layout.space(1.5))
+                    .bg(theme.border),
+            )
+        })
         .child(column("Pad").children(pads))
         .into_any_element()
 }
@@ -3300,27 +3299,29 @@ mod tests {
                 )
             }),
         });
-        snapshot("game-jump", 420.0, |_| {
-            let location = JumpList {
-                cell: "r16".into(),
-                pad: "Left".into(),
-                cells: (1..=24).map(|cell| format!("r{cell}")).collect(),
-                cell_pads: ["Left".into(), "Right".into()].into(),
-            };
-            Scene {
-                title: "Jump",
-                rows: false,
-                panel: Rc::new(move |close, window, cx| {
-                    jump_panel(
-                        Ok(location.clone()),
-                        0,
-                        &WeakEntity::new_invalid(),
-                        close,
-                        window,
-                        cx,
-                    )
-                }),
-            }
-        });
+        for (name, cells) in [("game-jump", 24), ("game-jump-no-cells", 0)] {
+            snapshot(name, 420.0, move |_| {
+                let location = JumpList {
+                    cell: "r16".into(),
+                    pad: "Left".into(),
+                    cells: (1..=cells).map(|cell| format!("r{cell}")).collect(),
+                    cell_pads: ["Left".into(), "Right".into()].into(),
+                };
+                Scene {
+                    title: "Jump",
+                    rows: false,
+                    panel: Rc::new(move |close, window, cx| {
+                        jump_panel(
+                            Ok(location.clone()),
+                            0,
+                            &WeakEntity::new_invalid(),
+                            close,
+                            window,
+                            cx,
+                        )
+                    }),
+                }
+            });
+        }
     }
 }
