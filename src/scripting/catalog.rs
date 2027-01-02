@@ -265,6 +265,9 @@ fn package(
         Ok(manifest) => manifest,
         Err(ManifestError::NotAPackage) if !installed => return None,
         Err(error) => {
+            if let ManifestError::Unreadable(cause) = &error {
+                tracing::warn!(%cause, path = %source.root.display(), "couldn't parse a package manifest");
+            }
             source.problem = Some(error.to_string().into());
             return Some((source, Ok(Vec::new()), entry));
         }
@@ -715,7 +718,7 @@ mod tests {
             .collect();
         let invalid = sources[3].2.unwrap();
         assert!(
-            invalid.starts_with("Its package.json isn't valid: "),
+            invalid == "This package's manifest couldn't be read.",
             "{invalid}"
         );
         assert_eq!(
@@ -734,12 +737,12 @@ mod tests {
                 (
                     packages.join("future").as_path(),
                     "future",
-                    Some("Needs Mira 999.0.0 or newer.")
+                    Some("This package requires Mira 999.0.0 or newer. Update Mira to install it.")
                 ),
                 (
                     packages.join("stripped").as_path(),
                     "stripped",
-                    Some("This isn't a Mira script package.")
+                    Some("This repository isn't a Mira package.")
                 ),
                 (skua.join("Scripts").as_path(), "Skua", None),
             ]

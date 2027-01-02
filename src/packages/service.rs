@@ -1,12 +1,12 @@
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 use super::{
-    Collection, Kind, Manifest, PackagePath,
-    archive::{self, Limits},
+    Collection, Kind, Manifest, ManifestError, PackagePath, Plain,
+    archive::{self, ArchiveError, Limits},
     github::{Auth, GitHub, GitHubError, Head, Locator},
     store::{Directory, Edits, PackageStore, Receipt, ReplaceError, Staged, StoreError},
 };
@@ -22,16 +22,15 @@ const SKUA_LIMITS: Limits = Limits {
     ..LIMITS
 };
 const MANIFEST_LIMIT: u64 = 256 * 1024;
-const NOT_A_COLLECTION: &str = "Mira doesn’t manage this Skua folder.";
-const NO_SCRIPTS: &str =
-    "This package has no scripts. Add a .ts, .mts, .js or .mjs file under scripts/.";
+const NOT_A_COLLECTION: &str = "Mira doesn't manage this Skua folder.";
+const NO_SCRIPTS: &str = "This package doesn't contain any runnable scripts.";
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Failure {
     #[error("Installation cancelled.")]
     Cancelled,
     #[error("This package is already installed.")]
-    AlreadyInstalled(PathBuf),
+    AlreadyInstalled { root: PathBuf, name: String },
     #[error("{0}")]
     Other(String),
 }
@@ -63,8 +62,10 @@ fn verify_collection(store: &PackageStore, expected: &Receipt) -> Result<(), Str
             root.display()
         ));
     }
-    validate_collection(collection, &root, &expected.files)
-        .map_err(|error| format!("Check your scripts in {}. {error}", root.display()))
+    validate_collection(collection, &root, &expected.files).map_err(|error| {
+        tracing::warn!(%error, path = %root.display(), "an installed package failed validation");
+        error.to_string()
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -85,7 +86,10 @@ pub(crate) async fn install(
             let collection = Collection::at(locator).ok_or_else(|| NOT_A_COLLECTION.to_owned())?;
             if let Some(receipt) = collection.receipt(store)? {
                 verify_collection(store, &receipt)?;
-                return Err(Failure::AlreadyInstalled(store.package(collection.folder)));
+                return Err(Failure::AlreadyInstalled {
+                    root: store.package(collection.folder),
+                    name: collection.name.into(),
+                });
             }
             if let Some(needed) = collection.needs
                 && needed.receipt(store)?.is_none()
@@ -112,7 +116,14 @@ pub(crate) async fn install(
             .collect(),
         Kind::Skua => Vec::new(),
     };
-    let already = |(dir, _): &(String, Receipt)| Failure::AlreadyInstalled(store.package(dir));
+    let already = |(dir, receipt): &(String, Receipt)| {
+        let root = store.package(dir);
+        let name = fs::read(root.join("package.json"))
+            .ok()
+            .and_then(|bytes| Manifest::parse(&bytes).ok())
+            .map_or_else(|| receipt.repo.clone(), |manifest| manifest.name);
+        Failure::AlreadyInstalled { root, name }
+    };
     let source = Source {
         owner: repository.owner,
         repo: repository.name,
@@ -306,10 +317,13 @@ async fn head(github: &GitHub, source: &Source) -> Result<Head, GitHubError> {
 fn unavailable(error: GitHubError, github: &GitHub, source: &Source) -> String {
     let label = source.label();
     match error {
-        GitHubError::NoBranch => format!("{label} has no {} branch.", source.branch),
+        GitHubError::NoBranch => format!(
+            "{label} doesn't have a \"{}\" branch. Check the link and try again.",
+            source.branch
+        ),
         GitHubError::NoFolder => {
             format!(
-                "{label} has no {} folder on {}.",
+                "{label} doesn't have a \"{}\" folder on branch \"{}\". Check the link and try again.",
                 source.path, source.branch
             )
         }
@@ -333,7 +347,7 @@ async fn locate(github: &GitHub, mut source: Source) -> Result<(Source, Head), S
                 }
                 None => {
                     return Err(format!(
-                        "{} has no branch matching {}.",
+                        "{} doesn't have a branch matching \"{}\". Check the link and try again.",
                         source.label(),
                         source.branch
                     ));
@@ -378,11 +392,20 @@ async fn fetch(
         )
         .await
         .map_err(|error| match error {
-            GitHubError::TooLarge(_) => format!("{label} is too large to install: {error}."),
+            GitHubError::TooLarge(limit) => format!(
+                "{label} is larger than the {} MB package limit.",
+                limit / 1_000_000
+            ),
             error => explain(error, github, &label),
         })?;
-    let files = archive::extract(&download, &source.path, &staged.unpacked(), limits)
-        .map_err(|error| Failure::Other(file_error("install it", error)))?;
+    let files =
+        archive::extract(&download, &source.path, &staged.unpacked(), limits).map_err(|error| {
+            tracing::warn!(?error, "couldn't unpack a package download");
+            Failure::Other(match error {
+                ArchiveError::Reserved => format!("Couldn't install it: {error}."),
+                error => error.to_string(),
+            })
+        })?;
     tokio::task::yield_now().await;
     let unpacked = staged.unpacked();
     let name = match contents {
@@ -419,9 +442,10 @@ fn validate_collection(
         files.contains_key(&PackagePath::parse(name).unwrap()) && usable(&root.join(name))
     };
     if let Some(missing) = collection.required().iter().find(|name| !required(name)) {
-        return Err(Failure::Other(format!(
-            "{missing} is missing, empty or unreadable."
-        )));
+        tracing::warn!(%missing, "a package file is missing, empty or unreadable");
+        return Err(Failure::Other(
+            "This package is missing required files. Reinstall it or check the folder.".into(),
+        ));
     }
     if !collection.index().is_none_or(required)
         || !collection.listed(root).is_ok_and(|scripts| {
@@ -439,7 +463,7 @@ fn validate_collection(
             Some(index) => {
                 format!("Mira needs a readable {index} that lists at least one usable C# script.")
             }
-            None => "Mira needs at least one usable C# script.".into(),
+            None => "This Skua folder has no runnable C# scripts.".into(),
         }));
     }
     Ok(())
@@ -473,7 +497,12 @@ async fn manifest(
         }
         Err(error) => return Err(Failure::Other(explain(error, github, &label))),
     };
-    let parsed = Manifest::parse(&manifest).map_err(|error| Failure::Other(error.to_string()))?;
+    let parsed = Manifest::parse(&manifest).map_err(|error| {
+        if let ManifestError::Unreadable(cause) = &error {
+            tracing::warn!(%cause, "couldn't parse a package manifest");
+        }
+        Failure::Other(error.to_string())
+    })?;
     Ok((manifest, parsed))
 }
 
@@ -495,7 +524,10 @@ fn has_scripts(dir: &Path) -> bool {
     })
 }
 
-pub(super) fn file_error(action: &str, error: impl std::fmt::Display) -> String {
+pub(super) fn file_error(action: &str, error: io::Error) -> String {
+    if let Some(Plain(message)) = error.get_ref().and_then(|inner| inner.downcast_ref()) {
+        return (*message).into();
+    }
     format!(
         "Couldn't {action}: {}.",
         error.to_string().trim_end_matches('.')
@@ -510,7 +542,7 @@ fn explain(error: GitHubError, github: &GitHub, label: &str) -> String {
                     "Couldn't find {label}. If it's private, add a GitHub token in Settings."
                 ),
                 Auth::Token => format!(
-                    "Couldn't find {label}. Check the link, and that your GitHub token can see it."
+                    "Couldn't find {label}. Check the link and make sure your GitHub token has access."
                 ),
                 Auth::Rejected => format!(
                     "Couldn't find {label}. Your GitHub token expired or was revoked, so Mira can only see public repositories. Update it in Settings."
@@ -525,21 +557,24 @@ fn explain(error: GitHubError, github: &GitHub, label: &str) -> String {
             let unit = if minutes == 1 { "minute" } else { "minutes" };
             match github.auth() {
                 Auth::Rejected => format!(
-                    "GitHub's rate limit was reached because your GitHub token expired or was revoked. Update it in Settings, or try again in {minutes} {unit}."
+                    "GitHub's rate limit was reached because your token expired or was revoked. Update your token in Settings, or try again in {minutes} {unit}."
                 ),
                 Auth::Anonymous | Auth::Token => {
                     format!("GitHub's rate limit was reached. Try again in {minutes} {unit}.")
                 }
             }
         }
-        GitHubError::Network(message) => {
-            let mut message = message;
-            if let Some(first) = message.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
-            format!("{message}.")
+        GitHubError::Status(_) => {
+            format!("GitHub returned an error while loading {label}. Try again.")
         }
-        error => format!("Couldn't read {label} from GitHub: {error}."),
+        GitHubError::TooLarge(limit) => {
+            tracing::warn!(%label, limit, "a GitHub response was too large");
+            GitHubError::Unexpected.to_string()
+        }
+        error @ (GitHubError::TimedOut
+        | GitHubError::Unreachable
+        | GitHubError::SaveFailed(_)
+        | GitHubError::Unexpected) => error.to_string(),
     }
 }
 
@@ -748,9 +783,10 @@ mod tests {
 
         assert_eq!(
             install(&github, &world.store, &dailies()).await,
-            Err(Failure::AlreadyInstalled(
-                world.store.package("o-r-dailies")
-            ))
+            Err(Failure::AlreadyInstalled {
+                root: world.store.package("o-r-dailies"),
+                name: "Dailies".into(),
+            })
         );
         assert_eq!(world.packages(), ["o-r-dailies"]);
         assert_eq!(world.downloads(), 1);
@@ -762,7 +798,7 @@ mod tests {
             (
                 Some(r#"{"name":"left-pad"}"#),
                 &[],
-                "This isn't a Mira script package.",
+                "This repository isn't a Mira package.",
             ),
             (
                 None,
@@ -772,7 +808,7 @@ mod tests {
             (
                 Some(r#"{"name":"x","mira":{"requires":"999.0.0"}}"#),
                 &[],
-                "Needs Mira 999.0.0 or newer.",
+                "This package requires Mira 999.0.0 or newer. Update Mira to install it.",
             ),
             (
                 Some(MANIFEST),
@@ -817,7 +853,7 @@ mod tests {
         assert_eq!(
             install(&world.github(Some("t")), &world.store, &missing).await,
             Err(Failure::Other(
-                "Couldn't find o/private. Check the link, and that your GitHub token can see it."
+                "Couldn't find o/private. Check the link and make sure your GitHub token has access."
                     .into()
             ))
         );
@@ -839,15 +875,18 @@ mod tests {
         assert_eq!(
             install(&world.github(Some("revoked")), &world.store, &limited).await,
             Err(Failure::Other(
-                "GitHub's rate limit was reached because your GitHub token expired or was revoked. Update it in Settings, or try again in 1 minute."
+                "GitHub's rate limit was reached because your token expired or was revoked. Update your token in Settings, or try again in 1 minute."
                     .into()
             ))
         );
         for (link, problem) in [
-            ("github.com/o/r/tree/gone", "o/r has no gone branch."),
+            (
+                "github.com/o/r/tree/gone",
+                "o/r doesn't have a \"gone\" branch. Check the link and try again.",
+            ),
             (
                 "github.com/o/r/tree/gone/pkgs/dailies",
-                "o/r has no branch matching gone/pkgs/dailies.",
+                "o/r doesn't have a branch matching \"gone/pkgs/dailies\". Check the link and try again.",
             ),
         ] {
             let branch = Locator::parse(link).unwrap();
@@ -900,14 +939,20 @@ mod tests {
             .route("/repos/o/r/branches/feat/x", Reply::status(404));
         assert_eq!(
             install(&github, &world.store, &link).await,
-            Err(Failure::AlreadyInstalled(installed.clone()))
+            Err(Failure::AlreadyInstalled {
+                root: installed.clone(),
+                name: "Dailies".into(),
+            })
         );
         assert_eq!(branch_lookups(&world), lookups);
 
         let other = Locator::parse("github.com/o/r/tree/main/pkgs/dailies").unwrap();
         assert_eq!(
             install(&github, &world.store, &other).await,
-            Err(Failure::AlreadyInstalled(installed))
+            Err(Failure::AlreadyInstalled {
+                root: installed,
+                name: "Dailies".into(),
+            })
         );
 
         let world = World::new();
@@ -1043,7 +1088,7 @@ mod tests {
             .route("/repos/o/r/branches/main", Reply::status(404));
         assert_eq!(
             check(&github, &world.store, &receipt()).await,
-            Err("o/r has no main branch.".into())
+            Err("o/r doesn't have a \"main\" branch. Check the link and try again.".into())
         );
     }
 
@@ -1059,7 +1104,7 @@ mod tests {
         assert_eq!(
             install(&github, &world.store, &root).await,
             Err(Failure::Other(
-                "CoreBots.cs is missing, empty or unreadable.".into()
+                "This package is missing required files. Reinstall it or check the folder.".into()
             ))
         );
         assert!(world.packages().is_empty());
@@ -1086,7 +1131,7 @@ mod tests {
         assert_eq!(
             install(&github, &world.store, &root).await,
             Err(Failure::Other(
-                "CoreBots.cs is missing, empty or unreadable.".into()
+                "This package is missing required files. Reinstall it or check the folder.".into()
             ))
         );
         assert!(world.packages().is_empty());

@@ -440,7 +440,10 @@ fn scripts_can_only_import_effect_and_their_own_folder() {
         );
     }
     let finished = run_in(&packages, "future/scripts/later.ts", Limits::default());
-    assert_eq!(failure(&finished.outcome).0, "Needs Mira 999.0.0 or newer.");
+    assert_eq!(
+        failure(&finished.outcome).0,
+        "This package requires Mira 999.0.0 or newer. Update Mira to install it."
+    );
 }
 
 #[test]
@@ -555,7 +558,7 @@ fn scripts_import_installed_packages_by_name() {
         ),
         (
             "scripts/broken.ts",
-            "Can't import broken from broken.ts: Its package.json isn't valid: \"main\" must be a string.",
+            "Can't import broken from broken.ts: This package's manifest is invalid: \"main\" must be a string.",
         ),
         (
             "scripts/missing.ts",

@@ -14,7 +14,10 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha512};
 use tokio::sync::watch;
 
-use crate::{packages::github::Account, worker::AppIoRuntime};
+use crate::{
+    packages::{Plain, github::Account},
+    worker::AppIoRuntime,
+};
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct Pin {
@@ -42,6 +45,17 @@ pub(crate) const RUNNER_DIR: &str = "skua/Mira.Skua.app/Contents";
 pub(crate) const HOST: &str = "MacOS/Mira.Skua";
 pub(crate) const REPAIR: &str =
     "Reinstall Mira. If you built Mira from source, run scripts/build-skua.";
+const SYMLINKED: &str =
+    "Mira's .NET folder is a symbolic link. Replace it with a regular folder and try again.";
+const UNREACHABLE: &str =
+    "Couldn't download .NET from GitHub. Check your internet connection and try again.";
+const UNVERIFIED: &str = "The .NET download didn't pass verification. Try again.";
+const NOT_UNPACKED: &str =
+    "Couldn't unpack .NET. Free up disk space or check your Mira folder, then try again.";
+const BLOCKED: &str =
+    "Another folder is blocking Mira's .NET folder. Move or remove it, then try again.";
+const REPAIR_BUSY: &str =
+    "Another copy of Mira is installing .NET. Close other copies of Mira and try again.";
 static RUNTIME: OnceLock<Arc<DotnetProgress>> = OnceLock::new();
 
 pub(crate) fn init(
@@ -265,13 +279,17 @@ impl DotnetProgress {
     }
 
     fn finish(&self, done: watch::Sender<Option<Result<Lease, String>>>, result: Result<Lease>) {
-        let result = result.map_err(|error| format!("{error:#}"));
+        let result = result.map_err(|error| {
+            let cause = format!("{error:#}");
+            tracing::warn!(error = cause, "couldn't set up .NET for C# scripts");
+            match error.downcast_ref() {
+                Some(Plain(message)) => (*message).into(),
+                None => cause,
+            }
+        });
         let state = match &result {
             Ok(_) => RuntimeState::Ready,
-            Err(message) => {
-                tracing::warn!(%message, "couldn't set up .NET for C# scripts");
-                RuntimeState::Failed(message.clone())
-            }
+            Err(message) => RuntimeState::Failed(message.clone()),
         };
         self.progress.send_replace(state);
         done.send_replace(Some(result));
@@ -316,6 +334,17 @@ impl DotnetProgress {
 }
 
 fn setup_error(reason: &str) -> String {
+    let complete = [
+        SYMLINKED,
+        UNREACHABLE,
+        UNVERIFIED,
+        NOT_UNPACKED,
+        BLOCKED,
+        REPAIR_BUSY,
+    ];
+    if complete.contains(&reason) {
+        return reason.into();
+    }
     format!("Couldn't set up .NET for C# scripts. {reason}. Try again.")
 }
 
@@ -366,11 +395,10 @@ async fn install(
     local: Option<&Path>,
     progress: impl Fn(RuntimeState),
 ) -> Result<Lease> {
-    ensure!(
-        !root.is_symlink(),
-        "The .NET folder at {} is a symbolic link",
-        root.display()
-    );
+    if root.is_symlink() {
+        tracing::warn!(path = %root.display(), "the .NET folder is a symbolic link");
+        return Err(Plain(SYMLINKED).into());
+    }
     let dir = root.join(pin.version.to_string());
     fs::create_dir_all(root)?;
     let lock = File::open(root)?;
@@ -400,14 +428,14 @@ async fn install(
                 }
             })
             .await
-            .context("Couldn't download .NET from GitHub. Check your connection")?;
+            .context(Plain(UNREACHABLE))?;
     }
     progress(RuntimeState::Verifying);
     let mut hash = Sha512::new();
     let size = io::copy(&mut File::open(&archive)?, &mut hash)?;
     ensure!(
         size == pin.size && hex::encode(hash.finalize()) == pin.sha512,
-        "The runtime download didn't match Mira's checksum"
+        Plain(UNVERIFIED)
     );
     progress(RuntimeState::Extracting);
     let status = Command::new("/usr/bin/tar")
@@ -418,7 +446,7 @@ async fn install(
         .status()?;
     ensure!(
         status.success() && complete(work.path(), &pin.version),
-        "Couldn't unpack the runtime"
+        Plain(NOT_UNPACKED)
     );
     fs::write(work.path().join(RUNTIME_RECEIPT), &pin.sha512)?;
     fs::remove_file(archive)?;
@@ -432,15 +460,12 @@ async fn install(
     if let Some(other) = installed(&dir, pin) {
         return Ok(other);
     }
-    ensure!(
-        !dir.is_symlink() && receipt(&dir).is_some(),
-        "Move the unrecognized folder at {} aside before retrying",
-        dir.display()
-    );
+    if dir.is_symlink() || receipt(&dir).is_none() {
+        tracing::warn!(path = %dir.display(), "an unrecognized folder blocks the .NET install");
+        return Err(Plain(BLOCKED).into());
+    }
     let damaged = File::open(&dir)?;
-    damaged
-        .try_lock()
-        .context("Close other copies of Mira before repairing .NET")?;
+    damaged.try_lock().context(Plain(REPAIR_BUSY))?;
     rename(work.path(), &dir, libc::RENAME_SWAP)?;
     Ok(lease)
 }
@@ -748,7 +773,7 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(api.requests().len(), 1);
         assert!(
-            matches!(&*runtime.progress.borrow(), RuntimeState::Failed(error) if error.contains("503"))
+            matches!(&*runtime.progress.borrow(), RuntimeState::Failed(error) if error.starts_with("Couldn't download .NET"))
         );
         assert_eq!(start().await, first);
         assert_eq!(

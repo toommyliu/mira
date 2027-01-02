@@ -184,7 +184,10 @@ async fn existing_scripts_and_their_receipt_survive_repeated_installs(cx: &mut T
         });
         assert_eq!(
             duplicate.await,
-            Err(Failure::AlreadyInstalled(root.clone()))
+            Err(Failure::AlreadyInstalled {
+                root: root.clone(),
+                name: "Skua".into()
+            })
         );
     }
     assert_eq!(fs::read(root.join("Example.cs")).unwrap(), b"local edits");
@@ -259,7 +262,10 @@ async fn damaged_scripts_do_not_count_as_current(cx: &mut TestAppContext) {
     fs::remove_file(root.join("CoreBots.cs")).unwrap();
     fs::write(root.join("Example.cs"), "my changes").unwrap();
     let error = install(cx).await.unwrap_err().to_string();
-    assert!(error.contains("CoreBots.cs") && error.contains(root.to_str().unwrap()));
+    assert_eq!(
+        error,
+        "This package is missing required files. Reinstall it or check the folder."
+    );
     assert_eq!(fixture.requests().len(), 3);
     assert_eq!(fs::read(root.join(RECEIPT)).unwrap(), receipt);
     assert_eq!(fs::read(root.join("Example.cs")).unwrap(), b"my changes");
@@ -329,7 +335,10 @@ async fn a_new_collection_does_not_inherit_the_previous_folders_status(cx: &mut 
     assert_eq!(check(cx).await.unwrap().available, 1);
     assert_eq!(
         install(cx).await,
-        Err(Failure::AlreadyInstalled(root.clone()))
+        Err(Failure::AlreadyInstalled {
+            root: root.clone(),
+            name: "Skua".into()
+        })
     );
     packages.read_with(cx, |p, _| {
         assert!(matches!(p.status(&root), Some(PackageStatus::Available(_))))
@@ -417,7 +426,7 @@ async fn a_redirected_store_reports_how_to_restore_the_scripts(cx: &mut TestAppC
             .await
             .unwrap_err(),
     ] {
-        assert!(message.contains("symbolic link") && message.contains(store.to_str().unwrap()));
+        assert!(message.contains("symbolic link"), "{message}");
     }
     packages.read_with(cx, |p, _| {
         assert!(matches!(p.status(&root), Some(PackageStatus::Failed(_))))
@@ -643,7 +652,10 @@ async fn ultras_are_recommended_and_installable_only_beside_skua(cx: &mut TestAp
     assert!(recommended(cx).await.is_empty());
     assert_eq!(
         install(ultras(), cx).await,
-        Err(Failure::AlreadyInstalled(installed.root))
+        Err(Failure::AlreadyInstalled {
+            root: installed.root,
+            name: "UltrasLW".into()
+        })
     );
 }
 

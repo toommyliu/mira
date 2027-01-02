@@ -11,7 +11,7 @@ mod state;
 mod store;
 mod token;
 
-use std::{fmt, path::Path};
+use std::{fmt, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +43,24 @@ pub(crate) fn is_skua_script(path: &Path) -> bool {
 pub(crate) const SKUA_ENTRY: &str = "ScriptMain(";
 
 pub(crate) const RECEIPT: &str = ".mira-install.json";
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct Plain(pub(crate) &'static str);
+
+impl Plain {
+    fn io(kind: io::ErrorKind, message: &'static str) -> io::Error {
+        io::Error::new(kind, Self(message))
+    }
+}
+
+fn io_cause(kind: io::ErrorKind, other: &'static str) -> &'static str {
+    match kind {
+        io::ErrorKind::StorageFull => "Your disk is full. Free up space and try again.",
+        io::ErrorKind::PermissionDenied => "Allow access to your Mira folder and try again.",
+        _ => other,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {

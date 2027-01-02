@@ -115,10 +115,10 @@ impl Collection {
     pub(super) fn receipt(&self, store: &PackageStore) -> Result<Option<Receipt>, String> {
         let root = store.package(self.folder);
         let invalid = || {
+            tracing::warn!(path = %root.display(), "couldn't verify an installed package");
             format!(
-                "Mira can’t verify the {} installation at {}.",
-                self.name,
-                root.display()
+                "Couldn't verify the {} package. Reinstall it or check the folder.",
+                self.name
             )
         };
         store.check_root().map_err(|error| error.to_string())?;

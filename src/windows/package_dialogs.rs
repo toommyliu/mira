@@ -33,6 +33,7 @@ pub(super) enum PackageEvent {
 
 struct Install {
     link: Entity<Input>,
+    link_error: Option<SharedString>,
     error: Option<SharedString>,
     recommended: Vec<Recommended>,
     loading: Option<Task<()>>,
@@ -129,8 +130,7 @@ impl PackageDialogs {
 
     fn show_install(&mut self, draft: Option<Draft>, window: &mut Window, cx: &mut Context<Self>) {
         let link = cx.new(|cx| {
-            let mut input =
-                Input::new("GitHub link", cx).placeholder("Repository, branch or folder link");
+            let mut input = Input::new("GitHub link", cx).placeholder("github.com/owner/repo");
             if let Some(draft) = &draft {
                 input.set_text(draft.link.clone(), cx);
             }
@@ -150,6 +150,7 @@ impl PackageDialogs {
         });
         self.install = Some(Install {
             link,
+            link_error: None,
             error: draft.map(|draft| draft.error),
             recommended: Vec::new(),
             loading: Some(loading),
@@ -174,6 +175,11 @@ impl PackageDialogs {
             return;
         };
         install.error = None;
+        if install.link_error.take().is_some() {
+            install
+                .link
+                .update(cx, |input, cx| input.set_invalid(false, cx));
+        }
         cx.notify();
         self.sync_collection(cx);
     }
@@ -205,14 +211,14 @@ impl PackageDialogs {
         let Some(install) = &mut self.install else {
             return;
         };
-        if install.link.read(cx).text().trim().is_empty() {
-            return;
-        }
         let typed = SharedString::from(install.link.read(cx).text().to_owned());
         match install.locator(cx) {
             Ok(locator) => self.begin_install(locator, Some(typed), cx),
             Err(message) => {
-                install.error = Some(message.into());
+                install.link_error = Some(message.into());
+                install
+                    .link
+                    .update(cx, |input, cx| input.set_invalid(true, cx));
                 cx.notify();
             }
         }
@@ -262,7 +268,7 @@ impl PackageDialogs {
                     return;
                 };
                 cx.emit(match &result {
-                    Ok(Installed { root, .. }) | Err(Failure::AlreadyInstalled(root)) => {
+                    Ok(Installed { root, .. }) | Err(Failure::AlreadyInstalled { root, .. }) => {
                         PackageEvent::Installed(root.clone())
                     }
                     Err(_) => PackageEvent::Changed,
@@ -302,7 +308,7 @@ impl PackageDialogs {
             return;
         };
         let _ = cancel.send(());
-        let toast = Toast::new("Cancelling installation…").loading();
+        let toast = Toast::new("Cancelling install…").loading();
         installing.toast = Toaster::replace(&self.toasts, installing.toast, toast, cx);
     }
 
@@ -394,8 +400,10 @@ impl PackageDialogs {
 fn install_toast(result: Result<Installed, Failure>) -> Toast {
     match result {
         Ok(installed) => Toast::new(format!("Installed {}", installed.name)).tone(Tone::Success),
-        Err(Failure::AlreadyInstalled(_)) => Toast::new("Already installed"),
-        Err(Failure::Cancelled) => Toast::new("Installation cancelled"),
+        Err(Failure::AlreadyInstalled { name, .. }) => {
+            Toast::new(format!("{name} is already installed"))
+        }
+        Err(Failure::Cancelled) => Toast::new("Install cancelled"),
         Err(Failure::Other(message)) => Toast::new("Couldn't install package")
             .body(message)
             .tone(Tone::Danger),
@@ -415,7 +423,7 @@ fn edit_lines(edits: &Edits) -> Vec<String> {
     if lines.len() > LISTED_EDITS {
         let more = lines.len() - (LISTED_EDITS - 1);
         lines.truncate(LISTED_EDITS - 1);
-        lines.push(format!("and {more} more"));
+        lines.push(format!("and {}", super::manager::plural(more, "more file")));
     }
     lines
 }
@@ -442,13 +450,17 @@ impl Render for PackageDialogs {
             };
             v_flex()
                 .gap(layout.space(4.0))
-                .child(Field::new("GitHub link", install.link.clone()))
+                .child(
+                    Field::new("GitHub link", install.link.clone())
+                        .error(install.link_error.clone()),
+                )
                 .when(busy && install.error.is_none(), |body| {
                     body.child(note(packages::BUSY, true, &theme))
                 })
                 .when_some(install.error.clone(), |body, error| {
                     body.child(
-                        Alert::new("install-error", Tone::Danger, "Couldn't install").body(error),
+                        Alert::new("install-error", Tone::Danger, "Couldn't install package")
+                            .body(error),
                     )
                 })
                 .when_some(linked, |body, description| {
@@ -502,10 +514,6 @@ impl Render for PackageDialogs {
                     )
                 })
         });
-        let has_link = self
-            .install
-            .as_ref()
-            .is_some_and(|install| !install.link.read(cx).text().trim().is_empty());
         let confirm = self.confirmations.front().map(|confirm| {
             v_flex()
                 .gap(layout.space(0.5))
@@ -538,8 +546,21 @@ impl Render for PackageDialogs {
             .as_ref()
             .and_then(|uninstall| uninstall.error.clone())
             .map(|error| {
-                Alert::new("uninstall-error", Tone::Danger, "Couldn't uninstall").body(error)
+                Alert::new(
+                    "uninstall-error",
+                    Tone::Danger,
+                    "Couldn't uninstall package",
+                )
+                .body(error)
             });
+        let review_description = match self.review.as_deref() {
+            Some([_]) => {
+                "This package will be updated to the latest version from GitHub. If you edited any files, Mira will ask before replacing them."
+            }
+            _ => {
+                "These packages will be updated to their latest versions from GitHub. If you edited any files, Mira will ask before replacing them."
+            }
+        };
         let review_title = match self.review.as_deref() {
             Some([pending]) => format!("Update {}?", pending.name),
             Some(pending) => format!("Update {} packages?", pending.len()),
@@ -585,11 +606,10 @@ impl Render for PackageDialogs {
                             .on_click(cx.listener(|this, _, _, cx| this.close_install(cx))),
                     )
                     .action(
-                        Button::new("confirm-install", "Install")
+                        Button::new("confirm-install", "Install package")
                             .variant(Variant::Primary)
                             .when_some(linked, |button, description| button.description(description))
-                            .disabled(busy || !has_link)
-                            .when(!busy && !has_link, |button| button.tooltip("Enter a GitHub link to install a package."))
+                            .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.install_link(cx))),
                     )
                     .on_close({
@@ -603,7 +623,7 @@ impl Render for PackageDialogs {
                 Dialog::new("confirm-update", !self.confirmations.is_empty(), confirm_title)
                     .alert()
                     .description(
-                        "You changed these files since installing. Updating replaces them, and your copy goes to the Trash.",
+                        "You changed these files since installing. Updating replaces them and moves your version to the Trash.",
                     )
                     .when_some(confirm, |dialog, body| dialog.body(body))
                     .action(
@@ -632,7 +652,7 @@ impl Render for PackageDialogs {
                 Dialog::new("uninstall-package", self.uninstall.is_some(), uninstall_title)
                     .alert()
                     .description(
-                        "Mira stops listing and updating it, and its files go to the Trash.",
+                        "Mira will remove this package from Scripts and move its files to the Trash.",
                     )
                     .when_some(uninstall_error, |dialog, error| dialog.body(error))
                     .action(
@@ -643,7 +663,7 @@ impl Render for PackageDialogs {
                     .action(
                         Button::new(
                             "confirm-uninstall",
-                            if removing { "Uninstalling…" } else { "Uninstall" },
+                            if removing { "Uninstalling…" } else { "Uninstall package" },
                         )
                         .variant(Variant::Danger)
                             .disabled(busy)
@@ -659,7 +679,7 @@ impl Render for PackageDialogs {
             .child(
                 Dialog::new("review-updates", self.review.is_some(), review_title)
                     .alert()
-                    .description("Each package is replaced with its newest version from GitHub.")
+                    .description(review_description)
                     .when_some(review, |dialog, body| dialog.body(body))
                     .action(Button::new("cancel-updates", "Cancel").variant(Variant::Ghost).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -751,7 +771,7 @@ mod tests {
         dialogs("install-package-error", |dialogs, window, cx| {
             dialogs.open_install(window, cx);
             let install = dialogs.install.as_mut().unwrap();
-            install.error = Some("This isn't a Mira script package.".into());
+            install.error = Some("This repository isn't a Mira package.".into());
         });
     }
 
@@ -821,6 +841,38 @@ mod tests {
             ]
         );
         assert_eq!(fake.requests().len(), 4);
+    }
+
+    #[gpui::test]
+    fn a_bad_link_is_reported_under_the_field_until_it_changes(cx: &mut gpui::TestAppContext) {
+        let root = scratch("bad-link");
+        let fake = Fake::start();
+        cx.update(mira_ui::init);
+        let (dialogs, cx) = cx.add_window_view(|window, cx| {
+            packages::init_against(fake.url(), root.join("packages"), root.join("skua"), cx);
+            PackageDialogs::new(Toaster::new(window, cx), cx)
+        });
+        let link_error = |dialogs: &PackageDialogs| {
+            let install = dialogs.install.as_ref().unwrap();
+            install.link_error.clone()
+        };
+        cx.update(|window, cx| dialogs.update(cx, |dialogs, cx| dialogs.open_install(window, cx)));
+        cx.run_until_parked();
+        dialogs.update(cx, |dialogs, cx| dialogs.install_link(cx));
+        dialogs.read_with(cx, |dialogs, _| {
+            assert_eq!(
+                link_error(dialogs).as_deref(),
+                Some("Use a link like github.com/owner/repo.")
+            );
+        });
+        let input = dialogs.read_with(cx, |dialogs, _| {
+            dialogs.install.as_ref().unwrap().link.clone()
+        });
+        input.update(cx, |input, cx| input.set_text("github.com/o/r", cx));
+        cx.run_until_parked();
+        dialogs.read_with(cx, |dialogs, _| assert_eq!(link_error(dialogs), None));
+        assert!(fake.requests().is_empty());
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[gpui::test]

@@ -23,25 +23,28 @@ pub(crate) type Files = BTreeMap<PackagePath, String>;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ArchiveError {
-    #[error("the download isn't a zip file Mira can read")]
+    #[error("The downloaded package isn't a valid zip archive. Try again.")]
     Unreadable,
-    #[error("{0} isn't a safe path")]
+    #[error("This package contains an unsafe file path and can't be installed.")]
     Unsafe(String),
-    #[error("{0} is a symbolic link, and packages can't contain links")]
+    #[error("This package contains symbolic links and can't be installed.")]
     Link(PackagePath),
-    #[error("{0} appears more than once")]
+    #[error("This package archive contains duplicate files and can't be installed.")]
     Duplicate(PackagePath),
-    #[error("{path} is larger than {} MB", .limit / 1_000_000)]
+    #[error("A file in this package exceeds the {} MB size limit.", .limit / 1_000_000)]
     FileTooLarge { path: PackagePath, limit: u64 },
-    #[error("it unpacks to more than {} MB", .0 / 1_000_000)]
+    #[error("This package is larger than the {} MB limit when unpacked.", .0 / 1_000_000)]
     TooLarge(u64),
-    #[error("it has more than {0} files")]
+    #[error("This package has more than {0} files and can't be installed.")]
     TooManyFiles(usize),
     #[error("{RECEIPT} is reserved for Mira")]
     Reserved,
-    #[error("the folder has no files")]
+    #[error("This package folder is empty.")]
     Empty,
-    #[error("couldn't unpack it: {0}")]
+    #[error("{}", super::io_cause(
+        .0.kind(),
+        "Couldn't unpack this package. Check your Mira folder and try again."
+    ))]
     Io(#[from] io::Error),
 }
 
@@ -238,7 +241,7 @@ pub(crate) mod tests {
                 vec![file("o-r/../escape.ts", b"x")],
                 "",
                 ROOMY,
-                "../escape.ts isn't a safe path",
+                "This package contains an unsafe file path and can't be installed.",
             ),
             (
                 vec![
@@ -247,7 +250,7 @@ pub(crate) mod tests {
                 ],
                 "",
                 ROOMY,
-                "link.ts is a symbolic link, and packages can't contain links",
+                "This package contains symbolic links and can't be installed.",
             ),
             (
                 vec![file("o-r/.mira-install.json", b"{}")],
@@ -263,7 +266,7 @@ pub(crate) mod tests {
                     unpacked: 10_000_000,
                     ..ROOMY
                 },
-                "big.ts is larger than 2 MB",
+                "A file in this package exceeds the 2 MB size limit.",
             ),
             (
                 vec![
@@ -276,25 +279,25 @@ pub(crate) mod tests {
                     unpacked: 2_000_000,
                     ..ROOMY
                 },
-                "it unpacks to more than 2 MB",
+                "This package is larger than the 2 MB limit when unpacked.",
             ),
             (
                 vec![file("o-r/a.ts", b"a"), file("o-r/b.ts", b"b")],
                 "",
                 Limits { files: 1, ..ROOMY },
-                "it has more than 1 files",
+                "This package has more than 1 files and can't be installed.",
             ),
             (
                 vec![file("o-r/a.ts", b"a"), file("other/b.ts", b"b")],
                 "",
                 ROOMY,
-                "the download isn't a zip file Mira can read",
+                "The downloaded package isn't a valid zip archive. Try again.",
             ),
             (
                 vec![file("o-r/a.ts", b"a")],
                 "missing",
                 ROOMY,
-                "the folder has no files",
+                "This package folder is empty.",
             ),
         ];
         for (items, folder, limits, message) in cases {

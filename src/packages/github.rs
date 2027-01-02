@@ -82,7 +82,10 @@ impl Locator {
             None => Vec::new(),
             Some("tree") => segments.map(decode).collect::<Result<_, _>>()?,
             Some("blob") => {
-                return Err("That's a link to a file. Link to the package's folder.".into());
+                return Err(
+                    "That link points to a file. Enter a link to the repository or package folder."
+                        .into(),
+                );
             }
             Some(_) => return Err(unusable()),
         };
@@ -93,9 +96,7 @@ impl Locator {
         if let Some(branch) = &branch
             && !valid_branch(branch)
         {
-            return Err(format!(
-                "\u{201c}{branch}\u{201d} isn't a valid branch name."
-            ));
+            return Err(format!("\"{branch}\" isn't a valid branch name."));
         }
         let path = PackagePath::parse(&path).ok_or("That link points outside the repository.")?;
         Ok(Self {
@@ -147,18 +148,21 @@ pub(crate) enum GitHubError {
     NoFolder,
     #[error("GitHub's rate limit was reached")]
     RateLimited { retry_at: SystemTime },
-    #[error("it's larger than {} MB", .0 / 1_000_000)]
+    #[error("Exceeds the {} MB download limit", .0 / 1_000_000)]
     TooLarge(u64),
-    #[error("GitHub answered {0}")]
+    #[error("GitHub returned an error. Try again.")]
     Status(StatusCode),
-    #[error("GitHub sent a response Mira couldn't read")]
+    #[error("GitHub returned a response Mira couldn't read. Try again.")]
     Unexpected,
-    #[error("{0}")]
-    Network(String),
-}
-
-fn timed_out() -> GitHubError {
-    GitHubError::Network("GitHub took too long to answer".into())
+    #[error("GitHub timed out. Try again.")]
+    TimedOut,
+    #[error("Couldn't reach GitHub. Check your internet connection and try again.")]
+    Unreachable,
+    #[error("{}", super::io_cause(
+        *.0,
+        "Couldn't save the downloaded package. Check your Mira folder and try again."
+    ))]
+    SaveFailed(std::io::ErrorKind),
 }
 
 async fn metadata<T>(
@@ -166,22 +170,25 @@ async fn metadata<T>(
 ) -> Result<T, GitHubError> {
     tokio::time::timeout(Duration::from_secs(300), request)
         .await
-        .map_err(|_| timed_out())?
+        .map_err(|_| GitHubError::TimedOut)?
 }
 
 impl From<reqwest::Error> for GitHubError {
     fn from(error: reqwest::Error) -> Self {
-        if error.is_timeout() {
-            timed_out()
+        let timed_out = error.is_timeout();
+        tracing::warn!(error = %error.without_url(), "a GitHub request failed");
+        if timed_out {
+            Self::TimedOut
         } else {
-            Self::Network(format!("couldn't reach GitHub: {}", error.without_url()))
+            Self::Unreachable
         }
     }
 }
 
 impl From<std::io::Error> for GitHubError {
     fn from(error: std::io::Error) -> Self {
-        Self::Network(format!("couldn't save the download: {error}"))
+        tracing::warn!(%error, "couldn't save a download");
+        Self::SaveFailed(error.kind())
     }
 }
 
@@ -268,7 +275,7 @@ impl Account {
                 .fetch(Url::parse(&url).map_err(|_| GitHubError::Unexpected)?, None)
                 .await?;
             if !response.status().is_success() {
-                return Err(GitHubError::Status(response.status()));
+                return Err(status_error(response.status()));
             }
             response
         };
@@ -674,12 +681,17 @@ impl GitHub {
                             retry_at: SystemTime::now() + SECONDARY_WAIT,
                         })
                     }
-                    None => Err(GitHubError::Status(status)),
+                    None => Err(status_error(status)),
                 }
             }
-            status => Err(GitHubError::Status(status)),
+            status => Err(status_error(status)),
         }
     }
+}
+
+fn status_error(status: StatusCode) -> GitHubError {
+    tracing::warn!(%status, "GitHub returned an error");
+    GitHubError::Status(status)
 }
 
 fn retry_at(headers: &HeaderMap, now: SystemTime) -> Option<SystemTime> {
@@ -769,7 +781,7 @@ mod tests {
             ),
             (
                 "github.com/a/b/blob/main/package.json",
-                "That's a link to a file. Link to the package's folder.",
+                "That link points to a file. Enter a link to the repository or package folder.",
             ),
             (
                 "github.com/a/b/tree/main/../x",
@@ -777,7 +789,7 @@ mod tests {
             ),
             (
                 "github.com/a/b/tree/bad..name",
-                "\u{201c}bad..name\u{201d} isn't a valid branch name.",
+                "\"bad..name\" isn't a valid branch name.",
             ),
         ] {
             assert_eq!(Locator::parse(link), Err(problem.into()), "{link}");
