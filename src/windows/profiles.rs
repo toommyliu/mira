@@ -1009,7 +1009,7 @@ impl Editor {
                 .iter()
                 .map(|step| {
                     let cooldown = match step.on_cooldown {
-                        Some(OnCooldown::Wait) => Some("waits".to_owned()),
+                        Some(OnCooldown::Wait) => Some("Wait".to_owned()),
                         Some(OnCooldown::Skip) => Some("Skip".to_owned()),
                         None => None,
                     };
@@ -1283,7 +1283,7 @@ impl Editor {
                         Some(OnCooldown::Wait) => 2,
                     };
                     let profile_default = match self.form().on_cooldown {
-                        OnCooldown::Skip => "Default skips it.",
+                        OnCooldown::Skip => "Rotation default skips the skill.",
                         OnCooldown::Wait => "Rotation default waits for the skill.",
                     };
                     let cooldown_this = this.clone();
