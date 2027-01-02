@@ -214,7 +214,7 @@ impl Account {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     pub(crate) fn against(api: String, token_path: PathBuf) -> Self {
         Self {
             repository: api.clone(),
@@ -224,6 +224,10 @@ impl Account {
     }
 
     pub(super) fn token(&self) -> Option<String> {
+        #[cfg(debug_assertions)]
+        if self.token_path.as_os_str().is_empty() {
+            return None;
+        }
         super::token::load(&self.token_path).unwrap_or_else(|error| {
             tracing::warn!(%error, "couldn’t read the GitHub token");
             None
@@ -231,6 +235,12 @@ impl Account {
     }
 
     pub(super) fn save_token(&self, text: &str) -> std::io::Result<()> {
+        #[cfg(debug_assertions)]
+        if self.token_path.as_os_str().is_empty() {
+            return Err(std::io::Error::other(
+                "Mock updates don’t use GitHub tokens",
+            ));
+        }
         super::token::save(&self.token_path, text)
     }
 
@@ -292,7 +302,14 @@ impl GitHub {
 
     fn build(account: &Account, requests: Requests) -> Result<Self, GitHubError> {
         let api = Url::parse(&account.api).map_err(|_| GitHubError::Unexpected)?;
-        let client = reqwest::Client::builder()
+        let client = reqwest::Client::builder();
+        #[cfg(any(test, debug_assertions))]
+        let client = if api.scheme() == "http" {
+            client.no_proxy()
+        } else {
+            client
+        };
+        let client = client
             .user_agent(USER_AGENT)
             .https_only(api.scheme() == "https")
             .redirect(reqwest::redirect::Policy::none())
