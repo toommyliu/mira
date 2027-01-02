@@ -65,10 +65,21 @@ fn dismissing_a_save_toast_restores_clicks_without_resizing_the_game(
     cx.update(|_, cx| settings::set_confirm_close(true, cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds(toast).is_some());
+    let try_again = |cx: &mut gpui::VisualTestContext| {
+        crate::test_support::press(cx, "f6 tab enter");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    try_again(cx);
+    assert!(cx.debug_bounds(toast).is_some());
     drop(locked);
-    cx.update(|_, cx| settings::retry(cx));
-    cx.run_until_parked();
+    try_again(cx);
     assert!(cx.debug_bounds(toast).is_none());
+    assert!(
+        !settings::Settings::load(&path)
+            .unwrap()
+            .skip_close_confirmation
+    );
 }
 
 #[gpui::test]

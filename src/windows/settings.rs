@@ -36,6 +36,7 @@ use crate::{
     packages, remote,
     settings::{
         self, Channel, QuitShortcut, Settings, Shortcut, Start, Taken,
+        save::SaveProblemsChanged,
         theme::{Appearance, FontSize, MonoSize, TextSize, Variant},
     },
     tabs::registry::TabRegistry,
@@ -368,12 +369,22 @@ fn save_problem(cx: &App) -> Option<(&'static str, std::io::ErrorKind)> {
     })
 }
 
+fn retry_saves(cx: &mut App) {
+    settings::retry(cx);
+    account_settings::retry(cx);
+    cx.refresh_windows();
+}
+
 pub(super) fn save_toast(cx: &App) -> Option<Toast> {
     let (title, _) = save_problem(cx)?;
     Some(
         Toast::new(title)
             .tone(Tone::Danger)
-            .body("Your changes weren't saved."),
+            .body("Your changes weren't saved.")
+            .action("Try again", |_, cx| {
+                retry_saves(cx);
+                cx.set_global(SaveProblemsChanged);
+            }),
     )
 }
 
@@ -397,11 +408,7 @@ pub(super) fn save_warning(cx: &App) -> Option<gpui::Div> {
     let retry = Button::new("retry-settings", "Try again")
         .size(Size::Small)
         .busy(matches!(app, SaveState::Retrying(_)) || matches!(accounts, SaveState::Retrying(_)))
-        .on_click(|_, _, cx| {
-            settings::retry(cx);
-            account_settings::retry(cx);
-            cx.refresh_windows();
-        });
+        .on_click(|_, _, cx| retry_saves(cx));
     Some(
         div().flex_none().p(cx.theme().space(2.0)).child(
             Alert::new("unsaved-settings", Tone::Danger, title)
