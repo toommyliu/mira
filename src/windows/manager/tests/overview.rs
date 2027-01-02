@@ -86,7 +86,7 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
     add(cx);
     let failed = notice(&manager, cx).expect("the locked file cannot be replaced");
     assert!(
-        failed.starts_with("Mira couldn't save the accounts and setups"),
+        failed.starts_with("Couldn't save your accounts and setups"),
         "{failed}"
     );
     manager.update(cx, |manager, cx| {

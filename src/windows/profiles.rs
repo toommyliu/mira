@@ -238,9 +238,7 @@ impl Draft {
                 .filter(|saved| !same_name(saved, &name))
                 .map(|saved| {
                     (
-                        format!(
-                            "Scripts that use \u{201c}{saved}\u{201d} won't find it after you save."
-                        ),
+                        format!("Scripts that use {saved} won't find it after you save."),
                         Tone::Warning,
                     )
                 }),
@@ -1011,13 +1009,13 @@ impl Editor {
                 .iter()
                 .map(|step| {
                     let cooldown = match step.on_cooldown {
-                        Some(OnCooldown::Wait) => Some("waits".to_owned()),
-                        Some(OnCooldown::Skip) => Some("skips".to_owned()),
+                        Some(OnCooldown::Wait) => Some("Wait".to_owned()),
+                        Some(OnCooldown::Skip) => Some("Skip".to_owned()),
                         None => None,
                     };
                     let pause = Some(step.pause.trim())
                         .filter(|pause| !pause.is_empty())
-                        .map(|pause| format!("pause {pause} ms"));
+                        .map(|pause| format!("Pause {pause} ms"));
                     let detail: Vec<String> = cooldown.into_iter().chain(pause).collect();
                     Card {
                         slot: u8::from(step.skill),
@@ -1114,7 +1112,7 @@ impl Editor {
             ToggleGroup::new(
                 "profile-on-cooldown",
                 "When a skill is cooling down",
-                ["Skip it", "Wait for it"],
+                ["Skip", "Wait"],
                 usize::from(self.form().on_cooldown == OnCooldown::Wait),
             )
             .on_select(move |choice, _, cx| {
@@ -1285,8 +1283,8 @@ impl Editor {
                         Some(OnCooldown::Wait) => 2,
                     };
                     let profile_default = match self.form().on_cooldown {
-                        OnCooldown::Skip => "Default skips it.",
-                        OnCooldown::Wait => "Default waits for it.",
+                        OnCooldown::Skip => "Rotation default skips the skill.",
+                        OnCooldown::Wait => "Rotation default waits for the skill.",
                     };
                     let cooldown_this = this.clone();
                     pane = pane
@@ -1374,7 +1372,7 @@ impl Editor {
                                 ),
                         )
                         .child(if conditions.is_empty() {
-                            empty_box(theme, "None, so it casts as soon as it's ready.")
+                            empty_box(theme, "No conditions. This step casts as soon as it's ready.")
                         } else {
                             v_flex().gap(layout.space(3.0)).pt(layout.space(0.5)).children(
                                 conditions.into_iter().enumerate().map(|(index, row)| {
@@ -1622,7 +1620,7 @@ impl Render for Editor {
                     v_flex().flex_1().justify_center().child(
                         Empty::new(
                             "No combat profiles",
-                            "Make one to choose the skills auto attack and scripts cast.",
+                            "Create a profile to choose which skills Auto attack casts. Scripts can use it by name.",
                         )
                         .action(
                             Button::new("first-profile", "New profile")

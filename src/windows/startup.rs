@@ -241,7 +241,7 @@ impl Render for StartupWindow {
 
 fn failure(details: String) -> State {
     State::Failed {
-        title: "Can't open saved script inputs".into(),
+        title: "Can't open saved inputs".into(),
         message: "Schedules are paused until saved inputs load.".into(),
         details: details.into(),
     }
@@ -253,7 +253,7 @@ pub(crate) fn show_failure(details: String, cx: &mut App) {
             let store = cx.global::<ScriptInputStore>();
             *state = if store.recovering() {
                 State::Working {
-                    step: "Loading saved inputs".into(),
+                    step: "Loading saved inputs…".into(),
                     counts: None,
                 }
             } else if let Some(details) = store.open_error_details() {
@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(second.window_id(), reused.window_id());
         let failed = screen(&mut window);
         assert!(failed.contains("Continue"));
-        assert!(failed.contains("Can't open saved script inputs"));
+        assert!(failed.contains("Can't open saved inputs"));
         assert!(failed.contains("Schedules are paused until saved inputs load."));
         press(&mut window, "tab tab space");
         assert_eq!(choices.try_recv(), Ok(Choice::Continue));

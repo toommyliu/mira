@@ -83,7 +83,7 @@ fn told(error: &WriteError) -> &'static str {
             "accounts.json changed outside Mira, so this change wasn't saved. Try again."
         }
         WriteError::Io(_) => {
-            "Mira couldn't save the accounts and setups. Check disk space and permissions."
+            "Couldn't save your accounts and setups. Check free disk space and folder permissions, then try again."
         }
     }
 }

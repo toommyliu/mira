@@ -30,8 +30,8 @@ impl Restart {
             Err(error) => {
                 tracing::warn!(%error, "couldn't read the scripts to restart");
                 LaunchNotice::failed(
-                    "Mira couldn't read the list of scripts to restart.",
-                    None,
+                    "Couldn't restart your scripts",
+                    Some("Mira couldn't read the saved list of scripts to restart."),
                     cx,
                 );
                 Vec::new()
@@ -94,8 +94,8 @@ fn choose(
     let Some(due) = due else {
         tracing::warn!("didn't restart scripts: accounts, inputs or schedules couldn't be read");
         LaunchNotice::failed(
-            "Mira didn't restart your scripts",
-            Some("It couldn't read your accounts, saved inputs or schedules."),
+            "Couldn't restart your scripts",
+            Some("Mira couldn't read your accounts, saved inputs, or schedules."),
             cx,
         );
         return Vec::new();
@@ -144,9 +144,9 @@ fn choose(
         (outranked > 1).then(|| format!("Scheduled runs took priority on {outranked} accounts.")),
         (removed == 1).then(|| "1 account is no longer saved.".to_owned()),
         (removed > 1).then(|| format!("{removed} accounts are no longer saved.")),
-        (incomplete == 1).then(|| "1 account has no saved username or password.".to_owned()),
+        (incomplete == 1).then(|| "1 account is missing a saved username or password.".to_owned()),
         (incomplete > 1)
-            .then(|| format!("{incomplete} accounts have no saved username or password.")),
+            .then(|| format!("{incomplete} accounts are missing a saved username or password.")),
     ];
     let skipped: Vec<_> = skipped.into_iter().flatten().collect();
     let skipped = (!skipped.is_empty()).then(|| skipped.join(" "));

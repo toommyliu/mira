@@ -18,6 +18,13 @@ struct Notice {
 
 impl Global for LaunchNotice {}
 
+fn scripts(count: usize) -> String {
+    match count {
+        1 => "1 script".to_owned(),
+        _ => format!("{count} scripts"),
+    }
+}
+
 impl LaunchNotice {
     pub(crate) fn restarting(
         accounts: usize,
@@ -27,8 +34,12 @@ impl LaunchNotice {
     ) {
         let title = match accounts {
             0 => "No scripts restarted".into(),
-            1 => "Restarting scripts on 1 account".into(),
-            accounts => format!("Restarting scripts on {accounts} accounts").into(),
+            1 => format!("Restarting {} on 1 account", scripts(restarted.len())).into(),
+            accounts => format!(
+                "Restarting {} on {accounts} accounts",
+                scripts(restarted.len())
+            )
+            .into(),
         };
         cx.set_global(Self(Some(Notice {
             title,

@@ -74,11 +74,25 @@ impl CoreBotOptions {
     pub(crate) fn set_switch(&mut self, key: &str, on: bool) {
         self.set(key, Some(if on { "True" } else { "False" }));
     }
+
+    pub(crate) fn toggled(&self, field: &CoreBotField) -> bool {
+        match field.kind {
+            CoreBotFieldKind::Switch(default) => self.switch(field.key, default),
+            CoreBotFieldKind::InvertedSwitch(default) => !self.switch(field.key, default),
+            CoreBotFieldKind::Number(_) | CoreBotFieldKind::Text(_) => false,
+        }
+    }
+
+    pub(crate) fn toggle(&mut self, field: &CoreBotField, on: bool) {
+        let inverted = matches!(field.kind, CoreBotFieldKind::InvertedSwitch(_));
+        self.set_switch(field.key, on != inverted);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CoreBotFieldKind {
     Switch(bool),
+    InvertedSwitch(bool),
     Number(i32),
     Text(&'static str),
 }
@@ -102,6 +116,19 @@ const fn switch(
         label,
         description,
         kind: CoreBotFieldKind::Switch(default),
+    }
+}
+
+const fn inverted_switch(
+    key: &'static str,
+    label: &'static str,
+    description: Option<&'static str>,
+) -> CoreBotField {
+    CoreBotField {
+        key,
+        label,
+        description,
+        kind: CoreBotFieldKind::InvertedSwitch(false),
     }
 }
 
@@ -133,8 +160,8 @@ pub(crate) const GENERAL: &[CoreBotField] = &[
     ),
     number(
         ROOM,
-        "Room",
-        Some("Above 99999 picks a random room."),
+        "Private room number",
+        Some("Enter a number above 99999 to pick a random room."),
         100_000,
     ),
     switch(
@@ -146,32 +173,33 @@ pub(crate) const GENERAL: &[CoreBotField] = &[
     CoreBotField {
         key: "StopLocationSelect",
         label: "Map after stopping",
-        description: Some("Home or house goes to your house."),
+        description: Some(
+            "Map to join when a script stops. Enter home or house to go to your house.",
+        ),
         kind: CoreBotFieldKind::Text("whitemap"),
     },
     switch(
         "BankMiscAC",
         "Bank misc. AC items",
-        Some("Bank misc. AC items before the bot starts."),
+        Some("Move miscellaneous AC items to the bank before a script starts."),
         false,
     ),
     switch(
         "BankUnenhancedACGear",
         "Bank unenhanced AC gear",
-        Some("Bank AC gear that isn't enhanced before the bot starts."),
+        Some("Move unenhanced AC gear to the bank before a script starts."),
         false,
     ),
     switch(
         "LoggerInChat",
         "Log in chat",
-        Some("Also write the bot's log to the game's chat."),
+        Some("Also write script log messages to the game's chat."),
         true,
     ),
-    switch(
+    inverted_switch(
         "MessageBoxCheck",
-        "Hide message boxes",
-        Some("Show a message box only when it's necessary."),
-        false,
+        "Show message boxes",
+        Some("Show all CoreBots prompts. Turn off to show only essential prompts."),
     ),
     switch(
         "RestCheck",
@@ -191,8 +219,8 @@ pub(crate) const GENERAL: &[CoreBotField] = &[
         Some("When Anti-lag is on, set Rendering to Minimal instead of Interface only."),
         false,
     ),
-    switch("DisableBestGear", "Disable best gear", None, false),
-    switch("DisableAutoEnhance", "Disable auto enhance", None, false),
+    inverted_switch("DisableBestGear", "Auto-equip best gear", None),
+    inverted_switch("DisableAutoEnhance", "Auto-enhance gear", None),
 ];
 
 pub(crate) const TIMING: &[CoreBotField] = &[
@@ -239,8 +267,10 @@ pub(crate) const OTHER: &[CoreBotField] = &[
     ),
     switch(
         "Nation_ReturnPolicyDuringSupplies",
-        "Swindles Return during Supplies",
-        None,
+        "Swindle's Return during Supplies",
+        Some(
+            "Also turn in Swindle's Return Policy while farming Supplies to Spin the Wheel of Chance.",
+        ),
         false,
     ),
     switch(
@@ -251,14 +281,14 @@ pub(crate) const OTHER: &[CoreBotField] = &[
     ),
     switch(
         "PvP_SoloPvPBoss",
-        "Kill Bludrut Brawl ads first",
+        "Kill ads before Bludrut Brawl boss",
         Some("Kill the brawlers and restorers before the boss."),
         false,
     ),
     switch(
         "BCO_Story_TestBot",
         "Story test mode",
-        Some("For bot creators. Skips the completed-quest checks except on one-time quests."),
+        Some("For script authors. Skips completed-quest checks except on one-time quests."),
         false,
     ),
 ];
@@ -372,6 +402,15 @@ pub(crate) const MODES: [&str; 8] = [
     "Base", "Atk", "Def", "Farm", "Solo", "Supp", "Dodge", "Ultra",
 ];
 
+pub(crate) fn mode_label(key: &str) -> &str {
+    match key {
+        "Atk" => "Attack",
+        "Def" => "Defense",
+        "Supp" => "Support",
+        key => key,
+    }
+}
+
 pub(crate) type ClassModes = HashMap<String, Vec<&'static str>>;
 
 pub(crate) fn class_modes(json: &str) -> serde_json::Result<ClassModes> {
@@ -422,6 +461,21 @@ mod tests {
     }
 
     #[test]
+    fn a_toggle_saved_as_disabled_shows_the_opposite() {
+        let best_gear = GENERAL
+            .iter()
+            .find(|field| field.key == "DisableBestGear")
+            .unwrap();
+        let mut options = CoreBotOptions::default();
+        assert!(options.toggled(best_gear));
+        options.toggle(best_gear, false);
+        assert_eq!(options.text(), "DisableBestGear: True\n");
+        assert!(!options.toggled(best_gear));
+        options.toggle(best_gear, true);
+        assert_eq!(options.text(), "DisableBestGear: False\n");
+    }
+
+    #[test]
     fn saving_creates_the_options_folder_and_reloads_the_same_lines() {
         let home = crate::test_support::scratch("core-bots");
         let path = file(&home.join("Scripts"), &AccountId::of("Hero"));
@@ -440,10 +494,10 @@ mod tests {
     #[test]
     fn a_class_offers_only_the_modes_core_bots_can_read() {
         let modes = class_modes(
-            r#"{"ArchPaladin":{"Base":{},"Farm":{"skills":[]},"Custom":{}},"Rogue":{}}"#,
+            r#"{"ArchPaladin":{"Base":{},"Atk":{},"Farm":{"skills":[]},"Custom":{}},"Rogue":{}}"#,
         )
         .unwrap();
-        assert_eq!(modes["ArchPaladin"], ["Base", "Farm"]);
+        assert_eq!(modes["ArchPaladin"], ["Base", "Atk", "Farm"]);
         assert!(modes["Rogue"].is_empty());
     }
 }

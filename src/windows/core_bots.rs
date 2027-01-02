@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -32,7 +32,7 @@ use crate::{
 };
 
 const NONE: &str = "None";
-const PRECEDENCE: &str = "Skua scripts read these when they start. Where one covers the same thing as Mira's script options, this one wins.";
+const PRECEDENCE: &str = "Skua scripts read these options when they start. When a CoreBots option overlaps with Mira's script options, CoreBots takes priority.";
 const WIDE: gpui::Pixels = px(200.0);
 const NARROW: gpui::Pixels = px(96.0);
 
@@ -81,18 +81,41 @@ impl Wardrobe {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Action {
+    Read,
+    Save,
+}
+
+impl Action {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Save => "save",
+        }
+    }
+}
+
 struct Problem {
-    action: &'static str,
+    action: Action,
     path: PathBuf,
-    error: std::io::Error,
+    error: io::Error,
 }
 
 impl Problem {
-    fn new(action: &'static str, path: PathBuf, error: std::io::Error) -> Self {
+    fn new(action: Action, path: PathBuf, error: io::Error) -> Self {
+        tracing::warn!(%error, path = %path.display(), "couldn't {} CoreBots options", action.verb());
         Self {
             action,
             path,
             error,
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self.action {
+            Action::Read => "Couldn't read CoreBots options",
+            Action::Save => "Couldn't save CoreBots options",
         }
     }
 
@@ -103,9 +126,16 @@ impl Problem {
             error,
         } = self;
         if redacted {
-            format!("Couldn't {action} this account's options file: {error}")
+            match error.kind() {
+                io::ErrorKind::PermissionDenied => {
+                    "Allow access to your Skua folder and try again."
+                }
+                io::ErrorKind::StorageFull => "Your disk is full. Free up space and try again.",
+                _ => "Check your Skua folder and try again.",
+            }
+            .to_owned()
         } else {
-            format!("Couldn't {action} {}: {error}", path.display())
+            format!("Couldn't {} {}: {error}", action.verb(), path.display())
         }
     }
 }
@@ -136,7 +166,7 @@ impl CoreBotsPage {
         for (_, fields) in core_bots::SECTIONS {
             for field in fields {
                 let input = match field.kind {
-                    CoreBotFieldKind::Switch(_) => continue,
+                    CoreBotFieldKind::Switch(_) | CoreBotFieldKind::InvertedSwitch(_) => continue,
                     CoreBotFieldKind::Number(default) => cx.new(|cx| {
                         Input::new(field.label, cx)
                             .placeholder(default.to_string())
@@ -234,7 +264,7 @@ impl CoreBotsPage {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let loaded = match self.path() {
             Some(path) => {
-                CoreBotOptions::load(&path).map_err(|error| Problem::new("read", path, error))
+                CoreBotOptions::load(&path).map_err(|error| Problem::new(Action::Read, path, error))
             }
             None => Ok(CoreBotOptions::default()),
         };
@@ -304,7 +334,7 @@ impl CoreBotsPage {
         let mut options = match CoreBotOptions::load(&path) {
             Ok(options) => options,
             Err(error) => {
-                self.problem = Some(Problem::new("read", path, error));
+                self.problem = Some(Problem::new(Action::Read, path, error));
                 cx.notify();
                 return;
             }
@@ -321,7 +351,7 @@ impl CoreBotsPage {
             }
             Err(error) => {
                 self.show_options(self.options.clone(), cx);
-                self.problem = Some(Problem::new("save", path, error));
+                self.problem = Some(Problem::new(Action::Save, path, error));
             }
         }
         cx.notify();
@@ -341,21 +371,17 @@ impl CoreBotsPage {
             _ => true,
         };
         match field.kind {
-            CoreBotFieldKind::Switch(default) => {
+            CoreBotFieldKind::Switch(_) | CoreBotFieldKind::InvertedSwitch(_) => {
                 let this = cx.weak_entity();
-                Switch::new(
-                    field.key,
-                    field.label,
-                    self.options.switch(field.key, default),
-                )
-                .hide_label()
-                .disabled(!enabled)
-                .on_toggle(move |on, _, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.edit(cx, |options| options.set_switch(field.key, on))
-                    });
-                })
-                .into_any_element()
+                Switch::new(field.key, field.label, self.options.toggled(field))
+                    .hide_label()
+                    .disabled(!enabled)
+                    .on_toggle(move |on, _, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.edit(cx, |options| options.toggle(field, on))
+                        });
+                    })
+                    .into_any_element()
             }
             CoreBotFieldKind::Number(_) => {
                 let input = self.input(field);
@@ -434,7 +460,9 @@ impl CoreBotsPage {
         let mode_select = Select::new(
             SharedString::from(format!("{}-mode", role.label())),
             format!("{} class mode", role.label()),
-            modes,
+            modes
+                .iter()
+                .map(|mode| SharedString::from(core_bots::mode_label(mode).to_owned())),
             picked_mode,
         )
         .width(NARROW)
@@ -537,23 +565,19 @@ impl Render for CoreBotsPage {
                 .items_center()
                 .child(Empty::new(
                     "Not logged in",
-                    "Log in to change this account's CoreBots options.",
+                    "Log in to change CoreBots options.",
                 ))
                 .into_any_element();
         }
         let [general, timing, boosts, other] = core_bots::SECTIONS;
         let mut groups: Vec<AnyElement> = Vec::new();
         groups.extend(self.problem.as_ref().map(|problem| {
-            Alert::new(
-                "core-bots-problem",
-                Tone::Danger,
-                "Couldn't use the options file",
-            )
-            .body(problem.text(redacted::on(cx)))
-            .into_any_element()
+            Alert::new("core-bots-problem", Tone::Danger, problem.title())
+                .body(problem.text(redacted::on(cx)))
+                .into_any_element()
         }));
         let inventory = match &self.wardrobe {
-            Reading::Waiting { .. } => Some("Reading your inventory…"),
+            Reading::Waiting { .. } => Some("Loading inventory…"),
             Reading::Done(Some(_)) => None,
             Reading::Failed => Some("Couldn't read your inventory. Reopen CoreBots to try again."),
             Reading::Done(None) => Some("Log in to pick classes and gear from your inventory."),

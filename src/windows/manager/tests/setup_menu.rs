@@ -111,7 +111,7 @@ fn a_setup_that_cannot_be_duplicated_says_why_and_stays_put(cx: &mut gpui::TestA
     choose("Duplicate", cx);
     let failed = notice(&manager, cx).expect("the locked file cannot be replaced");
     assert!(
-        failed.starts_with("Mira couldn't save the accounts and setups"),
+        failed.starts_with("Couldn't save your accounts and setups"),
         "{failed}"
     );
     assert_eq!(page(&manager, cx).as_deref(), Some("Daily"));

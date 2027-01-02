@@ -34,6 +34,17 @@ struct Startup {
     sandbox: Option<updates::mock::Sandbox>,
 }
 
+#[cfg(any(test, not(debug_assertions)))]
+#[derive(Debug, thiserror::Error)]
+enum StartupError {
+    #[error("no application data directory")]
+    DataDirMissing,
+    #[error("couldn't create the data folder")]
+    DataDirUncreated(#[source] std::io::Error),
+    #[error("no home directory")]
+    HomeDirMissing,
+}
+
 impl Startup {
     fn package_home(&self) -> &Path {
         #[cfg(debug_assertions)]
@@ -46,16 +57,16 @@ impl Startup {
 
 #[cfg(any(test, not(debug_assertions)))]
 impl Startup {
-    fn open() -> anyhow::Result<Self> {
-        use anyhow::Context as _;
-
+    fn open() -> Result<Self, StartupError> {
         let data = dirs::data_dir()
-            .ok_or_else(|| anyhow::anyhow!("No application data directory"))?
+            .ok_or(StartupError::DataDirMissing)?
             .join("Mira");
-        std::fs::create_dir_all(&data)
-            .with_context(|| format!("couldn't create {}", data.display()))?;
+        std::fs::create_dir_all(&data).map_err(|error| {
+            tracing::error!(%error, path = %data.display(), "couldn't create the data folder");
+            StartupError::DataDirUncreated(error)
+        })?;
         let files = dirs::home_dir()
-            .ok_or_else(|| anyhow::anyhow!("No home directory"))?
+            .ok_or(StartupError::HomeDirMissing)?
             .join("Mira");
         let skua_cache =
             dirs::cache_dir().map_or_else(|| data.join("skua"), |cache| cache.join("Mira/skua"));
@@ -78,25 +89,31 @@ fn sweep_app_data(data: &Path) {
 }
 
 #[cfg(any(test, not(debug_assertions)))]
-fn startup_error(error: &anyhow::Error) {
+fn startup_error(error: &StartupError) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSAlertStyle, NSApplication};
 
-    tracing::error!(error = %format_args!("{error:#}"), "Mira couldn’t start");
+    tracing::error!(?error, "Mira couldn’t start");
     let Some(main) = MainThreadMarker::new() else {
         return;
     };
     NSApplication::sharedApplication(main);
-    let detail = if error.is::<std::io::Error>() {
-        "Check the free space on your Mac and your access to the Mira folder in Application Support. Then try again.".to_owned()
-    } else {
-        error.to_string()
+    let detail = match error {
+        StartupError::DataDirMissing => {
+            "Mira couldn't find your macOS Application Support folder. Check your macOS user account permissions and try opening Mira again."
+        }
+        StartupError::DataDirUncreated(_) => {
+            "Mira couldn't create its data folder in Application Support. Check free disk space and folder permissions, then try again."
+        }
+        StartupError::HomeDirMissing => {
+            "Mira couldn't find your macOS home folder. Check your macOS user account settings and try opening Mira again."
+        }
     };
     crate::native_alert::alert(
         main,
         NSAlertStyle::Critical,
-        "Mira couldn’t start",
-        Some(&detail),
+        "Mira couldn't start",
+        Some(detail),
         &["Quit"],
     );
 }
