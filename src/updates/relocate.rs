@@ -62,15 +62,15 @@ pub(crate) fn offer(cx: &AsyncApp) -> bool {
         }
         Existing::Current(version) => {
             let message = format!(
-                "Mira {} is already in your Applications folder. Would you like to open it instead?",
+                "Open Mira {} from Applications?",
                 super::version_label(version)
             );
             if !alert(
                 main,
                 NSAlertStyle::Informational,
                 &message,
-                None,
-                &["Open installed Mira", "Not Now"],
+                Some("Mira is already installed in your Applications folder."),
+                &["Open installed Mira", "Later"],
             ) {
                 return false;
             }
@@ -83,16 +83,16 @@ pub(crate) fn offer(cx: &AsyncApp) -> bool {
                 "Mira works best in your Applications folder. Would you like to move it now?",
                 (existing == Existing::Older)
                     .then_some("This replaces the older Mira that’s already there."),
-                &["Move to Applications", "Not Now"],
+                &["Move to Applications", "Later"],
             ) {
                 return false;
             }
-            (true, "Couldn’t move Mira to Applications.")
+            (true, "Couldn't move Mira to Applications")
         }
     };
     let ready = if installed.is_none() && Existing::at(&target) != existing {
         Err(anyhow::anyhow!(
-            "Mira.app in your Applications folder changed while this alert was open."
+            "Mira.app in Applications changed before Mira could move. Try moving Mira in Finder instead."
         ))
     } else if moving {
         place(&running, &target).context(
