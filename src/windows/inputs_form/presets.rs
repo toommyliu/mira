@@ -41,6 +41,7 @@ enum Prompt {
         rows: Vec<EditRow>,
         setup_error: Option<&'static str>,
         saving: Option<gpui::Task<()>>,
+        save_focus: FocusHandle,
     },
 }
 
@@ -210,6 +211,7 @@ impl InputsForm {
                     rows,
                     setup_error,
                     saving: None,
+                    save_focus: cx.focus_handle(),
                 });
                 cx.notify();
             }
@@ -250,6 +252,7 @@ impl InputsForm {
             rows,
             setup_error,
             saving,
+            save_focus,
         }) = self.presets.prompt.as_mut()
         else {
             return None;
@@ -265,10 +268,11 @@ impl InputsForm {
             .iter()
             .chain(rows[..index].iter().rev())
             .find(|row| !row.deleted)
-            .map(|row| row.name.focus_handle(cx));
+            .map(|row| row.name.focus_handle(cx))
+            .unwrap_or_else(|| save_focus.clone());
         self.sync_edit_validity(cx);
         cx.notify();
-        next
+        Some(next)
     }
 
     fn sync_edit_validity(&mut self, cx: &mut Context<Self>) {
@@ -602,6 +606,7 @@ fn dialog(form: &Entity<InputsForm>, cx: &App) -> Dialog {
             rows,
             setup_error,
             saving,
+            ..
         }) => {
             let theme = cx.theme();
             let errors = inputs.edit_row_errors(rows, cx);
@@ -673,6 +678,13 @@ fn dialog(form: &Entity<InputsForm>, cx: &App) -> Dialog {
         .action(
             Button::new("confirm-preset", label)
                 .variant(Variant::Primary)
+                .when_some(
+                    match prompt {
+                        Some(Prompt::Edit { save_focus, .. }) => Some(save_focus.clone()),
+                        _ => None,
+                    },
+                    Button::focus,
+                )
                 .busy(busy)
                 .disabled(!can_confirm)
                 .on_click(move |_, _, cx| {
