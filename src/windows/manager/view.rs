@@ -29,7 +29,7 @@ use super::{
     server_note,
 };
 use crate::{
-    accounts::{Account, AccountId, AccountsStore, setups::SetupId},
+    accounts::{Account, AccountId, AccountsStore, account_settings, setups::SetupId},
     domain::grabber::grouped,
     fleet::view::FleetSnapshot,
     net, schedules, settings,
@@ -1012,19 +1012,51 @@ impl Manager {
 impl Render for Manager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.window(window, cx).into_any_element();
-        let Some(warning) = crate::windows::settings::save_warning(cx) else {
+        let unsaved = crate::windows::settings::save_warning(cx);
+        let taken = Self::taken_username(cx);
+        if unsaved.is_none() && taken.is_none() {
             return content;
-        };
+        }
         v_flex()
             .size_full()
             .window_surface(cx.theme())
             .child(div().flex_1().min_h_0().child(content))
-            .child(warning)
+            .children(unsaved)
+            .children(taken)
             .into_any_element()
     }
 }
 
 impl Manager {
+    fn taken_username(cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let id = account_settings::taken_username(cx)?;
+        let account = AccountsStore::read(cx).account(&id)?;
+        let name = redacted::account_name(&id, account.username.clone(), cx);
+        let edit = Button::new("edit-taken-username", "Edit login")
+            .size(Size::Small)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let account = AccountsStore::read(cx).account(&id).cloned();
+                if account.is_some() {
+                    this.edit(account.as_ref(), cx);
+                }
+            }));
+        Some(
+            div().flex_none().p(cx.theme().space(2.0)).child(
+                Alert::new(
+                    "taken-username",
+                    Tone::Danger,
+                    format!("Couldn't save settings for {name}"),
+                )
+                .body("This username already has settings. Choose another.")
+                .action(
+                    div()
+                        .debug_selector(|| "edit-taken-username".into())
+                        .child(edit),
+                ),
+            ),
+        )
+    }
+
     fn window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let fleet = self.drawn_fleet(cx);

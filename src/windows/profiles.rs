@@ -1659,7 +1659,6 @@ impl Render for Editor {
             .child(mira_ui::nav::pointer_probe())
             .child(crate::windows::quit::Overlay)
             .child(bar)
-            .children(super::settings::save_warning(cx))
             .child(body)
             .children(footer)
             .child(self.confirmation(cx))
