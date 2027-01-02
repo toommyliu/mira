@@ -110,7 +110,7 @@ fn unreadable_skua_options_keep_keyboard_focus_for_an_explicit_retry(
     let script = skua_script(&temp, "unreadable.cs");
     let (scripts, cx) = open_skua(&temp, &script, cx);
     settle_options(cx);
-    assert!(tree(cx).to_string().contains("Inventory unavailable"));
+    assert!(tree(cx).to_string().contains("Couldn't read script inputs"));
     tab_to(&scripts, "Try again", cx);
     cx.simulate_keystrokes("tab");
     cx.run_until_parked();

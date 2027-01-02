@@ -195,7 +195,12 @@ impl InputsForm {
                     message: message.into(),
                 }
             }
-            Ok(None) => FormState::Plain { unread },
+            Ok(None) => {
+                if let Some(reason) = &unread {
+                    tracing::warn!(%reason, "couldn't read a script's inputs");
+                }
+                FormState::Plain { unread }
+            }
             Ok(Some(definition)) => {
                 let drafts = drafts(&definition, shown);
                 let mut texts = Vec::new();
@@ -1161,12 +1166,12 @@ pub(super) fn no_inputs(theme: &Theme, unread: Option<&SharedString>) -> AnyElem
             .justify_center()
             .child(muted(theme, "This script has no inputs."))
             .into_any_element(),
-        Some(reason) => Alert::new(
+        Some(_) => Alert::new(
             "options-unread",
             Tone::Warning,
             "Couldn't read script inputs",
         )
-        .body(format!("It runs with saved values and defaults. {reason}"))
+        .body("This script will run with saved inputs and defaults.")
         .into_any_element(),
     }
 }

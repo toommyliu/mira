@@ -393,7 +393,7 @@ fn unreadable_skua_options_run_with_saved_values_until_a_retry_restores_the_draf
     tab_to(&scripts, "Try again", cx);
     for _ in 0..2 {
         press(cx, "enter");
-        assert!(tree(cx).to_string().contains("Inventory unavailable"));
+        assert!(tree(cx).to_string().contains("Couldn't read script inputs"));
         assert!(enabled("Run", cx));
         scripts.read_with(cx, |scripts, cx| {
             assert_eq!(scripts.launch(cx).unwrap().1["Count"], 7)
@@ -488,7 +488,7 @@ async fn game_menu_reports_each_skua_discovery_once(cx: &mut gpui::TestAppContex
     }
     for (file, message) in [
         ("empty.cs", None),
-        ("unreadable.cs", Some("Inventory unavailable")),
+        ("unreadable.cs", Some("Couldn't read script inputs")),
         ("daily.cs", Some("Count")),
     ] {
         let path = skua.join(file);
