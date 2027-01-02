@@ -36,7 +36,11 @@ ln -sfn "$(cd "$scripts/.." && pwd)/script-packages" "$resources/script-packages
         done
     fi
     if [ -z "$runner" ]; then
-        for installed in "$scripts"/../.mira/profiles/*/files/skua/Scripts; do
+        case $1 in
+        */release/mira) set -- "${HOME:-}/Mira/skua/Scripts" ;;
+        *) set -- "$scripts"/../.mira/profiles/*/files/skua/Scripts ;;
+        esac
+        for installed do
             receipt="$installed/.mira-install.json"
             if [ -f "$receipt" ] && [ ! -L "$installed" ] && [ ! -L "$receipt" ]; then
                 if command -v dotnet >/dev/null; then

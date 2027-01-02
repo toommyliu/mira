@@ -112,6 +112,16 @@ class PackageAppTest(unittest.TestCase):
         scripts.mkdir(parents=True)
         (scripts / ".mira-install.json").touch()
 
+    def test_dev_runner_checks_the_installed_skua_receipt_only_for_release(self):
+        scripts = Path("Mira/skua/Scripts")
+        scripts.mkdir(parents=True)
+        (scripts / ".mira-install.json").touch()
+        subprocess.run(["scripts/run-dev", "target/debug/mira", "arg"], env=self.env, check=True)
+        self.assertFalse(Path("dotnet.log").exists())
+        subprocess.run(["scripts/run-dev", "target/release/mira", "arg"], env=self.env, check=True)
+        host = Path("target/release/Mira (Dev).app/Contents/Resources/skua") / ASSEMBLY
+        self.assertEqual(host.read_text(), "local\n")
+
     def test_development_works_without_a_runner_and_picks_up_a_local_build(self):
         dev = ["scripts/run-dev", "target/debug/mira", "arg"]
         local = Path("target/Resources/skua")
