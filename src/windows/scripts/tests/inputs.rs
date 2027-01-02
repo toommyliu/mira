@@ -143,7 +143,7 @@ fn preset_names_stop_at_32_characters(cx: &mut gpui::TestAppContext) {
     let name = format!("{}!", "雪".repeat(31));
     tab_to(&scripts, &name, cx);
     press(cx, "enter");
-    cx.simulate_keystrokes("r");
+    cx.simulate_keystrokes("e");
     press(cx, "enter");
     cx.simulate_input(&"é".repeat(40));
     press(cx, "enter");
@@ -151,6 +151,60 @@ fn preset_names_stop_at_32_characters(cx: &mut gpui::TestAppContext) {
         let inputs = script_inputs::inputs(&path, cx).unwrap();
         assert_eq!(inputs.presets.len(), 1);
         assert_eq!(inputs.selected().unwrap().name, "é".repeat(32));
+    });
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[gpui::test]
+fn deleting_the_last_preset_by_keyboard_moves_focus_to_save(cx: &mut gpui::TestAppContext) {
+    let (temp, path, scripts, cx) = skua_fixture(cx, false);
+    insert_options(&scripts, &path, count_options(&path), cx);
+    tab_to(&scripts, "Save as preset", cx);
+    press(cx, "enter");
+    cx.simulate_input("Daily");
+    press(cx, "enter");
+    tab_to(&scripts, "Daily", cx);
+    press(cx, "enter");
+    cx.simulate_keystrokes("e");
+    press(cx, "enter");
+    press(cx, "tab");
+    assert_eq!(focused_label(cx).as_deref(), Some("Delete Daily"));
+    press(cx, "enter");
+    assert_eq!(focused_label(cx).as_deref(), Some("Save"));
+    press(cx, "enter");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let inputs = script_inputs::inputs(&path, cx).unwrap();
+        assert!(inputs.presets.is_empty());
+        assert!(inputs.selected().is_none());
+    });
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[gpui::test]
+fn skua_retargeting_while_editing_presets_does_not_apply_changes(cx: &mut gpui::TestAppContext) {
+    let (temp, alias, a, b) = skua_alias();
+    let (scripts, cx) = open_skua(&temp, &alias, cx);
+    insert_options(&scripts, &alias, count_options(&alias), cx);
+    tab_to(&scripts, "Save as preset", cx);
+    press(cx, "enter");
+    cx.simulate_input("Daily");
+    press(cx, "enter");
+    tab_to(&scripts, "Daily", cx);
+    press(cx, "enter");
+    cx.simulate_keystrokes("e");
+    press(cx, "enter");
+    cx.simulate_input("Restock");
+    cx.run_until_parked();
+    assert!(enabled("Save", cx));
+    retarget(&alias, &b);
+    press(cx, "enter");
+    cx.update(|_, cx| {
+        assert_eq!(
+            script_inputs::inputs(&a, cx).unwrap().presets[0].name,
+            "Daily"
+        );
+        assert!(script_inputs::inputs(&b, cx).unwrap().presets.is_empty());
     });
     fs::remove_dir_all(temp).unwrap();
 }

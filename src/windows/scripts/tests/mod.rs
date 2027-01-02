@@ -23,6 +23,7 @@ const SKUA_RECEIPT: &str = r#"{"repository":42,"owner":"auqw","repo":"Scripts","
 
 fn init_stores(folder: &Path, cx: &mut App) {
     crate::settings::init(folder.join("settings.json"), cx);
+    crate::accounts::install_from(folder, cx);
     crate::packages::init(
         folder.join("packages"),
         folder.join("skua"),
