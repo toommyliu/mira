@@ -1,5 +1,5 @@
 use super::*;
-use crate::tabs::script_catalog::ScriptCatalog;
+use crate::{tabs::script_catalog::ScriptCatalog, test_support::screen};
 
 #[gpui::test]
 fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
@@ -433,6 +433,63 @@ fn a_launch_waits_for_the_character_folder_and_retry_moves_it_before_saving_edit
         cx.update(|_, cx| account_settings::save_state(cx)),
         SaveState::Saved
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_taken_username_is_fixed_from_the_account_that_has_it(cx: &mut gpui::TestAppContext) {
+    use crate::settings::save::SaveState;
+
+    let (manager, cx, dir) = open_manager("taken-username", None, cx);
+    cx.simulate_resize(size(px(1100.0), px(600.0)));
+    let root = dir.join("characters");
+    let (old, taken) = (id("alt8"), id("renamed"));
+    cx.update(|_, cx| {
+        for id in [&old, &taken] {
+            account_settings::change(id, cx, |s| s.options.frame_rate = Some(24));
+        }
+    });
+    cx.run_until_parked();
+    let locked = block_replacement(root.join("alt8/settings.json"));
+    cx.update(|_, cx| account_settings::change(&old, cx, |s| s.options.frame_rate = Some(48)));
+    cx.run_until_parked();
+    drop(locked);
+    cx.update(|_, cx| {
+        let mut draft = crate::accounts::Draft::of(&accounts(cx, &["alt8"])[0]);
+        draft.username = "Renamed".into();
+        AccountsStore::save_account(Some(&old), draft, cx).unwrap();
+    });
+    cx.simulate_accessibility_activation();
+    let shown = screen(cx);
+    assert!(shown.contains("Couldn't save settings for Renamed"));
+    assert!(!shown.contains("Try again"));
+    cx.update(|_, cx| crate::settings::set_redact(true, cx));
+    manager.update(cx, |_, cx| cx.notify());
+    let shown = screen(cx);
+    assert!(shown.contains("Couldn't save settings for Account 10"));
+    assert!(!shown.contains("Couldn't save settings for Renamed"));
+
+    let button = cx.debug_bounds("edit-taken-username").expect("Edit login");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| {
+        let form = manager.form.as_ref().filter(|form| form.open).unwrap();
+        assert_eq!(form.editing, Some(taken.clone()));
+        let username = form.username.clone();
+        username.update(cx, |input, cx| input.set_text("free", cx));
+        manager.save(cx);
+    });
+    assert!(!screen(cx).contains("Couldn't save"));
+    cx.update(|_, cx| {
+        assert_eq!(account_settings::save_state(cx), SaveState::Saved);
+    });
+    let rates = ["renamed", "free"].map(|name| {
+        let file = root.join(name).join("settings.json");
+        let saved = crate::data_file::read_json::<account_settings::AccountSettings>(&file);
+        saved.unwrap().unwrap().options.frame_rate
+    });
+    assert_eq!(rates, [Some(24), Some(48)]);
+    assert!(!root.join("alt8").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

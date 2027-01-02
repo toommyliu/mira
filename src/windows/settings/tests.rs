@@ -13,6 +13,112 @@ use mira_ui::theme::parse_hex;
 use super::*;
 use crate::test_support::{accessibility_tree, press, screen};
 
+struct Warning;
+
+impl Render for Warning {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().children(save_warning(cx))
+    }
+}
+
+#[gpui::test]
+fn each_window_shows_only_the_save_problems_it_can_cause_or_fix(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        accounts::{self, AccountId, combat_profiles},
+        data_file::block_replacement,
+        domain::profiles::Profile,
+        windows::{client::Client, manager, profiles, scripts, shown_tab::ToolTarget},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    let (alice, bob) = (AccountId::of("alice"), AccountId::of("bob"));
+    accounts::write_accounts(folder, &["bob"]);
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        init(folder.join("settings.json"), cx);
+        accounts::install_from(folder, cx);
+        account_settings::init(folder.join("characters"), cx);
+        combat_profiles::init(folder.join("profiles.json"), cx);
+        combat_profiles::save(None, "Boss".into(), Profile::generic(), cx).unwrap();
+        for id in [&alice, &bob] {
+            account_settings::change(id, cx, |s| {
+                s.options.auto_attack_profile = Some("Boss".into())
+            });
+        }
+        settings::set_confirm_close(false, cx);
+        packages::init(
+            folder.join("packages"),
+            folder.join("skua"),
+            folder.join("token"),
+            cx,
+        );
+        crate::script_inputs::init(folder.join("inputs"), cx);
+        cx.set_global(crate::tabs::script_catalog::ScriptCatalog::default());
+        cx.set_global(crate::schedules::ScheduleDriver::new(
+            crate::schedules::ScheduleStore::open(folder.join("schedules.json")),
+            chrono::Utc::now,
+        ));
+    });
+    cx.run_until_parked();
+    let windows = ["Settings", "Combat profiles", "Scripts", "Manager"].map(|name| {
+        let before = cx.windows();
+        cx.update(|cx| match name {
+            "Settings" => open(cx),
+            "Combat profiles" => profiles::open(None, cx),
+            "Scripts" => scripts::open(
+                Client::empty_for_tests(folder, cx),
+                folder.join("scripts"),
+                folder.join("types"),
+                ToolTarget::Selected,
+                cx,
+            ),
+            _ => manager::open(cx).detach(),
+        });
+        cx.run_until_parked();
+        let opened = cx.windows().into_iter().find(|w| !before.contains(w));
+        let mut window = gpui::VisualTestContext::from_window(opened.expect(name), cx);
+        window.simulate_accessibility_activation();
+        (name, window)
+    });
+    let shown = |title: &str, cx: &mut gpui::TestAppContext| {
+        cx.run_until_parked();
+        let mut shown: Vec<_> = windows
+            .clone()
+            .into_iter()
+            .filter_map(|(name, mut window)| screen(&mut window).contains(title).then_some(name))
+            .collect();
+        if cx.read(|cx| save_toast(cx).is_some()) {
+            shown.push("game window");
+        }
+        shown
+    };
+    assert!(shown("Couldn't save", cx).is_empty());
+
+    let locked = block_replacement(folder.join("settings.json"));
+    cx.update(|cx| settings::set_confirm_close(true, cx));
+    assert_eq!(
+        shown("Couldn't save settings", cx),
+        ["Settings", "Scripts", "Manager", "game window"]
+    );
+    drop(locked);
+    cx.update(retry_saves);
+    assert!(shown("Couldn't save", cx).is_empty());
+
+    let locked = block_replacement(folder.join("characters/alice/settings.json"));
+    cx.update(|cx| combat_profiles::delete("Boss", cx).unwrap());
+    assert_eq!(
+        shown("Couldn't save account settings", cx),
+        ["Scripts", "Manager", "game window"]
+    );
+    assert_eq!(shown("Couldn't save", cx).len(), 3);
+
+    drop(locked);
+    cx.update(|cx| account_settings::rename(&alice, &bob, cx));
+    assert_eq!(shown("Couldn't save settings for bob", cx), ["Manager"]);
+    assert_eq!(shown("Couldn't save", cx), ["Manager"]);
+}
+
 #[gpui::test]
 fn try_again_keeps_the_warning_until_both_settings_files_are_saved(cx: &mut gpui::TestAppContext) {
     use crate::{accounts::AccountId, data_file};
@@ -25,14 +131,8 @@ fn try_again_keeps_the_warning_until_both_settings_files_are_saved(cx: &mut gpui
         init(path.clone(), cx);
         account_settings::init(characters.clone(), cx);
         account_settings::change(&alice, cx, |s| s.options.frame_rate = Some(30));
-        packages::init(
-            dir.path().join("packages"),
-            dir.path().join("skua"),
-            dir.path().join("token"),
-            cx,
-        );
     });
-    let (_, cx) = cx.add_window_view(|_, cx| SettingsWindow::new(cx));
+    let (_, cx) = cx.add_window_view(|_, _| Warning);
     cx.run_until_parked();
     let prefs = data_file::block_replacement(&path);
     let account = data_file::block_replacement(characters.join("alice/settings.json"));

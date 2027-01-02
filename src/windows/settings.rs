@@ -36,6 +36,7 @@ use crate::{
     packages, remote,
     settings::{
         self, Channel, QuitShortcut, Settings, Shortcut, Start, Taken,
+        save::{SaveProblemsChanged, SaveState},
         theme::{Appearance, FontSize, MonoSize, TextSize, Variant},
     },
     tabs::registry::TabRegistry,
@@ -357,37 +358,50 @@ fn notify(cx: &mut App) {
     });
 }
 
-fn save_problem(cx: &App) -> Option<(&'static str, std::io::ErrorKind)> {
-    let app = settings::save_state(cx);
-    let accounts = account_settings::save_state(cx);
+fn account_save_state(cx: &App) -> SaveState {
+    match account_settings::taken_username(cx) {
+        Some(_) => SaveState::Saved,
+        None => account_settings::save_state(cx),
+    }
+}
+
+fn save_problem(app: SaveState, accounts: SaveState) -> Option<(&'static str, std::io::ErrorKind)> {
     Some(match (app.problem(), accounts.problem()) {
         (None, None) => return None,
-        (Some(error), None) => ("Couldn’t save settings", error),
-        (None, Some(error)) => ("Couldn’t save account settings", error),
-        (Some(error), Some(_)) => ("Couldn’t save app and account settings", error),
+        (Some(error), None) => ("Couldn't save settings", error),
+        (None, Some(error)) => ("Couldn't save account settings", error),
+        (Some(error), Some(_)) => ("Couldn't save app and account settings", error),
     })
 }
 
+fn retry_saves(cx: &mut App) {
+    settings::retry(cx);
+    account_settings::retry(cx);
+    cx.refresh_windows();
+}
+
 pub(super) fn save_toast(cx: &App) -> Option<Toast> {
-    let (title, _) = save_problem(cx)?;
+    let (title, _) = save_problem(settings::save_state(cx), account_save_state(cx))?;
     Some(
         Toast::new(title)
             .tone(Tone::Danger)
-            .body("Try again in Settings"),
+            .body("Your changes weren't saved.")
+            .action("Try again", |_, cx| {
+                retry_saves(cx);
+                cx.set_global(SaveProblemsChanged);
+            }),
     )
 }
 
 pub(super) fn save_warning(cx: &App) -> Option<gpui::Div> {
-    use settings::save::SaveState;
+    warning(settings::save_state(cx), account_save_state(cx), cx)
+}
+
+fn warning(app: SaveState, accounts: SaveState, cx: &App) -> Option<gpui::Div> {
     use std::io::ErrorKind;
 
-    let (title, error) = save_problem(cx)?;
-    let app = settings::save_state(cx);
-    let accounts = account_settings::save_state(cx);
+    let (title, error) = save_problem(app, accounts)?;
     let detail = match error {
-        ErrorKind::AlreadyExists if app.problem().is_none() => {
-            Some("A character folder already uses this username. Choose another username.")
-        }
         ErrorKind::StorageFull => Some("Free up disk space and try again."),
         ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
             Some("Check that you can write to the Mira folder in Application Support.")
@@ -397,11 +411,7 @@ pub(super) fn save_warning(cx: &App) -> Option<gpui::Div> {
     let retry = Button::new("retry-settings", "Try again")
         .size(Size::Small)
         .busy(matches!(app, SaveState::Retrying(_)) || matches!(accounts, SaveState::Retrying(_)))
-        .on_click(|_, _, cx| {
-            settings::retry(cx);
-            account_settings::retry(cx);
-            cx.refresh_windows();
-        });
+        .on_click(|_, _, cx| retry_saves(cx));
     Some(
         div().flex_none().p(cx.theme().space(2.0)).child(
             Alert::new("unsaved-settings", Tone::Danger, title)
@@ -1291,9 +1301,12 @@ impl SettingsWindow {
             })),
         )
         .action(
-            Button::new("reset-accept", "Reset")
-                .variant(ButtonVariant::Danger)
-                .on_click(cx.listener(move |this, _, _, cx| this.reset(pane, cx))),
+            Button::new(
+                "reset-accept",
+                format!("Reset {}", pane.label().to_lowercase()),
+            )
+            .variant(ButtonVariant::Danger)
+            .on_click(cx.listener(move |this, _, _, cx| this.reset(pane, cx))),
         )
         .on_close(move |_, cx| {
             let _ = closing.update(cx, |this, cx| {
@@ -1612,14 +1625,16 @@ impl Render for SettingsWindow {
                             .child(drag_area().absolute().inset_0())
                             .child(header),
                     )
-                    .children(save_warning(cx).map(|warning| {
-                        warning
-                            .w_full()
-                            .max_w(px(600.0))
-                            .mx_auto()
-                            .px(layout.space(7.0))
-                            .pb_0()
-                    }))
+                    .children(warning(settings::save_state(cx), SaveState::Saved, cx).map(
+                        |warning| {
+                            warning
+                                .w_full()
+                                .max_w(px(600.0))
+                                .mx_auto()
+                                .px(layout.space(7.0))
+                                .pb_0()
+                        },
+                    ))
                     .child(
                         div()
                             .relative()

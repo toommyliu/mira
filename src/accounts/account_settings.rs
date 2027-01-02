@@ -52,8 +52,8 @@ impl ClientMode {
 
     pub(crate) fn switching_label(self) -> &'static str {
         match self {
-            Self::Standard => "Switching to Standard",
-            Self::Lite => "Switching to Lite",
+            Self::Standard => "Switching to Standard…",
+            Self::Lite => "Switching to Lite…",
         }
     }
 }
@@ -143,6 +143,7 @@ struct FolderMove {
 struct Saved {
     root: PathBuf,
     settings: Mutex<HashMap<AccountId, AccountSettings>>,
+    taken: Mutex<Option<AccountId>>,
 }
 
 impl Saved {
@@ -173,7 +174,7 @@ impl Saved {
         if name.is_empty() || name.starts_with('.') || name.contains(['/', '\0']) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{name:?} can't name a folder"),
+                "This account's username can't be used for a separate settings folder.",
             ));
         }
         Ok(self.root.join(name))
@@ -223,6 +224,7 @@ impl AccountSettingsStore {
             saved: Arc::new(Saved {
                 root,
                 settings: Mutex::new(settings),
+                taken: Mutex::default(),
             }),
             failed: HashMap::new(),
             moves: Vec::new(),
@@ -242,6 +244,7 @@ impl Files {
             Queue::All,
             move |operation: Operation| {
                 operation(&mut self);
+                *self.saved.taken.lock().unwrap() = self.taken_username().cloned();
                 self.problem()
             },
             cx,
@@ -436,11 +439,28 @@ impl Files {
     }
 
     fn problem(&self) -> Option<io::ErrorKind> {
+        self.retryable_problem()
+            .or_else(|| self.moves.first().map(|m| m.error))
+    }
+
+    fn taken_username(&self) -> Option<&AccountId> {
+        match self.retryable_problem() {
+            Some(_) => None,
+            None => self.moves.first().map(|m| &m.to),
+        }
+    }
+
+    fn retryable_problem(&self) -> Option<io::ErrorKind> {
+        let moving = |id: &AccountId| self.moves.iter().any(|m| &m.from == id || &m.to == id);
         self.moves
-            .first()
+            .iter()
             .map(|m| m.error)
+            .find(|error| *error != io::ErrorKind::AlreadyExists)
             .or_else(|| self.removals.values().next().copied())
-            .or_else(|| self.failed.values().next().map(|failure| failure.error))
+            .or_else(|| {
+                let mut failed = self.failed.iter().filter(|(id, _)| !moving(id));
+                failed.next().map(|(_, failure)| failure.error)
+            })
     }
 
     fn move_auto_attack_profile(&mut self, from: &str, to: Option<&str>) {
@@ -514,6 +534,11 @@ pub(crate) fn save_state(cx: &App) -> SaveState {
             SaveState::Failed(error) if store.deferred_retry => SaveState::Retrying(error),
             state => state,
         })
+}
+
+pub(crate) fn taken_username(cx: &App) -> Option<AccountId> {
+    let store = cx.try_global::<AccountSettingsStore>()?;
+    store.saved.taken.lock().unwrap().clone()
 }
 
 fn submit(cx: &App, operation: impl FnOnce(&mut Files) + Send + 'static) {
@@ -595,18 +620,20 @@ pub(crate) fn change(
 
 pub(crate) fn rename(from: &AccountId, to: &AccountId, cx: &mut App) {
     let (from, to) = (from.clone(), to.clone());
-    change_folders(cx, move |store| {
-        if let Err(error) = store.rename(&from, &to) {
-            tracing::error!(%error, "couldn't move a character's settings and shared objects to the new username");
+    change_folders(cx, move |store| match store.rename(&from, &to) {
+        Ok(()) => store.retry(None),
+        Err(error) => {
+            tracing::error!(%error, "couldn't move a character's settings and shared objects to the new username")
         }
     });
 }
 
 pub(crate) fn forget(account: &AccountId, cx: &mut App) {
     let account = account.clone();
-    change_folders(cx, move |store| {
-        if let Err(error) = store.forget(&account) {
-            tracing::error!(%error, "couldn't delete a removed account's settings and shared objects");
+    change_folders(cx, move |store| match store.forget(&account) {
+        Ok(()) => store.retry(None),
+        Err(error) => {
+            tracing::error!(%error, "couldn't delete a removed account's settings and shared objects")
         }
     });
 }
@@ -1017,6 +1044,46 @@ mod tests {
         assert_eq!(names(&folder), ["robert"]);
         assert!(store.saved.folder(&AccountId::of("..")).is_err());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn choosing_a_free_username_saves_every_edit_the_taken_one_held_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let [alice, bob, carol, dave] = ["alice", "bob", "carol", "dave"].map(AccountId::of);
+        let rate = |id: &AccountId, fps: u32, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| change(id, cx, move |s| s.options.frame_rate = Some(fps)));
+            cx.run_until_parked();
+        };
+        cx.update(|cx| init(dir.path().into(), cx));
+        for id in [&alice, &bob, &carol] {
+            rate(id, 24, cx);
+        }
+        let locks = ["alice", "bob"]
+            .map(|name| data_file::block_replacement(dir.path().join(name).join(SETTINGS)));
+        rate(&alice, 30, cx);
+        rate(&bob, 48, cx);
+        assert_eq!(cx.read(taken_username), None);
+        drop(locks);
+
+        cx.update(|cx| {
+            rename(&bob, &carol, cx);
+            rename(&alice, &bob, cx);
+        });
+        cx.run_until_parked();
+        cx.update(retry);
+        cx.run_until_parked();
+        assert_eq!(cx.read(taken_username), Some(carol.clone()));
+
+        cx.update(|cx| rename(&carol, &dave, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.read(taken_username), None);
+        assert_eq!(cx.read(save_state), SaveState::Saved);
+        let reopened = AccountSettingsStore::open(dir.path().into());
+        let saved = [&bob, &carol, &dave].map(|id| reopened.saved.get(id).options.frame_rate);
+        assert_eq!(saved, [Some(30), Some(24), Some(48)]);
+        assert!(!dir.path().join("alice").exists());
     }
 
     #[test]
