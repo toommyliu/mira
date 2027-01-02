@@ -1564,7 +1564,7 @@ fn auto_relogin_redraws_only_for_selected_toggle_or_open_popover(cx: &mut TestAp
             .unwrap()
             > before_enable
     );
-    assert!(enabled.contains("Auto relogin, on"), "{enabled}");
+    assert!(enabled.contains("Auto-relogin, on"), "{enabled}");
 
     let before_fields = game
         .update(&mut window, |client, _, _| client.renders)
@@ -1586,10 +1586,10 @@ fn auto_relogin_redraws_only_for_selected_toggle_or_open_popover(cx: &mut TestAp
     let briefly_off = window
         .update(|window, _| window.debug_a11y_tree_json())
         .unwrap();
-    assert!(briefly_off.contains("Auto relogin, off"), "{briefly_off}");
+    assert!(briefly_off.contains("Auto-relogin, off"), "{briefly_off}");
     fg_automation.update_auto_relogin(|s| s.enabled = true);
     let recovered = crate::test_support::screen(&mut window);
-    assert!(recovered.contains("Auto relogin, on"), "{recovered}");
+    assert!(recovered.contains("Auto-relogin, on"), "{recovered}");
 
     window.update(|window, cx| {
         window.focus(&selected.focus_handle(cx), cx);
@@ -1629,7 +1629,7 @@ fn auto_relogin_redraws_only_for_selected_toggle_or_open_popover(cx: &mut TestAp
     })
     .unwrap();
     let switched = crate::test_support::screen(&mut window);
-    assert!(switched.contains("Auto relogin, on"), "{switched}");
+    assert!(switched.contains("Auto-relogin, on"), "{switched}");
 
     game.update(&mut window, |client, window, cx| {
         client.toggle_grid(window, cx);
@@ -1657,5 +1657,5 @@ fn auto_relogin_redraws_only_for_selected_toggle_or_open_popover(cx: &mut TestAp
             .unwrap()
             > before_grid_selected
     );
-    assert!(grid_off.contains("Auto relogin, off"), "{grid_off}");
+    assert!(grid_off.contains("Auto-relogin, off"), "{grid_off}");
 }

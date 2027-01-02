@@ -143,7 +143,7 @@ impl<'a> Blocker<'a> {
             | Problem::OpenFailed(error)
             | Problem::ScriptError { error, .. } => Some(capitalized(error).into()),
             Problem::Disconnected(Relogin::GaveUp(_)) => Some("Auto-relogin gave up".into()),
-            Problem::Disconnected(Relogin::Off) => Some("Auto relogin is off".into()),
+            Problem::Disconnected(Relogin::Off) => Some("Auto-relogin is off".into()),
             Problem::MissingInput
             | Problem::ChooseServer
             | Problem::Disconnected(Relogin::On)
@@ -1019,7 +1019,7 @@ mod tests {
             (
                 held(Relogin::Off),
                 "Disconnected",
-                Some("Auto relogin is off"),
+                Some("Auto-relogin is off"),
                 Quick::LogIn { edit: false },
             ),
             (

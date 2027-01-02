@@ -13,7 +13,7 @@ use crate::{
     tabs::{
         jobs::{ScriptPhase, ScriptSummary, ScriptTime},
         presence::{Login, Presence, Standing, Summary, Waits, labels},
-        registry::{LAUNCH_FAILED, SETTINGS_NOT_SAVED},
+        registry::{ACCOUNTS_UNREADABLE, LAUNCH_FAILED, SETTINGS_NOT_SAVED},
     },
 };
 
@@ -58,7 +58,7 @@ pub(super) fn login_cause(error: &str) -> Option<&'static str> {
 }
 
 fn login_failure(error: &SharedString) -> Option<SharedString> {
-    if [SETTINGS_NOT_SAVED, LAUNCH_FAILED].contains(&error.as_ref()) {
+    if [ACCOUNTS_UNREADABLE, SETTINGS_NOT_SAVED, LAUNCH_FAILED].contains(&error.as_ref()) {
         Some(error.clone())
     } else {
         login_cause(error).map(Into::into)
@@ -174,7 +174,7 @@ impl Glance {
         let relogin = match &summary.login {
             _ if question.is_some() => None,
             Login::Disconnected(Relogin::GaveUp(_)) => Some("Auto-relogin gave up"),
-            Login::Disconnected(Relogin::Off) => Some("Auto relogin is off"),
+            Login::Disconnected(Relogin::Off) => Some("Auto-relogin is off"),
             _ => None,
         };
         Self {
@@ -685,7 +685,7 @@ pub(super) mod tests {
             Summary::test(login, Some(script))
         };
         let cases = [
-            (DISCONNECTED, Some("Disconnected · Auto relogin is off")),
+            (DISCONNECTED, Some("Disconnected · Auto-relogin is off")),
             (Login::Disconnected(Relogin::On), Some("Disconnected")),
             (Login::Joining, None),
             (
@@ -798,7 +798,7 @@ pub(super) mod tests {
                 tab(DISCONNECTED, Some((ScriptPhase::Held, None))),
                 "Needs you",
                 script,
-                Some("Disconnected · Auto relogin is off"),
+                Some("Disconnected · Auto-relogin is off"),
             ),
             (
                 tab(

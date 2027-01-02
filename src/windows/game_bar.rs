@@ -988,7 +988,7 @@ struct Bar {
 }
 
 pub(super) fn min_width(window: &Window, theme: &Theme) -> Pixels {
-    let labels = "WindowsOptionsAuto reloginOffAuto attackOffStopping…JumpBank";
+    let labels = "WindowsOptionsAuto-reloginOffAuto attackOffStopping…JumpBank";
     let size = theme.typography.body;
     px(204.0) + super::text_width(labels, size, FontWeight::MEDIUM, window, theme).ceil()
 }
@@ -1132,7 +1132,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
         .row_popover(
             trigger(
                 "auto-relogin",
-                "Auto relogin",
+                "Auto-relogin",
                 bar.relogin_detail,
                 Some(bar.relogin),
                 cx,
@@ -1732,7 +1732,7 @@ fn relogin_panel(
     let typography = theme.typography;
     let header = {
         let this = this.clone();
-        let switch = Switch::new("auto-relogin-enabled", "Auto relogin", settings.enabled)
+        let switch = Switch::new("auto-relogin-enabled", "Auto-relogin", settings.enabled)
             .trailing()
             .when_some(relogin.status, Switch::description)
             .on_toggle(move |on, _, cx| {
@@ -3043,7 +3043,7 @@ mod tests {
             }
         });
         Scene {
-            title: "Auto relogin",
+            title: "Auto-relogin",
             rows: true,
             panel: Rc::new(move |_, window, cx| {
                 let relogin = Relogin {

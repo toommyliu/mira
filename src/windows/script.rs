@@ -3745,7 +3745,7 @@ export default function* () {
             let readers = readers(tab, cx);
             assert_eq!(
                 readers.sidebar,
-                "Needs you · forever.ts · Disconnected · Auto relogin is off"
+                "Needs you · forever.ts · Disconnected · Auto-relogin is off"
             );
             assert_eq!(readers.manager, readers.sidebar);
             assert!(readers.stops);
