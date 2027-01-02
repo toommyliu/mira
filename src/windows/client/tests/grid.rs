@@ -35,7 +35,7 @@ fn dismissing_a_save_toast_restores_clicks_without_resizing_the_game(
     cx.run_until_parked();
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    let toast = "toast: Couldn’t save settings";
+    let toast = "toast: Couldn't save settings";
     let card = cx.debug_bounds(toast).unwrap();
     assert!(card.left() > bounds.left());
     assert!(card.bottom() < bounds.bottom(), "{card:?} in {bounds:?}");
@@ -104,7 +104,7 @@ fn dismissing_a_save_error_keeps_the_download_toast(cx: &mut gpui::TestAppContex
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     let download = "toast: Downloading .NET for C# scripts";
-    let save = "toast: Couldn’t save settings";
+    let save = "toast: Couldn't save settings";
     assert!(cx.debug_bounds(download).unwrap().bottom() < cx.debug_bounds(save).unwrap().top());
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();

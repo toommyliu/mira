@@ -52,8 +52,8 @@ impl ClientMode {
 
     pub(crate) fn switching_label(self) -> &'static str {
         match self {
-            Self::Standard => "Switching to Standard",
-            Self::Lite => "Switching to Lite",
+            Self::Standard => "Switching to Standard…",
+            Self::Lite => "Switching to Lite…",
         }
     }
 }
@@ -173,7 +173,7 @@ impl Saved {
         if name.is_empty() || name.starts_with('.') || name.contains(['/', '\0']) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("{name:?} can't name a folder"),
+                "This account's username can't be used for a separate settings folder.",
             ));
         }
         Ok(self.root.join(name))

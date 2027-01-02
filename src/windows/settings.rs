@@ -362,9 +362,9 @@ fn save_problem(cx: &App) -> Option<(&'static str, std::io::ErrorKind)> {
     let accounts = account_settings::save_state(cx);
     Some(match (app.problem(), accounts.problem()) {
         (None, None) => return None,
-        (Some(error), None) => ("Couldn’t save settings", error),
-        (None, Some(error)) => ("Couldn’t save account settings", error),
-        (Some(error), Some(_)) => ("Couldn’t save app and account settings", error),
+        (Some(error), None) => ("Couldn't save settings", error),
+        (None, Some(error)) => ("Couldn't save account settings", error),
+        (Some(error), Some(_)) => ("Couldn't save app and account settings", error),
     })
 }
 
@@ -373,7 +373,7 @@ pub(super) fn save_toast(cx: &App) -> Option<Toast> {
     Some(
         Toast::new(title)
             .tone(Tone::Danger)
-            .body("Try again in Settings"),
+            .body("Your changes weren't saved."),
     )
 }
 
@@ -1291,9 +1291,12 @@ impl SettingsWindow {
             })),
         )
         .action(
-            Button::new("reset-accept", "Reset")
-                .variant(ButtonVariant::Danger)
-                .on_click(cx.listener(move |this, _, _, cx| this.reset(pane, cx))),
+            Button::new(
+                "reset-accept",
+                format!("Reset {}", pane.label().to_lowercase()),
+            )
+            .variant(ButtonVariant::Danger)
+            .on_click(cx.listener(move |this, _, _, cx| this.reset(pane, cx))),
         )
         .on_close(move |_, cx| {
             let _ = closing.update(cx, |this, cx| {
