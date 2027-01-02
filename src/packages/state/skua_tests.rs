@@ -259,7 +259,10 @@ async fn damaged_scripts_do_not_count_as_current(cx: &mut TestAppContext) {
     fs::remove_file(root.join("CoreBots.cs")).unwrap();
     fs::write(root.join("Example.cs"), "my changes").unwrap();
     let error = install(cx).await.unwrap_err().to_string();
-    assert!(error.contains("CoreBots.cs") && error.contains(root.to_str().unwrap()));
+    assert_eq!(
+        error,
+        "This package is missing required files. Reinstall it or check the folder."
+    );
     assert_eq!(fixture.requests().len(), 3);
     assert_eq!(fs::read(root.join(RECEIPT)).unwrap(), receipt);
     assert_eq!(fs::read(root.join("Example.cs")).unwrap(), b"my changes");
@@ -417,7 +420,7 @@ async fn a_redirected_store_reports_how_to_restore_the_scripts(cx: &mut TestAppC
             .await
             .unwrap_err(),
     ] {
-        assert!(message.contains("symbolic link") && message.contains(store.to_str().unwrap()));
+        assert!(message.contains("symbolic link"), "{message}");
     }
     packages.read_with(cx, |p, _| {
         assert!(matches!(p.status(&root), Some(PackageStatus::Failed(_))))

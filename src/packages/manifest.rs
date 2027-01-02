@@ -18,7 +18,9 @@ pub(crate) struct Manifest {
 pub(crate) enum ManifestError {
     #[error("This repository isn't a Mira package.")]
     NotAPackage,
-    #[error("Its package.json isn't valid: {0}.")]
+    #[error("This package's manifest couldn't be read.")]
+    Unreadable(String),
+    #[error("This package's manifest is invalid: {0}.")]
     Invalid(String),
     #[error("This package requires Mira {0} or newer. Update Mira to install it.")]
     NeedsNewerMira(Version),
@@ -31,8 +33,8 @@ impl Manifest {
 
     fn parse_for(bytes: &[u8], mira: &Version) -> Result<Self, ManifestError> {
         let invalid = |message: String| ManifestError::Invalid(message);
-        let value: Value =
-            serde_json::from_slice(bytes).map_err(|error| invalid(error.to_string()))?;
+        let value: Value = serde_json::from_slice(bytes)
+            .map_err(|error| ManifestError::Unreadable(error.to_string()))?;
         let Value::Object(root) = value else {
             return Err(ManifestError::NotAPackage);
         };
@@ -125,7 +127,7 @@ mod tests {
                 "{json}"
             );
         }
-        assert!(matches!(parse("{"), Err(ManifestError::Invalid(_))));
+        assert!(matches!(parse("{"), Err(ManifestError::Unreadable(_))));
     }
 
     #[test]

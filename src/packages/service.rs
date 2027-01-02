@@ -1,12 +1,12 @@
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
 };
 
 use super::{
-    Collection, Kind, Manifest, PackagePath,
-    archive::{self, Limits},
+    Collection, Kind, Manifest, ManifestError, PackagePath, Plain,
+    archive::{self, ArchiveError, Limits},
     github::{Auth, GitHub, GitHubError, Head, Locator},
     store::{Directory, Edits, PackageStore, Receipt, ReplaceError, Staged, StoreError},
 };
@@ -62,8 +62,10 @@ fn verify_collection(store: &PackageStore, expected: &Receipt) -> Result<(), Str
             root.display()
         ));
     }
-    validate_collection(collection, &root, &expected.files)
-        .map_err(|error| format!("Check your scripts in {}. {error}", root.display()))
+    validate_collection(collection, &root, &expected.files).map_err(|error| {
+        tracing::warn!(%error, path = %root.display(), "an installed package failed validation");
+        error.to_string()
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -380,11 +382,20 @@ async fn fetch(
         )
         .await
         .map_err(|error| match error {
-            GitHubError::TooLarge(_) => format!("{label} is too large to install: {error}."),
+            GitHubError::TooLarge(limit) => format!(
+                "{label} is larger than the {} MB package limit.",
+                limit / 1_000_000
+            ),
             error => explain(error, github, &label),
         })?;
-    let files = archive::extract(&download, &source.path, &staged.unpacked(), limits)
-        .map_err(|error| Failure::Other(file_error("install it", error)))?;
+    let files =
+        archive::extract(&download, &source.path, &staged.unpacked(), limits).map_err(|error| {
+            tracing::warn!(?error, "couldn't unpack a package download");
+            Failure::Other(match error {
+                ArchiveError::Reserved => format!("Couldn't install it: {error}."),
+                error => error.to_string(),
+            })
+        })?;
     tokio::task::yield_now().await;
     let unpacked = staged.unpacked();
     let name = match contents {
@@ -421,9 +432,10 @@ fn validate_collection(
         files.contains_key(&PackagePath::parse(name).unwrap()) && usable(&root.join(name))
     };
     if let Some(missing) = collection.required().iter().find(|name| !required(name)) {
-        return Err(Failure::Other(format!(
-            "{missing} is missing, empty or unreadable."
-        )));
+        tracing::warn!(%missing, "a package file is missing, empty or unreadable");
+        return Err(Failure::Other(
+            "This package is missing required files. Reinstall it or check the folder.".into(),
+        ));
     }
     if !collection.index().is_none_or(required)
         || !collection.listed(root).is_ok_and(|scripts| {
@@ -475,7 +487,12 @@ async fn manifest(
         }
         Err(error) => return Err(Failure::Other(explain(error, github, &label))),
     };
-    let parsed = Manifest::parse(&manifest).map_err(|error| Failure::Other(error.to_string()))?;
+    let parsed = Manifest::parse(&manifest).map_err(|error| {
+        if let ManifestError::Unreadable(cause) = &error {
+            tracing::warn!(%cause, "couldn't parse a package manifest");
+        }
+        Failure::Other(error.to_string())
+    })?;
     Ok((manifest, parsed))
 }
 
@@ -497,7 +514,10 @@ fn has_scripts(dir: &Path) -> bool {
     })
 }
 
-pub(super) fn file_error(action: &str, error: impl std::fmt::Display) -> String {
+pub(super) fn file_error(action: &str, error: io::Error) -> String {
+    if let Some(Plain(message)) = error.get_ref().and_then(|inner| inner.downcast_ref()) {
+        return (*message).into();
+    }
     format!(
         "Couldn't {action}: {}.",
         error.to_string().trim_end_matches('.')
@@ -534,14 +554,17 @@ fn explain(error: GitHubError, github: &GitHub, label: &str) -> String {
                 }
             }
         }
-        GitHubError::Network(message) => {
-            let mut message = message;
-            if let Some(first) = message.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
-            format!("{message}.")
+        GitHubError::Status(_) => {
+            format!("GitHub returned an error while loading {label}. Try again.")
         }
-        error => format!("Couldn't read {label} from GitHub: {error}."),
+        GitHubError::TooLarge(limit) => {
+            tracing::warn!(%label, limit, "a GitHub response was too large");
+            GitHubError::Unexpected.to_string()
+        }
+        error @ (GitHubError::TimedOut
+        | GitHubError::Unreachable
+        | GitHubError::SaveFailed(_)
+        | GitHubError::Unexpected) => error.to_string(),
     }
 }
 
@@ -1064,7 +1087,7 @@ mod tests {
         assert_eq!(
             install(&github, &world.store, &root).await,
             Err(Failure::Other(
-                "CoreBots.cs is missing, empty or unreadable.".into()
+                "This package is missing required files. Reinstall it or check the folder.".into()
             ))
         );
         assert!(world.packages().is_empty());
@@ -1091,7 +1114,7 @@ mod tests {
         assert_eq!(
             install(&github, &world.store, &root).await,
             Err(Failure::Other(
-                "CoreBots.cs is missing, empty or unreadable.".into()
+                "This package is missing required files. Reinstall it or check the folder.".into()
             ))
         );
         assert!(world.packages().is_empty());

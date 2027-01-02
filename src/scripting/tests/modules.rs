@@ -558,7 +558,7 @@ fn scripts_import_installed_packages_by_name() {
         ),
         (
             "scripts/broken.ts",
-            "Can't import broken from broken.ts: Its package.json isn't valid: \"main\" must be a string.",
+            "Can't import broken from broken.ts: This package's manifest is invalid: \"main\" must be a string.",
         ),
         (
             "scripts/missing.ts",

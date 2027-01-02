@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    COLLECTIONS, Collection, Kind, PackagePath, RECEIPT, Sha,
+    COLLECTIONS, Collection, Kind, PackagePath, Plain, RECEIPT, Sha,
     archive::{self, Files},
     dotnet::rename,
 };
@@ -49,7 +49,8 @@ impl Receipt {
 
     fn write(&self, package: &Path, kind: Kind) -> io::Result<()> {
         if kind == Kind::Skua && Collection::of(self).is_none() {
-            return Err(io::Error::other(
+            return Err(Plain::io(
+                io::ErrorKind::Other,
                 "The downloaded files don't match this Skua package. Try again.",
             ));
         }
@@ -265,7 +266,7 @@ impl ScriptLock {
         dir.try_lock_shared().map_err(|error| match error {
             fs::TryLockError::WouldBlock => io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "Mira is updating script files. Try again once it finishes.",
+                Plain("Mira is updating script files. Try again once it finishes."),
             ),
             fs::TryLockError::Error(error) => error,
         })?;
@@ -276,7 +277,9 @@ impl ScriptLock {
         dir.try_lock().map_err(|error| match error {
             fs::TryLockError::WouldBlock => io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "This package is in use. Stop any running scripts from this package and try again.",
+                Plain(
+                    "This package is in use. Stop any running scripts from this package and try again.",
+                ),
             ),
             fs::TryLockError::Error(error) => error,
         })?;
@@ -310,10 +313,11 @@ impl PackageStore {
 
     pub(super) fn check_root(&self) -> io::Result<()> {
         if self.kind == Kind::Skua && self.root.is_symlink() {
-            return Err(io::Error::other(format!(
-                "The Skua folder at {} is a symbolic link. Restore the original folder there and try again.",
-                self.root.display()
-            )));
+            tracing::warn!(path = %self.root.display(), "the Skua folder is a symbolic link");
+            return Err(Plain::io(
+                io::ErrorKind::Other,
+                "Your Skua folder is a symbolic link. Restore the original Skua folder and try again.",
+            ));
         }
         Ok(())
     }
@@ -418,9 +422,11 @@ impl PackageStore {
     ) -> Result<(), ReplaceError> {
         let verify = |path: &Path| -> Result<(), ReplaceError> {
             if Receipt::read(path).map_err(io::Error::other)?.as_ref() != Some(previous) {
-                return Err(
-                    io::Error::other("This package changed while updating. Try again.").into(),
-                );
+                return Err(Plain::io(
+                    io::ErrorKind::Other,
+                    "This package changed while updating. Try again.",
+                )
+                .into());
             }
             if !overwrite_edits {
                 let edits = Edits::find(path, &previous.files, self.kind)?;

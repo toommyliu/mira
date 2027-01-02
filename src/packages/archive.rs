@@ -25,13 +25,13 @@ pub(crate) type Files = BTreeMap<PackagePath, String>;
 pub(crate) enum ArchiveError {
     #[error("The downloaded package isn't a valid zip archive. Try again.")]
     Unreadable,
-    #[error("{0} isn't a safe path")]
+    #[error("This package contains an unsafe file path and can't be installed.")]
     Unsafe(String),
-    #[error("{0} is a symbolic link, and packages can't contain links")]
+    #[error("This package contains symbolic links and can't be installed.")]
     Link(PackagePath),
-    #[error("{0} appears more than once")]
+    #[error("This package archive contains duplicate files and can't be installed.")]
     Duplicate(PackagePath),
-    #[error("{path} is larger than {} MB", .limit / 1_000_000)]
+    #[error("A file in this package exceeds the {} MB size limit.", .limit / 1_000_000)]
     FileTooLarge { path: PackagePath, limit: u64 },
     #[error("This package is larger than the {} MB limit when unpacked.", .0 / 1_000_000)]
     TooLarge(u64),
@@ -41,7 +41,10 @@ pub(crate) enum ArchiveError {
     Reserved,
     #[error("This package folder is empty.")]
     Empty,
-    #[error("couldn't unpack it: {0}")]
+    #[error("{}", super::io_cause(
+        .0.kind(),
+        "Couldn't unpack this package. Check your Mira folder and try again."
+    ))]
     Io(#[from] io::Error),
 }
 
@@ -238,7 +241,7 @@ pub(crate) mod tests {
                 vec![file("o-r/../escape.ts", b"x")],
                 "",
                 ROOMY,
-                "../escape.ts isn't a safe path",
+                "This package contains an unsafe file path and can't be installed.",
             ),
             (
                 vec![
@@ -247,7 +250,7 @@ pub(crate) mod tests {
                 ],
                 "",
                 ROOMY,
-                "link.ts is a symbolic link, and packages can't contain links",
+                "This package contains symbolic links and can't be installed.",
             ),
             (
                 vec![file("o-r/.mira-install.json", b"{}")],
@@ -263,7 +266,7 @@ pub(crate) mod tests {
                     unpacked: 10_000_000,
                     ..ROOMY
                 },
-                "big.ts is larger than 2 MB",
+                "A file in this package exceeds the 2 MB size limit.",
             ),
             (
                 vec![
