@@ -1,4 +1,6 @@
-use gpui::Size;
+use std::path::Path;
+
+use gpui::{App, Entity, Size};
 
 use super::{account_page::servers, *};
 use crate::fleet::servers::ServerDirectory;
@@ -92,27 +94,36 @@ pub(super) fn shoot_with(
     for written in mira_ui::snapshot_with(
         name,
         window_size,
-        |window, cx| {
-            write_accounts(&dir, &shown_scripts());
-            crate::settings::init(dir.join("settings.json"), cx);
-            crate::script_inputs::init(dir.join("inputs"), cx);
-            crate::accounts::install_from(&dir, cx);
-            account_settings::init(dir.join("characters"), cx);
-            init_schedules(&dir, fixed_now, cx);
-            let presences = scene_presences(scene, Instant::now(), &shown_scripts());
-            cx.new(|cx| {
-                supply(presences, cx);
-                let mut manager = Manager::new(cx);
-                manager.page = page_of(view.as_deref(), cx);
-                act(&mut manager, window, cx);
-                manager
-            })
-        },
+        |window, cx| manager_scene(&dir, scene, view.as_deref(), window, cx, &act),
         interact,
     ) {
         assert!(written.exists());
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+pub(super) fn manager_scene(
+    dir: &Path,
+    scene: Scene,
+    view: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+    act: impl Fn(&mut Manager, &mut Window, &mut Context<Manager>),
+) -> Entity<Manager> {
+    write_accounts(dir, &shown_scripts());
+    crate::settings::init(dir.join("settings.json"), cx);
+    crate::script_inputs::init(dir.join("inputs"), cx);
+    crate::accounts::install_from(dir, cx);
+    account_settings::init(dir.join("characters"), cx);
+    init_schedules(dir, fixed_now, cx);
+    let presences = scene_presences(scene, Instant::now(), &shown_scripts());
+    cx.new(|cx| {
+        supply(presences, cx);
+        let mut manager = Manager::new(cx);
+        manager.page = page_of(view, cx);
+        act(&mut manager, window, cx);
+        manager
+    })
 }
 
 pub(super) fn opening() -> Size<gpui::Pixels> {

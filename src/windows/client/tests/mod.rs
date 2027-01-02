@@ -8,6 +8,7 @@ mod sidebar;
 mod snapshots;
 mod switching;
 mod tabs;
+mod toast_captures;
 
 use super::*;
 use crate::{

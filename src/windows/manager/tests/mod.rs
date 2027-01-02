@@ -10,6 +10,7 @@ mod search;
 mod setup_form;
 mod setup_menu;
 mod snapshots;
+mod toast_captures;
 mod window_drag;
 
 use std::{

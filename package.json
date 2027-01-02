@@ -13,6 +13,7 @@
     "check:gpui": "node scripts/update-gpui.ts --check",
     "release": "node scripts/release.ts",
     "build:runtime": "node scripts/build-runtime.ts --outdir target/mira-runtime",
+    "toasts": "node scripts/toasts.ts",
     "web": "pnpm --filter @mira/web demo",
     "web:live": "pnpm --filter @mira/web live",
     "docs": "node packages/docs/build-versions.ts dev",

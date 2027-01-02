@@ -237,6 +237,28 @@ impl PackageDialogs {
         }
         let (cancel, task) = packages.update(cx, |state, cx| state.install(locator.clone(), cx));
         self.install = None;
+        self.show_installing(cancel, cx);
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let Some(dialogs) = this.upgrade() else {
+                packages.update(cx, |state, cx| {
+                    state.install_notice = Some(result);
+                    cx.notify();
+                });
+                return;
+            };
+            dialogs.update(cx, |this, cx| {
+                this.finish_install(result, locator, typed, cx)
+            });
+        })
+        .detach();
+    }
+
+    fn show_installing(
+        &mut self,
+        cancel: tokio::sync::oneshot::Sender<()>,
+        cx: &mut Context<Self>,
+    ) {
         let this = cx.weak_entity();
         let toast = Toast::new("Installing package…")
             .loading()
@@ -248,50 +270,46 @@ impl PackageDialogs {
             cancel: Some(cancel),
         });
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let Some(dialogs) = this.upgrade() else {
-                packages.update(cx, |state, cx| {
-                    state.install_notice = Some(result);
-                    cx.notify();
-                });
-                return;
-            };
-            dialogs.update(cx, |this, cx| {
-                let Some(installing) = this.installing.take() else {
-                    return;
-                };
-                cx.emit(match &result {
-                    Ok(Installed { root, .. }) | Err(Failure::AlreadyInstalled(root)) => {
-                        PackageEvent::Installed(root.clone())
+    }
+
+    fn finish_install(
+        &mut self,
+        result: Result<Installed, Failure>,
+        locator: Locator,
+        typed: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(installing) = self.installing.take() else {
+            return;
+        };
+        cx.emit(match &result {
+            Ok(Installed { root, .. }) | Err(Failure::AlreadyInstalled(root)) => {
+                PackageEvent::Installed(root.clone())
+            }
+            Err(_) => PackageEvent::Changed,
+        });
+        let error = match &result {
+            Err(Failure::Other(message)) => Some(SharedString::from(message.clone())),
+            _ => None,
+        };
+        let mut toast = install_toast(result);
+        if let Some(error) = error {
+            let this = cx.weak_entity();
+            toast = toast.action("Try again", move |window, cx| {
+                let _ = this.update(cx, |this, cx| match &typed {
+                    Some(link) => {
+                        let draft = Draft {
+                            link: link.clone(),
+                            error: error.clone(),
+                        };
+                        this.show_install(Some(draft), window, cx);
                     }
-                    Err(_) => PackageEvent::Changed,
+                    None => this.begin_install(locator.clone(), None, cx),
                 });
-                let error = match &result {
-                    Err(Failure::Other(message)) => Some(SharedString::from(message.clone())),
-                    _ => None,
-                };
-                let mut toast = install_toast(result);
-                if let Some(error) = error {
-                    let this = cx.weak_entity();
-                    toast = toast.action("Try again", move |window, cx| {
-                        let _ = this.update(cx, |this, cx| match &typed {
-                            Some(link) => {
-                                let draft = Draft {
-                                    link: link.clone(),
-                                    error: error.clone(),
-                                };
-                                this.show_install(Some(draft), window, cx);
-                            }
-                            None => this.begin_install(locator.clone(), None, cx),
-                        });
-                    });
-                }
-                Toaster::replace(&this.toasts, installing.toast, toast, cx);
-                cx.notify();
             });
-        })
-        .detach();
+        }
+        Toaster::replace(&self.toasts, installing.toast, toast, cx);
+        cx.notify();
     }
 
     fn cancel_install(&mut self, cx: &mut Context<Self>) {
@@ -388,6 +406,36 @@ impl PackageDialogs {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+impl PackageDialogs {
+    pub(super) fn raise(
+        &mut self,
+        install: &super::toast_captures::Install,
+        cx: &mut Context<Self>,
+    ) {
+        use super::toast_captures::Install;
+
+        let locator = || Locator::parse("github.com/o/dailies").unwrap();
+        let (cancel, _) = tokio::sync::oneshot::channel();
+        self.show_installing(cancel, cx);
+        let result = match install {
+            Install::Installing => return,
+            Install::Cancelling => return self.cancel_install(cx),
+            Install::Busy => return self.begin_install(locator(), None, cx),
+            Install::Installed(name) => Ok(Installed {
+                root: "dailies".into(),
+                name: name.clone(),
+                repository: 1,
+                path: packages::PackagePath::default(),
+            }),
+            Install::AlreadyInstalled => Err(Failure::AlreadyInstalled("dailies".into())),
+            Install::Cancelled => Err(Failure::Cancelled),
+            Install::Failed(message) => Err(Failure::Other(message.clone())),
+        };
+        self.finish_install(result, locator(), None, cx);
     }
 }
 

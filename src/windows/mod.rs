@@ -41,6 +41,8 @@ pub(crate) mod startup;
 mod stats;
 mod switch;
 mod text_input;
+#[cfg(test)]
+mod toast_captures;
 mod tools;
 mod updates;
 mod window_drag;

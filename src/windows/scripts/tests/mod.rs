@@ -4,6 +4,7 @@ mod packages;
 mod queue;
 mod selection;
 mod snapshots;
+mod toast_captures;
 
 use super::*;
 use crate::{

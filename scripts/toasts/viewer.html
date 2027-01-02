@@ -1,0 +1,1110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Mira toasts</title>
+    <meta
+      name="claude:search"
+      content="A gallery of every toast notification in the Mira app and its web dashboard, captured in dark and light themes. Open a toast to see it up close or in its full window, click it to pin a note, and mark notes done. Later rounds of captures can be compared with earlier ones. Also known as a toast audit, notification catalog or UI review board."
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#fff, #161616);
+        --panel: light-dark(#f4f4f4, #202020);
+        --line: light-dark(#dedede, #343434);
+        --ink: light-dark(#171717, #f1f1f1);
+        --soft: light-dark(#5d5d5d, #a8a8a8);
+        --pin: light-dark(#b35c00, #f5b041);
+        --on-pin: light-dark(#fff, #201400);
+      }
+      :root[data-theme="light"] {
+        color-scheme: light;
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+        min-width: 0;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          15px/1.5 Inter,
+          -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          sans-serif;
+        overflow-x: clip;
+      }
+      header,
+      main {
+        max-width: 1480px;
+        margin: auto;
+        padding-inline: max(20px, env(safe-area-inset-left, 0px));
+      }
+      header {
+        padding-top: 28px;
+      }
+      h1 {
+        font-size: 34px;
+        line-height: 1.1;
+        letter-spacing: -0.02em;
+        margin: 0 0 6px;
+        font-weight: 650;
+      }
+      h2 {
+        font-size: 20px;
+        margin: 0 0 14px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0;
+      }
+      .soft {
+        color: var(--soft);
+      }
+      button,
+      select,
+      input,
+      textarea {
+        font: inherit;
+        color: inherit;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        min-height: 40px;
+        padding: 6px 12px;
+      }
+      input,
+      textarea,
+      select {
+        font-size: 16px;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--soft);
+      }
+      button.main {
+        background: var(--ink);
+        color: var(--bg);
+        border-color: var(--ink);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      :focus-visible {
+        outline: 2px solid var(--pin);
+        outline-offset: 2px;
+      }
+      .bar {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: var(--bg);
+        border-bottom: 1px solid var(--line);
+        margin-top: 18px;
+      }
+      .tools {
+        max-width: 1480px;
+        margin: auto;
+        padding: 10px 20px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .tools input {
+        flex: 1 1 200px;
+        max-width: 360px;
+      }
+      .seg {
+        display: inline-flex;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .seg button {
+        border: 0;
+        border-radius: 0;
+        min-height: 38px;
+        background: none;
+      }
+      .seg button[aria-pressed="true"] {
+        background: var(--ink);
+        color: var(--bg);
+      }
+      .seg button:focus-visible {
+        outline-offset: -3px;
+      }
+      .warn {
+        background: var(--panel);
+        border-radius: 8px;
+        padding: 10px 14px;
+        margin-top: 14px;
+      }
+      section {
+        padding-top: 32px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
+        gap: 22px 18px;
+        align-items: start;
+      }
+      .tile {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 0;
+        border: 0;
+        background: none;
+        text-align: left;
+        border-radius: 10px;
+        position: relative;
+        content-visibility: auto;
+        contain-intrinsic-size: auto 220px;
+      }
+      .shot {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        overflow: hidden;
+        min-height: 132px;
+        background: var(--panel);
+      }
+      .tile:hover .shot {
+        border-color: var(--soft);
+      }
+      .shot.dark {
+        background: #161616;
+      }
+      .shot.light {
+        background: #fff;
+      }
+      .shot img {
+        display: block;
+        max-width: 100%;
+        height: auto;
+      }
+      .tile b {
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .tile small {
+        font-size: 14px;
+        color: var(--soft);
+      }
+      .count {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        background: var(--pin);
+        color: var(--on-pin);
+        border-radius: 99px;
+        min-width: 26px;
+        height: 26px;
+        padding: 0 8px;
+        display: grid;
+        place-items: center;
+        font-size: 14px;
+        font-weight: 650;
+      }
+      .count.done {
+        background: var(--panel);
+        color: var(--soft);
+        border: 1px solid var(--line);
+      }
+      #gaps li {
+        margin-bottom: 12px;
+      }
+      main {
+        padding-bottom: 64px;
+      }
+      dialog {
+        width: 100%;
+        height: 100%;
+        max-width: none;
+        max-height: none;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        background: var(--bg);
+        color: var(--ink);
+      }
+      dialog[open] {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        grid-template-rows: auto minmax(0, 1fr);
+      }
+      .top {
+        grid-column: 1/-1;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        padding: 12px 20px;
+        border-bottom: 1px solid var(--line);
+      }
+      .top h2 {
+        margin: 0 auto 0 0;
+        font-size: 18px;
+        overflow-wrap: anywhere;
+      }
+      .stage {
+        overflow: auto;
+        padding: 28px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+        align-items: center;
+        background: var(--panel);
+      }
+      .stage figure {
+        margin: 0;
+        max-width: 100%;
+      }
+      .stage figcaption {
+        margin-bottom: 6px;
+        color: var(--soft);
+      }
+      .board {
+        position: relative;
+        cursor: crosshair;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        overflow: hidden;
+      }
+      .board.off {
+        cursor: default;
+      }
+      .board img {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+      .pin {
+        position: absolute;
+        transform: translate(-50%, -50%);
+        width: 28px;
+        height: 28px;
+        min-height: 0;
+        padding: 0;
+        border-radius: 50%;
+        background: var(--pin);
+        color: var(--on-pin);
+        border: 2px solid var(--bg);
+        font-size: 14px;
+        font-weight: 700;
+        line-height: 1;
+      }
+      .pin.done {
+        opacity: 0.45;
+      }
+      .side {
+        border-left: 1px solid var(--line);
+        overflow: auto;
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+      .side textarea {
+        width: 100%;
+        min-height: 88px;
+        resize: vertical;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      form {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      ol {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      ol li {
+        border-top: 1px solid var(--line);
+        padding-top: 12px;
+      }
+      ol li.done .text {
+        text-decoration: line-through;
+        color: var(--soft);
+      }
+      .text {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      li .row {
+        margin-top: 6px;
+      }
+      li button {
+        min-height: 34px;
+        padding: 2px 10px;
+        font-size: 14px;
+      }
+      code {
+        font:
+          13px/1.5 ui-monospace,
+          Menlo,
+          monospace;
+        overflow-wrap: anywhere;
+      }
+      .source {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      @media (max-width: 860px) {
+        dialog[open] {
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: auto auto auto;
+          align-content: start;
+          overflow: auto;
+        }
+        .side {
+          border-left: 0;
+          border-top: 1px solid var(--line);
+          overflow: visible;
+        }
+        .stage {
+          overflow: visible;
+          padding: 20px 16px;
+        }
+        button {
+          min-height: 44px;
+        }
+        .top h2 {
+          flex: 1 0 100%;
+        }
+      }
+      @media (max-width: 600px) {
+        .tools {
+          position: static;
+        }
+        .bar {
+          position: static;
+        }
+        h1 {
+          font-size: 30px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Mira toasts</h1>
+      <p class="soft" id="summary">Loading captures…</p>
+      <p class="warn" id="warn" role="status" hidden></p>
+    </header>
+    <div class="bar">
+      <div class="tools">
+        <input id="search" type="search" placeholder="Search toasts" aria-label="Search toasts" />
+        <select id="group" aria-label="Group">
+          <option value="">All groups</option>
+        </select>
+        <select id="context" aria-label="Window">
+          <option value="">Any window</option>
+        </select>
+        <select id="show" aria-label="Show">
+          <option value="">All toasts</option>
+          <option value="open">Open notes</option>
+          <option value="done">Only done notes</option>
+          <option value="none">No notes</option>
+          <option value="changed">Changed since last round</option>
+        </select>
+        <select id="round" aria-label="Round"></select>
+        <span class="seg" id="theme" role="group" aria-label="Theme"
+          ><button data-v="dark">Dark</button><button data-v="light">Light</button></span
+        >
+      </div>
+    </div>
+    <main id="list"></main>
+    <dialog id="detail" aria-labelledby="name">
+      <div class="top">
+        <h2 id="name"></h2>
+        <span class="seg" id="where" role="group" aria-label="Window"></span>
+        <span class="seg" id="theme2" role="group" aria-label="Theme"
+          ><button data-v="dark">Dark</button><button data-v="light">Light</button></span
+        >
+        <span class="seg" id="zoom" role="group" aria-label="View"
+          ><button data-v="toast">Toast</button><button data-v="window">Full window</button></span
+        >
+        <button id="before" aria-pressed="false">Compare with last round</button>
+        <button id="prev" aria-label="Previous toast">←</button
+        ><button id="next" aria-label="Next toast">→</button>
+        <button id="close">Close</button>
+      </div>
+      <div class="stage" id="stage"></div>
+      <div class="side">
+        <div><p id="when"></p></div>
+        <form id="form">
+          <label for="note" id="hint"></label>
+          <textarea id="note" placeholder="What should change?"></textarea>
+          <div class="row">
+            <button class="main" id="save">Save note</button
+            ><button type="button" id="cancel">Cancel</button>
+          </div>
+        </form>
+        <p id="said" class="row soft" role="status"></p>
+        <ol id="notes"></ol>
+        <div class="source" id="source"></div>
+      </div>
+    </dialog>
+    <script>
+      {
+        const $ = (id) => document.getElementById(id);
+        const NAMES = {
+          client: "Client",
+          manager: "Manager",
+          scripts: "Scripts",
+          "scripts-min": "Scripts, smallest",
+          packets: "Packets",
+          web: "Web",
+          "web-phone": "Web, phone",
+        };
+        const el = (tag, props = {}, ...kids) => {
+          const made = Object.assign(document.createElement(tag), props);
+          made.append(...kids);
+          return made;
+        };
+        const store = {
+          get(key) {
+            try {
+              return JSON.parse(sessionStorage.getItem(key));
+            } catch {
+              return null;
+            }
+          },
+          set(key, value) {
+            try {
+              sessionStorage.setItem(key, JSON.stringify(value));
+            } catch {}
+          },
+        };
+        const load = async (path) => {
+          const answer = await fetch(path);
+          if (!answer.ok) throw new Error(`${path}: ${answer.status}`);
+          return answer.json();
+        };
+        const memo = new Map();
+        const part = (round, name) => {
+          const path = `rounds/${round}/${name}.json`;
+          if (!memo.has(path))
+            memo.set(
+              path,
+              load(path).catch((error) => {
+                memo.delete(path);
+                throw error;
+              }),
+            );
+          return memo.get(path);
+        };
+        const dark = document.documentElement.dataset.theme
+          ? document.documentElement.dataset.theme === "dark"
+          : matchMedia("(prefers-color-scheme: dark)").matches;
+        const view = {
+          theme: dark ? "dark" : "light",
+          search: "",
+          group: "",
+          context: "",
+          show: "",
+          round: 0,
+          zoom: "toast",
+          before: false,
+          id: null,
+          at: null,
+          draft: null,
+          ...store.get("view"),
+        };
+        let latest = 0,
+          data = null,
+          crops = {},
+          older = null,
+          olderCrops = null,
+          notes = [],
+          db = null,
+          shown = [],
+          undo = null;
+        const keep = () => store.set("view", view);
+        const key = (id, context) => `${id}@${context}@${view.theme}`;
+        const notesOf = (id) => notes.filter((note) => note.toast === id);
+        const changed = (toast) =>
+          olderCrops !== null &&
+          Object.keys(toast.shots).some((context) =>
+            ["dark", "light"].some(
+              (theme) =>
+                crops[`${toast.id}@${context}@${theme}`] !==
+                olderCrops[`${toast.id}@${context}@${theme}`],
+            ),
+          );
+        const contextOf = (toast) =>
+          view.context && toast.shots[view.context] ? view.context : Object.keys(toast.shots)[0];
+        const press = (group, value) => {
+          for (const button of $(group).children)
+            button.setAttribute("aria-pressed", String(button.dataset.v === value));
+        };
+
+        function matches(toast) {
+          const words = [
+            toast.id,
+            toast.when,
+            toast.group,
+            ...toast.source.flatMap(({ text, file }) => [text, file]),
+          ]
+            .join(" ")
+            .toLowerCase();
+          const mine = notesOf(toast.id);
+          const open = mine.some((note) => !note.done);
+          return (
+            view.search
+              .toLowerCase()
+              .split(/\s+/)
+              .every((word) => words.includes(word)) &&
+            (!view.group || toast.group === view.group) &&
+            (!view.context || view.context in toast.shots) &&
+            {
+              "": true,
+              open,
+              done: mine.length > 0 && !open,
+              none: mine.length === 0,
+              changed: changed(toast),
+            }[view.show]
+          );
+        }
+
+        function badge(tile, id) {
+          tile.querySelector(".count")?.remove();
+          const mine = notesOf(id),
+            open = mine.filter((note) => !note.done).length;
+          if (mine.length)
+            tile.append(
+              el("span", {
+                className: open ? "count" : "count done",
+                textContent: open || "✓",
+                title: open ? `${open} open` : "All done",
+              }),
+            );
+        }
+
+        function list() {
+          if (!data) return;
+          press("theme", view.theme);
+          shown = data.toasts.filter(matches);
+          const groups = [...new Set(shown.map((toast) => toast.group))];
+          $("list").replaceChildren(
+            ...groups.map((group) => {
+              const tiles = shown
+                .filter((toast) => toast.group === group)
+                .map((toast) => {
+                  const context = contextOf(toast),
+                    crop = toast.shots[context].crop;
+                  const image = el("img", {
+                    src: crops[key(toast.id, context)],
+                    alt: "",
+                    width: crop[2],
+                    height: crop[3],
+                    loading: "lazy",
+                  });
+                  const tile = el(
+                    "button",
+                    { className: "tile", onclick: () => open(toast.id, context) },
+                    el("span", { className: `shot ${view.theme}` }, image),
+                    el("b", { textContent: toast.id }),
+                    el("small", { textContent: toast.when }),
+                  );
+                  tile.dataset.id = toast.id;
+                  badge(tile, toast.id);
+                  return tile;
+                });
+              return el(
+                "section",
+                {},
+                el("h2", { textContent: `${group} (${tiles.length})` }),
+                el("div", { className: "grid" }, ...tiles),
+              );
+            }),
+          );
+          if (!shown.length)
+            $("list").append(
+              el("section", {}, el("p", { textContent: "No toasts match these filters." })),
+            );
+          if (data.gaps.length && !view.search && !view.group && !view.context && !view.show)
+            $("list").append(
+              el(
+                "section",
+                { id: "gaps" },
+                el("h2", { textContent: "Not captured" }),
+                el(
+                  "ul",
+                  {},
+                  ...data.gaps.map((gap) =>
+                    el(
+                      "li",
+                      {},
+                      el("b", { textContent: gap.text }),
+                      el("p", { className: "soft", textContent: gap.why }),
+                      el("code", { textContent: gap.source.file }),
+                    ),
+                  ),
+                ),
+              ),
+            );
+        }
+
+        const toastOf = (id, from = data) => from?.toasts.find((toast) => toast.id === id);
+
+        function board(shot, src, live) {
+          const box = view.zoom === "window" ? [0, 0, ...shot.window] : shot.crop;
+          const scale = view.zoom === "window" ? 1 : Math.min(2, 860 / box[2]);
+          const made = el(
+            "div",
+            { className: live && db ? "board" : "board off" },
+            el("img", {
+              src,
+              alt: `${view.id} in ${NAMES[view.at]}, ${view.theme}`,
+              width: box[2],
+              height: box[3],
+            }),
+          );
+          made.style.width = `min(100%, ${box[2] * scale}px)`;
+          const [left, top] = shot.cards[0];
+          const pin = (x, y, label, done, act) => {
+            const dot = el("button", {
+              type: "button",
+              className: done ? "pin done" : "pin",
+              textContent: label,
+              onclick: (event) => {
+                event.stopPropagation();
+                act?.();
+              },
+            });
+            dot.setAttribute("aria-label", `Note ${label}`);
+            dot.style.left = `${((left + x - box[0]) / box[2]) * 100}%`;
+            dot.style.top = `${((top + y - box[1]) / box[3]) * 100}%`;
+            made.append(dot);
+          };
+          if (live) {
+            notesOf(view.id).forEach((note, index) => {
+              if (note.context === view.at && note.x !== null)
+                pin(note.x, note.y, index + 1, note.done, () =>
+                  document.getElementById(`note-${note.id}`)?.scrollIntoView({ block: "center" }),
+                );
+            });
+            const { draft } = view;
+            if (draft && !draft.id && draft.x !== null) pin(draft.x, draft.y, "+", false);
+            if (db)
+              made.addEventListener("click", (event) => {
+                const area = made.getBoundingClientRect();
+                view.draft = {
+                  id: null,
+                  text: $("note").value,
+                  x: Math.round(
+                    box[0] + ((event.clientX - area.left) / area.width) * box[2] - left,
+                  ),
+                  y: Math.round(box[1] + ((event.clientY - area.top) / area.height) * box[3] - top),
+                };
+                stage();
+                compose();
+                $("note").focus();
+              });
+          }
+          return made;
+        }
+
+        let drawing = 0;
+        async function stage() {
+          const turn = ++drawing,
+            toast = toastOf(view.id),
+            name = key(view.id, view.at);
+          const old = view.before ? toastOf(view.id, older)?.shots[view.at] : null;
+          try {
+            const full = view.zoom === "window";
+            if (full && !memo.has(`rounds/${view.round}/windows-${view.at}.json`))
+              $("stage").replaceChildren(el("p", { textContent: "Loading the full window…" }));
+            const now = full ? await part(view.round, `windows-${view.at}`) : crops;
+            const then =
+              old && full ? await part(view.round - 1, `windows-${view.at}`) : olderCrops;
+            if (turn !== drawing) return;
+            const figure = (title, body) =>
+              el("figure", {}, el("figcaption", { textContent: title }), body);
+            const current = board(toast.shots[view.at], now[name], true);
+            $("stage").replaceChildren(
+              ...(old
+                ? [
+                    figure(`Round ${view.round}`, current),
+                    figure(`Round ${view.round - 1}`, board(old, then[name], false)),
+                  ]
+                : [current]),
+            );
+            if (view.before && !old)
+              $("stage").append(el("p", { textContent: "The last round didn't have this toast." }));
+          } catch {
+            if (turn === drawing)
+              $("stage").replaceChildren(
+                el("p", { textContent: "Couldn't load this capture. Close it and try again." }),
+              );
+          }
+        }
+
+        function compose() {
+          const { draft } = view;
+          $("form").hidden = !db;
+          $("hint").textContent = draft?.id
+            ? "Edit note"
+            : draft && draft.x !== null
+              ? "New note at the pin"
+              : "Click the toast to pin a note, or write one about the whole toast";
+          $("cancel").hidden = !draft;
+          $("note").value = draft?.text ?? "";
+        }
+
+        function panel() {
+          $("notes").replaceChildren(
+            ...notesOf(view.id).map((note, index) => {
+              const act = (label, onclick) =>
+                el("button", { type: "button", textContent: label, onclick });
+              const item = el(
+                "li",
+                { id: `note-${note.id}`, className: note.done ? "done" : "" },
+                el("p", {
+                  className: "soft",
+                  textContent: `${index + 1}. ${NAMES[note.context] ?? note.context}, ${note.theme}, round ${note.round}`,
+                }),
+                el("p", { className: "text", textContent: note.text }),
+              );
+              if (db)
+                item.append(
+                  el(
+                    "div",
+                    { className: "row" },
+                    act(note.done ? "Reopen" : "Mark done", () =>
+                      write(() => db.doc(`notes/${note.id}`).update({ done: !note.done })),
+                    ),
+                    act("Edit", () => {
+                      view.draft = { id: note.id, text: note.text, x: null, y: null };
+                      compose();
+                      $("note").focus();
+                    }),
+                    act("Delete", async () => {
+                      const { id, ...rest } = note;
+                      if (await write(() => db.doc(`notes/${id}`).delete())) {
+                        undo = { id, rest };
+                        say("Note deleted.", true);
+                      }
+                    }),
+                  ),
+                );
+              return item;
+            }),
+          );
+        }
+
+        function say(text, canUndo = false) {
+          $("said").replaceChildren(text);
+          if (canUndo)
+            $("said").append(
+              el("button", {
+                type: "button",
+                textContent: "Undo",
+                onclick: async () => {
+                  if (undo && (await write(() => db.doc(`notes/${undo.id}`).set(undo.rest)))) {
+                    undo = null;
+                    say("");
+                  }
+                },
+              }),
+            );
+        }
+
+        async function write(change) {
+          try {
+            await change();
+            say("");
+            return true;
+          } catch {
+            say("Couldn't save that. Check your connection and try again.");
+            return false;
+          }
+        }
+
+        function open(id, context) {
+          const toast = toastOf(id);
+          if (!toast) return;
+          if (view.id !== id) view.draft = null;
+          view.id = id;
+          view.at = toast.shots[context] ? context : contextOf(toast);
+          $("name").textContent = id;
+          $("when").textContent = toast.when;
+          $("source").replaceChildren(
+            ...toast.source.map(({ file, text }) =>
+              el(
+                "div",
+                {},
+                el("code", { textContent: file }),
+                el("p", { className: "soft", textContent: text }),
+              ),
+            ),
+          );
+          $("where").replaceChildren(
+            ...Object.keys(toast.shots).map((each) => {
+              const button = el("button", {
+                textContent: NAMES[each] ?? each,
+                onclick: () => open(id, each),
+              });
+              button.dataset.v = each;
+              return button;
+            }),
+          );
+          press("where", view.at);
+          press("theme2", view.theme);
+          press("zoom", view.zoom);
+          $("before").hidden = older === null;
+          $("before").setAttribute("aria-pressed", String(view.before));
+          const place = shown.findIndex((each) => each.id === id);
+          $("prev").disabled = place <= 0;
+          $("next").disabled = place < 0 || place === shown.length - 1;
+          say("");
+          compose();
+          panel();
+          stage();
+          keep();
+          if (!$("detail").open) $("detail").showModal();
+        }
+
+        const step = (by) => {
+          const next = shown[shown.findIndex((toast) => toast.id === view.id) + by];
+          if (next) open(next.id, view.at);
+        };
+
+        async function choose(round) {
+          const [manifest, images] = await Promise.all([
+            part(round, "round"),
+            part(round, "crops"),
+          ]);
+          const last =
+            round > 1
+              ? await Promise.all([part(round - 1, "round"), part(round - 1, "crops")]).catch(
+                  () => null,
+                )
+              : null;
+          data = manifest;
+          crops = images;
+          view.round = round;
+          [older, olderCrops] = last ?? [null, null];
+          $("show").querySelector('[value="changed"]').hidden = older === null;
+          if (older === null && view.show === "changed") $("show").value = view.show = "";
+          $("round").value = String(round);
+          const fill = (id, entries) => {
+            $(id).replaceChildren(
+              $(id).options[0],
+              ...entries.map(([value, label]) => el("option", { value, textContent: label })),
+            );
+            $(id).value = view[id];
+            if ($(id).selectedIndex < 0) $(id).value = view[id] = "";
+          };
+          fill(
+            "group",
+            [...new Set(data.toasts.map((toast) => toast.group))].map((group) => [group, group]),
+          );
+          fill(
+            "context",
+            [...new Set(data.toasts.flatMap((toast) => Object.keys(toast.shots)))].map((each) => [
+              each,
+              NAMES[each] ?? each,
+            ]),
+          );
+          const captures = data.toasts.reduce(
+            (sum, toast) => sum + Object.keys(toast.shots).length * 2,
+            0,
+          );
+          $("summary").textContent =
+            `${data.toasts.length} toasts in ${captures} captures, taken ${new Date(data.taken).toLocaleDateString(undefined, { dateStyle: "medium" })} at commit ${data.commit}${data.uncommitted ? " with uncommitted changes" : ""}. Open one and click it to pin a note.`;
+          list();
+          keep();
+        }
+
+        const setTheme = (event) => {
+          const theme = event.target.dataset.v;
+          if (!theme) return;
+          view.theme = theme;
+          list();
+          keep();
+          if ($("detail").open) open(view.id, view.at);
+        };
+        $("theme").onclick = setTheme;
+        $("theme2").onclick = setTheme;
+        $("zoom").onclick = (event) => {
+          if (event.target.dataset.v) {
+            view.zoom = event.target.dataset.v;
+            press("zoom", view.zoom);
+            stage();
+            keep();
+          }
+        };
+        $("before").onclick = () => {
+          view.before = !view.before;
+          open(view.id, view.at);
+        };
+        for (const id of ["group", "context", "show"])
+          $(id).onchange = (event) => {
+            view[id] = event.target.value;
+            list();
+            keep();
+          };
+        $("search").oninput = (event) => {
+          view.search = event.target.value;
+          list();
+          keep();
+        };
+        $("round").onchange = (event) =>
+          choose(Number(event.target.value)).catch(() =>
+            warn("Couldn't load that round. Try again."),
+          );
+        $("prev").onclick = () => step(-1);
+        $("next").onclick = () => step(1);
+        $("close").onclick = () => $("detail").close();
+        $("detail").onclose = () => {
+          const { id } = view;
+          view.id = null;
+          list();
+          keep();
+          document.querySelector(`[data-id="${CSS.escape(id ?? "")}"]`)?.focus();
+        };
+        $("note").oninput = () => {
+          view.draft = { id: null, x: null, y: null, ...view.draft, text: $("note").value };
+          $("cancel").hidden = false;
+          keep();
+        };
+        $("note").onkeydown = (event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            $("form").requestSubmit();
+          }
+        };
+        $("cancel").onclick = () => {
+          view.draft = null;
+          compose();
+          stage();
+          keep();
+        };
+        $("form").onsubmit = async (event) => {
+          event.preventDefault();
+          const text = $("note").value.trim(),
+            { draft } = view;
+          if (!text || $("save").disabled) return;
+          $("save").disabled = true;
+          const done = await write(() =>
+            draft?.id
+              ? db.doc(`notes/${draft.id}`).update({ text })
+              : db
+                  .doc(`notes/${crypto.randomUUID()}`)
+                  .set({
+                    toast: view.id,
+                    context: view.at,
+                    theme: view.theme,
+                    round: view.round,
+                    x: draft?.x ?? null,
+                    y: draft?.y ?? null,
+                    text,
+                    done: false,
+                    at: Date.now(),
+                  }),
+          );
+          $("save").disabled = false;
+          if (done && view.draft === draft) {
+            view.draft = null;
+            compose();
+            stage();
+            keep();
+          }
+        };
+        document.addEventListener("keydown", (event) => {
+          if (
+            !$("detail").open ||
+            event.target.matches("textarea, input, select") ||
+            event.metaKey ||
+            event.altKey ||
+            event.ctrlKey
+          )
+            return;
+          if (event.key === "ArrowLeft") step(-1);
+          if (event.key === "ArrowRight") step(1);
+        });
+        const warn = (text) => {
+          $("warn").hidden = text === "";
+          $("warn").textContent = text;
+        };
+
+        async function start() {
+          ({ round: latest } = await load("latest.json"));
+          $("round").replaceChildren(
+            ...Array.from({ length: latest }, (_, index) =>
+              el("option", { value: latest - index, textContent: `Round ${latest - index}` }),
+            ),
+          );
+          $("search").value = view.search;
+          $("show").value = view.show;
+          await choose(view.round >= 1 && view.round <= latest ? view.round : latest);
+          if (view.id) open(view.id, view.at);
+        }
+        const started = start().catch(() => {
+          $("summary").textContent = "Couldn't load the captures. Reload the page to try again.";
+        });
+
+        (async () => {
+          const late = setTimeout(() => warn("Notes are still loading."), 10000);
+          db = (await window.claude?.use("db")) ?? null;
+          clearTimeout(late);
+          await started;
+          if (!db) {
+            warn("You can look through the captures, but notes aren't available in this view.");
+            return;
+          }
+          warn("");
+          db.collection("notes").onSnapshot(
+            (snap) => {
+              notes = snap.docs
+                .map((doc) => ({ ...doc.data(), id: doc.id }))
+                .sort((a, b) => a.at - b.at);
+              if ($("detail").open) {
+                panel();
+                stage();
+              } else if (view.show) list();
+              else
+                for (const tile of document.querySelectorAll(".tile")) badge(tile, tile.dataset.id);
+            },
+            () => warn("Couldn't load notes. Reload the page to try again."),
+          );
+          if ($("detail").open) {
+            compose();
+            panel();
+            stage();
+          }
+        })();
+      }
+    </script>
+  </body>
+</html>

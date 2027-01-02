@@ -613,19 +613,19 @@ impl Packets {
             };
             let _ = cx.update(|window, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.notices.show(
-                        None,
-                        Toast::new("Couldn't save packets")
-                            .tone(Tone::Danger)
-                            .body(error.to_string()),
-                        window,
-                        cx,
-                    );
-                    cx.notify();
+                    this.save_failed(&error, window, cx);
                 });
             });
         })
         .detach();
+    }
+
+    fn save_failed(&self, error: &std::io::Error, window: &mut Window, cx: &mut Context<Self>) {
+        let toast = Toast::new("Couldn't save packets")
+            .tone(Tone::Danger)
+            .body(error.to_string());
+        self.notices.show(None, toast, window, cx);
+        cx.notify();
     }
 
     fn packet_actions(&self, this: &WeakEntity<Self>, packet: &Packet) -> Vec<MenuItem> {
@@ -1688,6 +1688,33 @@ mod tests {
             assert!(!automation.capturing());
             assert!(!automation.spammer().enabled);
         });
+    }
+
+    #[test]
+    fn snapshot_toast_captures() {
+        use crate::windows::toast_captures::{self, Raise};
+        let dir = crate::test_support::scratch("packets-toasts");
+        toast_captures::shoot(
+            "packets",
+            size(px(WIDTH), px(HEIGHT)),
+            |raised, window, cx| {
+                let client = Client::empty_for_tests(&dir, cx);
+                cx.new(|cx| {
+                    let mut packets = Packets::new(client, ToolTarget::Selected, window, cx);
+                    packets.shown = Some(ShownTab::fake("Alt 1", Automation::default()));
+                    packets.log = Some(cx.new(|_| PacketLog::default()));
+                    for raise in raised {
+                        let Raise::Export { os_error } = raise else {
+                            panic!("Packets never raises {raise:?}");
+                        };
+                        let error = std::io::Error::from_raw_os_error(*os_error);
+                        packets.save_failed(&error, window, cx);
+                    }
+                    packets
+                })
+            },
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

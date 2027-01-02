@@ -1,0 +1,3531 @@
+{
+  "toasts": [
+    {
+      "id": "dotnet.checking",
+      "group": ".NET setup",
+      "when": "Mira checks the installed .NET runtime for longer than 150 ms.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Checking .NET for C# scripts…"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": ["checking"]
+    },
+    {
+      "id": "dotnet.downloading-start",
+      "group": ".NET setup",
+      "when": "The .NET download has just started.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Downloading .NET for C# scripts"
+        },
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "{:.1} of {:.1} MB · {}%"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "downloading": {
+            "received": 0,
+            "total": 33400000
+          }
+        }
+      ]
+    },
+    {
+      "id": "dotnet.downloading-midway",
+      "group": ".NET setup",
+      "when": "The .NET download is under way. The amount updates in place.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Downloading .NET for C# scripts"
+        },
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "{:.1} of {:.1} MB · {}%"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "downloading": {
+            "received": 14200000,
+            "total": 33400000
+          }
+        }
+      ]
+    },
+    {
+      "id": "dotnet.downloading-complete",
+      "group": ".NET setup",
+      "when": "The .NET download reached 100% and has not moved on to verifying.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Downloading .NET for C# scripts"
+        },
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "{:.1} of {:.1} MB · {}%"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "downloading": {
+            "received": 33400000,
+            "total": 33400000
+          }
+        }
+      ]
+    },
+    {
+      "id": "dotnet.verifying",
+      "group": ".NET setup",
+      "when": "Mira checks the downloaded runtime against its checksum.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Verifying .NET for C# scripts…"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": ["verifying"]
+    },
+    {
+      "id": "dotnet.installing",
+      "group": ".NET setup",
+      "when": "Mira unpacks the runtime.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Installing .NET for C# scripts…"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": ["extracting"]
+    },
+    {
+      "id": "dotnet.failed-offline",
+      "group": ".NET setup",
+      "when": "The Mac is offline, so the download never starts.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "Couldn't download .NET from GitHub. Check your connection"
+        },
+        {
+          "file": "src/packages/github.rs",
+          "text": "couldn't reach GitHub: {}"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "Couldn't download .NET from GitHub. Check your connection: couldn't reach GitHub: error sending request"
+        }
+      ]
+    },
+    {
+      "id": "dotnet.failed-timeout",
+      "group": ".NET setup",
+      "when": "GitHub stops answering during the download.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "Couldn't download .NET from GitHub. Check your connection"
+        },
+        {
+          "file": "src/packages/github.rs",
+          "text": "GitHub took too long to answer"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "Couldn't download .NET from GitHub. Check your connection: GitHub took too long to answer"
+        }
+      ]
+    },
+    {
+      "id": "dotnet.failed-status",
+      "group": ".NET setup",
+      "when": "GitHub answers with an error status.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "Couldn't download .NET from GitHub. Check your connection"
+        },
+        {
+          "file": "src/packages/github.rs",
+          "text": "GitHub answered {0}"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "Couldn't download .NET from GitHub. Check your connection: GitHub answered 503 Service Unavailable"
+        }
+      ]
+    },
+    {
+      "id": "dotnet.failed-too-large",
+      "group": ".NET setup",
+      "when": "GitHub offers a file larger than the pinned runtime.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "Couldn't download .NET from GitHub. Check your connection"
+        },
+        {
+          "file": "src/packages/github.rs",
+          "text": "it's larger than {} MB"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "Couldn't download .NET from GitHub. Check your connection: it's larger than 33 MB"
+        }
+      ]
+    },
+    {
+      "id": "dotnet.failed-unsaved-download",
+      "group": ".NET setup",
+      "when": "The download cannot be written to disk.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "Couldn't download .NET from GitHub. Check your connection"
+        },
+        {
+          "file": "src/packages/github.rs",
+          "text": "couldn't save the download: {error}"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "Couldn't download .NET from GitHub. Check your connection: couldn't save the download: No space left on device (os error 28)"
+        }
+      ]
+    },
+    {
+      "id": "dotnet.failed-checksum",
+      "group": ".NET setup",
+      "when": "The download does not match its checksum.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "The runtime download didn't match Mira's checksum"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "The runtime download didn't match Mira's checksum"
+        }
+      ]
+    },
+    {
+      "id": "dotnet.failed-unpack",
+      "group": ".NET setup",
+      "when": "The archive does not unpack into a usable runtime.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "Couldn't unpack the runtime"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "Couldn't unpack the runtime"
+        }
+      ]
+    },
+    {
+      "id": "dotnet.failed-symlink",
+      "group": ".NET setup",
+      "when": "The .NET folder is a symbolic link.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "The .NET folder at {} is a symbolic link"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "The .NET folder at /Users/alex/Library/Application Support/Mira/dotnet is a symbolic link"
+        }
+      ]
+    },
+    {
+      "id": "dotnet.failed-unrecognized-folder",
+      "group": ".NET setup",
+      "when": "A folder Mira did not create is in the way.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "Move the unrecognized folder at {} aside before retrying"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "Move the unrecognized folder at /Users/alex/Library/Application Support/Mira/dotnet/10.0.16 aside before retrying"
+        }
+      ]
+    },
+    {
+      "id": "dotnet.failed-in-use",
+      "group": ".NET setup",
+      "when": "Another copy of Mira is using a damaged runtime.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "Close other copies of Mira before repairing .NET"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "Close other copies of Mira before repairing .NET: Resource temporarily unavailable (os error 35)"
+        }
+      ]
+    },
+    {
+      "id": "dotnet.failed-crashed",
+      "group": ".NET setup",
+      "when": "The setup thread panics.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "Setup stopped unexpectedly"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "Setup stopped unexpectedly"
+        }
+      ]
+    },
+    {
+      "id": "dotnet.failed-runner-missing",
+      "group": ".NET setup",
+      "when": "Try again is pressed after the C# runner has gone from the app bundle.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "The C# runner is missing. {REPAIR}"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "Reinstall Mira. If you built Mira from source, run scripts/build-skua."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "The C# runner is missing. Reinstall Mira. If you built Mira from source, run scripts/build-skua."
+        }
+      ]
+    },
+    {
+      "id": "dotnet.failed-system-error",
+      "group": ".NET setup",
+      "when": "Any other file error. The body is the bare macOS message.",
+      "source": [
+        {
+          "file": "src/windows/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "dotnetFailed": "Permission denied (os error 13)"
+        }
+      ]
+    },
+    {
+      "id": "launch.restarting-one",
+      "group": "Restart scripts at launch",
+      "when": "Mira reopens and restarts scripts on one account.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "Restarting scripts on 1 account"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 1,
+            "skipped": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.restarting-many",
+      "group": "Restart scripts at launch",
+      "when": "Mira reopens and restarts scripts on several accounts.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "Restarting scripts on {accounts} accounts"
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 3,
+            "skipped": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.restarting-scheduled-one",
+      "group": "Restart scripts at launch",
+      "when": "A schedule that is due takes over one account. The rest restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "Restarting scripts on {accounts} accounts"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "A scheduled run took priority on 1 account."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 3,
+            "skipped": "A scheduled run took priority on 1 account."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.none-scheduled-one",
+      "group": "Restart scripts at launch",
+      "when": "A schedule that is due takes over one account. Nothing is left to restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "No scripts restarted"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "A scheduled run took priority on 1 account."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 0,
+            "skipped": "A scheduled run took priority on 1 account."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.restarting-scheduled-many",
+      "group": "Restart scripts at launch",
+      "when": "A schedule that is due takes over several accounts. The rest restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "Restarting scripts on {accounts} accounts"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "Scheduled runs took priority on {outranked} accounts."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 3,
+            "skipped": "Scheduled runs took priority on 2 accounts."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.none-scheduled-many",
+      "group": "Restart scripts at launch",
+      "when": "A schedule that is due takes over several accounts. Nothing is left to restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "No scripts restarted"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "Scheduled runs took priority on {outranked} accounts."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 0,
+            "skipped": "Scheduled runs took priority on 2 accounts."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.restarting-removed-one",
+      "group": "Restart scripts at launch",
+      "when": "Mira no longer has one account from the saved list. The rest restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "Restarting scripts on {accounts} accounts"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "1 account is no longer saved."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 3,
+            "skipped": "1 account is no longer saved."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.none-removed-one",
+      "group": "Restart scripts at launch",
+      "when": "Mira no longer has one account from the saved list. Nothing is left to restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "No scripts restarted"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "1 account is no longer saved."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 0,
+            "skipped": "1 account is no longer saved."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.restarting-removed-many",
+      "group": "Restart scripts at launch",
+      "when": "Mira no longer has several accounts from the saved list. The rest restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "Restarting scripts on {accounts} accounts"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "{removed} accounts are no longer saved."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 3,
+            "skipped": "2 accounts are no longer saved."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.none-removed-many",
+      "group": "Restart scripts at launch",
+      "when": "Mira no longer has several accounts from the saved list. Nothing is left to restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "No scripts restarted"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "{removed} accounts are no longer saved."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 0,
+            "skipped": "2 accounts are no longer saved."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.restarting-incomplete-one",
+      "group": "Restart scripts at launch",
+      "when": "One account in the saved list has no login details. The rest restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "Restarting scripts on {accounts} accounts"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "1 account has no saved username or password."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 3,
+            "skipped": "1 account has no saved username or password."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.none-incomplete-one",
+      "group": "Restart scripts at launch",
+      "when": "One account in the saved list has no login details. Nothing is left to restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "No scripts restarted"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "1 account has no saved username or password."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 0,
+            "skipped": "1 account has no saved username or password."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.restarting-incomplete-many",
+      "group": "Restart scripts at launch",
+      "when": "Several accounts in the saved list have no login details. The rest restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "Restarting scripts on {accounts} accounts"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "{incomplete} accounts have no saved username or password."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 3,
+            "skipped": "2 accounts have no saved username or password."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.none-incomplete-many",
+      "group": "Restart scripts at launch",
+      "when": "Several accounts in the saved list have no login details. Nothing is left to restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "No scripts restarted"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "{incomplete} accounts have no saved username or password."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 0,
+            "skipped": "2 accounts have no saved username or password."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.restarting-all-reasons",
+      "group": "Restart scripts at launch",
+      "when": "Accounts are skipped for all three reasons at once. The rest restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "Restarting scripts on {accounts} accounts"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "Scheduled runs took priority on {outranked} accounts."
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "{removed} accounts are no longer saved."
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "{incomplete} accounts have no saved username or password."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 3,
+            "skipped": "Scheduled runs took priority on 2 accounts. 2 accounts are no longer saved. 2 accounts have no saved username or password."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.none-all-reasons",
+      "group": "Restart scripts at launch",
+      "when": "Accounts are skipped for all three reasons at once. Nothing is left to restart.",
+      "source": [
+        {
+          "file": "src/windows/launch_notice.rs",
+          "text": "No scripts restarted"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "Scheduled runs took priority on {outranked} accounts."
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "{removed} accounts are no longer saved."
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "{incomplete} accounts have no saved username or password."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 0,
+            "skipped": "Scheduled runs took priority on 2 accounts. 2 accounts are no longer saved. 2 accounts have no saved username or password."
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.failed-list",
+      "group": "Restart scripts at launch",
+      "when": "The saved list of scripts to restart is unreadable.",
+      "source": [
+        {
+          "file": "src/app/restart.rs",
+          "text": "Mira couldn't read the list of scripts to restart."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restartFailed": {
+            "title": "Mira couldn't read the list of scripts to restart.",
+            "body": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "launch.failed-data",
+      "group": "Restart scripts at launch",
+      "when": "The accounts, saved inputs or schedules are unreadable.",
+      "source": [
+        {
+          "file": "src/app/restart.rs",
+          "text": "Mira didn't restart your scripts"
+        },
+        {
+          "file": "src/app/restart.rs",
+          "text": "It couldn't read your accounts, saved inputs or schedules."
+        }
+      ],
+      "contexts": ["client", "manager"],
+      "raise": [
+        {
+          "restartFailed": {
+            "title": "Mira didn't restart your scripts",
+            "body": "It couldn't read your accounts, saved inputs or schedules."
+          }
+        }
+      ]
+    },
+    {
+      "id": "save.app",
+      "group": "Saving settings",
+      "when": "App settings fail to save.",
+      "source": [
+        {
+          "file": "src/windows/settings.rs",
+          "text": "Couldn’t save settings"
+        },
+        {
+          "file": "src/windows/settings.rs",
+          "text": "Try again in Settings"
+        }
+      ],
+      "contexts": ["client"],
+      "raise": [
+        {
+          "unsaved": {
+            "app": true,
+            "accounts": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "save.accounts",
+      "group": "Saving settings",
+      "when": "An account's settings fail to save.",
+      "source": [
+        {
+          "file": "src/windows/settings.rs",
+          "text": "Couldn’t save account settings"
+        },
+        {
+          "file": "src/windows/settings.rs",
+          "text": "Try again in Settings"
+        }
+      ],
+      "contexts": ["client"],
+      "raise": [
+        {
+          "unsaved": {
+            "app": false,
+            "accounts": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "save.both",
+      "group": "Saving settings",
+      "when": "App and account settings both fail to save.",
+      "source": [
+        {
+          "file": "src/windows/settings.rs",
+          "text": "Couldn’t save app and account settings"
+        },
+        {
+          "file": "src/windows/settings.rs",
+          "text": "Try again in Settings"
+        }
+      ],
+      "contexts": ["client"],
+      "raise": [
+        {
+          "unsaved": {
+            "app": true,
+            "accounts": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.installing",
+      "group": "Script packages",
+      "when": "An install starts. Cancel stays available while it downloads.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Installing package…"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": "installing"
+        }
+      ]
+    },
+    {
+      "id": "package.cancelling",
+      "group": "Script packages",
+      "when": "Cancel is pressed.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Cancelling installation…"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": "cancelling"
+        }
+      ]
+    },
+    {
+      "id": "package.cancelled",
+      "group": "Script packages",
+      "when": "The cancelled install has stopped.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Installation cancelled"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": "cancelled"
+        }
+      ]
+    },
+    {
+      "id": "package.installed",
+      "group": "Script packages",
+      "when": "The install finishes. The name comes from the package.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Installed {}"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "installed": "Dailies"
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.installed-long-name",
+      "group": "Script packages",
+      "when": "The package has a long name. Mira sets no limit on it.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Installed {}"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "installed": "Legion Revenant and Void Highlord weekly reputation, gold and class point farming scripts"
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.already-installed",
+      "group": "Script packages",
+      "when": "The package is already in the library.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Already installed"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": "alreadyInstalled"
+        }
+      ]
+    },
+    {
+      "id": "package.busy",
+      "group": "Script packages",
+      "when": "Try again is pressed while another package action is running.",
+      "source": [
+        {
+          "file": "src/packages/state.rs",
+          "text": "Wait for the current package action to finish."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": "busy"
+        }
+      ]
+    },
+    {
+      "id": "package.failed-not-found",
+      "group": "Script packages",
+      "when": "The repository is missing or private, and no GitHub token is saved.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't find {label}. If it's private, add a GitHub token in Settings."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't find o/dailies. If it's private, add a GitHub token in Settings."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-not-found-token",
+      "group": "Script packages",
+      "when": "The repository is missing or the saved token cannot see it.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't find {label}. Check the link, and that your GitHub token can see it."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't find o/dailies. Check the link, and that your GitHub token can see it."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-not-found-token-expired",
+      "group": "Script packages",
+      "when": "The repository is missing and GitHub rejected the saved token.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Your GitHub token expired or was revoked, so Mira can only see public repositories. Update it in Settings."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't find o/dailies. Your GitHub token expired or was revoked, so Mira can only see public repositories. Update it in Settings."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-rate-limit",
+      "group": "Script packages",
+      "when": "GitHub limits requests for several minutes.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "GitHub's rate limit was reached. Try again in {minutes} {unit}."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "GitHub's rate limit was reached. Try again in 42 minutes."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-rate-limit-minute",
+      "group": "Script packages",
+      "when": "GitHub limits requests for a minute or less.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "GitHub's rate limit was reached. Try again in {minutes} {unit}."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "GitHub's rate limit was reached. Try again in 1 minute."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-rate-limit-token-expired",
+      "group": "Script packages",
+      "when": "GitHub limits requests after rejecting the saved token.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "GitHub's rate limit was reached because your GitHub token expired or was revoked. Update it in Settings, or try again in {minutes} {unit}."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "GitHub's rate limit was reached because your GitHub token expired or was revoked. Update it in Settings, or try again in 42 minutes."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-offline",
+      "group": "Script packages",
+      "when": "The Mac is offline.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/github.rs",
+          "text": "couldn't reach GitHub: {}"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't reach GitHub: error sending request."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-timeout",
+      "group": "Script packages",
+      "when": "GitHub takes longer than five minutes to answer.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/github.rs",
+          "text": "GitHub took too long to answer"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "GitHub took too long to answer."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-unsaved-download",
+      "group": "Script packages",
+      "when": "The download cannot be written to disk.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/github.rs",
+          "text": "couldn't save the download: {error}"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't save the download: No space left on device (os error 28)."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-status",
+      "group": "Script packages",
+      "when": "GitHub answers with an error status.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't read {label} from GitHub: {error}."
+        },
+        {
+          "file": "src/packages/github.rs",
+          "text": "GitHub answered {0}"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't read o/dailies from GitHub: GitHub answered 503 Service Unavailable."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-unexpected",
+      "group": "Script packages",
+      "when": "GitHub sends a response Mira cannot parse.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't read {label} from GitHub: {error}."
+        },
+        {
+          "file": "src/packages/github.rs",
+          "text": "GitHub sent a response Mira couldn't read"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't read o/dailies from GitHub: GitHub sent a response Mira couldn't read."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-manifest-too-large",
+      "group": "Script packages",
+      "when": "package.json is larger than 256 KB.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't read {label} from GitHub: {error}."
+        },
+        {
+          "file": "src/packages/github.rs",
+          "text": "it's larger than {} MB"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't read o/dailies from GitHub: it's larger than 0 MB."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-too-large",
+      "group": "Script packages",
+      "when": "The package download is over 25 MB.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "{label} is too large to install: {error}."
+        },
+        {
+          "file": "src/packages/github.rs",
+          "text": "it's larger than {} MB"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "o/dailies is too large to install: it's larger than 25 MB."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-no-manifest",
+      "group": "Script packages",
+      "when": "The folder has no package.json.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "This isn't a Mira script package. It has no package.json."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "This isn't a Mira script package. It has no package.json."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-not-a-package",
+      "group": "Script packages",
+      "when": "package.json has no \"mira\" entry.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "This isn't a Mira script package."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "This isn't a Mira script package."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-manifest-syntax",
+      "group": "Script packages",
+      "when": "package.json is not valid JSON.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "Its package.json isn't valid: {0}."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Its package.json isn't valid: expected value at line 1 column 1."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-manifest-mira",
+      "group": "Script packages",
+      "when": "\"mira\" is not an object.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "Its package.json isn't valid: {0}."
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "\\\"mira\\\" must be an object"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Its package.json isn't valid: \"mira\" must be an object."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-manifest-requires",
+      "group": "Script packages",
+      "when": "\"mira.requires\" is not a version.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "Its package.json isn't valid: {0}."
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "\\\"mira.requires\\\" must be a version like 0.2.0"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Its package.json isn't valid: \"mira.requires\" must be a version like 0.2.0."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-manifest-key",
+      "group": "Script packages",
+      "when": "\"mira\" has a key this version does not know.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "Its package.json isn't valid: {0}."
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "Mira doesn't support \\\"mira.{key}\\\""
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Its package.json isn't valid: Mira doesn't support \"mira.main\"."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-manifest-text",
+      "group": "Script packages",
+      "when": "A text field holds another type.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "Its package.json isn't valid: {0}."
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "\\\"{key}\\\" must be a string"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Its package.json isn't valid: \"description\" must be a string."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-manifest-name",
+      "group": "Script packages",
+      "when": "package.json has no name.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "Its package.json isn't valid: {0}."
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "\\\"name\\\" is required"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Its package.json isn't valid: \"name\" is required."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-newer-mira",
+      "group": "Script packages",
+      "when": "The package asks for a later version of Mira.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/manifest.rs",
+          "text": "Needs Mira {0} or newer."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Needs Mira 2.0.0 or newer."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-mismatch",
+      "group": "Script packages",
+      "when": "package.json in the download differs from the one GitHub listed.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "The download didn't match what GitHub reported. Try again."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "The download didn't match what GitHub reported. Try again."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-no-scripts",
+      "group": "Script packages",
+      "when": "scripts/ holds nothing Mira can run.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "This package has no scripts. Add a .ts, .mts, .js or .mjs file under scripts/."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "This package has no scripts. Add a .ts, .mts, .js or .mjs file under scripts/."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-folder-exists",
+      "group": "Script packages",
+      "when": "A folder with the same name is already in packages.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "A folder named {dir} is already in your packages folder."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "A folder named o-dailies is already in your packages folder."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-prepare",
+      "group": "Script packages",
+      "when": "The packages folder cannot be written to.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "prepare the download"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't prepare the download: Permission denied (os error 13)."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-zip-unreadable",
+      "group": "Script packages",
+      "when": "The download is not a zip file.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "install it"
+        },
+        {
+          "file": "src/packages/archive.rs",
+          "text": "the download isn't a zip file Mira can read"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't install it: the download isn't a zip file Mira can read."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-zip-unsafe",
+      "group": "Script packages",
+      "when": "The archive has a path outside its folder.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "install it"
+        },
+        {
+          "file": "src/packages/archive.rs",
+          "text": "{0} isn't a safe path"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't install it: ../../escape.ts isn't a safe path."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-zip-link",
+      "group": "Script packages",
+      "when": "The archive has a symbolic link.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "install it"
+        },
+        {
+          "file": "src/packages/archive.rs",
+          "text": "{0} is a symbolic link, and packages can't contain links"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't install it: scripts/shared.ts is a symbolic link, and packages can't contain links."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-zip-duplicate",
+      "group": "Script packages",
+      "when": "The archive lists a file twice.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "install it"
+        },
+        {
+          "file": "src/packages/archive.rs",
+          "text": "{0} appears more than once"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't install it: scripts/spin.ts appears more than once."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-zip-large-file",
+      "group": "Script packages",
+      "when": "One file is over the size limit.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "install it"
+        },
+        {
+          "file": "src/packages/archive.rs",
+          "text": "{path} is larger than {} MB"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't install it: scripts/data.json is larger than 10 MB."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-zip-large",
+      "group": "Script packages",
+      "when": "The archive unpacks to over 100 MB.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "install it"
+        },
+        {
+          "file": "src/packages/archive.rs",
+          "text": "it unpacks to more than {} MB"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't install it: it unpacks to more than 100 MB."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-zip-files",
+      "group": "Script packages",
+      "when": "The archive has over 10,000 files.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "install it"
+        },
+        {
+          "file": "src/packages/archive.rs",
+          "text": "it has more than {0} files"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't install it: it has more than 10000 files."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-zip-reserved",
+      "group": "Script packages",
+      "when": "The package contains the file Mira keeps its install record in.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "install it"
+        },
+        {
+          "file": "src/packages/archive.rs",
+          "text": "{RECEIPT} is reserved for Mira"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't install it: .mira-install.json is reserved for Mira."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-zip-empty",
+      "group": "Script packages",
+      "when": "The linked folder is empty.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "install it"
+        },
+        {
+          "file": "src/packages/archive.rs",
+          "text": "the folder has no files"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't install it: the folder has no files."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-zip-io",
+      "group": "Script packages",
+      "when": "Unpacking hits a file error.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "install it"
+        },
+        {
+          "file": "src/packages/archive.rs",
+          "text": "couldn't unpack it: {0}"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't install it: couldn't unpack it: No space left on device (os error 28)."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-publish",
+      "group": "Script packages",
+      "when": "The unpacked package cannot be moved into place.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "install it"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't install it: Permission denied (os error 13)."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-not-managed",
+      "group": "Script packages",
+      "when": "The link points at a Skua folder Mira does not manage.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Mira doesn’t manage this Skua folder."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Mira doesn’t manage this Skua folder."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-needs-skua",
+      "group": "Script packages",
+      "when": "UltrasLW is installed before Skua.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "{} needs the {needed} package. Install {needed} first."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "UltrasLW needs the Skua package. Install Skua first."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-unverified",
+      "group": "Script packages",
+      "when": "The Skua folder has no valid install record.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/skua.rs",
+          "text": "Mira can’t verify the {} installation at {}."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Mira can’t verify the Skua installation at /Users/alex/Mira/skua/Scripts."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-wrong-repository",
+      "group": "Script packages",
+      "when": "GitHub redirects the Skua repository elsewhere.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "GitHub didn’t return the {} script repository."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "GitHub didn’t return the Skua script repository."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-missing-file",
+      "group": "Script packages",
+      "when": "A file the collection needs is missing from the download.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "{missing} is missing, empty or unreadable."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "CoreBots.cs is missing, empty or unreadable."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-index",
+      "group": "Script packages",
+      "when": "scripts.json lists no usable script.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Mira needs a readable {index} that lists at least one usable C# script."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Mira needs a readable scripts.json that lists at least one usable C# script."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-no-scripts",
+      "group": "Script packages",
+      "when": "UltrasLW holds no usable script.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Mira needs at least one usable C# script."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Mira needs at least one usable C# script."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-damaged",
+      "group": "Script packages",
+      "when": "An installed Skua collection fails its check when it is installed again.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Check your scripts in {}. {error}"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Check your scripts in /Users/alex/Mira/skua/Scripts. CoreBots.cs is missing, empty or unreadable."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-changed",
+      "group": "Script packages",
+      "when": "The Skua installation changes during the check.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "The {} installation at {} changed. Try again."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "The Skua installation at /Users/alex/Mira/skua/Scripts changed. Try again."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-symlink",
+      "group": "Script packages",
+      "when": "The Skua folder is a symbolic link.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/store.rs",
+          "text": "The Skua folder at {} is a symbolic link. Restore the original folder there and try again."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "The Skua folder at /Users/alex/Mira/skua is a symbolic link. Restore the original folder there and try again."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-record-damaged",
+      "group": "Script packages",
+      "when": "The install record of a Skua collection is not valid.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/store.rs",
+          "text": "Its install record is damaged: {error}."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Its install record is damaged: expected value at line 1 column 1."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-record-unreadable",
+      "group": "Script packages",
+      "when": "The install record of a Skua collection cannot be opened.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/store.rs",
+          "text": "Couldn't read its install record: {error}."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't read its install record: Permission denied (os error 13)."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-dotnet",
+      "group": "Script packages",
+      "when": ".NET setup fails during a Skua install.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "Couldn't set up .NET for C# scripts. {reason}. Try again."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't set up .NET for C# scripts. Couldn't download .NET from GitHub. Check your connection: couldn't reach GitHub: error sending request. Try again."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-dotnet-stopped",
+      "group": "Script packages",
+      "when": "The .NET installer goes away during a Skua install.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/dotnet.rs",
+          "text": "The .NET installer stopped unexpectedly. Restart Mira and try again."
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "The .NET installer stopped unexpectedly. Restart Mira and try again."
+          }
+        }
+      ]
+    },
+    {
+      "id": "package.failed-skua-record",
+      "group": "Script packages",
+      "when": "The Skua download does not match the record Mira is about to save.",
+      "source": [
+        {
+          "file": "src/windows/package_dialogs.rs",
+          "text": "Couldn't install package"
+        },
+        {
+          "file": "src/packages/service.rs",
+          "text": "Couldn't {action}: {}."
+        },
+        {
+          "file": "src/packages/store.rs",
+          "text": "The download doesn't match the Skua install record"
+        }
+      ],
+      "contexts": ["scripts", "scripts-min"],
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't install it: The download doesn't match the Skua install record."
+          }
+        }
+      ]
+    },
+    {
+      "id": "packets.export-denied",
+      "group": "Exporting packets",
+      "when": "The chosen folder is not writable. The body is the bare macOS message.",
+      "source": [
+        {
+          "file": "src/windows/packets.rs",
+          "text": "Couldn't save packets"
+        }
+      ],
+      "contexts": ["packets"],
+      "raise": [
+        {
+          "export": {
+            "osError": 13
+          }
+        }
+      ]
+    },
+    {
+      "id": "packets.export-full",
+      "group": "Exporting packets",
+      "when": "The disk is full. The body is the bare macOS message.",
+      "source": [
+        {
+          "file": "src/windows/packets.rs",
+          "text": "Couldn't save packets"
+        }
+      ],
+      "contexts": ["packets"],
+      "raise": [
+        {
+          "export": {
+            "osError": 28
+          }
+        }
+      ]
+    },
+    {
+      "id": "packets.export-read-only",
+      "group": "Exporting packets",
+      "when": "The chosen disk is read-only. The body is the bare macOS message.",
+      "source": [
+        {
+          "file": "src/windows/packets.rs",
+          "text": "Couldn't save packets"
+        }
+      ],
+      "contexts": ["packets"],
+      "raise": [
+        {
+          "export": {
+            "osError": 30
+          }
+        }
+      ]
+    },
+    {
+      "id": "stack.two",
+      "group": "Stacks and states",
+      "when": "Scripts restart while .NET downloads. .NET always joins at the back.",
+      "source": [],
+      "contexts": ["client", "manager"],
+      "pose": "rest",
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 3,
+            "skipped": "A scheduled run took priority on 1 account."
+          }
+        },
+        {
+          "downloading": {
+            "received": 14200000,
+            "total": 33400000
+          }
+        }
+      ]
+    },
+    {
+      "id": "stack.two-expanded",
+      "group": "Stacks and states",
+      "when": "The same two toasts with the pointer over them.",
+      "source": [],
+      "contexts": ["client", "manager"],
+      "pose": "expanded",
+      "raise": [
+        {
+          "restarting": {
+            "accounts": 3,
+            "skipped": "A scheduled run took priority on 1 account."
+          }
+        },
+        {
+          "downloading": {
+            "received": 14200000,
+            "total": 33400000
+          }
+        }
+      ]
+    },
+    {
+      "id": "stack.three",
+      "group": "Stacks and states",
+      "when": "Every kind of toast the client can hold at once.",
+      "source": [],
+      "contexts": ["client"],
+      "pose": "rest",
+      "raise": [
+        {
+          "unsaved": {
+            "app": true,
+            "accounts": false
+          }
+        },
+        {
+          "restarting": {
+            "accounts": 3,
+            "skipped": "A scheduled run took priority on 1 account."
+          }
+        },
+        {
+          "dotnetFailed": "Couldn't download .NET from GitHub. Check your connection: GitHub answered 503 Service Unavailable"
+        }
+      ]
+    },
+    {
+      "id": "stack.three-expanded",
+      "group": "Stacks and states",
+      "when": "The same three toasts with the pointer over them.",
+      "source": [],
+      "contexts": ["client"],
+      "pose": "expanded",
+      "raise": [
+        {
+          "unsaved": {
+            "app": true,
+            "accounts": false
+          }
+        },
+        {
+          "restarting": {
+            "accounts": 3,
+            "skipped": "A scheduled run took priority on 1 account."
+          }
+        },
+        {
+          "dotnetFailed": "Couldn't download .NET from GitHub. Check your connection: GitHub answered 503 Service Unavailable"
+        }
+      ]
+    },
+    {
+      "id": "stack.four",
+      "group": "Stacks and states",
+      "when": "Three failed installs pile up and a fourth install starts. Only three cards show.",
+      "source": [],
+      "contexts": ["scripts", "scripts-min"],
+      "pose": "rest",
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't reach GitHub: error sending request."
+          }
+        },
+        {
+          "install": {
+            "failed": "Couldn't find o/dailies. If it's private, add a GitHub token in Settings."
+          }
+        },
+        {
+          "install": {
+            "failed": "This package has no scripts. Add a .ts, .mts, .js or .mjs file under scripts/."
+          }
+        },
+        {
+          "install": "installing"
+        }
+      ]
+    },
+    {
+      "id": "stack.four-expanded",
+      "group": "Stacks and states",
+      "when": "The same four toasts with the pointer over them.",
+      "source": [],
+      "contexts": ["scripts", "scripts-min"],
+      "pose": "expanded",
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't reach GitHub: error sending request."
+          }
+        },
+        {
+          "install": {
+            "failed": "Couldn't find o/dailies. If it's private, add a GitHub token in Settings."
+          }
+        },
+        {
+          "install": {
+            "failed": "This package has no scripts. Add a .ts, .mts, .js or .mjs file under scripts/."
+          }
+        },
+        {
+          "install": "installing"
+        }
+      ]
+    },
+    {
+      "id": "stack.hover-action",
+      "group": "Stacks and states",
+      "when": "The pointer is over the action.",
+      "source": [],
+      "contexts": ["scripts"],
+      "pose": "hoverAction",
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't find o/dailies. If it's private, add a GitHub token in Settings."
+          }
+        }
+      ]
+    },
+    {
+      "id": "stack.hover-dismiss",
+      "group": "Stacks and states",
+      "when": "The pointer is over Dismiss.",
+      "source": [],
+      "contexts": ["scripts"],
+      "pose": "hoverDismiss",
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't find o/dailies. If it's private, add a GitHub token in Settings."
+          }
+        }
+      ]
+    },
+    {
+      "id": "stack.focus-card",
+      "group": "Stacks and states",
+      "when": "F6 moves the keyboard to the toast.",
+      "source": [],
+      "contexts": ["scripts"],
+      "pose": "focusCard",
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't find o/dailies. If it's private, add a GitHub token in Settings."
+          }
+        }
+      ]
+    },
+    {
+      "id": "stack.focus-action",
+      "group": "Stacks and states",
+      "when": "Tab moves from the toast to its action.",
+      "source": [],
+      "contexts": ["scripts"],
+      "pose": "focusAction",
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't find o/dailies. If it's private, add a GitHub token in Settings."
+          }
+        }
+      ]
+    },
+    {
+      "id": "stack.focus-dismiss",
+      "group": "Stacks and states",
+      "when": "Tab moves on to Dismiss.",
+      "source": [],
+      "contexts": ["scripts"],
+      "pose": "focusDismiss",
+      "raise": [
+        {
+          "install": {
+            "failed": "Couldn't find o/dailies. If it's private, add a GitHub token in Settings."
+          }
+        }
+      ]
+    },
+    {
+      "id": "web.redact",
+      "group": "Web dashboard",
+      "when": "The browser refuses to store the Redact choice.",
+      "source": [
+        {
+          "file": "packages/web/src/shell.tsx",
+          "text": "Couldn't save Redact preference."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/",
+        "press": ["Redact"],
+        "breaks": "storage"
+      }
+    },
+    {
+      "id": "web.copy-log",
+      "group": "Web dashboard",
+      "when": "The browser refuses clipboard access.",
+      "source": [
+        {
+          "file": "packages/web/src/account.tsx",
+          "text": "Couldn't copy the log. Allow clipboard access for this page and try again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/onyx",
+        "press": ["Copy"],
+        "breaks": "clipboard"
+      }
+    },
+    {
+      "id": "web.export-log",
+      "group": "Web dashboard",
+      "when": "The log cannot be written to the chosen file.",
+      "source": [
+        {
+          "file": "packages/web/src/account.tsx",
+          "text": "Couldn't save the log. Try again in a different folder."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/onyx",
+        "press": ["Export"],
+        "breaks": "files"
+      }
+    },
+    {
+      "id": "web.unreachable",
+      "group": "Web dashboard",
+      "when": "A command gets no answer.",
+      "source": [
+        {
+          "file": "packages/web/src/api.ts",
+          "text": "Couldn't reach Mira. Check that it's open on your Mac, then try again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": "unreachable"
+      }
+    },
+    {
+      "id": "web.lost",
+      "group": "Web dashboard",
+      "when": "The live connection drops while a command is waiting.",
+      "source": [
+        {
+          "file": "packages/web/src/commands.ts",
+          "text": "Lost the connection to Mira. Check the latest status before trying again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": "lost"
+      }
+    },
+    {
+      "id": "web.refused-busy",
+      "group": "Web dashboard",
+      "when": "Mira takes too long to answer.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Mira didn't respond in time. Check the latest changes before trying again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": {
+          "status": 503,
+          "error": "Mira didn't respond in time. Check the latest changes before trying again."
+        }
+      }
+    },
+    {
+      "id": "web.refused-late",
+      "group": "Web dashboard",
+      "when": "The command reaches Mira too late to be safe.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "This took too long to reach Mira. Check the latest status and try again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": {
+          "status": 410,
+          "error": "This took too long to reach Mira. Check the latest status and try again."
+        }
+      }
+    },
+    {
+      "id": "web.refused-tab-closed",
+      "group": "Web dashboard",
+      "when": "The tab closed before the command arrived.",
+      "source": [
+        {
+          "file": "src/fleet/commands.rs",
+          "text": "This tab closed. Open the account again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": {
+          "status": 404,
+          "error": "This tab closed. Open the account again."
+        }
+      }
+    },
+    {
+      "id": "web.refused-not-now",
+      "group": "Web dashboard",
+      "when": "The tab cannot do that in its current state.",
+      "source": [
+        {
+          "file": "src/fleet/commands.rs",
+          "text": "The tab can't do that now. Check the current script and queue."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": {
+          "status": 409,
+          "error": "The tab can't do that now. Check the current script and queue."
+        }
+      }
+    },
+    {
+      "id": "web.refused-stale",
+      "group": "Web dashboard",
+      "when": "The run changed before the command arrived.",
+      "source": [
+        {
+          "file": "src/fleet/commands.rs",
+          "text": "The run changed. Check the latest status and try again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": {
+          "status": 412,
+          "error": "The run changed. Check the latest status and try again."
+        }
+      }
+    },
+    {
+      "id": "web.refused-window",
+      "group": "Web dashboard",
+      "when": "The client window does not respond.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Mira couldn't reach the client. Check the client on the Mac and try again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/citrine",
+        "press": ["Launch"],
+        "answer": {
+          "status": 409,
+          "error": "Mira couldn't reach the client. Check the client on the Mac and try again."
+        }
+      }
+    },
+    {
+      "id": "web.refused-script",
+      "group": "Web dashboard",
+      "when": "The script was moved or renamed.",
+      "source": [
+        {
+          "file": "src/fleet/commands.rs",
+          "text": "The script changed or moved. Choose it again from the library."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": {
+          "status": 422,
+          "error": "The script changed or moved. Choose it again from the library."
+        }
+      }
+    },
+    {
+      "id": "web.refused-broken",
+      "group": "Web dashboard",
+      "when": "The script does not load.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Mira couldn't read the script. Check it in Scripts on the Mac."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": {
+          "status": 422,
+          "error": "Mira couldn't read the script. Check it in Scripts on the Mac."
+        }
+      }
+    },
+    {
+      "id": "web.refused-dotnet",
+      "group": "Web dashboard",
+      "when": "A C# script is run without .NET.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Skua needs .NET. Check the installation on the Mac."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": {
+          "status": 422,
+          "error": "Skua needs .NET. Check the installation on the Mac."
+        }
+      }
+    },
+    {
+      "id": "web.refused-inputs",
+      "group": "Web dashboard",
+      "when": "The saved inputs do not fit the script.",
+      "source": [
+        {
+          "file": "src/fleet/commands.rs",
+          "text": "Check the script inputs or choose another preset."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": {
+          "status": 422,
+          "error": "Check the script inputs or choose another preset."
+        }
+      }
+    },
+    {
+      "id": "web.refused-inputs-unreadable",
+      "group": "Web dashboard",
+      "when": "The saved inputs file is damaged.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Mira couldn't read saved inputs. Open Scripts on the Mac to recover them."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": {
+          "status": 422,
+          "error": "Mira couldn't read saved inputs. Open Scripts on the Mac to recover them."
+        }
+      }
+    },
+    {
+      "id": "web.refused-dialog",
+      "group": "Web dashboard",
+      "when": "A script prompt was answered elsewhere.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Mira couldn't use that reply. Check the current script prompt."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/topaz",
+        "press": ["Buy"],
+        "answer": {
+          "status": 409,
+          "error": "Mira couldn't use that reply. Check the current script prompt."
+        }
+      }
+    },
+    {
+      "id": "web.refused-server",
+      "group": "Web dashboard",
+      "when": "The chosen server is no longer listed.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Choose a server from the latest list."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/pearl",
+        "press": ["server"],
+        "answer": {
+          "status": 422,
+          "error": "Choose a server from the latest list."
+        }
+      }
+    },
+    {
+      "id": "web.refused-server-not-ready",
+      "group": "Web dashboard",
+      "when": "The account left the server list before the choice arrived.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Choose a server while online or at the server list."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/pearl",
+        "press": ["server"],
+        "answer": {
+          "status": 409,
+          "error": "Choose a server while online or at the server list."
+        }
+      }
+    },
+    {
+      "id": "web.refused-server-no-account",
+      "group": "Web dashboard",
+      "when": "The tab has no saved account.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Choose a saved account to connect to a server."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/pearl",
+        "press": ["server"],
+        "answer": {
+          "status": 409,
+          "error": "Choose a saved account to connect to a server."
+        }
+      }
+    },
+    {
+      "id": "web.refused-accounts-changed",
+      "group": "Web dashboard",
+      "when": "Accounts or setups changed first.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Accounts or setups changed. Reload the page before trying again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/setups",
+        "press": ["Gold farm actions", "Duplicate"],
+        "answer": {
+          "status": 412,
+          "error": "Accounts or setups changed. Reload the page before trying again."
+        }
+      }
+    },
+    {
+      "id": "web.refused-save",
+      "group": "Web dashboard",
+      "when": "The setup cannot be written to disk.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Mira couldn't save the setup. Check disk space and permissions on the Mac."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/setups",
+        "press": ["Gold farm actions", "Duplicate"],
+        "answer": {
+          "status": 500,
+          "error": "Mira couldn't save the setup. Check disk space and permissions on the Mac."
+        }
+      }
+    },
+    {
+      "id": "web.refused-setup-gone",
+      "group": "Web dashboard",
+      "when": "The setup was renamed or deleted.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "This setup was renamed or deleted. Choose a setup again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/setup/6f9619ff-8b86-4d01-b42d-00cf4fc964ff",
+        "press": ["Start"],
+        "answer": {
+          "status": 404,
+          "error": "This setup was renamed or deleted. Choose a setup again."
+        }
+      }
+    },
+    {
+      "id": "web.refused-accounts-unreadable",
+      "group": "Web dashboard",
+      "when": "The accounts file is damaged.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Mira couldn't read the accounts. Check them in Manager on the Mac."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/setup/6f9619ff-8b86-4d01-b42d-00cf4fc964ff",
+        "press": ["Start"],
+        "answer": {
+          "status": 500,
+          "error": "Mira couldn't read the accounts. Check them in Manager on the Mac."
+        }
+      }
+    },
+    {
+      "id": "web.refused-players",
+      "group": "Web dashboard",
+      "when": "A game fails to start for the setup.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "The game couldn't start. Reopen the affected tabs and try again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/setup/6f9619ff-8b86-4d01-b42d-00cf4fc964ff",
+        "press": ["Start"],
+        "answer": {
+          "status": 409,
+          "error": "The game couldn't start. Reopen the affected tabs and try again."
+        }
+      }
+    },
+    {
+      "id": "web.refused-no-script",
+      "group": "Web dashboard",
+      "when": "The setup lost its scripts.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Choose a script for this setup."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/setup/6f9619ff-8b86-4d01-b42d-00cf4fc964ff",
+        "press": ["Start"],
+        "answer": {
+          "status": 409,
+          "error": "Choose a script for this setup."
+        }
+      }
+    },
+    {
+      "id": "web.refused-no-members",
+      "group": "Web dashboard",
+      "when": "The setup lost its accounts.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Add at least one account to this setup."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/setup/6f9619ff-8b86-4d01-b42d-00cf4fc964ff",
+        "press": ["Start"],
+        "answer": {
+          "status": 409,
+          "error": "Add at least one account to this setup."
+        }
+      }
+    },
+    {
+      "id": "web.refused-unknown",
+      "group": "Web dashboard",
+      "when": "Mira refuses a command without saying why, such as a newer version answering an older page.",
+      "source": [
+        {
+          "file": "packages/web/src/api.ts",
+          "text": "Mira refused the request. Reload the page and try again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/account/agate",
+        "press": ["Restart"],
+        "answer": {
+          "status": 500
+        }
+      }
+    },
+    {
+      "id": "web.refused-conflicts",
+      "group": "Web dashboard",
+      "when": "Another page is opened before Mira reports that accounts are busy. The dialog that normally asks has nowhere to open.",
+      "source": [
+        {
+          "file": "src/remote/commands.rs",
+          "text": "Some accounts already have scripts. Skip those accounts, add to their queues, or replace their scripts."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/setup/6f9619ff-8b86-4d01-b42d-00cf4fc964ff",
+        "press": ["Start"],
+        "leave": true,
+        "answer": {
+          "status": 409,
+          "error": "Some accounts already have scripts. Skip those accounts, add to their queues, or replace their scripts.",
+          "names": ["Onyx"],
+          "confirm": "demo"
+        }
+      }
+    },
+    {
+      "id": "web.bulk-restart-one",
+      "group": "Web dashboard",
+      "when": "Restart is refused for one selected account.",
+      "source": [
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "Couldn't ${BULK[action].failure}"
+        },
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "restart the script on"
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/",
+        "select": ["Agate"],
+        "press": ["Restart"],
+        "answer": {
+          "status": 412,
+          "error": "The run changed. Check the latest status and try again."
+        }
+      }
+    },
+    {
+      "id": "web.bulk-restart-two",
+      "group": "Web dashboard",
+      "when": "Restart is refused for two accounts with the same reason.",
+      "source": [
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "Couldn't ${BULK[action].failure}"
+        },
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "restart the script on"
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/",
+        "select": ["Agate", "Zircon"],
+        "press": ["Restart"],
+        "answer": {
+          "status": 412,
+          "error": "The run changed. Check the latest status and try again."
+        }
+      }
+    },
+    {
+      "id": "web.bulk-stop-three",
+      "group": "Web dashboard",
+      "when": "Stop is refused for three accounts. Three is the most the toast names.",
+      "source": [
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "Couldn't ${BULK[action].failure}"
+        },
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "stop the script on"
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/",
+        "select": ["Ruby", "Onyx", "Guest"],
+        "press": ["Stop", "confirm"],
+        "answer": {
+          "status": 412,
+          "error": "The run changed. Check the latest status and try again."
+        }
+      }
+    },
+    {
+      "id": "web.bulk-stop-many",
+      "group": "Web dashboard",
+      "when": "Stop is refused for more than three accounts, so the toast counts them.",
+      "source": [
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "Couldn't ${BULK[action].failure}"
+        },
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "stop the script on"
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/",
+        "select": ["Topaz", "Ruby", "Onyx", "Guest"],
+        "press": ["Stop", "confirm"],
+        "answer": {
+          "status": 412,
+          "error": "The run changed. Check the latest status and try again."
+        }
+      }
+    },
+    {
+      "id": "web.bulk-log-in",
+      "group": "Web dashboard",
+      "when": "Log in is refused.",
+      "source": [
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "Couldn't ${BULK[action].failure}"
+        },
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "log in to"
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/",
+        "select": ["Jasper"],
+        "press": ["Log in"],
+        "answer": {
+          "status": 412,
+          "error": "The run changed. Check the latest status and try again."
+        }
+      }
+    },
+    {
+      "id": "web.bulk-stop",
+      "group": "Web dashboard",
+      "when": "Stop is refused.",
+      "source": [
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "Couldn't ${BULK[action].failure}"
+        },
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "stop the script on"
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/",
+        "select": ["Onyx"],
+        "press": ["Stop", "confirm"],
+        "answer": {
+          "status": 412,
+          "error": "The run changed. Check the latest status and try again."
+        }
+      }
+    },
+    {
+      "id": "web.bulk-close",
+      "group": "Web dashboard",
+      "when": "Close is refused.",
+      "source": [
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "Couldn't ${BULK[action].failure}"
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/",
+        "select": ["Onyx"],
+        "press": ["Close", "confirm"],
+        "answer": {
+          "status": 412,
+          "error": "The run changed. Check the latest status and try again."
+        }
+      }
+    },
+    {
+      "id": "web.bulk-server",
+      "group": "Web dashboard",
+      "when": "A server change is refused.",
+      "source": [
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "Couldn't ${BULK[action].failure}"
+        },
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "change server on"
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/",
+        "select": ["Jade"],
+        "press": ["Server…", "server"],
+        "answer": {
+          "status": 412,
+          "error": "The run changed. Check the latest status and try again."
+        }
+      }
+    },
+    {
+      "id": "web.bulk-unreachable",
+      "group": "Web dashboard",
+      "when": "A bulk command gets no answer.",
+      "source": [
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "Couldn't ${BULK[action].failure}"
+        },
+        {
+          "file": "packages/web/src/api.ts",
+          "text": "Couldn't reach Mira. Check that it's open on your Mac, then try again."
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/",
+        "select": ["Agate", "Zircon"],
+        "press": ["Restart"],
+        "answer": "unreachable"
+      }
+    },
+    {
+      "id": "web.bulk-redacted",
+      "group": "Web dashboard",
+      "when": "Restart is refused while Redact is on.",
+      "source": [
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "Couldn't ${BULK[action].failure}"
+        },
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "restart the script on"
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/",
+        "select": ["Agate"],
+        "press": ["Restart"],
+        "answer": {
+          "status": 412,
+          "error": "The run changed. Check the latest status and try again."
+        },
+        "redact": true
+      }
+    },
+    {
+      "id": "web.bulk-several-reasons",
+      "group": "Web dashboard",
+      "when": "Mira refuses accounts for different reasons. Each reason gets its own toast.",
+      "source": [
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "Couldn't ${BULK[action].failure}"
+        },
+        {
+          "file": "packages/web/src/bulk.ts",
+          "text": "stop the script on"
+        }
+      ],
+      "contexts": ["web", "web-phone"],
+      "web": {
+        "at": "/",
+        "select": ["Ruby", "Onyx", "Guest"],
+        "press": ["Stop", "confirm"],
+        "answer": [
+          {
+            "status": 412,
+            "error": "The run changed. Check the latest status and try again."
+          },
+          {
+            "status": 404,
+            "error": "This tab closed. Open the account again."
+          },
+          {
+            "status": 409,
+            "error": "The tab can't do that now. Check the current script and queue."
+          }
+        ]
+      }
+    }
+  ],
+  "gaps": [
+    {
+      "id": "web.offline-reconnecting",
+      "text": "Available once Mira reconnects",
+      "source": {
+        "file": "packages/web/src/commands.ts",
+        "text": "Available once Mira reconnects"
+      },
+      "why": "The page turns its command buttons off while it is disconnected, so nothing can send the command that would raise this toast."
+    },
+    {
+      "id": "web.offline-outdated",
+      "text": "Reload the page to use the updated Mira",
+      "source": {
+        "file": "packages/web/src/commands.ts",
+        "text": "Reload the page to use the updated Mira"
+      },
+      "why": "The page turns its command buttons off when it is out of date, so nothing can raise this toast."
+    },
+    {
+      "id": "web.offline-signed-out",
+      "text": "Pair this browser again",
+      "source": {
+        "file": "packages/web/src/commands.ts",
+        "text": "Pair this browser again"
+      },
+      "why": "The dashboard is replaced by the pairing page at sign-out, so no toast can show."
+    }
+  ],
+  "callSites": {
+    "src/windows/launch_notice.rs": 1,
+    "src/windows/packets.rs": 1,
+    "src/windows/package_dialogs.rs": 7,
+    "src/windows/dotnet.rs": 2,
+    "src/windows/settings.rs": 1,
+    "packages/web/src/shell.tsx": 2,
+    "packages/web/src/ui.tsx": 1,
+    "packages/web/src/overview.tsx": 1,
+    "packages/web/src/account.tsx": 2
+  }
+}
