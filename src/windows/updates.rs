@@ -17,11 +17,23 @@ use mira_ui::{
 
 use crate::{
     settings::Channel,
-    updates::{CURRENT, Note, UpdateController, UpdateState, version_label},
+    updates::{CURRENT, Note, UpdateController, UpdateState, running_version, version_label},
 };
 
 static INSTALLED: LazyLock<SharedString> =
     LazyLock::new(|| format!("Mira {}", version_label(&CURRENT)).into());
+
+fn installed_labels(_cx: &App) -> (SharedString, SharedString) {
+    #[cfg(debug_assertions)]
+    if running_version(_cx) != &*CURRENT {
+        let version = running_version(_cx);
+        return (
+            format!("Mira {}", version_label(version)).into(),
+            version.to_string().into(),
+        );
+    }
+    (INSTALLED.clone(), env!("CARGO_PKG_VERSION").into())
+}
 
 fn failed_mark(cx: &App) -> impl IntoElement {
     div()
@@ -60,6 +72,7 @@ pub(super) fn footer(cx: &App) -> impl IntoElement {
     let fallback = UpdateState::Unavailable(None);
     let state = UpdateController::state(cx).unwrap_or(&fallback);
     let status = footer_status(state);
+    let (installed, full_version) = installed_labels(cx);
     let failed = matches!(state, UpdateState::Failed(_));
     let action = match button(Placement::new(Side::Top, Align::Start), cx) {
         Some(update) => update.into_any_element(),
@@ -100,10 +113,10 @@ pub(super) fn footer(cx: &App) -> impl IntoElement {
                         .debug_selector(|| "settings-update-version".into())
                         .truncate()
                         .text_color(theme.foreground)
-                        .child(INSTALLED.clone())
-                        .map(|label| match Channel::running() {
+                        .child(installed)
+                        .map(|label| match Channel::running(cx) {
                             Channel::Nightly => {
-                                Tooltip::new("installed-version", env!("CARGO_PKG_VERSION"), label)
+                                Tooltip::new("installed-version", full_version, label)
                                     .focusable("Installed version")
                                     .align_start()
                                     .into_any_element()
@@ -170,7 +183,11 @@ pub(super) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
             .placement(placement)
             .row(
                 "Version",
-                format!("{} → {}", version_label(&CURRENT), version_label(version)),
+                format!(
+                    "{} → {}",
+                    version_label(running_version(cx)),
+                    version_label(version)
+                ),
                 Tone::Neutral,
             );
         let Some(update) = state.update() else {
