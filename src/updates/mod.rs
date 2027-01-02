@@ -206,15 +206,7 @@ impl UpdateController {
         cx.on_action(|_: &CheckForUpdates, cx| {
             crate::packages::packages(cx)
                 .update(cx, |packages, cx| packages.check_when_idle(false, cx));
-            let generation = cx.global::<Self>().generation;
-            let checking = UpdateController::check(true, cx);
-            cx.spawn(async move |cx| {
-                checking.await;
-                if cx.update(|cx| cx.global::<Self>().generation == generation) {
-                    announce(cx);
-                }
-            })
-            .detach();
+            check_and_announce(cx);
         });
         cx.on_app_quit(|cx| {
             if let Some(UpdateState::Ready { staged, .. }) = UpdateController::state(cx) {
@@ -271,6 +263,18 @@ fn alert_warning(cx: &App) -> String {
     format!("Mira will restart to install the update. {scripts}")
 }
 
+fn check_and_announce(cx: &mut App) {
+    let generation = cx.global::<UpdateController>().generation;
+    let checking = UpdateController::check(true, cx);
+    cx.spawn(async move |cx| {
+        checking.await;
+        if cx.update(|cx| cx.global::<UpdateController>().generation == generation) {
+            announce(cx);
+        }
+    })
+    .detach();
+}
+
 fn announce(cx: &AsyncApp) {
     let Some(main) = MainThreadMarker::new() else {
         return;
@@ -312,9 +316,9 @@ fn announce(cx: &AsyncApp) {
         ),
         UpdateState::Failed(error) => (
             NSAlertStyle::Warning,
-            "Could not check for updates.".into(),
+            "Couldn't check for updates".into(),
             Some(error.to_string()),
-            &["OK"],
+            &["Try again", "Close"],
         ),
         UpdateState::Unavailable(reason) => (
             NSAlertStyle::Informational,
@@ -334,6 +338,7 @@ fn announce(cx: &AsyncApp) {
     cx.update(|cx| match state {
         UpdateState::Available { .. } => UpdateController::download(cx),
         UpdateState::Ready { .. } => UpdateController::restart(cx),
+        UpdateState::Failed(_) => check_and_announce(cx),
         _ => {}
     });
 }
