@@ -75,7 +75,7 @@ impl Extra {
             Extra::ChatRecall => "Chat recall",
             Extra::BankSearch => "Bank search",
             Extra::Percentages => "HP and MP percentages",
-            Extra::HideMusicButton => "Hide music button",
+            Extra::HideMusicButton => "Music button",
             Extra::DamageText => "Damage text",
             Extra::AuraText => "Aura text",
             Extra::Timers => "Timers",
@@ -94,7 +94,7 @@ impl Extra {
                 "Search the bank by enhancement or boost, like \"forge\" or \"dmg undead\"."
             }
             Extra::Percentages => "Shows percentages on your and your target's HP and MP bars.",
-            Extra::HideMusicButton => "Hides the Music On/Off button at the top of some maps.",
+            Extra::HideMusicButton => "Shows the Music On/Off button at the top of some maps.",
             Extra::DamageText => "Redraws damage numbers as hits land, stacked above each target.",
             Extra::AuraText => {
                 "Redraws aura popups beside you and your target, without the repeats from refreshes."
@@ -122,6 +122,10 @@ impl Extras {
 
     pub(crate) fn enabled(mut self, extra: Extra) -> bool {
         *self.flag(extra)
+    }
+
+    pub(crate) fn checked(self, extra: Extra) -> bool {
+        self.enabled(extra) != (extra == Extra::HideMusicButton)
     }
 
     pub(crate) fn toggled(mut self, extra: Extra) -> Self {
@@ -326,6 +330,10 @@ mod tests {
         assert!(!toggled.enabled(Extra::CopyMenus));
         assert_eq!(running.borrow_and_update().extras, toggled);
         assert!(!store.toggle(Extra::ChatRecall).enabled(Extra::ChatRecall));
+
+        assert!(Extras::default().checked(Extra::HideMusicButton));
+        let hidden = store.toggle(Extra::HideMusicButton);
+        assert!(hidden.hide_music_button && !hidden.checked(Extra::HideMusicButton));
     }
 
     #[tokio::test(flavor = "local")]
